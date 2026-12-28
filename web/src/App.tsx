@@ -2,7 +2,7 @@ import { ModerationScope } from './Moderation';
 // The browser client's top level: sign-in, the operator warning, then the
 // lobby. The auth, connection and channels reducers hold the state; src/api.ts
 // does every call and is the only code that sees the credential.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { privateCallAPI, type PrivateCallMedia } from './calls/api';
 import { platform } from './platform';
@@ -87,6 +87,8 @@ import { RunDetail } from './agents/RunDetail';
 import { useAgents } from './agents/useAgents';
 import { useNow } from './agents/useNow';
 import { VoiceStatus } from './VoiceStatus';
+import { VoiceKeepAliveBar } from './VoiceKeepAliveBar';
+import { usePageReady } from './pageRecovery';
 import { useOccupancy } from './voice/useOccupancy';
 import { leaveVoice, useInVoice } from './voice/useVoice';
 import { useNativeVoice } from './voice/native/useNativeVoice';
@@ -216,6 +218,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   // A credential left by an earlier load of this tab is checked once.
   const restoring = auth.phase === 'restoring';
+  usePageReady(!restoring);
   useEffect(() => {
     if (!restoring) return;
     let live = true;
@@ -1798,11 +1801,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     },
   };
 
+  const voiceBar = <VoiceKeepAliveBar voice={platform.nativeVoice} />;
+  const withVoiceBar = (page: ReactNode) => <>{voiceBar}{page}</>;
+
   // An invite link is answered before anything else, once a stored sign-in
   // has been checked, so the page can say who is signed in already.
   if (inviteCode !== null && auth.phase !== 'restoring') {
     const signedInAs = auth.phase === 'signedIn' || auth.phase === 'operatorWarning' ? auth.principal.name : null;
-    return (
+    return withVoiceBar(
       <Invite
         origin={origin}
         inviteCode={inviteCode}
@@ -1824,7 +1830,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A sign-in link likewise, once a stored sign-in has been checked.
   if (signInCode !== null && auth.phase !== 'restoring') {
     const signedInAs = auth.phase === 'signedIn' || auth.phase === 'operatorWarning' ? auth.principal.name : null;
-    return (
+    return withVoiceBar(
       <SignInLink
         origin={origin}
         signInCode={signInCode}
@@ -1842,7 +1848,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }
 
   if (settingUp && (auth.phase === 'signedOut' || auth.phase === 'checking')) {
-    return (
+    return withVoiceBar(
       <Setup
         key={setupGeneration}
         origin={origin}
@@ -1860,7 +1866,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   switch (auth.phase) {
     case 'code':
-      return (
+      return withVoiceBar(
         <SignIn
           origin={origin}
           notice={null}
@@ -1877,7 +1883,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         />
       );
     case 'restoring':
-      return (
+      return withVoiceBar(
         <main className="signin">
           <h1>Conch</h1>
           <p role="status">Checking your sign-in…</p>
@@ -1885,7 +1891,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       );
     case 'signedOut':
     case 'checking':
-      return (
+      return withVoiceBar(
         <SignIn
           origin={origin}
           notice={auth.phase === 'signedOut' ? auth.notice : null}
@@ -1904,9 +1910,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         />
       );
     case 'signInComplete':
-      return <SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />;
+      return withVoiceBar(<SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />);
     case 'operatorWarning':
-      return (
+      return withVoiceBar(
         <OperatorWarning
           name={auth.principal.name}
           onContinue={() => {
@@ -1933,7 +1939,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             channels={{ channels: store.channels, loaded: true, selected: shown }}
             unread={noUnread}
             connection={connection}
-            band={<PreviewBanner store={store} problem={problem} onExit={preview.exit} onRefresh={preview.refresh} />}
+            band={<><PreviewBanner store={store} problem={problem} onExit={preview.exit} onRefresh={preview.refresh} />{voiceBar}</>}
             conversation={<PreviewConversation store={store} channel={shown} />}
             panel={<AvatarUnauthorized.Provider value={onUnauthorized}><PreviewPanel store={store} channel={shown} /></AvatarUnauthorized.Provider>}
             newChannel={<PreviewControls store={store} />}
