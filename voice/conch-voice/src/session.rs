@@ -372,20 +372,20 @@ pub const MIC_RETRY_LONGEST: Duration = Duration::from_secs(10);
 const MIC_RETRY_FLOOR: Duration = Duration::from_millis(100);
 
 /// When a microphone that is not there is next opened again, and how many tries there
-/// have been since it was last there (issue #3355).
+/// have been since it last delivered steady frames (issue #3355).
 ///
 /// A stream can be left by the audio system in a state it never leaves: open, and never
 /// delivering (seen in CI as `capture: unavailable` about 100 ms after joining, for the
 /// rest of the call). Nothing but a new stream brings it back, so one that has had nothing
 /// to give for a while is closed and opened again, as a switch to the same name would, with
 /// a wait that doubles from [`Timings::mic_retry_first`] to [`Timings::mic_retry_longest`].
-/// The tries stop when the microphone is there again, when the user names another one
-/// (which starts them afresh), and when the session ends.
+/// The tries stop when the microphone starts streaming again or the session ends. Steady
+/// frames and a change of microphone reset the waits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct MicRetry {
     /// When the next try is due; `None` while none is.
     at: Option<Instant>,
-    /// Tries made since the microphone was last there.
+    /// Tries made since the microphone last delivered steady frames or was changed.
     tries: u32,
 }
 
@@ -419,8 +419,7 @@ impl MicRetry {
         tries <= 4 || tries.is_power_of_two()
     }
 
-    /// The microphone is there, or another is named: no try is due, and the next one that
-    /// is waits the shortest wait.
+    /// No try is due, and the next one that is waits the shortest wait.
     fn reset(&mut self) {
         *self = Self::default();
     }
@@ -1989,11 +1988,21 @@ impl<T: Transport> Session<T> {
                         if self.mic_retry.tries > 0 {
                             self.log_microphone(&back_line(self.mic_retry.tries));
                         }
-                        self.mic_retry.reset();
+                        self.mic_retry.at = None;
                     } else if self.mic == Mic::Open && !self.stopping() {
                         self.mic_retry.due_after(Instant::now(), &self.timings);
                     }
                     self.tell(PttInput::Microphone(present));
+                }
+            }
+            TxEvent::MicrophoneWaitingForFrames { changes } => {
+                if self.transmitter.is_current_microphone(changes) {
+                    self.mic_retry.at = None;
+                }
+            }
+            TxEvent::MicrophoneSteady { changes } => {
+                if self.transmitter.is_current_microphone(changes) {
+                    self.mic_retry.reset();
                 }
             }
             TxEvent::MicrophoneClosed { .. } => {}
