@@ -26,6 +26,9 @@
 // page on a click (./ui/UpgradeNotice; issue #2905).
 import { useEffect, useState, type ReactNode } from 'react';
 import { signedIn } from './credentials';
+import { VoiceKeepAliveBar } from '../../VoiceKeepAliveBar';
+import { usePageReady } from '../../pageRecovery';
+import { nativeVoice } from './voice';
 import { bridge } from './access';
 import { DesktopOS } from '../os';
 import type { ProfilesView } from './bridge';
@@ -105,6 +108,7 @@ function Phases({ children }: { readonly children: ReactNode }) {
     // show only uses setters and the bridge; it is meant to run once.
   }, []);
 
+  usePageReady(phase !== 'loading' && phase !== 'ready');
   if (phase === 'ready' && view !== null) {
     return (
       <DesktopOS.Provider value={view.platform}>
@@ -113,6 +117,20 @@ function Phases({ children }: { readonly children: ReactNode }) {
       </DesktopOS.Provider>
     );
   }
+  return (
+    <>
+      <VoiceKeepAliveBar voice={nativeVoice} />
+      <ServerScreen phase={phase} view={view} onView={setView} onRecover={(next) => void show(next)} />
+    </>
+  );
+}
+
+function ServerScreen({ phase, view, onView, onRecover }: {
+  readonly phase: Phase;
+  readonly view: ProfilesView | null;
+  readonly onView: (view: ProfilesView) => void;
+  readonly onRecover: (view: ProfilesView) => void;
+}) {
   if (phase === 'loading') {
     return (
       <main className="signin">
@@ -131,15 +149,15 @@ function Phases({ children }: { readonly children: ReactNode }) {
       </main>
     );
   }
-  if (phase === 'blocked') return <Unsupported view={view} onView={setView} />;
-  if (phase === 'recovery') return <Recovery onView={(next) => void show(next)} />;
+  if (phase === 'blocked') return <Unsupported view={view} onView={onView} />;
+  if (phase === 'recovery') return <Recovery onView={onRecover} />;
   return (
     <main className="signin desktop-chooser">
       <h1>Conch</h1>
       {view.compat.override ? <DevelopmentNote compat={view.compat} /> : null}
       <h2>Server address</h2>
       <p className="hint">The address of the Conch server you use. Your sign-in is kept by the app; whether it lasts after the app closes is said below.</p>
-      <ServerList view={view} onView={setView} />
+      <ServerList view={view} onView={onView} />
     </main>
   );
 }
