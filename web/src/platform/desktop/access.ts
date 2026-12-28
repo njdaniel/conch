@@ -1,8 +1,14 @@
 // The one place the desktop adapter reads window.conchDesktop, the object the
 // preload exposes (./bridge types it). It is absent outside the desktop shell.
-import type { ConchDesktopBridge, DesktopDiagnosticsBridge, DesktopInviteBridge, DesktopSettingsBridge, DesktopUpgradeBridge, DesktopVoiceBridge } from './bridge';
+import type { ConchDesktopBridge, DesktopDiagnosticsBridge, DesktopInviteBridge, DesktopProfilesEventsBridge, DesktopSettingsBridge, DesktopUpgradeBridge, DesktopVoiceBridge } from './bridge';
 
 export function bridge(): ConchDesktopBridge | undefined {
+  return window.conchDesktop;
+}
+
+// The bridge with main's word that the profiles changed (issue #3444), which
+// a fake, or a main older than that, need not have.
+export function profilesBridge(): (ConchDesktopBridge & Partial<DesktopProfilesEventsBridge>) | undefined {
   return window.conchDesktop;
 }
 

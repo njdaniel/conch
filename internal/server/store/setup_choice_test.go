@@ -386,8 +386,8 @@ func TestFreshDatabaseStaysPending(t *testing.T) {
 		}
 	}
 	doc, err := s.Permissions(ctx)
-	if err != nil || doc.SetupChoice != schema.SetupChoicePending || doc.Preset != schema.PresetGroup || doc.Revision != 1 {
-		t.Errorf("document = setup choice %q, preset %q, revision %d, %v; want pending, group, 1", doc.SetupChoice, doc.Preset, doc.Revision, err)
+	if err != nil || doc.SetupChoice != schema.SetupChoicePending || doc.Preset != "" || doc.Revision != 1 {
+		t.Errorf("document = setup choice %q, preset %q, revision %d, %v; want pending, none, 1", doc.SetupChoice, doc.Preset, doc.Revision, err)
 	}
 	// Still nothing stored: people arriving is not a choice.
 	if n := countRows(t, s, "role_permissions"); n != 0 {
@@ -464,7 +464,7 @@ func TestFreezeMigrationSourceIsLiteral(t *testing.T) {
 	}
 	banned := map[string]bool{
 		"Permissions": true, "Default": true, "Fixed": true, "Requires": true, "OperatorOnly": true,
-		"PresetMemberPermissions": true, "Vocabularies": true,
+		"Vocabularies": true, "presets": true, "matchedPreset": true,
 		"permissionDoc": true, "readPermissionDocTx": true, "principalHolds": true,
 		"presetCells": true, "permissionsDocumentTx": true, "permittedTx": true, "cellChanges": true,
 	}

@@ -82,15 +82,15 @@ func TestCameraDefaultMigration(t *testing.T) {
 	}
 
 	// A new server stores nothing, so the new default applies: members and
-	// operators hold the camera, and the document is the group preset.
+	// operators hold the camera.
 	t.Run("a new server has cameras on", func(t *testing.T) {
 		s := openFreshTestStore(t)
 		if n := countRows(t, s, "role_permissions"); n != 0 {
 			t.Errorf("a new database has %d role_permissions rows, want none", n)
 		}
 		doc, err := s.Permissions(context.Background())
-		if err != nil || doc.Preset != schema.PresetGroup {
-			t.Fatalf("document = %+v, %v; want the group preset", doc, err)
+		if err != nil || len(doc.Rows) != len(schema.Permissions) {
+			t.Fatalf("document = %+v, %v; want every permission", doc, err)
 		}
 		for _, row := range doc.Rows {
 			if row.Permission == schema.PermUseCamera && (!row.Member || !row.Operator) {

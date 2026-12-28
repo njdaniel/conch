@@ -256,8 +256,11 @@ func (r PermissionRole) Valid() bool {
 }
 
 // PermissionPreset names a value of the member column (design §6). Applying
-// one sets the member column and nothing else, once; it is not a stored
-// mode. Closed and client-tolerant.
+// one chooses the nearest member profile (Profile, ADR-014 amendment
+// D-B6-2): it sets that profile's member cells and limits, once, and leaves
+// a cell chosen by name only (Permission.ChosenByNameOnly) as it stands.
+// The profile's table, in the server's store, is the only list of what a
+// preset sets. Closed and client-tolerant.
 type PermissionPreset string
 
 const (
@@ -265,7 +268,8 @@ const (
 	// their camera and nothing else: no channel creation, no member links, no
 	// directory.
 	PresetPersonal PermissionPreset = "personal"
-	// PresetGroup: a group server, equal to the member defaults.
+	// PresetGroup: a group server. Members see the directory, create public
+	// channels and make member links; not private channels.
 	PresetGroup PermissionPreset = "group"
 )
 
@@ -277,18 +281,6 @@ func (p PermissionPreset) Valid() bool {
 	default:
 		return false
 	}
-}
-
-// PresetMemberPermissions is each preset's member column: the permissions it
-// turns on, in catalog order. It turns every other member permission off.
-// The server sends this table in the permissions answer (presets), so no
-// client keeps a copy of it.
-var PresetMemberPermissions = map[PermissionPreset][]Permission{
-	PresetPersonal: {PermUseVoice, PermShareScreen, PermUseCamera},
-	PresetGroup: {
-		PermCreatePublicChannels, PermCreatePrivateChannels, PermMakeMemberLinks,
-		PermSeeMemberDirectory, PermUseVoice, PermShareScreen, PermUseCamera,
-	},
 }
 
 // PermissionsWarning is a condition of the permissions document the owner
@@ -471,9 +463,13 @@ type PermissionRowV1 struct {
 	OperatorFixed bool       `json:"operator_fixed,omitempty"`
 }
 
-// PermissionPresetV1 is one preset as the server defines it: the member
-// permissions it turns on (PresetMemberPermissions), in catalog order.
-// Member is never null.
+// PermissionPresetV1 is one preset as the server defines it. Member is what
+// members would hold once it was applied to the document it comes with, in
+// catalog order: every member permission the preset turns on, and a cell it
+// leaves as it stands (Permission.ChosenByNameOnly) when that cell is on. So
+// the difference between Member and the rows' member column is exactly what
+// applying the preset changes there. Member is never null. The limits it
+// sets are its profile's (PermissionsResponseV1.Profiles).
 type PermissionPresetV1 struct {
 	Preset PermissionPreset `json:"preset"`
 	Member []Permission     `json:"member"`
@@ -497,7 +493,8 @@ func (p PermissionPresetV1) MarshalJSON() ([]byte, error) {
 //     one answers 1.
 //   - Rows lists every permission once, in catalog order.
 //   - Preset is the preset the member column equals, omitted when it equals
-//     none.
+//     none. A cell a preset leaves as it stands, and the limits, are not
+//     compared.
 //   - Presets is every preset as the server defines it.
 //   - Editable lists the columns the caller may change: both for an owner,
 //     ["member"] for an operator holding change_server_settings, []
@@ -600,7 +597,7 @@ type PermissionChangeV1 struct {
 //
 // It is a patch. Changes sets the cells it names and leaves every other
 // cell, so a client that does not know a later permission never clears it.
-// Preset sets the member column to that preset (PresetMemberPermissions),
+// Preset sets the member column to that preset (PermissionPresetV1),
 // expanded by the server into cell changes and checked as they would be.
 // Limits sets or clears the limits it names (PermissionLimitChangeV1,
 // Permissions V2 B6) and leaves every other limit. Profile chooses a member
