@@ -963,7 +963,8 @@ func TestTranslationPreferencesAndSettingsRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.people["guest"] = &person{Principal: g.Principal, token: g.Token}
-	provider := f.svc(t).info.ID
+	svc := f.svc(t)
+	provider := svc.info.ID
 	for _, tc := range []struct {
 		who, method, path, body string
 		want                    int
@@ -983,6 +984,11 @@ func TestTranslationPreferencesAndSettingsRoutes(t *testing.T) {
 			t.Errorf("%s %s %s %s = %d %s, want %d", tc.who, tc.method, tc.path, tc.body, res.status, res.body, tc.want)
 		}
 	}
+	// The first GET starts a background refresh. Wait for it to fill the cache.
+	waitFor(t, "the settings request to cache the provider's languages", func() bool {
+		_, ok, _ := svc.cachedLanguages()
+		return ok
+	})
 	var settings schema.TranslationSettingsV1
 	res := f.call(t, "GET", "/v1/translation/settings", "ann", "")
 	if err := json.Unmarshal([]byte(res.body), &settings); err != nil || settings.Validate() != nil {
