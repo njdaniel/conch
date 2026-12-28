@@ -11,6 +11,7 @@ import { conversation, snapshot } from './dm/testkit';
 import type { ReadStateV1 } from './schema/readstate';
 import type { MessageV2 } from './schema/message';
 import { chatFor, chatReducer, initialChat, maxHeld, pageSize } from './state/messages';
+import { waitingNow } from './state/unread';
 
 // A test that renders a whole held history, or is otherwise slow: about 6 s
 // locally and three times that on CI runners (#1940).
@@ -188,6 +189,23 @@ function setVisibility(value: 'visible' | 'hidden') {
 const badge = (name: string) => screen.findByRole('img', { name });
 const noBadges = () => screen.queryAllByRole('img');
 const sidebar = () => within(screen.getByRole('navigation', { name: 'Channels' }));
+
+function usePhoneLayout() {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media, matches: media === '(max-width: 699px)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }));
+}
+
+async function openRun(events: FakeSocket) {
+  events.send({ schema: 'conch.session_roster.v1', channel_id: 7, sessions: [{
+    schema: 'conch.session.v1', id: 12, principal_id: 3, kind: 'agent', name: 'bot', client: 'adapter/1',
+    state: 'online', status: 'running', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false,
+    current_run: 41, task: 'A run in general',
+  }] });
+  fireEvent.click(await screen.findByRole('button', { name: 'Show sessions for bot' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open run #41' }));
+  await screen.findByRole('article', { name: 'Run detail' });
+}
 
 // The switcher still exposes counts for the channel being read, whose
 // sidebar row leaves the viewport count to the feed.
@@ -493,18 +511,189 @@ describe('live counts from the events socket', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Search' }));
       await screen.findByRole('button', { name: 'Close search' });
     } else {
-      events.send({ schema: 'conch.session_roster.v1', channel_id: 7, sessions: [{
-        schema: 'conch.session.v1', id: 12, principal_id: 3, kind: 'agent', name: 'bot', client: 'adapter/1',
-        state: 'online', status: 'running', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false,
-        current_run: 41, task: 'A run in general',
-      }] });
-      fireEvent.click(await screen.findByRole('button', { name: 'Show sessions for bot' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Open run #41' }));
-      await screen.findByRole('article', { name: 'Run detail' });
+      await openRun(events);
     }
     expect(await sidebar().findByRole('img', { name: '1 unread' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: view === 'Search' ? 'Close search' : 'Back to conversation' }));
     await waitFor(() => { expect(sidebar().queryByRole('img', { name: /unread/ })).toBeNull(); });
+  });
+
+  it.each(['Search', 'Run detail', 'phone Channels', 'phone Voice', 'phone Settings', 'phone Members', 'phone switcher', 'phone thread'])('keeps a new message unread while %s hides the feed', async (view) => {
+    if (view.startsWith('phone ')) usePhoneLayout();
+    server.events = true;
+    server.history = view === 'phone thread'
+      ? [message(1), { ...message(2), thread_root_id: 1 }]
+      : [message(2)];
+    const socket = await openChat();
+    const events = FakeSocket.all.find((candidate) => candidate.url.includes('/v1/events/ws?'));
+    if (events === undefined) throw new Error('no events socket');
+    await waitFor(() => { expect(server.puts.map((mark) => mark.id)).toEqual([2]); });
+
+    let back: HTMLElement;
+    if (view === 'Search') {
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      back = screen.getByRole('button', { name: 'Close search' });
+    } else if (view === 'Run detail') {
+      await openRun(events);
+      back = screen.getByRole('button', { name: 'Back to conversation' });
+    } else if (view === 'phone Channels' || view === 'phone Voice') {
+      const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+      fireEvent.click(nav.getByRole('button', { name: view === 'phone Channels' ? 'Channels' : 'Voice' }));
+      back = nav.getByRole('button', { name: 'Chat' });
+    } else if (view === 'phone Settings') {
+      fireEvent.click(screen.getByRole('button', { name: /Settings, signed in/ }));
+      back = within(screen.getByRole('dialog', { name: 'Settings' })).getByRole('button', { name: 'Close' });
+    } else if (view === 'phone Members') {
+      fireEvent.click(screen.getByRole('button', { name: 'Members' }));
+      back = within(screen.getByRole('region', { name: 'Members list' })).getByRole('button', { name: 'Close' });
+    } else if (view === 'phone switcher') {
+      fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+      back = within(screen.getByRole('dialog', { name: 'Find a channel' })).getByRole('combobox');
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '1 reply' }));
+      back = await screen.findByRole('button', { name: 'Close thread' });
+    }
+
+    vi.useFakeTimers();
+    socket.send(message(3));
+    events.send(state(7, 1, 2));
+    await act(() => vi.advanceTimersByTimeAsync(markInterval));
+    expect.soft(server.puts.map((mark) => mark.id)).toEqual([2]);
+    expect.soft(waitingNow().unread).toBe(true);
+    if (view === 'Search' || view === 'Run detail' || view === 'phone Channels') {
+      expect.soft(sidebar().queryByRole('img', { name: '1 unread' })).not.toBeNull();
+    }
+
+    if (view === 'phone switcher') {
+      fireEvent.keyDown(back, { key: 'Escape' });
+    } else {
+      fireEvent.click(back);
+    }
+    await act(() => vi.advanceTimersByTimeAsync(markInterval));
+    expect(server.puts.map((mark) => mark.id)).toEqual([2, 3]);
+    expect(waitingNow().unread).toBe(false);
+    expect(sidebar().queryByRole('img', { name: '1 unread' })).toBeNull();
+  });
+
+  it('keeps reading while the desktop Settings drawer covers part of the feed', async () => {
+    server.history = [message(1)];
+    const socket = await openChat();
+    await waitFor(() => { expect(server.puts.map((mark) => mark.id)).toEqual([1]); });
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeDefined();
+    vi.useFakeTimers();
+    socket.send(message(2));
+    await act(() => vi.advanceTimersByTimeAsync(markInterval));
+    expect(server.puts.map((mark) => mark.id)).toEqual([1, 2]);
+    expect(waitingNow().unread).toBe(false);
+  });
+
+  it('waits for a desktop dialog covering the whole feed to close', async () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'log' ? new DOMRect(200, 100, 400, 300) : new DOMRect();
+    });
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.getBoundingClientRect = () => new DOMRect(150, 50, 500, 400);
+    try {
+      server.history = [message(1)];
+      const socket = await openChat();
+      await waitFor(() => { expect(server.puts.map((mark) => mark.id)).toEqual([1]); });
+
+      vi.useFakeTimers();
+      await act(async () => {
+        document.body.append(dialog);
+        await Promise.resolve();
+      });
+      socket.send(message(2));
+      await act(() => vi.advanceTimersByTimeAsync(markInterval));
+      expect(server.puts.map((mark) => mark.id)).toEqual([1]);
+      expect(waitingNow().unread).toBe(true);
+
+      await act(async () => {
+        dialog.remove();
+        await Promise.resolve();
+      });
+      await act(() => vi.advanceTimersByTimeAsync(markInterval));
+      expect(server.puts.map((mark) => mark.id)).toEqual([1, 2]);
+      expect(waitingNow().unread).toBe(false);
+    } finally {
+      dialog.remove();
+      bounds.mockRestore();
+    }
+  });
+
+  it.each(['at the bottom', 'scrolled up'])('updates the unread count when a dialog slides over the feed while %s', async (position) => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'log' ? new DOMRect(200, 100, 400, 300) : new DOMRect();
+    });
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    let left = 210;
+    dialog.getBoundingClientRect = () => new DOMRect(left, 50, 500, 400);
+    try {
+      server.history = [message(1)];
+      const socket = await openChat();
+      await waitFor(() => { expect(server.puts.map((mark) => mark.id)).toEqual([1]); });
+      if (position === 'scrolled up') scrollTo(400);
+      vi.useFakeTimers();
+      await act(async () => { document.body.append(dialog); await Promise.resolve(); });
+      left = 190;
+      if (position === 'scrolled up') fireEvent.animationEnd(dialog);
+      socket.send(message(2));
+      await act(() => vi.advanceTimersByTimeAsync(markInterval));
+      expect(server.puts.map((mark) => mark.id)).toEqual([1]);
+      expect(sidebar().queryByRole('img', { name: '1 unread' })).not.toBeNull();
+      await act(async () => { dialog.remove(); await Promise.resolve(); });
+      await act(() => vi.advanceTimersByTimeAsync(markInterval));
+      if (position === 'scrolled up') {
+        expect(server.puts.map((mark) => mark.id)).toEqual([1]);
+        scrollTo(0);
+        await act(() => vi.advanceTimersByTimeAsync(markInterval));
+      }
+      expect(server.puts.map((mark) => mark.id)).toEqual([1, 2]);
+    } finally {
+      dialog.remove();
+      bounds.mockRestore();
+    }
+  });
+
+  it.each(['Search', 'a direct message', 'another channel'])('keeps a queued mark for a seen message after opening %s', async (view) => {
+    server.dms = true;
+    server.history = [message(1)];
+    const socket = await openChat();
+    await waitFor(() => { expect(server.puts.map((mark) => mark.id)).toEqual([1]); });
+    vi.useFakeTimers();
+    socket.send(message(2));
+    expect(server.puts.map((mark) => mark.id)).toEqual([1]);
+
+    if (view === 'Search') {
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    } else if (view === 'a direct message') {
+      const inbox = within(screen.getByRole('navigation', { name: 'Direct messages' }));
+      fireEvent.click(inbox.getByRole('button', { name: /^Grace/ }));
+    } else {
+      fireEvent.click(sidebar().getByRole('button', { name: 'ops' }));
+    }
+    socket.send(message(3));
+    await act(() => vi.advanceTimersByTimeAsync(markInterval));
+    if (view === 'another channel') {
+      const next = FakeSocket.all.filter((candidate) => candidate.url.includes('/v2/ws?')).at(-1);
+      expect(next).toBeDefined();
+      expect(next).not.toBe(socket);
+      next?.open();
+    }
+    expect(server.puts.map(({ channel, id }) => ({ channel, id }))).toEqual([
+      { channel: 'general', id: 1 }, { channel: 'general', id: 2 },
+    ]);
   });
 
   it('updates a non-open channel without another read, and a shared mark clears it', async () => {
@@ -995,7 +1184,7 @@ describe('read-state recovery and retained history', () => {
     await restore();
   });
   const props = () => ({ signedIn: true, channels, loaded: true, open: 'general' as string | null,
-    ready: true, newest: { id: 2, author: 3 }, atBottom: false, status: 'open' as const,
+    ready: true, newest: { id: 2, author: 3 }, atBottom: false, status: 'open' as const, feed: { shown: true, isShown: () => true, refresh: () => undefined },
     eventsLive: true, frames: noFrames, me: 2, onUnauthorized: vi.fn() });
 
   it.each([500, 0])('marks and clears badges after an initial read failure %i', async (status) => {

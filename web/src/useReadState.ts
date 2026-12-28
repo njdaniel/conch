@@ -58,6 +58,81 @@ const none: ReadonlyMap<string, number> = new Map();
 const idOf = (channels: readonly ChannelV0[], name: string | null): number | null =>
   name === null ? null : (channels.find((c) => c.name === name)?.id ?? null);
 
+const modalSelector = 'dialog[open], [aria-modal="true"]';
+
+// The feed stays mounted to keep its scroll position. Its owner says when
+// another view covers it, and the log can also be outside the viewport.
+export function useFeedVisibility() {
+  const feed = useRef<HTMLElement | null>(null);
+  const [shown, setShown] = useState(false);
+  const isShown = useCallback(() => {
+    const el = feed.current;
+    if (el === null || !el.isConnected || el.matches('[inert]') || el.closest('[hidden], [data-feed-covered]') !== null) return false;
+    if (document.fullscreenElement != null && !document.fullscreenElement.contains(el)) return false;
+    const log = el.querySelector('[role="log"]');
+    if (log === null || getComputedStyle(log).visibility === 'hidden') return false;
+    if (typeof IntersectionObserver !== 'function') return true;
+    const box = log.getBoundingClientRect();
+    const left = Math.max(box.left, 0);
+    const top = Math.max(box.top, 0);
+    const right = Math.min(box.right, window.innerWidth);
+    const bottom = Math.min(box.bottom, window.innerHeight);
+    if (left >= right || top >= bottom) return false;
+    // A backdrop dims the feed. Only a dialog that covers all of the visible
+    // log hides it here. The phone's replacement views report separately.
+    return ![...document.querySelectorAll(modalSelector)].some((modal) => {
+      if (modal.contains(log) || getComputedStyle(modal).visibility === 'hidden') return false;
+      const bounds = modal.getBoundingClientRect();
+      return bounds.left <= left && bounds.top <= top && bounds.right >= right && bounds.bottom >= bottom;
+    });
+  }, []);
+  const refresh = useCallback(() => { setShown(isShown()); }, [isShown]);
+  const ref = useCallback((el: HTMLElement | null) => {
+    if (el === null) return;
+    feed.current = el;
+    // Watch the wrappers that show or cover the feed, without watching posts.
+    const attributes = new MutationObserver(refresh);
+    for (let parent: HTMLElement | null = el; parent !== null; parent = parent.parentElement) {
+      attributes.observe(parent, { attributeFilter: ['hidden', 'inert', 'data-feed-covered', 'class'] });
+    }
+    const log = el.querySelector('[role="log"]');
+    const viewport = typeof IntersectionObserver === 'function' ? new IntersectionObserver(refresh) : null;
+    if (log !== null) viewport?.observe(log);
+    const modalSize = viewport !== null && typeof ResizeObserver === 'function' ? new ResizeObserver(refresh) : null;
+    const watchModals = () => {
+      modalSize?.disconnect();
+      if (modalSize !== null) for (const modal of document.querySelectorAll(modalSelector)) modalSize.observe(modal);
+      refresh();
+    };
+    const isModal = (node: Node) => node instanceof Element && (node.matches(modalSelector) || node.querySelector(modalSelector) !== null);
+    const modals = viewport === null ? null : new MutationObserver((records) => {
+      if (records.some((change) => change.type === 'attributes'
+        ? change.attributeName === 'aria-modal' || (change.target instanceof HTMLDialogElement && change.attributeName === 'open') || isModal(change.target)
+        : [...change.addedNodes, ...change.removedNodes].some(isModal))) watchModals();
+    });
+    modals?.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-modal', 'open', 'hidden'] });
+    // A sliding dialog can cover the log without changing either box's size.
+    const onAnimationEnd = (event: AnimationEvent) => {
+      if (event.target instanceof Element && event.target.matches(modalSelector)) refresh();
+    };
+    if (viewport !== null) document.addEventListener('animationend', onAnimationEnd);
+    document.addEventListener('fullscreenchange', refresh);
+    // Publish after the commit, as the observers do.
+    queueMicrotask(() => { if (feed.current === el) watchModals(); });
+    return () => {
+      feed.current = null;
+      attributes.disconnect();
+      viewport?.disconnect();
+      modalSize?.disconnect();
+      modals?.disconnect();
+      document.removeEventListener('animationend', onAnimationEnd);
+      document.removeEventListener('fullscreenchange', refresh);
+      queueMicrotask(refresh);
+    };
+  }, [refresh]);
+  return { ref, shown, isShown, refresh };
+}
+
 export function useReadState({
   signedIn,
   channels,
@@ -66,6 +141,7 @@ export function useReadState({
   ready,
   newest,
   atBottom,
+  feed,
   status,
   eventsLive,
   frames,
@@ -85,6 +161,7 @@ export function useReadState({
   readonly newest: Newest | null;
   // Whether the reader is at the newest message of the open channel.
   readonly atBottom: boolean;
+  readonly feed: { readonly shown: boolean; readonly isShown: () => boolean; readonly refresh: () => void };
   readonly status: LiveStatus;
   readonly eventsLive: boolean;
   readonly frames: readonly Frame[];
@@ -103,10 +180,13 @@ export function useReadState({
 }): { readonly counts: ReadonlyMap<string, number>; readonly openingMark: number | null } {
   const [counts, setCounts] = useState<ReadonlyMap<number, number>>(new Map());
   const openId = idOf(channels, open);
-  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
-  // Reading means the newest message is on screen: at the bottom, in a tab that
-  // can be seen.
-  const reading = !paused && atBottom && visible;
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  // The subscription wakes the mark effect when the feed comes back. Check
+  // the committed feed as well when a post and a view change arrive together.
+  const reading = !paused && atBottom && feed.shown && visible;
+  const isReading = () => !paused && atBottom && feed.isShown() && document.visibilityState === 'visible';
+  const refreshFeed = feed.refresh;
+  const connected = status === 'open' || (openId === null && eventsLive);
 
   const marks = useRef(newMarks());
   // Freeze the mark for this visit before sending any read of the open history.
@@ -123,8 +203,8 @@ export function useReadState({
   // Moved on at sign-out: an answer to a question asked before is dropped.
   const epoch = useRef(0);
   // What the callbacks below read, as of the last render.
-  const latest = useRef({ channels, open: openId, ready, reading, newest, connected: status === 'open', onUnauthorized, onMissing, paused });
-  latest.current = { channels, open: openId, ready, reading, newest, connected: status === 'open', onUnauthorized, onMissing, paused };
+  const latest = useRef({ channels, open: openId, ready, isReading, newest, connected, onUnauthorized, onMissing, paused });
+  latest.current = { channels, open: openId, ready, isReading, newest, connected, onUnauthorized, onMissing, paused };
   useEffect(() => {
     if (!paused) return;
     for (const timer of marks.current.timers.values()) window.clearTimeout(timer);
@@ -166,7 +246,7 @@ export function useReadState({
         setOpening((previous) => ({ ...previous, settled: true }));
         return;
       }
-      const { channels: known, open: current, ready: held, reading: now, paused: hidden } = latest.current;
+      const { channels: known, open: current, ready: held, isReading: now, paused: hidden } = latest.current;
       const ids = new Set(known.map((c) => c.id));
       for (const state of result.value) {
         if (ids.has(state.channel_id)) marks.current.acked.set(state.channel_id, Math.max(marks.current.acked.get(state.channel_id) ?? 0, state.last_read_id));
@@ -185,7 +265,7 @@ export function useReadState({
       }
       // The server counted before it had our mark: what is on screen and
       // already marked is not unread.
-      if (current !== null && now && (marks.current.marked.get(current) ?? 0) > 0) next.delete(current);
+      if (current !== null && now() && (marks.current.marked.get(current) ?? 0) > 0) next.delete(current);
       // A channel just opened, whose newest message is not yet known, is about
       // to be read: its count is dropped while its history loads, so that it
       // does not flicker. The trade-off: if it turns out not to be read (the
@@ -260,10 +340,10 @@ export function useReadState({
           return;
         }
         m.acked.set(channel, Math.max(m.acked.get(channel) ?? 0, result.value.last_read_id));
-        const { open: current, reading: now, newest: head } = latest.current;
+        const { open: current, isReading: now, newest: head } = latest.current;
         // A newer message is on screen and its mark is on the way: this count is
         // already out of date.
-        if (channel === current && now && (head?.id ?? 0) > result.value.last_read_id) return;
+        if (channel === current && now() && (head?.id ?? 0) > result.value.last_read_id) return;
         if ((m.changed.get(channel) ?? 0) > version) return;
         setCount(channel, result.value.unread);
       });
@@ -289,14 +369,14 @@ export function useReadState({
       m.acked.set(id, mark);
       if (id === openId) setOpening((previous) => previous.channel === openId && previous.mark === null && previous.settled
         ? { channel: openId, mark, settled: true } : previous);
-      setCount(id, id === openId && (!ready || reading) ? 0 : unread);
+      setCount(id, id === openId && (!ready || latest.current.isReading()) ? 0 : unread);
     }
   }, [signedIn, loaded, channels, frames, openId, ready, reading, setCount]);
 
   // Whether the tab can be seen.
   useEffect(() => {
     const onChange = () => {
-      setVisible(document.visibilityState !== 'hidden');
+      setVisible(document.visibilityState === 'visible');
     };
     document.addEventListener('visibilitychange', onChange);
     return () => {
@@ -343,42 +423,38 @@ export function useReadState({
     const before = seen.current;
     seen.current = { channel: openId, id: newestId };
     if (before === null || before.channel !== openId || newestId <= before.id) return;
-    if (eventsLive || newestId <= (marks.current.acked.get(openId) ?? 0) || reading || newestAuthor === me || off.current) return;
+    if (eventsLive || newestId <= (marks.current.acked.get(openId) ?? 0) || latest.current.isReading() || newestAuthor === me || off.current) return;
     setCounts((prev) => new Map(prev).set(openId, Math.min((prev.get(openId) ?? 0) + 1, cap)));
   }, [signedIn, openId, ready, newestId, newestAuthor, eventsLive, reading, me]);
 
   // The mark moves to the newest message shown: when a channel is opened, when
   // a message arrives at the bottom, and when the newest comes back into view.
   useEffect(() => {
-    if (!signedIn || openId === null || !opening.settled || !ready || !reading || off.current) return;
-    setCount(openId, 0);
+    if (!signedIn || paused || off.current) return;
     const m = marks.current;
-    if (newestId <= (m.marked.get(openId) ?? 0)) return;
+    const readingNow = latest.current.isReading();
+    // A post can arrive after a dialog covers the log and before its slide ends.
+    if (reading && !readingNow) refreshFeed();
+    if (openId !== null && opening.settled && ready && readingNow) {
+      setCount(openId, 0);
+      if (newestId > (m.marked.get(openId) ?? 0) && newestId > (m.pending.get(openId) ?? 0)) m.pending.set(openId, newestId);
+    }
     // Not while the socket is down: the server may be out of reach, and a mark
     // lost then would be taken for made. It is held, and sent on reconnect.
-    if (status !== 'open') {
-      m.pending.set(openId, newestId);
-      return;
-    }
-    const now = Date.now();
-    const last = m.markedAt.get(openId);
-    if (last === undefined || now - last >= markInterval) {
-      send(openId, newestId);
-      return;
-    }
-    // Too soon: the newest id wins when the interval is over.
-    m.pending.set(openId, newestId);
-    if (m.timers.has(openId)) return;
-    const channel = openId;
-    m.timers.set(
-      channel,
-      window.setTimeout(() => {
+    if (!connected) return;
+    // A pending id was already seen. Hiding the feed or selecting another
+    // channel can stop new marks, but the earlier one still goes out.
+    for (const [channel, id] of m.pending) {
+      if (m.timers.has(channel)) continue;
+      const wait = (m.markedAt.get(channel) ?? 0) + markInterval - Date.now();
+      if (wait <= 0) send(channel, id);
+      else m.timers.set(channel, window.setTimeout(() => {
         m.timers.delete(channel);
-        const id = m.pending.get(channel) ?? 0;
-        if (!off.current && !latest.current.paused && latest.current.connected && id > (m.marked.get(channel) ?? 0)) send(channel, id);
-      }, last + markInterval - now),
-    );
-  }, [signedIn, openId, opening.settled, ready, reading, newestId, status, send, setCount]);
+        const pending = m.pending.get(channel) ?? 0;
+        if (!off.current && !latest.current.paused && latest.current.connected && pending > (m.marked.get(channel) ?? 0)) send(channel, pending);
+      }, wait));
+    }
+  }, [signedIn, openId, opening.settled, ready, reading, newestId, connected, paused, send, setCount, refreshFeed]);
 
   // The counts by name, as the list shows them, from the names it holds now.
   const byName = useMemo(() => {

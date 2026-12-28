@@ -73,7 +73,7 @@ import { usePush } from './usePush';
 import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import { SearchPanel } from './SearchPanel';
-import { useReadState } from './useReadState';
+import { useFeedVisibility, useReadState } from './useReadState';
 import { useFrames } from './useFrames';
 import { useChannelRefresh } from './useChannelRefresh';
 import { MembersPanel } from './agents/MembersPanel';
@@ -250,7 +250,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // person: a guest by its attribution, never by the text of its handle.
   const visit = principal === null ? null : visitOf(principal);
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
-  const showingDm = (dm?.inbox.state.selected ?? null) !== null;
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
   // sends the page back to sign-in.
@@ -861,15 +860,18 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [channelId, historyMessages, removedMessages]);
   const headId = held === null ? 0 : lastId(held);
   const head = held?.byId.get(headId);
+  const feed = useFeedVisibility();
+  const feedReplaced = searchOpen || agents.state.detail !== null;
   const { counts: unread, openingMark } = useReadState({
     signedIn,
     channels: channels.channels,
     loaded: channels.loaded,
     open: channelId === null ? null : selected,
-    paused: previewing || showingDm,
+    paused: previewing,
     ready: held?.history === 'ready',
     newest: head === undefined ? null : { id: head.id, author: head.author_id },
     atBottom: bottom.channel === channelId ? bottom.atBottom : true,
+    feed,
     status: live.status,
     eventsLive: agents.state.link === 'live',
     frames,
@@ -882,7 +884,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // does nothing, and a notification click cannot open a DM during sign-out.
   const signingOut = useRef(false);
   const notifications = useNotifications({
-    openChannel: previewing || showingDm ? null : channelId,
+    openChannel: feed.shown && !previewing ? channelId : null,
     signedIn,
     origin,
     principal: principal === null ? null : { id: principal.id, name: shownName },
@@ -2029,7 +2031,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           channels={channels}
           unread={unread}
           decisions={decisionCounts}
-          feedShown={!searchOpen && agents.state.detail === null && held?.history === 'ready' && held.byId.size > 0}
+          feedShown={feed.shown && held?.history === 'ready' && held.byId.size > 0}
           directoryTick={directory.tick + permissionsTick}
           {...(auth.principal.kind === 'human' && visit === null
             ? {
@@ -2389,8 +2391,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   />
                 )}
                 {linkNotice === '' ? null : <p role="status">{linkNotice}</p>}
-                <div className="conversation-body" hidden={agents.state.detail !== null || searchOpen}>
+                <div className="conversation-body" hidden={feedReplaced}>
               <Conversation
+                feedRef={feed.ref}
                 highlightedId={highlightedId}
                 highlightRequest={highlightRequest}
                 key={channelId}
