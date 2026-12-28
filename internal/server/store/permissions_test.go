@@ -55,11 +55,13 @@ var (
 		schema.PermUseCamera:            schema.PermUseVoice,
 		schema.PermCreateTemporaryRooms: schema.PermUseVoice,
 	}
-	// designPresets are the member cells each preset turns on (§6).
+	// designPresets are the member cells each preset turns on: those of the
+	// profile it chooses (D-B6-2; the table of ADR-014 amendment B6-B).
+	// Neither writes create_temporary_rooms (D-B3-7).
 	designPresets = map[schema.PermissionPreset][]schema.Permission{
 		// Both presets keep the camera (issue #1361).
 		schema.PresetPersonal: {schema.PermUseVoice, schema.PermShareScreen, schema.PermUseCamera},
-		schema.PresetGroup: {schema.PermCreatePublicChannels, schema.PermCreatePrivateChannels, schema.PermMakeMemberLinks,
+		schema.PresetGroup: {schema.PermCreatePublicChannels, schema.PermMakeMemberLinks,
 			schema.PermSeeMemberDirectory, schema.PermUseVoice, schema.PermShareScreen, schema.PermUseCamera},
 	}
 )
@@ -590,8 +592,8 @@ func TestPermissionsRead(t *testing.T) {
 		t.Errorf("preset = %q, want none (create_public_channels is off)", doc.Preset)
 	}
 	f.setRows(nil)
-	if doc, err := f.s.Permissions(f.ctx); err != nil || doc.Preset != schema.PresetGroup {
-		t.Errorf("defaults' preset = %q, %v; want group", doc.Preset, err)
+	if doc, err := f.s.Permissions(f.ctx); err != nil || doc.Preset != "" {
+		t.Errorf("defaults' preset = %q, %v; want none (group turns create_private_channels off)", doc.Preset, err)
 	}
 
 	// Mutating an answer leaves the catalog and the next answer alone.
@@ -609,12 +611,19 @@ func TestPermissionsRead(t *testing.T) {
 	if err != nil || again[0] != schema.PermCreatePublicChannels {
 		t.Errorf("owner effective after a caller's edit = %v, %v", again, err)
 	}
-	if doc, err := f.s.Permissions(f.ctx); err != nil || doc.Rows[0].Permission != schema.PermCreatePublicChannels {
-		t.Errorf("rows after a caller's edit = %+v, %v", doc.Rows, err)
+	fresh, err := f.s.Permissions(f.ctx)
+	if err != nil || fresh.Rows[0].Permission != schema.PermCreatePublicChannels {
+		t.Errorf("rows after a caller's edit = %+v, %v", fresh.Rows, err)
 	}
-	if !reflect.DeepEqual(designPresets[schema.PresetPersonal], schema.PresetMemberPermissions[schema.PresetPersonal]) ||
-		!reflect.DeepEqual(designPresets[schema.PresetGroup], schema.PresetMemberPermissions[schema.PresetGroup]) {
-		t.Errorf("schema.PresetMemberPermissions = %v, want the design's %v", schema.PresetMemberPermissions, designPresets)
+	var stated []schema.PermissionPreset
+	for _, p := range fresh.Presets {
+		stated = append(stated, p.Preset)
+		if !slices.Equal(p.Member, designPresets[p.Preset]) {
+			t.Errorf("preset %s is said to leave members %v, want the design's %v", p.Preset, p.Member, designPresets[p.Preset])
+		}
+	}
+	if !slices.Equal(stated, []schema.PermissionPreset{schema.PresetPersonal, schema.PresetGroup}) {
+		t.Errorf("presets = %v, want personal and group", stated)
 	}
 }
 
@@ -1311,8 +1320,8 @@ func TestPermissionsMigrationNewDatabase(t *testing.T) {
 		t.Errorf("a new database has %d settings, want none", n)
 	}
 	doc, err := s.Permissions(context.Background())
-	if err != nil || doc.Revision != 1 || doc.Preset != schema.PresetGroup || !doc.UpdatedAt.IsZero() {
-		t.Errorf("a new database's document = %+v, %v; want revision 1, the group preset, never changed", doc, err)
+	if err != nil || doc.Revision != 1 || doc.Preset != "" || !doc.UpdatedAt.IsZero() {
+		t.Errorf("a new database's document = %+v, %v; want revision 1, no preset, never changed", doc, err)
 	}
 }
 

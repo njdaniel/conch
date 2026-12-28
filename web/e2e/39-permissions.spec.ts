@@ -93,19 +93,35 @@ test('A1019 at 1440×900 the owner applies Personal, then Group, from the preset
     await expect(region.getByRole('checkbox', { name: 'Create public channels, Members' })).not.toBeChecked();
     await expect(region.getByRole('region', { name: 'Personal preset' })).toContainText('the members’ column matches this');
 
+    await expect(region.getByRole('button', { name: 'Use Personal preset' })).toBeDisabled();
+
     // Group chooses Community (D-B6-2): members make public channels and
-    // links but not private channels, which no preset's column equals.
+    // links but not private channels. The card says what it changes before,
+    // and once applied it says so and offers nothing (#3466).
+    const card = region.getByRole('region', { name: 'Group preset' });
+    await expect(card).toContainText('Would turn on: Create public channels, Bring new people in, See the member directory.');
+    await expect(card).toContainText('Would change: Channels one member creates in all, from none allowed to 10.');
     await region.getByRole('button', { name: 'Use Group preset' }).click();
     await region.getByRole('button', { name: 'Save changes' }).click();
     await expect(region.getByText('Applied Group server.')).toBeVisible();
     const group = await read(world);
-    expect(group.preset ?? '').toBe('');
+    expect(group.preset).toBe('group');
     expect(group.profile).toBe('community');
     expect(group.limits?.find((l) => l.limit === 'channels_per_member')?.value).toBe(10);
     await expect(region.getByRole('region', { name: 'Member profile' })).toContainText('Member profile: Community');
+    await expect(card).toContainText('the members’ column matches this');
+    await expect(card).not.toContainText('Would');
+    await expect(region.getByRole('button', { name: 'Use Group preset' })).toBeDisabled();
     await expect(region.getByRole('checkbox', { name: 'Create public channels, Members' })).toBeChecked();
     await expect(region.getByRole('checkbox', { name: 'Create private channels, Members' })).not.toBeChecked();
     await expect(region.getByRole('checkbox', { name: 'Bring new people in, Members' })).toBeChecked();
+    // Private channels turned back on by hand: no preset matches, and the
+    // card says it would turn them off again.
+    const by = await call(world, world.tokens.operator, 'PUT', '/v1/permissions', { revision: group.revision, changes: [{ permission: 'create_private_channels', role: 'member', granted: true }] });
+    expect(by.status).toBe(200);
+    expect((await read(world)).preset ?? '').toBe('');
+    await expect(card).toContainText('Would turn off: Create private channels.');
+    await expect(region.getByRole('button', { name: 'Use Group preset' })).toBeEnabled();
     await expectFits(page, '1440×900: Roles and permissions');
   } finally {
     await restore(world, before);

@@ -171,10 +171,10 @@ func TestPermissionsSetupRoute(t *testing.T) {
 			if resp.SetupChoice != tt.choice {
 				t.Errorf("answer setup_choice = %q, want %s", resp.SetupChoice, tt.choice)
 			}
-			// Open stores the Community profile, which no preset equals;
-			// restricted the Private profile, the personal preset's column
+			// Open stores the Community profile, the group preset's column;
+			// restricted the Private profile, the personal preset's
 			// (D-B6-2).
-			wantPreset, wantProfile := schema.PermissionPreset(""), schema.ProfileCommunity
+			wantPreset, wantProfile := schema.PresetGroup, schema.ProfileCommunity
 			if tt.choice == schema.SetupChoiceRestricted {
 				wantPreset, wantProfile = schema.PresetPersonal, schema.ProfilePrivate
 			}
