@@ -4,7 +4,7 @@
 // name, whether one process can be and publish in several rooms (issue #3392),
 // whether sound ever crosses from one room to another (issue #3400), and how
 // fast somebody is cut off from a room and whether they can come back (issue
-// #3402).
+// #3402). The cutoff results are in e2e/sdkprobe/README.md.
 //
 // It starts the pinned livekit/livekit-server image in Docker (the image and
 // settings e2e/voice uses: localhost only, automatic room creation off; and no
@@ -58,7 +58,8 @@
 // (voice/conch-voice/examples/support/marker.rs). Coded tracks are sent at 64
 // kbit/s; the SDK's default is 48, at which Opus distorts the signal now and
 // then (CODED_BITRATE in room_probe.rs). The two also use a LiveKit of their own
-// that can be reached only through a relay in this program. The relay loses
+// that is meant to be reached only through a relay in this program; since
+// LiveKit 1.14 some media goes around it (README.md). The relay loses
 // packets when it is asked to, and counts what LiveKit sends to each client.
 // That count does not depend on the client. Which track a stream is, and so
 // which room it belongs to, only the clients say (relay.go, server.go). This
@@ -114,6 +115,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/njdaniel/conch/e2e/internal/lkit"
 	"github.com/njdaniel/conch/internal/server/livekit"
 )
 
@@ -416,10 +418,10 @@ func (r *run) serve(set settings) error {
 	}
 	how := fmt.Sprintf("signalling on 127.0.0.1 only; %d repetitions", r.reps)
 	if set.relayed {
-		how = "on Docker's bridge with no port published; media only through this program's relay"
+		how = "on Docker's bridge with no port published; media through this program's relay"
 	}
 	how += "; " + set.onOff()
-	r.say("LiveKit %s is up, %s; join tokens live %s", livekitVersion, how, tokenLifetime)
+	r.say("LiveKit %s is up, %s; join tokens live %s", lkit.ImageVersion(), how, tokenLifetime)
 	return nil
 }
 
