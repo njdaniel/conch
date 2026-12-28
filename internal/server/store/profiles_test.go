@@ -160,7 +160,7 @@ func TestProfileMigrationSourceIsLiteral(t *testing.T) {
 	}
 	banned := map[string]bool{
 		"Permissions": true, "Default": true, "Fixed": true, "Requires": true, "OperatorOnly": true,
-		"PresetMemberPermissions": true, "Vocabularies": true, "MemberProfiles": true,
+		"Vocabularies": true, "presets": true, "matchedPreset": true, "MemberProfiles": true,
 		"permissionDoc": true, "readPermissionDocTx": true, "principalHolds": true, "presetCells": true,
 		"permissionsDocumentTx": true, "permittedTx": true, "cellChanges": true, "readLimitTx": true,
 	}

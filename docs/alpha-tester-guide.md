@@ -216,8 +216,8 @@ On a phone, keep the Conch page open on the screen while you watch.
 
 You can turn on a camera in a channel's voice, and the others in the voice can see it.
 
-**The camera is off for everyone but the owner until the owner turns it on.** If you
-are in voice and see no **Camera** button, your server has not turned it on for you.
+**Some servers have the camera turned off for members.** If you are in voice and see no
+**Camera** button, your server has not turned it on for you.
 **Voice options** then says **Camera is off for you on this server.** Ask the person
 running the server. It is meant for one-to-one calls and small groups: up to 9 cameras at
 once.
@@ -360,8 +360,8 @@ recover them from. Keep anything you need somewhere else.
   (`conch`) can say who has a camera on, and an operator can turn one off with it, but
   it cannot send or show one. Use the browser or test channel cameras in
   the [Android preview](mobile/android-install.md).
-- **The camera is off until the owner turns it on**, and how many cameras a server can
-  carry has not been measured. A call with many cameras may stutter.
+- **The camera can be off on your server** until the owner turns it on, and how many
+  cameras a server can carry has not been measured. A call with many cameras may stutter.
 - **Not every browser can share, or share sound.** See the tables in sections 6 and 9.
 - **A private window forgets your sign-in.** Use your name and password to return. See
   section 3.

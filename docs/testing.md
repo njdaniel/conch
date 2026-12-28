@@ -110,7 +110,7 @@ The roles are the ones the server has (`docs/design/admin-roles.md`,
 member; agent. Three more rows are standings, not roles: a member with a cell
 or a brake off, a member removed or banned (from a channel, or disabled), and
 a member of another group. The last row is the guest. The permissions document
-has twelve permissions, each with a member cell and an operator cell, and a
+has thirteen permissions, each with a member cell and an operator cell, and a
 person's brake (`voice_allowed`, `may_invite`) can take one away. The actions
 are the columns. Where a role has no standing in an action, the cell says
 `n/a`.
@@ -247,7 +247,7 @@ browser test of their own. The browser voice specs use plain members.
 | `W24` | `24-channel-managers`: C793 an operator delegates a channel; its manager adds, removes and renames while members see only their standing | a manager adds, removes and renames; a plain member has no form and no row menu |
 | `W24b` | `24-channel-managers`: C1670 a manager who is not an operator is not offered Make private, Make default or Archive, and the server refuses each | the manager's menu is exactly Rename channel…, Set topic, Leave channel, Favorite; `PUT /v1/channels/{id}/settings` for private, default and archived, sent from its page, is 403 `forbidden` |
 | `W38b` | `38-admin-console`: A1018 a member sees one line of what they may do and no console | no console, no Joining, no Server (no console is offered; it does not name the permissions document) |
-| `W39a` | `39-permissions`: A1019 the owner applies Personal, then Group, from the preset cards | the owner writes the document; the server has the preset |
+| `W39a` | `39-permissions`: A1019 the owner applies Personal, then Group, from the preset cards | the owner writes the document; the server has the profile each preset chooses |
 | `W39b` | `39-permissions`: A1019 the owner turns Act as members off for operators, sees what operators issued, and revokes one | an operator with the cell on issues a credential to another; the owner turns it off and revokes it |
 | `W39c` | `39-permissions`: A1668 a member with channel creation off is offered no way to make that channel, and the server refuses a direct call | `create_public_channels` off: no choice of visibility; both off: no New channel anywhere; `POST /v1/channels` from the page is 403 `permission_denied`; the cells are restored and read back |
 | `W40` | `40-channel-privacy`: P1183 an operator makes a channel private and public from its menu, and a member sees the lock live | an operator changes visibility; a member sees the lock |
