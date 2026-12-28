@@ -20,7 +20,7 @@ import {
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, readState, reply } from './api';
-import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
+import { busyHistoryBody, busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
 import { call, loadWorld, ok, principalId, type World } from './world';
 import { dockerAvailable, startVoiceWorld, type Member as VoiceMember, type VoiceWorld } from './voice-world';
 import { enter, inbound, joinVoice, leaveVoice, type Someone } from './people';
@@ -4348,4 +4348,149 @@ test.describe('P3127 the desktop app banner and joining voice', () => {
       await a.close();
     }
   });
+});
+
+test.describe('P3506 chat layout through voice and channel access changes', () => {
+  let vw: VoiceWorld;
+  let local: World;
+  let stopWorld: (() => void) | undefined;
+  const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
+
+  test.beforeAll(async ({ }, info) => {
+    if (!dockerAvailable()) {
+      if (process.env['CI'] !== undefined) throw new Error('the voice and alert layout tests need Docker for LiveKit');
+      info.skip(true, 'Docker is not available; the voice and alert layout tests need LiveKit');
+      return;
+    }
+    const world = loadWorld();
+    vw = await startVoiceWorld(world);
+    stopWorld = vw.stop;
+    local = { ...world, origin: vw.origin, appUrl: vw.appUrl, tokens: { ...world.tokens, operator: vw.operator } };
+    await seedBusyHistory(local, vw.channel, vw.alice);
+  });
+
+  test.afterAll(() => { stopWorld?.(); });
+
+  for (const [width, height] of [[1440, 900], [1280, 720]] as const) {
+    test(`at ${String(width)}×${String(height)} joining and leaving voice keeps the chat and reading position steady`, async ({ browser }) => {
+      const member = await vw.addMember(`reader-${String(width)}`);
+      const reader = await enter(browser, vw, member, { context: { viewport: { width, height } } });
+      try {
+        const { page } = reader;
+        const log = messages(page);
+        const newest = log.getByText(busyHistoryBody(busyHistoryCount), { exact: true });
+        await expect(newest).toBeInViewport();
+        await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+        const tops = async () => ({
+          header: (await boxOf(page.locator('.conv-head'), 'the chat header')).y,
+          log: (await boxOf(log, 'the log')).y,
+        });
+        const before = await tops();
+        const centre = await boxOf(page.locator('.centre'), 'the chat column');
+        expect(Math.abs(before.header - centre.y), 'no gap above chat while out of voice').toBeLessThanOrEqual(1);
+        const expectStill = async (when: string) => {
+          const now = await tops();
+          for (const part of ['header', 'log'] as const) {
+            expect.soft(Math.abs(now[part] - before[part]), `${part} ${when}`).toBeLessThanOrEqual(1);
+          }
+        };
+
+        const logHeight = await log.evaluate((el) => el.clientHeight);
+        await joinVoice(reader, 'Join voice');
+        await expectStill('in voice');
+        expect(await log.evaluate((el) => el.clientHeight), 'the dock changes the available log height').not.toBe(logHeight);
+        await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+        await expect(newest).toBeInViewport();
+        await leaveVoice(reader);
+        await expectStill('after leaving');
+        await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+        await expect(newest).toBeInViewport();
+
+        await log.evaluate((el) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2); });
+        await expect(page.getByRole('button', { name: /^Jump to latest/ })).toBeVisible();
+        const scrollTop = () => log.evaluate((el) => el.scrollTop);
+        const earlier = await scrollTop();
+        expect(earlier).toBeGreaterThan(1);
+        await joinVoice(reader, 'Join voice');
+        await expectStill('in voice while reading earlier messages');
+        expect(Math.abs(await scrollTop() - earlier)).toBeLessThanOrEqual(1);
+        await leaveVoice(reader);
+        await expectStill('after leaving while reading earlier messages');
+        expect(Math.abs(await scrollTop() - earlier)).toBeLessThanOrEqual(1);
+      } finally {
+        await reader.close();
+      }
+    });
+  }
+
+  for (const watching of [false, true]) {
+    test(`the phone shows the lost-access alert above the composer ${watching ? 'while watching a share' : 'without a share'}`, async ({ browser }) => {
+      const suffix = watching ? 'share' : 'chat';
+      const longChannel = `z-confidentialplanningdocumentsandquarterlyreviewnotes-${suffix}`;
+      const shortChannel = `z-notes-${suffix}`;
+      for (const channel of [longChannel, shortChannel]) await makeChannel(local, channel);
+      const sharer = watching ? await enter(browser, vw, vw.alice) : null;
+      try {
+        if (sharer !== null) {
+          await joinVoice(sharer, 'Join voice');
+          await voice(sharer.page).getByRole('button', { name: 'Share screen', exact: true }).click();
+          await expect(voice(sharer.page).getByText(/You are sharing your screen/)).toBeVisible({ timeout: 30_000 });
+        }
+        for (const [[size, context], textSize] of [[phoneSizes[2], '100%'], [phoneSizes[1], '100%'], [phoneSizes[0], '100%'], [phoneSizes[2], '200%']] as const) {
+          const channel = textSize === '200%' ? shortChannel : longChannel;
+          const member = await vw.addMember(`phone-${suffix}-${String(context.viewport.width)}-${textSize === '200%' ? 'large' : 'normal'}`);
+          await memberOf(local, channel, member.id, true);
+          const reader = await enter(browser, vw, member, { context });
+          try {
+            const { page } = reader;
+            if (watching) {
+              await joinVoice(reader, 'Watch only');
+              await page.getByRole('button', { name: 'Watch stream', exact: true }).click();
+              await expect.poll(async () => (await inbound(page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
+            }
+            // Keep watching voice-room while losing access to a different chat.
+            await openChannel(page, channel);
+            if (textSize === '200%') {
+              await page.evaluate(() => {
+                document.documentElement.style.fontSize = '200%';
+                document.body.style.fontSize = '30px';
+              });
+              await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+            }
+            await memberOf(local, channel, member.id, false);
+            const alert = page.getByRole('alert').filter({ hasText: `You no longer have access to #${channel}` });
+            await expect(alert).toBeVisible();
+            await expect(page.locator('.composer textarea')).toHaveAttribute('placeholder', `Message #${vw.channel}`);
+            await expect(page.getByRole('region', { name: 'Shared screen' })).toHaveCount(watching ? 1 : 0);
+
+            const where = `${size}, ${textSize} text`;
+            const alertBox = await boxOf(alert, 'the lost-access alert');
+            const composer = await boxOf(page.locator('.composer'), 'the composer');
+            expect.soft(alertBox.y + alertBox.height, `${where}: the alert ends above the composer`).toBeLessThanOrEqual(composer.y + 1);
+            await expect.soft(alert, `${where}: the entire alert fits in the window`).toBeInViewport({ ratio: 1 });
+            const text = await alert.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const lines = [...range.getClientRects()];
+              return {
+                rows: new Set(lines.map((line) => line.top)).size,
+                fits: lines.every((line) => line.left >= rect.left && line.right <= rect.right),
+                reached: lines.every((line) => el.contains(document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2))),
+                scroll: [window.scrollY, el.closest('.centre')?.scrollTop],
+              };
+            });
+            expect.soft(text.rows, `${where}: the alert text wraps`).toBeGreaterThan(1);
+            expect.soft(text.fits, `${where}: the text stays inside the alert`).toBe(true);
+            expect.soft(text.reached, `${where}: the text is uncovered`).toBe(true);
+            expect.soft(text.scroll, `${where}: no scrolling to see the alert`).toEqual([0, 0]);
+          } finally {
+            await reader.close();
+          }
+        }
+      } finally {
+        await sharer?.close();
+      }
+    });
+  }
 });
