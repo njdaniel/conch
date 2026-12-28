@@ -25,24 +25,37 @@
 mod support;
 
 use std::collections::VecDeque;
+use std::io::{PipeWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use conch_voice::managed::Version;
+use conch_voice::cli::Environment;
+use conch_voice::livekit::ShareAudioOwner;
+use conch_voice::managed::{self, Devices, Host, KeySource, Version, Watchdog};
 use conch_voice::sdk::DisconnectReason;
+use conch_voice::secrets::Scrubber;
+use conch_voice::session::Input;
+use conch_voice::share_capture::ShareSource;
 use conch_voice_api::{
-    VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_LEAVE_EXIT_MS, VOICE_CONTROL_OWNER_LOSS_EXIT_MS,
-    VoiceControlCommand, VoiceControlCommandKind, VoiceControlErrorCode, VoiceControlEvent,
-    VoiceControlHelloV1, VoiceControlPhase, VoiceControlReason, VoiceControlStateV1, parse_command,
-    parse_command_v2, parse_event, parse_event_v2, parse_event_v3,
+    Secret, VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_LEAVE_EXIT_MS,
+    VOICE_CONTROL_OWNER_LOSS_EXIT_MS, VoiceControlBlock, VoiceControlCommand,
+    VoiceControlCommandKind, VoiceControlErrorCode, VoiceControlEvent, VoiceControlEventV2,
+    VoiceControlHelloV1, VoiceControlPhase, VoiceControlReason, VoiceControlStateV1,
+    VoiceControlStateV2, parse_command, parse_command_v2, parse_event, parse_event_v2,
+    parse_event_v3,
 };
+use conch_voice_audio::{CountingSink, Frame, MicRead, MicSource};
+use conch_voice_control::{DEFAULT_OPEN_HANG_MS, Key, KeyAction, KeyEvent};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
+use tokio::time::advance;
 
-use support::fake::Call;
+use support::fake::{Call, FakeSdk};
 use support::managed::{KEYS_TOML, Login, ManagedRig, ManagedSetup, World, level_of};
-use support::stub::{Reply, Stub, whoami};
+use support::stub::{FAKE_LOGIN, OWN_PRINCIPAL, Reply, Stub, whoami};
 
 /// `pkg/schema/testdata/voice-control`, read in place.
 fn fixtures() -> PathBuf {
@@ -3013,6 +3026,486 @@ async fn the_tries_at_a_microphone_back_off_and_stop_on_leave() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(rig.mic_opened(), opened, "nothing is tried after leaving");
     assert!(world.mic_names().iter().all(Option::is_none));
+}
+
+struct Stream {
+    name: Option<String>,
+    read: MicRead,
+    reads: usize,
+}
+
+struct FrameSource {
+    streams: Arc<Mutex<Vec<Stream>>>,
+    index: usize,
+    loud: Arc<AtomicBool>,
+}
+
+impl MicSource for FrameSource {
+    fn read(&mut self, frame: &mut Frame) -> MicRead {
+        let mut streams = self.streams.lock().unwrap();
+        let stream = &mut streams[self.index];
+        stream.reads += 1;
+        if stream.read == MicRead::Ready {
+            frame.fill(if self.loud.load(Ordering::Relaxed) {
+                0.25
+            } else {
+                0.0
+            });
+        }
+        stream.read
+    }
+}
+
+/// Runs the managed helper on paused Tokio time. The fake can deliver silence, sound,
+/// or no frame. Each open can start with its own read result.
+struct CaptureRig {
+    out: support::Written,
+    commands: PipeWriter,
+    inputs: mpsc::UnboundedSender<Input>,
+    task: JoinHandle<Result<(), conch_voice::Error>>,
+    sdk: FakeSdk,
+    streams: Arc<Mutex<Vec<Stream>>>,
+    loud: Arc<AtomicBool>,
+    _config: tempfile::TempDir,
+    conchd: Stub,
+}
+
+impl CaptureRig {
+    async fn start(reads_on_open: impl IntoIterator<Item = MicRead>) -> Self {
+        let conchd = Stub::start().await;
+        let config = tempfile::tempdir().unwrap();
+        let scrubber = Scrubber::new();
+        let sdk = FakeSdk::new(Arc::clone(&scrubber));
+        let streams = Arc::new(Mutex::new(Vec::<Stream>::new()));
+        let opened = Arc::clone(&streams);
+        let loud = Arc::new(AtomicBool::new(false));
+        let capture_loud = Arc::clone(&loud);
+        let mut reads_on_open: VecDeque<_> = reads_on_open.into_iter().collect();
+        let mut host = Host::new(
+            Environment {
+                conch_config_dir: Some(config.path().as_os_str().to_owned()),
+                token: Some(Secret::new(FAKE_LOGIN)),
+                ..Environment::default()
+            },
+            sdk.clone(),
+            scrubber,
+            Devices::Given {
+                open_mic: Box::new(move |name| {
+                    let mut streams = opened.lock().unwrap();
+                    let index = streams.len();
+                    streams.push(Stream {
+                        name: name.map(str::to_owned),
+                        read: reads_on_open.pop_front().unwrap_or(MicRead::Ready),
+                        reads: 0,
+                    });
+                    Ok(Some(Box::new(FrameSource {
+                        streams: Arc::clone(&opened),
+                        index,
+                        loud: Arc::clone(&capture_loud),
+                    })))
+                }),
+                open_sink: Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))),
+                sink_tones: Vec::new(),
+                share: ShareSource::Unsupported,
+            },
+            KeySource::Configured,
+            ShareAudioOwner::Helper,
+        );
+        host.timings = support::quick();
+        host.watchdog = Watchdog::off();
+        let out = support::Written::default();
+        let (stdin, commands) = std::io::pipe().unwrap();
+        let (inputs, received) = mpsc::unbounded_channel();
+        let task = tokio::spawn(managed::run(
+            host,
+            stdin,
+            Box::new(out.clone()),
+            inputs.clone(),
+            received,
+        ));
+        let mut rig = Self {
+            out,
+            commands,
+            inputs,
+            task,
+            sdk,
+            streams,
+            loud,
+            _config: config,
+            conchd,
+        };
+        rig.send(
+            "start",
+            1,
+            json!({
+                "server": rig.conchd.url(),
+                "channel": support::managed::CHANNEL,
+                "principal_id": OWN_PRINCIPAL,
+                "credential": "env",
+                "muted": false,
+                "deafened": false,
+            }),
+        );
+        rig.state("connected with capture on", |state| {
+            state.phase == VoiceControlPhase::Connected && state.capture.as_str() == "on"
+        })
+        .await;
+        rig.wait_for_stream(0).await;
+        rig
+    }
+
+    fn send(&mut self, kind: &str, id: i64, fields: Value) {
+        writeln!(
+            self.commands,
+            "{}",
+            ManagedRig::command_v2(kind, id, fields)
+        )
+        .unwrap();
+    }
+
+    fn events(&self) -> Vec<VoiceControlEventV2> {
+        let out = self.out.text();
+        out.rsplit_once('\n')
+            .map(|(complete, _)| {
+                complete
+                    .lines()
+                    .skip(1)
+                    .map(|line| parse_event_v2(line.as_bytes()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Yield while the pipe and stub do their work so Tokio does not advance time on its own.
+    /// The real deadline only guards against a test hanging if an event never arrives.
+    async fn wait(&self, what: &str, done: impl Fn() -> bool) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(
+                Instant::now() < limit,
+                "waiting for {what}\n{}",
+                self.out.text()
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn latest(&self) -> Option<VoiceControlStateV2> {
+        self.events()
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                VoiceControlEventV2::State(state) => Some(state),
+                _ => None,
+            })
+    }
+
+    async fn state(&self, what: &str, matches: impl Fn(VoiceControlStateV2) -> bool) {
+        self.wait(what, || self.latest().is_some_and(&matches))
+            .await;
+    }
+
+    async fn ack(&self, id: i64) {
+        self.wait("command acknowledgement", || {
+            self.events().into_iter().any(|event| {
+                matches!(event,
+                VoiceControlEventV2::Ack(ack) if ack.id == id && ack.ok)
+            })
+        })
+        .await;
+    }
+
+    fn talk(&self, action: KeyAction) {
+        self.inputs
+            .send(Input::Key(KeyEvent {
+                key: Key::Talk,
+                action,
+            }))
+            .unwrap();
+    }
+
+    fn reads(&self) -> usize {
+        self.streams
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|stream| stream.reads)
+            .sum()
+    }
+
+    fn read_as(&self, read: MicRead) {
+        self.streams.lock().unwrap().last_mut().unwrap().read = read;
+    }
+
+    fn names(&self) -> Vec<Option<String>> {
+        self.streams
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|stream| stream.name.clone())
+            .collect()
+    }
+
+    async fn poll_after(&self, elapsed: Duration) {
+        let reads = self.reads();
+        advance(elapsed).await;
+        self.wait("another microphone read", || self.reads() > reads)
+            .await;
+    }
+
+    async fn poll_for(&self, mut elapsed: Duration) {
+        while !elapsed.is_zero() {
+            let step = elapsed.min(READ_TICK);
+            self.poll_after(step).await;
+            elapsed -= step;
+        }
+    }
+
+    async fn wait_for_stream(&self, index: usize) {
+        self.wait("the first read of the expected stream", || {
+            self.streams
+                .lock()
+                .unwrap()
+                .get(index)
+                .is_some_and(|stream| stream.reads > 0)
+        })
+        .await;
+    }
+
+    async fn capture_on(&self) {
+        self.state("capture back on", |state| state.capture.as_str() == "on")
+            .await;
+    }
+
+    async fn unavailable(&self) {
+        self.state("capture unavailable while connected", |state| {
+            state.phase == VoiceControlPhase::Connected
+                && state.capture.as_str() == "unavailable"
+                && state.blocks(VoiceControlBlock::NoMicrophone)
+                && !state.transmitting
+        })
+        .await;
+    }
+
+    async fn leave(&mut self, id: i64) {
+        self.send("leave", id, json!({}));
+        self.wait("helper to leave", || self.task.is_finished())
+            .await;
+        (&mut self.task).await.unwrap().unwrap();
+    }
+}
+
+const NO_FRAME_LIMIT: Duration = Duration::from_secs(5);
+const READ_TICK: Duration = Duration::from_millis(20);
+
+#[tokio::test(start_paused = true)]
+async fn not_yet_on_every_read_makes_the_first_microphone_unavailable() {
+    let mut rig = CaptureRig::start([MicRead::NotYet]).await;
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.unavailable().await;
+    assert_eq!(rig.names(), [None], "the first retry wait still applies");
+    rig.leave(2).await;
+    advance(Duration::from_secs(15)).await;
+    assert_eq!(rig.names(), [None], "no retry after Leave");
+}
+
+#[tokio::test(start_paused = true)]
+async fn not_yet_after_frames_stops_a_transmission_and_reopens_the_microphone() {
+    let mut rig = CaptureRig::start([MicRead::Ready]).await;
+    rig.talk(KeyAction::Press);
+    rig.wait("the held key unmutes the track", || !rig.sdk.is_muted())
+        .await;
+    rig.poll_after(READ_TICK).await;
+    assert!(rig.sdk.frames() > 0);
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK).await;
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.unavailable().await;
+    assert!(
+        rig.sdk.is_muted(),
+        "the stalled stream ended the transmission"
+    );
+    rig.wait("conchd receives the stop report", || {
+        rig.conchd.reported().iter().any(|state| state == "stopped")
+    })
+    .await;
+    rig.poll_after(Duration::from_secs(1)).await;
+    rig.capture_on().await;
+    assert_eq!(rig.names(), [None, None]);
+    let frames = rig.sdk.frames();
+    rig.poll_after(READ_TICK).await;
+    assert_eq!(
+        rig.sdk.frames(),
+        frames,
+        "the held key sends nothing on recovery"
+    );
+    assert!(rig.sdk.is_muted());
+    rig.talk(KeyAction::Release);
+    rig.talk(KeyAction::Press);
+    rig.wait("a new press unmutes the track", || !rig.sdk.is_muted())
+        .await;
+    rig.poll_after(READ_TICK).await;
+    assert!(rig.sdk.frames() > frames);
+    rig.leave(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_process_pause_during_empty_reads_preserves_a_held_press() {
+    let mut rig = CaptureRig::start([MicRead::Ready]).await;
+    rig.talk(KeyAction::Press);
+    rig.wait("the held key unmutes the track", || !rig.sdk.is_muted())
+        .await;
+    rig.poll_after(READ_TICK).await;
+    let frames = rig.sdk.frames();
+    assert!(frames > 0);
+
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK).await;
+    let reads = rig.reads();
+    rig.poll_after(Duration::from_secs(6)).await;
+    assert_eq!(rig.reads(), reads + 1, "one empty read after the pause");
+
+    rig.read_as(MicRead::Ready);
+    rig.poll_after(READ_TICK).await;
+    assert!(rig.events().iter().all(|event| !matches!(event,
+        VoiceControlEventV2::State(state) if state.capture.as_str() == "unavailable"
+    )));
+    assert!(!rig.sdk.is_muted());
+    assert!(rig.sdk.frames() > frames, "the held press kept sending");
+    assert_eq!(rig.names(), [None]);
+    rig.leave(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reopened_open_mic_waits_for_quiet_and_a_new_onset() {
+    let mut rig = CaptureRig::start([MicRead::Ready, MicRead::Ready]).await;
+    rig.send("set_talk_mode", 2, json!({"talk_mode": "open"}));
+    rig.ack(2).await;
+    let quiet = Duration::from_millis(u64::from(DEFAULT_OPEN_HANG_MS)) + READ_TICK;
+    let sound = READ_TICK * 10;
+    rig.poll_for(quiet).await;
+    rig.loud.store(true, Ordering::Relaxed);
+    rig.poll_for(sound).await;
+    assert!(rig.sdk.frames() > 0, "open mode sent before the loss");
+
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK).await;
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.unavailable().await;
+    let frames = rig.sdk.frames();
+    rig.poll_after(Duration::from_secs(1) + READ_TICK).await;
+    rig.capture_on().await;
+    assert_eq!(rig.names(), [None, None]);
+    let state = rig.latest().unwrap();
+    assert_eq!(state.talk_mode.as_str(), "open");
+    assert!(!state.muted && !state.deafened);
+    rig.poll_for(sound).await;
+    assert_eq!(rig.sdk.frames(), frames, "sound on reopen sent nothing");
+    assert!(!rig.latest().unwrap().transmitting);
+
+    rig.loud.store(false, Ordering::Relaxed);
+    rig.poll_for(quiet).await;
+    assert_eq!(rig.sdk.frames(), frames, "quiet sent nothing");
+    rig.loud.store(true, Ordering::Relaxed);
+    rig.poll_for(sound).await;
+    assert!(rig.sdk.frames() > frames, "a new onset sent audio");
+    rig.leave(3).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn frames_of_silence_keep_capture_on_until_delivery_stops() {
+    let mut rig = CaptureRig::start([MicRead::Ready]).await;
+    for _ in 0..4 {
+        rig.poll_after(Duration::from_secs(2)).await;
+        assert_eq!(rig.latest().unwrap().capture.as_str(), "on");
+        assert_eq!(rig.names(), [None]);
+    }
+    // Positive control: missing reads from the same stream do make capture unavailable.
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK).await;
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.unavailable().await;
+    assert_eq!(
+        rig.events()
+            .iter()
+            .filter(|event| matches!(event,
+        VoiceControlEventV2::State(state) if state.capture.as_str() == "unavailable"))
+            .count(),
+        1
+    );
+    rig.leave(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_first_frame_counts_and_starts_a_fresh_window() {
+    let mut rig = CaptureRig::start([MicRead::NotYet]).await;
+    rig.poll_for(NO_FRAME_LIMIT - READ_TICK * 2).await;
+    rig.read_as(MicRead::Ready);
+    rig.poll_after(READ_TICK).await;
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK * 3).await;
+    assert_eq!(rig.latest().unwrap().capture.as_str(), "on");
+    assert_eq!(rig.names(), [None]);
+    // The gap that followed the first frame now expires.
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.unavailable().await;
+    // Frames return before the retry is due, so the same stream stays open.
+    rig.read_as(MicRead::Ready);
+    rig.poll_after(READ_TICK).await;
+    rig.capture_on().await;
+    rig.poll_after(Duration::from_secs(1)).await;
+    assert_eq!(rig.names(), [None]);
+    rig.leave(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_switched_and_reopened_streams_get_a_full_window_and_recovery_resets_backoff() {
+    let mut rig = CaptureRig::start([MicRead::Ready, MicRead::NotYet, MicRead::NotYet]).await;
+    for (id, kind, fields) in [
+        (2, "set_mute", json!({"muted": true})),
+        (3, "set_deafen", json!({"deafened": true})),
+        (4, "set_talk_mode", json!({"talk_mode": "open"})),
+        (5, "set_devices", json!({"input": USB_MIC})),
+    ] {
+        rig.send(kind, id, fields);
+        rig.ack(id).await;
+    }
+    let names = |opens| {
+        std::iter::once(None)
+            .chain(std::iter::repeat_n(Some(USB_MIC.to_owned()), opens))
+            .collect::<Vec<_>>()
+    };
+    rig.unavailable().await;
+    rig.wait_for_stream(1).await;
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.poll_after(Duration::from_secs(1) + READ_TICK).await;
+    rig.wait_for_stream(2).await;
+    rig.poll_for(Duration::from_secs(3)).await;
+    assert_eq!(
+        rig.names(),
+        names(2),
+        "the reopened stream gets more than the next backoff wait"
+    );
+    rig.poll_for(Duration::from_secs(2)).await;
+    rig.poll_after(Duration::from_secs(1)).await;
+    assert_eq!(rig.names(), names(2), "the second retry waits two seconds");
+    rig.poll_after(Duration::from_secs(1) + READ_TICK).await;
+    rig.capture_on().await;
+    assert_eq!(rig.names(), names(3));
+    let state = rig.latest().unwrap();
+    assert!(state.muted && state.deafened && !state.transmitting);
+    assert_eq!(state.talk_mode.as_str(), "open");
+    assert_eq!(rig.sdk.frames(), 0);
+
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK).await;
+    rig.poll_for(NO_FRAME_LIMIT).await;
+    rig.unavailable().await;
+    rig.poll_after(Duration::from_secs(1) + READ_TICK).await;
+    rig.capture_on().await;
+    assert_eq!(rig.names(), names(4));
+    assert_eq!(rig.sdk.frames_while_muted(), 0);
+    rig.leave(6).await;
 }
 
 /// A device that is not there after `set_devices` is acknowledged `ok`: the state before

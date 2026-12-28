@@ -511,7 +511,9 @@ describe('dates in the message history', () => {
       message(2, 'next day reply', { created_at: midnight, thread_root_id: 1 }),
     ];
     await openChat();
-    fireEvent.click(await screen.findByRole('button', { name: '1 reply' }));
+    await screen.findByRole('button', { name: '1 reply' });
+    // The history render can replace the button before the wait resumes.
+    fireEvent.click(screen.getByRole('button', { name: '1 reply' }));
     const thread = within(await screen.findByRole('list', { name: 'Root and replies' }));
     expect(thread.getAllByRole('separator').map((row) => row.textContent)).toEqual([dateOf(beforeMidnight), dateOf(midnight)]);
     expect(thread.getAllByRole('listitem').map((row) => row.querySelector('.body')?.textContent)).toEqual(['thread root', 'next day reply']);
