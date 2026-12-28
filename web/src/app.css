@@ -8298,6 +8298,39 @@ button.link {
     font-size: inherit;
   }
 
+  /* While watching, keep the count and names on one row so the dock
+     controls fit above the navigation. Swipe or focus the list to scroll. */
+  .lobby.phone.view-voice > .dock .voice-who.scroll-roster {
+    flex-flow: row nowrap;
+    align-items: center;
+  }
+
+  .lobby.phone.view-voice .scroll-roster > .voice-roster {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .lobby.phone.view-voice .scroll-roster > .voice-roster > li {
+    flex: none;
+    flex-wrap: nowrap;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .lobby.phone.view-voice .scroll-roster .voice-roster li .named > .who {
+    contain: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lobby.phone.view-voice .scroll-roster .voice-roster li > button {
+    flex: none;
+    min-height: 44px;
+  }
+
   .lobby.phone.view-voice .voice-controls {
     gap: var(--s2);
   }
