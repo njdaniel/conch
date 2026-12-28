@@ -133,10 +133,17 @@ interface MicrophoneInput {
   readonly playTone: () => Promise<void>;
   // What the FIFO has taken so far, and in the last second (#3419).
   readonly fed: () => { readonly fedBytes: number; readonly fedLastSecond: number };
+  readonly feedTiming: (from: number, to: number) => FeedSample[];
   readonly stop: () => void;
 }
 
-export function startMicrophoneInput(): MicrophoneInput {
+export interface FeedSample {
+  readonly at: number;
+  readonly fedBytes: number;
+  readonly skippedChunks: number;
+}
+
+export function startMicrophoneInput(measureTiming = false): MicrophoneInput {
   const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
   // PipeWire's pipe source reads the FIFO in real time. If the FIFO runs dry
   // it underruns and zero-fills about 170 ms when it resyncs (#3354), so the
@@ -154,12 +161,15 @@ export function startMicrophoneInput(): MicrophoneInput {
   let fedBytes = 0;
   // When each chunk of the last second was taken, oldest first.
   let recent: number[] = [];
+  const timing: FeedSample[] = [];
   const pcm = Buffer.alloc(microphoneChunkSamples * 2);
   const elapsed = () => Number(process.hrtime.bigint() - startedAt) / 1e6;
   const feed = () => {
     const elapsedMs = elapsed();
     if (recent.length > 200) recent = recent.filter((at) => at > elapsedMs - 1_000);
+    const previousChunks = chunks;
     ({ chunks, sample } = microphoneAnchor(elapsedMs, chunks, sample));
+    const skippedChunks = chunks - previousChunks;
     for (let due = microphoneChunksDue(elapsedMs, chunks); due > 0; due--) {
       if (playing) {
         for (let i = 0; i < microphoneChunkSamples; i++) {
@@ -171,10 +181,14 @@ export function startMicrophoneInput(): MicrophoneInput {
         recent.push(elapsedMs);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
-        return; // The pipe is full: it is ahead enough. Retry on the next tick.
+        break; // The pipe is full: it is ahead enough. Retry on the next tick.
       }
       chunks++;
       sample = (sample + microphoneChunkSamples) % 48_000;
+    }
+    if (measureTiming) {
+      timing.push({ at: Date.now(), fedBytes, skippedChunks });
+      if (timing.length > 6_000) timing.splice(0, 1_000);
     }
   };
   feed();
@@ -190,6 +204,7 @@ export function startMicrophoneInput(): MicrophoneInput {
       const since = elapsed() - 1_000;
       return { fedBytes, fedLastSecond: recent.filter((at) => at > since).length * pcm.length };
     },
+    feedTiming: (from, to) => timing.filter(({ at }) => at >= from && at <= to),
     stop: () => {
       clearInterval(timer);
       closeSync(fifo);

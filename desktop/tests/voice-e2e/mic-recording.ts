@@ -4,6 +4,48 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
+export interface WitnessSample {
+  readonly at: number;
+  readonly frames: number;
+  readonly level: number;
+}
+
+// Follow the synthetic source with a passive stream at the helper's requested
+// latency. Unbuffer stdout so arrival times are measured at graph cadence.
+export function startMicrophoneWitness(): {
+  readonly samples: (from: number, to: number) => WitnessSample[];
+  readonly stop: () => Promise<void>;
+} {
+  const recorder = spawn('stdbuf', ['-o0', 'pw-record', '--target=conch_mic', '--raw',
+    '--rate=48000', '--channels=1', '--format=s16', '--latency=480', '--properties=node.passive=true', '-'],
+  { stdio: ['ignore', 'pipe', 'ignore'] });
+  const closed = new Promise<void>((resolve) => {
+    recorder.once('close', () => { resolve(); });
+  });
+  // A missing recorder leaves the trace without corroborating data.
+  recorder.once('error', () => undefined);
+  const samples: WitnessSample[] = [];
+  let tail: Buffer = Buffer.alloc(0);
+  recorder.stdout.on('data', (chunk: Buffer) => {
+    const at = Date.now();
+    const pcm = tail.length === 0 ? chunk : Buffer.concat([tail, chunk]);
+    const frames = Math.floor(pcm.length / 2);
+    tail = pcm.subarray(frames * 2);
+    if (frames === 0) return;
+    let energy = 0;
+    for (let i = 0; i < frames; i++) energy += (pcm.readInt16LE(i * 2) / 32768) ** 2;
+    samples.push({ at, frames, level: Math.sqrt(energy / frames) });
+    if (samples.length > 2_000) samples.splice(0, 500);
+  });
+  return {
+    samples: (from, to) => samples.filter(({ at }) => at >= from && at <= to),
+    stop: async () => {
+      recorder.kill('SIGKILL');
+      await closed;
+    },
+  };
+}
+
 // What a recording came to. `connected` is whether its stream was made, or
 // gave anything: before that, getting nothing says nothing about the source.
 export interface MicrophoneRecording {

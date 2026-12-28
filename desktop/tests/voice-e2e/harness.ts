@@ -85,11 +85,12 @@ export async function openPattern(): Promise<Browser> {
   }
 }
 
-export function launchSharer(userData?: string): ReturnType<typeof launch> {
+export function launchSharer(userData?: string, executable?: string): ReturnType<typeof launch> {
   return launch({
     debugPort: true,
     args: ['--ozone-platform=wayland', '--disable-features=WebRtcHideLocalIpsWithMdns'],
     ...(userData === undefined ? {} : { userData }),
+    ...(executable === undefined ? {} : { executable }),
     env: { CONCH_LINUX_SHARE_AUDIO: '1', CONCH_SMOKE_HEADLESS: '0' },
   });
 }

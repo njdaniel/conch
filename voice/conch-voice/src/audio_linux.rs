@@ -189,6 +189,7 @@ impl AudioSystem {
         let ring = capture
             .start()
             .map_err(|error| audio_error("open the microphone", error))?;
+        trace_capture(&status);
         Ok(PipeWireMic {
             capture,
             ring,
@@ -235,6 +236,38 @@ impl AudioSystem {
             context,
         })
     }
+}
+
+// Sample the callback's counters independently of the transmit task. A blocked
+// track handoff can stop that task from reading while PipeWire still fills the ring.
+fn trace_capture(status: &Arc<MicStatus>) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_STREAM: AtomicUsize = AtomicUsize::new(0);
+    let stream = NEXT_STREAM.fetch_add(1, Ordering::Relaxed);
+    let status = Arc::downgrade(status);
+    runtime.spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let Some(status) = status.upgrade() else {
+                break;
+            };
+            log::debug!(
+                "audio timing capture {} {stream} {} {} {}",
+                crate::logger::audio_debug_ms(),
+                status.pushed(),
+                status.dropped(),
+                availability_of(&status) == Availability::Streaming,
+            );
+        }
+    });
 }
 
 /// Whether the microphone can be transmitted from at this moment, and if not, why.

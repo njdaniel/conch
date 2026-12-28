@@ -825,6 +825,7 @@ impl<F: MicFeed> Task<F> {
                 self.discard_waiting();
                 match self.gate.open() {
                     OpenOutcome::Opened => {
+                        log::debug!("audio timing gate {} open", crate::logger::audio_debug_ms());
                         // What the canceller puts out next can still hold audio captured
                         // while the gate was shut: it is hidden ([`EchoCanceller::gate_opened`]).
                         // An opening during the release tail follows audio that was sent.
@@ -946,6 +947,7 @@ impl<F: MicFeed> Task<F> {
         // nowhere. Its word goes to the machine; the frame itself goes to the gate below,
         // which is shut for an onset frame.
         let status = self.gate.status();
+        let frame_at = log::log_enabled!(log::Level::Debug).then(crate::logger::audio_debug_ms);
         let sound = self.listen.frame(captured);
         let quiet_without_tail =
             sound.is_some_and(|said| self.listen.quiet_without_tail(said, status));
@@ -961,12 +963,20 @@ impl<F: MicFeed> Task<F> {
             self.fade_open_mic(captured, status, quiet_without_tail);
         }
         let gated = self.gate.pass(captured);
-        if let (Some(frame), Some(feed)) = (gated.frame(), self.feed.as_mut()) {
+        let passed = gated.frame();
+        let mut sent_at = 0;
+        if let (Some(frame), Some(feed)) = (passed, self.feed.as_mut()) {
             // The only call of `MicFeed::send` in this crate, handed over under the lock a
             // mute takes.
             if feed.send(frame, &self.track_lock).await {
                 self.frames_sent.fetch_add(1, Ordering::Relaxed);
+                if frame_at.is_some() {
+                    sent_at = crate::logger::audio_debug_ms();
+                }
             }
+        }
+        if let Some(at) = frame_at {
+            log::debug!("audio timing frame {at} {} {sent_at}", passed.is_some());
         }
         // With zero tail, finish on the frame that completed the hang. Report quiet
         // after handing off that frame and before reporting the shut.
@@ -1034,6 +1044,10 @@ impl<F: MicFeed> Task<F> {
 
     /// Reports that the gate has shut.
     fn shut(&self, shut: GateShut) {
+        log::debug!(
+            "audio timing gate {} closed",
+            crate::logger::audio_debug_ms()
+        );
         let limit = GateShutReason::Forced(ForceShut::MaxPressLength);
         self.report(TxEvent::GateShut {
             limit_reached: shut.reason == limit,
