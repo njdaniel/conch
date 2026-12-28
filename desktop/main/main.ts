@@ -1,4 +1,5 @@
 // Electron's main entry (vite.main.config.ts bundles it to out/main/main.cjs).
+import './stdio.ts';
 import { app } from 'electron';
 
 import { applyAppUserModelId } from './app-user-model.ts';

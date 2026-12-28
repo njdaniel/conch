@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BridgeReply, CompatView, ConchDesktopBridge, DesktopInviteBridge, DesktopSettingsBridge, DesktopSettingsView, DesktopUpgradeBridge, IntegrationRow, InviteCheck, ProfileAddResult, ProfilesView, ProfileView, SettingsResult } from './bridge';
+import type { BridgeReply, CompatView, ConchDesktopBridge, DesktopInviteBridge, DesktopProfilesEventsBridge, DesktopSettingsBridge, DesktopSettingsView, DesktopUpgradeBridge, IntegrationRow, InviteCheck, ProfileAddResult, ProfilesView, ProfileView, SettingsResult } from './bridge';
 import { NotificationSettings } from '../../NotificationSettings';
 import { credentials } from './credentials';
 import { DesktopShell } from './Shell';
@@ -24,9 +24,9 @@ function view(over: Partial<ProfilesView> = {}): ProfilesView {
   return { profiles: [], active: null, storage: { kind: 'protected' }, keep: true, keepHelp: null, recovery: false, notice: null, compat: compat(), platform: 'linux', ...over };
 }
 
-function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): void {
+function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge & DesktopProfilesEventsBridge>): void {
   const never = () => Promise.reject(new Error('unexpected bridge call'));
-  const bridge: ConchDesktopBridge & Partial<DesktopInviteBridge> = {
+  const bridge: ConchDesktopBridge & Partial<DesktopInviteBridge> & Partial<DesktopProfilesEventsBridge> = {
     serverAddress: never,
     request: never,
     subscribe: () => () => undefined,
@@ -173,6 +173,146 @@ describe('with no server active', () => {
       return Promise.resolve();
     });
     expect(list.textContent).toContain('grace');
+  });
+
+  // Issue #3444: the removal of the active server ends after this list
+  // opened, so a removal that kept the profile is said here, from main's view.
+  it('says a removal of the active server that kept it, once main tells the list, and on landing', async () => {
+    const both = view({ profiles: [profile(ID_A, 'a.example', 'ada', false), profile(ID_B, 'b.example', 'grace', false)] });
+    let current = both;
+    const changed = new Set<() => void>();
+    const profiles = vi.fn(() => Promise.resolve(current));
+    install({
+      profiles,
+      onProfilesChanged: (listener) => {
+        changed.add(listener);
+        return () => changed.delete(listener);
+      },
+    });
+    // No poll in this test: only main's word asks again.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    const list = screen.getByRole('region', { name: 'Servers' });
+    expect(list.textContent).toContain('b.example');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(changed.size).toBe(1);
+    current = view({ ...both, unremoved: ID_B });
+    await act(async () => {
+      for (const listener of changed) listener();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alert').textContent).toBe('b.example could not be removed. Its saved sign-in could not be deleted; try again.');
+    expect(list.textContent).toContain('grace');
+    // A list that opens once the removal has ended says it at once.
+    cleanup();
+    current = view({ ...both, unremoved: ID_B });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    expect(screen.getByRole('alert').textContent).toBe('b.example could not be removed. Its saved sign-in could not be deleted; try again.');
+    // Main forgets it (the next removal or switch): so does the list.
+    current = both;
+    await act(async () => {
+      for (const listener of changed) listener();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  // Once the person acts in the page, it no longer shows a line it has shown
+  // (as the old page's line went at the next act); a new word from main does.
+  it('drops a kept removal’s line once the person acts, beside a refused switch too, and shows a new one', async () => {
+    const ID_C = 'c'.repeat(32);
+    const three = view({ profiles: [profile(ID_A, 'a.example', 'ada', false), profile(ID_B, 'b.example', 'grace', false), profile(ID_C, 'c.example', 'lin', false)] });
+    let current = view({ ...three, unremoved: ID_B });
+    const changed = new Set<() => void>();
+    const profileRename = vi.fn(() => Promise.resolve(true));
+    const profileSwitch = vi.fn(() => Promise.resolve('operator-window-only' as const));
+    install({
+      profiles: () => Promise.resolve(current),
+      profileRename,
+      profileSwitch,
+      onProfilesChanged: (listener) => {
+        changed.add(listener);
+        return () => changed.delete(listener);
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    const tell = async (next: ProfilesView): Promise<void> => {
+      current = next;
+      await act(async () => {
+        for (const listener of changed) listener();
+        await Promise.resolve();
+      });
+    };
+    const LINE_B = 'b.example could not be removed. Its saved sign-in could not be deleted; try again.';
+    expect(screen.getByRole('alert').textContent).toBe(LINE_B);
+    // A rename that works: the list reads the view again, still marked.
+    fireEvent.click(screen.getByRole('button', { name: 'Rename a.example' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Work' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+      await Promise.resolve();
+    });
+    expect(profileRename).toHaveBeenCalledWith(ID_A, 'Work');
+    expect(screen.queryByText(LINE_B)).toBeNull();
+    await tell(view({ ...three, unremoved: ID_B }));
+    expect(screen.queryByText(LINE_B)).toBeNull();
+    // A refused switch: the operator's prompt, and no old line beside it.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to c.example' }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alertdialog', { name: 'Leave your operator sign-in' })).toBeDefined();
+    expect(screen.queryByText(/could not be removed/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    // Another profile's kept removal is a new word: it shows.
+    await tell(view({ ...three, unremoved: ID_C }));
+    expect(screen.getByRole('alert').textContent).toBe('c.example could not be removed. Its saved sign-in could not be deleted; try again.');
+    // So does a later one of the first, once main's word went in between.
+    await tell(three);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await tell(view({ ...three, unremoved: ID_B }));
+    expect(screen.getByRole('alert').textContent).toBe(LINE_B);
+  });
+
+  it('asks for the profiles when main says they changed, without waiting for the poll, and stops asking when gone', async () => {
+    const both = view({ profiles: [profile(ID_A, 'a.example', 'ada', false), profile(ID_B, 'b.example', 'grace', false)] });
+    let current = both;
+    const changed = new Set<() => void>();
+    const profiles = vi.fn(() => Promise.resolve(current));
+    install({
+      profiles,
+      onProfilesChanged: (listener) => {
+        changed.add(listener);
+        return () => changed.delete(listener);
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    const list = screen.getByRole('region', { name: 'Servers' });
+    expect(list.textContent).toContain('b.example');
+    const asked = profiles.mock.calls.length;
+    current = view({ profiles: [profile(ID_A, 'a.example', 'ada', false)] });
+    await act(async () => {
+      for (const listener of changed) listener();
+      await Promise.resolve();
+    });
+    expect(profiles.mock.calls.length).toBe(asked + 1);
+    expect(list.textContent).not.toContain('b.example');
+    cleanup();
+    expect(changed.size).toBe(0);
   });
 
   it('shows the recovery screen when the list cannot be read, and only starts a new list when asked', async () => {
@@ -352,6 +492,33 @@ describe('with a server active', () => {
       await vi.advanceTimersByTimeAsync(2_100);
     });
     expect(screen.getByRole('banner', { name: 'Server' }).textContent).toContain('ada');
+  });
+
+  // Issue #3444: the strip asks too, as soon as main says.
+  it('follows a removal in the strip as soon as main says the profiles changed', async () => {
+    const two = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true), profile(ID_B, 'b.example', 'grace', false)], active: ID_A });
+    let current = two;
+    const changed = new Set<() => void>();
+    install({
+      profiles: () => Promise.resolve(current),
+      onProfilesChanged: (listener) => {
+        changed.add(listener);
+        return () => changed.delete(listener);
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    await act(() => Promise.resolve());
+    expect(screen.getByRole('button', { name: /b\.example/ })).toBeDefined();
+    current = active;
+    await act(async () => {
+      for (const listener of changed) listener();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('button', { name: /b\.example/ })).toBeNull();
   });
 
   it('removes a server only after a confirmation that says what is deleted', async () => {

@@ -5,6 +5,7 @@ import type {
   ConchDesktopBridge,
   DesktopCompanionBridge,
   DesktopInviteBridge,
+  DesktopProfilesEventsBridge,
   DesktopSettingsBridge,
   DesktopShareSoundBridge,
   DesktopUpdateBridge,
@@ -32,6 +33,8 @@ import {
   FEED_EVENTS,
   INVITE_EVENTS,
   NOTIFICATION_EVENTS,
+  PROFILES_CHANGED,
+  PROFILES_EVENTS,
   UPDATE_EVENTS,
   UPGRADE_EVENTS,
   VOICE_EVENTS,
@@ -46,7 +49,7 @@ const noListen = (): void => undefined;
 // Checked by the compiler against the interface: a function added to the
 // bridge and not listed here, or listed and not declared, fails tsc.
 const named: Record<
-  keyof ConchDesktopBridge | keyof DesktopVoiceBridge | keyof DesktopInviteBridge | keyof DesktopSettingsBridge | keyof DesktopCompanionBridge | keyof DesktopUpdateBridge | keyof DesktopUpgradeBridge | keyof DesktopShareSoundBridge | keyof DesktopDiagnosticsBridge,
+  keyof ConchDesktopBridge | keyof DesktopVoiceBridge | keyof DesktopInviteBridge | keyof DesktopSettingsBridge | keyof DesktopCompanionBridge | keyof DesktopUpdateBridge | keyof DesktopUpgradeBridge | keyof DesktopShareSoundBridge | keyof DesktopDiagnosticsBridge | keyof DesktopProfilesEventsBridge,
   true
 > = {
   shareSoundStart: true,
@@ -90,6 +93,7 @@ const named: Record<
   keyringQuit: true,
   profileKeep: true,
   profilesRecover: true,
+  onProfilesChanged: true,
   uploadFile: true,
   downloadFile: true,
   saveFile: true,
@@ -149,12 +153,12 @@ describe('the preload', () => {
     expect(name).toBe('conchDesktop');
     expect(Object.isFrozen(api)).toBe(true);
     expect(Reflect.ownKeys(api).sort()).toEqual(Object.keys(named).sort());
-    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', 'onCompanionStopCapture', ...UPDATE_FUNCTIONS, 'onUpdateState', ...UPGRADE_FUNCTIONS, 'onUpgradeState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
+    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', 'onProfilesChanged', ...COMPANION_FUNCTIONS, 'onCompanion', 'onCompanionStopCapture', ...UPDATE_FUNCTIONS, 'onUpdateState', ...UPGRADE_FUNCTIONS, 'onUpgradeState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
     for (const key of Reflect.ownKeys(api)) expect(typeof api[key as string], String(key)).toBe('function');
     for (const forbidden of ['ipcRenderer', 'invoke', 'send', 'on', 'sendSync', 'electron', 'require', 'process']) expect(forbidden in api).toBe(false);
-    // It listens on the feed, voice, companion, notification, update, upgrade
-    // and invite channels, and passes on the message, not the event.
-    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, UPGRADE_EVENTS, INVITE_EVENTS]);
+    // It listens on the feed, voice, companion, notification, update, upgrade,
+    // invite and profiles channels, and passes on the message, not the event.
+    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, UPGRADE_EVENTS, INVITE_EVENTS, PROFILES_EVENTS]);
     // No exposed or invoked name says press, release, transmit, gate or ptt.
     for (const name of [...Reflect.ownKeys(api).map(String), ...INVOKED_FUNCTIONS]) expect(name).not.toMatch(/press|release|transmit|gate|ptt/i);
   });
@@ -598,6 +602,72 @@ describe('the upgrade family (issue #2905)', () => {
     off();
     deliver({ status: 'current' });
     expect(seen).toHaveLength(good.length);
+  });
+});
+
+describe('the profiles’ changed word (issue #3444)', () => {
+  it('is its own channel, which no invoke answers on', () => {
+    expect(PROFILES_EVENTS).toBe('conch:profiles-changed');
+    expect(INVOKED_FUNCTIONS.map((name) => `conch:${name}`)).not.toContain(PROFILES_EVENTS);
+    expect([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, UPGRADE_EVENTS, INVITE_EVENTS]).not.toContain(PROFILES_EVENTS);
+  });
+
+  it('tells each listener that the profiles changed, with nothing, and drops any other message', () => {
+    let deliver: (message: unknown) => void = () => undefined;
+    const bridge = createBridge(() => Promise.resolve({ ok: true, value: true }), noListen, noListen, noListen, noListen, undefined, noListen, noListen, noListen, noListen, (callback) => {
+      deliver = callback;
+    });
+    const first = vi.fn();
+    const second = vi.fn();
+    const off = bridge.onProfilesChanged(first);
+    bridge.onProfilesChanged(second);
+    deliver(PROFILES_CHANGED);
+    deliver({ type: 'changed' });
+    // The listener is told nothing: not the message, not a profile.
+    expect(first.mock.calls).toEqual([[], []]);
+    expect(second).toHaveBeenCalledTimes(2);
+    for (const bad of [
+      null,
+      undefined,
+      'changed',
+      ['changed'],
+      {},
+      { type: 'arrived' },
+      { type: 'changed', id: 'a'.repeat(32) },
+      { type: 'changed', profiles: [] },
+      { type: 'changed', label: 'x' },
+    ]) deliver(bad);
+    expect(first).toHaveBeenCalledTimes(2);
+    expect(second).toHaveBeenCalledTimes(2);
+    off();
+    deliver(PROFILES_CHANGED);
+    expect(first).toHaveBeenCalledTimes(2);
+    expect(second).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps telling the other listeners after one throws, and the error still reaches the console', async () => {
+    let deliver: (message: unknown) => void = () => undefined;
+    const bridge = createBridge(() => Promise.resolve({ ok: true, value: true }), noListen, noListen, noListen, noListen, undefined, noListen, noListen, noListen, noListen, (callback) => {
+      deliver = callback;
+    });
+    const thrown: unknown[] = [];
+    const queued = vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((task) => {
+      try {
+        task();
+      } catch (error) {
+        thrown.push(error);
+      }
+    });
+    const after = vi.fn();
+    bridge.onProfilesChanged(() => {
+      throw new Error('page');
+    });
+    bridge.onProfilesChanged(after);
+    deliver(PROFILES_CHANGED);
+    queued.mockRestore();
+    await Promise.resolve();
+    expect(after).toHaveBeenCalledOnce();
+    expect(thrown).toEqual([new Error('page')]);
   });
 });
 
