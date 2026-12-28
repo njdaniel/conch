@@ -10,7 +10,7 @@ import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/
 import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { liveKitJoinFallbackLog, withoutJoinTokenInSocketRefusals } from './console-lines';
 import { inVoiceList, occupantRow, rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
-import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, type Someone } from './people';
+import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, leaveVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchLiveKitJoin, watchPage, type Member, type VoiceWorld } from './voice-world';
 
 // The longest the roster may take to stop saying "transmitting" after the
@@ -1157,6 +1157,11 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         }
         await phone(browser, size, options, bodies[bodies.length - 1] ?? '');
       }
+      // The next test holds a presence frame that must list only Alice.
+      await Promise.all(others.map((o) => leaveVoice(o)));
+      for (const o of others) {
+        await expect(inVoiceList(o.page, vw.channel).getByRole('listitem')).toHaveCount(0, { timeout: rosterBound });
+      }
     } finally {
       for (const o of others) await closeAll(o.context);
     }
@@ -1359,6 +1364,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           await expectFits(a.page, view);
         };
         await expect(join, size).toBeEnabled();
+        await expect(inVoiceList(a.page, vw.channel).getByRole('listitem'), `${size}: the room is empty before joining`).toHaveCount(0, { timeout: rosterBound });
         await expectWatchHint('in the lobby');
         // The verbs are always on screen, and so is the room's name: on a
         // phone, in the Voice view, which has the room for it (issue #929).
