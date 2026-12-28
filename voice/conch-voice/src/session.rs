@@ -135,7 +135,7 @@ pub type OpenMic = Box<dyn FnMut(Option<&str>) -> Result<Option<BoxedMic>, Error
 
 /// Opens the speakers with this name, or PipeWire's default for `None`. Called first when
 /// the session starts, so that the client hears the channel from the moment it is joined,
-/// and then once for each switch to other speakers.
+/// and then on a switch to other speakers. On Linux, a failed switch is retried.
 pub type OpenSink = Box<dyn FnMut(Option<&str>) -> Result<BoxedSink, Error> + Send>;
 
 /// How a device is named for PipeWire's default, in the configuration and in a switch.
@@ -147,7 +147,8 @@ const MICROPHONE_NOT_OPENED: &str = "the microphone named could not be opened";
 
 /// What is logged of speakers a switch named that could not be opened, or that cannot be
 /// opened by their name. No name, and none of the opener's words.
-pub const SPEAKERS_NOT_OPENED: &str = "the speakers named could not be opened: nothing is heard until other speakers are chosen, and no others are used in their place";
+pub const SPEAKERS_NOT_OPENED: &str =
+    "the chosen speakers could not be opened: playback is unavailable";
 
 /// A name from the configuration (`audio.input`, `audio.output`) as the openers take it:
 /// `None` for PipeWire's default, which no name, or exactly `default`, asks for; any other
@@ -1012,6 +1013,12 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
+/// When to try opening the chosen speakers again.
+struct SpeakerRetry {
+    at: Instant,
+    failed_retries: u32,
+}
+
 struct Session<T: Transport> {
     destination: Destination,
     echo_enabled: bool,
@@ -1023,6 +1030,7 @@ struct Session<T: Transport> {
     input: Device,
     /// The speakers in use.
     output: Device,
+    speaker_retry: Option<SpeakerRetry>,
     client: Client,
     transport: Arc<T>,
     scrubber: Arc<Scrubber>,
@@ -1286,6 +1294,7 @@ impl<T: Transport> Session<T> {
             open_sink,
             input: Device::configured(input.as_deref()),
             output,
+            speaker_retry: None,
             client: conchd.client,
             transport: Arc::new(transport),
             scrubber,
@@ -1346,6 +1355,11 @@ impl<T: Transport> Session<T> {
                 .and_then(|live| live.reconnecting_since)
                 .map(|since| since + self.timings.reconnect_grace);
             let mic_retry_at = self.mic_retry_at();
+            let speaker_retry_at = self
+                .speaker_retry
+                .as_ref()
+                .filter(|_| !self.stopping())
+                .map(|retry| retry.at);
             tokio::select! {
                 // What the SDK says about the connection comes first, so a republished
                 // track is muted before anything else is done; then what the gate says.
@@ -1379,6 +1393,7 @@ impl<T: Transport> Session<T> {
                 Some(report) = self.reports.events.recv() => self.on_report(&report),
                 Some(received) = self.receiver.stats.recv() => self.on_stats(received),
                 Some(said) = self.receiver.playing.recv() => self.on_playing(said),
+                () = sleep_until(speaker_retry_at) => self.retry_speakers(),
                 // Ask the mixer for each interval when JSON output or the managed
                 // tone-counting test sink needs stats. Show them only while connected.
                 _ = stats.tick(), if self.out.is_json() || self.test_stats.is_some() => {
@@ -2277,16 +2292,40 @@ impl<T: Transport> Session<T> {
             return;
         }
         self.output = name;
-        let opened = match self.output.opened_as() {
-            Some(name) => (self.open_sink)(name).ok(),
-            None => None,
-        };
+        self.speaker_retry = None;
+        let opened = self.open_chosen_speakers(0);
         let speakers = opened.unwrap_or_else(|| {
             // The opener's error is not repeated: it may hold the name, and no name is
             // logged (§20.7).
             log::warn!("{SPEAKERS_NOT_OPENED}");
             Box::new(receive::NoSpeakers)
         });
+        self.replace_speakers(speakers);
+    }
+
+    /// Opens only the chosen device. If PipeWire cannot open it, try again after a wait.
+    fn open_chosen_speakers(&mut self, failed_retries: u32) -> Option<BoxedSink> {
+        let name = self.output.opened_as()?;
+        let opened = (self.open_sink)(name).ok();
+        if cfg!(target_os = "linux") && opened.is_none() {
+            self.speaker_retry = Some(SpeakerRetry {
+                at: Instant::now() + receive::speaker_retry_wait(failed_retries),
+                failed_retries,
+            });
+        }
+        opened
+    }
+
+    fn retry_speakers(&mut self) {
+        if let Some(retry) = self.speaker_retry.take()
+            && let Some(speakers) =
+                self.open_chosen_speakers(retry.failed_retries.saturating_add(1))
+        {
+            self.replace_speakers(speakers);
+        }
+    }
+
+    fn replace_speakers(&mut self, speakers: BoxedSink) {
         let playback = if speakers.playing() {
             Playback::On
         } else {
@@ -3568,6 +3607,151 @@ mod tests {
         switch_speakers(&mut session, "default");
         assert_eq!(session.playback, Playback::On);
         assert_eq!(opened(&names).last(), Some(&None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn switched_speakers_that_fail_to_open_are_retried_and_play() {
+        struct HeardSink(mpsc::UnboundedSender<&'static str>, &'static str);
+
+        impl SpeakerSink for HeardSink {
+            fn play(&mut self, frame: &Frame) {
+                if frame.iter().any(|sample| *sample > 0.1) {
+                    self.0.send(self.1).unwrap();
+                }
+            }
+        }
+
+        impl Speakers for HeardSink {}
+
+        let (opened, mut openings) = mpsc::unbounded_channel();
+        let (heard, mut audio) = mpsc::unbounded_channel();
+        let mut tries = 0;
+        let open_sink: OpenSink = Box::new(move |name| {
+            opened
+                .send((name.map(str::to_owned), Instant::now()))
+                .unwrap();
+            match name {
+                None => Ok(Box::new(HeardSink(heard.clone(), "default"))),
+                Some("headset") => {
+                    tries += 1;
+                    if tries <= 2 {
+                        Err(Error::AudioSystem {
+                            doing: "open the speakers",
+                            detail: "the sound system is down".to_owned(),
+                        })
+                    } else {
+                        Ok(Box::new(HeardSink(heard.clone(), "headset")))
+                    }
+                }
+                Some(other) => panic!("opened unexpected speakers: {other}"),
+            }
+        });
+        let mut session = session_for(Destination::Call("test".to_owned()), open_sink);
+        session.phase = Phase::Settled;
+        let (inputs, received) = mpsc::unbounded_channel();
+        session.inputs = received;
+        let (frames, received) = mpsc::channel(16);
+        session
+            .receiver
+            .commands
+            .send(MixCommand::Add {
+                speaker: "p3".to_owned(),
+                track: "TR_a".to_owned(),
+                frames: received,
+            })
+            .unwrap();
+
+        switch_speakers(&mut session, "headset");
+        assert_eq!(session.playback, Playback::Unavailable);
+        assert_eq!(openings.try_recv().unwrap().0, None);
+        let (name, mut last) = openings.try_recv().unwrap();
+        assert_eq!(name.as_deref(), Some("headset"));
+
+        tokio::join!(session.run(), async {
+            let frame = [0.5; conch_voice_audio::FRAME_LEN];
+            for _ in 0..10 {
+                frames.send(frame).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(audio.try_recv().is_err(), "played during the outage");
+
+            for wait in [Duration::from_secs(1), Duration::from_secs(2)] {
+                let deadline = last + wait + Duration::from_millis(10);
+                let (name, at) = tokio::time::timeout_at(deadline, openings.recv())
+                    .await
+                    .expect("the selected speakers should be retried")
+                    .unwrap();
+                assert_eq!(name.as_deref(), Some("headset"));
+                assert!(at - last >= wait);
+                last = at;
+            }
+            for _ in 0..10 {
+                frames.send(frame).await.unwrap();
+            }
+            assert_eq!(
+                tokio::time::timeout(Duration::from_millis(200), audio.recv())
+                    .await
+                    .unwrap(),
+                Some("headset")
+            );
+            inputs.send(Input::Line(LineCommand::Quit)).unwrap();
+        });
+        assert_eq!(session.playback, Playback::On);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn switched_speaker_retries_end_on_another_selection_or_leave() {
+        let (opened, mut openings) = mpsc::unbounded_channel();
+        let mut session = session_for(
+            Destination::Call("test".to_owned()),
+            Box::new(move |name| {
+                opened.send(name.map(str::to_owned)).unwrap();
+                if name == Some("broken") {
+                    return Err(Error::AudioSystem {
+                        doing: "open the speakers",
+                        detail: "the sound system is down".to_owned(),
+                    });
+                }
+                Ok(Box::new(Plugged(Arc::new(AtomicBool::new(name.is_none())))))
+            }),
+        );
+        session.phase = Phase::Settled;
+        let (inputs, received) = mpsc::unbounded_channel();
+        session.inputs = received;
+
+        switch_speakers(&mut session, "broken");
+        switch_speakers(&mut session, "absent");
+        assert_eq!(openings.try_recv().unwrap(), None);
+        assert_eq!(openings.try_recv().unwrap().as_deref(), Some("broken"));
+        assert_eq!(openings.try_recv().unwrap().as_deref(), Some("absent"));
+
+        let beyond_retry = Duration::from_secs(3);
+        tokio::join!(session.run(), async {
+            tokio::time::sleep(beyond_retry).await;
+            assert!(
+                openings.try_recv().is_err(),
+                "retried after changing speakers"
+            );
+
+            inputs
+                .send(Input::SwitchDevices(DeviceSwitch {
+                    input: None,
+                    output: Some("broken".to_owned()),
+                }))
+                .unwrap();
+            let name = tokio::time::timeout(Duration::from_millis(100), openings.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(name.as_deref(), Some("broken"));
+            inputs
+                .send(Input::Control(Control::Leave { id: 1 }))
+                .unwrap();
+        });
+        tokio::time::sleep(beyond_retry).await;
+        assert!(openings.try_recv().is_err(), "retried after leaving");
     }
 
     /// Issue #3355: the wait before each try at a microphone that is not there doubles
