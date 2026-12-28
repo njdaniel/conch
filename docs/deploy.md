@@ -403,8 +403,9 @@ It revokes **every** credential of that operator, including kept sign-ins and sc
 
 ### Passkeys
 
-Passkeys are off until you name the instance's host (ADR-025). Set, in the
-instance's environment file:
+The server supports passkey registration and management through the API.
+No client has a page for passkeys, and a passkey cannot sign anyone in yet.
+To turn on registration, set the instance's host (ADR-025) in its environment file.
 
 ```sh
 CONCHD_PASSKEY_RP_ID=chat.example.org
