@@ -8,12 +8,12 @@
 // band fits and covers nothing either. With LiveKit (Docker) the band is gone while in voice, so the strip
 // keeps the room, and comes back after leaving.
 //
-// The suite's conchd is a development build, whose /get-conch has no APK, and
-// the band rightly stays away; each page here is told a release version by
-// rewriting /healthz, as 54-update-notice fakes an upgrade. It is Chromium with
+// The suite's conchd is a development build, whose /get-conch links to the release list.
+// Tests for the Android-specific band rewrite /healthz to report a release,
+// as 54-update-notice fakes an upgrade. This is Chromium with
 // an Android user agent and an emulated phone, not a real phone: the device
 // check stays a by-hand item.
-import type { BrowserContextOptions, Locator, Page } from '@playwright/test';
+import { devices, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import { closeAll, expect, expectFits, mainNav, openChannel, phoneSizes, showView, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
@@ -23,6 +23,75 @@ const bannerName = 'Get the Conch Android app';
 
 const sizes = phoneSizes.filter(([size]) => size === '390×844' || size === '320×640');
 const android = (options: BrowserContextOptions): BrowserContextOptions => ({ ...options, userAgent: androidAgent });
+const pixel = { ...devices['Pixel 7'], viewport: { width: 390, height: 844 } };
+
+test('P2960 an installed Android web app keeps downloads after a reload and dismissal', async ({ meet, world }) => {
+  const { context, page } = await meet(pixel);
+  await page.addInitScript(() => {
+    const match = window.matchMedia.bind(window);
+    window.matchMedia = (query) => {
+      const result = match(query);
+      if (query === '(display-mode: standalone)') Object.defineProperty(result, 'matches', { value: true });
+      return result;
+    };
+  });
+  await asRelease(page);
+  await page.goto(world.appUrl);
+  await expect(page.getByRole('link', { name: bannerName })).toHaveAttribute('href', '/get-conch');
+  expect(await page.evaluate(() => matchMedia('(display-mode: standalone)').matches)).toBe(true);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/app/sw.js', { scope: '/app/', updateViaCache: 'none' });
+    await navigator.serviceWorker.ready;
+    const cache = await caches.open('old-app-fixture');
+    await cache.put('/app/', new Response('Old app shell', { headers: { 'Content-Type': 'text/html' } }));
+    await cache.put('/get-conch', new Response('Old download page', { headers: { 'Content-Type': 'text/html' } }));
+  });
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  const band = page.getByRole('region', { name: bannerName });
+  await expect(band).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Get the desktop app' })).toHaveCount(0);
+  await band.getByRole('button', { name: 'Dismiss Android app banner' }).tap();
+  const app = await page.reload();
+  expect(app?.fromServiceWorker()).toBe(false);
+  expect(app?.headers()['cache-control']).toBe('no-store');
+  expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
+  await expect(band).toHaveCount(0);
+
+  await page.getByRole('button', { name: /^Settings/ }).tap();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings.getByRole('link', { name: 'Get the desktop app' })).toHaveCount(0);
+  const [downloads] = await Promise.all([
+    context.waitForEvent('page'),
+    settings.getByRole('link', { name: 'Get the apps' }).tap(),
+  ]);
+  await expect(downloads.getByRole('article').first()).toHaveAccessibleName('Android');
+  await expect(downloads.getByRole('link', { name: 'Find Android releases' })).toHaveAttribute('href', 'https://github.com/njdaniel/conch/releases');
+});
+
+test('P2960 Android desktop-site mode offers both Android and desktop downloads', async ({ meet, world }) => {
+  const { context, page } = await meet({
+    ...pixel,
+    isMobile: false,
+    viewport: { width: 980, height: 844 },
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+  });
+  await page.goto(world.appUrl);
+  await expect(page.getByRole('link', { name: 'Get Conch for Android or desktop' })).toHaveAttribute('href', '/get-conch?platform=all');
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  const choice = page.getByRole('region', { name: 'Get Conch for Android or desktop' });
+  await expect(choice).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Get the desktop app' })).toHaveCount(0);
+  const [downloads] = await Promise.all([
+    context.waitForEvent('page'),
+    choice.getByRole('link', { name: 'Choose an app' }).tap(),
+  ]);
+  const platforms = downloads.getByRole('navigation', { name: 'Choose a platform' });
+  await expect(platforms.getByRole('link', { name: 'Android' })).toBeInViewport();
+  await expect(platforms.getByRole('link', { name: 'Windows' })).toBeInViewport();
+  await expect(platforms.getByRole('link', { name: 'Linux' })).toBeInViewport();
+  await expect(platforms.getByRole('link', { name: 'Mac' })).toBeInViewport();
+  await expect(downloads.locator('article.current')).toHaveCount(0);
+});
 
 // asRelease answers the page's /healthz as the real server does, but with a
 // release's version, so the page reads its download page as offering an APK.
