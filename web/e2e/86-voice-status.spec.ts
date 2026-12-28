@@ -8,7 +8,7 @@
 // Against the pinned LiveKit of voice-world.ts: without Docker it fails when
 // CI is set and is skipped otherwise.
 import type { Locator, Page } from '@playwright/test';
-import { chooseMicrophone, drawDesktopStrip, expect, inVoiceList, showView, test } from './fixtures';
+import { chooseMicrophone, drawDesktopStrip, expect, inVoiceList, showView, test, voiceRosterItem } from './fixtures';
 import { enter, joinVoice, leaveVoice, type Someone } from './people';
 import { syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
@@ -126,7 +126,7 @@ test.describe('the voice strip status', () => {
         // At 700 px and wider the channel list's row is who is in voice
         // (#3365): its name says the state, its class draws the badge.
         const listed = width >= 700;
-        const item = listed ? inVoiceList(page).getByRole('listitem') : strip.getByRole('list', { name: '1 in voice' }).getByRole('listitem');
+        const item = voiceRosterItem(inVoiceList(page, vw.channel), p.member.name);
         const chip = listed ? item.getByRole('button') : item;
         const badge = (label: string) => listed ? expect(item).toHaveClass(new RegExp(`\\b${label.toLowerCase()}\\b`)) : expect(chip.getByRole('img', { name: label })).toBeVisible();
         const noMark = () => listed ? expect(item).not.toHaveClass(/\b(sending|speaking)\b/) : expect(chip.locator('.state')).toHaveCount(0);
@@ -256,6 +256,11 @@ test.describe('the voice strip status', () => {
 
       await call.getByRole('button', { name: 'Compact' }).tap();
       await expect(player.getByText('alice', { exact: true })).toBeInViewport({ ratio: 1 });
+
+      // Let the watcher see the share end before the next test opens two shares.
+      await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(voice(a.page).getByRole('button', { name: 'Share screen' })).toBeVisible();
+      await expect(player).toHaveCount(0);
     } finally {
       await a?.close();
       await b?.close();

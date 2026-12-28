@@ -325,8 +325,8 @@ pub struct Timings {
     pub presence: PresenceTimings,
     /// A random number for the policy's jitter.
     pub jitter: fn() -> u32,
-    /// What the transmit task measures the open microphone's hang, and the cut of a release
-    /// tail, by. Tokio's clock outside tests ([`transmit::TxClock`]).
+    /// What the transmit task measures capture gaps, the open microphone's hang, and the
+    /// cut of a release tail by. Tokio's clock outside tests ([`transmit::TxClock`]).
     pub transmit_clock: transmit::TxClock,
     /// How long a microphone that has gone away, or could not be opened, is waited for
     /// before its stream is opened again (issue #3355). Each further try waits twice as
@@ -2226,8 +2226,8 @@ impl<T: Transport> Session<T> {
     /// A try at a microphone that has had nothing to give (issue #3355): its stream is
     /// closed and the same name opened again, by the path a switch takes, so the gate is
     /// shut and the new stream is no microphone to the machine until the transmit task has
-    /// read it. The next try is made due now, and is called off when it is there. The user's
-    /// mute and the name chosen are not touched.
+    /// read a frame. If it opens, that task also reports losses and stalls. An open failure
+    /// schedules another try here. The user's mute and the name chosen are not touched.
     fn retry_microphone(&mut self) {
         self.mic_retry.at = None;
         if self.stopping() || !matches!(self.mic, Mic::Open | Mic::Unavailable) {
@@ -2248,7 +2248,9 @@ impl<T: Transport> Session<T> {
         }
         self.mic = Mic::Unavailable;
         self.open_microphone_with(false, true);
-        self.mic_retry.due_after(Instant::now(), &self.timings);
+        if self.mic == Mic::Unavailable {
+            self.mic_retry.due_after(Instant::now(), &self.timings);
+        }
     }
 
     /// Logs a line about the tries at the microphone. A managed helper's owner sees only
