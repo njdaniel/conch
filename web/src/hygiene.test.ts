@@ -33,13 +33,20 @@ describe('credential handling', () => {
     expect(sending).toEqual(['./admin/AddAIAdmin.tsx', './platform/browser/http.ts']);
   });
 
-  it('is never logged: the only console call is the fixed capture-stall diagnostic', () => {
+  it('is never logged: only the capture-stall and render-error diagnostics use the console', () => {
     // Issue #1903 requires one content-free diagnostic. Permit this literal
     // call alone: no variable, context, credential or captured content.
     const diagnostic = "console.warn('Screen capture is not delivering frames.');";
     expect(sources['./voice/sdk.ts']?.split(diagnostic)).toHaveLength(2);
+    // Issue #3423 permits one render error line with a checked name.
+    const renderDiagnostic = 'console.error(`Conch render error: ${renderErrorName(error)}`);';
+    expect(sources['./renderError.ts']?.split(renderDiagnostic)).toHaveLength(2);
     const logging = Object.entries(sources)
-      .filter(([path, code]) => /\bconsole\s*\./.test(path === './voice/sdk.ts' ? code.replace(diagnostic, '') : code))
+      .filter(([path, code]) => {
+        if (path === './voice/sdk.ts') code = code.replace(diagnostic, '');
+        if (path === './renderError.ts') code = code.replace(renderDiagnostic, '');
+        return /\bconsole\s*\./.test(code);
+      })
       .map(([path]) => path);
     expect(logging).toEqual([]);
   });
@@ -316,8 +323,8 @@ describe('the socket ticket', () => {
       .filter(([, code]) => /\bWebSocket\s*\(/.test(withoutComments(code)))
       .map(([path]) => path);
     expect(opening).toEqual(['./platform/browser/sockets.ts']);
-    // Only the hash names the channel; nothing else may write the address
-    // bar, but for the one history call that takes an invite code out of it.
+    // Only the hash names the channel. The history calls below have fixed
+    // destinations.
     const navigating = Object.entries(sources)
       .filter(([path, code]) => navigates(path, code))
       .map(([path]) => path);
@@ -348,33 +355,42 @@ const inviteReplace = "window.history.replaceState(null, '', addressWithoutFragm
 // shown channel's.
 const channelReplace = "window.history.replaceState(null, '', addressWithoutFragment(window.location) + hashForChannel(name))";
 
-// navigates says whether a source writes the address bar other than through
-// the hash. Comments are left out first; then the exception is taken out
-// (from route.ts only, and only once).
+// App.tsx adds the shown channel's hash once, without a hashchange event.
+const channelPush = "window.history.pushState(null, '', hashForChannel(channels.selected))";
+
 // The third (issue #1534): UpdateNotice.tsx, once, reloads the page when the
 // person presses Reload on the notice that the server was updated. Nothing
 // reloads the page by itself.
-const updateReload = 'window.location.reload()';
+// The fourth (issue #3423): PageErrorBoundary.tsx, once, reloads the page
+// when the person presses Reload page after a crash.
+const clickReload = 'window.location.reload()';
+const reloadFiles = ['./UpdateNotice.tsx', './PageErrorBoundary.tsx'];
 
+// Check for navigation outside the hash after removing comments and each
+// exception once in its own file.
 function navigates(path: string, code: string): boolean {
   const bare = withoutComments(code);
   let checked = path === './route.ts' ? bare.replace(inviteReplace, '').replace(channelReplace, '') : bare;
-  if (path === './UpdateNotice.tsx') checked = checked.replace(updateReload, '');
+  if (path === './App.tsx') checked = checked.replace(channelPush, '');
+  if (reloadFiles.includes(path)) checked = checked.replace(clickReload, '');
   return navigation.some((rule) => rule.test(checked));
 }
 
-describe('the reload exception', () => {
-  it('is one call in src/UpdateNotice.tsx, run by a click', () => {
-    const code = sources['./UpdateNotice.tsx'] ?? '';
-    expect(code.split(updateReload)).toHaveLength(2);
+describe('the reload exceptions', () => {
+  it.each(reloadFiles)('allows one call in %s, run by a click', (path) => {
+    const code = withoutComments(sources[path] ?? '');
+    expect(code.split(clickReload)).toHaveLength(2);
+    expect(navigates(path, `${clickReload};`)).toBe(false);
+    expect(navigates(path, `${clickReload};\n${clickReload};`)).toBe(true);
   });
 });
 
-describe('the history exception', () => {
-  it('is two calls in src/route.ts, each once: the address without its fragment, and the shown channel’s hash', () => {
+describe('the history exceptions', () => {
+  it('allows the fixed history calls once each', () => {
     const code = sources['./route.ts'] ?? '';
     expect(code.split(inviteReplace)).toHaveLength(2);
     expect(code.split(channelReplace)).toHaveLength(2);
+    expect((sources['./App.tsx'] ?? '').split(channelPush)).toHaveLength(2);
     // That address is origin, path and query, and nothing else: no hash.
     const built = /export function addressWithoutFragment\([^)]*\): string \{\n\s*return (.*);\n\}/.exec(code)?.[1];
     expect(built).toBe('`${location.origin}${location.pathname}${location.search}`');
@@ -404,6 +420,7 @@ describe('the history exception', () => {
       'history.forward();',
       'location.reload();',
       'window.location.reload(true);',
+      clickReload,
       // A comment does not hide code after it on the same line.
       'x(); // note\nlocation.reload();',
     ]) {
@@ -426,6 +443,9 @@ describe('the history exception', () => {
     expect(navigates('./route.ts', `${channelReplace};`)).toBe(false);
     // Outside route.ts the second is no exception either.
     expect(navigates('./App.tsx', channelReplace)).toBe(true);
+    expect(navigates('./App.tsx', `${channelPush};`)).toBe(false);
+    expect(navigates('./App.tsx', `${channelPush};\n${channelPush};`)).toBe(true);
+    expect(navigates('./route.ts', channelPush)).toBe(true);
     // Allowed: setting the hash, reading location, comparing it, and saying
     // in a comment what the code does not do.
     for (const example of [

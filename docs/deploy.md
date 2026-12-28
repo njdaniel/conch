@@ -403,8 +403,9 @@ It revokes **every** credential of that operator, including kept sign-ins and sc
 
 ### Passkeys
 
-Passkeys are off until you name the instance's host (ADR-025). Set, in the
-instance's environment file:
+The server supports passkey registration and management through the API.
+No client has a page for passkeys, and a passkey cannot sign anyone in yet.
+To turn on registration, set the instance's host (ADR-025) in its environment file.
 
 ```sh
 CONCHD_PASSKEY_RP_ID=chat.example.org
@@ -814,6 +815,8 @@ If the journal cannot be opened, rollback warns and proceeds without recording t
 All instances on the droplet share this LiveKit. Restarting it ends every running call on all of them for up to about half a minute. Clients that stay open come back by themselves; someone whose client doesn't can join again. Chat and approvals don't notice. Pick a quiet moment.
 
 **LiveKit 1.13.7 to 1.14.1.** Do this one soon: 1.14 fixes several ways a person in a call could crash the server, which ends the calls of every room ([livekit#5335](https://github.com/livekit/livekit/pull/5335)). Take the image, with its digest, from `ops/deploy/livekit.service` at the commit you deploy from.
+
+**Known problem in 1.14.0 and 1.14.1: Firefox.** Somebody who uses Firefox on a computer with several network addresses, for example Wi-Fi and a VPN, or Docker, can join a call, be heard, and hear and see nothing themselves. It happens now and then: in 11 of the reporter's 90 test runs, on a computer with about 16 addresses ([livekit#5377](https://github.com/livekit/livekit/issues/5377)). We haven't seen it with Conch yet. Leaving and joining again can help. According to the report, Chromium-based browsers such as Chrome and Edge aren't affected. The desktop app doesn't use Firefox. LiveKit has fixed it, but not in a release yet (#3501). Upgrade anyway: the faults that 1.14 fixes can end the calls of everybody.
 
 As root on the droplet, first keep a copy of the two files you will change. They are the way back, so a second run leaves copies that exist alone:
 
