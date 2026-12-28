@@ -372,7 +372,9 @@ input device, which a normal user does not have.
   once, and nothing is reloaded if the rule could not be written. Then choose
   **Check again** in the setup, and **Save**. If the current voice session
   already uses that device, it can recover access within a few seconds.
-  Leave and rejoin to use a newly saved binding.
+  If you save a talk or mute key in the app during a voice channel call, the
+  dock shows which key you saved. Select **Rejoin** to return to the same voice
+  channel with the saved keys.
 - **It lasts.** A `setfacl` you run by hand on `/dev/input/event…` lasts only
   until the device is unplugged or the computer restarts. The rule file is
   applied by udev every time the device appears, so it survives a reboot.
