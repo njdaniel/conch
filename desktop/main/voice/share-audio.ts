@@ -856,7 +856,9 @@ export class ShareSound {
     await stop;
     if (o.consentSent) {
       o.consentSent = false;
-      await this.#withdraw(o);
+      const done = this.#withdraw(o);
+      this.#tail = this.#tail.then(() => done);
+      await done;
     }
   }
 
