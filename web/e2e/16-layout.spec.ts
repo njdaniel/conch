@@ -1094,8 +1094,8 @@ test('P3267 at 390×844 a locked permission reason never draws over the sticky S
   const region = drawer.getByRole('region', { name: 'Roles and permissions' });
   await expect(region.getByRole('heading', { name: /^Permissions (in|on) / })).toBeVisible();
   const locked = region.locator('.cell.locked input[type="checkbox"]');
+  await expect(locked.first(), 'the page has locked cells').toBeAttached();
   const count = await locked.count();
-  expect(count, 'the page has locked cells').toBeGreaterThan(0);
   let met = 0;
   for (let i = 0; i < count; i++) {
     const found = await locked.nth(i).evaluate((box) => {
