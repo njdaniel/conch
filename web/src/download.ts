@@ -1,5 +1,6 @@
 // Public conchd page outside the app router (issue #2594).
 export const downloadPagePath = '/get-conch';
+export const downloadChoicePath = `${downloadPagePath}?platform=all`;
 
 // The tag grammar internal/server/download.go's downloadTag uses (that of
 // scripts/desktop-version.sh). A server whose version is such a tag is a
@@ -24,12 +25,19 @@ export function offersAndroidApk(health: { readonly version: string; readonly do
   return version !== unstampedVersion && !version.endsWith('-dirty') && releaseTag.test(version);
 }
 
-// androidBrowser says whether a user agent is Android's browser (Chrome, or
+// downloadPlatform checks for Android's browser (Chrome, or
 // the PWA installed from it), and not an Android app that shows web pages in a
 // WebView: a WebView's user agent carries "; wv)" (Android's documented
 // marker), and a React Native WebView also puts ReactNativeWebView on the
-// window. A desktop browser, and Android Chrome asked for the desktop site,
-// say no Android at all.
-export function androidBrowser(userAgent: string, reactNativeWebView: boolean): boolean {
-  return /\bAndroid\b/.test(userAgent) && !/;\s*wv\)/.test(userAgent) && !reactNativeWebView;
+// window. Chrome's desktop-site mode reports Linux even on Android. When a
+// browser reports Linux and has a touchscreen, let the person choose.
+export function downloadPlatform(userAgent: string, reactNativeWebView: boolean, maxTouchPoints: number): 'android' | 'choose' | 'desktop' {
+  if (reactNativeWebView || /;\s*wv\)/.test(userAgent)) return 'desktop';
+  if (/\bAndroid\b/.test(userAgent)) return 'android';
+  if (maxTouchPoints > 0 && /\bLinux\b/.test(userAgent)) return 'choose';
+  return 'desktop';
+}
+
+export function browserDownloadPlatform(): ReturnType<typeof downloadPlatform> {
+  return downloadPlatform(navigator.userAgent, 'ReactNativeWebView' in window, navigator.maxTouchPoints);
 }
