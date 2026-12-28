@@ -1262,7 +1262,7 @@ describe('the permissions page', () => {
     const button = (region: HTMLElement, name: 'Group' | 'Personal') => within(region).getByRole<HTMLButtonElement>('button', { name: `Use ${name} preset` });
 
     for (const server of [
-      { name: 'a new server', limits: newServerCap, line: null },
+      { name: 'a new server', limits: newServerCap, line: 'Would change: Channels one member creates in all, set to 10 (the limit in use stays the same).' },
       { name: 'an upgraded server', limits: cap({}), line: 'Would change: Channels one member creates in all, from no cap to 10.' },
     ]) {
       it(`Group says what it would change on ${server.name}, and offers nothing once it was applied`, async () => {
@@ -1275,8 +1275,7 @@ describe('the permissions page', () => {
         expect(card(region, 'Group').textContent).toContain('Would turn off: Create private channels.');
         expect(card(region, 'Group').textContent).not.toContain('Would turn on');
         expect(card(region, 'Group').textContent).not.toContain('matches');
-        if (server.line === null) expect(card(region, 'Group').textContent).not.toContain('Would change');
-        else expect(card(region, 'Group').textContent).toContain(server.line);
+        expect(card(region, 'Group').textContent).toContain(server.line);
         expect(button(region, 'Group').disabled).toBe(false);
         fireEvent.click(button(region, 'Group'));
         await save(region);
@@ -1332,6 +1331,111 @@ describe('the permissions page', () => {
         expect(card(region, name).textContent).not.toContain('Would turn on');
         expect(button(region, name).disabled).toBe(true);
       }
+    });
+
+    it('explains each new grant the writer cannot make and describes the disabled button', async () => {
+      const doc = answer(2, ['see_member_directory'], newServerCap);
+      let live: PermissionsResponseV1 = { ...doc, editable: ['member'] };
+      const who = { ...settingsOperator, permissions: [...operatorRights, 'change_server_settings'].filter((p) => p !== 'use_voice' && p !== 'share_screen') };
+      const calls = serve(who, { 'GET /v1/permissions': () => json(live) });
+      const region = await open(operatorToken);
+      const useGroup = button(region, 'Group');
+      const reason = document.getElementById(useGroup.getAttribute('aria-describedby') ?? '');
+      expect(useGroup.disabled).toBe(true);
+      expect(card(region, 'Group').contains(reason)).toBe(true);
+      expect(reason?.textContent).toContain('You do not hold “Use voice” yourself, so you cannot give it to others.');
+      expect(reason?.textContent).toContain('You do not hold “Share a screen” yourself, so you cannot give it to others.');
+      expect(button(region, 'Personal').disabled).toBe(true);
+      fireEvent.click(useGroup);
+      expect(dryRuns(calls)).toHaveLength(0);
+
+      const socket = await events();
+      const withVoice = answer(3, ['see_member_directory', 'use_voice'], newServerCap);
+      live = {
+        ...withVoice,
+        editable: ['member'],
+        rows: withVoice.rows.map((row) => row.permission === 'use_camera' ? { ...row, operator: false } : row),
+      };
+      socket.send(changed);
+      const ownerReason = await within(card(region, 'Group')).findByText('Ask an owner to turn on “Use a camera” in the Operators column first.');
+      const updatedReason = document.getElementById(useGroup.getAttribute('aria-describedby') ?? '');
+      expect(updatedReason?.contains(ownerReason)).toBe(true);
+      expect(updatedReason?.textContent).not.toContain('You do not hold “Use voice”');
+    });
+
+    it('reports a preset dropped after a live read even if the revision stayed the same', async () => {
+      let live = answer(2, defaults, newServerCap);
+      const calls = serve(owner, { 'GET /v1/permissions': () => json(live) });
+      const region = await open(ownerToken);
+      fireEvent.click(button(region, 'Group'));
+      const socket = await events();
+      live = answer(2, defaults, cap({ default: 10, effective: 5, ceiling: 5 }));
+      socket.send(changed);
+      expect(await within(region).findByText(/Your choice of Group server was dropped/)).toBeDefined();
+      expect(button(region, 'Group').getAttribute('aria-pressed')).toBe('false');
+      expect(puts(calls)).toHaveLength(0);
+    });
+
+    for (const step of ['dry run', 'save'] as const) {
+      it(`reports a preset dropped after a stale ${step} and gives no instruction to save again`, async () => {
+        let live = answer(2, defaults, newServerCap);
+        const staleAnswer = () => {
+          live = answer(3, defaults, cap({ default: 10, effective: 5, ceiling: 5 }));
+          return refusal(409, 'permissions_stale');
+        };
+        const calls = serve(owner, {
+          'GET /v1/permissions': () => json(live),
+          'PUT /v1/permissions?dry_run=1': step === 'dry run' ? staleAnswer : () => dryAnswer(live),
+          'PUT /v1/permissions': staleAnswer,
+        });
+        const region = await open(ownerToken);
+        fireEvent.click(button(region, 'Group'));
+        if (step === 'save') await save(region);
+        expect(await within(region).findByText('The permissions changed since this page read them. Nothing was saved. They have been read again.')).toBeDefined();
+        expect(region.textContent).not.toContain('save again');
+        expect(within(region).getByText(/Your choice of Group server was dropped/)).toBeDefined();
+        expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+        expect(dryRuns(calls)).toHaveLength(1);
+        expect(puts(calls)).toHaveLength(step === 'save' ? 1 : 0);
+      });
+    }
+
+    it('shows an unchanged stored preset as already applied even above the ceiling', async () => {
+      const limit = cap({ value: 10, default: 10, effective: 5, ceiling: 5 });
+      let live = answer(2, communityCells, limit);
+      serve(owner, { 'GET /v1/permissions': () => json(live) });
+      const region = await open(ownerToken);
+      expect(button(region, 'Group').disabled).toBe(true);
+      expect(button(region, 'Group').title).toBe('Already applied.');
+      expect(button(region, 'Group').hasAttribute('aria-describedby')).toBe(false);
+      expect(card(region, 'Group').textContent).not.toContain('the host allows at most');
+
+      const socket = await events();
+      live = answer(3, defaults, limit);
+      socket.send(changed);
+      expect(await within(card(region, 'Group')).findByText('Cannot use this preset.')).toBeDefined();
+      expect(card(region, 'Group').textContent).toContain('the host allows at most 5');
+      expect(button(region, 'Group').disabled).toBe(true);
+    });
+
+    it('says a matching preset with a limit capped by setup cannot be applied in full', async () => {
+      const doc = answer(2, communityCells, cap({ value: 5, default: 10, effective: 5, ceiling: 5 }));
+      serve(owner, { 'GET /v1/permissions': () => json({ ...doc, setup_choice: 'open', profile: 'community' }) });
+      const region = await open(ownerToken);
+      const useGroup = button(region, 'Group');
+      const reason = document.getElementById(useGroup.getAttribute('aria-describedby') ?? '');
+      expect(card(region, 'Group').textContent).toContain('the members’ column matches this');
+      expect(useGroup.disabled).toBe(true);
+      expect(card(region, 'Group').contains(reason)).toBe(true);
+      expect(reason?.textContent).toContain('This preset can’t be applied in full.');
+      expect(reason?.textContent).toContain('the host allows at most 5');
+    });
+
+    it('offers to store the preset cap when the members’ column and the default already match', async () => {
+      serve(owner, { 'GET /v1/permissions': () => json(answer(2, communityCells, newServerCap)) });
+      const region = await open(ownerToken);
+      expect(button(region, 'Group').disabled).toBe(false);
+      expect(card(region, 'Group').textContent).toContain('Would change: Channels one member creates in all, set to 10 (the limit in use stays the same).');
     });
   });
 

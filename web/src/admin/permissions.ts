@@ -261,11 +261,11 @@ export function presetLimitLines(doc: Pick<PermissionsResponseV1, 'limits' | 'pr
     const now = doc.limits?.find((l) => l.limit === set.limit);
     if (now === undefined || set.value === undefined) continue;
     const name = limitName(set.limit);
+    // The server checks the ceiling even if the cap is already stored.
     if (now.ceiling !== undefined && set.value > now.ceiling) {
       refusals.push(`${name} would be set to ${String(set.value)}, but the host allows at most ${String(now.ceiling)}. Ask the host to raise the ceiling to at least ${String(set.value)} first.`);
-      continue;
     }
-    if ((now.value ?? now.effective) === set.value) continue;
+    if (now.value === set.value) continue;
     const next = countText(set.value);
     changes.push(now.effective === set.value
       ? `${name}, set to ${next} (the limit in use stays the same)`

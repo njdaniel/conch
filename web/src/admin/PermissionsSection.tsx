@@ -141,17 +141,23 @@ function presetLabel(names: Readonly<Record<KnownPermissionPreset, string>>, pre
   return knownPreset(preset) ? names[preset] : preset;
 }
 
-// presetEffect gives the changes and any refusal visible in the document.
-// Null when there is nothing to show, or the server does not define it.
-function presetEffect(doc: PermissionsResponseV1, preset: PermissionPreset): { readonly on: readonly string[]; readonly off: readonly string[]; readonly limits: readonly string[]; readonly refusals: readonly string[] } | null {
+// presetEffect gives the changes and refusals the page can see.
+// Null when nothing would change, or the server does not define it.
+function presetEffect(doc: PermissionsResponseV1, who: WhoAmIResponseV1, preset: PermissionPreset): { readonly on: readonly string[]; readonly off: readonly string[]; readonly limits: readonly string[]; readonly refusals: readonly string[] } | null {
   const cells = presetChanges(doc, preset);
   if (cells === null) return null;
   const { changes: limits, refusals } = presetLimitLines(doc, preset);
+  if (cells.on.length + cells.off.length + limits.length === 0) return null;
   const member = new Set(doc.presets.find((p) => p.preset === preset)?.member);
-  const needsOperator = doc.rows.filter((row) => !row.operator && member.has(row.permission));
+  const needsOperator = new Set(doc.rows.filter((row) => !row.operator && member.has(row.permission)).map((row) => row.permission));
   const turnOn = doc.editable.includes('operator') ? 'Turn on' : 'Ask an owner to turn on';
-  for (const row of needsOperator) refusals.push(`${turnOn} “${labelOf(row.permission)}” in the Operators column first.`);
-  return cells.on.length + cells.off.length + limits.length + refusals.length === 0 ? null : { ...cells, limits, refusals };
+  for (const permission of needsOperator) refusals.push(`${turnOn} “${labelOf(permission)}” in the Operators column first.`);
+  for (const permission of cells.on) {
+    if (!needsOperator.has(permission) && !canDo(who, permission)) {
+      refusals.push(`You do not hold “${labelOf(permission)}” yourself, so you cannot give it to others.`);
+    }
+  }
+  return { ...cells, limits, refusals };
 }
 
 // issuedLabel is an issued item's kind in the page's words, or the value
@@ -745,8 +751,8 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
     setDoc(next);
   }, []);
 
-  // read asks again; `after`, if given, is the line to say once the answer is in.
-  const read = useCallback((after?: string) => {
+  // After a stale answer, add to its notice once the new read is in.
+  const read = useCallback((afterStale?: string) => {
     const mine = ++reads.current;
     void api.permissions().then((result) => {
       if (mine !== reads.current) return;
@@ -783,22 +789,28 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         }
         setLimitEdits(left);
         const was = choiceRef.current;
-        const effect = was !== null && 'preset' in was ? presetEffect(next, was.preset) : null;
-        const still =
-          was === null
-            ? null
-            : 'preset' in was
-              ? effect !== null && effect.refusals.length === 0
-                ? was
-                : null
-              : (next.profiles ?? []).some((p) => p.profile === was.profile) && next.profile !== was.profile
-                ? was
-                : null;
+        let still = was;
+        if (was !== null && 'preset' in was) {
+          const effect = presetEffect(next, whoRef.current, was.preset);
+          if (!next.presets.some((p) => p.preset === was.preset) || (effect !== null && (
+            effect.refusals.length > 0 || !next.editable.includes('member') || !canDo(whoRef.current, 'change_server_settings')
+          ))) {
+            dropped.push(`Your choice of ${presetLabel(presetNames, was.preset)} was dropped because it can no longer be applied`);
+            still = null;
+          } else if (effect === null) {
+            still = null;
+          }
+        } else if (was !== null && (!(next.profiles ?? []).some((p) => p.profile === was.profile) || next.profile === was.profile)) {
+          still = null;
+        }
         setChoice(still);
         const pending = Object.keys(kept).length > 0 || Object.keys(left).length > 0 || still !== null;
         take(next);
         setReadLine(null);
-        if (after !== undefined) setLine({ text: after, refused: true });
+        if (afterStale !== undefined) {
+          const readAgain = pending ? 'They have been read again; check your changes and save again.' : 'They have been read again.';
+          setLine({ text: `${afterStale} ${readAgain}`, refused: true });
+        }
         if (before !== null && (before.revision !== next.revision || dropped.length > 0)) {
           setMoved([...(before.revision === next.revision ? [] : movedCells(before, next)), ...dropped]);
           setStale(pending);
@@ -807,7 +819,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         }
       } else if (result.failure === 'unauthorized') onUnauthorized();
       else {
-        if (after !== undefined) setLine(null);
+        if (afterStale !== undefined) setLine(null);
         setReadLine(result.failure === 'network' ? 'Cannot reach the server.' : 'Could not read the permissions.');
       }
     });
@@ -1003,7 +1015,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       if (result.code === 'permissions_stale') {
         const said = refusalLine(result, nothing);
         setPreviewLine(`${said} Reading them again…`);
-        read(`${said} They have been read again; check your changes and save again.`);
+        read(said);
         return;
       }
       const why = refused(result, nothing, sent);
@@ -1083,7 +1095,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       // Never retried blind: read again, say what changed, decide again.
       const said = refusalLine(result, nothing);
       setLine({ text: `${said} Reading them again…`, refused: true });
-      read(`${said} They have been read again; check your changes and save again.`);
+      read(said);
       return;
     }
     const why = refused(result, nothing, sent);
@@ -1206,7 +1218,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
 
       <div className="preset-cards">
         {doc.presets.map((p) => {
-          const effect = presetEffect(doc, p.preset);
+          const effect = presetEffect(doc, who, p.preset);
           const here = doc.preset === p.preset;
           const picked = pendingPreset === p.preset;
           const cells = effect !== null && effect.on.length + effect.off.length > 0;
@@ -1223,7 +1235,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
               {cells || blocked ? null : <p className="hint">Changes nothing in the members’ column now.</p>}
               {blocked ? (
                 <div id={reasonId}>
-                  <p>Cannot use this preset.</p>
+                  <p>{cells ? 'Cannot use this preset.' : 'This preset can’t be applied in full.'}</p>
                   {effect.refusals.map((reason) => <p key={reason}>{reason}</p>)}
                 </div>
               ) : effect === null ? null : (
