@@ -4,6 +4,7 @@
 // carries it. The design's alice/bob world: private channels A (owner, alice)
 // and B (owner, bob). No network, no browser.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Profiler, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import * as image from './image';
@@ -173,10 +174,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openMembers(): Promise<HTMLElement> {
+async function openMembers(app = <App origin={origin} />): Promise<HTMLElement> {
   window.sessionStorage.setItem(key, 'conch_owner_session_token');
   window.location.hash = '#/c/channel-a';
-  render(<App origin={origin} />);
+  render(app);
   fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
   const region = await screen.findByRole('region', { name: 'Members' });
   await within(region).findByRole('list', { name: 'People' });
@@ -189,8 +190,8 @@ const rowOf = (region: HTMLElement, name: string): HTMLElement => {
   return found;
 };
 
-async function previewAlice(): Promise<HTMLElement> {
-  const region = await openMembers();
+async function previewAlice(app?: ReactElement): Promise<HTMLElement> {
+  const region = await openMembers(app);
   const row = rowOf(region, 'alice');
   fireEvent.click(within(row).getByRole('button', { name: 'Actions for alice' }));
   fireEvent.click(await within(row).findByRole('menuitem', { name: 'Preview as member' }));
@@ -467,6 +468,26 @@ describe('native voice on the desktop (issue #1540)', () => {
   }
   afterEach(() => {
     Reflect.deleteProperty(platform, 'nativeVoice');
+  });
+
+  it('shows Leave voice in the preview when the helper starts before the preview closes', async () => {
+    const set = install();
+    let sawLeaveInPreview = false;
+    await previewAlice(
+      <Profiler id="preview" onRender={() => {
+        // Read the commit before the effect closes the preview.
+        if (screen.queryByRole('region', { name: 'Preview' }) !== null &&
+            screen.queryByRole('button', { name: 'Leave voice' }) !== null) {
+          sawLeaveInPreview = true;
+        }
+      }}>
+        <App origin={origin} />
+      </Profiler>,
+    );
+
+    set('starting');
+    expect(sawLeaveInPreview).toBe(true);
+    expect(await screen.findByText('Preview ended: voice started. Leave voice before previewing.')).toBeTruthy();
   });
 
   for (const status of ['starting', 'running'] as const) {
