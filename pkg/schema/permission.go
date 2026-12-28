@@ -395,9 +395,9 @@ const (
 	// SetupChoicePending: a new server whose owner has not answered. It runs
 	// the defaults, which are the open choice, until the owner answers.
 	SetupChoicePending SetupChoice = "pending"
-	// SetupChoiceOpen: the owner chose open, the group preset (the member
-	// defaults): members create channels, make member links and see the
-	// member directory.
+	// SetupChoiceOpen: the owner chose open, which selects the Community
+	// profile: members create public channels, make member links and see
+	// the member directory.
 	SetupChoiceOpen SetupChoice = "open"
 	// SetupChoiceRestricted: the owner chose restricted, the personal
 	// preset: members keep voice, screen share and camera, and nothing else.

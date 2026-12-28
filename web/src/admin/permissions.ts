@@ -251,17 +251,27 @@ export function profileTable(doc: Pick<PermissionsResponseV1, 'profile' | 'profi
 const presetProfiles: Readonly<Record<KnownPermissionPreset, KnownMemberProfile>> = { personal: 'private', group: 'community' };
 const presetProfilesByName: ReadonlyMap<string, string> = new Map(Object.entries(presetProfiles));
 
-// presetLimitLines is the limits applying a preset would change, in words;
-// empty when it changes none, and for a server or a preset that sets none.
-export function presetLimitLines(doc: Pick<PermissionsResponseV1, 'limits' | 'profiles'>, preset: string): string[] {
+// presetLimitLines explains changes and ceiling refusals for limits the
+// server describes. Older servers may send neither the limits nor profiles.
+export function presetLimitLines(doc: Pick<PermissionsResponseV1, 'limits' | 'profiles'>, preset: string): { readonly changes: string[]; readonly refusals: string[] } {
   const profile = presetProfilesByName.get(preset);
-  const out: string[] = [];
+  const changes: string[] = [];
+  const refusals: string[] = [];
   for (const set of doc.profiles?.find((p) => p.profile === profile)?.limits ?? []) {
     const now = doc.limits?.find((l) => l.limit === set.limit);
-    if (now === undefined || set.value === undefined || (now.value ?? now.effective) === set.value) continue;
-    out.push(`${limitName(set.limit)}, from ${countText(now.effective)} to ${countText(set.value)}`);
+    if (now === undefined || set.value === undefined) continue;
+    const name = limitName(set.limit);
+    if (now.ceiling !== undefined && set.value > now.ceiling) {
+      refusals.push(`${name} would be set to ${String(set.value)}, but the host allows at most ${String(now.ceiling)}. Ask the host to raise the ceiling to at least ${String(set.value)} first.`);
+      continue;
+    }
+    if ((now.value ?? now.effective) === set.value) continue;
+    const next = countText(set.value);
+    changes.push(now.effective === set.value
+      ? `${name}, set to ${next} (the limit in use stays the same)`
+      : `${name}, from ${countText(now.effective)} to ${next}`);
   }
-  return out;
+  return { changes, refusals };
 }
 
 // limitDiffers reports whether a limit's stored value, as shown, departs

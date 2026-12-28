@@ -141,14 +141,17 @@ function presetLabel(names: Readonly<Record<KnownPermissionPreset, string>>, pre
   return knownPreset(preset) ? names[preset] : preset;
 }
 
-// presetEffect is what applying a preset would change on doc: the members'
-// cells it turns on and off, and the limits it moves, in words. Null when it
-// would change nothing, or the server does not define it.
-function presetEffect(doc: PermissionsResponseV1, preset: PermissionPreset): { readonly on: readonly string[]; readonly off: readonly string[]; readonly limits: readonly string[] } | null {
+// presetEffect gives the changes and any refusal visible in the document.
+// Null when there is nothing to show, or the server does not define it.
+function presetEffect(doc: PermissionsResponseV1, preset: PermissionPreset): { readonly on: readonly string[]; readonly off: readonly string[]; readonly limits: readonly string[]; readonly refusals: readonly string[] } | null {
   const cells = presetChanges(doc, preset);
   if (cells === null) return null;
-  const limits = presetLimitLines(doc, preset);
-  return cells.on.length + cells.off.length + limits.length === 0 ? null : { ...cells, limits };
+  const { changes: limits, refusals } = presetLimitLines(doc, preset);
+  const member = new Set(doc.presets.find((p) => p.preset === preset)?.member);
+  const needsOperator = doc.rows.filter((row) => !row.operator && member.has(row.permission));
+  const turnOn = doc.editable.includes('operator') ? 'Turn on' : 'Ask an owner to turn on';
+  for (const row of needsOperator) refusals.push(`${turnOn} “${labelOf(row.permission)}” in the Operators column first.`);
+  return cells.on.length + cells.off.length + limits.length + refusals.length === 0 ? null : { ...cells, limits, refusals };
 }
 
 // issuedLabel is an issued item's kind in the page's words, or the value
@@ -711,6 +714,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
   const [activity, setActivity] = useState<PermissionAuditActivityV1 | null>(null);
   const [agents, setAgents] = useState<AgentsRead>('reading');
   const root = useRef<HTMLElement>(null);
+  const presetId = useId();
   // Counts the reads and answers started, so an answer to an earlier one is
   // dropped: the newest request wins.
   const reads = useRef(0);
@@ -779,11 +783,12 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         }
         setLimitEdits(left);
         const was = choiceRef.current;
+        const effect = was !== null && 'preset' in was ? presetEffect(next, was.preset) : null;
         const still =
           was === null
             ? null
             : 'preset' in was
-              ? presetEffect(next, was.preset) !== null
+              ? effect !== null && effect.refusals.length === 0
                 ? was
                 : null
               : (next.profiles ?? []).some((p) => p.profile === was.profile) && next.profile !== was.profile
@@ -1206,6 +1211,8 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           const picked = pendingPreset === p.preset;
           const cells = effect !== null && effect.on.length + effect.off.length > 0;
           const other = cellsPending || limitsPending || pendingProfile !== null;
+          const blocked = effect !== null && effect.refusals.length > 0;
+          const reasonId = `${presetId}-${p.preset}`;
           return (
             <section key={p.preset} className={`preset-card${here ? ' current' : ''}`} aria-label={`${presetLabel(presetShort, p.preset)} preset`}>
               <h5>
@@ -1213,8 +1220,13 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
                 {here ? <span className="current-mark"> (the members’ column matches this)</span> : null}
                 {picked ? <span className="edit-mark"> (chosen, not saved)</span> : null}
               </h5>
-              {cells ? null : <p className="hint">Changes nothing in the members’ column now.</p>}
-              {effect === null ? null : (
+              {cells || blocked ? null : <p className="hint">Changes nothing in the members’ column now.</p>}
+              {blocked ? (
+                <div id={reasonId}>
+                  <p>Cannot use this preset.</p>
+                  {effect.refusals.map((reason) => <p key={reason}>{reason}</p>)}
+                </div>
+              ) : effect === null ? null : (
                 <>
                   {effect.on.length === 0 ? null : <p>Would turn on: {labels(effect.on)}.</p>}
                   {effect.off.length === 0 ? null : <p>Would turn off: {labels(effect.off)}.</p>}
@@ -1224,8 +1236,9 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
               <button
                 type="button"
                 aria-pressed={picked}
-                disabled={!canPreset || busy || other || effect === null}
-                title={other ? 'Save or discard your changes first.' : effect === null ? 'Already applied.' : undefined}
+                aria-describedby={blocked ? reasonId : undefined}
+                disabled={!canPreset || busy || other || effect === null || blocked}
+                title={blocked ? undefined : other ? 'Save or discard your changes first.' : effect === null ? 'Already applied.' : undefined}
                 onClick={() => {
                   choose(picked ? null : { preset: p.preset });
                 }}

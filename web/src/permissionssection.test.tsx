@@ -1303,6 +1303,36 @@ describe('the permissions page', () => {
         expect(dryRuns(calls).map((c) => c.body)).toEqual([{ revision: 2, preset: 'group' }]);
       });
     });
+
+    it('explains when the host ceiling blocks Group and still offers Personal', async () => {
+      const calls = serve(owner, { 'GET /v1/permissions': () => json(answer(2, defaults, cap({ default: 10, effective: 5, ceiling: 5 }))) });
+      const region = await open(ownerToken);
+      expect(card(region, 'Group').textContent).toContain('Channels one member creates in all would be set to 10, but the host allows at most 5. Ask the host to raise the ceiling to at least 10 first.');
+      expect(card(region, 'Group').textContent).not.toContain('from 5 to 10');
+      expect(button(region, 'Group').disabled).toBe(true);
+      expect(button(region, 'Personal').disabled).toBe(false);
+      fireEvent.click(button(region, 'Group'));
+      expect(dryRuns(calls)).toHaveLength(0);
+    });
+
+    it('offers to set the stored channel cap when the effective cap stays the same', async () => {
+      serve(owner, { 'GET /v1/permissions': () => json(answer(2, communityCells, cap({ value: 15, default: 10, effective: 10, ceiling: 10 }))) });
+      const region = await open(ownerToken);
+      expect(card(region, 'Group').textContent).not.toContain('from 10 to 10');
+      expect(card(region, 'Group').textContent).toContain('Would change: Channels one member creates in all, set to 10 (the limit in use stays the same).');
+      expect(button(region, 'Group').disabled).toBe(false);
+    });
+
+    it('explains that both presets need the operators’ camera on first', async () => {
+      const doc = answer(2, memberRights, newServerCap);
+      serve(owner, { 'GET /v1/permissions': () => json({ ...doc, rows: doc.rows.map((row) => row.permission === 'use_camera' ? { ...row, operator: false } : row) }) });
+      const region = await open(ownerToken);
+      for (const name of ['Personal', 'Group'] as const) {
+        expect(card(region, name).textContent).toContain('Turn on “Use a camera” in the Operators column first.');
+        expect(card(region, name).textContent).not.toContain('Would turn on');
+        expect(button(region, name).disabled).toBe(true);
+      }
+    });
   });
 
   it('names the server in its heading', async () => {
