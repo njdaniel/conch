@@ -1047,7 +1047,11 @@ impl<F: MicFeed> Task<F> {
 }
 
 #[cfg(test)]
+#[path = "."]
 mod tests {
+    #[path = "../tests/support/returned_speech.rs"]
+    mod returned_speech;
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
