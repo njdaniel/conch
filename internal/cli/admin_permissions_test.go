@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -79,7 +80,7 @@ member_link_allowance  -    5        5          5
 member_links_per_hour  -    20       20         20
 channels_per_day       -    10       10         10
 channels_per_member    -    10       10         -
-preset: group
+preset: none (the member column matches no preset)
 profile: none stored yet
 you may change: member, operator
 warning: member_links_while_invite_only
@@ -103,7 +104,7 @@ func TestAdminPermissionsCommands(t *testing.T) {
 	}{
 		{name: "show as owner", who: "owner", args: []string{"permissions", "show"}, wantOut: showFresh},
 		{name: "show as an operator without change_server_settings", who: "operator-1", args: []string{"permissions", "show"},
-			wantOutHas: []string{"revision: 1\n", "you may change: nothing\n", "preset: group\n"}},
+			wantOutHas: []string{"revision: 1\n", "you may change: nothing\n", "preset: none (the member column matches no preset)\n"}},
 		{name: "a member is refused", who: "member", args: []string{"permissions", "show"}, wantErr: "forbidden"},
 
 		// What the client refuses before sending anything.
@@ -209,12 +210,88 @@ func TestAdminPermissionsCommands(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 			t.Fatalf("decode %q: %v", stdout, err)
 		}
-		// Community, which no preset equals; the limits edited since name
-		// no limit of the profile, so the label stays.
-		if doc.Revision != 10 || doc.Preset != "" || doc.Profile != schema.ProfileCommunity || len(doc.Rows) != len(schema.Permissions) || len(doc.Limits) != len(schema.PermissionLimits) {
+		// Community, by the group preset; the limits edited since name no
+		// limit of the profile, so the label stays.
+		if doc.Revision != 10 || doc.Preset != schema.PresetGroup || doc.Profile != schema.ProfileCommunity || len(doc.Rows) != len(schema.Permissions) || len(doc.Limits) != len(schema.PermissionLimits) {
 			t.Errorf("document = revision %d preset %q profile %q rows %d", doc.Revision, doc.Preset, doc.Profile, len(doc.Rows))
 		}
 	})
+}
+
+// upgradedServer gives e's new server what the upgrade leaves on one from
+// before member profiles that had the old group preset (issue #3466): the
+// frozen setup choice, the custom label and no lifetime channel cap. Its
+// member cells are the defaults, which that preset equalled.
+// (internal/server/store tests the upgrade itself.)
+func upgradedServer(t *testing.T, e *permsEnv) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+e.dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, stmt := range []string{
+		`INSERT OR REPLACE INTO setup_choice (id, choice, chosen_at) VALUES (1, 'existing', 1)`,
+		`INSERT OR REPLACE INTO member_profile (id, profile, set_by, set_at) VALUES (1, 'custom', NULL, 1)`,
+		`INSERT INTO permission_limit_no_cap (name, recorded_at) VALUES ('channels_per_member', 1)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+}
+
+// TestAdminPermissionsShowNamesThePreset (issue #3466): show names a preset
+// once it was applied, on a new server and on an upgraded one, and says none
+// matches before, and after one permission was changed by hand. The preview
+// names the permission group turns off and the cap it sets.
+func TestAdminPermissionsShowNamesThePreset(t *testing.T) {
+	const none = "preset: none (the member column matches no preset)\n"
+	for _, server := range []struct {
+		name    string
+		prepare func(*testing.T, *permsEnv)
+		// cap is how the group preset's preview says the lifetime channel
+		// cap moves, or "" where it is 10 already.
+		cap string
+	}{
+		{name: "a new server", prepare: func(*testing.T, *permsEnv) {}},
+		{name: "an upgraded server", prepare: upgradedServer, cap: "channels_per_member: no cap -> 10\n"},
+	} {
+		t.Run(server.name, func(t *testing.T) {
+			e := newPermsEnv(t)
+			server.prepare(t, e)
+			run := func(args ...string) string {
+				t.Helper()
+				out, _, err := e.admin(t, e.operatorToken, "", append([]string{"permissions"}, args...)...)
+				if err != nil {
+					t.Fatalf("permissions %v: %v", args, err)
+				}
+				return out
+			}
+			says := func(want string) {
+				t.Helper()
+				if out := run("show"); !strings.Contains(out, "\n"+want) {
+					t.Errorf("show = %q, want the line %q", out, want)
+				}
+			}
+			says(none)
+			out := run("preset", "--yes", "group")
+			if !strings.Contains(out, "create_private_channels: members on -> off\n") || !strings.Contains(out, server.cap) ||
+				(server.cap == "" && strings.Contains(out, "channels_per_member:")) {
+				t.Errorf("preset group = %q, want private channels off and the cap line %q", out, server.cap)
+			}
+			says("preset: group\n")
+			// A permission no preset writes doesn't undo it.
+			run("set", "--members", "on", "create_temporary_rooms")
+			says("preset: group\n")
+			run("set", "--members", "on", "create_private_channels")
+			says(none)
+			run("preset", "--yes", "personal")
+			says("preset: personal\n")
+			run("set", "--members", "off", "use_camera")
+			says(none)
+		})
+	}
 }
 
 // TestAdminPermissionsDeclinedChangesNothing: a declined preset, and one the
