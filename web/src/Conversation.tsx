@@ -767,11 +767,20 @@ function syncStops(list: HTMLElement, stop: number | null) {
 // How close to the bottom still counts as being at it, in pixels.
 const nearBottom = 24;
 const feedRows = ':scope > .messages > li[data-message-id]';
+type FeedPosition = { readonly id: string; readonly offset: number };
+
+function nearEnd(log: HTMLElement): boolean {
+  return log.scrollHeight - log.clientHeight - log.scrollTop <= nearBottom;
+}
+
+function endOfLog(log: HTMLElement): number {
+  return Math.max(0, log.scrollHeight - log.clientHeight);
+}
 
 // The message at the top of the log's view and its offset below the log's
 // top. Only the log's own rows count: an expanded thread repeats ids inside
 // its root's row. Rows are in document order, so a binary search finds it.
-function topOfView(log: HTMLElement): { readonly id: string; readonly offset: number } | null {
+function topOfView(log: HTMLElement): FeedPosition | null {
   const rows = log.querySelectorAll<HTMLElement>(feedRows);
   const top = log.getBoundingClientRect().top;
   let lo = 0;
@@ -784,6 +793,14 @@ function topOfView(log: HTMLElement): { readonly id: string; readonly offset: nu
   const row = rows[lo];
   if (row === undefined) return null;
   return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top };
+}
+
+function restoreView(log: HTMLElement, held: FeedPosition | null) {
+  const row = held === null ? null : log.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
+  if (held !== null && row !== null) {
+    const shift = row.getBoundingClientRect().top - log.getBoundingClientRect().top - held.offset;
+    if (shift !== 0) log.scrollTop += shift;
+  }
 }
 
 // Find the first message starting below the viewport. Day labels, pending
@@ -916,8 +933,8 @@ export function Conversation({
   // reply excerpts that quote it.
   useKnownFileNames();
   const log = useRef<HTMLDivElement>(null);
-  // Whether the reader is at the bottom, so new messages follow them.
-  const atBottom = useRef(true);
+  // The last measured end while following, or null when reading back.
+  const followedEnd = useRef<number | null>(0);
   // Where the reader was before older messages were drawn above them, and the
   // oldest id then: the anchor is spent when the oldest changes, not on the
   // renders in between (the request starting).
@@ -926,7 +943,7 @@ export function Conversation({
   // The message at the top of the view and how far below the log's top it
   // sits, kept as the reader scrolls, so a change of chat density (which
   // changes every message's height) can put that message back.
-  const view = useRef<{ readonly id: string; readonly offset: number } | null>(null);
+  const view = useRef<FeedPosition | null>(null);
   const shownDensity = useRef(density);
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
@@ -937,6 +954,29 @@ export function Conversation({
   useLayoutEffect(() => {
     reportBottom.current = onBottom;
   });
+  const setFollowing = useCallback((el: HTMLDivElement, following: boolean) => {
+    followedEnd.current = following ? endOfLog(el) : null;
+    el.toggleAttribute('data-following', following);
+  }, []);
+  const canFollow = useCallback((el: HTMLDivElement) => {
+    const previous = followedEnd.current;
+    if (previous === null) return false;
+    // The browser can clamp to the end of a taller log before a second
+    // resize makes it shorter again. Use the near-end distance at the old
+    // or new size, even if the scroll event has yet to fire.
+    if (Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom) return true;
+    view.current = topOfView(el);
+    setFollowing(el, false);
+    reportBottom.current(false);
+    return false;
+  }, [setFollowing]);
+  const followEnd = useCallback((el: HTMLDivElement) => {
+    if (!canFollow(el)) return false;
+    el.scrollTop = el.scrollHeight;
+    setFollowing(el, true);
+    view.current = topOfView(el);
+    return true;
+  }, [canFollow, setFollowing]);
   // The cue takes its own space below the log, so taking it away moves the
   // rows. While any press is down in the feed (the log, the cue and an
   // inline thread) it stays, and goes once the last of them, and the click it
@@ -948,7 +988,7 @@ export function Conversation({
   const heldCue = useRef(false);
   const feedWrap = useRef<HTMLDivElement>(null);
   const updateNewer = useCallback((el: HTMLDivElement) => {
-    const next = atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el);
+    const next = followedEnd.current !== null || el.clientHeight === 0 ? 0 : messagesBelow(el);
     heldCue.current = next === 0 && presses.current.size > 0;
     if (!heldCue.current) setNewer(next);
   }, []);
@@ -1466,10 +1506,12 @@ export function Conversation({
   const settleJump = useCallback(() => {
     const el = log.current;
     if (el === null || threadPage) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-    reportBottom.current(atBottom.current);
+    const following = nearEnd(el);
+    setFollowing(el, following);
+    reportBottom.current(following);
+    view.current = topOfView(el);
     updateNewer(el);
-  }, [threadPage, updateNewer]);
+  }, [setFollowing, threadPage, updateNewer]);
   const thread = openThread === null || threadAnchor === null ? null : (
     <ThreadView
       highlightedId={highlightedId !== null && chat.byId.get(highlightedId)?.thread_root_id === openThread ? highlightedId : null}
@@ -1503,9 +1545,12 @@ export function Conversation({
   const feedTopBeforeThread = useRef<number | null>(null);
   const hasOlder = canLoadOlder(chat);
   const loadingOlder = chat.older === 'loading';
+  const olderHint = chat.trimmed || (!chat.exhausted && !hasOlder && shown.length > 0);
+  const olderError = chat.older === 'error';
   const me = people.get(viewer) ?? { name: `#${String(viewer)}`, kind: null };
   const oldest = oldestId(chat);
-  const extent = `${String(oldest)}/${String(lastId(chat))}/${String(chat.pending.length)}`;
+  // Older history controls can grow the log without resizing the message list.
+  const extent = `${String(oldest)}/${String(lastId(chat))}/${String(chat.pending.length)}/${String(hasOlder)}/${String(olderHint)}/${String(olderError)}`;
 
   useLayoutEffect(() => {
     const el = log.current;
@@ -1582,7 +1627,7 @@ export function Conversation({
     }
     if (extent === seen.current) return;
     seen.current = extent;
-    if (atBottom.current) el.scrollTop = el.scrollHeight;
+    followEnd(el);
   });
 
   // A change of chat density makes every message taller or shorter without
@@ -1593,14 +1638,9 @@ export function Conversation({
     shownDensity.current = density;
     const el = log.current;
     if (el === null) return;
-    if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const held = view.current;
-    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [density, threadPage]);
+    if (followEnd(el)) return;
+    restoreView(el, view.current);
+  }, [density, followEnd, threadPage]);
 
   // A translation swapping a row's text (chat translation design §6.2) keeps
   // the reader's place as the density change above does: one at the newest
@@ -1611,14 +1651,9 @@ export function Conversation({
   const keepView = useCallback(() => {
     const el = log.current;
     if (el === null || threadPage) return;
-    if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const held = view.current;
-    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [threadPage]);
+    if (followEnd(el)) return;
+    restoreView(el, view.current);
+  }, [followEnd, threadPage]);
 
   // The New messages divider is usually placed after the log has settled at
   // the newest message: the opening read mark arrives after the history, or
@@ -1633,14 +1668,9 @@ export function Conversation({
     placedUnread.current = unreadId;
     const el = log.current;
     if (el === null) return;
-    if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const held = view.current;
-    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [unreadId, threadPage]);
+    if (followEnd(el)) return;
+    restoreView(el, view.current);
+  }, [followEnd, unreadId, threadPage]);
 
   // Measure after history, live arrivals and other renders have settled the scroll.
   // Not while a phone's thread view covers the feed (issue #2685): the cue
@@ -1658,32 +1688,55 @@ export function Conversation({
     const el = log.current;
     if (el === null || threadPage || typeof ResizeObserver !== 'function') return;
     sized.current = null;
+    let frame: number | null = null;
+    const followResize = () => {
+      frame = null;
+      sized.current = { width: el.offsetWidth, height: el.clientHeight };
+      followEnd(el);
+      view.current = topOfView(el);
+      updateNewer(el);
+    };
     const watch = new ResizeObserver(() => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
       // The box's width, not the content's: a classic scrollbar coming as
       // rows grow past the log's end (a thread opening) narrows clientWidth
       // without the log being resized.
       const { offsetWidth: width, clientHeight: height } = el;
       const size = sized.current;
       if (size?.width !== width || size.height !== height) {
-        sized.current = { width, height };
-        if (atBottom.current) el.scrollTop = el.scrollHeight;
-      } else {
-        // Only the rows changed size (an image loading late, a thread
-        // opening): the reader is left where they are, and whether they are
-        // still at the newest message is read again.
-        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-        reportBottom.current(atBottom.current);
+        const previous = followedEnd.current;
+        if (previous !== null && !nearEnd(el)) {
+          const moved = Math.min(previous, endOfLog(el)) - el.scrollTop;
+          // A small move could be a clamp or the start of a scroll. Give
+          // native scrolling another frame before writing to the log.
+          if (moved > 0 && moved <= nearBottom) {
+            frame = requestAnimationFrame(followResize);
+            return;
+          }
+        }
+        followResize();
+        return;
       }
+      // Keep the visible rows steady when content grows above them. The
+      // browser handles this when reading back. Growth further down (such
+      // as an opened thread) stays below the view.
+      if (canFollow(el)) restoreView(el, view.current);
+      const following = nearEnd(el);
+      setFollowing(el, following);
+      reportBottom.current(following);
+      view.current = topOfView(el);
       updateNewer(el);
     });
     watch.observe(el);
     // An attachment can resize the rows without changing the log's own box.
     if (list.current !== null) watch.observe(list.current);
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       watch.disconnect();
       sized.current = null;
     };
-  }, [threadPage, updateNewer]);
+  }, [canFollow, followEnd, setFollowing, threadPage, updateNewer]);
 
   function showOlder() {
     const el = log.current;
@@ -1708,9 +1761,10 @@ export function Conversation({
   useEffect(() => {
     if (threadPage || !jumpUnread || loadingOlder || chat.history !== 'ready') return;
     if (unreadId !== null && chat.byId.has(unreadId)) {
+      const el = log.current;
       const row = list.current?.querySelector<HTMLElement>(`:scope > [data-message-id="${String(unreadId)}"]`);
-      if (row !== null && row !== undefined) {
-        atBottom.current = false;
+      if (el !== null && row !== null && row !== undefined) {
+        setFollowing(el, false);
         onBottom(false);
         row.scrollIntoView({ block: 'center' });
         row.focus({ preventScroll: true });
@@ -1739,18 +1793,19 @@ export function Conversation({
     // on the bottom edge. The log is then not at its end: it does not
     // follow (the cue going, the log growing, does not move it again), and
     // nothing arriving below is taken as read.
-    atBottom.current = true;
+    let following = true;
     if (el !== null) {
       el.scrollTop = el.scrollHeight;
       const end = newestEnd(el);
       const top = el.getBoundingClientRect().top + el.clientTop;
       if (end !== null && end < top) {
         el.scrollTop -= top + el.clientHeight - end;
-        atBottom.current = false;
+        following = false;
       }
+      setFollowing(el, following);
     }
     setNewer(0);
-    onBottom(atBottom.current);
+    onBottom(following);
   }
 
   return (
@@ -1795,26 +1850,24 @@ export function Conversation({
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
-          // Chrome's scroll anchoring can move the log before the observer
-          // handles its new size. When the log shrinks or its messages wrap
-          // onto more lines, that scroll can leave a reader more than
-          // nearBottom above the end. Keep their previous at-bottom state
-          // for the observer.
-          // This assumes the log's box is never animated: during a width or
-          // height transition every scroll would land at an unhandled size
-          // and a reader's own scrolling would be ignored until it ends.
           const size = sized.current;
-          if (size === null || (el.offsetWidth === size.width && el.clientHeight === size.height)) {
-            atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-            onBottom(atBottom.current);
-            updateNewer(el);
+          if (followedEnd.current !== null && size !== null
+            && (el.offsetWidth !== size.width || el.clientHeight !== size.height)) {
+            // Remember a clamp to a taller log before another resize can
+            // shorten it. A reader's scroll away still breaks following.
+            if (canFollow(el)) followedEnd.current = Math.min(followedEnd.current, endOfLog(el));
+          } else {
+            const following = nearEnd(el);
+            setFollowing(el, following);
+            onBottom(following);
           }
+          updateNewer(el);
           view.current = topOfView(el);
           if (el.scrollTop === 0 && hasOlder && !loadingOlder && chat.older !== 'error') showOlder();
         }}
       >
-        {chat.trimmed || (!chat.exhausted && !hasOlder && shown.length > 0) ? <p className="hint">older history is not loaded</p> : null}
-        {chat.older === 'error' ? <p role="alert">Cannot load older messages</p> : null}
+        {olderHint ? <p className="hint">older history is not loaded</p> : null}
+        {olderError ? <p role="alert">Cannot load older messages</p> : null}
         {hasOlder ? (
           <button type="button" className="quiet older" disabled={loadingOlder} onClick={showOlder}>
             Load older messages
@@ -1930,7 +1983,12 @@ export function Conversation({
         onSend={onSend}
         onEditLast={(composer) => editLast(shown, composer)}
         atBottom={() => {
-          atBottom.current = true;
+          const el = log.current;
+          if (el !== null) {
+            el.scrollTop = el.scrollHeight;
+            setFollowing(el, true);
+            view.current = topOfView(el);
+          }
           onBottom(true);
         }}
       />

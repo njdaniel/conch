@@ -19,7 +19,7 @@ import {
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
-import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, reply } from './api';
+import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, readState, reply } from './api';
 import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
 import { call, loadWorld, ok, principalId, type World } from './world';
 import { dockerAvailable, startVoiceWorld, type Member as VoiceMember, type VoiceWorld } from './voice-world';
@@ -3007,6 +3007,77 @@ for (const [size, options] of [
   });
 }
 
+async function openFeedWithHistory(
+  page: Page, world: World, secrets: string[], channel: string,
+) {
+  await makeChannel(world, channel);
+  const reader = await member(world, channel, `${channel}-reader`);
+  const author = await member(world, channel, `${channel}-author`);
+  secrets.push(reader.token, author.token);
+  for (let i = 1; i <= 40; i++) {
+    await post(world, author.token, channel, `History note ${String(i)}\nSecond line\nThird line`);
+  }
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  const log = messages(page);
+  await expect(log.getByText(/History note 40/)).toBeInViewport();
+  await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+  return { log, reader, author };
+}
+
+function endGap(log: Locator) {
+  return log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+}
+
+for (const [size, viewport] of [
+  ['desktop', { width: 1440, height: 900 }],
+  ['phone', { width: 390, height: 844 }],
+] as const) {
+  test(`P3516 sending from earlier in the feed follows the sent message on ${size}`, { tag: '@cross' }, async ({ meet, secrets, world }) => {
+    const channel = `p3516-send-${Date.now().toString(36)}`;
+    const { page } = await meet({ viewport, hasTouch: size === 'phone' });
+    const { log } = await openFeedWithHistory(page, world, secrets, channel);
+
+    await log.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 1400; });
+    const jump = page.getByRole('button', { name: /^Jump to latest/ });
+    await expect(jump).toBeVisible();
+    const composer = page.getByRole('textbox', { name: `Message #${channel}` });
+    const body = 'Sent from earlier in the feed';
+    await composer.fill(body);
+    if (size === 'phone') await page.getByRole('button', { name: 'Send', exact: true }).click();
+    else await composer.press('Enter');
+
+    const sent = log.locator(':scope > .messages > li[data-message-id]').filter({ hasText: body });
+    await expect(sent).toBeAttached();
+    await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+    await expect(sent).toBeInViewport();
+    await expect(jump).toBeHidden();
+  });
+}
+
+test('P3516 a taller window keeps the newest message in view and reads the next arrival', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const channel = `p3516-size-${Date.now().toString(36)}`;
+  const { page } = await meet({ viewport: { width: 1280, height: 720 } });
+  const { log, reader, author } = await openFeedWithHistory(page, world, secrets, channel);
+  const banner = page.getByRole('region', { name: 'Get the desktop app' });
+  await expect(banner).toBeHidden();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(banner).toBeVisible();
+  await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+  const jump = page.getByRole('button', { name: /^Jump to latest/ });
+  await expect(jump).toBeHidden();
+
+  const arrival = await post(world, author.token, channel, 'A live message after resizing');
+  await expect(log.getByText(arrival.body, { exact: true })).toBeInViewport();
+  await expect.poll(() => endGap(log)).toBeLessThanOrEqual(1);
+  await expect(jump).toBeHidden();
+  await expect.poll(async () => {
+    const state = (await readState(world, reader.token)).find((mark) => mark.channel_id === arrival.channel_id);
+    return state === undefined ? undefined : [state.last_read_id, state.unread];
+  }).toEqual([arrival.id, 0]);
+});
+
 // The cue takes its own space below the log. A press in the feed keeps it
 // while the log reaches the bottom under the press, so the pressed control
 // does not move and the click lands (#2743's 28-replies failure).
@@ -3028,6 +3099,8 @@ test('P2684 a press in the feed keeps Jump to latest until it ends, and the clic
   const jump = page.getByRole('button', { name: /^Jump to latest \(1 newer message\)$/ });
   const last = log.locator(`:scope > .messages > [data-message-id="${String(tall.id)}"]`);
   const moreLast = last.getByRole('button', { name: /^More actions for / });
+  await expect(last).toBeInViewport();
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(28);
   // The newest message starts in view and ends just past the bottom.
   // Bottom is within 24 px of the end (nearBottom): 28 px out shows the cue,
   // and 5 px of scrolling, less than half the More button, takes it away.
@@ -3141,11 +3214,7 @@ test('P2684 Jump to latest and the unread notice share a short feed on a small p
     wrap.style.flex = 'none';
     wrap.style.height = '200px';
   });
-  // Let the log's resize observer see the new height first: a scroll at a
-  // size it has not handled is not taken as the reader's.
-  await expect.poll(() => log.evaluate((element) => new Promise<number>((resolve) => {
-    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(element.clientHeight); }); });
-  }))).toBeLessThanOrEqual(200);
+  await expect.poll(() => log.evaluate((element) => element.clientHeight)).toBeLessThanOrEqual(200);
   const jump = page.getByRole('button', { name: /^Jump to latest/ });
   await log.evaluate((element) => {
     element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
