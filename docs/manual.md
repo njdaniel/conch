@@ -126,7 +126,7 @@ a link lasts seven days by default. The setting is
 `member_link_default_expiry_seconds`; `0` means no default expiry.
 
 Voice is on for new members. The per-person `voice_allowed` switch can take it away;
-role permissions still apply. See [the permissions and voice switches](deploy.md#the-eleven-permissions).
+role permissions still apply. See [the permissions and voice switches](deploy.md#the-permissions).
 There are **no guests for now**. Guest data is kept; guest visits return with #1004.
 
 Before upgrading an older server, read the
@@ -1773,7 +1773,7 @@ As for voice, Chromium on Linux was tried here against a real LiveKit with a fak
 
 ### Camera
 
-Anyone in a channel's voice room who holds the `use_camera` permission may turn a camera on in it, and everyone in the room can watch it (webcam video, [ADR-015](adr/ADR-015-webcam-video.md), design note [webcam-video.md](design/webcam-video.md)). **The camera is off for everyone but owners until an owner turns it on**: `use_camera` is off for operators and members by default, needs `use_voice`, and is withheld by the voice switch too ([the permissions](deploy.md#the-twelve-permissions)). It is for one-to-one calls and small groups, up to 9 cameras in a room. The camera and a screen share can be on together. The camera runs in the browser only: `conch-voice`, the TUI and the CLI publish no camera and show none.
+Anyone in a channel's voice room who holds the `use_camera` permission may turn a camera on in it, and everyone in the room can watch it (webcam video, [ADR-015](adr/ADR-015-webcam-video.md), design note [webcam-video.md](design/webcam-video.md)). **The camera is on by default**, for members and operators, except on a server first started before v0.1.0-alpha.16: there only owners have it until an owner turns it on. `use_camera` needs `use_voice`, and is withheld by the voice switch too ([the permissions](deploy.md#the-permissions)). It is for one-to-one calls and small groups, up to 9 cameras in a room. The camera and a screen share can be on together. The camera runs in the browser only: `conch-voice`, the TUI and the CLI publish no camera and show none.
 
 **The server half.** The join token allows a microphone and nothing else, as for the share, so a new connection cannot publish a camera until it claims one, whatever the client does. A member who is connected asks `conchd` with `POST /v1/channels/{channel}/voice/camera`, and `conchd` then lets that one connection publish a camera as well as a microphone (`200`, a `VoiceCameraV1`: `principal_id` and `started_at`). Joining, unmuting and sharing never claim one; the camera is off on joining, after a reconnect and after a restart.
 
