@@ -3,6 +3,9 @@
 // Playwright type, so that a unit test can run it on a stand-in for parec.
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
+
+import { microphoneToneThreshold } from './mic-pacing.ts';
 
 export interface WitnessSample {
   readonly at: number;
@@ -10,37 +13,53 @@ export interface WitnessSample {
   readonly level: number;
 }
 
-// Follow the synthetic source with a passive stream at the helper's requested
-// latency. Unbuffer stdout so arrival times are measured at graph cadence.
+export interface WitnessReport {
+  readonly samples: WitnessSample[];
+  readonly ticks: { readonly at: number }[];
+}
+
 export function startMicrophoneWitness(): {
+  readonly waitForTone: () => Promise<void>;
   readonly samples: (from: number, to: number) => WitnessSample[];
+  readonly ticks: (from: number, to: number) => WitnessReport['ticks'];
   readonly stop: () => Promise<void>;
 } {
-  const recorder = spawn('stdbuf', ['-o0', 'pw-record', '--target=conch_mic', '--raw',
-    '--rate=48000', '--channels=1', '--format=s16', '--latency=480', '--properties=node.passive=true', '-'],
-  { stdio: ['ignore', 'pipe', 'ignore'] });
-  const closed = new Promise<void>((resolve) => {
-    recorder.once('close', () => { resolve(); });
-  });
-  // A missing recorder leaves the trace without corroborating data.
-  recorder.once('error', () => undefined);
+  const worker = new Worker(new URL('./mic-witness-worker.ts', import.meta.url));
   const samples: WitnessSample[] = [];
-  let tail: Buffer = Buffer.alloc(0);
-  recorder.stdout.on('data', (chunk: Buffer) => {
-    const at = Date.now();
-    const pcm = tail.length === 0 ? chunk : Buffer.concat([tail, chunk]);
-    const frames = Math.floor(pcm.length / 2);
-    tail = pcm.subarray(frames * 2);
-    if (frames === 0) return;
-    let energy = 0;
-    for (let i = 0; i < frames; i++) energy += (pcm.readInt16LE(i * 2) / 32768) ** 2;
-    samples.push({ at, frames, level: Math.sqrt(energy / frames) });
+  const ticks: WitnessReport['ticks'] = [];
+  let hear: (outcome: string | null) => void = () => undefined;
+  const heard = new Promise<string | null>((resolve) => { hear = resolve; });
+  const closed = new Promise<void>((resolve) => {
+    worker.once('exit', (code) => {
+      hear(`the recorder stopped (worker exit ${String(code)})`);
+      resolve();
+    });
+  });
+  worker.on('error', (error: Error) => { hear(error.message); });
+  worker.on('message', ({ samples: batch, ticks: heartbeat }: WitnessReport) => {
+    if (batch.some(({ level }) => level >= microphoneToneThreshold)) hear(null);
+    samples.push(...batch);
     if (samples.length > 2_000) samples.splice(0, 500);
+    ticks.push(...heartbeat);
+    if (ticks.length > 2_000) ticks.splice(0, 500);
   });
   return {
+    waitForTone: async () => {
+      const deadline = new AbortController();
+      try {
+        const outcome = await Promise.race([
+          heard,
+          delay(5_000, 'no tone within 5 seconds', { signal: deadline.signal }),
+        ]);
+        if (outcome !== null) throw new Error(`The PipeWire witness did not hear the 440 Hz test microphone before the first press: ${outcome}.`);
+      } finally {
+        deadline.abort();
+      }
+    },
     samples: (from, to) => samples.filter(({ at }) => at >= from && at <= to),
+    ticks: (from, to) => ticks.filter(({ at }) => at >= from && at <= to),
     stop: async () => {
-      recorder.kill('SIGKILL');
+      worker.postMessage('stop');
       await closed;
     },
   };

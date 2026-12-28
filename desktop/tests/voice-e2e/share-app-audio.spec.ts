@@ -66,6 +66,7 @@ const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof 
       // "no microphone" for the whole test (#3193). push-to-talk.spec.ts feeds it
       // from before any join and has never shown this; so does this file now.
       microphone = startMicrophoneInput();
+      await microphone.ready;
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
         await desktop.evaluate(keepConnections, true);
         await showVoice(desktop, activateDesktopControl);

@@ -29,9 +29,10 @@
 // by-hand grant): the runner has both. Elsewhere it is skipped and says why;
 // on the runner it fails.
 import { execFile } from 'node:child_process';
-import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { constants, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
@@ -80,7 +81,7 @@ let userData: string | undefined;
 let appCopy: string | undefined;
 let desktop: Page;
 let listener: Listener | undefined;
-const presses: (PressResult & { readonly where: string; readonly measured: boolean; readonly samples: ToneSample[]; readonly verdict: PressVerdict })[] = [];
+const presses: (PressResult & { readonly where: string; readonly measured: boolean; readonly runnerMaxDelayMs: number; readonly samples: ToneSample[]; readonly verdict: PressVerdict })[] = [];
 
 const kbA = (): VirtualKeyboard => keyboards[0] ?? (() => { throw new Error('keyboard A is not running'); })();
 const kbB = (): VirtualKeyboard => keyboards[1] ?? (() => { throw new Error('keyboard B is not running'); })();
@@ -92,8 +93,8 @@ const lineWords = (): Locator => line().locator('.voice-warning-text');
 const talkKeyOptions = (): Locator => desktop.locator('#voice-options').getByRole('region', { name: 'Talk key', exact: true });
 const run = promisify(execFile);
 
-function tracedDesktop(copy: string): string {
-  cpSync(dirname(APP), copy, { recursive: true, mode: constants.COPYFILE_FICLONE });
+async function tracedDesktop(copy: string): Promise<string> {
+  await cp(dirname(APP), copy, { recursive: true, mode: constants.COPYFILE_FICLONE });
   // Copying a setuid sandbox loses its root owner. Use the original sandbox
   // helper, as the packaged voice smoke tests do.
   const builtSandbox = join(dirname(APP), 'chrome-sandbox');
@@ -208,14 +209,20 @@ async function waitReadable(keyboard: VirtualKeyboard): Promise<void> {
 
 async function openListener(browser: Browser, server: Disposable, label: string): Promise<Listener> {
   const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.addInitScript(keepConnections);
-  await page.goto(`${server.origin}/app/`);
-  await signIn(page, server.other);
-  await showVoice(page);
-  await joinBrowserVoice(page, 'Join voice');
-  await startListening(page);
-  return { context, page, label, witness: startMicrophoneWitness() };
+  const witness = startMicrophoneWitness();
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(keepConnections);
+    await page.goto(`${server.origin}/app/`);
+    await signIn(page, server.other);
+    await showVoice(page);
+    await joinBrowserVoice(page, 'Join voice');
+    await startListening(page);
+    return { context, page, label, witness };
+  } catch (error) {
+    await Promise.all([witness.stop(), context.close()]);
+    throw error;
+  }
 }
 
 async function closeListener(info: TestInfo): Promise<void> {
@@ -264,6 +271,8 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
   const ear = listener;
   if (ear === undefined) throw new Error('no listener');
   const down = await keyboard.down(RIGHT_CTRL);
+  const runner = monitorEventLoopDelay({ resolution: 10 });
+  runner.enable();
   let up: number;
   let missed: { readonly cause: unknown } | undefined;
   try {
@@ -274,7 +283,7 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
     await attachMissedPress(keyboard, where).catch(() => undefined);
     missed = { cause: error };
   } finally {
-    up = await keyboard.up(RIGHT_CTRL);
+    try { up = await keyboard.up(RIGHT_CTRL); } finally { runner.disable(); }
   }
   // Past the quiet check, and far enough that the next press's look-back
   // starts after this release's budget.
@@ -294,11 +303,12 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
       feed: microphone?.feedTiming(span.from, span.to) ?? [],
       pipeWire: pipeWire === null ? null : pipeWireTrace(pipeWire, span),
       witness: ear.witness.samples(span.from, span.to),
+      witnessTicks: ear.witness.ticks(span.from, span.to),
       receive,
     },
   };
   const verdict = pressVerdict(result);
-  presses.push({ ...result, where, measured, samples, verdict });
+  presses.push({ ...result, where, measured, runnerMaxDelayMs: runner.max / 1e6, samples, verdict });
   if (missed !== undefined) {
     const detail = verdict.kind === 'ok' ? 'the tone reached the listener' : verdict.problem;
     throw new Error(`${where}: the desktop did not show TALKING while the key was held; ${detail}`, missed);
@@ -320,6 +330,8 @@ async function timedPress(keyboard: VirtualKeyboard, where: string): Promise<voi
 // The first press after a join may wait for the subscription; it is not
 // timed, but the tone must arrive while it is held.
 async function warmUp(keyboard: VirtualKeyboard, where: string): Promise<void> {
+  const ear = listener;
+  if (ear === undefined) throw new Error('no listener');
   // The helper can report "mic on" as soon as it opens a capture stream.
   // PipeWire connects it asynchronously. Check the current helper's live audio route,
   // then its reported readiness, before sending the first key-down.
@@ -329,6 +341,7 @@ async function warmUp(keyboard: VirtualKeyboard, where: string): Promise<void> {
   }, { message: `${where}: the current helper is capturing from a PipeWire source`, timeout: 15_000 }).toBe(true);
   await expect(voice(desktop).getByText(ready).first(), `${where}: the helper is ready for the talk key`).toBeVisible({ timeout: 20_000 });
 
+  await ear.witness.waitForTone();
   const result = await press(keyboard, where, false);
   expect(result.onsetMs, `${where}: the first press reaches the listener at all`).not.toBeNull();
 }
@@ -346,7 +359,7 @@ test.beforeAll(async () => {
   await microphone.playTone();
   userData = mkdtempSync('/tmp/conch-ptt-e2e-');
   appCopy = mkdtempSync('/tmp/conch-ptt-app-');
-  app = launchSharer(userData, tracedDesktop(appCopy));
+  app = launchSharer(userData, await tracedDesktop(appCopy));
   const launched = app;
   const cdpUrl = await voiceStep('Wait for the packaged desktop to open DevTools', launched.cdpUrl);
   const connected = await chromium.connectOverCDP(cdpUrl, { timeout: 10_000 });

@@ -7,14 +7,14 @@
 import { writeFile } from 'node:fs/promises';
 import type { Page, TestInfo } from '@playwright/test';
 
-import { microphoneHz } from './echo.ts';
+import { microphoneHz, microphoneToneThreshold } from './mic-pacing.ts';
 import { dropoutStage, type PressTrace, type ReceiveSample, type TimeRange } from './press-trace.ts';
 
 // How long the tone may take to arrive after key-down, and to stop after key-up.
 export const pressBudgetMs = 300;
 // The tone's amplitude counted as audio. The fed tone is about 0.67 of full
 // scale; nothing but the tone is near 440 Hz in the room.
-export const toneThreshold = 0.05;
+export const toneThreshold = microphoneToneThreshold;
 // How long after each window's end the measurement looks for audio that should not be there.
 export const quietCheckMs = 1_000;
 // The listener's sample interval. A browser timer is not exact and a busy
@@ -196,17 +196,24 @@ export async function startListening(page: Page): Promise<void> {
     const receive: ReceiveSample[] = [];
     const pcm = new Float32Array(1_024);
     // The tone's amplitude at hz in the latest 1024 samples (21 ms), Hann windowed.
+    const sine = new Float64Array(pcm.length);
+    const cosine = new Float64Array(pcm.length);
+    let weights = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / pcm.length);
+      const phase = 2 * Math.PI * i * hz / context.sampleRate;
+      sine[i] = weight * Math.sin(phase);
+      cosine[i] = weight * Math.cos(phase);
+      weights += weight;
+    }
     const amplitude = (analyser: AnalyserNode): number => {
       analyser.getFloatTimeDomainData(pcm);
       let sin = 0;
       let cos = 0;
-      let weights = 0;
       for (let i = 0; i < pcm.length; i++) {
-        const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / pcm.length);
-        const phase = 2 * Math.PI * i * hz / context.sampleRate;
-        sin += (pcm[i] ?? 0) * weight * Math.sin(phase);
-        cos += (pcm[i] ?? 0) * weight * Math.cos(phase);
-        weights += weight;
+        const sample = pcm[i] ?? 0;
+        sin += sample * (sine[i] ?? 0);
+        cos += sample * (cosine[i] ?? 0);
       }
       return 2 * Math.hypot(sin, cos) / weights;
     };
@@ -277,6 +284,14 @@ export async function startListening(page: Page): Promise<void> {
       },
     };
   }, { hz: microphoneHz, interval: sampleIntervalMs });
+  // A fast join can otherwise start the first press before the listener has
+  // covered the full pre-press window.
+  await page.waitForFunction((lookback) => {
+    const samples = (window as ListenerWindow).pttTone?.samples;
+    const first = samples?.[0];
+    const last = samples?.at(-1);
+    return first !== undefined && last !== undefined && last.at - first.at >= lookback;
+  }, quietCheckMs, { polling: 50, timeout: 5_000 });
 }
 
 export async function toneSamples(page: Page): Promise<ToneSample[]> {

@@ -243,8 +243,8 @@ test('a source retake needs witness data on both sides of the gap and a running 
     expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, witness } }))
       .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/helper capture stopped delivering; the PipeWire witness did not confirm/) });
   }
-  const feed = stalled.trace.feed.filter(({ at }) => at < 10_400 || at > 10_480);
-  expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, feed } })).toMatchObject({
+  const witnessTicks = (stalled.trace.witnessTicks ?? []).filter(({ at }) => at < 10_400 || at > 10_480);
+  expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, witnessTicks } })).toMatchObject({
     kind: 'failed', problem: expect.stringMatching(/the PipeWire witness did not confirm/),
   });
 });
@@ -294,6 +294,43 @@ test('continuous capture with a gap at the gate or track fails immediately', asy
     .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/source underrun.*capture still delivered frames/) });
 });
 
+test('a late FIFO tick needs independently sampled silence before it can be retaken', async () => {
+  const press = dropoutPress();
+  const continuous = dropoutTrace();
+  const feed = [
+    { at: 10_300, fedBytes: 28_800, skippedChunks: 0 },
+    { at: 10_600, fedBytes: 28_800, skippedChunks: 0 },
+    { at: 10_605, fedBytes: 33_600, skippedChunks: 25 },
+  ];
+  const trace: PressTrace = {
+    ...continuous,
+    feed,
+    pipeWire: [{ at: 10_605, report: 'underrun' }],
+    witness: continuous.witness.map((s) => s.at >= 10_350 && s.at < 10_600 ? { ...s, level: 0 } : s),
+  };
+  const measured = { ...press, trace };
+  expect(pressVerdict(measured)).toMatchObject({
+    kind: 'invalid', problem: expect.stringMatching(/FIFO feeder stalled and the PipeWire witness heard silence/),
+  });
+  for (const unproven of [
+    { ...trace, witness: [] },
+    { ...trace, witness: continuous.witness },
+    { ...trace, witness: trace.witness.filter(({ at }) => at < 10_400 || at > 10_500) },
+    { ...trace, feed: feed.slice(1) },
+    { ...trace, feed: feed.slice(0, -1) },
+    { ...trace, feed: continuous.feed },
+    { ...trace, pipeWire: null },
+    { ...trace, frames: continuous.frames.map((s) => ({ ...s, passedGate: false, sentAt: null })) },
+  ]) {
+    const result = await takeMeasuredPress(
+      () => Promise.resolve({ ...press, trace: unproven }),
+      () => { throw new Error('an unproven feed stall must not be retaken'); },
+    );
+    expect(result.takes).toBe(1);
+    expect(result.verdict.kind).toBe('failed');
+  }
+});
+
 test('a receive gap or concealment after handoff still fails', () => {
   const press = dropoutPress();
   const trace = dropoutTrace();
@@ -340,6 +377,7 @@ function dropoutTrace(): PressTrace {
     feed: capture.map(({ at, pushed }) => ({ at, fedBytes: pushed * 2, skippedChunks: 0 })),
     pipeWire: [],
     witness: capture.map(({ at }) => ({ at, frames: 480, level: 0.47 })),
+    witnessTicks: capture.map(({ at }) => ({ at })),
     frames: capture.map(({ at }) => ({ at, passedGate: true, sentAt: at + 1 })),
     gate: [{ at: 10_000, open: true }],
     receive: [],

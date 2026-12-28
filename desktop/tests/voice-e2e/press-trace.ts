@@ -1,6 +1,7 @@
 // Timings on the keyboard's wall clock. Sender frames are counted at the
 // handoff to libwebrtc, and packets are counted separately at the receiver.
-import type { FeedSample } from './echo.ts';
+import type { FeedSample } from './mic-input.ts';
+import { microphoneToneThreshold } from './mic-pacing.ts';
 import type { WitnessSample } from './mic-recording.ts';
 
 export interface TimeRange {
@@ -49,6 +50,7 @@ export interface PressTrace {
   readonly feed: readonly FeedSample[];
   readonly pipeWire: readonly PipeWireReport[] | null;
   readonly witness: readonly WitnessSample[];
+  readonly witnessTicks?: readonly { readonly at: number }[];
   readonly capture: readonly CaptureSample[];
   readonly gate: readonly GateSample[];
   readonly frames: readonly FrameSample[];
@@ -171,7 +173,7 @@ function pipeWireStall(trace: PressTrace, observed: TimeRange, limitMs: number, 
 function witnessSound(trace: PressTrace, gap: TimeRange, limitMs: number): 'heard' | 'lost' | 'unknown' {
   // The virtual source carries only the test tone. Allow one capture frame
   // around the edges for different graph and probe wake-up times.
-  const loud = trace.witness.filter(({ level }) => level >= 0.05);
+  const loud = trace.witness.filter(({ level }) => level >= microphoneToneThreshold);
   if (loud.some(({ at }) => at > gap.from + 20 && at < gap.to - 10)) return 'heard';
 
   const before = loud.findLast(({ at }) => at <= gap.from + 20);
@@ -181,8 +183,41 @@ function witnessSound(trace: PressTrace, gap: TimeRange, limitMs: number): 'hear
 
   // A source pause can leave the recorder without PCM until it resumes.
   // Require tone on both sides and proof that the local reader kept running.
-  const feed = covering(trace.feed, { from: before.at, to: after.at });
-  return feed.length > 0 && feed.every(({ at }, i) => at - (feed[i - 1]?.at ?? at) <= 25) ? 'lost' : 'unknown';
+  const reader = covering(trace.witnessTicks ?? [], { from: before.at, to: after.at });
+  return reader.length > 0 && reader.every(({ at }, i) => at - (reader[i - 1]?.at ?? at) <= 25) ? 'lost' : 'unknown';
+}
+
+function feederUnderran(trace: PressTrace, quietAt: number, limitMs: number): boolean {
+  return trace.feed.some((tick, i) => {
+    const before = trace.feed[i - 1];
+    if (before === undefined || tick.at - before.at <= limitMs || quietAt < before.at || quietAt > tick.at + 25) return false;
+    // A tick can be interrupted after it reads the clock. In that case the
+    // following tick skips the late chunks.
+    const skipped = trace.feed.some((s) => s.at >= tick.at && s.at <= tick.at + 25 && s.skippedChunks > 0);
+    return skipped && trace.pipeWire?.some(({ at, report }) => report === 'underrun' && at >= before.at && at <= tick.at + 25) === true;
+  });
+}
+
+// PipeWire may zero-fill after the FIFO runs out while the helper keeps
+// capturing and sending. A retake needs the late feeder tick and sampled
+// silence at the independent recorder, bracketed by the tone.
+function feederStall(trace: PressTrace, observed: TimeRange, limitMs: number, budgetMs: number): boolean {
+  let prior: WitnessSample | undefined;
+  let silence: number | undefined;
+  for (const sample of trace.witness) {
+    if (prior === undefined || sample.at - prior.at > 25) silence = undefined;
+    if (sample.level >= microphoneToneThreshold) {
+      if (silence !== undefined && sample.at - silence > limitMs &&
+        precedesDropout({ from: silence, to: sample.at }, observed, budgetMs) &&
+        Math.abs((sample.at - silence) - (observed.to - observed.from)) <= limitMs &&
+        feederUnderran(trace, silence, limitMs)) return true;
+      silence = undefined;
+    } else if (prior !== undefined && prior.level >= microphoneToneThreshold && sample.at - prior.at <= 25) {
+      silence = sample.at;
+    }
+    prior = sample;
+  }
+  return false;
 }
 
 export function dropoutStage(trace: PressTrace | undefined, observed: TimeRange, onsetMs: number, limitMs: number, budgetMs: number): {
@@ -236,6 +271,11 @@ export function dropoutStage(trace: PressTrace | undefined, observed: TimeRange,
   const sent = sends.some(({ at }) => at >= upstream.from && at <= upstream.to);
   if ((!sent || handoffStalled) && (covered || frames.length > 0)) {
     return { stage: 'track handoff stopped while helper capture delivered', retry: false };
+  }
+
+  if (trace !== undefined && covered && first.pushed < last.pushed && handoffs.length > 1 &&
+    frames.every(({ passedGate }) => passedGate) && feederStall(trace, observed, limitMs, budgetMs)) {
+    return { stage: 'the FIFO feeder stalled and the PipeWire witness heard silence while helper capture delivered frames', retry: true };
   }
 
   const feedUnderrun = trace?.pipeWire?.some(({ at, report }) =>
