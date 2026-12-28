@@ -1,0 +1,34 @@
+.voice-keep-alive {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+
+#root > .voice-keep-alive {
+  margin: var(--s2) auto 0;
+  width: min(30rem, calc(100% - 2 * var(--s3)));
+}
+
+#root > .voice-keep-alive + .signin {
+  margin-top: var(--s5);
+}
+
+.voice-keep-alive p {
+  margin: 0;
+}
+
+.voice-keep-alive button {
+  margin-inline-start: auto;
+  min-height: 2.75rem;
+}
+
+.voice-keep-alive .notice {
+  flex-basis: 100%;
+}

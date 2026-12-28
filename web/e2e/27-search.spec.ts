@@ -1,6 +1,6 @@
 import { listNetsResponseV1 } from '../src/schema/net';
 import { post } from './api';
-import { channelButton, expect, signIn, test } from './fixtures';
+import { channelButton, consoleErrors, expect, signIn, test } from './fixtures';
 import { call, ok, principalId } from './world';
 
 const unique = (label: string) => `s841-${label}-${Date.now().toString(36)}`;
@@ -12,11 +12,10 @@ test('search paginates ordered scoped results, opens context, and loses access o
   const netMembership = await call(world, world.tokens.operator, 'PUT', `/v1/channels/nets-demo/nets/blue/members/${String(guest)}`, { role: 'member' });
   expect(netMembership.status).toBe(204);
   const { page } = await meet();
-  // What the page threw and nobody caught. The hundred messages below come
+  // Watch for render errors too. The hundred messages below come
   // faster than it draws them; a synchronous render for each of them once took
   // the page down (issue #3105).
-  const thrown: string[] = [];
-  page.on('pageerror', (error) => { thrown.push(String(error)); });
+  const errors = consoleErrors(page);
   await signIn(page, world, world.tokens.guest, 'jamie-test');
   await channelButton(page, 'nets-demo').click();
   const tag = unique('scoped');
@@ -39,7 +38,7 @@ test('search paginates ordered scoped results, opens context, and loses access o
 
   // The burst has all been drawn, and the channel view is still there.
   await expect(page.getByRole('log', { name: 'Messages' }), 'the channel view after a burst of a hundred messages').toContainText(`${tag} normal 101`);
-  expect(thrown, 'errors the page threw during the burst').toEqual([]);
+  expect(errors, 'errors during the message burst').toEqual([]);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Messages in #nets-demo' }).fill(tag);
   await page.getByRole('button', { name: 'Search', exact: true }).click();

@@ -193,6 +193,11 @@ export interface ProfilesView {
   readonly compat: CompatView;
   // The main process's OS, for platform-specific copy such as the limits of DPAPI.
   readonly platform: string;
+  // The profile whose last removal kept it (its saved sign-in or the list
+  // could not be deleted), while it is still saved, for the server list's
+  // line (issue #3444): removing the active server opens the list before the
+  // removal ends. Absent when none, and from a main older than that.
+  readonly unremoved?: string;
 }
 
 // Why main did not switch (issue #2724). operator-window-only: the sign-in in
@@ -479,8 +484,16 @@ declare global {
       Partial<DesktopInviteBridge> &
       Partial<DesktopShareSoundBridge> &
       Partial<DesktopDiagnosticsBridge> &
-      Partial<DesktopUpgradeBridge>;
+      Partial<DesktopUpgradeBridge> &
+      Partial<DesktopProfilesEventsBridge>;
   }
+}
+
+// Main's word that the saved profiles changed (issue #3444): a removal ended,
+// whether it removed the profile or kept it. The listener is told nothing
+// else; the page asks profiles. Absent from a main older than that.
+export interface DesktopProfilesEventsBridge {
+  onProfilesChanged(listener: () => void): Unsubscribe;
 }
 
 // Native voice (issue #1373, D3-2 of #771; linux-desktop.md §5, §9). Its own
@@ -1133,7 +1146,8 @@ export interface DesktopDiagnosticsBridge {
 }
 
 // The object the preload exposes: the bridge, the voice family, the settings,
-// the companion, the invite family and the update family. Still no press, release, gate or transmit function in any.
+// the companion, the invite family, the update family and main's word that
+// the profiles changed. Still no press, release, gate or transmit function in any.
 export type ExposedDesktopBridge = ConchDesktopBridge &
   DesktopAvatarBridge &
   DesktopVoiceBridge &
@@ -1143,4 +1157,5 @@ export type ExposedDesktopBridge = ConchDesktopBridge &
   DesktopUpdateBridge &
   DesktopUpgradeBridge &
   DesktopShareSoundBridge &
-  DesktopDiagnosticsBridge;
+  DesktopDiagnosticsBridge &
+  DesktopProfilesEventsBridge;

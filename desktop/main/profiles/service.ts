@@ -47,6 +47,8 @@
 import { createHash } from 'node:crypto';
 
 import type { MainLog } from '../diagnostics.ts';
+import type { DocumentGate } from '../document.ts';
+import { PROFILES_CHANGED, PROFILES_EVENTS } from '../../shared/bridge-names.ts';
 import type { CompatView, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfilesView, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
@@ -154,6 +156,11 @@ export interface ProfilesDeps {
   // recheck), so the update notice can say again which release matches it
   // (issue #2905). Nothing is fetched for it.
   readonly onCompatChange?: () => void;
+  // Told when a remove() ends, whether it removed the profile or kept it
+  // (issue #3444), so the window can ask for the view again: removing the
+  // active server opens the server list before the removal ends. Told
+  // nothing else; the page reads the view itself.
+  readonly onProfilesChange?: () => void;
   // What call is live now (issue #2726), read-only: "#lounge", "a private
   // call" or "#lounge (sharing your screen)", or null when none is. Only a
   // display name: never a credential. Absent: no call is ever in force.
@@ -294,6 +301,13 @@ export class ProfilesService {
   #activationGeneration = 0;
   #storage: Classification = { kind: 'temporarilyUnavailable' };
   #notice: ProfileNotice | null = null;
+  // The profile whose last remove() kept it (the vault delete or the
+  // profiles.json write failed), for the server list's line (issue #3444):
+  // removing the active server opens the list before the removal ends, so
+  // the page that asked is gone when it fails. The next remove() or switch
+  // forgets it, as the next act or page forgot the line in the page that
+  // asked.
+  #unremoved: string | null = null;
   // The verdict on the active profile's server, and the first required family
   // that answered with something this app does not understand.
   #verdict: Verdict | null = null;
@@ -1607,6 +1621,8 @@ export class ProfilesService {
       notice: this.#noticeFor(active),
       compat: this.#compatView(),
       platform,
+      // Only while that profile is still saved (issue #3444).
+      ...(this.#unremoved !== null && store.get(this.#unremoved) !== undefined ? { unremoved: this.#unremoved } : {}),
     };
   }
 
@@ -1715,18 +1731,33 @@ export class ProfilesService {
   // opened is the active profile's this ends: its credential went through
   // that window's own compatibility check, and the saved one is read and
   // gated as above (issue #3109 for the sign-out).
+  //
+  // A remove() that keeps the profile is remembered for the server list's
+  // line (unremoved in the view), and either way the window is told that the
+  // profiles changed (onProfilesChange) once it ends (issue #3444).
   async remove(id: string): Promise<boolean> {
     const profile = this.#deps.store.get(id);
     if (profile === undefined) return false;
+    this.#unremoved = null;
     this.#removing.set(id, (this.#removing.get(id) ?? 0) + 1);
+    let removed = false;
     try {
       const arriving = this.#arriving.get(id);
       if (arriving !== undefined) await arriving.catch(() => undefined);
-      return await this.#remove(id, profile);
+      removed = await this.#remove(id, profile);
+      return removed;
     } finally {
       const left = (this.#removing.get(id) ?? 1) - 1;
       if (left > 0) this.#removing.set(id, left);
       else this.#removing.delete(id);
+      if (!removed && this.#deps.store.get(id) !== undefined) this.#unremoved = id;
+      // Only a word to the window: a callback that throws must never replace
+      // remove()'s result, or its own error.
+      try {
+        this.#deps.onProfilesChange?.();
+      } catch {
+        this.#deps.log('conch-desktop: the window could not be told that the profiles changed', { ring: true });
+      }
     }
   }
 
@@ -1987,6 +2018,9 @@ export class ProfilesService {
     if (leaving !== null && options.endOperatorSignIn !== true) return 'operator-window-only';
     this.#stopRestoreRetry();
     this.#setNotice(null);
+    // The page is replaced: the line about a removal that kept its profile
+    // goes with it (issue #3444).
+    this.#unremoved = null;
     const ending = leftEnding();
     const sequence = this.#switcher.switchTo(profile, {
       reason: 'switch',
@@ -2077,6 +2111,9 @@ export class ProfilesService {
     const id = current.profileId;
     const profile = store.get(id) ?? null;
     this.#stopRestoreRetry();
+    // The page is replaced, as by a switch: the line about a removal that
+    // kept its profile goes with it (issue #3444).
+    this.#unremoved = null;
     let revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> = Promise.resolve('unsent');
     // An earlier sign-out's notice about a revocation it could not send stays
     // while another is running.
@@ -2948,4 +2985,21 @@ export class ProfilesService {
     // One fixed line each, from the closed revocation vocabulary.
     for (const revoked of outcomes) this.#deps.log(`conch-desktop: a sign-in not kept was ended at quit: ${revoked}`, { ring: true });
   }
+}
+
+export interface ProfilesChangedTarget {
+  // The owned web contents' send, or null when there is no live window.
+  readonly contents: () => { send(channel: string, message: typeof PROFILES_CHANGED): void } | null;
+  readonly gate: () => DocumentGate;
+}
+
+// deliverProfilesChanged tells the owned page, once its current document has
+// committed, that the saved profiles changed (issue #3444). The message holds
+// nothing of them: the page asks profiles. A page that is not there yet reads
+// the view when it mounts.
+export function deliverProfilesChanged(target: ProfilesChangedTarget): void {
+  const contents = target.contents();
+  const gate = target.gate();
+  if (contents === null || !gate.shows(gate.generation)) return;
+  contents.send(PROFILES_EVENTS, PROFILES_CHANGED);
 }

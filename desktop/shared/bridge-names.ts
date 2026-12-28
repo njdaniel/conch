@@ -235,3 +235,11 @@ export const UPGRADE_EVENTS = 'conch:upgrade';
 // (inviteArrived), so nothing on this channel can carry a code.
 export const INVITE_EVENTS = 'conch:invite';
 export const INVITE_ARRIVED = { type: 'arrived' } as const;
+
+// Another: a payload-free word that the saved profiles changed (issue #3444),
+// sent when a removal ends, whether it removed the profile or kept it. The
+// page then asks profiles, so nothing on this channel can carry a profile,
+// a label or a state. Same targets and gate as INVITE_EVENTS. (Not
+// conch:profiles: that is the profiles invoke's channel.)
+export const PROFILES_EVENTS = 'conch:profiles-changed';
+export const PROFILES_CHANGED = { type: 'changed' } as const;
