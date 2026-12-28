@@ -61,6 +61,14 @@ jobs:
               # manifest grant is the agent's standing (agentStandingTx).
               internal/server/admin_*|internal/server/store/admin_actions*|internal/server/store/ai_admin*|internal/server/store/manifests*)
                 echo "$f" ;;
+              # Who stands behind an agent and its credentials, and the gates
+              # that turn an action into a request (issue #3480). A new
+              # approval gate adds its files here.
+              internal/server/approval_gates*|internal/server/agent_scope*|internal/server/sponsor*|internal/server/store/approval_gates*|internal/server/store/agent_scope*|internal/server/store/sponsor*|internal/server/store/credential_chain*|internal/server/store/member_link_requests*)
+                echo "$f" ;;
+              # The pages a person decides on, and the converted-approval chain.
+              web/src/AdminApprovals.tsx|web/src/AdminActionCard.tsx|web/src/ApprovalRequestCard.tsx|e2e/isolation/convertedapproval.go)
+                echo "$f" ;;
             esac
           done)
           if [ -z "$touched" ]; then
