@@ -5,9 +5,9 @@ in the browser. You can also test a matching [Linux](desktop/linux.md) or
 [Windows](desktop/windows.md) desktop preview, or the signed
 [Android voice preview](mobile/android-install.md).
 
-This guide is for the alpha's pre-release builds. Each build's version is shown under
-**Settings** (the gear at the top right of the Conch page). Include that
-version when you report a problem.
+This guide is for the alpha's pre-release builds. Find the build version under
+**Settings**. The gear is at the bottom of the left sidebar on a computer and
+at the top right on a phone. Include the version when you report a problem.
 
 ## What you need
 
@@ -70,7 +70,7 @@ to add, change or remove your picture.
 - A private or incognito window forgets you when it closes. So does a browser set to
   clear site data on exit. Use a normal window.
 
-Under **Settings** (the gear at the top right of the page) there are two buttons:
+Under **Settings** there are two buttons:
 
 - **Sign out** ends your sign-in on this browser, in every tab.
 - **Sign out everywhere** ends every sign-in you have, on every device.
@@ -96,9 +96,10 @@ listed; ask a channel manager or operator to add you.
 - Your channels are listed on the left (in a row at the top on a phone). A number after a
   channel's name is how many messages you have not read yet.
 - Type in the box at the bottom of the conversation and press Enter to send.
-- The bar at the top of the page shows your name, the server and the connection (on a
-  phone, your name and the connection). The connection says **Connected** when all is
-  well. **Members**, beside it, shows who is in the channel.
+- Your name, the server address and the connection are at the bottom of the left
+  sidebar on a computer and in the top bar on a phone. When all is well a phone
+  says **Connected**, and a computer shows only a coloured dot on your picture.
+  **Members** in the top bar shows who is in the channel.
 - If your connection drops, it says **Reconnecting**, and the conversation says **This
   conversation may be out of date**. You do not need to do anything: when the
   connection comes back, Conch catches up on the messages you missed, each one once.
@@ -112,8 +113,9 @@ conversation for a private voice call if the server has LiveKit.
 
 ## 5. Voice and the microphone
 
-Voice is in the **Voice** strip along the bottom of the page. It says whether you are in
-voice, whether your microphone is in use, and who else is in voice.
+The voice bar shows whether you are in voice and whether your microphone is in use.
+On a computer it is along the bottom, and names are listed under the channel.
+On a phone, open the **Voice** view for the list and the full controls.
 
 1. Open the channel you want to talk in, and choose **Join voice**.
 2. Your browser asks whether Conch may use your microphone. Choose **Allow**. If you
@@ -166,8 +168,8 @@ You can share your screen with others in a channel’s voice room. Up to six
 people in the room can share at once.
 
 1. Join voice (section 5).
-2. Read the note under the buttons: it says what sound your browser can share (see the
-   table below).
+2. If your browser can share, open **Voice options → About talking** to see what
+   sound it can share (see the table below).
 3. Choose **Share screen**. Your browser asks what to share: a browser tab, a window or
    the whole screen.
 4. To share sound, tick the browser's box for sharing audio (it may say "Share tab
@@ -315,8 +317,8 @@ in. Please try, and tell us what worked and what did not.
 When something goes wrong, report it from inside Conch. It takes a minute, and it
 sends us what we need to find the cause.
 
-1. Choose **Report a problem**, under **Settings** (the gear at the top right of the
-   page). It is also offered when the page cannot reach the server.
+1. Choose **Report a problem** under **Settings**. It is also offered when the
+   page cannot reach the server.
 2. Answer the questions:
    - **What you did**;
    - **What you expected**;

@@ -39,7 +39,9 @@ jobs:
           REPO: ${{ github.repository }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'approval-path') }}
         run: |
-          touched=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | while read -r f; do
+          # A failed call must fail the check, and a rename counts under both names.
+          set -o pipefail
+          touched=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' | while read -r f; do
             case "$f" in
               # The approval machinery, its wire shapes and MCP tools.
               internal/server/approvals/*|internal/server/approvals_*|internal/server/mcp*.go|internal/server/store/approvals*.go|pkg/schema/approval*|pkg/schema/resolution*.go|pkg/schema/decision*.go|pkg/schema/mcp_approval*.go|pkg/schema/testdata/*approval*|pkg/schema/testdata/*decision*|pkg/schema/testdata/*resolution*)
@@ -60,6 +62,22 @@ jobs:
               # for an approval, the door runs an approved one once, and the
               # manifest grant is the agent's standing (agentStandingTx).
               internal/server/admin_*|internal/server/store/admin_actions*|internal/server/store/ai_admin*|internal/server/store/manifests*)
+                echo "$f" ;;
+              # Who stands behind an agent and its credentials, and the gates
+              # that turn an action into a request (issue #3480). A new
+              # approval gate adds its files here.
+              internal/server/approval_gates*|internal/server/agent_scope*|internal/server/sponsor*|internal/server/store/approval_gates*|internal/server/store/agent_scope*|internal/server/store/sponsor*|internal/server/store/credential_chain*|internal/server/store/member_link_requests*)
+                echo "$f" ;;
+              # Handlers that hold an action for approval or use an approved
+              # one, grants bounded by the sponsor, and the host's own path.
+              internal/server/link_requests*|internal/server/recovery_requests*|internal/server/manifests*|internal/server/store/recovery_requests*|internal/server/store/agent_member_grants*|internal/server/store/act_as_subset*|cmd/conchd/ai_admin*)
+                echo "$f" ;;
+              # The wire shapes of those requests.
+              pkg/schema/agent_scope_request*|pkg/schema/agent_sponsor*|pkg/schema/member_link_request*|pkg/schema/recovery_request*|pkg/schema/admin_action*)
+                echo "$f" ;;
+              # The pages a person decides on or uses an approval from, and the
+              # converted-approval chain.
+              web/src/AdminApprovals.tsx|web/src/AdminActionCard.tsx|web/src/ApprovalRequestCard.tsx|web/src/admin/RequestsInbox.tsx|web/src/MemberLinkRequests.tsx|web/src/admin/RecoveryRequests.tsx|e2e/isolation/convertedapproval.go)
                 echo "$f" ;;
             esac
           done)

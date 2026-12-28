@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -318,6 +319,17 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is invalid")
 		return
 	}
+	// The body took as long as its sender liked. A hook that was revoked, or
+	// whose principal was disabled, since the checks above posts nothing and
+	// answers like an unknown token (issue #3426).
+	if live, err := s.hookStillLive(context.WithoutCancel(ctx), r.PathValue("token")); err != nil {
+		slog.ErrorContext(ctx, "hooks: resolve again failed", "error", err)
+		writeInternalError(w)
+		return
+	} else if !live {
+		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
+		return
+	}
 
 	// Rendered text posts as-is; anything else must be exactly the v1 post
 	// shape (schema-first, CLAUDE.md rule 2 — no ingest-only aliases). The
@@ -369,6 +381,20 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 	}
 	r.SetPathValue("channel", channel.Name)
 	s.postMessage(w, r, post.AuthorID, post.Body, post.Payload, apiV1, store.PostingWebhook)
+}
+
+// hookStillLive reports whether token is still a hook's and its principal is
+// enabled.
+func (s *Server) hookStillLive(ctx context.Context, token string) (bool, error) {
+	hook, err := s.store.HookByToken(ctx, token)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	p, err := s.store.PrincipalByID(ctx, hook.PrincipalID)
+	return err == nil && p.DisabledAt == nil, err
 }
 
 // validUTF8 returns s with each byte that is not part of valid UTF-8 replaced
