@@ -41,9 +41,8 @@
 //!   new one. What the task says of a microphone ([`TxEvent::Microphone`]) carries how many
 //!   times the microphone had been changed, so that a word about one that is gone, still on
 //!   its way, is not taken for a word about the one in use
-//!   ([`Transmitter::is_current_microphone`]). The first read of a microphone a switch
-//!   handed over is always said, whether it gave a frame or not, so that the session learns
-//!   whether the new one is there before it counts it as a microphone.
+//!   ([`Transmitter::is_current_microphone`]). For a switched microphone the task reports
+//!   the first frame or the first loss, including a stream that stays open without frames.
 //!
 //! - With `audio.echo_cancellation` on (issue #186), each captured frame is first run through
 //!   the echo canceller ([`crate::echo`]), in place, before the level detector and the gate
@@ -104,9 +103,8 @@ pub enum TxCommand<F> {
     /// audio until it says otherwise.
     Microphone(BoxedMic),
     /// A microphone opened in place of one that was closed, by a switch of device. As
-    /// `Microphone`, but what its first read gives, a frame or none, is said either way
-    /// ([`TxEvent::Microphone`]): the session counts it as a microphone only once it has
-    /// given a frame.
+    /// `Microphone`, but its first frame or loss is reported ([`TxEvent::Microphone`]).
+    /// The session counts it as a microphone only once it has given a frame.
     SwitchedMicrophone(BoxedMic),
     /// The microphone is dropped, which closes its stream: the session is over, or another
     /// microphone is to be used. Nothing is captured after this until the next `Microphone`.
@@ -127,8 +125,8 @@ pub enum TxEvent {
         /// may hold: its own cap, which needs no timer.
         limit_reached: bool,
     },
-    /// The microphone source stopped having audio to give, or has it again, or, for one a
-    /// switch handed over, was read for the first time, if it is the one in use
+    /// The microphone stopped delivering or delivered again. For a switch, the first
+    /// frame or loss is reported either way. Only applies to the microphone in use
     /// ([`Transmitter::is_current_microphone`]).
     Microphone {
         /// Whether it has audio to give.
@@ -392,10 +390,9 @@ impl TrackLock {
     }
 }
 
-/// What the transmit task reads the time from, for what it measures by the clock rather than
-/// in frames: in open mode the hang, since the last frame and since the last sound, and in
-/// either mode the cut of a release tail that no frames come to end. Each reading is the
-/// time since some fixed moment, and never goes back.
+/// What the transmit task reads the time from for gaps in capture, the open-mode hang,
+/// and the cut of a release tail that no frames come to end. Each reading is the time
+/// since some fixed moment, and never goes back.
 ///
 /// Outside tests it is tokio's clock ([`TxClock::real`], the default). A test whose
 /// microphone is scripted frame by frame can give the task a clock that counts that
@@ -540,8 +537,8 @@ pub fn spawn_with_press_cap<F: MicFeed>(
         open_max_ms: config.max_open_ms,
         press_max_ms,
         mic: None,
-        mic_present: false,
-        mic_heard: true,
+        mic_present: Some(false),
+        mic_gap: None,
         pace: Pace::new(Pacing::Timer),
         feed: None,
         commands: command_rx,
@@ -570,11 +567,11 @@ struct Task<F> {
     open_max_ms: Option<u32>,
     press_max_ms: Option<u32>,
     mic: Option<BoxedMic>,
-    /// What was last reported about the microphone.
-    mic_present: bool,
-    /// False from a switch's microphone being handed over until its first read, which is
-    /// said whatever it gives.
-    mic_heard: bool,
+    /// What the session was last told about the microphone. For a switch, wait for the
+    /// first frame or loss before reporting either.
+    mic_present: Option<bool>,
+    /// The last `NotYet` read and the gap accumulated across consecutive empty reads.
+    mic_gap: Option<(Duration, Duration)>,
     /// What wakes the task to read the microphone: the microphone's ring, or a timer for
     /// one that has no clock.
     pace: Pace,
@@ -602,7 +599,7 @@ struct Listen {
     /// ([`restarts_detector`]). Every report carries it, so that one made before the latest
     /// restart is known for stale ([`Transmitter::is_current`]).
     restarts: u64,
-    /// What the times below are read from.
+    /// What the times below and the capture gap are read from.
     clock: TxClock,
     /// Where a stretch with no frame is measured from: the last frame the detector was
     /// given, or the moment it was last put back in its sounding state, whichever is later.
@@ -732,6 +729,14 @@ impl Listen {
 /// review). The cut only ever ends a transmission sooner than the frame count would.
 const TAIL_SLACK: Duration = Duration::from_millis(50);
 
+/// Private PipeWire tests got their first frame after 13 to 19 ms. The WASAPI
+/// opener waits up to 250 ms for its worker's first answer. Give a streaming device
+/// 5 s of empty reads to allow for slower devices and delayed callbacks.
+const MIC_NO_FRAME_LIMIT: Duration = Duration::from_secs(5);
+
+/// Cap what one empty read adds so a process pause cannot look like a capture stall.
+const MIC_NO_FRAME_STEP: Duration = Duration::from_millis(100);
+
 /// A 5 ms linear ramp within a 10 ms frame. It reaches zero at the transmission's edge.
 const FADE_SAMPLES: usize = FRAME_LEN / 2;
 
@@ -812,6 +817,7 @@ impl<F: MicFeed> Task<F> {
         let restart = restarts_detector(&command);
         if changes_microphone(&command) {
             self.mic_changes += 1;
+            self.mic_gap = None;
         }
         match command {
             TxCommand::Gate(GateCommand::Open) => {
@@ -872,18 +878,17 @@ impl<F: MicFeed> Task<F> {
             TxCommand::Microphone(mic) => {
                 self.pace = Pace::new(mic.pacing());
                 self.mic = Some(mic);
-                self.mic_present = true;
+                self.mic_present = Some(true);
             }
             TxCommand::SwitchedMicrophone(mic) => {
                 self.pace = Pace::new(mic.pacing());
                 self.mic = Some(mic);
-                self.mic_present = true;
-                self.mic_heard = false;
+                self.mic_present = None;
             }
             TxCommand::CloseMicrophone => {
                 self.pace = Pace::new(Pacing::Timer);
                 self.mic = None;
-                self.mic_present = false;
+                self.mic_present = Some(false);
                 self.report(TxEvent::MicrophoneClosed {
                     changes: self.mic_changes,
                 });
@@ -904,16 +909,24 @@ impl<F: MicFeed> Task<F> {
             return false;
         };
         let present = match mic.read(captured) {
-            MicRead::Ready => true,
             MicRead::NotYet => {
-                self.no_frame();
-                return false;
+                let now = self.listen.clock.now();
+                let (last_read, gap) = self.mic_gap.get_or_insert((now, Duration::ZERO));
+                *gap += now.saturating_sub(*last_read).min(MIC_NO_FRAME_STEP);
+                *last_read = now;
+                if *gap < MIC_NO_FRAME_LIMIT {
+                    self.no_frame();
+                    return false;
+                }
+                false
             }
-            MicRead::NoMicrophone => false,
+            read @ (MicRead::Ready | MicRead::NoMicrophone) => {
+                self.mic_gap = None;
+                read == MicRead::Ready
+            }
         };
-        if present != self.mic_present || !self.mic_heard {
-            self.mic_present = present;
-            self.mic_heard = true;
+        if self.mic_present != Some(present) {
+            self.mic_present = Some(present);
             self.report(TxEvent::Microphone {
                 present,
                 changes: self.mic_changes,
@@ -992,8 +1005,8 @@ impl<F: MicFeed> Task<F> {
     }
 
     /// The task looked and the microphone had no frame. In open mode that time counts as
-    /// quiet, so a source that stops delivering does not hold the gate open (in push-to-talk
-    /// the detector says nothing, and only the key ends a press). And a release tail, in
+    /// quiet, so a source that stops delivering does not hold the open-mic gate open.
+    /// The level detector is off in push-to-talk. And a release tail, in
     /// either mode (issue #686), which the gate counts in frames, would last for as long as frames take to come,
     /// for ever with none coming: once it has run for its length by the clock, it is cut. A
     /// source that delivers on time has sent the whole tail by then; one that is a few
@@ -1287,8 +1300,8 @@ mod tests {
             open_max_ms: None,
             press_max_ms: None,
             mic: Some(Box::new(RingMic(ring.clone()))),
-            mic_present: true,
-            mic_heard: true,
+            mic_present: Some(true),
+            mic_gap: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1333,8 +1346,8 @@ mod tests {
             open_max_ms: None,
             press_max_ms: None,
             mic: Some(Box::new(RingMic(ring.clone()))),
-            mic_present: true,
-            mic_heard: true,
+            mic_present: Some(true),
+            mic_gap: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1446,8 +1459,8 @@ mod tests {
                 open_max_ms: None,
                 press_max_ms: None,
                 mic: Some(Box::new(RingMic(ring.clone()))),
-                mic_present: true,
-                mic_heard: true,
+                mic_present: Some(true),
+                mic_gap: None,
                 pace: Pace::new(Pacing::Ring),
                 feed: Some(levels.clone()),
                 commands,
@@ -1522,8 +1535,8 @@ mod tests {
             open_max_ms: Some(300),
             press_max_ms: Some(100),
             mic: Some(Box::new(RingMic(ring.clone()))),
-            mic_present: true,
-            mic_heard: true,
+            mic_present: Some(true),
+            mic_gap: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1605,8 +1618,8 @@ mod tests {
             open_max_ms: None,
             press_max_ms: None,
             mic: Some(Box::new(RingMic(ring.clone()))),
-            mic_present: true,
-            mic_heard: true,
+            mic_present: Some(true),
+            mic_gap: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1654,8 +1667,8 @@ mod tests {
             open_max_ms: None,
             press_max_ms: None,
             mic: Some(Box::new(RingMic(ring.clone()))),
-            mic_present: true,
-            mic_heard: true,
+            mic_present: Some(true),
+            mic_gap: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1745,8 +1758,8 @@ mod tests {
             open_max_ms: None,
             press_max_ms: None,
             mic: Some(Box::new(RingMic(ring.clone()))),
-            mic_present: true,
-            mic_heard: true,
+            mic_present: Some(true),
+            mic_gap: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1937,8 +1950,8 @@ mod tests {
                 open_max_ms: None,
                 press_max_ms: None,
                 mic: Some(Box::new(RingMic(ring.clone()))),
-                mic_present: true,
-                mic_heard: true,
+                mic_present: Some(true),
+                mic_gap: None,
                 pace: Pace::new(Pacing::Ring),
                 feed: Some(record.clone()),
                 commands,

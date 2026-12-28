@@ -1,0 +1,13 @@
+.page-error {
+  display: flow-root;
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.page-error p {
+  text-wrap: pretty;
+}
+
+.page-error .actions button {
+  min-height: 2.75rem;
+}

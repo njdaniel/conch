@@ -11,11 +11,12 @@
 // top of the contract's own bound (GATE_SHUT or the release tail). HEAR_MS is
 // how long a press may take to be counted by B (the joined helper's key
 // thread, the gate, the network, LiveKit, B's decoder and its next stats).
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 
 import { expect } from 'vitest';
 
@@ -380,12 +381,61 @@ export function owner(o: OwnerOptions): Owner {
 }
 
 
+async function logParticipant(who: Who): Promise<void> {
+  const identity = `p${String(who.id)}`;
+  const run = process.env['DESKTOP_VOICE_CHECK_RUN'];
+  if (!run) {
+    note(`LiveKit still lists ${identity}. DESKTOP_VOICE_CHECK_RUN is unset, so the test cannot find its container.`);
+    return;
+  }
+
+  const docker = promisify(execFile);
+  try {
+    const { stdout: containers } = await docker('docker', ['ps', '-q', '--filter', `label=conch-desktop-voice-check=${run}`], { timeout: 3_000 });
+    const container = containers.trim();
+    if (!/^[a-f0-9]{12}$/.test(container)) {
+      note(`LiveKit still lists ${identity}. Expected one container for this test run.`);
+      return;
+    }
+
+    const { stdout, stderr } = await docker('docker', ['logs', '--since', '2m', '--tail', '1000', container], { timeout: 3_000, maxBuffer: 4 * 1024 * 1024 });
+    const lines: string[] = [];
+    for (const line of `${stdout}\n${stderr}`.split('\n')) {
+      const [time, level, , , event, fields] = line.split('\t');
+      if (time === undefined || level === undefined || event === undefined || fields === undefined || !fields.startsWith('{')) continue;
+      try {
+        const { participant, participantID, reason, closedByClient, request } = JSON.parse(fields) as {
+          participant?: string;
+          participantID?: string;
+          reason?: string;
+          closedByClient?: boolean;
+          request?: { leave?: { reason?: string } };
+        };
+        if (participant !== identity) continue;
+        lines.push(`${time} ${level} ${event.trim()} ${JSON.stringify({ participant, participantID, reason, closedByClient, leave: request?.leave?.reason })}`);
+      } catch {
+        // LiveKit can print plain text alongside its structured logs.
+      }
+    }
+    note(`LiveKit still lists ${identity}. Recent server events for this participant`);
+    for (const line of lines.sort().slice(-30)) note(line);
+    if (lines.length === 0) note('No matching LiveKit events.');
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    const status = typeof code === 'number' || (typeof code === 'string' && /^[A-Z_]+$/.test(code)) ? ` (${String(code)})` : '';
+    note(`LiveKit still lists ${identity}. Could not read the server log for this test run${status}.`);
+  }
+}
+
 // absentSoon is true once LiveKit no longer lists who; it can take a moment.
 export async function absentSoon(who: Who): Promise<boolean> {
   const end = Date.now() + 10_000;
   for (;;) {
     if (await absent(who)) return true;
-    if (Date.now() > end) return false;
+    if (Date.now() > end) {
+      await logParticipant(who);
+      return false;
+    }
     await sleep(250);
   }
 }
