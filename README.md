@@ -29,13 +29,13 @@ The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has the Linux
 
 ## What you can use
 
-### Available in alpha.33
+### Available in alpha.34
 
-See the [alpha.33 release notes](CHANGELOG.md#010-alpha33---2026-12-19).
+See the [alpha.34 release notes](CHANGELOG.md#010-alpha34---2026-12-27).
 
 - **Chat.** Use channels with threads, attachments, reactions and search, or send text and files in direct messages on the same server. In a channel, you can also address a named group or selected members. [Direct messages](docs/manual.md#local-direct-messages) · [Nets and whispers](docs/manual.md#7-nets-and-whispers-the-squad-layout)
 - **Calls and screen sharing.** With LiveKit, join channel voice or make one-to-one voice calls in the browser and desktop app. Share your screen or use a camera where your client and server allow it.
-- **Screen-share quality.** Choose 720p, 1080p or Source (up to 4K) at 15, 30 or 60 fps. The 480p and 1440p options require a server with v3 share quality support (alpha.22 or later). <!-- docs-check: historical --> Auto is browser-only. The default is Source at 60 fps, and actual quality depends on your device and connection. [Screen sharing and quality](docs/manual.md#screen-share)
+- **Screen-share quality.** Choose 720p, 1080p or Source (up to 4K) at 15, 30 or 60 fps. The 480p and 1440p options require a server with v3 share quality support (alpha.22 or later). <!-- docs-check: historical --> Auto is browser-only. The default is 1080p at 30 fps in the browser and Source at 60 fps in the desktop app, and actual quality depends on your device and connection. [Screen sharing and quality](docs/manual.md#screen-share)
 - **Stream previews.** **LIVE** shows who is sharing. Up to four eligible streams show silent previews when the sender provides a preview layer. Phones show refreshed stills, data saver disables previews, and the desktop app needs an active screen-share connection to show them.
 - **Accounts and servers.** Set a profile picture in your browser or desktop app. Use a recovery code or ask a server operator to reset your password. The desktop app lets you save and switch between servers. [Account recovery](docs/manual.md#recovering-an-account) · [Switching servers](docs/alpha-tester-guide.md#12-switching-servers)
 - **Notifications.** Set each channel to all messages, mentions only or none, or mute it for a while. The browser and desktop app can alert you to direct messages, and you can mute single conversations.
@@ -46,7 +46,7 @@ You can save personal voice mutes from the CLI (the API also stores volumes), bu
 
 ### Technical preview
 
-Test native voice in the Linux and Windows desktop previews, or channel voice and camera in the signed Android APK. The Linux preview offers share sound by default. Check **Sound from** because a window without a title can cause Conch to pick another app’s audio. Shares can also pick up browser calls and relayed audio. [Linux share sound](docs/desktop/linux-microphone-diagnostics.md#linux-share-sound-and-the-known-echo)
+Test native voice in the Linux and Windows desktop previews, or channel voice and camera in the signed Android APK. The Linux preview offers share sound by default. A share carries the sound of all your apps except Conch, Discord and other call apps it recognises; use **Change** to narrow it to one app. A call in a browser tab and relayed audio can still go out with it. [Linux share sound](docs/desktop/linux-microphone-diagnostics.md#linux-share-sound-and-the-known-echo)
 
 ### Being validated
 

@@ -12,6 +12,12 @@ presentation only: no API, schema, reducer or voice lifecycle changed
 (`share.ts`, `sdk.ts`, `connection.ts` and `useVoice.ts` are untouched), and
 no dependency was added.
 
+The tables and screenshots record #536 and its early follow-ups. On a computer,
+the account status and **Settings** now sit at the foot of the left sidebar
+(#3368). On a phone they stay in the top bar. People in voice are listed under
+the channel on a computer and in the **Voice** view on a phone (#3365). In a
+browser that can share, the sound note is under **Voice options → About talking**.
+
 ## 1. The references against the alpha
 
 The images are generated concepts (see the [index](mockups/README.md)). Their

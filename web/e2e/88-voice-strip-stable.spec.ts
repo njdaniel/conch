@@ -12,7 +12,7 @@
 // while the connection confirms the viewer's listen-only grant (issue #2210).
 import type { BrowserContextOptions, Locator, Page } from '@playwright/test';
 import { parseEventFrame } from '../src/agents/frames';
-import { drawDesktopStrip, expect, expectFits, phones, phoneSizes, showView, test } from './fixtures';
+import { drawDesktopStrip, expect, expectFits, phones, phoneSizes, showView, test, voiceRosterItem } from './fixtures';
 import { enter, joinVoice, leaveVoice, type Someone } from './people';
 import { syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
@@ -499,6 +499,10 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         const rosterNames = voice.getByRole('list', { name: / in voice$/ }).getByRole('listitem').locator('.who');
         const join = voice.getByRole('button', { name: who === 'viewer' ? 'Watch only' : 'Join voice' });
         await expect(join).toBeEnabled({ timeout: 30_000 });
+        if (who !== 'crowd') {
+          // The room is empty: the roster is not drawn before this page joins.
+          await expect(voice.getByRole('heading', { name: / in voice$/ })).toHaveCount(0, { timeout: 40_000 });
+        }
         if (who === 'viewer') {
           const other = await enter(browser, vw, me, { context: { viewport: { width: 1440, height: 900 } } });
           others.push(other);
@@ -513,9 +517,6 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
           // Presence and member names arrive separately. Two chips can still
           // show fallback names or include someone from a previous case.
           await expect(rosterNames).toHaveText(crowdNames, { timeout: 30_000 });
-        } else {
-          // The room is empty: the roster is not drawn before this page joins.
-          await expect(voice.getByRole('heading', { name: / in voice$/ })).toHaveCount(0, { timeout: 40_000 });
         }
         // Watch from inside the page, so the first frame with the controls is
         // read in the same task that added them.
@@ -684,8 +685,8 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const talk = voice.getByRole('button', { name: 'Hold to talk' });
         await expect(talk).toBeVisible({ timeout: 30_000 });
-        const roster = voice.getByRole('list', { name: / in voice$/ });
-        await expect(roster).toContainText(me.name);
+        const chip = voiceRosterItem(voice.getByRole('list', { name: / in voice$/ }), me.name);
+        await expect(chip).toBeVisible();
         await page.waitForTimeout(1_000);
         const sampler = sampleEvery(page, ['Hold to talk', 'Share quality', 'Voice options', 'Leave voice']);
         await page.waitForTimeout(300);
@@ -694,10 +695,10 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
         await page.mouse.down();
         // Its own chip says it is sending, and that is the change under test.
-        await expect(roster).toContainText(/\((sending|speaking)\)/, { timeout: 10_000 });
+        await expect(chip).toContainText(/\((sending|speaking)\)/, { timeout: 10_000 });
         await page.waitForTimeout(1_500);
         await page.mouse.up();
-        await expect(roster).not.toContainText(/\((sending|speaking)\)/, { timeout: 10_000 });
+        await expect(chip).not.toContainText(/\((sending|speaking)\)/, { timeout: 10_000 });
         await page.waitForTimeout(500);
         expect(await sampler.stop()).toEqual([]);
       } finally {
@@ -717,24 +718,22 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       const { page } = person;
       await joinVoice(person, 'Join voice');
       const voice = page.getByRole('region', { name: 'Voice', exact: true });
-      const chip = voice.getByRole('list', { name: / in voice$/ }).getByRole('listitem').first();
-      const remove = chip.getByRole('button', { name: /^Remove .* from voice$/ });
+      const chip = voiceRosterItem(voice.getByRole('list', { name: / in voice$/ }), me.name);
+      const remove = chip.getByRole('button', { name: `Remove ${me.name} from voice`, exact: true });
       await expect(chip.locator('.state svg')).toBeVisible({ timeout: 15_000 });
-      const read = () => page.evaluate(() => {
-        const chipEl = document.querySelector('.voice-roster li');
-        const icon = chipEl?.querySelector('.state svg')?.getBoundingClientRect();
-        const face = chipEl?.querySelector('.avatar')?.getBoundingClientRect();
-        const button = chipEl?.querySelector('button')?.getBoundingClientRect();
+      const got = await chip.evaluate((chipEl) => {
+        const icon = chipEl.querySelector('.state svg')?.getBoundingClientRect();
+        const face = chipEl.querySelector('.avatar')?.getBoundingClientRect();
+        const button = chipEl.querySelector('button')?.getBoundingClientRect();
         if (icon === undefined || face === undefined || button === undefined) return null;
         const at = document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2);
         return {
           icon: { left: icon.left, top: icon.top, bottom: icon.bottom },
           face: { right: face.right, width: face.width, top: face.top, bottom: face.bottom },
           onButton: at?.tagName === 'BUTTON',
-          chipHeight: chipEl?.getBoundingClientRect().height ?? 0,
+          chipHeight: chipEl.getBoundingClientRect().height,
         };
       });
-      const got = await read();
       if (got === null) throw new Error('no mark, avatar or button');
       // The chip is the wrapped one: taller than a single line.
       expect(got.chipHeight, 'the name should wrap the chip').toBeGreaterThan(40);
@@ -770,18 +769,19 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         await joinVoice(person, 'Join voice');
         const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const roster = voice.getByRole('list', { name: / in voice$/ });
-        const chips = roster.getByRole('listitem');
-        await expect(chips).toHaveCount(3, { timeout: 30_000 });
+        const names = [me.name, ...others.map((o) => o.member.name)];
+        const rosterNames = roster.getByRole('listitem').locator('.who');
+        await expect(rosterNames).toHaveText(names, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         const sampler = sampleEvery(page, ['Hold to talk', ...controls]);
         const m = await vw.addMember(`Cccccccccc Wellington${String(++crowds).padStart(2, '0')}`);
         const fourth = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
         others.push(fourth);
         await joinVoice(fourth, 'Join voice');
-        await expect(chips).toHaveCount(4, { timeout: 30_000 });
+        await expect(rosterNames).toHaveText([...names, m.name], { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         await leaveVoice(fourth);
-        await expect(chips).toHaveCount(3, { timeout: 30_000 });
+        await expect(rosterNames).toHaveText(names, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         expect(await sampler.stop()).toEqual([]);
       } finally {

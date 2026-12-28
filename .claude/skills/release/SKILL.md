@@ -54,7 +54,7 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 8. **A security audit is recorded on the release issue when the release ships
    security-critical changes:** any PR since the previous tag that is labelled
    `security` or `approval-path`.
-   - **Who and where:** the `security-auditor` agent (Fable) reads those PRs
+   - **Who and where:** the `security-auditor` agent, started on Opus 5.6 (`model: opus`; Nick, 2026-12-26), reads those PRs
      together, with the code paths they meet, at the candidate commit (the
      release PR's head). It works in a scratch worktree, never in the
      candidate's.
