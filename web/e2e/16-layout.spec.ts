@@ -4045,13 +4045,12 @@ test('P3126 phone message rows of every kind align and keep the body under the h
 // the page does not scroll and every strip control, Leave voice included, is
 // whole in the window. On a 390×844 phone with a share offered, the Voice
 // view's Voice options and Leave voice are clear of the bottom navigation as
-// the view first draws; while watching, the player keeps its floor (#2187) and
-// the view scrolls (#2696), and scrolled to, both are whole above the
-// navigation and uncovered. The Chat view keeps the channel's title row under
-// the player, with no banner between the player and the log. Geometry, not
-// pixels, measured before anything is scrolled unless said. The share is real (LiveKit in Docker), as in the
-// capture that found it, and carol and bob set their passwords by link, so the
-// account notice is in their conversation as it was there.
+// the view first draws, both when a share is offered and while watching
+// (#3136). The player keeps its floor (#2187). The Chat view keeps the
+// channel's title row under the player, with no banner between the player
+// and the log. Measure geometry before scrolling. The share is real (LiveKit
+// in Docker), as in the capture that found it. Carol and Bob set their
+// passwords by link, so the account notice appears in their conversations.
 test.describe('P3122 a share on the stage leaves the voice strip in the window', () => {
   let vw: VoiceWorld;
   let local: World;
@@ -4150,14 +4149,13 @@ test.describe('P3122 a share on the stage leaves the voice strip in the window',
       await desktop('a share offered');
 
       // Phone Voice view: Voice options and Leave voice end above the
-      // navigation, whole in the window and uncovered, as the view draws (or,
-      // while watching, once scrolled to).
+      // navigation, whole in the window and uncovered, as the view draws.
       const nav = mainNav(bob.page);
-      const phoneVoice = async (state: string, scroll = false) => {
+      const phoneVoice = async (state: string, size = '390×844') => {
+        const lobby = bob.page.locator('.lobby.phone.view-voice');
+        expect.soft(await lobby.evaluate((el) => el.scrollTop), `${size} ${state}: the Voice view starts at the top`).toBe(0);
         for (const [name, control] of [['Voice options', voice(bob.page).getByRole('button', { name: 'Voice options' })], ['Leave voice', leaveButton(bob.page)]] as const) {
-          const what = `390×844 Voice view, ${state}: ${name}`;
-          if (scroll) await control.scrollIntoViewIfNeeded();
-          await expect.soft(control, `${what} is whole in the window`).toBeInViewport({ ratio: 1 });
+          const what = `${size} Voice view, ${state}: ${name}`;
           expect.soft(await control.evaluate((el) => {
             const r = el.getBoundingClientRect();
             const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -4166,6 +4164,9 @@ test.describe('P3122 a share on the stage leaves the voice strip in the window',
           const box = await boxOf(control, what);
           const bar = await boxOf(nav, 'the phone navigation');
           expect.soft(box.y + box.height, `${what} ends above the navigation`).toBeLessThanOrEqual(bar.y + 0.5);
+          expect.soft(box.width, `${what} touch target width`).toBeGreaterThanOrEqual(44);
+          expect.soft(box.height, `${what} touch target height`).toBeGreaterThanOrEqual(44);
+          await expect.soft(control, `${what} is whole in the window`).toBeInViewport({ ratio: 1 });
         }
       };
       await phoneVoice('a share offered');
@@ -4176,7 +4177,35 @@ test.describe('P3122 a share on the stage leaves the voice strip in the window',
         await expect.poll(async () => (await inbound(p.page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
       }
       await desktop('watching');
-      await phoneVoice('watching', true);
+      await phoneVoice('watching');
+
+      // A busy roster adds rows in Voice unless it stays on one scrollable row.
+      const listeners = await vw.members(6);
+      for (const member of listeners) {
+        const person = await enter(browser, vw, member);
+        people.push(person);
+        await joinVoice(person, 'Watch only');
+      }
+      const roster = voice(bob.page).getByRole('list', { name: '9 in voice' });
+      await expect(roster.getByRole('listitem')).toHaveCount(9);
+      for (const [, { viewport }] of [phoneSizes[2], phoneSizes[1]]) {
+        await bob.page.setViewportSize(viewport);
+        const size = `${String(viewport.width)}×${String(viewport.height)}`;
+        await phoneVoice('watching with nine in voice', size);
+      }
+
+      const chips = await roster.getByRole('listitem').evaluateAll((items) => items.map((item) => {
+        const { top, height } = item.getBoundingClientRect();
+        return { top, height };
+      }));
+      expect.soft(new Set(chips.map(({ top }) => top)).size, 'the roster is one row').toBe(1);
+      expect.soft(Math.min(...chips.map(({ height }) => height)), 'each roster chip is at least 44 px tall').toBeGreaterThanOrEqual(44);
+      await roster.press('ArrowRight');
+      await expect.poll(() => roster.evaluate((el) => el.scrollLeft), { message: 'the focused roster scrolls with the keyboard' }).toBeGreaterThan(0);
+      const lastName = roster.getByRole('listitem').last().locator('.who');
+      await lastName.scrollIntoViewIfNeeded();
+      await expect(lastName).toBeInViewport({ ratio: 1 });
+      await bob.page.setViewportSize(phoneSizes[2][1].viewport);
 
       // Phone Chat while watching: the title row is under the player, and no
       // banner sits between the player and the log.

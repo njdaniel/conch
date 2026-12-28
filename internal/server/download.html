@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/get-conch/style.css">
   </head>
   <body>
-    <main>
+    <main{{if eq .Device "linux"}} class="linux-device"{{end}}>
       <header>
         {{if .AppURL}}<a class="back" href="{{.AppURL}}">Go to Conch on the web</a>{{end}}
         <h1>Get Conch</h1>
@@ -17,6 +17,14 @@
           <p>This server runs a development build. Check with your operator for a compatible release.</p>
         {{end}}
         {{if not .AppURL}}<p>This server has its web client turned off.</p>{{end}}
+        {{if or (eq .Device "") (eq .Device "linux")}}
+          <nav aria-label="Choose a platform" class="platform-choices">
+            <a href="#android-title">Android</a>
+            <a href="#windows-title">Windows</a>
+            <a href="#linux-title">Linux</a>
+            <a href="#mac-title">Mac</a>
+          </nav>
+        {{end}}
       </header>
       <div class="platforms">
         {{range .Cards}}

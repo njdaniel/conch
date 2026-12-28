@@ -41,6 +41,11 @@ import (
 // The target, nameLimit, is not LiveKit's. It is that of a design in which somebody
 // looks for deleted names again and again, once a second, and deletes them again.
 // Nobody does here, so this shows what LiveKit does alone.
+//
+// Another row asks to join only after the answer, up to a tenth of a second later
+// (issue #3424). Nothing of the deletion should be left to race with by then, but
+// livekit/livekit#4972 reports rooms that came back. There the room is also looked for
+// in LiveKit's list (late.go).
 
 const (
 	// nameLimit is the target.
@@ -57,10 +62,11 @@ const (
 	askedEarlier, askedLater = 6 * time.Millisecond, 3 * time.Millisecond
 	// atTheMoment is how near to the request the attempts are counted that fall on it.
 	atTheMoment = 250 * time.Microsecond
-	// racesOnPurpose is the attempts of the row in which the name must live on, and
-	// lateJoin how long after the answer somebody joins there.
+	// lateFrom and lateTo are how long after the answer somebody asks to join in the
+	// row for that, and in the one on purpose.
+	lateFrom, lateTo = 3 * time.Millisecond, 100 * time.Millisecond
+	// racesOnPurpose is the attempts of the row in which the name must live on.
 	racesOnPurpose = 5
-	lateJoin       = 100 * time.Millisecond
 	// Of the first two names that live on, it is measured how long, if nobody deletes
 	// them again: with somebody in it, and with nobody. By its settings LiveKit
 	// clears a room away by itself 20 seconds after the last one left, or after 5
@@ -385,26 +391,35 @@ func foundRace(asked int, all []raced) (bool, string) {
 	if n == asked && asked > 0 {
 		return true, "found every time: the latecomer is in, and LiveKit lists the room"
 	}
-	return false, fmt.Sprintf("NOT FOUND as it should be, so the other row proves nothing: the room lived on in %d of %d", n, asked)
+	return false, fmt.Sprintf("NOT FOUND as it should be, so the other rows prove nothing: the room lived on in %d of %d", n, asked)
+}
+
+// raceRow is one row.
+type raceRow struct {
+	what string
+	set  settings
+	// late: they ask between lateFrom and lateTo after the answer, and LiveKit's list
+	// is watched too.
+	late bool
+	// purpose: the name must live on, which shows that this would be seen.
+	purpose bool
 }
 
 func (r *run) measureRace() error {
 	r.say("")
-	r.say("== 13: somebody joins a room at the moment when it is deleted (issue #3402) ==")
-	r.say("%d attempts. One person is in the room; another one asks to join from %s before the request to delete it until %s after the answer.", r.attempts, askedEarlier, askedLater)
+	r.say("== 13: somebody joins a room at the moment when it is deleted, or shortly after (issues #3402, #3424) ==")
+	r.say("%d attempts in each row. One person is in the room; another one asks to join from %s before the request to delete it until %s after the answer, or in the second row %s to %s after it.", r.attempts, askedEarlier, askedLater, lateFrom, lateTo)
 	r.say("The old name is watched for %s: whether LiveKit accepts a token for it, asked every %s, and whether the latecomer is still in.", watchName, askEvery)
-	r.say("The attempts are aimed at the deletion, and not evenly: more of them fall on the moment of the request than on any other. Their share is not how often this happens by chance.")
+	r.say("In the first row the attempts are aimed at the deletion, and not evenly: more of them fall on the moment of the request than on any other. Their share is not how often this happens by chance.")
 	r.say("The %.1f s is the target of a design that looks for deleted names once a second and deletes them again. Nobody does here: this is LiveKit alone.", nameLimit.Seconds())
 	r.say("Not covered: that repeated look; a latecomer with media; a LiveKit on several nodes with Redis between them, where the two steps are further apart, and one under load.")
 	var table []string
 	var failed []string
-	for _, row := range []struct {
-		what    string
-		set     settings
-		purpose bool
-	}{
-		{"at the moment of the deletion", production, false},
-		{fmt.Sprintf("on purpose: %s after the deletion, with automatic creation on (this row must find that the name lives on)", lateJoin), settings{relayed: true, ownTimes: true, autoCreate: true}, true},
+	for _, row := range []raceRow{
+		{what: "at the moment of the deletion", set: production},
+		{what: fmt.Sprintf("%s to %s after the answer to the deletion", lateFrom, lateTo), set: production, late: true},
+		{what: fmt.Sprintf("on purpose: %s to %s after the answer, with automatic creation on (this row must find that the name lives on)", lateFrom, lateTo),
+			set: settings{relayed: true, ownTimes: true, autoCreate: true}, late: true, purpose: true},
 	} {
 		if err := r.serve(row.set); err != nil {
 			return err
@@ -415,14 +430,25 @@ func (r *run) measureRace() error {
 		if row.purpose {
 			asked = racesOnPurpose
 		}
-		all, err := r.raceRow(asked, row.purpose)
+		all, err := r.raceRow(asked, row)
 		r.stopProbes()
 		res := judgeRace(asked, all)
 		res.interrupted = errors.Is(err, errInterrupted)
 		line := res.line()
 		crossed, broken := res.failure(row.what, err)
+		late := judgeLate(asked, all)
+		if late.interrupted = res.interrupted; row.late {
+			line = late.line()
+			var back string
+			if back, broken = late.failure(row.what, err); back != "" {
+				crossed = back
+			}
+		}
 		if row.purpose {
 			ok, found := foundRace(asked, all)
+			if ok && late.back != asked {
+				ok, found = false, "NOT FOUND as it should be, so the other rows prove nothing: "+line
+			}
 			if line = found; !ok && broken == "" {
 				broken = found
 			}
@@ -430,6 +456,9 @@ func (r *run) measureRace() error {
 			r.crossed = append(r.crossed, "SOMEBODY WAS IN A DELETED ROOM: "+crossed)
 		}
 		r.sayRace(res, all)
+		if row.late {
+			r.say("  %s", late.line())
+		}
 		if errors.Is(err, errInterrupted) {
 			r.say("INTERRUPTED: this row was cut off by a signal after %d of %d attempts", len(all), asked)
 			return err
@@ -507,7 +536,7 @@ func (r *run) sayRace(res raceResult, all []raced) {
 	}
 }
 
-func (r *run) raceRow(asked int, purpose bool) ([]raced, error) {
+func (r *run) raceRow(asked int, row raceRow) ([]raced, error) {
 	s, err := r.newStage(1, []person{{who: "p"}})
 	defer s.end()
 	if err != nil {
@@ -517,16 +546,16 @@ func (r *run) raceRow(asked int, purpose bool) ([]raced, error) {
 	var took []float64 // of the deletions so far, to aim at the middle of the next
 	follow := 0        // names that were followed to their end
 	err = untilItFails(asked, func() error {
-		a := s.race(took, purpose, &follow)
+		a := s.race(row, len(all), took, &follow)
 		// An attempt that a signal cut off is kept if it had shown something by then.
-		if stopCtx.Err() != nil && !a.evident() {
+		if stopCtx.Err() != nil && !a.evident() && !a.broughtBack() {
 			return errInterrupted
 		}
 		all = append(all, a)
 		life, lived, still := a.life()
 		note := map[string]any{
-			"on_purpose": purpose, "attempt": len(all), "known": a.known(), "verdict": a.verdict, "status": a.status, "says": a.text,
-			"accepted_before": a.accepted, "deletion_ms": between(a.deleteAsked, a.deleteAnswered), "asked_ms": between(a.deleteAsked, a.joinAsked),
+			"on_purpose": row.purpose, "late": row.late, "attempt": len(all), "known": a.known(), "verdict": a.verdict, "status": a.status, "says": a.text,
+			"accepted_before": a.accepted, "deletion_ms": between(a.deleteAsked, a.deleteAnswered), "asked_ms": between(a.deleteAsked, a.joinAsked), "asked_after_answer_ms": between(a.deleteAnswered, a.joinAsked),
 			"answered_ms": between(a.deleteAsked, a.joinAnswered), "lived": lived, "life_ms": life, "still_at_the_end": still,
 			"latecomer_out": !a.out.IsZero(), "listed": a.listed, "first_person_again": a.sdkIn, "followed": a.followed, "stayed_in": a.stayed(), "first_person_stayed": a.firstStayed(),
 		}
@@ -547,8 +576,8 @@ func (r *run) raceRow(asked int, purpose bool) ([]raced, error) {
 	return all, err
 }
 
-// race makes one attempt.
-func (s *stage) race(took []float64, purpose bool, follow *int) (a raced) {
+// race makes the nth attempt of a row, from 0.
+func (s *stage) race(row raceRow, n int, took []float64, follow *int) (a raced) {
 	r, first := s.r, place{0, 0}
 	k := &kept{place: first}
 	if k.session, a.err = s.joinFor(first, time.Hour); a.err != nil {
@@ -582,18 +611,21 @@ func (s *stage) race(took []float64, purpose bool, follow *int) (a raced) {
 		length = time.Duration(quantile(sorted, 50) * float64(time.Millisecond))
 	}
 	offset := rand.N(length+askedEarlier+askedLater) - askedEarlier
-	if purpose {
-		offset = length + lateJoin
-	}
 	mark := s.probes[0].mark()
 	begin := time.Now().Add(30 * time.Millisecond)
-	visits := make(chan *visitor, 1)
+	visits, answered := make(chan *visitor, 1), make(chan time.Time, 1)
 	go func() {
-		time.Sleep(time.Until(begin.Add(offset)))
+		at := begin.Add(offset)
+		if row.late {
+			at = (<-answered).Add(lateBy(n))
+		}
+		time.Sleep(time.Until(at))
 		visits <- r.visit(late)
 	}()
 	time.Sleep(time.Until(begin))
-	if a.deleteAsked, a.deleteAnswered, a.err = r.delete(name); a.err != nil {
+	a.deleteAsked, a.deleteAnswered, a.err = r.delete(name)
+	answered <- a.deleteAnswered
+	if a.err != nil {
 		a.deleteAnswered = time.Time{}
 	}
 
@@ -601,11 +633,20 @@ func (s *stage) race(took []float64, purpose bool, follow *int) (a raced) {
 	for a.err == nil && time.Since(a.deleteAnswered) < watchName {
 		asked := time.Now()
 		verdict, err := r.validate(ctx, watch)
+		there := false
+		if err == nil && row.late {
+			there, err = r.listsRoom(ctx, name)
+		}
 		switch {
 		case err != nil:
 			a.err = err
-		case verdict == letIn && purpose:
-			// It would be with any name (foundRace).
+		case there:
+			a.alive, a.dead = asked, time.Time{}
+		case verdict == letIn && row.purpose:
+			// It would be with any name (foundRace). The list says that it is gone.
+			if a.dead.IsZero() {
+				a.dead = asked
+			}
 		case verdict == letIn:
 			a.alive, a.dead = asked, time.Time{}
 		case verdict == roomGone:
@@ -636,7 +677,7 @@ func (s *stage) race(took []float64, purpose bool, follow *int) (a raced) {
 		if a.listed, a.err = r.listsRoom(ctx, name); a.err != nil {
 			return a
 		}
-		if !purpose && *follow < 2 && a.dead.IsZero() {
+		if !row.purpose && *follow < 2 && a.dead.IsZero() {
 			*follow++
 			a.sdkIn, a.followed, a.err = s.follow(a, k, v, watch, *follow == 1)
 			r.deleteRoom(name)
