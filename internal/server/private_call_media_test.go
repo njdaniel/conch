@@ -172,7 +172,8 @@ func TestPrivateCallMediaSelectedEndpoints(t *testing.T) {
 	for _, session := range []schema.PrivateCallSessionV1{aliceSession, bobSession} {
 		claims := decodeVoiceJWT(t, session.Token, privateCallTestSecret)
 		want := map[string]any{"roomJoin": true, "room": session.Room, "canSubscribe": true,
-			"canPublish": true, "canPublishData": false, "canPublishSources": []any{"microphone"}}
+			"canPublish": true, "canPublishData": false, "canPublishSources": []any{"microphone"},
+			"canUpdateOwnMetadata": false}
 		if !reflect.DeepEqual(claims["video"], want) || claims["sub"] != session.Identity ||
 			claims["exp"].(float64)-claims["nbf"].(float64) != voiceTokenLifetime.Seconds() {
 			t.Fatal("unexpected private call claims")

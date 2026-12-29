@@ -608,6 +608,11 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if !live {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, true, nil
 	}
+	// What marks an agent's connection as one (issue #3244).
+	name, attributes, err := s.voiceMarks(ctx, p)
+	if err != nil {
+		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
+	}
 	// The reported expiry is taken before signing and cut to whole
 	// seconds, as the token's is, so it is never later than the token's.
 	at := time.Now()
@@ -622,6 +627,8 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 		NoSubscribe: a.noSubscribe,
 		Companion:   a.companion,
 		Metadata:    metadata,
+		Name:        name,
+		Attributes:  attributes,
 		Lifetime:    voiceTokenLifetime,
 	})
 	if err != nil {

@@ -169,15 +169,11 @@ func (s *Server) invalidVoiceRooms(ctx context.Context, now time.Time) ([]store.
 	return s.store.InvalidVoiceRoomsGiven(ctx, now, s.voice.given.all())
 }
 
-// enforceAgents is the end of a pass over r for the agents among parts, the
-// participants LiveKit listed; lost is who the pass found not entitled, and
-// has put out. If an agent was lost, or is listed with a half of voice it no
-// longer holds, the holder check runs and the rooms it finds are rotated. A
-// pass over a room of people asks the store whether any of them is an agent,
-// and LiveKit nothing.
-func (p *voicePoller) enforceAgents(ctx context.Context, r *voiceRoomState, parts []livekit.Participant, lost map[int64]bool) {
-	if !p.s.agentVoice || ctx.Err() != nil {
-		return
+// agentsListed is the agents among parts, the participants a pass was listed:
+// none while no agent is let into voice.
+func (p *voicePoller) agentsListed(ctx context.Context, parts []livekit.Participant) ([]int64, error) {
+	if !p.s.agentVoice {
+		return nil, nil
 	}
 	ids := make([]int64, 0, len(parts))
 	for _, part := range parts {
@@ -185,13 +181,17 @@ func (p *voicePoller) enforceAgents(ctx context.Context, r *voiceRoomState, part
 			ids = append(ids, id)
 		}
 	}
-	agents, err := p.s.store.AgentsAmong(ctx, ids)
-	if err != nil {
-		slog.ErrorContext(ctx, "voice: could not tell the agents in a room; the next pass retries", "channel", r.channelID, "error", err)
-		p.markRoom(r)
-		return
-	}
-	if len(agents) == 0 {
+	return p.agentsAmong(ctx, ids)
+}
+
+// enforceAgents is the end of a pass over r for agents, who are the agents
+// among parts, the participants LiveKit listed; lost is who the pass found not
+// entitled, and has put out. If an agent was lost, or is listed with a half of
+// voice it no longer holds, the holder check runs and the rooms it finds are
+// rotated. A pass over a room of people asks the store whether any of them is
+// an agent, and LiveKit nothing.
+func (p *voicePoller) enforceAgents(ctx context.Context, r *voiceRoomState, parts []livekit.Participant, agents []int64, lost map[int64]bool) {
+	if len(agents) == 0 || ctx.Err() != nil {
 		return
 	}
 	check := false

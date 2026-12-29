@@ -30,16 +30,18 @@ import (
 // fails alone and prints what it measured:
 //
 //   - KA1: a join token's name and attributes appear in what the room API
-//     (ListParticipants) and the other participants see;
+//     (ListParticipants) and the other participants see, a name of the
+//     longest length LiveKit admits included;
 //   - KA2: with canUpdateOwnMetadata false, a participant's own change of its
-//     name, its metadata or its attributes is refused;
+//     name, its metadata or its attributes is refused, and so is a connection
+//     that asks for metadata or attributes of its own as it joins;
 //   - KA3: a second connection with the same identity replaces the first;
 //   - KA4: how long LiveKit's own refreshed participant tokens live, and that
 //     after a room rotation none of them admits to the new room.
 //
 // KA1 to KA3 need no conchd: the join tokens are signed by conchd's own
-// livekit.JoinToken with the Name and Attributes no route sets yet, for rooms
-// named "ka-…", which no conchd sweeps. KA4's rotation is conchd's, on the
+// livekit.JoinToken with a Name and Attributes, as an agent's are (issue
+// #3244; no route lets an agent in yet), for rooms named "ka-…", which no conchd sweeps. KA4's rotation is conchd's, on the
 // live conchd, in a channel of its own.
 //
 // The participants are signalling-only connections (markConn) that read and
@@ -285,7 +287,39 @@ func (l *live) ka1(ctx context.Context, lk *livekit.Client) (string, error) {
 	if api.Name != kaName || !sameAttrs(api.Attributes, attrs) {
 		return "", fmt.Errorf("after UpdateParticipant, ListParticipants names the agent %q with attributes %v, want them unchanged", api.Name, api.Attributes)
 	}
-	return fmt.Sprintf("name %q and attributes %v from the token: in the agent's join response, in ListParticipants, and in what another participant is told (%d participant frames about the agent); two UpdateParticipant calls (permission only; the participant version went %d to %d) left both unchanged", kaName, attrs, other.count("ka1-agent"), v0, other.maxVersion("ka1-agent")), nil
+	// The longest name conchd signs, not all of it Latin (issue #3244): LiveKit
+	// refuses one byte more when its holder connects.
+	long := "[agent] " + strings.Repeat("\U0001d49c", (livekit.MaxNameBytes-len("[agent] "))/4)
+	longTok, err := l.kaToken(lk, livekit.JoinParams{Identity: "ka1-long", Room: room, CanPublish: true, Name: long, Attributes: attrs})
+	if err != nil {
+		return "", err
+	}
+	longConn, err := l.kaDial(ctx, "an agent with the longest name", longTok)
+	if err != nil {
+		return "", err
+	}
+	defer longConn.Close()
+	if err := updatePermission(ctx, lk, room, "ka1-long", false); err != nil {
+		return "", err
+	}
+	// Read by conchd's own client, as its passes read them.
+	listed, err := lk.ListParticipants(ctx, room)
+	if err != nil {
+		return "", err
+	}
+	marks := map[string]livekit.Participant{}
+	for _, p := range listed {
+		marks[p.Identity] = p
+	}
+	for identity, name := range map[string]string{"ka1-long": long, "ka1-agent": kaName} {
+		if p := marks[identity]; len(long) != livekit.MaxNameBytes || p.Name != name || !sameAttrs(p.Attributes, attrs) {
+			return "", fmt.Errorf("conchd's client reads %s with a name of %d bytes, want %d, and attributes %v, want %v", identity, len(p.Name), len(name), p.Attributes, attrs)
+		}
+	}
+	if p := marks["ka1-other"]; p.Identity == "" || p.Name != "" || !sameAttrs(p.Attributes, nil) {
+		return "", fmt.Errorf("conchd's client reads the participant without marks as %q with attributes %v", p.Name, p.Attributes)
+	}
+	return fmt.Sprintf("conchd's client reads a name of %d bytes whole, and none for the unmarked participant; name %q and attributes %v from the token: in the agent's join response, in ListParticipants, and in what another participant is told (%d participant frames about the agent); two UpdateParticipant calls (permission only; the participant version went %d to %d) left both unchanged", len(long), kaName, attrs, other.count("ka1-agent"), v0, other.maxVersion("ka1-agent")), nil
 }
 
 // ---- KA2: a participant cannot change its own marks
@@ -306,6 +340,7 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 		{"ka2-with-metadata", livekit.JoinParams{Metadata: metadata, Name: kaName, Attributes: attrs}},
 		{"ka2-marks-only", livekit.JoinParams{Name: kaName, Attributes: attrs}},
 	}
+	asJoining := 0
 	watcherTok, err := l.kaToken(lk, livekit.JoinParams{Identity: "ka2-watcher", Room: room})
 	if err != nil {
 		return "", err
@@ -342,6 +377,10 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 		if claims.Video["canUpdateOwnMetadata"] != false {
 			return "", fmt.Errorf("%s: conchd's token grants canUpdateOwnMetadata=%v, want false written out", c.identity, claims.Video["canUpdateOwnMetadata"])
 		}
+		if err := l.ownMarksAtConnect(ctx, tok, http.StatusUnauthorized); err != nil {
+			return "", fmt.Errorf("%s: %w", c.identity, err)
+		}
+		asJoining += len(connectAsks)
 		conn, err := l.kaDial(ctx, c.identity, tok)
 		if err != nil {
 			return "", err
@@ -421,6 +460,9 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 		return "", err
 	}
 	l.h.secret("the KA2 control token", ctlTok)
+	if err := l.ownMarksAtConnect(ctx, ctlTok, http.StatusOK); err != nil {
+		return "", fmt.Errorf("control: %w", err)
+	}
 	ctl, err := l.kaDial(ctx, "the control", ctlTok)
 	if err != nil {
 		return "", err
@@ -445,7 +487,69 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 	}); err != nil {
 		return "", fmt.Errorf("control: %w", err)
 	}
-	return fmt.Sprintf("with canUpdateOwnMetadata false (metadata+marks, and marks alone), %d own changes of name, metadata and attributes were each answered NOT_ALLOWED (%s) and changed nothing in ListParticipants, in the connection's own view, or in any of the %d participant frames another participant was told up to a later UpdateParticipant (the barrier); control: the same request with canUpdateOwnMetadata true was applied (%s)", len(reasons), strings.Join(reasons, " "), told, ctlAnswer), nil
+	return fmt.Sprintf("with canUpdateOwnMetadata false (metadata+marks, and marks alone), %d own changes of name, metadata and attributes were each answered NOT_ALLOWED (%s) and changed nothing in ListParticipants, in the connection's own view, or in any of the %d participant frames another participant was told up to a later UpdateParticipant (the barrier); asked by the validate routes whether it may connect with attributes or metadata of its own, LiveKit answered 401 all %d times, and 200 without them; control: the same request with canUpdateOwnMetadata true was applied (%s), and connecting with its own was answered 200", len(reasons), strings.Join(reasons, " "), told, asJoining, ctlAnswer), nil
+}
+
+// connectAsks are the ways a client can ask for marks of its own while it
+// connects: attributes in the query of the older path, and attributes or
+// metadata in the JoinRequest of the newer one.
+var connectAsks = []struct {
+	what, path string
+	query      func() url.Values
+}{
+	{"attributes on /rtc", "/rtc/validate", func() url.Values {
+		return url.Values{"attributes": {base64.URLEncoding.EncodeToString([]byte(`{"conch.kind":"human"}`))}}
+	}},
+	{"attributes on /rtc/v1", "/rtc/v1/validate", func() url.Values {
+		return joinRequest(pbBytes(4, append(pbBytes(1, []byte("conch.kind")), pbBytes(2, []byte("human"))...)))
+	}},
+	{"metadata on /rtc/v1", "/rtc/v1/validate", func() url.Values { return joinRequest(pbBytes(3, []byte("forged"))) }},
+}
+
+// joinRequest is the query of /rtc/v1 with body as its JoinRequest, wrapped
+// (WrappedJoinRequest, not compressed).
+func joinRequest(body []byte) url.Values {
+	return url.Values{"join_request": {base64.URLEncoding.EncodeToString(pbBytes(2, body))}}
+}
+
+// ownMarksAtConnect asks LiveKit whether the holder of token may connect with
+// each of connectAsks, and wants the status want. The same request without the
+// marks is always admitted, so a refusal is one of the marks.
+func (l *live) ownMarksAtConnect(ctx context.Context, token string, want int) error {
+	ask := func(path string, q url.Values) (int, string, error) {
+		q.Set("access_token", token)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.srv.APIURL+path+"?"+q.Encode(), nil)
+		if err != nil {
+			return 0, "", err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return resp.StatusCode, strings.TrimSpace(string(body)), err
+	}
+	for _, a := range connectAsks {
+		plain := url.Values{}
+		if a.path == "/rtc/v1/validate" {
+			plain = joinRequest(nil)
+		}
+		for _, r := range []struct {
+			what  string
+			query url.Values
+			want  int
+		}{{"nothing of its own on " + a.path, plain, http.StatusOK}, {a.what, a.query(), want}} {
+			got, body, err := ask(a.path, r.query)
+			if err != nil {
+				return err
+			}
+			if got != r.want {
+				return fmt.Errorf("asking to connect with %s: HTTP %d %s, want %d", r.what, got, body, r.want)
+			}
+		}
+	}
+	return nil
 }
 
 // ---- KA3: one connection per identity

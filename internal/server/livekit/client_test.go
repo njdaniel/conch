@@ -143,6 +143,23 @@ func TestRoomCalls(t *testing.T) {
 			},
 		},
 		{
+			// An agent's name and attributes, and LiveKit's own attribute; a
+			// person has neither, which LiveKit writes as nothing or as empty.
+			name: "ListParticipants name and attributes", method: "ListParticipants",
+			response: `{"participants":[
+				{"identity":"p1","name":"[agent] robo","attributes":{"conch.kind":"agent","conch.principal":"1","lk.rtc.joinRequestTime":"1791547200123"}},
+				{"identity":"p2"},
+				{"identity":"p3","name":"","attributes":{}}]}`,
+			call:      func(c *Client) (any, error) { return c.ListParticipants(context.Background(), "conch-a") },
+			wantBody:  map[string]any{"room": "conch-a"},
+			wantGrant: map[string]any{"roomAdmin": true, "room": "conch-a"},
+			want: []Participant{
+				{Identity: "p1", Name: "[agent] robo", Attributes: map[string]string{"conch.kind": "agent", "conch.principal": "1", "lk.rtc.joinRequestTime": "1791547200123"}},
+				{Identity: "p2"},
+				{Identity: "p3", Attributes: map[string]string{}},
+			},
+		},
+		{
 			name: "DeleteRoom", method: "DeleteRoom", response: `{}`,
 			call:      func(c *Client) (any, error) { return nil, c.DeleteRoom(context.Background(), "conch-a") },
 			wantBody:  map[string]any{"room": "conch-a"},

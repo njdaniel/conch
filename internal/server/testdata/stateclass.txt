@@ -210,6 +210,7 @@ server.setupTOTPOnlyRoutes immutable constant lookup table or value built at ini
 server.slackEntities immutable constant lookup table or value built at init; never written
 server.totpBase32 immutable constant lookup table or value built at init; never written
 server.voiceShareQualityLimit immutable constant lookup table or value built at init; never written
+server.agentMarkAttributes immutable constant lookup table or value built at init; never written
 server.agentVoiceNeeds immutable constant lookup table or value built at init; never written
 server.agentVoiceSessionLimit immutable constant lookup table or value built at init; never written
 server.wakeReadRoutes immutable constant lookup table or value built at init; never written

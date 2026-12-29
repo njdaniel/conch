@@ -51,7 +51,7 @@ func (h *harness) checkJoinToken(token string, lk *livekitSettings, sub, room st
 		"canPublishSources":    []any{"microphone"},
 		"canUpdateOwnMetadata": false,
 	}
-	return h.checkClaims(token, lk, sub, room, want, expiresAt, "join+subscribe+publish(microphone only) for the one room")
+	return h.checkClaims(token, lk, sub, room, want, true, expiresAt, "join+subscribe+publish(microphone only) for the one room")
 }
 
 // checkCompanionToken is checkJoinToken for the second participant of a person
@@ -65,19 +65,21 @@ func (h *harness) checkCompanionToken(token string, lk *livekitSettings, sub, ro
 		sources = []any{"screen_share"}
 	}
 	want := map[string]any{
-		"roomJoin":          true,
-		"room":              room,
-		"canSubscribe":      canSubscribe,
-		"canPublish":        publishScreen,
-		"canPublishData":    false,
-		"canPublishSources": sources,
+		"roomJoin":             true,
+		"room":                 room,
+		"canSubscribe":         canSubscribe,
+		"canPublish":           publishScreen,
+		"canPublishData":       false,
+		"canPublishSources":    sources,
+		"canUpdateOwnMetadata": false,
 	}
-	return h.checkClaims(token, lk, sub, room, want, expiresAt, "exactly the companion's grant for the one room")
+	return h.checkClaims(token, lk, sub, room, want, false, expiresAt, "exactly the companion's grant for the one room")
 }
 
 // checkClaims is the check both share: the token's signature, its top-level
-// claims, its lifetime, and its video grant, which must be exactly want.
-func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room string, want map[string]any, expiresAt time.Time, grantName string) error {
+// claims, its lifetime, and its video grant, which must be exactly want. marker
+// is whether it carries the credential marker of a channel voice grant.
+func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room string, want map[string]any, marker bool, expiresAt time.Time, grantName string) error {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return errors.New("join token is not a three-part JWT")
@@ -114,7 +116,7 @@ func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room strin
 		return fmt.Errorf("join token sub %q, want %q", c.Sub, sub)
 	case c.Jti == "":
 		return errors.New("join token has no jti, so two tokens issued in one second would be the same string")
-	case (c.Metadata != "") != (want["canUpdateOwnMetadata"] == false):
+	case (c.Metadata != "") != marker:
 		return errors.New("join token must carry a credential marker only on channel voice grants")
 	case life < joinClaimLifetime-time.Second || life > joinClaimLifetime+time.Second:
 		return fmt.Errorf("join token lives %s (exp-nbf), want %s", life, joinClaimLifetime)

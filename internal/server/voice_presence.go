@@ -144,6 +144,10 @@ const (
 	// ended (issue #705), refused at the next pass without waiting for the
 	// sweep.
 	voiceReasonGuestEnded = "guest_ended"
+	// voiceReasonIdentityMismatch: an agent's connection that LiveKit lists
+	// without the marks conchd gives an agent's (agent_voice_marks.go). Never
+	// a person's. Nothing was taken from the agent.
+	voiceReasonIdentityMismatch = "identity_mismatch"
 )
 
 // voiceSeen is the poller's view of one connected principal and the controls
@@ -376,6 +380,9 @@ type voicePoller struct {
 	// make the store fail; nothing else may.
 	entitle     func(ctx context.Context, identity string, channelID int64) (int64, string, error)
 	storedRooms func(ctx context.Context) ([]store.VoiceRoom, error)
+	// agentsAmong is Store.AgentsAmong, by which a pass tells the agents it
+	// was listed from the people. A test seam like the two above.
+	agentsAmong func(ctx context.Context, ids []int64) ([]int64, error)
 	// memberRooms is Store.VoiceRoomsForMember, the read behind the
 	// immediate removal of a disabled principal, and channelRooms is
 	// Store.VoiceRoomsForChannel, the read behind that of a removed member.
@@ -511,6 +518,7 @@ func newVoicePoller(s *Server) *voicePoller {
 		now:             time.Now,
 		entitle:         s.voiceEntitlement,
 		storedRooms:     s.store.ListVoiceRooms,
+		agentsAmong:     s.store.AgentsAmong,
 		memberRooms:     s.store.VoiceRoomsForMember,
 		channelRooms:    s.store.VoiceRoomsForChannel,
 		hookReadTimeout: voiceEvictTimeout,
@@ -1132,13 +1140,23 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	// undecided holds the principals whose entitlement could not be read.
 	undecided := make(map[int64]struct{})
 	// lost holds the principals this pass found no longer entitled: a share
-	// of theirs ends with reason=access_lost.
+	// of theirs ends with reason=access_lost, and an agent's room is rotated.
+	// An agent removed for its marks is not one of them: it has lost no right,
+	// so its share ends as one whose holder left, and the room stays
+	// (docs/design/voice-control-plane.md §15 says why).
 	lost := make(map[int64]bool)
 	// again is set when this pass left someone in the room it could not deal
 	// with: a removal that failed, or an entitlement it could not read. The
 	// room is then polled on the next pass whatever its state says, instead
 	// of waiting for the next sweep to notice it is still occupied.
 	again := false
+	agents, err := p.agentsListed(ctx, parts)
+	if err != nil {
+		// Nobody is judged as an agent on this pass, and no person's place
+		// depends on the answer.
+		slog.ErrorContext(ctx, "voice: could not tell the agents in a room; the next pass retries", "channel", r.channelID, "error", err)
+		again = true
+	}
 	for _, part := range parts {
 		pid, reason, err := p.entitle(ctx, part.Identity, r.channelID)
 		_, role, parsed := parseVoiceParticipant(part.Identity)
@@ -1146,6 +1164,9 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 			// Whatever decided this identity entitled has not read it the way
 			// the poller does: it names nobody, and nobody stays.
 			reason = voiceReasonBadIdentity
+		}
+		if err == nil && reason == "" && slices.Contains(agents, pid) && agentMarksDiffer(pid, part) {
+			reason = voiceReasonIdentityMismatch
 		}
 		if err != nil {
 			// Not removed: removing on a database error would let a store
@@ -1162,7 +1183,7 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 			continue
 		}
 		if reason != "" {
-			if pid > 0 {
+			if pid > 0 && reason != voiceReasonIdentityMismatch {
 				lost[pid] = true
 			}
 			if !p.removeObserved(ctx, r, part, pid, reason) {
@@ -1221,7 +1242,7 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	p.camerasWithheld(ctx, r)
 	// Last, so that whatever the pass saw is applied: an agent that lost
 	// voice, or half of it, has its room rotated (issue #3243).
-	p.enforceAgents(ctx, r, parts, lost)
+	p.enforceAgents(ctx, r, parts, agents, lost)
 	return nil
 }
 
