@@ -265,6 +265,10 @@ type Server struct {
 	limits  agentRateLimiter
 	denials denialCoalescer
 	now     func() time.Time
+	// isTemporaryRoom says whether a channel is a temporary room, for the
+	// route table's refusals (route_room_policy.go). New sets it to
+	// channelIsTemporaryRoom; tests replace it before serving.
+	isTemporaryRoom func(store.Channel) bool
 	// bots is the server-wide bot gate generation (bot_profiles.go,
 	// server-chatbots.md §2.2(3)): every bot profile write runs inside it.
 	bots botGate
@@ -509,7 +513,7 @@ func New(cfg Config, st *store.Store) *Server {
 		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
-		gzWorkers: cfg.Host.gzipWorkers()}
+		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom}
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy

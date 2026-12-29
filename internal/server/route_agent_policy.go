@@ -165,7 +165,8 @@ func (rt route) policy(agent agentPolicy, breakGlass breakGlassPolicy) route {
 }
 
 // mustDeclarePolicy panics on a route that leaves its agent or break-glass
-// decision unset. New calls it on every route it registers, the web routes
+// decision unset, or its temporary-room decision where it takes a channel
+// (mustDeclareRoomPolicy). New calls it on every route it registers, the web routes
 // included, as the mux panics on a pattern it cannot register: the table is
 // code, so a missing decision is a programming error that no test run or
 // start-up can miss.
@@ -173,6 +174,7 @@ func mustDeclarePolicy(rt route) {
 	if rt.agent.kind == agentUndeclared || rt.breakGlass == breakGlassUndeclared {
 		panic(fmt.Sprintf("server: route %q declares no agent or break-glass policy (route_agent_policy.go)", rt.pattern))
 	}
+	mustDeclareRoomPolicy(rt)
 }
 
 // applyAgentPolicy wraps guard(rt) with rt's agent decision. guarded puts it
