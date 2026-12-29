@@ -76,11 +76,11 @@
 //    PUT could otherwise land after the DELETE), and a new share's sound waits
 //    for the older one's end to finish;
 //  - failures leave the share running silent with fixed words (ShareSoundReason):
-//    the server's 400 on `publisher` is "this server has no route"; any other
-//    refusal is asked once more after one poller pass; publish_refused is
-//    repeated once after 1.5 s; both waits are cancelled by the end, and the
-//    repeat also by the sound being turned off, so it never writes a capture
-//    for a share whose consent was withdrawn;
+//    the server's 400 on `publisher` is "this server has no route". An initial
+//    voice_no_session sets retries at 250, 750 and 1,500 ms. Other initial
+//    retryable refusals get one retry after one poller pass. publish_refused
+//    is repeated once after 1.5 s. Ending the share or turning off sound
+//    cancels both waits;
 //  - a 2xx consent answer that is not this share's (another scope, publisher
 //    or start time) is withdrawn at once, not left recorded until the end.
 //
@@ -120,10 +120,12 @@ export function registeredApplicationName(name: string): string {
   return validApplicationName(name) ? name : FALLBACK_APPLICATION_NAME;
 }
 
-// One poller pass before the one more ask of a refused consent, and before the
-// one repeat of a refused publish (§11).
+// One poller pass for other consent refusals and for a refused publish (§11).
 export const CONSENT_RETRY_MS = COMPANION_PASS_MS;
 export const PUBLISH_RETRY_MS = 1_500;
+
+// Retry times from the first voice_no_session refusal.
+const NO_SESSION_RETRY_MS = [250, 750, 1_500];
 
 // How long a stop waits for the helper's ack before the withdrawal goes on:
 // the contract's capture-stop bound, so no end is held by a slow helper.
@@ -317,6 +319,8 @@ export class ShareSound {
     // A new pick is learned afresh by presence.
     this.#pick++;
     this.#watch = null;
+    // End the old sound and keep the capture just granted.
+    if (this.#owned !== null) void this.#end(this.#owned, 'unused', true);
     this.#changed();
     this.#schedulePresence();
   }
@@ -431,6 +435,7 @@ export class ShareSound {
       const o = this.#owned;
       if (o !== null && o.share.id === share.id) {
         o.wanted = false;
+        for (const wake of [...o.wakers]) wake();
         await this.#disable(o);
       }
       return { ok: true, share: null };
@@ -853,7 +858,9 @@ export class ShareSound {
     await stop;
     if (o.consentSent) {
       o.consentSent = false;
-      await this.#withdraw(o);
+      const done = this.#withdraw(o);
+      this.#tail = this.#tail.then(() => done);
+      await done;
     }
   }
 
@@ -1041,12 +1048,14 @@ export class ShareSound {
   }
 
   // #consent records the consent with conchd: the one body main builds, the
-  // answer validated and bound to this share. A refusal of `publisher` (400) is
-  // an older server; any other refusal is asked once more after one pass.
+  // answer validated and bound to this share. The first refusal sets the
+  // schedule for any retries.
   async #consent(o: Owned): Promise<'ok' | 'ended' | ShareSoundReason> {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let delays: readonly number[] = [];
+    let refusedAt = 0;
+    for (let attempt = 0; ; attempt++) {
       const answer = await this.#put(o);
-      if (this.#gone(o)) return 'ended';
+      if (this.#gone(o) || !o.wanted || !this.#samePick(o.pick)) return 'ended';
       if (answer.kind === 'answer' && answer.ok) {
         const bound = this.#bound(o, answer.body);
         // A 2xx that is not this share's consent may still have recorded one:
@@ -1067,9 +1076,18 @@ export class ShareSound {
       }
       // A session that is over, or an identity that ended, is not asked again.
       if (answer.kind === 'unauthorized' || (answer.kind === 'none' && answer.reason === 'stale')) return 'consent-failed';
-      if (attempt === 0 && !(await this.#wait(o, this.#deps.consentRetryMs ?? CONSENT_RETRY_MS))) return 'ended';
+      if (attempt === 0) {
+        refusedAt = performance.now();
+        const noSession = answer.kind === 'answer' && answer.status === 409 &&
+          typeof answer.body === 'object' && answer.body !== null && (answer.body as { code?: unknown }).code === 'voice_no_session';
+        delays = noSession ? NO_SESSION_RETRY_MS : [this.#deps.consentRetryMs ?? CONSENT_RETRY_MS];
+      }
+      const delay = delays[attempt];
+      if (delay === undefined) return 'consent-failed';
+      const left = Math.ceil(delay - (performance.now() - refusedAt));
+      if (left > 0 && !(await this.#wait(o, left))) return 'ended';
+      if (!this.#samePick(o.pick)) return 'ended';
     }
-    return 'consent-failed';
   }
 
   // #bound takes a consent's answer if it is the one asked for and this

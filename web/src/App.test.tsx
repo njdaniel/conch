@@ -1,8 +1,9 @@
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { writeNotificationPreferences } from './api';
 import { PrivateCalls } from './calls/controller';
-import { conversation, fixture, snapshot } from './dm/testkit';
+import { conversation, fixture, later, snapshot } from './dm/testkit';
 import { privateCallActionRequestV1, type PrivateCallResponseV1, type PrivateCallRingingV1, type PrivateCallSnapshotV1, type PrivateCallV1 } from './schema/generated';
 import { windowOf } from './fakewindow';
 import { SPOILER_FILE_PREFIX } from './schema/file';
@@ -111,7 +112,7 @@ configure({ asyncUtilTimeout: 5000 });
 beforeEach(() => {
   window.sessionStorage.clear();
   window.localStorage.clear();
-  window.location.hash = '';
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
 });
 afterEach(() => {
   cleanup();
@@ -363,6 +364,161 @@ describe('profile pictures', () => {
   });
 });
 
+describe('channel addresses with a DM open', () => {
+  const dmName = 'Conversation with Grace';
+  const scrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+
+  afterEach(() => {
+    if (scrollIntoView === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    else Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollIntoView);
+  });
+
+  function start(initialHash: string, routes: Record<string, Handler> = {}) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search + initialHash);
+    const sockets = socketsOf();
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/sessions': () => json({
+        schema: 'conch.session.v1', id: 14, principal_id: member.id, kind: member.kind, name: member.name,
+        client: 'browser', state: 'online', status: 'online', started_at: created_at, last_seen_at: created_at, interventions: [], outcome_unknown: false,
+      }, 201),
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12': () => json(conversation()),
+      '/v1/dms/12/messages?order=desc&limit=50': () => json({ order: 'desc', messages: [] }),
+      ...routes,
+    });
+    render(<App origin={origin} />);
+    signIn();
+    return sockets;
+  }
+
+  async function openDm() {
+    fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
+    await screen.findByRole('region', { name: dmName });
+  }
+
+  async function expectChannel(name: string, hash = `#/c/${name}`) {
+    await waitFor(() => {
+      const channel = screen.getByRole('region', { name: 'Conversation' });
+      expect(within(channel).getByRole('heading', { name })).toBeDefined();
+      expect(screen.queryByRole('region', { name: dmName })).toBeNull();
+      expect(window.location.hash).toBe(hash);
+    });
+  }
+
+  function flushHashChanges() {
+    // jsdom puts hashchange in the next task after a hash write.
+    return act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+  }
+
+  async function openEvents(sockets: FakeSocket[]) {
+    const socket = await waitFor(() => {
+      const events = sockets.find((candidate) => candidate.url.includes('/v1/events/ws'));
+      if (events === undefined) throw new Error('No events socket');
+      return events;
+    });
+    const emit = (doc: unknown) => {
+      act(() => { socket.onmessage?.({ data: JSON.stringify(doc) }); });
+    };
+    act(() => { socket.onopen?.(); });
+    emit({ schema: 'conch.session_roster.v1', channel_id: 1, sessions: [] });
+    return emit;
+  }
+
+  it('keeps the DM open when the channel list arrives late', async () => {
+    const pending = later<Response>();
+    const list = vi.fn(() => pending.promise);
+    start('', { '/v1/channels': list });
+    await openDm();
+    expect(list).toHaveBeenCalled();
+    expect(window.location.hash).toBe('');
+
+    await act(() => {
+      pending.resolve(json(channels));
+      return Promise.resolve();
+    });
+    await screen.findByRole('button', { name: 'general' });
+    expect(window.location.hash).toBe('#/c/general');
+    await flushHashChanges();
+    expect(screen.getByRole('region', { name: dmName })).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'general' }));
+    await expectChannel('general');
+  });
+
+  it('keeps the DM open when the channel behind it is renamed', async () => {
+    const sockets = start('#/c/general');
+    await screen.findByRole('button', { name: 'general' });
+    const emit = await openEvents(sockets);
+    await openDm();
+    const entries = window.history.length;
+
+    emit({ schema: 'conch.channel.v1', channel_id: 1, name: 'lobby', created_at });
+    const renamed = await screen.findByRole('button', { name: 'lobby' });
+    expect(window.location.hash).toBe('#/c/lobby');
+    await flushHashChanges();
+    expect(window.history.length).toBe(entries);
+    expect(screen.getByRole('region', { name: dmName })).toBeDefined();
+
+    fireEvent.click(renamed);
+    await expectChannel('lobby');
+  });
+
+  it('closes the DM when a person clicks a channel', async () => {
+    start('#/c/general');
+    await openDm();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'ops' }));
+    await expectChannel('ops');
+  });
+
+  it('closes the DM when a person goes Back or Forward', async () => {
+    start('#/c/general');
+    fireEvent.click(await screen.findByRole('button', { name: 'ops' }));
+    await expectChannel('ops');
+    await flushHashChanges();
+    await openDm();
+
+    window.history.back();
+    await expectChannel('general');
+    await openDm();
+
+    window.history.forward();
+    await expectChannel('ops');
+  });
+
+  it.each(['#/c/ops', '#/c/ops/m/42'])('closes the DM when the address changes to %s', async (hash) => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    const message: MessageV2 = { schema: 'conch.message.v2', id: 42, channel_id: 2, author_id: 6, body: 'Linked message', created_at };
+    start('#/c/general', { '/v2/channels/ops/messages?order=desc&limit=100': () => json({ messages: [message] }) });
+    await screen.findByRole('button', { name: 'ops' });
+    await openDm();
+
+    window.location.hash = hash;
+    await expectChannel('ops', hash);
+    if (hash.endsWith('/42')) {
+      const body = await screen.findByText(message.body);
+      await waitFor(() => { expect(body.closest('li')?.classList.contains('message-linked')).toBe(true); });
+    }
+  });
+
+  it('closes the DM when a person opens a channel notification', async () => {
+    writeNotificationPreferences(origin, member.id, { policy: 'all', muted: [], native: false });
+    const sockets = start('#/c/general');
+    await screen.findByRole('button', { name: 'ops' });
+    const emit = await openEvents(sockets);
+    await openDm();
+    const message: MessageV2 = { schema: 'conch.message.v2', id: 42, channel_id: 2, author_id: 6, body: 'A new message', created_at };
+    emit(message);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New message in #ops A new message' }));
+    await expectChannel('ops');
+  });
+});
+
 describe('DM credential capability', () => {
   const inbox = () => within(screen.getByRole('navigation', { name: 'Direct messages' }));
   const denialNotices = [
@@ -372,19 +528,6 @@ describe('DM credential capability', () => {
   const refocus = () => act(() => {
     window.dispatchEvent(new Event('focus'));
     return Promise.resolve();
-  });
-
-  // The page writes the first channel into the address once the channels load,
-  // and the initial channel hashchange closes any open DM, taking its controls
-  // off the page. A test lets it finish before selecting Grace (issue #2450).
-  // Call this before signing in, and await it before the click.
-  const initialChannelShown = () => new Promise<void>((resolve) => {
-    function onHash(event: HashChangeEvent) {
-      if (new URL(event.newURL).hash !== '#/c/general') return;
-      window.removeEventListener('hashchange', onHash);
-      resolve();
-    }
-    window.addEventListener('hashchange', onHash);
   });
 
   it.each([{}, { capabilities: { dm: false } }])('explains why it skips DM routes with whoami options %j', async (options) => {
@@ -437,9 +580,7 @@ describe('DM credential capability', () => {
       [`/v1/calls/${ring.call.id}/hangup`]: hangupRequest,
     });
     render(<App origin={origin} />);
-    const channelReady = initialChannelShown();
     signIn();
-    await channelReady;
     const row = await screen.findByRole('button', { name: /^Grace/ });
     const person = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
@@ -512,9 +653,7 @@ describe('DM credential capability', () => {
       [`/v1/calls/${call.id}/cancel`]: cancel,
     });
     render(<App origin={origin} />);
-    const channelReady = initialChannelShown();
     signIn();
-    await channelReady;
     const row = await screen.findByRole('button', { name: /^Grace/ });
     const person = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
@@ -556,13 +695,11 @@ describe('DM credential capability', () => {
       '/v1/dms/12/calls': (_auth, init) => init?.method === 'POST' ? invite() : json({ calls: [] }),
     });
     render(<App origin={origin} />);
-    const channelReady = initialChannelShown();
     // Flush the mocked sign-in and person-stream setup before opening the DM.
     await act(() => {
       signIn();
       return Promise.resolve();
     });
-    await channelReady;
     const person = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
     const { onopen, onmessage } = person ?? {};
     if (!onopen || !onmessage) throw new Error('Person socket is not ready');

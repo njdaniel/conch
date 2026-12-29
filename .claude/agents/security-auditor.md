@@ -1,6 +1,6 @@
 ---
 name: security-auditor
-description: Deep security audit of a whole subsystem, or of everything security-critical a release ships, as a release gate. Use for audits beyond one PR's diff (a credential vault, the approval path, an auth surface end to end) and for the release security gate. Read and comment only; never edits code. Runs on Fable; per-PR reviews go to security-reviewer.
+description: Deep security audit of a whole subsystem, or of everything security-critical a release ships, as a release gate. Use for audits beyond one PR's diff (a credential vault, the approval path, an auth surface end to end) and for the release security gate. Read and comment only; never edits code. Runs on Fable, except the release security gate, which is started on Opus 5.6 (Nick, 2026-12-26). Per-PR reviews go to security-reviewer.
 model: fable
 tools: Read, Grep, Glob, Bash
 ---

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { androidBrowser, downloadPagePath, offersAndroidApk } from './download';
+import { downloadChoicePath, downloadPagePath, downloadPlatform, offersAndroidApk } from './download';
 
 const chrome = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const webView = 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240305.019; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -9,6 +9,7 @@ const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebK
 describe('the download page', () => {
   it('is the server page outside the app', () => {
     expect(downloadPagePath).toBe('/get-conch');
+    expect(downloadChoicePath).toBe('/get-conch?platform=all');
   });
 
   // internal/server/download_test.go's TestDownloadLinksMatchServerRelease:
@@ -32,12 +33,15 @@ describe('the download page', () => {
   });
 
   it.each([
-    ['Android Chrome', chrome, false, true],
-    ['an Android WebView', webView, false, false],
-    ['a React Native WebView', chrome, true, false],
-    ['a desktop browser', desktop, false, false],
-    ['an iPhone', iphone, false, false],
-  ])('reads %s as Android’s browser: %s', (_what, userAgent, reactNative, want) => {
-    expect(androidBrowser(userAgent, reactNative)).toBe(want);
+    ['Android Chrome', chrome, false, 5, 'android'],
+    ['an Android tablet', chrome.replace(' Mobile Safari', ' Safari'), false, 5, 'android'],
+    ['Android desktop-site mode', desktop, false, 5, 'choose'],
+    ['an Android WebView', webView, false, 5, 'desktop'],
+    ['a React Native WebView', chrome, true, 5, 'desktop'],
+    ['a desktop browser', desktop, false, 0, 'desktop'],
+    ['a Windows touchscreen', desktop.replace('X11; Linux x86_64', 'Windows NT 10.0; Win64; x64'), false, 5, 'desktop'],
+    ['an iPhone', iphone, false, 5, 'desktop'],
+  ] as const)('selects downloads for %s', (_what, userAgent, reactNative, touchPoints, want) => {
+    expect(downloadPlatform(userAgent, reactNative, touchPoints)).toBe(want);
   });
 });

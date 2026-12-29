@@ -3,14 +3,15 @@
 // add both, switch, fence a delayed response and a delayed frame of the server
 // that was left, remove (with the removed server's answers held, so that the
 // removal ends after the server list has read the profiles: issue #2467),
-// restart with session-only storage and look for the token on disk, and one
-// instance per data root.
+// a removal of the active server that fails and says so in the list it
+// opened (issue #3444), restart with session-only storage and look for the
+// token on disk, and one instance per data root.
 //
 // Storage is forced session-only with --password-store=basic (Chromium's
 // hardcoded-key backend, which the app classifies as not protected), so the run
 // does not depend on a keyring. The protected restart is the unit tests' (a
 // fake vault); a real keyring is not something a CI machine has.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -242,6 +243,56 @@ test.describe('saved server profiles', () => {
     proxyB.release();
     expect(existsSync(join(userData, 'profiles', bId))).toBe(false);
     expect(existsSync(join(userData, 'profiles', aId))).toBe(true);
+    expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'removed profile ID present in profiles.json').toBe(false);
+  });
+
+  // Issue #3444: removing the active server opens the list before the removal
+  // ends, so when the removal then fails, the list it opened says so. The
+  // vault delete is made to fail by giving the profile's vault directory a
+  // mode others can write: the vault refuses to delete under it. Whether
+  // the list lands before the failure (main's word then makes it ask again)
+  // or after (its first read has it), it says so.
+  test('a removal of the active server that fails says so in the list it opened, and a retry removes it', async () => {
+    // The removal above left the window on the server list.
+    await page.getByLabel('Server address').fill(proxyB.origin);
+    page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
+    await expect(bar(page)).toContainText(hostB);
+    await signIn(page, b.other.name, b.other.password);
+    await expect(bar(page)).toContainText(b.other.name);
+    let ids: { id: string; origin: string }[];
+    try {
+      ids = (JSON.parse(readFileSync(join(userData, 'profiles.json'), 'utf8')) as { profiles: { id: string; origin: string }[] }).profiles;
+    } catch {
+      throw new Error('profiles.json contains invalid JSON');
+    }
+    const bId = ids.find((p) => p.origin === proxyB.origin)?.id ?? '';
+    expect(/^[0-9a-f]{32}$/.test(bId), 'second profile has a 32-hex ID').toBe(true);
+    // Session-only storage wrote no vault: one is made for the failure only.
+    const vault = join(userData, 'vault');
+    expect(existsSync(vault)).toBe(false);
+    const entry = join(vault, 'profiles', bId);
+    mkdirSync(entry, { recursive: true, mode: 0o700 });
+    chmodSync(entry, 0o777);
+    try {
+      await page.getByRole('button', { name: 'Manage servers' }).click();
+      await page.getByRole('button', { name: `Remove ${hostB}…` }).click();
+      page = await swap(browser, page, () => page.getByRole('button', { name: `Remove ${hostB}`, exact: true }).click());
+      const list = page.getByRole('region', { name: 'Servers' });
+      await expect(list.getByRole('alert')).toHaveText(`${hostB} could not be removed. Its saved sign-in could not be deleted; try again.`, { timeout: 30_000 });
+      await expect(list).toContainText(hostB);
+      await expect(list).toContainText(hostA);
+      expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'the kept profile is still in profiles.json').toBe(true);
+    } finally {
+      rmSync(vault, { recursive: true, force: true });
+    }
+    // Tried again, it goes, and so does the line.
+    const list = page.getByRole('region', { name: 'Servers' });
+    await list.getByRole('button', { name: `Remove ${hostB}…` }).click();
+    await list.getByRole('button', { name: `Remove ${hostB}`, exact: true }).click();
+    await expect(list).not.toContainText(hostB, { timeout: 30_000 });
+    await expect(list.getByRole('alert')).toHaveCount(0);
+    await expect(list).toContainText(hostA);
+    expect(existsSync(join(userData, 'profiles', bId))).toBe(false);
     expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'removed profile ID present in profiles.json').toBe(false);
   });
 
