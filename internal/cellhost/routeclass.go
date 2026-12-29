@@ -323,6 +323,7 @@ var routeClasses = map[string]routeClass{
 	"POST /v1/sign-in-links/mine":                                        classBounded,
 	"POST /v1/sign-in-links/preview":                                     classBounded,
 	"POST /v1/sign-in-links/redeem":                                      classBounded,
+	"POST /v1/temporary-rooms/{id}/join":                                 classBounded,
 	"POST /v1/totp/confirm":                                              classBounded,
 	"POST /v1/totp/enroll":                                               classBounded,
 	"POST /v1/totp/remove":                                               classBounded,

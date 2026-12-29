@@ -290,6 +290,11 @@ func prepareManifestWriteTx(ctx context.Context, tx execer, actor string, princi
 	if err := manifestChannelsExistTx(ctx, tx, req); err != nil {
 		return nil, err
 	}
+	// Here so that no request is raised for it, and again where it is
+	// written (writeManifestTx).
+	if err := refuseRoomGrantsTx(ctx, tx, req.Channels); err != nil {
+		return nil, err
+	}
 	// Whoever decides this agent's approvals decides what it may do, so
 	// every decider there must hold manage_members (G06): refused here,
 	// under the write lock, with their names.
@@ -326,6 +331,11 @@ func manifestChannelsExistTx(ctx context.Context, tx execer, req schema.PutAgent
 // widened permission grant revoked are added to revokedIDs and the sessions
 // that ended to runs.
 func writeManifestTx(ctx context.Context, tx execer, actor string, principalID int64, req schema.PutAgentManifestRequestV1, enc manifestEncoding, now time.Time, runs *[]EndedRun, revokedIDs *[]int64) (schema.AgentManifestV1, bool, error) {
+	// A grant that names a temporary room is refused at the write itself, so
+	// that applying an approved scope request meets it too (issue #3235).
+	if err := refuseRoomGrantsTx(ctx, tx, req.Channels); err != nil {
+		return schema.AgentManifestV1{}, false, err
+	}
 	var created bool
 	createdAt, updatedAt := now, now
 	var prevCreated, prevUpdated int64

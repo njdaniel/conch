@@ -781,6 +781,11 @@ type ChannelSettingsResult struct {
 // mark and its template are lobbyChangeTx's, refused with a
 // TemporaryRoomError; making the channel private or archiving it clears
 // them. A request asking for what the channel is writes nothing.
+//
+// A temporary room's visibility is its access, which changes through
+// UpdateTemporaryRoom only: that re-checks its bans and audits the switch. So
+// a request that names a visibility for one, or marks one default, is
+// ErrTemporaryRoomNotAllowed (issue #3235).
 func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, channelID int64, req ChannelSettingsChange, now time.Time) (ChannelSettingsResult, error) {
 	now = now.Truncate(time.Millisecond)
 	var res ChannelSettingsResult
@@ -811,6 +816,12 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		cur, err := channelByIDTx(ctx, tx, channelID)
 		if err != nil {
 			return err
+		}
+		if cur.Temporary && req.Visibility != nil {
+			return roomRefusal(channelID, "a temporary room's access is changed on the room, not in the channel settings")
+		}
+		if cur.Temporary && req.Default != nil && *req.Default {
+			return roomRefusal(channelID, roomNotDefault)
 		}
 		vis, def := cur.Visibility, cur.IsDefault
 		if req.Visibility != nil {

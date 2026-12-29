@@ -393,6 +393,9 @@ func coreMatrixRows() []row {
 		byChannel("PUT /v1/temporary-rooms/{id}", "changes A's channel as if it were a room", func(_ *world, s subject) probe {
 			return put("/v1/temporary-rooms/"+id(s.id), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))})
 		}),
+		byChannel("POST /v1/temporary-rooms/{id}/join", "joins A's channel as if it were a room", func(_ *world, s subject) probe {
+			return post("/v1/temporary-rooms/"+id(s.id)+"/join", nil)
+		}),
 		// Setting a channel's topic (issue #1503) hides A's channel from B's
 		// members, a manager of a different channel included: the class
 		// answers channel_not_found before the body is read.

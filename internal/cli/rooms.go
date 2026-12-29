@@ -12,9 +12,9 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch rooms create|set` (Permissions V2 B3e, issue #3234): starting a
-// temporary voice room from a lobby, and its owner's changes to its name and
-// capacity, over POST /v1/channels/{lobby}/temporary-rooms and PUT
+// `conch rooms create|set` (Permissions V2 B3e, issue #3234; the other
+// subcommands are room_access.go's): starting a temporary voice room from a
+// lobby, and its owner's changes to its name and capacity, over POST /v1/channels/{lobby}/temporary-rooms and PUT
 // /v1/temporary-rooms/{id}. The server decides who may; a refusal is printed in
 // this file's words, by its code (refusal.go).
 
@@ -43,6 +43,13 @@ var roomRefusals = map[string]refusalLines{
 var roomsUsage = map[string]string{
 	"create": "conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>",
 	"set":    "conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>",
+	"join":   "conch rooms join [--server <url>] [--json] [--confirm] <room>",
+	"add":    "conch rooms add [--server <url>] <room> <principal-id>",
+	"remove": "conch rooms remove [--server <url>] <room> <principal-id>",
+	"ban":    "conch rooms ban [--server <url>] <room> <principal-id>",
+	"unban":  "conch rooms unban [--server <url>] <room> <principal-id>",
+	"bans":   "conch rooms bans [--server <url>] [--json] <room>",
+	"access": "conch rooms access [--server <url>] [--json] <room> member-visible|invite-only",
 }
 
 // CreateTemporaryRoom starts a temporary room from a lobby the caller is in
@@ -65,11 +72,14 @@ func (c *Client) PutTemporaryRoom(ctx context.Context, id int64, request schema.
 }
 
 func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	const verbs = "create, set"
+	const verbs = "create, set, join, add, remove, ban, unban, bans, access"
 	if len(args) == 0 {
 		return fmt.Errorf("cli: rooms requires a subcommand (%s)", verbs)
 	}
 	verb := args[0]
+	if _, ok := roomAccessVerbs[verb]; ok {
+		return runRoomAccess(ctx, verb, args[1:], stdout, stderr)
+	}
 	lines, ok := roomRefusals[verb]
 	if !ok {
 		return fmt.Errorf("cli: unknown rooms subcommand %q (want %s)", verb, verbs)
@@ -83,16 +93,9 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if verb == "create" {
 		inviteOnly = fs.Bool("invite-only", false, "only people who are added may join, and nobody else sees the room (the lobby's template decides when left out)")
 	}
-	// Flags may follow the positional.
-	var pos []string
-	for rest := args[1:]; ; {
-		if err := fs.Parse(rest); err != nil {
-			return fmt.Errorf("cli: rooms %s: %w", verb, err)
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		pos, rest = append(pos, fs.Arg(0)), fs.Args()[1:]
+	pos, err := roomPositionals(fs, args[1:])
+	if err != nil {
+		return fmt.Errorf("cli: rooms %s: %w", verb, err)
 	}
 	if len(pos) != 1 || pos[0] == "" {
 		return fmt.Errorf("cli: rooms %s: expected <%s> (usage: %s)", verb, map[string]string{"create": "lobby", "set": "room"}[verb], roomsUsage[verb])
@@ -153,6 +156,21 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return out.json(resp)
 	}
 	return out.say("%s\n", roomLine(resp.Channel))
+}
+
+// roomPositionals parses args and returns what is no flag. Flags may follow
+// the positionals.
+func roomPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for rest := args; ; {
+		if err := fs.Parse(rest); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return pos, nil
+		}
+		pos, rest = append(pos, fs.Arg(0)), fs.Args()[1:]
+	}
 }
 
 // roomLine is a room as the commands say it: "room <name> (id <id>): <access>,

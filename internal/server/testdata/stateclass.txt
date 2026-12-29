@@ -103,6 +103,7 @@ server.recoveryPerServer immutable constant lookup table or value built at init;
 server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
 server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
 server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
+server.refuseAgentsRoomJoin immutable error value or refusal built once at init; read-only
 server.refuseAgentsTemporaryRooms immutable error value or refusal built once at init; read-only
 server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
 server.refuseAgentsScope immutable error value or refusal built once at init; read-only

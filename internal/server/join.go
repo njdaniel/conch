@@ -310,7 +310,12 @@ func (s *Server) handleRedeemInviteGuest(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		s.inviteLimits.refundGlobal(s.now())
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// The link names a temporary room (issue #3235). Said only to the
+		// holder of a good code.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrInviteInvalid):
 		s.auditRedeemRefused(r, schema.ErrorCodeInviteInvalid)
 		writeInviteInvalid(w)
@@ -647,8 +652,9 @@ func (s *Server) handlePutJoinSettings(w http.ResponseWriter, r *http.Request) {
 	var room *store.TemporaryRoomError
 	switch {
 	case errors.As(err, &room):
-		// A temporary room is no approval channel (issue #3234).
-		writeTemporaryRoomError(w, room)
+		// A temporary room is no approval channel (issue #3234), and no
+		// default one (issue #3235).
+		s.refuseRoom(w, r, room)
 	case errors.As(err, &lacking):
 		// The link-request channel (issue #2949) has a decider who could not
 		// make the link themselves: the #2307 check. The names are shown to
