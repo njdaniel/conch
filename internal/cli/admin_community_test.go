@@ -227,7 +227,8 @@ func TestAdminPrincipalVoice(t *testing.T) {
 		{name: "off", args: []string{"principal", "voice", "2", "off"}, wantStdout: "voice is now off for 2\n"},
 		{name: "off again", args: []string{"principal", "voice", "2", "off"}, wantStdout: "voice was already off for 2; nothing changed\n"},
 		{name: "on", args: []string{"principal", "voice", "2", "on"}, wantStdout: "voice is now on for 2\n"},
-		{name: "an agent", args: []string{"principal", "voice", "3", "on"}, wantCode: schema.ErrorCodeNotAPerson, wantLine: "agents do not use voice"},
+		{name: "an agent off", args: []string{"principal", "voice", "3", "off"}, wantStdout: "voice is now off for 3\n"},
+		{name: "an agent on", args: []string{"principal", "voice", "3", "on"}, wantStdout: "voice is now on for 3\n"},
 		{name: "nobody", args: []string{"principal", "voice", "99", "on"}, wantCode: "principal_not_found", wantLine: "no such person"},
 	}
 	for _, st := range steps {
