@@ -10,7 +10,7 @@ default. The suites that need a server start their own throwaway `conchd`.
 
 | Suite (CI job) | Lane | What it proves | What it does not | Local command | Artifacts |
 | --- | --- | --- | --- | --- | --- |
-| `web/e2e` in Chromium (`web-e2e`, three shards) | every pull request and push to `main`, with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
+| `web/e2e` in Chromium (`web-e2e`, three shards) | every pull request, and pushes to `main` (see below), with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
 | `web/e2e` heavy lane (`e2e-heavy.yml`) | daily on `main`, and on demand for any branch | the tests tagged `@heavy`: those over the pull request budget, and deliberate fault or blackhole tests | the same limits as the row above | `make web-e2e-heavy` | traces of failed tests, `e2e-heavy-test-results`, 7 days |
 | `voice-check` | every pull request | the voice control plane: a real `conchd`, the real `conch` CLI, three `conch-voice` clients and a real LiveKit; the core unaffected with LiveKit down | a human's ears; real audio devices; PipeWire | `go run ./e2e/voice` (Docker) | the log |
 | `desktop-voice-check` | every pull request | the Linux desktop shell's voice and screen companion against the web client and LiveKit | a real display or sound card; a second machine (#1584) | `make desktop-voice-e2e` (Docker) | the log |
@@ -25,8 +25,13 @@ default. The suites that need a server start their own throwaway `conchd`.
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs
-`dogfood-check`, which has no `changes` gate. Every suite here also runs on
-every push to `main`.
+`dogfood-check`, which has no `changes` gate.
+
+On a push to `main`, `dogfood-check` always runs. The other suites run too,
+unless the push is the merge of a pull request whose own run has just passed
+them on exactly the same files (`scripts/ci-same-tree.sh`, #3571): then they
+are skipped, and the run's summary links the run it reuses. Once a day, and
+when all jobs of a run are re-run, everything here runs on `main`.
 
 Two limits hold for every row. Principals in these suites are separate
 principals or sessions of one principal as each suite says, but all run on one
@@ -532,6 +537,11 @@ one of them should change the helper). All are in `web/e2e/`:
   socket's frames live to a trace file and `context.close()` zips that file
   while it is still growing (found in #1660, seen under load). A page closed
   first has closed its sockets, and its `pagehide` ends its voice session.
+  `closeAll` waits until each page is gone. `page.close({ runBeforeUnload: true })`
+  on its own does not: it returns with the page still open, which is how `leave`
+  still met this race (#3072). `101-close-all` pins the order. A spec that calls
+  `page.close({ runBeforeUnload: true })` itself still closes its context with
+  `closeAll` or `leave`.
 - `voice-world.ts` (the `vw` of a voice world):
   - `vw.members(n)`: n more principals, each in the channel.
   - `vw.participants()`: LiveKit's own list of who is connected, as identities

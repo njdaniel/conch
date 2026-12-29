@@ -1163,6 +1163,9 @@ func TestRouteTable(t *testing.T) {
 		default:
 			t.Errorf("route %q break-glass policy = %d, want refused: no route admits break-glass before multi-community P4", rt.pattern, rt.breakGlass)
 		}
+		// The temporary-room decision (issue #3232) is declared on every
+		// route that takes a channel, and pinned the same way.
+		checkRoomPolicy(t, rt)
 		// The channel-manager class no longer refuses agents itself, so
 		// every route of it must be refused by the table, but for the one
 		// an agent adds a same-sponsor agent on (issue #3152), whose class
@@ -1192,6 +1195,21 @@ func TestRouteTable(t *testing.T) {
 	for p := range routeAgentRefusedElsewhere {
 		if _, ok := routeExpectations[p]; !ok {
 			t.Errorf("routeAgentRefusedElsewhere names %q, which routeExpectations does not", p)
+		}
+	}
+	for p := range routeRoomPolicies {
+		if _, ok := routeExpectations[p]; !ok {
+			t.Errorf("routeRoomPolicies names %q, which routeExpectations does not", p)
+		}
+	}
+	for p := range routeChannelByOtherID {
+		if _, ok := routeExpectations[p]; !ok {
+			t.Errorf("routeChannelByOtherID names %q, which routeExpectations does not", p)
+		}
+	}
+	for p := range routeNoChannel {
+		if _, ok := routeExpectations[p]; !ok {
+			t.Errorf("routeNoChannel names %q, which routeExpectations does not", p)
 		}
 	}
 	for p := range routePermissions {

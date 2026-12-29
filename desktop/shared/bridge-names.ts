@@ -92,6 +92,7 @@ export const VOICE_FUNCTIONS = [
   'privateCall',
   'voiceLeave',
   'voiceRetry',
+  'voiceRejoin',
   'voiceSetMute',
   'voiceSetDeafen',
   'voiceSetDevices',
