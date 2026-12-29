@@ -80,6 +80,8 @@ interface Server {
   events: boolean;
   readDelay: Promise<void> | null;
   history: unknown[];
+  historyDelay: Promise<void> | null;
+  historyDown: boolean;
   firstPage?: number;
   // What GET /v1/read-state answers; null is the refusal below.
   read: () => unknown[];
@@ -95,7 +97,7 @@ interface Server {
 let server: Server;
 
 function install() {
-  server = { events: false, readDelay: null, history: [], read: () => [], refusal: null, gets: 0, pages: [], olderDown: false, putsDown: false, puts: [] };
+  server = { events: false, readDelay: null, history: [], historyDelay: null, historyDown: false, read: () => [], refusal: null, gets: 0, pages: [], olderDown: false, putsDown: false, puts: [] };
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal(
     'fetch',
@@ -143,18 +145,25 @@ function install() {
         const before = Number(url.searchParams.get('before') ?? Infinity);
         server.pages.push(before);
         if (before !== Infinity && server.olderDown) return Promise.resolve(json({}, 500));
+        const firstGeneralPage = m[1] === 'general' && before === Infinity;
         const messages = m[1] === 'general' ? server.history.filter((m) => (m as { id: number }).id < before).slice(-(before === Infinity ? server.firstPage ?? pageSize : pageSize)).reverse() : [];
-        return Promise.resolve(json({ messages }));
+        const delay = firstGeneralPage ? server.historyDelay : null;
+        const down = firstGeneralPage && server.historyDown;
+        return (delay ?? Promise.resolve()).then(() => down ? json({}, 500) : json({ messages }));
       }
       return Promise.resolve(json({}, 404));
     }),
   );
 }
 
-async function openChat() {
+function renderChat(channel: string) {
   window.sessionStorage.setItem('conch.web.token', secret);
-  window.location.hash = '#/c/general';
+  window.location.hash = `#/c/${channel}`;
   render(<App origin={origin} />);
+}
+
+async function openChat(channel = 'general') {
+  renderChat(channel);
   await screen.findByRole('log', { name: 'Messages' });
   await waitFor(() => {
     expect(FakeSocket.all.some((socket) => socket.url.includes('/v2/ws?'))).toBe(true);
@@ -164,7 +173,7 @@ async function openChat() {
   const socket = FakeSocket.all.find((candidate) => candidate.url.includes('/v2/ws?'));
   if (socket === undefined) throw new Error('no message socket');
   await waitFor(() => {
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(false);
+    expect(screen.getByLabelText<HTMLTextAreaElement>(`Message #${channel}`).disabled).toBe(false);
   });
   return socket;
 }
@@ -189,6 +198,19 @@ function setVisibility(value: 'visible' | 'hidden') {
 const badge = (name: string) => screen.findByRole('img', { name });
 const noBadges = () => screen.queryAllByRole('img');
 const sidebar = () => within(screen.getByRole('navigation', { name: 'Channels' }));
+
+function holdHistory() {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  server.historyDelay = pending;
+  return async () => {
+    server.historyDelay = null;
+    await act(() => {
+      release();
+      return pending;
+    });
+  };
+}
 
 function usePhoneLayout() {
   vi.stubGlobal('matchMedia', (media: string) => ({
@@ -298,6 +320,104 @@ describe('the badges', () => {
     });
     expect(screen.getByRole('img', { name: '3 unread' })).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('unread counts while history is missing', () => {
+  it('shows the server count after a first-page HTTP error and marks once after a retry', async () => {
+    server.history = [message(1), message(2)];
+    server.historyDown = true;
+    server.read = () => [state(7, 2), state(8, 4)];
+    const fail = holdHistory();
+    renderChat('general');
+    await screen.findByRole('log', { name: 'Messages' });
+    await sidebar().findByRole('img', { name: '4 unread' });
+    expect(sidebar().queryByRole('img', { name: '2 unread' })).toBeNull();
+    await fail();
+    await screen.findByText('Cannot load the messages');
+    expect(server.puts).toEqual([]);
+    expect(await sidebar().findByRole('img', { name: '2 unread' })).toBeDefined();
+
+    server.historyDown = false;
+    const release = holdHistory();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => { expect(server.pages).toEqual([Infinity, Infinity]); });
+    expect(screen.queryByText('m2')).toBeNull();
+    expect(server.puts).toEqual([]);
+    await release();
+    await screen.findByText('m2');
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(1); });
+    const [socket] = FakeSocket.all;
+    if (socket === undefined) throw new Error('no message socket');
+    socket.open();
+    await waitFor(() => { expect(server.puts.map((p) => p.id)).toEqual([2]); });
+    expect(sidebar().queryByRole('img', { name: '2 unread' })).toBeNull();
+  });
+
+  it('keeps a new post unread while a reconnect reloads an empty history', async () => {
+    server.events = true;
+    const messages = await openChat();
+    const events = FakeSocket.all.find((candidate) => candidate.url.includes('/v1/events/ws?'));
+    if (events === undefined) throw new Error('no events socket');
+    server.history = [message(1)];
+    const release = holdHistory();
+    messages.drop(1006);
+    await screen.findByText('This conversation may be out of date');
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(3); }, { timeout: 3000 });
+    (FakeSocket.all[2] as FakeSocket).open();
+    await waitFor(() => { expect(server.pages).toEqual([Infinity, Infinity]); });
+    events.send(state(7, 1));
+    expect(screen.queryByText('m1')).toBeNull();
+    expect(server.puts).toEqual([]);
+    expect(await sidebar().findByRole('img', { name: '1 unread' })).toBeDefined();
+
+    await release();
+    await screen.findByText('m1');
+    await waitFor(() => { expect(server.puts.map((p) => p.id)).toEqual([1]); });
+    expect(sidebar().queryByRole('img', { name: /unread/ })).toBeNull();
+  });
+
+  it('keeps a newer event count from an unfinished opening when switching away', async () => {
+    server.events = true;
+    server.history = [message(1), message(2), message(3)];
+    server.read = () => [state(7, 2), state(8, 4)];
+    const release = holdHistory();
+    renderChat('general');
+    await screen.findByRole('log', { name: 'Messages' });
+    await sidebar().findByRole('img', { name: '4 unread' });
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(1); });
+    const events = FakeSocket.all.find((candidate) => candidate.url.includes('/v1/events/ws?'));
+    if (events === undefined) throw new Error('no events socket');
+    events.open();
+    expect(sidebar().queryByRole('img', { name: '2 unread' })).toBeNull();
+    events.send(state(7, 3));
+    expect(sidebar().queryByRole('img', { name: '3 unread' })).toBeNull();
+    expect(server.puts).toEqual([]);
+
+    fireEvent.click(sidebar().getByRole('button', { name: 'ops' }));
+    expect(sidebar().getByRole('img', { name: '3 unread' })).toBeDefined();
+    await release();
+    expect(screen.queryByText('m3')).toBeNull();
+    expect(server.puts).toEqual([]);
+  });
+
+  it('hides a known badge immediately when a slow channel is opened', async () => {
+    server.history = [message(1), message(2)];
+    server.read = () => [state(7, 2)];
+    await openChat('ops');
+    await sidebar().findByRole('img', { name: '2 unread' });
+    const release = holdHistory();
+    fireEvent.click(sidebar().getByRole('button', { name: 'general' }));
+    expect(sidebar().queryByRole('img', { name: '2 unread' })).toBeNull();
+    await waitFor(() => { expect(server.pages).toEqual([Infinity, Infinity]); });
+    expect(server.puts).toEqual([]);
+
+    await release();
+    await screen.findByText('m2');
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); });
+    (FakeSocket.all[1] as FakeSocket).open();
+    await waitFor(() => { expect(server.puts.map((p) => p.id)).toEqual([2]); });
+    expect(sidebar().queryByRole('img', { name: '2 unread' })).toBeNull();
   });
 });
 
@@ -1184,7 +1304,7 @@ describe('read-state recovery and retained history', () => {
     await restore();
   });
   const props = () => ({ signedIn: true, channels, loaded: true, open: 'general' as string | null,
-    ready: true, newest: { id: 2, author: 3 }, atBottom: false, status: 'open' as const, feed: { shown: true, isShown: () => true, refresh: () => undefined },
+    history: 'ready' as const, newest: { id: 2, author: 3 }, atBottom: false, status: 'open' as const, feed: { shown: true, isShown: () => true, refresh: () => undefined },
     eventsLive: true, frames: noFrames, me: 2, onUnauthorized: vi.fn() });
 
   it.each([500, 0])('marks and clears badges after an initial read failure %i', async (status) => {

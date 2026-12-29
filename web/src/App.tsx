@@ -868,7 +868,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     loaded: channels.loaded,
     open: channelId === null ? null : selected,
     paused: previewing,
-    ready: held?.history === 'ready',
+    history: held?.history ?? 'idle',
     newest: head === undefined ? null : { id: head.id, author: head.author_id },
     atBottom: bottom.channel === channelId ? bottom.atBottom : true,
     feed,
