@@ -1939,8 +1939,8 @@ export class VoiceClient {
     this.remoteSilenced = new Set(roster.filter((person) => !person.transmitting && (person.muted || person.deafened)).map((person) => person.principal));
     this.set({ speaking: this.speakingNow() });
     const streams = sharers(p);
-    const mine = streams.some((s) => s.principal === this.me);
-    this.share.presence(mine ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended);
+    const mine = streams.find((s) => s.principal === this.me);
+    this.share.presence(mine !== undefined ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended, mine?.startedAt);
 
     // Keep the claimed quality during a share and record the negotiated
     // version for the next one.

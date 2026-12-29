@@ -2131,6 +2131,40 @@ describe('a share across a renewed room', () => {
     expect(t.client.snapshot().share).toEqual({ kind: 'sharing', audio: true, resumed: true });
   });
 
+  // Issue #2921: conchd retired the claim before it deleted the room.
+  it.each([
+    ['Stop sharing', (t: ReturnType<typeof setup>) => { t.client.stopShare(); }, 'self'],
+    ['leaving voice', (t: ReturnType<typeof setup>) => { void t.client.leave(); }, 'left'],
+  ] as const)('%s after the room was deleted releases nothing, unless presence still shows that share', async (_name, end, ended) => {
+    for (const [shown, released] of [[false, []], [true, ['stop general']]] as const) {
+      const t = setup([okSession(), okSession()]);
+      await joined(t);
+      t.client.startShare();
+      await settle();
+      t.client.presence(presenceWith(7), voicePresenceV2Schema);
+      t.rooms[0]?.events?.onDisconnected('room_deleted');
+      await settle();
+      expect(t.client.snapshot().share).toEqual({ kind: 'resuming' });
+      if (shown) t.client.presence(presenceWith(7), voicePresenceV2Schema);
+      end(t);
+      await settle();
+      expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended });
+      expect(t.shares, String(shown)).toEqual(['claim general', 'claim general', ...released]);
+    }
+  });
+
+  it.each(['lost', 'server_shutdown', 'participant_removed'] as const)('a connection ended as %s does not say the claim is over: it is released', async (cause) => {
+    const t = setup([okSession(), okSession()]);
+    await joined(t);
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.rooms[0]?.events?.onDisconnected(cause);
+    await settle();
+    expect(t.shares).toEqual(['claim general', 'claim general', 'stop general']);
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'lost' });
+  });
+
   it('a sharer who was the one removed gets no session: nothing is claimed again and the capture stops', async () => {
     const t = setup([okSession(), { ok: false, failure: 'unauthorized' }]);
     await joined(t);
