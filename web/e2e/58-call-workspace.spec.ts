@@ -337,13 +337,39 @@ test.describe('the persistent call workspace', () => {
       };
     });
   };
-  // A pointer over the share shows its controls (they fade after a pause).
+  // A pointer over the share shows its controls (they fade after a pause). Two
+  // moves a pixel apart, so that one is a move wherever the pointer was.
   const wake = async (page: Page): Promise<void> => {
     const box = await shareView(page).locator('.share-frame').boundingBox();
     if (box === null) throw new Error('no share frame');
+    await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 3);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
   };
   const controlsOpacity = (page: Page): Promise<string> => shareView(page).locator('.share-controls').evaluate((el) => getComputedStyle(el).opacity);
+  // Wakes and acts, again until act succeeds. One move is not enough (issue
+  // #3592): a slow machine can let the controls fade again before act gets to
+  // them, and after a resize the members drawer may still lie over the picture
+  // when the move lands, so that the share never sees it.
+  const whileShown = (page: Page, act: () => Promise<void>) => expect(async () => {
+    await wake(page);
+    await act();
+  }).toPass({ timeout: 20_000 });
+  // The row fades in over a moment (app.css): wait that out before another move.
+  const shown = (page: Page, message?: string) => expect.poll(() => controlsOpacity(page), { timeout: 2000, ...(message === undefined ? {} : { message }) }).toBe('1');
+  const wakeShown = (page: Page) => whileShown(page, () => shown(page));
+  // For a tap or a press, which cannot be made again without changing what is
+  // checked: watched in the page from before it, so what it did is not missed.
+  // shown: the row has come back since. onlyWoke: the press came while the row
+  // was faded or waking, which makes it only a wake.
+  type Row = { shown: boolean; onlyWoke: boolean };
+  const watchRow = (page: Page) => shareView(page).evaluate((share) => {
+    const row: Row = { shown: false, onlyWoke: false };
+    (window as unknown as { __row?: Row }).__row = row;
+    share.addEventListener('pointerdown', () => { row.onlyWoke = share.classList.contains('idle') || share.classList.contains('waking'); }, { capture: true, once: true });
+    new MutationObserver(() => { if (!share.classList.contains('idle')) row.shown = true; }).observe(share, { attributeFilter: ['class'] });
+  });
+  const watchedRow = (page: Page) => page.evaluate(() => (window as unknown as { __row?: Row }).__row);
+  const broughtBack = (page: Page, message: string) => expect.poll(async () => (await watchedRow(page))?.shown, { message }).toBe(true);
 
   // Read the layout, not pixels. The stage keeps the size it always had. In
   // the open call view the share's controls are icon buttons on the picture's
@@ -429,7 +455,6 @@ test.describe('the persistent call workspace', () => {
   // Each control, the pop-out and the focus button take a real pointer: a
   // trial click checks the point it would press is its own, not covered.
   const clickable = async (page: Page) => {
-    await wake(page);
     const view = shareView(page);
     for (const control of [
       view.getByRole('button', { name: /^(Mute|Unmute) share$/ }),
@@ -439,9 +464,9 @@ test.describe('the persistent call workspace', () => {
       view.getByRole('button', { name: 'Pop out' }),
     ]) {
       await expect(control).toBeVisible();
-      await control.click({ trial: true, timeout: 5000 });
+      await whileShown(page, () => control.click({ trial: true, timeout: 5000 }));
     }
-    await view.getByRole('button', { name: /^Focus .*screen$/ }).click({ trial: true, position: { x: 8, y: 8 }, timeout: 5000 });
+    await whileShown(page, () => view.getByRole('button', { name: /^Focus .*screen$/ }).click({ trial: true, position: { x: 8, y: 8 }, timeout: 5000 }));
   };
 
   test('P2187 P2694 a watched share fills its stage with Stop watching in its header', async ({ browser }) => {
@@ -541,14 +566,10 @@ test.describe('the persistent call workspace', () => {
 
       // Desktop: shown at first, hidden after about 3 s (opacity 0, still in
       // the tab order), back on a pointer move.
-      await wake(b.page);
-      await expect.poll(() => controlsOpacity(b.page)).toBe('1');
+      await wakeShown(b.page);
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
       await expect(shareView(b.page).getByRole('button', { name: 'Full screen' })).toHaveCount(1);
-      await wake(b.page);
-      await b.page.mouse.move(300, 400);
-      await wake(b.page);
-      await expect.poll(() => controlsOpacity(b.page)).toBe('1');
+      await wakeShown(b.page);
       // Tab into them: the row is shown and stays while focus is in it.
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
       await b.page.mouse.move(2, 2);
@@ -570,8 +591,13 @@ test.describe('the persistent call workspace', () => {
       await expect.poll(() => controlsOpacity(c.page), { timeout: 10_000 }).toBe('0');
       const frame = await shareView(c.page).locator('.share-frame').boundingBox();
       if (frame === null) throw new Error('no share frame');
-      await c.page.touchscreen.tap(frame.x + frame.width / 2, frame.y + frame.height / 4);
-      await expect.poll(() => controlsOpacity(c.page)).toBe('1');
+      // Each try starts from a faded row, so a retry asks the same of the tap
+      // again: a stall can let the row fade before it is read.
+      await expect(async () => {
+        await expect.poll(() => controlsOpacity(c.page), { timeout: 10_000 }).toBe('0');
+        await c.page.touchscreen.tap(frame.x + frame.width / 2, frame.y + frame.height / 4);
+        await expect.poll(() => controlsOpacity(c.page), { timeout: 2000 }).toBe('1');
+      }).toPass({ timeout: 30_000 });
     } finally {
       for (const p of people) await leave(p);
     }
@@ -579,7 +605,11 @@ test.describe('the persistent call workspace', () => {
 
   // The hit target at the centre of each control: the control (or something in
   // it), not the picture's focus button over the whole frame.
+  // The row's opacity is read in the same turn, so that the targets are known
+  // to be the shown or the faded row's.
   const hitTargets = (page: Page) => shareView(page).evaluate((share) => {
+    const controls = share.querySelector('.share-controls');
+    if (controls === null) throw new Error('no controls');
     const out: { name: string; own: boolean; enlarge: boolean; row: boolean }[] = [];
     for (const el of share.querySelectorAll<HTMLElement>('.share-controls button, .share-controls input, .share-frame .share-pip')) {
       const r = el.getBoundingClientRect();
@@ -592,7 +622,7 @@ test.describe('the persistent call workspace', () => {
         row: el.closest('.share-controls') !== null,
       });
     }
-    return out;
+    return { opacity: getComputedStyle(controls).opacity, targets: out };
   });
 
   test('P2187 every control on the picture is its own hit target when shown, and the picture\'s when faded', async ({ browser }) => {
@@ -616,16 +646,20 @@ test.describe('the persistent call workspace', () => {
         for (const [width, height] of sizes) {
           await p.page.setViewportSize({ width, height });
           const where = `${String(width)}×${String(height)}`;
-          await wake(p.page);
-          await expect.poll(() => controlsOpacity(p.page), { timeout: 10_000 }).toBe('1');
-          const shown = await hitTargets(p.page);
-          expect(shown.length, `${where}: the controls are there`).toBeGreaterThanOrEqual(3);
-          expect(shown.filter((t) => !t.own), `${where}: shown, each control is what a press at its centre reaches`).toEqual([]);
+          let targets: Awaited<ReturnType<typeof hitTargets>>['targets'] = [];
+          await whileShown(p.page, async () => {
+            await shown(p.page, `${where}: a move brings the controls`);
+            const read = await hitTargets(p.page);
+            expect(read.opacity, `${where}: still shown when the targets were read`).toBe('1');
+            targets = read.targets;
+          });
+          expect(targets.length, `${where}: the controls are there`).toBeGreaterThanOrEqual(3);
+          expect(targets.filter((t) => !t.own), `${where}: shown, each control is what a press at its centre reaches`).toEqual([]);
           // Faded, nothing invisible in the row takes a press: it is the
           // picture's, which a tap there also wakes the controls with (the
           // pop-out is not in the row and stays).
           await expect.poll(() => controlsOpacity(p.page), { timeout: 10_000 }).toBe('0');
-          const faded = await hitTargets(p.page);
+          const { targets: faded } = await hitTargets(p.page);
           expect(faded.filter((t) => t.row && (t.own || !t.enlarge)), `${where}: faded, a press at a control reaches the picture`).toEqual([]);
         }
       }
@@ -677,11 +711,18 @@ test.describe('the persistent call workspace', () => {
           await faded(page).toBe('0');
           const before = await state();
           const [x, y] = await centre(control);
+          await watchRow(page);
           await page.touchscreen.tap(x, y);
           await page.waitForTimeout(700);
           expect(await state(), `${where}: the first tap on the faded ${name} presses nothing`).toBe(before);
-          await expect.poll(() => controlsOpacity(page), { message: `${where}: and brings the row back` }).toBe('1');
-          await page.touchscreen.tap(x, y);
+          await broughtBack(page, `${where}: and brings the row back`);
+          // The second tap is the one that lands on a shown row: on a slow
+          // machine the row may have faded again, and that tap only wakes it.
+          await expect(async () => {
+            await watchRow(page);
+            await page.touchscreen.tap(x, y);
+            expect((await watchedRow(page))?.onlyWoke, `${where}: the tap on ${name} lands on a shown row`).toBe(false);
+          }).toPass({ timeout: 20_000 });
           await page.waitForTimeout(700);
           if (name === 'Full screen') {
             // Headless may refuse the request; the tap must still reach the button.
@@ -730,9 +771,10 @@ test.describe('the persistent call workspace', () => {
       await faded(tp).toBe('0');
       const frame = await shareView(tp).locator('.share-frame').boundingBox();
       if (frame === null) throw new Error('no frame');
+      await watchRow(tp);
       await tp.touchscreen.tap(frame.x + 40, frame.y + 40);
       await tp.waitForTimeout(600);
-      await expect.poll(() => controlsOpacity(tp)).toBe('1');
+      await broughtBack(tp, 'a wake tap brings the row back');
       await expect(back(tp), 'a wake tap on the picture enlarges nothing').toHaveCount(0);
       await faded(tp).toBe('0');
       const touchMute = shareView(tp).getByRole('button', { name: /^(Mute|Unmute) share$/ });
@@ -758,19 +800,20 @@ test.describe('the persistent call workspace', () => {
       // Mouse resting on a faded control: its first press only wakes the row.
       const mp = mouse.page;
       const mute = shareView(mp).getByRole('button', { name: /^(Mute|Unmute) share$/ });
-      await wake(mp);
-      await expect.poll(() => controlsOpacity(mp)).toBe('1');
+      await wakeShown(mp);
       const [mx, my] = await centreOf(mute);
       await mp.mouse.move(mx, my);
       await faded(mp).toBe('0');
+      await watchRow(mp);
       await mp.mouse.down();
       await mp.mouse.up();
       await mp.waitForTimeout(500);
-      await expect.poll(() => controlsOpacity(mp)).toBe('1');
+      await broughtBack(mp, 'a press on a faded control brings the row back');
       await expect(mute, 'the first press on a faded control presses nothing').toHaveAttribute('aria-pressed', 'false');
       await expect(back(mp)).toHaveCount(0);
       await mp.waitForTimeout(400);
-      await mute.click();
+      // A faded row takes no click, so none is made: wake it and click again.
+      await whileShown(mp, () => mute.click({ timeout: 2000 }));
       await expect(mute, 'the next press is the control\'s').toHaveAttribute('aria-pressed', 'true');
 
       // A press released outside the share does not leave the next click swallowed.
@@ -780,7 +823,7 @@ test.describe('the persistent call workspace', () => {
       await mp.mouse.move(2, 2);
       await mp.mouse.up();
       await mp.waitForTimeout(700);
-      await mute.click();
+      await whileShown(mp, () => mute.click({ timeout: 2000 }));
       await expect(mute, 'a press released outside leaves nothing swallowed').toHaveAttribute('aria-pressed', 'false');
 
     } finally {
@@ -891,17 +934,14 @@ test.describe('the persistent call workspace', () => {
       await share(a);
       await watching(b);
       const view = shareView(b.page);
-      await wake(b.page);
-      await expect.poll(() => controlsOpacity(b.page)).toBe('1');
+      await wakeShown(b.page);
       for (const control of [view.getByRole('button', { name: /^(Mute|Unmute) share$/ }), view.getByRole('slider', { name: 'Share volume' })]) {
-        await wake(b.page);
-        await control.click();
+        await whileShown(b.page, () => control.click({ timeout: 2000 }));
         await b.page.mouse.move(2, 2);
         await b.page.waitForTimeout(500);
         // The control still has focus, from the press, and the row fades anyway.
         await expect(control).toBeFocused();
         await faded(b.page).toBe('0');
-        await wake(b.page);
       }
     } finally {
       for (const p of people) await leave(p);

@@ -22,6 +22,8 @@
 //!   every [`REEVALUATE_EVERY`] besides: a stream that appears is captured if the target
 //!   takes it (`share_match.rs`: only the matched or chosen application's streams, unless
 //!   everything but the call was asked for), one that goes is closed, and the count follows.
+//!   The full look also closes failed captures. It opens them again if their applications
+//!   are still playing and selected.
 //!   The call's playback and Conch's own are left out before the target is looked at. The tree is read again with it, from `/proc`; when it
 //!   cannot be, every capture is closed.
 //! - **Fail closed, whole.** A tree that cannot be read is [`Report::NoProcessTree`]; an audio
@@ -624,6 +626,12 @@ impl Worker {
                 next_look = Instant::now();
             }
             if Instant::now() >= next_full {
+                let ended = self
+                    .captures
+                    .extract_if(.., |_, capture| capture.health() == Health::Ended)
+                    .map(|(_, capture)| capture)
+                    .collect();
+                stop_group(ended, STOP_BUDGET, &self.counters);
                 force = true;
                 next_full = Instant::now() + REEVALUATE_EVERY;
             }
@@ -1355,6 +1363,23 @@ mod tests {
         }
     }
 
+    /// What is mixed from now on is silence.
+    fn assert_mixes_only_silence(frames: &mut mpsc::Receiver<StereoFrame>) {
+        // What was mixed before may still be waiting.
+        while frames.try_recv().is_ok() {}
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut silent = 0;
+        while silent < 5 {
+            assert!(Instant::now() < deadline, "no frame was mixed");
+            if let Ok(frame) = frames.try_recv() {
+                assert_eq!(frame, STEREO_SILENCE);
+                silent += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_rejected_format_has_its_own_reason_and_is_not_counted() {
@@ -1408,6 +1433,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_share_capture_is_reopened_only_if_its_application_is_still_playing() {
+        let app = |serial| StreamFacts {
+            application_process_id: Some(9000 + serial as u32),
+            ..other(serial)
+        };
+        let graph = Scripted::default();
+        graph.set(vec![app(2), app(3)]);
+        graph.0.lock().unwrap().capture_health = Some(Health::Ended);
+        let mut run = running_with_graph(graph.clone());
+        let initial = next_reported(&mut run.reports);
+        assert_eq!(initial.report, Report::Sources(0));
+        assert_eq!(initial.streams.unwrap().len(), 2);
+
+        graph.0.lock().unwrap().capture_health = None;
+        graph.set(vec![app(2)]);
+        let after_exit = next_reported(&mut run.reports);
+        assert_eq!(after_exit.report, Report::Sources(0));
+        assert_eq!(
+            after_exit.streams.unwrap()[0].reason,
+            StreamReason::StreamEnded
+        );
+
+        // The next full look retries the remaining capture without another registry change.
+        until_report(&mut run.reports, Report::Sources(1));
+        let state = graph.0.lock().unwrap();
+        assert_eq!(state.graphs, 1);
+        assert_eq!(state.opened, [2, 3, 2].map(CaptureSpec::of_stream));
+        assert_eq!(run.counters.open.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn streams_are_captured_as_they_come_and_go_and_never_the_helpers_own() {
         let own = StreamFacts {
             application_binary: None,
@@ -1441,7 +1497,7 @@ mod tests {
         // Nothing is playing.
         run.graph.set(vec![own]);
         until_report(&mut run.reports, Report::Sources(0));
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
 
         let opened: Vec<u64> = run
             .graph
@@ -1954,12 +2010,12 @@ mod tests {
         // The next registry change reads the tree again.
         run.graph.set(vec![other(2), other(3)]);
         until_report(&mut run.reports, Report::NoProcessTree);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
         run.tree_ok.store(true, Ordering::SeqCst);
         until_report(&mut run.reports, Report::Sources(2));
         run.engine.stop();
         until_report(&mut run.reports, Report::Closed);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
     }
 
     #[test]
@@ -1971,14 +2027,16 @@ mod tests {
         run.graph.0.lock().unwrap().refuse.push(4);
         run.graph.set(vec![other(2), other(3), other(4)]);
         until_report(&mut run.reports, Report::NoPipewire);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
+        assert_mixes_only_silence(&mut run.frames);
         run.graph.0.lock().unwrap().refuse.clear();
         until_report(&mut run.reports, Report::Sources(3));
 
         // The audio system goes, and comes back.
         run.graph.0.lock().unwrap().lost = true;
         until_report(&mut run.reports, Report::NoPipewire);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
+        assert_mixes_only_silence(&mut run.frames);
         run.graph.0.lock().unwrap().lost = false;
         until_report(&mut run.reports, Report::Sources(3));
         assert!(run.graph.0.lock().unwrap().graphs >= 2, "reached afresh");
@@ -1994,7 +2052,7 @@ mod tests {
         until_report(&mut run.reports, Report::Sources(1));
         drop(run.engine);
         until_report(&mut run.reports, Report::Closed);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
     }
 
     const CLOSE_WATCHDOG: Duration = Duration::from_secs(5);
@@ -2029,13 +2087,12 @@ mod tests {
     }
 
     fn wait_for_captures_to_close(counters: &ShareCounters) {
-        // Closing::drop updates `open` after stop() returns, so wait for it (#1942).
+        // Closing::drop updates `open` after stop() returns, so wait for it (#1942). A
+        // report does not mean that it has: a close that outlasts STOP_BUDGET ends after
+        // it, and a retry that fails opens and closes captures again (#3602).
         let deadline = Instant::now() + CLOSE_WATCHDOG;
         while counters.open.load(Ordering::SeqCst) != 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the released captures should close"
-            );
+            assert!(Instant::now() < deadline, "every capture should close");
             std::thread::sleep(Duration::from_millis(5));
         }
     }

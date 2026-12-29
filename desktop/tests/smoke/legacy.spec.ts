@@ -16,13 +16,14 @@
 // does: skipped and said so without them on a developer's machine, a failure
 // with CI set.
 import { createCipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
+import { listFiles } from './files.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
 import { launch, livePage, type Launched } from './launch.ts';
 
@@ -56,7 +57,7 @@ function plant(userData: string, origin: string, principal: { id: number; name: 
 
 function vaultFiles(userData: string): string[] {
   const vault = join(userData, 'vault');
-  return existsSync(vault) ? readdirSync(vault, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)) : [];
+  return existsSync(vault) ? listFiles(vault) : [];
 }
 
 // A loopback port that nothing listens on.

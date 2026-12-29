@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,8 +11,6 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/pkg/updateschema"
-	"golang.org/x/crypto/openpgp/clearsign" //nolint:staticcheck // Emit test-only APT metadata.
-	"golang.org/x/crypto/openpgp/packet"    //nolint:staticcheck // Generate the fixture's OpenPGP signature at runtime.
 )
 
 const (
@@ -32,10 +27,6 @@ type response struct {
 func TestWatch(t *testing.T) {
 	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aptKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,32 +74,35 @@ func TestWatch(t *testing.T) {
 			paths[linuxPath] = response{status: http.StatusOK, body: make([]byte, updateschema.UpdateFeedMaxBytes+1)}
 		}},
 		{name: "no APT suite yet", remaining: 30 * day, want: "InRelease: no suite yet"},
-		{name: "APT at 21 days in UTC", remaining: 30 * day, alert: true, want: "InRelease: ALERT expiring, 21 days left", edit: func(t *testing.T, paths map[string]response) {
+		{name: "APT at 21 days in UTC", remaining: 30 * day, alert: true, want: "InRelease: ALERT expiring, 21 days left", edit: func(_ *testing.T, paths map[string]response) {
 			date := now.Add(21 * day).Format(time.RFC1123)
-			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: "+date)
+			paths[suitePath] = releaseResponse("Valid-Until: " + date)
 		}},
-		{name: "APT at 10 days with numeric zone", remaining: 30 * day, alert: true, want: "InRelease: ALERT expiring, 10 days left", edit: func(t *testing.T, paths map[string]response) {
+		{name: "APT at 10 days with numeric zone", remaining: 30 * day, alert: true, want: "InRelease: ALERT expiring, 10 days left", edit: func(_ *testing.T, paths map[string]response) {
 			date := now.Add(10 * day).In(time.FixedZone("UTC-05", -5*60*60)).Format(time.RFC1123Z)
-			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: "+date)
+			paths[suitePath] = releaseResponse("Valid-Until: " + date)
 		}},
-		{name: "APT expired", remaining: 30 * day, alert: true, want: "InRelease: ALERT expired", edit: func(t *testing.T, paths map[string]response) {
-			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: "+now.Add(-time.Hour).Format(http.TimeFormat))
+		{name: "APT expired", remaining: 30 * day, alert: true, want: "InRelease: ALERT expired", edit: func(_ *testing.T, paths map[string]response) {
+			paths[suitePath] = releaseResponse("Valid-Until: " + now.Add(-time.Hour).Format(http.TimeFormat))
 		}},
 		{name: "APT server error", remaining: 30 * day, alert: true, want: `InRelease: ALERT "HTTP 503"`, edit: func(_ *testing.T, paths map[string]response) {
 			paths[suitePath] = response{status: http.StatusServiceUnavailable}
 		}},
-		{name: "APT malformed date", remaining: 30 * day, alert: true, want: "malformed InRelease Valid-Until", edit: func(t *testing.T, paths map[string]response) {
-			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: tomorrow")
+		{name: "APT malformed date", remaining: 30 * day, alert: true, want: "malformed InRelease Valid-Until", edit: func(_ *testing.T, paths map[string]response) {
+			paths[suitePath] = releaseResponse("Valid-Until: tomorrow")
 		}},
-		{name: "APT oversized malformed date", remaining: 30 * day, alert: true, want: ` [truncated]"`, maxReportBytes: 800, edit: func(t *testing.T, paths map[string]response) {
-			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: "+strings.Repeat("x", aptReleaseMaxBytes-1024))
+		{name: "APT oversized malformed date", remaining: 30 * day, alert: true, want: ` [truncated]"`, maxReportBytes: 800, edit: func(_ *testing.T, paths map[string]response) {
+			paths[suitePath] = releaseResponse("Valid-Until: " + strings.Repeat("x", aptReleaseMaxBytes-1024))
 		}},
-		{name: "APT missing date", remaining: 30 * day, alert: true, want: "missing InRelease Valid-Until", edit: func(t *testing.T, paths map[string]response) {
-			paths[suitePath] = signedRelease(t, aptKey, "Acquire-By-Hash: yes")
+		{name: "APT response past size limit", remaining: 30 * day, alert: true, want: "response exceeds", edit: func(_ *testing.T, paths map[string]response) {
+			paths[suitePath] = releaseResponse("Origin: " + strings.Repeat("x", aptReleaseMaxBytes))
 		}},
-		{name: "APT duplicate date", remaining: 30 * day, alert: true, want: "duplicate InRelease Valid-Until", edit: func(t *testing.T, paths map[string]response) {
+		{name: "APT missing date", remaining: 30 * day, alert: true, want: "missing InRelease Valid-Until", edit: func(_ *testing.T, paths map[string]response) {
+			paths[suitePath] = releaseResponse("Acquire-By-Hash: yes")
+		}},
+		{name: "APT duplicate date", remaining: 30 * day, alert: true, want: "duplicate InRelease Valid-Until", edit: func(_ *testing.T, paths map[string]response) {
 			field := "Valid-Until: " + now.Add(30*day).Format(time.RFC1123)
-			paths[suitePath] = signedRelease(t, aptKey, field+"\n"+field)
+			paths[suitePath] = releaseResponse(field + "\n" + field)
 		}},
 		{name: "APT response without cleartext envelope", remaining: 30 * day, alert: true, want: "malformed InRelease cleartext envelope", edit: func(_ *testing.T, paths map[string]response) {
 			paths[suitePath] = response{status: http.StatusOK, body: []byte("Valid-Until: Fri, 01 Jan 2027 10:00:00 UTC\n")}
@@ -185,18 +179,9 @@ func signedFeed(t *testing.T, key ed25519.PrivateKey, platform updateschema.Upda
 	return [2]response{{status: http.StatusOK, body: feed}, {status: http.StatusOK, body: sigs}}
 }
 
-func signedRelease(t *testing.T, key *rsa.PrivateKey, fields string) response {
-	t.Helper()
-	var buf bytes.Buffer
-	cleartext, err := clearsign.Encode(&buf, packet.NewRSAPrivateKey(time.Unix(0, 0), key), nil)
-	if err != nil {
-		t.Fatal(err)
+func releaseResponse(fields string) response {
+	return response{
+		status: http.StatusOK,
+		body:   []byte(inReleaseFixture("Origin: Conch\nSuite: alpha\n" + fields)),
 	}
-	if _, err := fmt.Fprintf(cleartext, "Origin: Conch\nSuite: alpha\n%s\n", fields); err != nil {
-		t.Fatal(err)
-	}
-	if err := cleartext.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return response{status: http.StatusOK, body: buf.Bytes()}
 }

@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 
 import { applicationHz, maxReturnedToneFraction, median, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
-import { analysePress, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
+import { analysePress, listenerTrace, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, quietCheckMs, startListening, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
+import { helperTrace, pipeWireTrace, type PressTrace } from './press-trace.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
 const stripeA = 'ccccmmmm....'.repeat(120);
@@ -58,6 +59,18 @@ test('playback calibration detects a full leak of a weak returned tone', () => {
     .toBeLessThan(maxReturnedToneFraction);
 });
 
+test('a loud call tone with a quiet stretch fails the playback floor', () => {
+  const continuous = mix(0.2, 0.6, 0);
+  const interrupted = continuous.slice();
+  const withoutCall = mix(0.2, 0, 0);
+  interrupted.set(withoutCall.subarray(4_096, 12_288), 4_096);
+
+  const reading = toneAmplitudes(interrupted);
+  expect(toneAmplitudes(continuous).quietestMic).toBeGreaterThan(0.5);
+  expect(reading.levels.mic).toBeGreaterThan(0.1);
+  expect(reading.quietestMic).toBeLessThan(0.002);
+});
+
 // The speakers of #3442: both applications at full level throughout, and one
 // 256-frame quantum lost in the middle of the window.
 function applications(sample: (i: number) => { readonly at: number; readonly on: boolean }): Float32Array {
@@ -100,7 +113,7 @@ function tone(down: number, up: number, onset: number, release: number, leakBefo
   const samples: ToneSample[] = [];
   for (let at = down - 1_000; at < up + 1_200; at += 10) {
     const on = at >= down + onset && at < up + release;
-    samples.push({ at, amplitude: on ? 0.6 : at < down ? leakBefore : 0.001 });
+    samples.push({ at, frame: at * 48, seenAt: at, amplitude: on ? 0.6 : at < down ? leakBefore : 0.001 });
   }
   return samples;
 }
@@ -123,7 +136,7 @@ test('a press is not passed on samples that are missing or on a burst of tone', 
   const up = 11_500;
   const samples = tone(down, up, 150, 120);
   // One loud sample and nothing else: no coverage before, during or after.
-  const burst = analysePress([{ at: down + 100, amplitude: 0.6 }], down, up);
+  const burst = analysePress([{ at: down + 100, frame: 0, seenAt: down + 100, amplitude: 0.6 }], down, up);
   expect(pressProblem(burst)).toMatch(/no sample for/);
   // A timer stall across the release hides when the tone stopped.
   const stalled = samples.filter((s) => s.at < up || s.at > up + 400);
@@ -140,6 +153,10 @@ test('a press is not passed on samples that are missing or on a burst of tone', 
   // A short burst of tone, then quiet, while the key is still held.
   const short = samples.map((s) => (s.at >= down + 300 && s.at < up ? { ...s, amplitude: 0.001 } : s));
   expect(pressProblem(analysePress(short, down, up))).toMatch(/tone stopped for/);
+  for (const [length, kind] of [[50, 'ok'], [60, 'failed']] as const) {
+    const silence = samples.map((s) => s.at >= down + 500 && s.at < down + 500 + length ? { ...s, amplitude: 0 } : s);
+    expect(pressVerdict(analysePress(silence, down, up)).kind).toBe(kind);
+  }
 });
 
 test('a sampling gap invalidates a press and it is retaken; a measured fault fails at once', async () => {
@@ -184,3 +201,308 @@ test('a sampling gap invalidates a press and it is retaken; a measured fault fai
   // A gap does not hide what the gap check says first.
   expect(pressProblem(gapped)).toMatch(/no sample for/);
 });
+
+// The main thread's stalls are in seenAt alone, the audio thread's in at, and
+// audio that is missing in the frames (#3396).
+test('a stalled main thread leaves a press measured; missing audio or a late audio thread does not', async () => {
+  const down = 10_000;
+  const up = 11_500;
+  const samples = tone(down, up, 150, 120);
+  const stalls = [down + 100, down + 600, up];
+  const late = samples.map((s) => {
+    const stall = stalls.find((from) => s.at >= from && s.at < from + 300);
+    return stall === undefined ? s : { ...s, seenAt: stall + 300 };
+  });
+  const logs: string[] = [];
+  const { result, verdict, takes } = await takeMeasuredPress(() => Promise.resolve(analysePress(late, down, up)), (m) => logs.push(m));
+  expect({ verdict: verdict.kind, takes, onset: result.onsetMs, release: result.releaseMs }).toEqual({ verdict: 'ok', takes: 1, onset: 150, release: 120 });
+  expect(result.mainThreadLateMs).toBe(300);
+  expect(logs).toEqual([expect.stringMatching(/main thread was 300 ms late; the audio thread missed nothing/)]);
+
+  const from = down + 600;
+  for (const [what, changed] of [
+    // The audio thread ran on time, and 60 ms of audio never came to it.
+    ['audio skipped', samples.map((s) => s.at < from ? s : { ...s, frame: s.frame + 60 * 48 })],
+    // It stalled for 60 ms, then rendered everything it had missed at once.
+    ['audio thread late', samples.map((s) => s.at < from || s.at >= from + 60 ? s : { ...s, at: from + 60 })],
+    ['both', samples.filter((s) => s.at < from || s.at >= from + 60)],
+  ] as const) {
+    expect(pressVerdict(analysePress(changed, down, up)), what).toMatchObject({ kind: 'invalid', problem: expect.stringMatching(/no sample for/) });
+  }
+  // 80 ms of silence, rendered in two late batches: too short on the wall clock, not in the audio.
+  const batched = samples.map((s) => {
+    if (s.at < from || s.at >= from + 120) return s;
+    return { ...s, at: s.at < from + 40 ? from + 40 : from + 80, amplitude: s.at < from + 80 ? 0.001 : s.amplitude };
+  });
+  expect(analysePress(batched, down, up).longestGapMs).toBeLessThanOrEqual(maxSampleGapMs);
+  expect(pressVerdict(analysePress(batched, down, up))).toMatchObject({ kind: 'failed', problem: expect.stringMatching(/tone stopped for 80 ms/) });
+});
+
+// The real listener on a page whose main thread stalls for 300 ms twice in each
+// press, around the onset and around the release. The tone is a local track with
+// a known schedule in place of a received one, so no server and no sound card is
+// needed. The page has conchd's script policy.
+test.describe('the real listener', () => {
+  test.use({ bypassCSP: true });
+  test('the listener times a press through 300 ms stalls of its page, and still fails a late, long or broken tone', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.route('http://localhost/tone', (route) => route.fulfill({
+      contentType: 'text/html', body: '<!doctype html>', headers: { 'content-security-policy': "default-src 'self'; script-src 'self'" },
+    }));
+    await page.goto('http://localhost/tone');
+    await page.evaluate(async (hz) => {
+      const context = new AudioContext({ sampleRate: 48_000 });
+      await context.resume();
+      const oscillator = new OscillatorNode(context, { frequency: hz });
+      const gain = new GainNode(context, { gain: 0 });
+      const output = context.createMediaStreamDestination();
+      oscillator.connect(gain).connect(output);
+      oscillator.start();
+      const [track] = output.stream.getAudioTracks();
+      const connection = { connectionState: 'connected', getReceivers: () => [{ track, getStats: () => Promise.resolve(new Map()) }] };
+      Object.assign(window, { voiceTestConnections: [connection], testTone: { context, gain: gain.gain } });
+    }, microphoneHz);
+    await startListening(page);
+
+    // Times in ms after key-down; the key is held for a second.
+    const take = async (schedule: readonly (readonly [at: number, level: number])[]): Promise<PressResult> => {
+      const { down, up } = await page.evaluate(async (schedule) => {
+        const { context, gain } = (window as unknown as { testTone: { context: AudioContext; gain: AudioParam } }).testTone;
+        const wait = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+        const down = Date.now();
+        const start = context.currentTime;
+        for (const [at, level] of schedule) gain.setValueAtTime(level, start + at / 1_000);
+        for (const at of [50, 950]) {
+          await wait(down + at - Date.now());
+          const until = performance.now() + 300;
+          while (performance.now() < until);
+        }
+        return { down, up: down + 1_000 };
+      }, schedule);
+      await page.waitForTimeout(Math.max(0, up + quietCheckMs + 500 - Date.now()));
+      const { samples } = await listenerTrace(page, { from: down - quietCheckMs, to: up + quietCheckMs });
+      return analysePress(samples, down, up);
+    };
+    for (const [what, schedule, verdict] of [
+      ['on time', [[100, 0.6], [1_100, 0]], { kind: 'ok' }],
+      ['late start', [[400, 0.6], [1_100, 0]], { kind: 'failed', problem: expect.stringMatching(/ ms after key-down/) }],
+      ['late stop', [[100, 0.6], [1_400, 0]], { kind: 'failed', problem: expect.stringMatching(/ ms after key-up/) }],
+      ['dropout', [[100, 0.6], [500, 0], [600, 0.6], [1_100, 0]], { kind: 'failed', problem: expect.stringMatching(/the tone stopped for/) }],
+    ] as const) {
+      await test.step(what, async () => {
+        const pressed = await takeMeasuredPress(() => take(schedule), (message) => { console.log(`${what}: ${message}`); });
+        expect(pressed.verdict).toMatchObject(verdict);
+        expect(pressed.result.mainThreadLateMs, 'the page stalled during the press').toBeGreaterThan(200);
+      });
+    }
+  });
+});
+
+test('a confirmed PipeWire source stall can be retaken, within the existing limit', async () => {
+  const stalled = sourceStall();
+  const trace = dropoutTrace();
+  expect(pressVerdict(stalled)).toMatchObject({ kind: 'invalid', problem: expect.stringMatching(/tone source into PipeWire stalled/) });
+  const silence = trace.witness.map((s) => s.at < 10_350 || s.at > 10_600 ? s : { ...s, level: 0 });
+  expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, witness: silence } }).kind).toBe('invalid');
+
+  let taken = 0;
+  const messages: string[] = [];
+  const result = await takeMeasuredPress(() => {
+    taken++;
+    return Promise.resolve(stalled);
+  }, (message) => messages.push(message));
+  expect(taken).toBe(maxPressTakes);
+  expect(messages).toHaveLength(maxPressTakes - 1);
+  expect(result.verdict.kind).toBe('invalid');
+
+  // A capture outage on its own does not establish a source stall.
+  expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, pipeWire: null } }))
+    .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/helper capture stopped delivering/) });
+  // A probe that itself stalled can't say whether capture stopped.
+  expect(pressVerdict({
+    ...stalled,
+    trace: { ...stalled.trace, capture: stalled.trace.capture.filter(({ at }) => at < 10_400 || at > 10_530) },
+  }).kind).toBe('failed');
+  expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, frames: trace.frames } }).kind).toBe('failed');
+  expect(pressVerdict({
+    ...stalled,
+    trace: { ...stalled.trace, frames: stalled.trace.frames.filter(({ at }) => at < 10_640 || at > 10_730) },
+  }).kind).toBe('failed');
+});
+
+test('PipeWire reported out of buffers but the witness heard the tone', async () => {
+  const stalled = sourceStall();
+  const witness = dropoutTrace().witness.filter(({ at }) => at < 10_660 || at > 10_750);
+  let taken = 0;
+  const result = await takeMeasuredPress(() => {
+    taken++;
+    return Promise.resolve({ ...stalled, trace: { ...stalled.trace, witness } });
+  }, () => { throw new Error('a helper capture dropout must not be retaken'); });
+  expect(taken).toBe(1);
+  expect(result.verdict).toMatchObject({
+    kind: 'failed',
+    problem: expect.stringMatching(/helper capture stopped delivering while the PipeWire witness still heard the tone/),
+  });
+});
+
+test('a source retake needs witness data on both sides of the gap and a running reader', () => {
+  const stalled = sourceStall();
+  for (const witness of [[], stalled.trace.witness.filter(({ at }) => at < 10_350)]) {
+    expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, witness } }))
+      .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/helper capture stopped delivering; the PipeWire witness did not confirm/) });
+  }
+  const witnessTicks = (stalled.trace.witnessTicks ?? []).filter(({ at }) => at < 10_400 || at > 10_480);
+  expect(pressVerdict({ ...stalled, trace: { ...stalled.trace, witnessTicks } })).toMatchObject({
+    kind: 'failed', problem: expect.stringMatching(/the PipeWire witness did not confirm/),
+  });
+});
+
+test('a pause in both helper capture timing and handoff fails on the first take', async () => {
+  const stalled = sourceStall();
+  let taken = 0;
+  const result = await takeMeasuredPress(() => {
+    taken++;
+    return Promise.resolve({
+      ...stalled,
+      trace: {
+        ...stalled.trace,
+        capture: stalled.trace.capture.filter(({ at }) => at < 10_350 || at > 10_600),
+      },
+    });
+  }, () => { throw new Error('a helper pause must not be retaken'); });
+  expect(taken).toBe(1);
+  expect(result.verdict).toMatchObject({
+    kind: 'failed', problem: expect.stringMatching(/helper capture timing and track handoff stopped/),
+  });
+});
+
+test('continuous capture with a gap at the gate or track fails immediately', async () => {
+  // The sampling gap after release must not hide the measured gap mid-hold.
+  const press = dropoutPress(true);
+  const trace = {
+    ...dropoutTrace(),
+    feed: [{ at: 10_600, fedBytes: 5_760, skippedChunks: 25 }],
+    pipeWire: [{ at: 10_450, report: 'underrun' }],
+  };
+  const gate = trace.frames.map((s) => ({ ...s, passedGate: false, sentAt: null }));
+  const handoff = trace.frames.map((s) => ({ ...s, sentAt: null }));
+  // Even coincident feed and PipeWire reports can't excuse a fault while
+  // capture keeps delivering.
+  expect(pressVerdict({ ...press, trace: { ...trace, frames: gate } }))
+    .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/helper gate was closed/) });
+
+  let taken = 0;
+  const result = await takeMeasuredPress(() => {
+    taken++;
+    return Promise.resolve({ ...press, trace: { ...trace, frames: handoff } });
+  }, () => { throw new Error('a measured fault must not be retaken'); });
+  expect(taken).toBe(1);
+  expect(result.verdict).toMatchObject({ kind: 'failed', problem: expect.stringMatching(/track handoff stopped/) });
+  expect(pressVerdict({ ...press, trace }))
+    .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/source underrun.*capture still delivered frames/) });
+});
+
+test('a late FIFO tick needs independently sampled silence before it can be retaken', async () => {
+  const press = dropoutPress();
+  const continuous = dropoutTrace();
+  const feed = [
+    { at: 10_300, fedBytes: 28_800, skippedChunks: 0 },
+    { at: 10_600, fedBytes: 28_800, skippedChunks: 0 },
+    { at: 10_605, fedBytes: 33_600, skippedChunks: 25 },
+  ];
+  const trace: PressTrace = {
+    ...continuous,
+    feed,
+    pipeWire: [{ at: 10_605, report: 'underrun' }],
+    witness: continuous.witness.map((s) => s.at >= 10_350 && s.at < 10_600 ? { ...s, level: 0 } : s),
+  };
+  const measured = { ...press, trace };
+  expect(pressVerdict(measured)).toMatchObject({
+    kind: 'invalid', problem: expect.stringMatching(/FIFO feeder stalled and the PipeWire witness heard silence/),
+  });
+  for (const unproven of [
+    { ...trace, witness: [] },
+    { ...trace, witness: continuous.witness },
+    { ...trace, witness: trace.witness.filter(({ at }) => at < 10_400 || at > 10_500) },
+    { ...trace, feed: feed.slice(1) },
+    { ...trace, feed: feed.slice(0, -1) },
+    { ...trace, feed: continuous.feed },
+    { ...trace, pipeWire: null },
+    { ...trace, frames: continuous.frames.map((s) => ({ ...s, passedGate: false, sentAt: null })) },
+  ]) {
+    const result = await takeMeasuredPress(
+      () => Promise.resolve({ ...press, trace: unproven }),
+      () => { throw new Error('an unproven feed stall must not be retaken'); },
+    );
+    expect(result.takes).toBe(1);
+    expect(result.verdict.kind).toBe('failed');
+  }
+});
+
+test('a receive gap or concealment after handoff still fails', () => {
+  const press = dropoutPress();
+  const trace = dropoutTrace();
+  const receive = Array.from({ length: 15 }, (_, i) => ({
+    at: 10_480 + i * 20, id: 'audio', packetsReceived: 50, packetsLost: 0,
+  }));
+  expect(pressVerdict({ ...press, trace: { ...trace, receive } }))
+    .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/listener RTP reception stopped/) });
+  const concealed = receive.map((s, i) => ({ ...s, packetsReceived: s.packetsReceived + i, concealedSamples: i * 480 }));
+  expect(pressVerdict({ ...press, trace: { ...trace, receive: concealed } }))
+    .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/listener jitter buffer reported concealment/) });
+  const arrived = receive.map((s, i) => ({ ...s, packetsReceived: s.packetsReceived + i }));
+  expect(pressVerdict({ ...press, trace: { ...trace, receive: arrived } }))
+    .toMatchObject({ kind: 'failed', problem: expect.stringMatching(/RTP packets arrived/) });
+  expect(pressVerdict(press)).toMatchObject({ kind: 'failed', problem: expect.stringMatching(/unconfirmed/) });
+});
+
+test('the helper and PipeWire readings use the press clock', () => {
+  const from = new Date(2026, 0, 15, 23, 59, 59, 900).getTime();
+  const span = { from, to: from + 500 };
+  expect(pipeWireTrace('[W][00:00:00.015543] mod.pipe-tunnel | [module-pipe-tunn: 409 capture_stream_process()] underrun 0 < 512', span))
+    .toEqual([{ at: from + 115, report: 'underrun' }]);
+  const at = from + 12;
+  expect(helperTrace(`capture ${String(at)} 2 480 0 true\nframe ${String(at)} true ${String(at + 3)}\ngate ${String(at)} open`, span)).toEqual({
+    capture: [{ at, stream: 2, pushed: 480, dropped: 0, streaming: true }],
+    frames: [{ at, passedGate: true, sentAt: at + 3 }],
+    gate: [{ at, open: true }],
+  });
+});
+
+function dropoutPress(missingRelease = false): PressResult {
+  const samples = tone(10_000, 11_500, 150, 120)
+    .filter(({ at }) => !missingRelease || at < 11_600 || at > 11_800)
+    .map((s) => s.at >= 10_500 && s.at < 10_750 ? { ...s, amplitude: 0 } : s);
+  return analysePress(samples, 10_000, 11_500);
+}
+
+function dropoutTrace(): PressTrace {
+  const capture = Array.from({ length: 151 }, (_, i) => ({
+    at: 10_000 + i * 10, stream: 0, pushed: i * 480, dropped: 0, streaming: true,
+  }));
+  return {
+    capture,
+    feed: capture.map(({ at, pushed }) => ({ at, fedBytes: pushed * 2, skippedChunks: 0 })),
+    pipeWire: [],
+    witness: capture.map(({ at }) => ({ at, frames: 480, level: 0.47 })),
+    witnessTicks: capture.map(({ at }) => ({ at })),
+    frames: capture.map(({ at }) => ({ at, passedGate: true, sentAt: at + 1 })),
+    gate: [{ at: 10_000, open: true }],
+    receive: [],
+  };
+}
+
+function sourceStall(): PressResult & { readonly trace: PressTrace } {
+  const trace = dropoutTrace();
+  const outside = ({ at }: { readonly at: number }) => at < 10_350 || at > 10_600;
+  return {
+    ...dropoutPress(),
+    trace: {
+      ...trace,
+      capture: trace.capture.map((s) => outside(s) ? s : { ...s, pushed: 16_320 }),
+      pipeWire: [{ at: 10_605, report: 'out of buffers' }],
+      frames: trace.frames.filter(outside),
+      witness: trace.witness.filter(outside),
+    },
+  };
+}

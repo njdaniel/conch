@@ -22,13 +22,13 @@ func (s *Server) routeTable() []route {
 		rt("GET /healthz", accessExempt, hf(s.handleHealth)).policy(agentsAllowed, breakGlassRefused),
 		rt("GET /get-conch", accessExempt, hf(s.handleDownloadPage)).policy(agentsAllowed, breakGlassRefused),
 		rt("GET /get-conch/style.css", accessExempt, hf(handleDownloadCSS)).policy(agentsAllowed, breakGlassRefused),
-		rt("GET /v0/ws", accessAuthenticated, hf(s.handleWS)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v1/ws", accessAuthenticated, hf(s.handleWSV1)).policy(agentsManifest, breakGlassRefused),
+		rt("GET /v0/ws", accessAuthenticated, hf(s.handleWS)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v1/ws", accessAuthenticated, hf(s.handleWSV1)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// Takes ?ticket= (issue #270); see tickets.go.
-		route{pattern: "GET /v2/ws", access: accessAuthenticated, handler: hf(s.handleWSV2), acceptsTicket: true}.policy(agentsManifest, breakGlassRefused),
+		route{pattern: "GET /v2/ws", access: accessAuthenticated, handler: hf(s.handleWSV2), acceptsTicket: true}.policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// The events socket (issue #269) takes a ticket too: it is the one a
 		// browser opens.
-		route{pattern: "GET /v1/events/ws", access: accessAuthenticated, handler: hf(s.handleEventsWS), acceptsTicket: true}.policy(agentsManifest, breakGlassRefused),
+		route{pattern: "GET /v1/events/ws", access: accessAuthenticated, handler: hf(s.handleEventsWS), acceptsTicket: true}.policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// The per-person events stream (issue #2040): DM frames and, later,
 		// rings, scoped to the caller, with no channel. A credential the person
 		// made for themselves only: requireDMCredential refuses guests, agents
@@ -66,17 +66,17 @@ func (s *Server) routeTable() []route {
 		// joins and leaves on channels.join_public (issue #3152), its
 		// manifest deciding.
 		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(agentsManifest, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsManifest, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsManifest, breakGlassRefused).room(roomsRefusedJoin),
+		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused).room(roomsRefused),
 		// Channel settings (issue #981, ADR-013 O5): visibility and the
 		// default mark. manage_channels, refused before any lookup, so a
 		// caller without it learns nothing of which ids exist.
-		rt("PUT /v1/channels/{id}/settings", accessPermission, hf(s.handleChannelSettings)).needs(schema.PermManageChannels).policy(agentsManifest, breakGlassRefused),
+		rt("PUT /v1/channels/{id}/settings", accessPermission, hf(s.handleChannelSettings)).needs(schema.PermManageChannels).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Renaming a channel (issues #727, #791): operators or its managers,
 		// addressed by id since the name is what it changes. /name is a literal
 		// no {channel} route ends in, so no two patterns meet.
-		rt("PUT /v1/channels/{id}/name", accessChannelManager, hf(s.handleRenameChannel)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("PUT /v1/channels/{id}/topic", accessChannelManager, hf(s.handleSetChannelTopic)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("PUT /v1/channels/{id}/name", accessChannelManager, hf(s.handleRenameChannel)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		rt("PUT /v1/channels/{id}/topic", accessChannelManager, hf(s.handleSetChannelTopic)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
 		rt("POST /v0/principals", accessPermission, hf(s.handleCreatePrincipal)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		// Renaming (issue #441): operators rename anyone, a person themselves
 		// (checked in the handler).
@@ -93,88 +93,88 @@ func (s *Server) routeTable() []route {
 		// An agent's sponsor (issue #3148): only an owner moves it, and no
 		// agent reads or sets one, the door's dispatch included.
 		rt("PUT /v1/principals/{id}/sponsor", accessOwner, hf(s.handlePutAgentSponsor)).policy(refuseAgentsSponsor, breakGlassRefused),
-		rt("POST /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessage)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessages)).policy(agentsManifest, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV1)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v1/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessagesV1)).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessage)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessages)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("POST /v1/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV1)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v1/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessagesV1)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// Scoped messages (issue #116). The v2 list and socket are the only
 		// readers that can be given a message with an audience.
-		rt("POST /v2/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV2)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v2/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessagesV2)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v2/channels/{channel}/messages/search", accessAuthenticated, hf(s.handleSearchMessagesV2)).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v2/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV2)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v2/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessagesV2)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v2/channels/{channel}/messages/search", accessAuthenticated, hf(s.handleSearchMessagesV2)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// Files (issue #23). The two routes that fetch are for humans only:
 		// an agent is refused before the handler runs. Who may fetch a file
 		// is decided by the store. The upload is for humans, and for an agent
 		// that holds the grant of issue #1798 (files.upload, attach in the
 		// channel and membership of it); the handler refuses any other agent
 		// first, with the same 403. A guest is refused by membersOnly.
-		rt("POST /v2/channels/{channel}/files", accessAuthenticated, s.membersOnly(hf(s.handleUploadFile))).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v2/channels/{channel}/files", accessAuthenticated, s.membersOnly(hf(s.handleUploadFile))).policy(agentsManifest, breakGlassRefused).room(roomsRefused),
 		rt("GET /v2/files/{id}/meta", accessAuthenticated, hf(s.handleGetFileMeta)).policy(refuseAgentsFiles, breakGlassRefused),
 		rt("GET /v2/files/{id}", accessAuthenticated, hf(s.handleGetFile)).policy(refuseAgentsFiles, breakGlassRefused),
 		// Members of the channel and operators (checked in the handler); anyone
 		// else gets the channel-not-found response.
-		rt("GET /v1/channels/{channel}/members", accessAuthenticated, hf(s.handleListChannelMembers)).asPreviewable().policy(agentsManifest, breakGlassRefused),
+		rt("GET /v1/channels/{channel}/members", accessAuthenticated, hf(s.handleListChannelMembers)).asPreviewable().policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// Who wrote what the caller may read here (design §13.5): behind the
 		// member list's gate, through the message visibility.
-		rt("GET /v1/channels/{channel}/authors", accessAuthenticated, hf(s.handleListChannelAuthors)).policy(agentsManifest, breakGlassRefused),
+		rt("GET /v1/channels/{channel}/authors", accessAuthenticated, hf(s.handleListChannelAuthors)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// The channel's server-written notices (issue #3189).
-		rt("GET /v1/channels/{channel}/notices", accessAuthenticated, hf(s.handleListChannelNotices)).policy(agentsManifest, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/members", accessChannelManager, hf(s.handleAddChannelMemberByName)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("GET /v1/channels/{channel}/notices", accessAuthenticated, hf(s.handleListChannelNotices)).policy(agentsManifest, breakGlassRefused).room(roomsRefused),
+		rt("POST /v1/channels/{channel}/members", accessChannelManager, hf(s.handleAddChannelMemberByName)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// An agent adds here only on channels.create_owned, only in a
 		// channel it created and only an agent with its sponsor (issue
 		// #3152): the class lets an agent through to the handler, which
 		// takes it down that one path (handleAgentAddOwnedChannelMember).
-		rt("PUT /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handlePutChannelMember)).policy(agentsManifest, breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelMember)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("PUT /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handlePutChannelMember)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelMember)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// Channel entry bans (issue #851, moderation.md §6): reduce-only, the
 		// same class as a membership removal. The store applies the target
 		// rules under its write lock.
-		rt("GET /v1/channels/{channel}/bans", accessChannelManager, hf(s.handleListChannelBans)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handlePutChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("GET /v1/channels/{channel}/bans", accessChannelManager, hf(s.handleListChannelBans)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("PUT /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handlePutChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
 		// Nets (issue #115). Management is operator-only; the list is open to
 		// authenticated callers and filtered to the nets they are on.
-		rt("POST /v1/channels/{channel}/nets", accessPermission, hf(s.handleCreateNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused),
-		rt("GET /v1/channels/{channel}/nets", accessAuthenticated, hf(s.handleListNets)).policy(agentsManifest, breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/nets/{net}", accessPermission, hf(s.handleArchiveNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}", accessPermission, hf(s.handlePutNetMember)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}", accessPermission, hf(s.handleDeleteNetMember)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("POST /v1/channels/{channel}/nets", accessPermission, hf(s.handleCreateNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
+		rt("GET /v1/channels/{channel}/nets", accessAuthenticated, hf(s.handleListNets)).policy(agentsManifest, breakGlassRefused).room(roomsRefusedNets),
+		rt("DELETE /v1/channels/{channel}/nets/{net}", accessPermission, hf(s.handleArchiveNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
+		rt("PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}", accessPermission, hf(s.handlePutNetMember)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
+		rt("DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}", accessPermission, hf(s.handleDeleteNetMember)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
 		// Voice (issue #126). Human members only; checked in the handler.
-		rt("POST /v1/channels/{channel}/voice/session", accessAuthenticated, hf(s.handleVoiceSession)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("POST /v1/channels/{channel}/voice/session", accessAuthenticated, hf(s.handleVoiceSession)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Transmit reports (issue #135): a client reports each press and
 		// release. Human members who hold a session; checked in the handler.
-		rt("POST /v1/channels/{channel}/voice/transmit", accessAuthenticated, hf(s.handleVoiceTransmit)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/voice/presence-state", accessAuthenticated, hf(s.handleVoicePresenceState)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("POST /v1/channels/{channel}/voice/transmit", accessAuthenticated, hf(s.handleVoiceTransmit)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("PUT /v1/channels/{channel}/voice/presence-state", accessAuthenticated, hf(s.handleVoicePresenceState)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Screen share (issue #443): a member who holds a session claims the
 		// room's one share; the sharer or an operator (member or not) stops
 		// it. Checked in the handlers; see voice_share.go.
-		rt("POST /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStart)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStop)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("POST /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStart)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStop)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Camera (ADR-015, issue #1241): a member who holds a session and
 		// use_camera claims a camera; the person or a holder of manage_channels
 		// stops it. Checked in the handlers; see voice_camera.go.
-		rt("POST /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStart)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStop)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("POST /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStart)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStop)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Companion and viewer participants (issue #933): the second
 		// participant of a person in voice. Human members who hold voice;
 		// checked in the handlers; see voice_companion.go.
 		// Voice-only removal (issue #850, moderation design §4): an owner, an
 		// operator or this channel's manager removes a person from the
 		// channel's rooms; membership and chat access are unchanged.
-		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}", accessChannelManager, hf(s.handleVoiceParticipantRemove)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanion)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanionDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}", accessChannelManager, hf(s.handleVoiceParticipantRemove)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		rt("POST /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanion)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanionDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// The companion's share audio (issue #898): the share's holder
 		// consents, by scope, to their companion publishing the share's
 		// sound, and withdraws it. Checked in the handlers; see
 		// voice_companion_audio.go.
-		rt("PUT /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudio)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		rt("DELETE /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudioDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("PUT /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudio)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudioDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Voice presence (issue #127): the snapshot and its socket.
-		rt("GET /v1/channels/{channel}/voice", accessAuthenticated, hf(s.handleVoicePresence)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("GET /v1/channels/{channel}/voice", accessAuthenticated, hf(s.handleVoicePresence)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Takes ?ticket= (issue #442): a browser cannot set a header on a
 		// socket. The credential and membership re-checks are unchanged.
-		route{pattern: "GET /v1/voice/ws", access: accessAuthenticated, handler: hf(s.handleVoiceWS), acceptsTicket: true}.policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		route{pattern: "GET /v1/voice/ws", access: accessAuthenticated, handler: hf(s.handleVoiceWS), acceptsTicket: true}.policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// Voice occupancy (issue #596): how many are in each channel's voice,
 		// for the caller's own channels; people with voice only, checked in the
 		// handlers (voice_occupancy.go). The socket takes ?ticket= as the
@@ -193,16 +193,16 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/sessions", accessAuthenticated, hf(s.handleCreateSession)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/sessions/{id}/heartbeat", accessAuthenticated, hf(s.handleSessionHeartbeat)).policy(agentsManifest, breakGlassRefused),
 		rt("DELETE /v1/sessions/{id}", accessAuthenticated, hf(s.handleEndSession)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v1/sessions", accessAuthenticated, hf(s.handleListSessions)).policy(agentsManifest, breakGlassRefused),
+		rt("GET /v1/sessions", accessAuthenticated, hf(s.handleListSessions)).policy(agentsManifest, breakGlassRefused).room(roomsRefusedQuery),
 		// Runs (issue #266). Any caller with a credential: starting a run is
 		// for agents, on a session of their own credential; reporting is for
 		// the credential that owns the run's session; reads are for the
 		// readers who may see the run. Checked in the handlers.
-		rt("POST /v1/sessions/{id}/runs", accessAuthenticated, hf(s.handleCreateRun)).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/sessions/{id}/runs", accessAuthenticated, hf(s.handleCreateRun)).policy(agentsManifest, breakGlassRefused).room(roomsInRequest),
 		rt("POST /v1/runs/{id}/state", accessAuthenticated, hf(s.handleSetRunState)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/runs/{id}/activity", accessAuthenticated, hf(s.handleAppendRunActivity)).policy(agentsManifest, breakGlassRefused),
 		rt("GET /v1/runs/{id}", accessAuthenticated, hf(s.handleGetRun)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v1/runs", accessAuthenticated, hf(s.handleListRuns)).policy(agentsManifest, breakGlassRefused),
+		rt("GET /v1/runs", accessAuthenticated, hf(s.handleListRuns)).policy(agentsManifest, breakGlassRefused).room(roomsRefusedQuery),
 		rt("GET /v1/runs/{id}/activity", accessAuthenticated, hf(s.handleListRunActivity)).policy(agentsManifest, breakGlassRefused),
 		// Interventions (issue #287). A human who can see the run asks; the
 		// readers who can see the run read; the credential that owns the
@@ -223,43 +223,43 @@ func (s *Server) routeTable() []route {
 		// differ in segment count, and reactors is a literal, so no two patterns
 		// meet in the mux. The two moderation routes are reduce-only, for a
 		// channel's managers and operators who can see the message.
-		rt("PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}", accessAuthenticated, hf(s.handlePutReaction)).policy(agentsManifest, breakGlassRefused),
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}", accessAuthenticated, hf(s.handleDeleteReaction)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v2/channels/{channel}/messages/{message_id}/reactions", accessAuthenticated, hf(s.handleGetReactions)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}", accessAuthenticated, hf(s.handleListReactors)).policy(agentsManifest, breakGlassRefused),
-		rt("GET /v2/channels/{channel}/reactions", accessAuthenticated, hf(s.handleBatchReactions)).policy(agentsManifest, breakGlassRefused),
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}", accessChannelManager, hf(s.handleModerateReaction)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id}", accessChannelManager, hf(s.handleModerateReactor)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}", accessAuthenticated, hf(s.handlePutReaction)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}", accessAuthenticated, hf(s.handleDeleteReaction)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v2/channels/{channel}/messages/{message_id}/reactions", accessAuthenticated, hf(s.handleGetReactions)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}", accessAuthenticated, hf(s.handleListReactors)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("GET /v2/channels/{channel}/reactions", accessAuthenticated, hf(s.handleBatchReactions)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}", accessChannelManager, hf(s.handleModerateReaction)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id}", accessChannelManager, hf(s.handleModerateReactor)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
 		// Message editing (issue #845, docs/design/message-editing.md §4, §5).
 		// The author, a person, replaces the text of their own recent message,
 		// and reads its earlier versions; checked in the handlers
 		// (message_edit.go). body and revisions are literals no other
 		// .../messages/{message_id}/ route ends in.
-		rt("PUT /v2/channels/{channel}/messages/{message_id}/body", accessAuthenticated, hf(s.handleEditMessage)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("GET /v2/channels/{channel}/messages/{message_id}/revisions", accessAuthenticated, hf(s.handleListMessageRevisions)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("PUT /v2/channels/{channel}/messages/{message_id}/body", accessAuthenticated, hf(s.handleEditMessage)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
+		rt("GET /v2/channels/{channel}/messages/{message_id}/revisions", accessAuthenticated, hf(s.handleListMessageRevisions)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
 		// Message removal (issue #852, docs/design/moderation.md §7): an owner,
 		// an operator or this channel's manager removes a message they are a
 		// member of the channel to see, for its whole audience. Reduce-only.
 		// The handler applies the content rules (message_removal.go).
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}", accessChannelManager, hf(s.handleRemoveMessage)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}", accessChannelManager, hf(s.handleRemoveMessage)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
 		// Author removal (#1828) grants no moderation standing.
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}/own", accessAuthenticated, hf(s.handleRemoveOwnMessage)).policy(agentsRefusedByHandler(errForbidden.Code), breakGlassRefused),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}/own", accessAuthenticated, hf(s.handleRemoveOwnMessage)).policy(agentsRefusedByHandler(errForbidden.Code), breakGlassRefused).room(roomsRefused),
 		rt("GET /v1/read-state", accessAuthenticated, hf(s.handleListReadState)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		// Notification preferences and the pending feed (issue #1713): people
 		// with a full credential only. An agent is refused in the handler
 		// (human_required), a guest by membersOnly (guest_not_allowed). Not
 		// previewable, not in setupScopeRoutes, not in the admin catalog.
 		rt("GET /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handleGetNotificationPreferences))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("PUT /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutNotificationPreferences))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("PUT /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutNotificationPreferences))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsInRequest),
 		rt("GET /v1/notifications/pending", accessAuthenticated, s.membersOnly(hf(s.handleListPendingNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		rt("GET /v2/notifications/pending", accessAuthenticated, s.membersOnly(hf(s.handleListPendingNotificationsV2))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		// Channel notification settings (issue #1831): the same people-only
 		// rule. A channel the caller is not in is channel_not_found, checked
 		// in the handlers (notifications.go).
 		rt("GET /v1/notifications/channels", accessAuthenticated, s.membersOnly(hf(s.handleListChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("GET /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handleGetChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("PATCH /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handlePatchChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("DELETE /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handleDeleteChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("GET /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handleGetChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
+		rt("PATCH /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handlePatchChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
+		rt("DELETE /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handleDeleteChannelNotifications))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
 		// Local direct messages (ADR-017). Every route is in
 		// selfMadeCredentialRoutes and outside preview. The server-wide switch
 		// has the access and recent-auth rules of the joining settings.
@@ -271,7 +271,7 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/dms/settings", accessPermission, hf(s.handlePutDMServerSettings)).needs(schema.PermChangeServerSettings).policy(agentsRefusedByClass, breakGlassRefused),
 		// Chat translation (issue #2836, ADR-021): 404 translation_unavailable
 		// on every route with no provider configured.
-		rt("POST /v2/channels/{channel}/translations", accessAuthenticated, hf(s.handleTranslateChannelMessages)).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v2/channels/{channel}/translations", accessAuthenticated, hf(s.handleTranslateChannelMessages)).policy(agentsManifest, breakGlassRefused).room(roomsRefused),
 		rt("GET /v1/translation/preferences", accessAuthenticated, hf(s.handleGetTranslationPreferences)).policy(agentsAllowed, breakGlassRefused),
 		rt("PUT /v1/translation/preferences", accessAuthenticated, hf(s.handlePutTranslationPreferences)).policy(agentsAllowed, breakGlassRefused),
 		rt("GET /v1/translation/settings", accessAuthenticated, hf(s.handleGetTranslationSettings)).policy(agentsAllowed, breakGlassRefused),
@@ -304,8 +304,8 @@ func (s *Server) routeTable() []route {
 		rt("GET /v1/push/registrations/mine", accessAuthenticated, s.membersOnly(hf(s.handleListOwnPushRegistrations))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		rt("PUT /v1/push/registrations/{id}", accessAuthenticated, s.membersOnly(hf(s.handlePutPushRegistration))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		rt("DELETE /v1/push/registrations/{id}", accessAuthenticated, s.membersOnly(hf(s.handleDeletePushRegistration))).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/read-state", accessAuthenticated, hf(s.handlePutReadState)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
-		rt("PUT /v1/principals/{id}/manifest", accessPermission, hf(s.handlePutManifest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("PUT /v1/channels/{channel}/read-state", accessAuthenticated, hf(s.handlePutReadState)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
+		rt("PUT /v1/principals/{id}/manifest", accessPermission, hf(s.handlePutManifest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused).room(roomsInRequest),
 		// Operators, or the agent the manifest belongs to (checked in the handler).
 		rt("GET /v1/principals/{id}/manifest", accessOperatorOrSelf, hf(s.handleGetManifest)).policy(agentsAllowed, breakGlassRefused),
 		// Agent scope re-approval (issue #3151): the settings naming the
@@ -313,9 +313,9 @@ func (s *Server) routeTable() []route {
 		// apply. Every one is agent: refused, has no MCP tool and is outside
 		// the admin door's catalog.
 		rt("GET /v1/agents/settings", accessPermission, hf(s.handleGetAgentSettings)).needs(schema.PermManageMembers).policy(refuseAgentsScope, breakGlassRefused),
-		rt("PUT /v1/agents/settings", accessPermission, hf(s.handlePutAgentSettings)).needs(schema.PermChangeServerSettings).policy(refuseAgentsScope, breakGlassRefused),
+		rt("PUT /v1/agents/settings", accessPermission, hf(s.handlePutAgentSettings)).needs(schema.PermChangeServerSettings).policy(refuseAgentsScope, breakGlassRefused).room(roomsInRequest),
 		rt("GET /v1/agents/scope-requests", accessAuthenticated, s.membersOnly(hf(s.handleListAgentScopeRequests))).policy(refuseAgentsScope, breakGlassRefused),
-		rt("POST /v1/agents/scope-requests/{id}/apply", accessAuthenticated, s.membersOnly(hf(s.handleApplyAgentScopeRequest))).policy(refuseAgentsScope, breakGlassRefused),
+		rt("POST /v1/agents/scope-requests/{id}/apply", accessAuthenticated, s.membersOnly(hf(s.handleApplyAgentScopeRequest))).policy(refuseAgentsScope, breakGlassRefused).room(roomsInRequest),
 		// Bot profiles (issue #2925, server-chatbots.md §2.1): written and
 		// read by a holder of manage_members, never deleted (there is no
 		// DELETE route: a bot is disabled). GET /v1/bots/{id} is the public
@@ -329,12 +329,12 @@ func (s *Server) routeTable() []route {
 		// own route, for the channel's managers and holders of
 		// manage_channels; the general settings route stays
 		// manage_channels-only.
-		rt("GET /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handleGetChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handlePutChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("GET /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handleGetChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("PUT /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handlePutChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
 		// A server bot's context for one trigger (issue #2926, design
 		// §2.2(4)): bot-only, decided in the store in one read transaction.
 		// Any other caller is refused in the handler.
-		rt("GET /v2/channels/{channel}/messages/{message_id}/context", accessAuthenticated, hf(s.handleGetBotContext)).policy(agentsAllowed, breakGlassRefused),
+		rt("GET /v2/channels/{channel}/messages/{message_id}/context", accessAuthenticated, hf(s.handleGetBotContext)).policy(agentsAllowed, breakGlassRefused).room(roomsRefused),
 		rt("POST /v1/principals/{id}/credentials", accessPermission, hf(s.handleCreateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/principals/{id}/credentials", accessPermission, hf(s.handleListCredentials)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/credentials/{credential_id}/rotate", accessPermission, hf(s.handleRotateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -399,21 +399,21 @@ func (s *Server) routeTable() []route {
 		// someone else is the preview's rule (lookAtTarget). Agents are
 		// refused (agents_no_why). A read: not previewable, no proof. See
 		// permissions_why.go.
-		rt("GET /v1/permissions/why", accessAuthenticated, s.membersOnly(hf(s.handlePermissionsWhy))).policy(agentsRefused(denyAgentWhy, "agents cannot ask who can and why"), breakGlassRefused),
+		rt("GET /v1/permissions/why", accessAuthenticated, s.membersOnly(hf(s.handlePermissionsWhy))).policy(agentsRefused(denyAgentWhy, "agents cannot ask who can and why"), breakGlassRefused).room(roomsRefusedQueryID),
 		// The admin door (issue #1326, ai-administrators §3.4): humans and
 		// agents alike. What it may run is the catalog's, each action
 		// judged by its own route's class, handler and store once
 		// dispatched; its own checks are the caller's grant, the gate and
 		// the one-shot run.
 		rt("GET /v1/admin/actions", accessAuthenticated, s.membersOnly(hf(s.handleAdminCatalog))).policy(agentsManifest, breakGlassRefused),
-		rt("POST /v1/admin/actions", accessAuthenticated, s.membersOnly(hf(s.handleSubmitAdminAction))).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/admin/actions", accessAuthenticated, s.membersOnly(hf(s.handleSubmitAdminAction))).policy(agentsManifest, breakGlassRefused).room(roomsInRequest),
 		rt("POST /v1/admin/actions/{approval_id}/run", accessAuthenticated, s.membersOnly(hf(s.handleRunAdminAction))).policy(agentsManifest, breakGlassRefused),
 		rt("PUT /v1/permissions", accessPermission, hf(s.handlePutPermissions)).needs(schema.PermChangeServerSettings).policy(agentsManifest, breakGlassRefused),
 		// The setup choice (Permissions V2 B1b, issue #2675): an owner's,
 		// once, re-read with the stored choice inside the write. See
 		// permissions_setup.go.
 		rt("PUT /v1/permissions/setup", accessOwner, hf(s.handlePutPermissionsSetup)).policy(agentsRefusedByClass, breakGlassRefused),
-		rt("POST /v1/hooks", accessPermission, hf(s.handleCreateHook)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("POST /v1/hooks", accessPermission, hf(s.handleCreateHook)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused).room(roomsInRequest),
 		rt("GET /v1/hooks", accessPermission, hf(s.handleListHooks)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		rt("DELETE /v1/hooks/{id}", accessPermission, hf(s.handleRevokeHook)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		// Invites (issue #437). Making, listing and closing one's own are for
@@ -429,7 +429,7 @@ func (s *Server) routeTable() []route {
 		// /v2/invites/{id}/joiners. The joiners route has no membersOnly: a
 		// guest there is a 404 invite_not_found, as for a ghost id.
 		rt("POST /v1/invites", accessAuthenticated, s.membersOnly(hf(s.handleCreateInvite))).policy(agentsAllowed, breakGlassRefused),
-		rt("POST /v2/invites", accessAuthenticated, s.membersOnly(hf(s.handleCreateMemberLink))).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v2/invites", accessAuthenticated, s.membersOnly(hf(s.handleCreateMemberLink))).policy(agentsManifest, breakGlassRefused).room(roomsInRequest),
 		rt("GET /v2/invites", accessAuthenticated, s.membersOnly(hf(s.handleListMemberLinks))).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v2/invites/preview", accessExempt, hf(s.handlePreviewMemberLink)).policy(agentsAllowed, breakGlassRefused),
 		rt("GET /v2/invites/{id}/joiners", accessAuthenticated, hf(s.handleMemberLinkJoiners)).policy(agentsManifest, breakGlassRefused),
@@ -467,7 +467,7 @@ func (s *Server) routeTable() []route {
 		// Changing them needs change_server_settings (ADR-014 design §7.2),
 		// an owner's alone by default; a member is told "owner required",
 		// as before.
-		rt("PUT /v1/join/settings", accessPermission, hf(s.handlePutJoinSettings)).wasOwnerRoute().needs(schema.PermChangeServerSettings).policy(agentsManifest, breakGlassRefused),
+		rt("PUT /v1/join/settings", accessPermission, hf(s.handlePutJoinSettings)).wasOwnerRoute().needs(schema.PermChangeServerSettings).policy(agentsManifest, breakGlassRefused).room(roomsInRequest),
 		rt("GET /v1/guests", accessPermission, hf(s.handleListGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/{id}/end", accessPermission, hf(s.handleEndGuest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/end", accessPermission, hf(s.handleEndGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -475,7 +475,7 @@ func (s *Server) routeTable() []route {
 		// create an account although its origin's policy is closed. See
 		// conversion.go.
 		rt("POST /v1/guests/{id}/conversion-permit", accessPermission, hf(s.handleCreateConversionPermit)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
-		rt("POST /v2/invites/redeem", accessExempt, hf(s.handleRedeemInviteV2)).policy(agentsAllowed, breakGlassRefused),
+		rt("POST /v2/invites/redeem", accessExempt, hf(s.handleRedeemInviteV2)).policy(agentsAllowed, breakGlassRefused).room(roomsInRequest),
 		// Password sign-in (issue #707): exempt, as the invite routes are,
 		// and limited before any hashing; over HTTPS or loopback only. A
 		// member's right password answers a credential, an operator's only a
@@ -551,12 +551,12 @@ func (s *Server) routeTable() []route {
 		// These are the human surface for approvals. Agents request and observe
 		// approvals through MCP, where the manifest and membership gates apply,
 		// so an agent credential is refused here (issue #79).
-		rt("POST /v1/approvals", accessAuthenticated, s.membersOnly(hf(s.handleCreateApproval))).policy(refuseAgentsApprovals, breakGlassRefused),
+		rt("POST /v1/approvals", accessAuthenticated, s.membersOnly(hf(s.handleCreateApproval))).policy(refuseAgentsApprovals, breakGlassRefused).room(roomsInRequest),
 		rt("GET /v1/approvals", accessAuthenticated, s.membersOnly(hf(s.handleListOpenApprovals))).policy(refuseAgentsApprovals, breakGlassRefused),
 		rt("GET /v1/approvals/{id}", accessAuthenticated, s.membersOnly(hf(s.handleGetApproval))).policy(refuseAgentsApprovals, breakGlassRefused),
 		rt("POST /v1/approvals/{id}/decisions", accessAuthenticated, s.membersOnly(hf(s.handleCastDecision))).policy(refuseAgentsApprovals, breakGlassRefused),
 		// /mcp has its own bearer authentication (mcp.go) and is not wrapped.
-		rt("/mcp", accessExempt, s.mcpHandler()).policy(agentsManifest, breakGlassRefused),
+		rt("/mcp", accessExempt, s.mcpHandler()).policy(agentsManifest, breakGlassRefused).room(roomsInRequest),
 		// Device links (issue #712): a member's own links that sign their
 		// account in on another device, made under a recent-password proof.
 		// Members only (the handler refuses agents, guests and operators);

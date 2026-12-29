@@ -10,10 +10,23 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 
 <a name="preconditions--all-six-verified-fresh-before-any-tag"></a>
 
-## Preconditions — all eight, verified fresh, before any tag
+## Preconditions — all nine, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
-   dogfood-check and p2-hardening-check jobs.
+   dogfood-check and p2-hardening-check jobs, **in a full run of the commit to
+   tag**. Most pushes to `main` skip the code jobs, because their pull
+   request's run has just passed them on exactly the same files (#3571,
+   `scripts/ci-same-tree.sh`). Such a run is green and its summary says
+   "Reused run", with a link to the pull request's run. That is enough for
+   daily work, but not for a tag: `release.yml`'s `evidence-gates` job wants
+   the jobs themselves in `main`'s push run and refuses a run that skipped
+   them. The release PR's merge gets a full run by itself, because it changes
+   `CHANGELOG.md`. For any other commit, choose **Re-run all jobs** on its
+   push run (`gh run rerun <run>`, without `--failed`): a re-run is always
+   full. A manual run (`gh workflow run ci.yml --ref main`) is full too, but
+   `evidence-gates` doesn't take it for a commit on `main`. Whether a release
+   could count the reused run instead is Nick's to decide (#3571); until he
+   does, a release needs its own full run.
 2. `go run ./e2e/p2-hardening` passes locally against the release commit. It
    is the P2 exit gate (issue #81) and runs the P1 canary, `e2e/dogfood`, as
    its last step, so this one command is both. A release **does not ship**
@@ -67,6 +80,11 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
      audit needs a re-audit of that PR before the tag.
    - **No record, no tag.** A release with no such PR records
      "none since <tag>" instead.
+9. **No known Go advisory is open**, starting with the release after
+   `v0.1.0-alpha.34`. `bash scripts/govulncheck.sh` passes on the exact
+   candidate commit, against the live database (exit 2 means that the database
+   couldn't be reached: that is not a pass). Record the result on the release
+   issue, with every accepted entry in `ci/govulncheck-accepted.txt`.
 
 ## Procedure
 

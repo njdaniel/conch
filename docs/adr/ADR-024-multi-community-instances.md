@@ -221,6 +221,8 @@ branch on role. Any multi-community design must handle that explicitly.
 | ADR-021 | The translation provider stays instance configuration. Enablement and cost attribution are per community. |
 | ADR-023 | "One worker per trust domain" means per instance. A bot is admitted per community with a community-bound credential. |
 
+> **Amended 2026-12-28 (#3161, #3170).** The browser scope in the ADR-009 and ADR-012 row follows [ADR-012](ADR-012-optional-operator-totp.md)'s “Operators sign in like members” amendment. Operator browser sign-ins can outlast the tab on `optional` servers, including when an authenticator code is used. On `required` servers they stay tab-scoped.
+
 ## Why amend, not supersede
 
 ADR-013's decisions remain correct *within* a community: the member list, private

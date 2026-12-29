@@ -34,6 +34,7 @@ import type {
   ShareSoundView,
   VoiceCommandResult,
   VoiceDeviceKey,
+  VoiceKeyAction,
   VoiceKeyDevicesResult,
   VoiceSaveResult,
   VoiceTalkModeResult,
@@ -289,6 +290,8 @@ export class VoiceService {
   private pendingMute: { readonly muted: boolean } | undefined;
   private pendingDeafen: { readonly deafened: boolean } | undefined;
   private stopMuteKey: (() => void) | undefined;
+  // Successful app saves since the Linux channel session took its snapshot.
+  private savedSessionBindings: Set<VoiceKeyAction> | undefined;
   // Set when main muted the person at a screen lock (issue #1588): the view
   // says so until they unmute or leave.
   private lockMuted = false;
@@ -306,6 +309,7 @@ export class VoiceService {
   // close detaches from the supervisor; the service reports nothing after.
   close(): void {
     this.endMuteKeyWatch();
+    this.savedSessionBindings = undefined;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.listeners.clear();
@@ -413,6 +417,7 @@ export class VoiceService {
   private onSupervisor(s: VoiceState): void {
     if (s.status !== 'running') this.endMuteKeyWatch();
     if (s.status !== 'running' && s.status !== 'starting') {
+      this.savedSessionBindings = undefined;
       this.pendingMute = undefined;
       this.pendingDeafen = undefined;
     }
@@ -446,8 +451,14 @@ export class VoiceService {
       case 'starting':
       case 'stopping':
         return { status, generation: s.generation, ...destination, retryable: false };
-      case 'running':
-        return { status, generation: s.generation, ...destination, retryable: false, helper: helperOf(s.helper), ...(s.detail === undefined ? {} : { detail: s.detail }) };
+      case 'running': {
+        const keys = this.savedSessionBindings;
+        return {
+          status, generation: s.generation, ...destination, retryable: false, helper: helperOf(s.helper),
+          ...(s.detail === undefined ? {} : { detail: s.detail }),
+          ...(keys === undefined ? {} : { keyBindings: { pending: [...keys] } }),
+        };
+      }
       case 'ended': {
         const reason = s.helper.reason;
         const retryable = this.call === null && reason !== undefined && RETRYABLE_REASONS.has(reason);
@@ -517,6 +528,24 @@ export class VoiceService {
     return this.begin(this.last);
   }
 
+  // Rejoin the channel that requested the new keys. A newer session, a
+  // profile switch or a leave during the stop cancels the rejoin.
+  async rejoin(generation: number, current: () => boolean, endCompanion: () => Promise<unknown>): Promise<NativeVoiceView> {
+    const now = this.state();
+    if (!current() || this.joining || this.switchingCall !== null || now.status !== 'running' ||
+        now.generation !== generation || now.channel === null || !now.keyBindings?.pending.length) return now;
+    const request = {
+      channel: now.channel,
+      muted: callStartFlag(this.pendingMute?.muted, now.helper?.muted, this.last?.muted),
+      deafened: callStartFlag(this.pendingDeafen?.deafened, now.helper?.deafened, this.last?.deafened),
+    };
+    const epoch = this.epoch + 1;
+    const ending = endCompanion();
+    await Promise.all([this.leave(), ending]);
+    const allowed = () => epoch === this.epoch && current() && this.switchingCall === null;
+    return allowed() ? this.begin(request, allowed) : this.state();
+  }
+
   // replaced reads the stamp again and says whether the installed files were
   // replaced. A failed read changes nothing (the watcher logs it).
   private async replaced(): Promise<boolean> {
@@ -550,6 +579,7 @@ export class VoiceService {
 
   private async run(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     this.joining = true;
+    this.savedSessionBindings = undefined;
     const epoch = this.epoch;
     const current = () => epoch === this.epoch && allowed?.() !== false;
     let releaseSnapshot: (() => void) | undefined;
@@ -581,6 +611,9 @@ export class VoiceService {
               this.deps.log('voice: the session keys snapshot could not be removed', { ring: true });
             }
           };
+          if ((this.deps.platform ?? process.platform) === 'linux' && 'channel' in req) {
+            this.savedSessionBindings = new Set();
+          }
         }
       } catch {
         this.deps.log('voice: the session keys snapshot could not be created, using shared keys directly', { ring: true });
@@ -621,6 +654,7 @@ export class VoiceService {
       }
       return this.view(result);
     } finally {
+      if (releaseSnapshot !== undefined) this.savedSessionBindings = undefined;
       releaseSnapshot?.();
       this.joining = false;
     }
@@ -649,6 +683,7 @@ export class VoiceService {
   async leave(): Promise<NativeVoiceView> {
     this.epoch++;
     this.endMuteKeyWatch();
+    this.savedSessionBindings = undefined;
     this.pendingMute = undefined;
     this.pendingDeafen = undefined;
     this.lockMuted = false;
@@ -767,12 +802,16 @@ export class VoiceService {
       if (this.deps.updated?.()) return { ok: false, error: UPDATE_PENDING };
       if (identity === null) return { ok: false, error: NOT_SIGNED_IN };
       if (!identity.current()) return { ok: false, error: 'cancelled' };
-      if (binding === 'mute') {
-        const saved = await this.deps.oneShot.saveMuteBinding(identity.keysDir, path, code);
-        return begun === this.teardowns && identity.current() ? saved : { ok: false, error: 'cancelled' };
-      }
-      const saved = await this.deps.oneShot.saveTalkBinding(identity.keysDir, path, code);
+      const saved = binding === 'mute'
+        ? await this.deps.oneShot.saveMuteBinding(identity.keysDir, path, code)
+        : await this.deps.oneShot.saveTalkBinding(identity.keysDir, path, code);
       if (begun !== this.teardowns || !identity.current()) return { ok: false, error: 'cancelled' };
+      const keys = this.savedSessionBindings;
+      if (saved.ok && keys !== undefined && !keys.has(binding)) {
+        keys.add(binding);
+        if (this.deps.supervisor.state.status === 'running') this.emit(this.state());
+      }
+      if (binding === 'mute') return saved;
       return saved.ok ? { ok: true } : { ok: false, error: saved.error, failed: 'talk' };
     } finally {
       this.bindingSave = false;
