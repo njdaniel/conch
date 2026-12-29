@@ -8388,7 +8388,9 @@ button.link {
      row; a name that fits is whole, and one that does not ends in an
      ellipsis, which RosterName makes a control that shows the whole name.
      A moderator's roster is the same (#2832), with a hint on the count's
-     line; what they may do to a person is in the person's menu. */
+     line; what they may do to a person is in the person's menu. Where large
+     text leaves half the row too narrow for an avatar, a name and LIVE, there
+     is one column, whoever shares (#2846). */
   .lobby.phone.view-voice .voice-bar .voice-who:has(> .voice-roster) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -8416,9 +8418,14 @@ button.link {
     /* The drawn chip, and 4px above and below it that take a tap for it: the
        space between two rows, and 44 px for a finger (#2832). */
     --voice-chip-height: max(44px, calc(1.6rem + 0.3rem + 2px + 8px));
+    /* The narrowest chip that shows LIVE whole beside three letters. */
+    --voice-chip-width: 6.3rem;
     display: grid;
     grid-column: 1 / -1;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    /* Two columns where each is at least that wide, else one. The pixel less
+       than half keeps a rounded half from missing its place; it is far too
+       little for a third column. */
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, max(var(--voice-chip-width), calc((100% - var(--s2)) / 2 - 1px))), 1fr));
     grid-template-rows: repeat(2, var(--voice-chip-height));
     grid-auto-rows: var(--voice-chip-height);
     gap: 0 var(--s2);

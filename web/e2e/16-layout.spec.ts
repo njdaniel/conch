@@ -12,10 +12,11 @@ import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { hiddenMuteNote } from '../src/voice/phoneHide';
 import { keepPageOpenNote } from '../src/calls/BrowserCallControls';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
+import type { NativeVoiceHelper } from '../src/platform/desktop/bridge';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { createCredentialResponseV1, createPrincipalResponse, loginResponseV1, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  accountPassword, channelButton, chooseMicrophone, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
+  accountPassword, channelButton, chooseMicrophone, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, fakeNativeVoice, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
@@ -2027,12 +2028,19 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
 // the name at least a few characters wide with its ellipsis, LIVE whole and
 // the camera as a whole icon, all inside the chip, and the roster no taller.
 // A quiet remote name is centred on its avatar as the viewer's own is.
-test('P2512 at 320×640 a sharer with the camera on fits half a row and the names are level', async ({ meet, secrets, world }) => {
+// At 200% text two chips with LIVE cannot share a row of 320 px, so the
+// roster has one column there (#2846), for a member and for a manager.
+for (const { title, large, manages } of [
+  { title: 'P2512 at 320×640 a sharer with the camera on fits half a row and the names are level', large: false, manages: false },
+  { title: 'P2846 at 320×640 and 200% text a sharer with the camera on shows LIVE whole and moves nothing', large: true, manages: false },
+  { title: 'P2846 at 320×640 and 200% text a channel manager sees a sharer’s LIVE whole and nothing moves', large: true, manages: true },
+] as const) test(title, async ({ meet, secrets, world }) => {
   const tag = `p2512-${String(Date.now())}`;
   const channel = `${tag}-voice`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
-  const me = await member(world, channel, `${tag}-me`);
-  const quiet = await member(world, channel, `Jo${tag.slice(-3)}`);
+  const me = await member(world, channel, `${tag}-me`, { manages, can_decide: false });
+  // Short, and its own in each of these tests: three digits of the clock alone repeat.
+  const quiet = await member(world, channel, `Jo${large ? (manages ? '3' : '2') : '1'}${tag.slice(-3)}`);
   const publisher = await member(world, channel, `A publisher with a long display name ${tag}`);
   const fourth = await member(world, channel, `${tag}-fourth`);
   secrets.push(me.token, quiet.token, publisher.token, fourth.token);
@@ -2043,18 +2051,38 @@ test('P2512 at 320×640 a sharer with the camera on fits half a row and the name
   await signIn(page, world, me.token, me.name);
   await openChannel(page, channel);
   await showView(page, 'Voice');
+  if (large) await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   const roster = page.getByRole('region', { name: 'Voice', exact: true }).getByRole('list', { name: '4 in voice' });
   const chipOf = (who: Member) => roster.getByRole('listitem').filter({ has: page.locator('.who').and(page.getByText(who.name, { exact: true })) });
   await expect(chipOf(publisher)).toBeVisible();
 
-  // The names are level: the quiet remote one is where the viewer's is.
+  // The names are level: the quiet remote one is where the viewer's is. In
+  // one column, each is as far down its own chip.
   // The viewer is listed in voice elsewhere, so their own name has a suffix.
-  const centre = async (name: Locator) => {
-    const box = await boxOf(name, 'a name');
-    return box.y + box.height / 2;
+  const centre = async (chip: Locator) => {
+    const box = await boxOf(chip.locator('.who'), 'a name');
+    return box.y + box.height / 2 - (large ? (await boxOf(chip, 'a chip')).y : 0);
   };
-  expect(Math.abs((await centre(chipOf(quiet).locator('.who'))) - (await centre(roster.locator('li.me .who')))), 'a quiet name is level with the viewer’s').toBeLessThanOrEqual(1);
+  expect(Math.abs((await centre(chipOf(quiet))) - (await centre(roster.locator('li.me')))), 'a quiet name is level with the viewer’s').toBeLessThanOrEqual(1);
   const before = await boxOf(roster, 'the roster');
+  // Every chip and the control under them, against where they were in the
+  // Voice section: the checks below scroll the page.
+  const places = async () => {
+    const section = await boxOf(page.getByRole('region', { name: 'Voice', exact: true }), 'the Voice section');
+    const boxes = [await boxOf(page.getByRole('button', { name: /^Join voice/ }), 'Join voice')];
+    for (const li of await roster.getByRole('listitem').all()) boxes.push(await boxOf(li, 'a chip'));
+    return boxes.map((box) => ({ ...box, x: box.x - section.x, y: box.y - section.y }));
+  };
+  const quietPlaces = await places();
+  const expectInPlace = async (when: string) => {
+    const now = await places();
+    expect(now.length, when).toBe(quietPlaces.length);
+    for (const [i, box] of now.entries()) {
+      for (const edge of ['x', 'y', 'width', 'height'] as const) {
+        expect(Math.abs(box[edge] - (quietPlaces[i]?.[edge] ?? Number.NaN)), `${when}: ${i === 0 ? 'Join voice' : `chip ${String(i)}`} ${edge}`).toBeLessThanOrEqual(0.5);
+      }
+    }
+  };
 
   presence.show(everyone, { id: publisher.id, camera: true });
   const chip = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
@@ -2065,6 +2093,7 @@ test('P2512 at 320×640 a sharer with the camera on fits half a row and the name
   await expect(camera).toContainText('camera');
   const after = await boxOf(roster, 'the roster');
   expect(Math.abs(after.height - before.height), 'LIVE and the camera add no row').toBeLessThanOrEqual(0.5);
+  await expectInPlace('LIVE came');
 
   const outer = await boxOf(chip, 'the sharer’s chip');
   expect(await chip.evaluate((li) => li.scrollWidth <= li.clientWidth && li.scrollHeight <= li.clientHeight), 'nothing overflows the chip').toBe(true);
@@ -2093,8 +2122,75 @@ test('P2512 at 320×640 a sharer with the camera on fits half a row and the name
     }
   }
   await expectUncovered(page, live, 'LIVE');
+  expect(await live.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the pill holds its whole word').toBe(true);
   await expectFits(page, 'a crowded chip at 320 px');
+
+  presence.show(everyone);
+  await expect(live).toHaveCount(0);
+  await expectInPlace('LIVE went');
 });
+
+// The desktop app's own voice panel in a window as narrow as a phone (#2846):
+// from the first frame in voice, through the connection and the first presence
+// that lists the viewer, no control moves. Alone, the roster itself appears
+// then; as the fifth person, a third row of chips.
+for (const [size, options, others] of [
+  [...phoneSizes[0], 0], [...phoneSizes[1], 0], [...phoneSizes[2], 0], [...phoneSizes[1], 4],
+] as const) {
+  test(`P2846 at ${size} joining ${others === 0 ? 'alone' : `${String(others)} people`} in the desktop app moves no voice control`, async ({ meet, secrets, world }) => {
+    const tag = `p2846-${String(Date.now())}`;
+    const channel = `${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${tag}-me`);
+    secrets.push(me.token);
+    const there: number[] = [];
+    for (let i = 0; i < others; i++) {
+      const other = await member(world, channel, `${tag}-other-${String(i)}`);
+      secrets.push(other.token);
+      there.push(other.id);
+    }
+    const { page } = await meet({ viewport: options.viewport });
+    const presence = await servePresence(page, world, me.token, channel, there);
+    const helper = await fakeNativeVoice(page);
+    await useDesktopLayout(page, world.appUrl, () => signIn(page, world, me.token, me.name));
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    const leave = voice.getByRole('button', { name: 'Leave voice', exact: true });
+    await voice.getByRole('button', { name: /^Join voice/ }).click();
+    await expect(leave).toBeVisible();
+    // What is unseen is also unsaid: nobody is listed before presence says so.
+    await expect(voice.getByRole('list')).toHaveCount(others === 0 ? 0 : 1);
+    await expect(voice.getByRole('listitem')).toHaveCount(others);
+
+    const place = async (name: string): Promise<Box> => boxOf(voice.getByRole('button', { name, exact: true }), name);
+    const same = (now: Box, before: Box, what: string) => {
+      for (const edge of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(now[edge] - before[edge]), `${what} ${edge}`).toBeLessThanOrEqual(0.5);
+    };
+    const joined = { options: await place('Voice options'), leave: await place('Leave voice') };
+    const connected: NativeVoiceHelper = { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready' };
+    await helper.show({ status: 'running', generation: 1, channel, retryable: false, helper: connected });
+    await expect(voice.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
+    same(await place('Voice options'), joined.options, 'connected: Voice options');
+    same(await place('Leave voice'), joined.leave, 'connected: Leave voice');
+
+    const controls = ['Mute', 'Deafen', 'Voice options', 'Leave voice'] as const;
+    const before = new Map<string, Box>();
+    for (const name of controls) before.set(name, await place(name));
+    presence.show([me.id, ...there]);
+    const list = voice.getByRole('list', { name: `${String(others + 1)} in voice` });
+    await expect(list.getByRole('listitem')).toHaveCount(others + 1);
+    for (const name of controls) {
+      const was = before.get(name);
+      if (was === undefined) throw new Error(`no box for ${name}`);
+      same(await place(name), was, `listed: ${name}`);
+    }
+    // The room is the browser's list, and offers nothing new.
+    await expect(voice.getByText('Tap a person for options')).toHaveCount(0);
+    await expectFits(page, `the desktop app's voice at ${size}`);
+  });
+}
+
 
 // Serve the channel list an occupancy document, as for presence in #587, so
 // we can check its layout from outside the call without LiveKit.
