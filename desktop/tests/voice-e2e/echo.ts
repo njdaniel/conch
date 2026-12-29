@@ -1,17 +1,16 @@
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, constants, openSync, writeSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 
-import { needed } from './harness.ts';
 import { recordMicrophone } from './mic-recording.ts';
-import { microphoneAnchor, microphoneChunkSamples, microphoneChunksDue, microphoneVerdict, type MicrophoneSource } from './mic-pacing.ts';
+import type { MicrophoneInput } from './mic-input.ts';
+import { microphoneHz, microphoneVerdict, type MicrophoneSource } from './mic-pacing.ts';
 
-export const microphoneHz = 440;
+export { startMicrophoneInput, type FeedSample } from './mic-input.ts';
+export { microphoneHz } from './mic-pacing.ts';
 export const patternHz = 997;
 export const applicationHz = 880;
 export const otherApplicationHz = 660;
@@ -128,74 +127,6 @@ export function returnedToneFraction({ speakers, share }: ToneWindow): number {
 }
 
 export const maxReturnedToneFraction = 0.25;
-
-interface MicrophoneInput {
-  readonly playTone: () => Promise<void>;
-  // What the FIFO has taken so far, and in the last second (#3419).
-  readonly fed: () => { readonly fedBytes: number; readonly fedLastSecond: number };
-  readonly stop: () => void;
-}
-
-export function startMicrophoneInput(): MicrophoneInput {
-  const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
-  // PipeWire's pipe source reads the FIFO in real time. If the FIFO runs dry
-  // it underruns and zero-fills about 170 ms when it resyncs (#3354), so the
-  // feed must stay ahead of the reader even when the timer fires late. A
-  // setInterval that writes one chunk per tick falls behind at every late
-  // tick. Instead, write by elapsed wall time, keeping the pipe a fixed 50 ms
-  // ahead. What bounds the lead is the re-anchor: after a stall, chunks whose
-  // time has passed are skipped (microphoneAnchor), so the queue is never more
-  // than the lead plus one tick, and stalls do not add up toward the FIFO's
-  // size. EAGAIN on a full FIFO is only a backstop. Phase is preserved.
-  const startedAt = process.hrtime.bigint();
-  let chunks = 0;
-  let sample = 0;
-  let playing = false;
-  let fedBytes = 0;
-  // When each chunk of the last second was taken, oldest first.
-  let recent: number[] = [];
-  const pcm = Buffer.alloc(microphoneChunkSamples * 2);
-  const elapsed = () => Number(process.hrtime.bigint() - startedAt) / 1e6;
-  const feed = () => {
-    const elapsedMs = elapsed();
-    if (recent.length > 200) recent = recent.filter((at) => at > elapsedMs - 1_000);
-    ({ chunks, sample } = microphoneAnchor(elapsedMs, chunks, sample));
-    for (let due = microphoneChunksDue(elapsedMs, chunks); due > 0; due--) {
-      if (playing) {
-        for (let i = 0; i < microphoneChunkSamples; i++) {
-          pcm.writeInt16LE(Math.round(22_000 * Math.sin(2 * Math.PI * microphoneHz * (sample + i) / 48_000)), i * 2);
-        }
-      }
-      try {
-        fedBytes += writeSync(fifo, pcm);
-        recent.push(elapsedMs);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
-        return; // The pipe is full: it is ahead enough. Retry on the next tick.
-      }
-      chunks++;
-      sample = (sample + microphoneChunkSamples) % 48_000;
-    }
-  };
-  feed();
-  const timer = setInterval(feed, 5);
-  return {
-    playTone: async () => {
-      // After entering open mic the native gate needs to hear quiet for its
-      // 800 ms hang before a fresh onset can open it. Keep feeding silent PCM.
-      await delay(1_200);
-      playing = true;
-    },
-    fed: () => {
-      const since = elapsed() - 1_000;
-      return { fedBytes, fedLastSecond: recent.filter((at) => at > since).length * pcm.length };
-    },
-    stop: () => {
-      clearInterval(timer);
-      closeSync(fifo);
-    },
-  };
-}
 
 // The packaged helper's microphone was away for good in several CI runs
 // (#3193, #3197, #3352, #3419), with the FIFO fed from before the join and
