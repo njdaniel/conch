@@ -478,6 +478,11 @@ func (s *Server) routeTable() []route {
 		// the room's id.
 		rt("POST /v1/channels/{lobby}/temporary-rooms", accessAuthenticated, s.membersOnly(hf(s.handleCreateTemporaryRoom))).policy(refuseAgentsTemporaryRooms, breakGlassRefused).room(roomsByPath),
 		rt("PUT /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handlePutTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		// Ending a room, which a manager of its lobby may do too, and reading
+		// a closed one's messages, for a holder of manage_channels or of
+		// read_audit_log: the store asks for either (issue #3236).
+		rt("DELETE /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handleEndTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
+		rt("GET /v1/temporary-rooms/{id}/messages", accessOperator, hf(s.handleReadTemporaryRoom)).policy(agentsRefusedByClass, breakGlassRefused).room(roomsByPath),
 		rt("GET /v1/guests", accessPermission, hf(s.handleListGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/{id}/end", accessPermission, hf(s.handleEndGuest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/end", accessPermission, hf(s.handleEndGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -657,7 +662,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
-	"PUT /v1/temporary-rooms/settings":                             reauthAlways, // lets members start rooms (issue #3233)
+	"PUT /v1/temporary-rooms/settings":                             reauthAlways,    // lets members start rooms (issue #3233)
+	"GET /v1/temporary-rooms/{id}/messages":                        reauthNonOwners, // a closed room's messages, for who was not in it (issue #3236)
 	// The translation switches (issue #2836) are a server setting like the
 	// DM switches: turning translation on sends members' text to the
 	// provider.

@@ -393,6 +393,10 @@ func coreMatrixRows() []row {
 		byChannel("PUT /v1/temporary-rooms/{id}", "changes A's channel as if it were a room", func(_ *world, s subject) probe {
 			return put("/v1/temporary-rooms/"+id(s.id), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))})
 		}),
+		// Ending a room (issue #3236) is by its id too, and A's channel is none.
+		byChannel("DELETE /v1/temporary-rooms/{id}", "ends A's channel as if it were a room", func(_ *world, s subject) probe {
+			return del("/v1/temporary-rooms/" + id(s.id))
+		}),
 		// Setting a channel's topic (issue #1503) hides A's channel from B's
 		// members, a manager of a different channel included: the class
 		// answers channel_not_found before the body is read.
@@ -895,6 +899,9 @@ func coreMatrixRows() []row {
 		operator("GET /v1/temporary-rooms/settings", "reads the temporary-room settings", nil, func(*world, subject) probe { return get("/v1/temporary-rooms/settings") }),
 		operator("PUT /v1/temporary-rooms/settings", "turns temporary rooms on", nil, func(*world, subject) probe {
 			return put("/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true)})
+		}),
+		operator("GET /v1/temporary-rooms/{id}/messages", "reads A's channel as if it were a closed room", aChannel, func(_ *world, s subject) probe {
+			return get("/v1/temporary-rooms/" + id(s.id) + "/messages")
 		}),
 		operator("GET /v1/guests", "lists the guest visits", nil, func(*world, subject) probe { return get("/v1/guests") }),
 		operator("POST /v1/guests/{id}/end", "ends an A member's visit", aMember, func(_ *world, s subject) probe {

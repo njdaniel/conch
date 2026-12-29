@@ -459,6 +459,9 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 		return schema.VoiceRoomGrant{}, false, errVoiceChannelArchived
 	}
 	room, err := a.room(ctx)
+	if errors.Is(err, store.ErrChannelArchived) {
+		return schema.VoiceRoomGrant{}, false, errVoiceChannelArchived
+	}
 	if err != nil {
 		return schema.VoiceRoomGrant{}, false, fmt.Errorf("voice: room for channel %d: %w", ch.ID, err)
 	}
@@ -485,6 +488,9 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	// The poller must know the room is in use before any token for it
 	// exists (design note §6): a session issued in the last two minutes.
 	s.voice.noteSession(room)
+	// A temporary room being closed as empty: the checks below then see how
+	// that ended.
+	s.voice.awaitRoomClose(ctx, ch.ID)
 	entitled, err = s.voiceStillEntitled(ctx, p, ch)
 	if err != nil {
 		return schema.VoiceRoomGrant{}, false, fmt.Errorf("voice: re-check caller: %w", err)

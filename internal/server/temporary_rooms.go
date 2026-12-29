@@ -79,7 +79,14 @@ func (s *Server) handlePutTemporaryRoomSettings(w http.ResponseWriter, r *http.R
 		slog.ErrorContext(ctx, "temporary rooms: write settings failed", "error", err)
 		writeInternalError(w)
 	default:
-		writeJSON(w, http.StatusOK, out)
+		if len(out.Closed) > 0 {
+			// Switched off: every room closed with the switch.
+			s.temporaryRoomsClosed(ctx, out.Closed)
+			if s.lk != nil {
+				s.voice.waitRunningClaims()
+			}
+		}
+		writeJSON(w, http.StatusOK, out.Settings)
 	}
 }
 
@@ -151,6 +158,7 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 		writeInternalError(w)
 		return
 	}
+	s.voice.watchRoom(room.ID)
 	s.events.notifyChannelsChanged(caller.ID)
 	s.directoryMembershipChanged(ctx, room.ID, caller.ID)
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: channelDoc(room)})
@@ -253,12 +261,15 @@ func decodeRoomBody[T any](w http.ResponseWriter, r *http.Request) (req T, ok bo
 }
 
 // writeTemporaryRoomError is the 409 of a refused lobby, template or room
-// write: temporary_room_quota for a limit, temporary_room_not_allowed for the
-// rest.
+// write: temporary_room_quota for a limit, temporary_rooms_live for a lobby
+// with a live room, temporary_room_not_allowed for the rest.
 func writeTemporaryRoomError(w http.ResponseWriter, refused *store.TemporaryRoomError) {
 	code := schema.ErrorCodeTemporaryRoomNotAllowed
-	if errors.Is(refused, store.ErrTemporaryRoomQuota) {
+	switch {
+	case errors.Is(refused, store.ErrTemporaryRoomQuota):
 		code = schema.ErrorCodeTemporaryRoomQuota
+	case errors.Is(refused, store.ErrTemporaryRoomsLive):
+		code = schema.ErrorCodeTemporaryRoomsLive
 	}
 	writeError(w, http.StatusConflict, code, refused.Reason)
 }

@@ -159,6 +159,8 @@ Usage:
   conch channels members [--server <url>] [--json] <channel>
   conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>
   conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>
+  conch rooms end [--server <url>] <room or id>
+  conch rooms messages [--server <url>] [--json] [--after <id>] [--limit <n>] <room id>
   conch admin preview [--server <url>] [--json] <member>
   conch admin why [--server <url>] [--json] [--channel <c>] <member|agent> <action>
   conch admin channel create [--server <url>] [--json] <name>

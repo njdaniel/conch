@@ -334,6 +334,10 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
 	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
+	// #3236: whether anyone but an agent joined a temporary room since it was
+	// seen empty, or is connected to it: kinds by id, never served.
+	{"store/temporary_room_lifecycle.go", "Store.CloseEmptyTemporaryRoom", 1, readOwnOrInternal},
+	{"store/temporary_room_lifecycle.go", "Store.HoldsTemporaryRoomOpen", 1, readOwnOrInternal},
 	// #3250: a permission write's dry run. The snapshot reads every
 	// person's holdings and the links' makers, by id, never served; the
 	// names it may give go through the caller's may-know view.

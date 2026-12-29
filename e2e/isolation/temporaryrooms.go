@@ -12,7 +12,8 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// The temporary-room rows (Permissions V2 B3e, issue #3234; design 03 §6.5):
+// The temporary-room rows (Permissions V2 B3, issues #3234 and #3236; design 03
+// §6.3 to §6.5):
 // what the owner of a room is refused on the lobby, on another lobby, on a
 // permanent channel, on somebody else's room, on the community, and on the
 // people in their own room who stand above them.
@@ -46,7 +47,7 @@ func (w *world) buildRoomsWorld() (*roomsWorld, error) {
 		return nil, err
 	}
 	rw.owner = who.ID
-	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true)}, nil); err != nil {
+	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true), GraceSeconds: ptr(int64(schema.MaxTemporaryRoomGraceSeconds))}, nil); err != nil {
 		return nil, fmt.Errorf("turn temporary rooms on: %w", err)
 	}
 	public := schema.ChannelPublic
@@ -135,6 +136,8 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		{"makes a member of their room a manager", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{Manages: &yes}, 403, forbidden},
 		// Somebody else's room.
 		{"changes another room", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))}, 403, forbidden},
+		{"ends another room", http.MethodDelete, "/v1/temporary-rooms/" + itoa(rw.loft.ID), nil, 403, forbidden},
+		{"reads another room as a closed one", http.MethodGet, "/v1/temporary-rooms/" + itoa(rw.loft.ID) + "/messages", nil, 403, forbidden},
 		{"archives another room", http.MethodPut, loft + "/settings", schema.ChannelSettingsRequestV1{Archived: &yes}, 403, forbidden},
 	}
 	// Their own lobby, the other lobby, a permanent channel and the other
@@ -159,6 +162,27 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		}
 	}
 	return rows
+}
+
+// joinDen puts rook and wren in den's voice and returns LiveKit's name of it.
+func (w *world) joinDen(rw *roomsWorld) (room string, err error) {
+	for _, m := range []*member{rw.rook, rw.wren} {
+		s, err := w.session(m, url.PathEscape(rw.den.Name))
+		if err != nil {
+			return "", err
+		}
+		room = s.Rooms[0].Room
+		if _, err := w.h.kit.StartHeadless(w.lk.lkBin, w.lk.ogg, w.lk.hostPort(), s.Rooms[0].Token); err != nil {
+			return "", err
+		}
+		if err := waitFor("LiveKit to list "+m.name+" in den", 60*time.Second, func() (bool, string) {
+			ok, _, saw := w.lk.has(room, m.id)
+			return ok, saw
+		}); err != nil {
+			return "", err
+		}
+	}
+	return room, nil
 }
 
 // temporaryRoomPhase runs the rows and answers how many there were.
@@ -246,13 +270,47 @@ func (w *world) temporaryRoomPhase() (int, error) {
 		}
 	}
 
-	// Leave the server as it was: the rooms closed, the feature off, and the
-	// member's cell as it stood.
-	if err := w.underDB("UPDATE channels SET archived_at = ? WHERE temporary = 1", time.Now().UnixMilli()); err != nil {
-		return n, fmt.Errorf("close the rooms: %w", err)
+	// With a LiveKit, rook and wren talk in den when he ends it.
+	voice := ""
+	if w.lk != nil {
+		if voice, err = w.joinDen(rw); err != nil {
+			return n, err
+		}
 	}
+	// rook ends den. After that it is a stranger's to him: he reads neither it
+	// nor the read that is for moderators, and he cannot open it again.
+	n++
+	if status, body, err = rw.rook.api.do(http.MethodDelete, "/v1/temporary-rooms/"+itoa(rw.den.ID), nil); err != nil {
+		return n, err
+	}
+	if status != http.StatusNoContent {
+		return n, fmt.Errorf("rook ends their own room = %d %s", status, body)
+	}
+	if voice != "" {
+		for _, m := range []*member{rw.rook, rw.wren} {
+			if err := waitFor("LiveKit to let "+m.name+" go from the room that ended", 10*time.Second, func() (bool, string) { return w.lk.gone(voice, m.id) }); err != nil {
+				return n, err
+			}
+		}
+		w.h.say("ok   a temporary room its owner ended while two people talked in it: LiveKit let both go")
+	}
+	for _, r := range []roomRow{
+		{"reads the room they ended", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.den.Name) + "/messages", nil, 404, "channel_not_found"},
+		{"reads the room they ended as a moderator", http.MethodGet, "/v1/temporary-rooms/" + itoa(rw.den.ID) + "/messages", nil, 403, "forbidden"},
+		{"opens the room they ended", http.MethodPut, "/v1/channels/" + itoa(rw.den.ID) + "/settings", schema.ChannelSettingsRequestV1{Archived: ptr(false)}, 403, "forbidden"},
+	} {
+		if err := refused(rw.rook, r); err != nil {
+			return n, fmt.Errorf("a closed room's owner %w", err)
+		}
+	}
+
+	// Leave the server as it was: the feature off, which closes the other room,
+	// and the member's cell as it stood.
 	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(false)}, nil); err != nil {
 		return n, err
+	}
+	if err := refused(rw.wren, roomRow{"reads the room the switch closed", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.loft.Name) + "/messages", nil, 404, "channel_not_found"}); err != nil {
+		return n, fmt.Errorf("another closed room's owner %w", err)
 	}
 	for _, row := range doc.Rows {
 		if row.Permission == schema.PermCreateTemporaryRooms && !row.Member {
