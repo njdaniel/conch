@@ -113,6 +113,10 @@ type route struct {
 	// route that leaves either unset.
 	agent      agentPolicy
 	breakGlass breakGlassPolicy
+	// roomPolicy is the route's decision for a temporary room
+	// (route_room_policy.go, issue #3232), set by room on every route that
+	// takes a channel.
+	roomPolicy roomPolicy
 }
 
 // asPreviewable marks rt as one of the reads an administrator may make as a
@@ -417,16 +421,17 @@ var wakeReadRoutes = map[string]bool{
 func isSocketRoute(pattern string) bool { return strings.HasSuffix(pattern, "/ws") }
 
 // guard returns the handler to register for rt. Under AuthOff it is the bare
-// handler, so behaviour is unchanged. Under AuthRequired operator, owner and
+// handler with the route's temporary-room decision (applyRoomPolicy), which
+// is innermost in every mode. Under AuthRequired operator, owner and
 // channel-manager routes are wrapped with their class check, and the routes of
 // the re-authentication class (recentAuthRoutes) with the recent-auth gate
 // inside it, so a caller without the role, mark or grant is told so before
 // anything about a proof (issue #790, ADR-010 §5.2, §5.3).
 func (s *Server) guard(rt route) http.Handler {
+	handler := s.applyRoomPolicy(rt)
 	if !s.cfg.authRequired() {
-		return rt.handler
+		return handler
 	}
-	handler := rt.handler
 	if rule := recentAuthRoutes[rt.pattern]; rule != reauthNone {
 		handler = s.recentAuthGate(rule, handler)
 	}
