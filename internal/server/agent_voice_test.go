@@ -68,19 +68,6 @@ func newAgentVoiceFixture(t *testing.T, perms ...schema.ChannelPermission) (*pre
 	return f, room
 }
 
-// passesAdmitAgents makes the passes take robo for entitled, as #3243 will,
-// so that a test can go through one.
-func (f *presenceFixture) passesAdmitAgents() {
-	entitle := f.srv.voice.entitle
-	f.srv.voice.entitle = func(ctx context.Context, identity string, channelID int64) (int64, string, error) {
-		id, reason, err := entitle(ctx, identity, channelID)
-		if reason == voiceReasonNotHuman {
-			reason = ""
-		}
-		return id, reason, err
-	}
-}
-
 // agentRoute is one request to a voice route, with what it needs of the
 // manifest.
 type agentRoute struct {
@@ -214,7 +201,6 @@ func TestAgentVoiceCompanionTokens(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, _ := newAgentVoiceFixture(t, tt.perms...)
-			f.passesAdmitAgents()
 			f.at(200)
 			f.pass(t) // so that the companion's parent has been seen
 			if !tt.ok {
@@ -586,7 +572,6 @@ func TestAgentVoiceLostMeanwhile(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, _ := newAgentVoiceFixture(t, vListen, vTalk)
-			f.passesAdmitAgents()
 			f.at(200)
 			f.pass(t)
 			issued, narrowed := len(f.audits(t, store.AuditVoiceSessionIssued)), false
@@ -873,73 +858,10 @@ func TestAgentVoiceStopHoldsBelowTheRoutes(t *testing.T) {
 	}
 }
 
-// TestPassesStillPutAgentsOut records why the stop is there. Every pass takes
-// an agent out of a room for being one, whether or not it has lost anything,
-// and the holder check gives everybody a new room for it. So what takes voice
-// from an agent does remove it, and so does nothing at all. When #3243 gives
-// agents a rule of their own, the first row changes.
-func TestPassesStillPutAgentsOut(t *testing.T) {
-	ctx := context.Background()
-	for _, tt := range []struct {
-		name string
-		lose func(t *testing.T, f *presenceFixture)
-	}{
-		{"nothing lost", func(*testing.T, *presenceFixture) {}},
-		{"the grant removed", func(t *testing.T, f *presenceFixture) { f.grantVoice(t) }},
-		{"the switch off", func(t *testing.T, f *presenceFixture) { f.brake(t, "robo") }},
-		{"disabled", func(t *testing.T, f *presenceFixture) {
-			if _, err := f.srv.store.DisablePrincipal(ctx, "system", f.ids["robo"]); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"the credential revoked", func(t *testing.T, f *presenceFixture) {
-			if err := f.srv.store.RevokeCredential(ctx, "system", f.credID(t, "robo")); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"the issuer's voice off", func(t *testing.T, f *presenceFixture) { f.brake(t, "oper") }},
-		{"the issuer out of the channel", func(t *testing.T, f *presenceFixture) {
-			if _, err := f.srv.store.RemoveChannelMember(ctx, "system", f.ops.ID, f.ids["oper"]); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"removed from the channel", func(t *testing.T, f *presenceFixture) {
-			if _, err := f.srv.store.RemoveChannelMember(ctx, "system", f.ops.ID, f.ids["robo"]); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"the channel archived", func(t *testing.T, f *presenceFixture) {
-			if res := f.putArchived(t, true); res.status != http.StatusOK {
-				t.Fatalf("archive: %d %s", res.status, res.body)
-			}
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f, room := newAgentVoiceFixture(t, vListen, vTalk)
-			f.addPerson(t, "oper", true)
-			f.madeBy(t, f.ids["oper"], 0)
-			tt.lose(t, f)
-			f.at(500)
-			f.pass(t)
-			if f.lk.in(room, f.identity("robo")) {
-				t.Error("the agent is still in the room after a pass")
-			}
-		})
-	}
-	t.Run("and the room is rotated for everybody", func(t *testing.T) {
-		f, room := newAgentVoiceFixture(t, vListen, vTalk)
-		f.sweep(t)
-		if next := f.room(t, f.ops); next == room {
-			t.Error("the room was kept: if agents hold a room now, #3243 has landed")
-		}
-	})
-}
-
 // TestAgentVoiceSecrets: no token and no secret is in a log line or an audit
 // row, whatever an agent asks.
 func TestAgentVoiceSecrets(t *testing.T) {
 	f, _ := newAgentVoiceFixture(t, vListen, vTalk)
-	f.passesAdmitAgents()
 	f.at(200)
 	f.pass(t)
 	tokens := []string{

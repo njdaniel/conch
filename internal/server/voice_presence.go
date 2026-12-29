@@ -98,6 +98,9 @@ const (
 	// LiveKit for (voicePoller.hookReadTimeout), so that the request answers
 	// in a time this file states, whatever the store is doing.
 	voiceEvictTimeout = 4 * time.Second
+	// voiceRotateLate is what rotateInvalid has for its writes when the
+	// caller's limit ran out while the holders were read.
+	voiceRotateLate = time.Second
 	// voiceMinDelay keeps the loop from spinning if a deadline is already due
 	// but its call is being held back.
 	voiceMinDelay = 25 * time.Millisecond
@@ -376,7 +379,8 @@ type voicePoller struct {
 	// memberRooms is Store.VoiceRoomsForMember, the read behind the
 	// immediate removal of a disabled principal, and channelRooms is
 	// Store.VoiceRoomsForChannel, the read behind that of a removed member.
-	// invalid is Store.InvalidVoiceRooms, the invariant check, and
+	// invalid is Store.InvalidVoiceRooms, the invariant check, told what
+	// agents were given (Server.invalidVoiceRooms), and
 	// retiredRooms is Store.ListRetiredVoiceRooms. Test seams like the two
 	// above.
 	memberRooms  func(ctx context.Context, principalID int64) ([]store.VoiceRoom, error)
@@ -386,6 +390,8 @@ type voicePoller struct {
 	// does not answer is waited out in milliseconds; nothing else may.
 	hookReadTimeout time.Duration
 	invalid         func(ctx context.Context, now time.Time) ([]store.VoiceViolation, error)
+	// given is which halves of voice agents were given (agent_voice_passes.go).
+	given agentGiven
 	// recordHolder is Store.RecordVoiceHolder, called by the session path
 	// before a token is signed. A test seam like the others.
 	recordHolder func(ctx context.Context, roomID, principalID, credentialID int64) error
@@ -508,7 +514,7 @@ func newVoicePoller(s *Server) *voicePoller {
 		memberRooms:     s.store.VoiceRoomsForMember,
 		channelRooms:    s.store.VoiceRoomsForChannel,
 		hookReadTimeout: voiceEvictTimeout,
-		invalid:         s.store.InvalidVoiceRooms,
+		invalid:         s.invalidVoiceRooms,
 		retiredRooms:    s.store.ListRetiredVoiceRooms,
 		recordHolder:    s.store.RecordVoiceHolder,
 		gap:             voicePassGap,
@@ -617,9 +623,10 @@ func parseVoiceParticipant(identity string) (principalID int64, role voiceRole, 
 
 // voiceEntitlement is the one question the poller asks of a participant: is
 // this identity a current, enabled, human member of the channel the room
-// belongs to, who holds voice? It returns the principal id when the identity names one, and an
-// empty reason when the participant is entitled; otherwise the reason says
-// why not. A store failure is returned as err and means "could not decide":
+// belongs to, who holds voice? An agent, once agents are let into voice, is
+// asked what the routes ask it (agentEntitlement). It returns the principal
+// id when the identity names one, and an empty reason when the participant is
+// entitled; otherwise the reason says why not. A store failure is returned as err and means "could not decide":
 // the caller neither shows nor removes the participant on that pass.
 func (s *Server) voiceEntitlement(ctx context.Context, identity string, channelID int64) (principalID int64, reason string, err error) {
 	id, _, ok := parseVoiceParticipant(identity)
@@ -636,6 +643,8 @@ func (s *Server) voiceEntitlement(ctx context.Context, identity string, channelI
 	switch {
 	case p.DisabledAt != nil:
 		return id, voiceReasonDisabled, nil
+	case p.Kind == store.PrincipalAgent && s.agentVoice:
+		return s.agentEntitlement(ctx, id, channelID)
 	case p.Kind != store.PrincipalHuman:
 		return id, voiceReasonNotHuman, nil
 	}
@@ -887,6 +896,12 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	now := p.now()
 	p.mu.Lock()
 	held := now.Before(p.retryAt)
+	if held && invErr != nil {
+		// The holder check is tried again soon, but not at once: sweepSoon
+		// wakes the loop, and with a due time already past every wake would
+		// be another failed check, thousands a second until LiveKit is back.
+		p.nextSweep = now.Add(voiceSweepRetry)
+	}
 	p.mu.Unlock()
 	if held {
 		return false
@@ -1204,6 +1219,9 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	// And every camera claim's holder their right to a camera (webcam-video
 	// §4.5): use_camera, which covers use_voice, the brake and the cell.
 	p.camerasWithheld(ctx, r)
+	// Last, so that whatever the pass saw is applied: an agent that lost
+	// voice, or half of it, has its room rotated (issue #3243).
+	p.enforceAgents(ctx, r, parts, lost)
 	return nil
 }
 
@@ -2500,21 +2518,25 @@ type voiceRotation struct {
 // A store failure is returned, camera claims in rooms still awaiting rotation
 // are ended, and a sweep is scheduled soon. A failed rotation does not stop
 // the others: one bad row must not keep another channel's removed member in
-// a room.
+// a room. Nor does a holder that could not be read: the check returns what it
+// found beside its error, and that is rotated, also when what ended the check
+// was the caller's time limit. A room whose own holder could not be read
+// stays as it is until the sweep, a second later, has read it. A caller that
+// was cancelled, as at shutdown, rotates nothing more.
 func (p *voicePoller) rotateInvalid(ctx context.Context) ([]voiceRotation, error) {
 	sampledAt := p.now()
-	violations, err := p.invalid(ctx, sampledAt)
-	if err != nil {
-		p.sweepSoon()
-		p.endCamerasAwaitingRotation(ctx)
-		return nil, err
+	violations, failure := p.invalid(ctx, sampledAt)
+	if len(violations) != 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		late, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceRotateLate)
+		defer cancel()
+		ctx = late
 	}
 	var done []voiceRotation
-	var failure error
 	for _, v := range violations {
 		var next store.VoiceRoom
 		reason := v.Reason
 		var rotated bool
+		var err error
 		if v.Reason == store.VoiceRotateExpired {
 			next, reason, rotated, err = p.s.store.RotateExpiredVoiceRoom(ctx, v.Room.ID, sampledAt)
 		} else {
@@ -2530,6 +2552,7 @@ func (p *voicePoller) rotateInvalid(ctx context.Context) ([]voiceRotation, error
 			continue // someone else rotated it first
 		}
 		slog.InfoContext(ctx, "voice: room rotated", "channel", v.Room.ChannelID, "reason", reason)
+		p.given.begin(next)
 		p.retireRoom(ctx, v.Room)
 		done = append(done, voiceRotation{old: v.Room, next: next})
 	}
@@ -2899,6 +2922,7 @@ func (p *voicePoller) deleteOrphans(ctx context.Context, names []string) (delete
 func (s *Server) voiceEnforceHolders(ctx context.Context) []voiceRotation {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
 	defer cancel()
+	s.dropAgentWatchers(ctx)
 	rotated, err := s.voice.rotateInvalid(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "voice: holder check failed; the sweep retries", "error", err)
@@ -3115,7 +3139,9 @@ func (p *voicePoller) channelClaimants(channelID int64) []int64 {
 // voice, is also removed, by name (and their companion and viewer with
 // them), from the rooms of its channels that were not rotated: losing voice
 // rotates no room, since the person still holds their credentials and their
-// place (ADR-014 design §7.5). reason is voiceReasonPrincipalOff,
+// place (ADR-014 design §7.5). An agent's room is rotated for it, and so is
+// one with an agent whose credential the person stands behind: the check of
+// the invariant finds both (issue #3243). reason is voiceReasonPrincipalOff,
 // voiceReasonCredsRevoked or voiceReasonVoiceOff.
 func (s *Server) voicePrincipalLostAccess(ctx context.Context, principalID int64, reason string) {
 	s.voice.dropPrincipalAll(principalID)
@@ -3235,7 +3261,8 @@ func (p *voicePoller) voicePrincipals() []int64 {
 // the change is answered. Their presence and occupancy sockets close first,
 // with or without LiveKit; then, with LiveKit, one check of the invariant
 // serves them all (voiceEvictLost), the same removal as a person who lost
-// voice by name (voice_not_allowed). Rooms are not rotated. Someone who
+// voice by name (voice_not_allowed). Rooms are not rotated, but for an
+// agent (voicePrincipalLostAccess). Someone who
 // connects afterwards on a token signed before the change is found by the
 // next pass (voiceEntitlement), so the bound is one pass plus one join-token
 // lifetime. A person whose right cannot be read (each read is bounded by the
@@ -3257,7 +3284,7 @@ func (s *Server) voiceWithheldAmong(ctx context.Context, pids []int64) {
 	var lost []int64
 	for _, pid := range pids {
 		rctx, cancel := context.WithTimeout(ctx, s.voice.hookReadTimeout)
-		holds, err := s.store.Permitted(rctx, pid, schema.PermUseVoice)
+		holds, err := s.mediaHeldBy(rctx, pid, schema.PermUseVoice)
 		cancel()
 		if err != nil {
 			slog.ErrorContext(ctx, "voice: read use_voice failed; removing from voice", "principal", pid, "error", err)

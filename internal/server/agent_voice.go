@@ -36,33 +36,23 @@ import (
 // table). What stands is read from the community's own store on every
 // request, and nothing here is kept between two.
 
-// agentVoiceReady says whether this server lets any agent into voice. It is
-// false until all three of these have landed:
+// agentVoiceReady says whether this server lets any agent into voice. The
+// passes and the hooks have judged an agent by the rules above since #3243
+// (agent_voice_passes.go). It is false until these three have landed:
 //
-//   - #3243: the passes and the revocation hooks judge an agent by the rules
-//     above. Until then a pass takes every agent out of a room for being one
-//     (voiceEntitlement), and the holder check rotates the room everybody is
-//     in for it (InvalidVoiceRooms, not_human), so an agent in voice would
-//     break the call for the people in it; and the pass's own reads of
-//     share_screen and use_camera (sharesWithheld, camerasWithheld), and the
-//     ones the permissions routes make, do not know an agent's;
 //   - #3244: an agent's connection is marked as an agent's in LiveKit;
 //   - #3245: the terminal client and the web client mark an agent in voice.
 //     That is the mark people see (03-design.md §5.2: a client goes by the
 //     member record and reads nothing of LiveKit's), so without it somebody
-//     hears an agent and takes it for a person.
+//     hears an agent and takes it for a person;
+//   - #3573: an agent that loses share_screen or use_camera, and nothing else,
+//     has no way back to it on a token from before. Its share or camera ends
+//     now, but its room is not rotated.
 //
-// Three things #3243 must not leave out:
-//
-//   - an agent that loses one of voice_talk and voice_listen while connected
-//     loses that half: its room is rotated, or its permission is written
-//     again and the companions and viewers that need the half are put out.
-//     Neither a pass nor a manifest write (afterManifestWrite) does anything
-//     about it today;
-//   - a pass judges the manifest within its sponsor's ceiling, as the routes
-//     do (store.AgentVoiceIn), and not the stored one;
-//   - voiceAllowed (auth.go), which whoami answers with, says for an agent
-//     what the routes would.
+// GET /v1/preview says voice_allowed false for every agent, which is true
+// while this is false. Whoever removes it has an administrator's preview of
+// an agent answer as its whoami does (whoamiVoice), by a rule of its own for
+// the credential, since a preview has none of the agent's.
 //
 // While it is false every voice route answers an agent as it always has, 403
 // forbidden and agents_no_voice, whatever its manifest holds, and a stored
@@ -255,8 +245,9 @@ func (s *Server) agentVoiceCompanion(w http.ResponseWriter, r *http.Request, cal
 // voiceTerms is what a caller may do in a room: a person always both, an
 // agent what its manifest says. issuer is the nearest principal but the agent
 // who stands behind its credential, for the audit row; 0 when there is none,
-// and for a person.
+// and for a person. agent says whose terms they are.
 type voiceTerms struct {
+	agent        bool
 	listen, talk bool
 	issuer       int64
 }
@@ -276,15 +267,10 @@ func (s *Server) agentVoiceTerms(ctx context.Context, p store.Principal, channel
 		return voiceTerms{}, err
 	case !v.Any():
 		return voiceTerms{}, errAgentVoiceNotGranted
-	}
-	held, err := s.store.AgentMediaHeld(ctx, p.ID, schema.PermUseVoice)
-	switch {
-	case err != nil:
-		return voiceTerms{}, err
-	case !held:
+	case !v.Held:
 		return voiceTerms{}, errVoiceNotAllowed
 	}
-	return voiceTerms{listen: v.Listen, talk: v.Talk, issuer: v.Issuer}, nil
+	return voiceTerms{agent: true, listen: v.Listen, talk: v.Talk, issuer: v.Issuer}, nil
 }
 
 // canUseMedia is canOrFail for the three permissions of voice, where an agent
@@ -346,16 +332,6 @@ func (s *Server) agentClaimEntitled(ctx context.Context, agent store.Principal, 
 	return err
 }
 
-// roomHasInvalidHolder is what a camera claim asks of its room's session
-// holders. While agents are let into voice one of them is not invalid for
-// being an agent.
-func (s *Server) roomHasInvalidHolder(ctx context.Context, roomID int64) (bool, error) {
-	if s.agentVoice {
-		return s.store.VoiceRoomHasInvalidHolderButAgents(ctx, roomID, s.voice.now())
-	}
-	return s.store.VoiceRoomHasInvalidHolder(ctx, roomID, s.voice.now())
-}
-
 // mediaHeld is canUseMedia for code that answers for itself.
 func (s *Server) mediaHeld(ctx context.Context, p store.Principal, perm schema.Permission) (bool, error) {
 	if s.agentVoice && p.Kind == store.PrincipalAgent {
@@ -381,7 +357,7 @@ func (s *Server) permissionTerms(ctx context.Context, channelID, principalID int
 	if !agent {
 		return whole, nil
 	}
-	return voiceTerms{listen: listen, talk: talk}, nil
+	return voiceTerms{agent: true, listen: listen, talk: talk}, nil
 }
 
 // agentOccupancyAdmitted is the agent branch of the occupancy routes, which
@@ -410,16 +386,11 @@ func (s *Server) agentOccupancyAdmitted(w http.ResponseWriter, r *http.Request, 
 // agentVoiceChannels is the channels an agent's occupancy lists now, none
 // while members, or this agent, do not hold use_voice.
 func (s *Server) agentVoiceChannels(ctx context.Context, agent store.Principal) ([]int64, error) {
-	held, err := s.store.AgentMediaHeld(ctx, agent.ID, schema.PermUseVoice)
-	if err != nil {
-		return nil, err
-	}
 	credID, ok := credentialIDFrom(ctx)
-	if !held || !ok {
+	if !ok {
 		return []int64{}, nil
 	}
-	ids, _, err := s.store.AgentVoiceChannels(ctx, agent.ID, credID)
-	return ids, err
+	return s.agentVoiceChannelsWith(ctx, agent.ID, credID)
 }
 
 // agentPreferencesAdmitted is the agent branch of the voice preferences

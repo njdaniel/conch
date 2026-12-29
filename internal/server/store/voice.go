@@ -146,6 +146,19 @@ const (
 	VoiceRotateRevoked           = "credential_revoked"
 	VoiceRotateExpired           = "credential_expired"
 	VoiceRotateNotHuman          = "not_human"
+	// The three ways an agent stops being valid that a person has not (issue
+	// #3243), after all of the above.
+	//
+	// VoiceRotateAgentManifest: its manifest, within its sponsor's ceiling,
+	// no longer holds voice.join with voice_listen or voice_talk here, or it
+	// lost one of the two and held a token with it.
+	VoiceRotateAgentManifest = "agent_manifest"
+	// VoiceRotateAgentBrake: members do not hold use_voice, or the agent's
+	// own voice is switched off.
+	VoiceRotateAgentBrake = "agent_brake"
+	// VoiceRotateAgentIssuer: somebody behind its credential may no longer
+	// stand behind an agent in this voice, or nobody knows who does.
+	VoiceRotateAgentIssuer = "agent_issuer"
 	// VoiceRotateChannelArchived is the reason of a rotation the server asks
 	// for when a channel is archived (issue #844); no holder is invalid.
 	VoiceRotateChannelArchived = "channel_archived"
@@ -581,41 +594,54 @@ type VoiceViolation struct {
 }
 
 // InvalidVoiceRooms returns every live room with a holder that is not a live
-// credential of a current, enabled, human member of the room's channel, in
-// one statement for the whole table. "Live credential" is the
-// definition CredentialLive uses (not revoked, not expired at now, principal
-// not disabled, of the principal's present authentication generation and full
-// scope) and now is passed in so the caller's clock decides expiry. A
+// credential of a current, enabled member of the room's channel, a person or
+// an agent let into its voice (issue #3243). People are judged in one
+// statement for the whole table, and agents after it (invalidAgentHoldersTx).
+// "Live credential" is the definition CredentialLive uses (not revoked, not
+// expired at now, principal not disabled, of the principal's present
+// authentication generation and full scope) and now is passed in so the
+// caller's clock decides expiry. A
 // credential ended only by a generation bump (a password reset, a restore:
 // issue #716) counts as revoked here, so its holder's room rotates too. A
 // room with no holders, and every retired room, is never returned. A net's
 // room (V5) is held to the same conditions, which a seat on a net also needs;
 // V5 adds net membership to them. Leaving net rooms out until then would let
 // their holders go unchecked the day a session is first issued for one.
+// Rooms returned with an error are as InvalidVoiceRoomsGiven says.
 func (s *Store) InvalidVoiceRooms(ctx context.Context, now time.Time) ([]VoiceViolation, error) {
-	return s.invalidVoiceRooms(ctx, s.db, now, 0)
+	return s.InvalidVoiceRoomsGiven(ctx, now, nil)
 }
 
 // VoiceRoomHasInvalidHolder checks the rotation invariant for one live room.
-// Callers that need the room to be live must also check VoiceRoomLive.
+// Callers that need the room to be live must also check VoiceRoomLive. With an
+// error the answer is neither yes nor no, and a caller refuses.
 func (s *Store) VoiceRoomHasInvalidHolder(ctx context.Context, roomID int64, now time.Time) (bool, error) {
 	// 0 means every room to invalidVoiceRooms; an unset id here must not
 	// silently ask about all of them (#2066's security review).
 	if roomID <= 0 {
 		return false, fmt.Errorf("store: voice room has invalid holder: room id %d", roomID)
 	}
-	violations, err := s.invalidVoiceRooms(ctx, s.db, now, roomID)
-	return len(violations) != 0, err
+	var violations []VoiceViolation
+	err := s.withReadTx(ctx, func(tx execer) (err error) {
+		violations, err = s.invalidVoiceRooms(ctx, tx, now, roomID, nil)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return len(violations) != 0, nil
 }
 
-func (s *Store) invalidVoiceRooms(ctx context.Context, db execer, now time.Time, roomID int64) ([]VoiceViolation, error) {
+// invalidVoiceRooms is InvalidVoiceRoomsGiven for one room, or for every one
+// when roomID is 0, on db.
+func (s *Store) invalidVoiceRooms(ctx context.Context, db execer, now time.Time, roomID int64, given map[VoiceHold]VoiceHalves) ([]VoiceViolation, error) {
 	const query = `SELECT ` + voiceRoomColumns + `, MIN(CASE
 		     WHEN p.id IS NULL OR p.disabled_at IS NOT NULL THEN 1
 		     WHEN NOT EXISTS (SELECT 1 FROM ` + liveMembers + ` m
 		                      WHERE m.channel_id = r.channel_id AND m.principal_id = h.principal_id) THEN 2
 		     WHEN c.id IS NULL OR c.principal_id <> h.principal_id OR c.revoked_at IS NOT NULL OR NOT ` + currentAuthSQL + ` THEN 3
 		     WHEN c.expires_at IS NOT NULL AND c.expires_at <= ? THEN 4
-		     WHEN p.kind <> 'human' THEN 5
+		     WHEN p.kind NOT IN ('human', 'agent') THEN 5
 		   END) AS why
 		 FROM voice_rooms r
 		 JOIN voice_room_holders h ON h.room_id = r.id
@@ -650,16 +676,19 @@ func (s *Store) invalidVoiceRooms(ctx context.Context, db execer, now time.Time,
 		var net, retired sql.NullInt64
 		var createdAt, why int64
 		if err := rows.Scan(&r.ID, &r.ChannelID, &net, &r.RoomName, &createdAt, &retired, &why); err != nil {
-			return nil, fmt.Errorf("store: find invalid voice rooms: %w", err)
+			return out, fmt.Errorf("store: find invalid voice rooms: %w", err)
 		}
 		r.NetID = net.Int64
 		r.CreatedAt = time.UnixMilli(createdAt)
 		out = append(out, VoiceViolation{Room: r, Reason: reasons[why]})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: find invalid voice rooms: %w", err)
+		return out, fmt.Errorf("store: find invalid voice rooms: %w", err)
 	}
-	return out, nil
+	if err := rows.Close(); err != nil {
+		return out, fmt.Errorf("store: find invalid voice rooms: %w", err)
+	}
+	return invalidAgentHoldersTx(ctx, db, roomID, given, out)
 }
 
 // RotateVoiceRoom gives the audience of roomID a new room: in one transaction
@@ -706,12 +735,11 @@ func (s *Store) rotateVoiceRoom(ctx context.Context, roomID int64, reason string
 			return nil
 		}
 		if sampledAt != nil {
-			violations, err := s.invalidVoiceRooms(ctx, tx, *sampledAt, roomID)
-			if err != nil {
-				return err
-			}
+			// One holder known to be invalid is enough, whether or not the
+			// others could be read; with none, an error is not "all valid".
+			violations, err := s.invalidVoiceRooms(ctx, tx, *sampledAt, roomID, nil)
 			if len(violations) == 0 {
-				return nil
+				return err
 			}
 			actualReason = violations[0].Reason
 		}

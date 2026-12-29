@@ -755,7 +755,7 @@ func (p *voicePoller) cameraEntitled(ctx context.Context, room store.VoiceRoom, 
 			return errVoiceCameraGone
 		}
 	}
-	invalid, err := p.s.roomHasInvalidHolder(ctx, room.ID)
+	invalid, err := p.s.store.VoiceRoomHasInvalidHolder(ctx, room.ID, p.now())
 	switch {
 	case err != nil:
 		return fmt.Errorf("voice: read the room's session holders: %w", err)
@@ -1139,7 +1139,7 @@ func (p *voicePoller) camerasWithheld(ctx context.Context, r *voiceRoomState) {
 	}
 	p.mu.Unlock()
 	for _, pid := range holders {
-		ok, err := p.s.store.Permitted(ctx, pid, schema.PermUseCamera)
+		ok, err := p.s.mediaHeldBy(ctx, pid, schema.PermUseCamera)
 		switch {
 		case ctx.Err() != nil:
 			return

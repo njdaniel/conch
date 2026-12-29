@@ -105,6 +105,9 @@ func (s *Server) afterManifestWrite(ctx context.Context, id int64, manifest sche
 	if m, reason, err := s.agentManifest(ctx, id); err == nil && reason == "" {
 		s.dropAgentSubscriptionsRevokedBy(ctx, id, m)
 	}
+	// A voice grant it no longer holds ends in the room it is in now, one of
+	// the two halves as well as both (issue #3243).
+	s.agentVoiceMoved(ctx)
 }
 
 // writeManifestRefusal answers a manifest write the store refused, for the
