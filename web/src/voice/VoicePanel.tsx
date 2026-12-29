@@ -1876,7 +1876,9 @@ function CameraChoice({ voice }: { readonly voice: VoiceControl }) {
 function CameraOptions({ voice, open, cameraAllowed }: { readonly voice: VoiceControl; readonly open: boolean; readonly cameraAllowed: boolean }) {
   const { state, client } = voice;
   if (state.watchOnly) return <p className="hint">{watchOnlyCamera}</p>;
-  if (state.listenOnly) return <p className="hint">{listenOnlyCamera}</p>;
+  // A camera that was on when the microphone's permission went stays on, and
+  // keeps its choice (issue #3565).
+  if (state.listenOnly && !cameraOn(state.camera)) return <p className="hint">{listenOnlyCamera}</p>;
   if (!cameraAllowed) return <p className="hint">{cameraOffForYou}</p>;
   const off = !cameraOn(state.camera);
   return (
@@ -2496,7 +2498,9 @@ function ShareButton({ voice }: { readonly voice: VoiceControl }) {
   const cautionId = useId();
   const caution = cautionFor(state.shareQuality);
   const share = state.share;
-  if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
+  // A share that was live when the microphone's permission went goes on, and
+  // can still be stopped (issue #3565).
+  if ((state.listenOnly && share.kind === 'idle') || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
       <button type="button" className="voice-icon" aria-label="Share screen" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
@@ -2542,7 +2546,7 @@ function StoppedNote({ text, othersShare }: { readonly text: string; readonly ot
 function ShareNotes({ voice, onMore, othersShare, showLine = true }: { readonly voice: VoiceControl; readonly onMore: () => void; readonly othersShare: boolean; readonly showLine?: boolean }) {
   const { state, features, client } = voice;
   const share = state.share;
-  if (state.listenOnly) return null;
+  if (state.listenOnly && share.kind === 'idle') return null;
   const inCall = state.phase !== 'idle' && state.phase !== 'stopped';
   // The one-line sharing note is behind About talking in Voice options.
   const line = !showLine ? null : (
