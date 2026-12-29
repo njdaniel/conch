@@ -2183,6 +2183,55 @@ for (const [size, options, others] of [
   });
 }
 
+// The app's share quality choices in a window as narrow as a phone (#3614):
+// the long Resolution option took the whole line, and its label ran down the
+// side one letter to a line. Each label is on one line beside its select, or
+// above it with large text, and the select stays inside the panel.
+for (const [size, options] of phoneSizes.slice(0, 3)) {
+  test(`P3614 at ${size} the desktop app's share quality labels are on one line and the selects fit, at 100% and 200% text`, async ({ meet, secrets, world }) => {
+    const tag = `p3614-${String(Date.now())}`;
+    const channel = `${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${tag}-me`);
+    secrets.push(me.token);
+    const { page } = await meet({ viewport: options.viewport });
+    await servePresence(page, world, me.token, channel, [me.id]);
+    const helper = await fakeNativeVoice(page);
+    await useDesktopLayout(page, world.appUrl, () => signIn(page, world, me.token, me.name));
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    await voice.getByRole('button', { name: /^Join voice/ }).click();
+    const connected: NativeVoiceHelper = { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready' };
+    await helper.show({ status: 'running', generation: 1, channel, retryable: false, helper: connected });
+    const resolution = voice.getByRole('combobox', { name: 'Resolution', exact: true });
+    await expect(resolution).toHaveValue('source');
+    // Closed, the select may shorten the choice; the open list has it whole.
+    await expect(resolution.locator('option:checked')).toHaveText(/^Source \(up to 4K\) · about \d+ Mbps up \(estimate\)$/);
+
+    for (const text of ['100%', '200%'] as const) {
+      await page.evaluate((t) => { document.documentElement.style.fontSize = t; }, text);
+      for (const name of ['Resolution', 'Frame rate'] as const) {
+        const where = `${name} at ${size} and ${text} text`;
+        const select = voice.getByRole('combobox', { name, exact: true });
+        const label = voice.locator('.share-quality > .label', { hasText: name });
+        await select.scrollIntoViewIfNeeded();
+        expect((await publisherNameLayout(label)).lines, `${where}: the label is on one line`).toBe(1);
+        const panel = await boxOf(voice, 'the voice panel');
+        const box = await boxOf(select, where);
+        const words = await boxOf(label, `${where}: the label`);
+        expect(box.x, `${where}: starts inside the panel`).toBeGreaterThanOrEqual(panel.x - 0.5);
+        expect(box.x + box.width, `${where}: ends inside the panel`).toBeLessThanOrEqual(panel.x + panel.width + 0.5);
+        expect(box.width, `${where}: has room for its choice`).toBeGreaterThanOrEqual(80);
+        const beside = words.x + words.width <= box.x + 0.5;
+        const above = words.y + words.height <= box.y + 0.5;
+        expect(beside || above, `${where}: the label is beside or above the select`).toBe(true);
+        if (text === '100%') expect(beside, `${where}: beside it, where there is room`).toBe(true);
+      }
+      await expectFits(page, `the share quality at ${size} and ${text} text`);
+    }
+  });
+}
 
 // Serve the channel list an occupancy document, as for presence in #587, so
 // we can check its layout from outside the call without LiveKit.
