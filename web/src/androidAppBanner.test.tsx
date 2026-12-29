@@ -1,7 +1,7 @@
 // The Android app banner (issue #2889): Android's browser and its installed
 // PWA are offered this server's Android app, a link to /get-conch, until the
 // banner is dismissed. Never in the desktop app, an Android WebView or a
-// desktop browser, and never when the server's page has no APK to give.
+// desktop browser, and never on a development server.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useContext, useEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,6 +102,21 @@ describe('the Android app banner', () => {
     expect(screen.queryByRole('region', { name })).toBeNull();
   });
 
+  it('offers a choice on a touchscreen in desktop-site mode, including after dismissal', async () => {
+    userAgent(desktopChrome);
+    vi.stubGlobal('navigator', Object.create(navigator, { maxTouchPoints: { value: 5 } }));
+    render(tree());
+    const choice = await screen.findByRole('region', { name: 'Get Conch for Android or desktop' });
+    expect(within(choice).getByRole('link', { name: 'Choose an app' }).getAttribute('href')).toBe('/get-conch?platform=all');
+    expect(screen.queryByRole('region', { name: 'Get the desktop app' })).toBeNull();
+    fireEvent.click(within(choice).getByRole('button', { name: 'Dismiss app banner' }));
+    expect(choice.isConnected).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const panel = within(screen.getByRole('dialog', { name: 'Settings' }));
+    expect(panel.getByRole('link', { name: 'Get the apps' }).getAttribute('href')).toBe('/get-conch?platform=all');
+    expect(panel.queryByRole('link', { name: 'Get the desktop app' })).toBeNull();
+  });
+
   it('is not shown in an Android app’s WebView', async () => {
     userAgent(androidWebView);
     render(tree());
@@ -183,5 +198,6 @@ describe('the Android app banner', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
     const panel = within(screen.getByRole('dialog', { name: 'Settings' }));
     expect((await panel.findByRole('link', { name: 'Get the apps' })).getAttribute('href')).toBe('/get-conch');
+    expect(panel.queryByRole('link', { name: 'Get the desktop app' })).toBeNull();
   });
 });

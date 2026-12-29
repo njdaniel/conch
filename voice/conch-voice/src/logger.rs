@@ -25,7 +25,7 @@ use std::fmt;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
@@ -35,6 +35,14 @@ use crate::secrets::Scrubber;
 /// The most characters of one record that are written. An SDK record about a refused join
 /// quotes the answer it got, which may be megabytes.
 pub const RECORD_CHARS: usize = 2_000;
+
+/// Timestamp for comparing audio debug logs with the test's key and browser times.
+pub(crate) fn audio_debug_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
 
 /// The targets whose records are this workspace's own: each crate's module path. A target
 /// is one of these, or one of these followed by `::`.

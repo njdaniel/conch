@@ -1343,10 +1343,16 @@ async fn an_attach_line_that_cannot_be_written_is_exit_2_having_done_nothing_els
         }
         let stderr = helper.stderr();
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        assert!(stderr.contains("attach not written"), "{stderr}");
         assert!(!stderr.contains(FAKE_NONCE), "{stderr}");
         assert_eq!(conchd.whoami_requests(), 0, "no request to conchd");
         assert_eq!(conchd.session_requests(), 0, "no request to conchd");
+        // macOS can take the line just before the owner closes, and then refuse to clear
+        // the timeout of the closed socket (`channel::attach`): the write won the race.
+        if cfg!(not(target_os = "linux")) && stderr.contains("attach timeout not cleared") {
+            eprintln!("attempt {attempt}: the line was written before the close; trying again");
+            continue;
+        }
+        assert!(stderr.contains("attach not written"), "{stderr}");
         eprintln!("the attach write failed on attempt {attempt}");
         return;
     }
