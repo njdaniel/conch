@@ -46,8 +46,10 @@ var covered = []struct {
 	{"I-1", "P2: bravo's owner, member and agent reading alpha by name and id: 401, byte for byte a never-issued credential's", "TestRowsCrossCellCredentials"},
 	{"I-1", "the same, against the cellhostd binary", "TestRowsCrossCellCredentialsCellhostd"},
 	{"I-2", "P2: the same people writing to alpha, on every write route: 401 as unknown, nothing written", "TestRowsCrossCellCredentials"},
+	{"I-2", "P2: bravo's path and body secrets on every alpha route that takes no credential: byte for byte a never-issued one, and still good in bravo", "TestRowsCrossCellSecrets"},
 	{"I-4", "P2: bravo's agent credential on /c/alpha/mcp and /c/alpha/v1/...: 401 as unknown", "TestRowsCrossCellCredentials"},
 	{"I-6", "P2: bravo's sockets while alpha is active: no alpha frame or marker; alpha's socket ticket refused in bravo", "TestRowI6Sockets"},
+	{"I-6", "P2: bravo's socket ticket on every alpha route that takes one: byte for byte a never-issued one, and still good in bravo", "TestRowI6Tickets"},
 	{"I-10", "P2: the same bytes as file 1 in each; bravo's credential on alpha's file is a 401; bravo's expiry leaves alpha's blob", "TestRowI10Files"},
 	{"I-13", "P2: bravo's owner on alpha's settings, members and act-as routes: 401 as unknown", "TestRowsCrossCellCredentials"},
 	{"I-14", "P2: the approval chain in each community only (#3283)", "TestApprovalChainAcrossCommunities"},
@@ -71,8 +73,8 @@ type probe struct {
 var exemptPattern = regexp.MustCompile(`"((?:(?:GET|POST|PUT|DELETE|PATCH|HEAD) )?/[^"]*)",\s*(?:access:\s*)?accessExempt\b`)
 
 // sweep is one probe per route of internal/server's table, and for a route
-// that names a channel, one by name ("general") and one by id (1): every
-// id-shaped segment is 1, which is a real object in every cell.
+// that names a channel (as {channel}, or as /channels/{id}), one by name
+// ("general") and one by id (1): every other id-shaped segment is 1, which is a real object in every cell.
 func sweep(t *testing.T) []probe {
 	t.Helper()
 	routes, err := routetable.Read(repoRoot)
@@ -97,8 +99,11 @@ func sweep(t *testing.T) []probe {
 			method, path = "POST", r.Text
 		}
 		variants := []string{path}
-		if strings.Contains(path, "{channel}") {
-			variants = []string{strings.ReplaceAll(path, "{channel}", "general"), strings.ReplaceAll(path, "{channel}", "1")}
+		for _, seg := range []string{"{channel}", "/channels/{id}"} {
+			if strings.Contains(path, seg) {
+				named := strings.Replace(seg, seg[strings.Index(seg, "{"):], "general", 1)
+				variants = []string{strings.ReplaceAll(path, seg, named), strings.ReplaceAll(path, seg, strings.Replace(named, "general", "1", 1))}
+			}
 		}
 		for _, v := range variants {
 			segs := strings.Split(v, "/")
@@ -865,11 +870,250 @@ func TestRowB4FailureIsolation(t *testing.T) {
 	}
 }
 
+// secretRow is one route that takes no credential and is sent a secret one
+// community issued, in its path or its body (issue #3325). It runs in a
+// world of its own, so no earlier row's tries are in any rate limit.
+type secretRow struct {
+	route string // the route table's pattern
+	// mint makes a live secret of this kind in c. It runs for alpha and
+	// for bravo, so both are in the same state when bravo's is tried on
+	// alpha.
+	mint func(t *testing.T, w *world, c cell) minted
+	// send sends m to the route under /c/<slug>/.
+	send func(t *testing.T, w *world, slug string, m minted) answer
+	// status and code are the refusal alpha must give both secrets. A rate
+	// limit's answer is neither, so no limit can decide the row.
+	status int
+	code   string
+	// use spends bravo's secret in bravo and fails unless it works.
+	use func(t *testing.T, w *world, m minted)
+}
+
+// sendJSON posts body to path under /c/<slug>, with no credential.
+func sendJSON(t *testing.T, w *world, slug, path string, body any) answer {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return call(t, w.url, "POST", "/c/"+slug+path, "", "application/json", bytes.NewReader(b))
+}
+
+// post is a send that posts body(m) to path.
+func post(path string, body func(m minted) any) func(*testing.T, *world, string, minted) answer {
+	return func(t *testing.T, w *world, slug string, m minted) answer {
+		t.Helper()
+		return sendJSON(t, w, slug, path, body(m))
+	}
+}
+
+// works is a use that sends bravo's secret to bravo and wants status.
+func works(send func(*testing.T, *world, string, minted) answer, status int) func(*testing.T, *world, minted) {
+	return func(t *testing.T, w *world, m minted) {
+		t.Helper()
+		if got := send(t, w, w.bravo.slug, m); got.status != status {
+			t.Errorf("bravo's secret in bravo after alpha refused it = %s, want %d", got, status)
+		}
+	}
+}
+
+func codeBody(m minted) any  { return map[string]string{"code": m.secret} }
+func tokenBody(m minted) any { return map[string]string{"token": m.secret} }
+
+// newAccount is a redemption of the member link m.
+func newAccount(m minted) any {
+	return schema.RedeemInviteRequestV2{Code: m.secret, Name: "newcomer", Password: "a long enough passphrase 41"}
+}
+
+// secretRows is every route that takes no credential and carries a secret.
+func secretRows() []secretRow {
+	hook := func(t *testing.T, w *world, slug string, m minted) answer {
+		t.Helper()
+		return sendJSON(t, w, slug, "/v1/hooks/"+m.secret, schema.PostMessageRequestV1{Body: "from a hook"})
+	}
+	previewV1 := post("/v1/invites/preview", codeBody)
+	previewV2 := post("/v2/invites/preview", codeBody)
+	redeemV2 := post("/v2/invites/redeem", newAccount)
+	linkPreview := post("/v1/sign-in-links/preview", codeBody)
+	linkRedeem := post("/v1/sign-in-links/redeem", codeBody)
+	reset := post("/v1/password/reset", func(m minted) any {
+		return schema.ResetPasswordRequestV1{Code: m.secret, Password: "a long enough passphrase 42"}
+	})
+	recovery := post("/v1/password/recovery/codes/redeem", func(m minted) any {
+		return schema.RedeemRecoveryCodeRequestV1{Name: m.name, Code: m.secret, Password: "a long enough passphrase 43"}
+	})
+	login := post("/v1/login", func(m minted) any { return schema.LoginRequestV1{Name: m.name, Password: m.secret} })
+	totp := post("/v1/login/totp", func(m minted) any { return schema.TOTPLoginRequestV1{Challenge: m.secret, Code: m.code} })
+	setup := post("/v1/setup/redeem", tokenBody)
+	return []secretRow{
+		{"POST /v1/hooks/{token}", mintHook, hook, http.StatusNotFound, "hook_not_found", works(hook, http.StatusCreated)},
+		{"POST /v1/invites/preview", mintInvite, previewV1, http.StatusNotFound, schema.ErrorCodeInviteInvalid, works(previewV1, http.StatusOK)},
+		// v1 redemption and guest redemption answer before they read the
+		// body; the code they are sent is still good afterwards.
+		{"POST /v1/invites/redeem", mintMemberLink, post("/v1/invites/redeem", codeBody), http.StatusConflict, schema.ErrorCodePasswordRequired, works(redeemV2, http.StatusCreated)},
+		{"POST /v1/invites/redeem-guest", mintMemberLink, post("/v1/invites/redeem-guest", codeBody), http.StatusForbidden, schema.ErrorCodeGuestsDisabled, works(redeemV2, http.StatusCreated)},
+		{"POST /v2/invites/preview", mintMemberLink, previewV2, http.StatusNotFound, schema.ErrorCodeInviteInvalid, works(previewV2, http.StatusOK)},
+		{"POST /v2/invites/redeem", mintMemberLink, redeemV2, http.StatusNotFound, schema.ErrorCodeInviteInvalid, works(redeemV2, http.StatusCreated)},
+		{"POST /v1/sign-in-links/preview", mintSignInLink, linkPreview, http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid, works(linkPreview, http.StatusOK)},
+		{"POST /v1/sign-in-links/redeem", mintSignInLink, linkRedeem, http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid, works(linkRedeem, http.StatusCreated)},
+		{"POST /v1/password/reset", mintResetLink, reset, http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid, works(reset, http.StatusOK)},
+		{"POST /v1/password/recovery/codes/redeem", mintRecoveryCode, recovery, http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid, works(recovery, http.StatusOK)},
+		{"POST /v1/login", mintPassword, login, http.StatusUnauthorized, schema.ErrorCodeAuthFailed, works(login, http.StatusOK)},
+		{"POST /v1/login/totp", mintChallenge, totp, http.StatusUnauthorized, schema.ErrorCodeAuthFailed, works(totp, http.StatusOK)},
+		{"POST /v1/setup/redeem", mintSetupToken, setup, http.StatusNotFound, schema.ErrorCodeSetupTokenInvalid, works(setup, http.StatusCreated)},
+	}
+}
+
+// secretless is every route that takes no credential and carries no secret a
+// community issued, with why. TestEveryRowIsCoveredOrPending fails on an
+// exempt route of the table that is in neither this nor secretRows.
+var secretless = map[string]string{
+	"GET /healthz":                           "no input",
+	"GET /get-conch":                         "a static page",
+	"GET /get-conch/style.css":               "a static file",
+	"GET /v1/join":                           "no input",
+	"POST /v1/join/guest":                    "refused before anything is read",
+	"POST /v1/join/account":                  "a new account's own name and password",
+	"POST /v1/password/recovery/requests":    "a name only",
+	"GET /v1/password/recovery/instructions": "no input",
+	"GET /.well-known/webauthn":              "no input",
+	"/mcp":                                   "a bearer in the header, swept by TestRowsCrossCellCredentials",
+}
+
+// TestRowsCrossCellSecrets: I-2, P2 form, for the routes that take no
+// credential. A live secret of bravo's sent to alpha gets byte for byte the
+// answer of one nobody issued, and is still good in bravo afterwards.
+func TestRowsCrossCellSecrets(t *testing.T) {
+	for _, row := range secretRows() {
+		t.Run(row.route, func(t *testing.T) {
+			w := newWorld(t, worldOptions{config: secretConfig(t)})
+			row.mint(t, w, w.alpha)
+			m := row.mint(t, w, w.bravo)
+			unissued := m
+			unissued.secret = altered(t, m.secret)
+			want := row.send(t, w, w.alpha.slug, unissued)
+			if want.status != row.status || !strings.Contains(want.body, `"code":"`+row.code+`"`) {
+				t.Fatalf("a never-issued secret on alpha = %s, want %d %s", want, row.status, row.code)
+			}
+			if got := row.send(t, w, w.alpha.slug, m); !got.same(want) {
+				t.Errorf("bravo's secret on alpha:\n got %s\nwant %s (a never-issued one's)", got, want)
+			}
+			row.use(t, w, m)
+		})
+	}
+}
+
+// ticketRoutes is every route that takes a socket ticket, with the query it
+// needs.
+var ticketRoutes = []struct{ route, query string }{
+	{"GET /v2/ws", "channel=general"},
+	{"GET /v1/events/ws", "channel=general"},
+	{"GET /v1/events/person/ws", ""},
+	{"GET /v1/voice/ws", "channel=general"},
+	{"GET /v1/voice/occupancy/ws", ""},
+}
+
+// TestRowI6Tickets: I-6, P2 form, for every ticket route. Bravo's ticket on
+// alpha gets byte for byte the answer of a ticket nobody issued, and then
+// opens the socket in bravo. The tickets are of bravo's member's own
+// sign-in, which every one of these routes admits.
+func TestRowI6Tickets(t *testing.T) {
+	w := newWorld(t, worldOptions{})
+	session := signIn(t, w, w.bravo, mintPassword(t, w, w.bravo)).Token
+	for _, r := range ticketRoutes {
+		t.Run(r.route, func(t *testing.T) {
+			_, path, _ := strings.Cut(r.route, " ")
+			at := func(slug, ticket string) string {
+				return "/c/" + slug + path + "?" + r.query + "&ticket=" + url.QueryEscape(ticket)
+			}
+			ticket := ticketFor(t, w.url, w.bravo, session)
+			want := handshake(t, w.url, at(w.alpha.slug, neverIssuedTicket(t)))
+			if want.status != http.StatusUnauthorized {
+				t.Fatalf("a never-issued ticket on alpha = %s, want 401", want)
+			}
+			if got := handshake(t, w.url, at(w.alpha.slug, ticket)); !got.same(want) {
+				t.Errorf("bravo's ticket on alpha:\n got %s\nwant %s (a never-issued ticket's)", got, want)
+			}
+			if got := handshake(t, w.url, at(w.bravo.slug, ticket)); got.status != http.StatusSwitchingProtocols {
+				t.Errorf("bravo's ticket in bravo after alpha refused it = %s, want 101", got)
+			}
+		})
+	}
+}
+
+// exemptAndTicketRoutes reads from routes.go the patterns that take no
+// credential and those that take a ticket, and fails if it misses one the
+// text declares.
+func exemptAndTicketRoutes(t *testing.T) (exempt, ticket []string) {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join(repoRoot, "internal", "server", "routes.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range exemptPattern.FindAllStringSubmatch(string(src), -1) {
+		exempt = append(exempt, m[1])
+	}
+	for _, m := range ticketPattern.FindAllStringSubmatch(string(src), -1) {
+		ticket = append(ticket, m[1])
+	}
+	for _, c := range []struct {
+		mark string
+		got  int
+	}{{"accessExempt", len(exempt)}, {"acceptsTicket", len(ticket)}} {
+		if n := strings.Count(string(src), c.mark); n != c.got {
+			t.Fatalf("routes.go says %s %d times and %d routes were read", c.mark, n, c.got)
+		}
+	}
+	return exempt, ticket
+}
+
+// ticketPattern finds the routes of routes.go that accept a socket ticket.
+var ticketPattern = regexp.MustCompile(`pattern:\s*"([^"]+)"[^\n]*acceptsTicket:\s*true`)
+
+// sameRoutes fails unless the routes of the table and those with a probe
+// are the same, each once.
+func sameRoutes(t *testing.T, what string, table, probed []string) {
+	t.Helper()
+	slices.Sort(table)
+	slices.Sort(probed)
+	if !slices.Equal(table, probed) {
+		t.Errorf("%s routes of routes.go and their probes differ:\n table %q\nprobed %q", what, table, probed)
+	}
+}
+
 // TestEveryRowIsCoveredOrPending: every row I-1 to I-53 is run by a test of
 // this package (covered) or listed in pending.go with its phase and issue;
 // every covered row names a test that exists; every pending row names a
-// known phase and an issue; and B-4 is in one or the other.
+// known phase and an issue; and B-4 is in one or the other. It also holds
+// every route that takes no credential to secretRows or secretless, and every
+// route that takes a ticket to ticketRoutes.
 func TestEveryRowIsCoveredOrPending(t *testing.T) {
+	exempt, ticket := exemptAndTicketRoutes(t)
+	var probed, ticketed []string
+	for _, r := range secretRows() {
+		probed = append(probed, r.route)
+	}
+	for route := range secretless {
+		probed = append(probed, route)
+	}
+	for _, r := range ticketRoutes {
+		ticketed = append(ticketed, r.route)
+	}
+	sameRoutes(t, "the uncredentialed", exempt, probed)
+	sameRoutes(t, "the ticket", ticket, ticketed)
+	// The sweep asks the channel routes by name as well as by id.
+	swept := map[string]bool{}
+	for _, p := range sweep(t) {
+		swept[p.method+" "+p.path] = true
+	}
+	for _, p := range []string{"settings", "name", "topic"} {
+		for _, channel := range []string{"general", "1"} {
+			if want := "PUT /v1/channels/" + channel + "/" + p; !swept[want] {
+				t.Errorf("the sweep has no probe %s", want)
+			}
+		}
+	}
+
 	tests := testFuncs(t)
 	have := map[string]bool{}
 	for _, c := range covered {
