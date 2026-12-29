@@ -544,7 +544,7 @@ CI=1 make web-e2e
 
 ## 12. Mute a person in voice for everyone (#2631)
 
-**Status:** Proposed, 2026-12-29. Nothing here is built. §12.7 lists what Nick decides. The code was read at `2cf7303c`, with the unmerged branches of #3391, #3234 and #3242.
+**Status:** Accepted by Nick, 2026-12-29 (§12.7). The browser's part of §12.5 is #3565; nothing else is built yet. The code was read at `2cf7303c`, with the unmerged branches of #3391, #3234 and #3242.
 
 A moderator presses **Mute for everyone** on a person in a voice channel. LiveKit then refuses that person's microphone, so nobody hears it, whatever their app does. They stay in the room and still hear everyone. The mute is for one channel. It lasts until somebody lifts it, across leaving, reconnecting and new tokens.
 
@@ -592,7 +592,7 @@ The mute route saves the row, then calls that function under the room's lock, so
 | Joining on a token from just before the mute, valid for about 75 s | Until the next pass: half a second on average, 1.5 s at most (`voicePassGap`). Not measured end to end |
 | A **modified** app that keeps an old LiveKit token | The same, on each reconnect, again and again: each connection gets a fresh ten-minute token |
 
-**Recommended: accept this, and don't rotate the room.** Rotation would end the last case, but it would cut everybody in the call off at every mute. For somebody that determined there is the ban (§6), which does rotate the room.
+**Accepted: this stays so, and the room isn't rotated.** Rotation would end the last case, but it would cut everybody in the call off at every mute. For somebody that determined there is the ban (§6), which does rotate the room.
 
 ### 12.5 What the apps must do
 
@@ -624,9 +624,11 @@ All follow the rule of #3391: after a lift nothing is sent until a fresh press, 
 
 **To measure while building:** a browser's microphone stops and comes back; a running camera and share are untouched; how long an old token is heard.
 
-### 12.7 Decisions for Nick
+### 12.7 Decisions
 
-1. **Mute stops the microphone only.** Camera, screen share and the share's sound go on. *Recommended: yes.*
-2. **Whoever can remove a person from voice can mute them**, managers among themselves and the owner included. Only an owner or a holder of `manage_channels` can lift their own mute. *Recommended: yes.*
-3. **A mute never interrupts the call for the others.** The price: a modified app can be heard in bursts of up to about 1.5 s until the person is banned. *Recommended: yes.*
-4. **The additive wire changes of §12.6**, without a version bump. *Recommended: yes.*
+Nick said yes to all four on 2026-12-29.
+
+1. **Mute stops the microphone only.** Camera, screen share and the share's sound go on.
+2. **Whoever can remove a person from voice can mute them**, managers among themselves and the owner included. Only an owner or a holder of `manage_channels` can lift their own mute.
+3. **A mute never interrupts the call for the others.** The price: a modified app can be heard in bursts of up to about 1.5 s until the person is banned.
+4. **The additive wire changes of §12.6**, without a version bump.
