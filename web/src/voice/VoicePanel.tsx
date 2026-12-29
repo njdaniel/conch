@@ -56,7 +56,7 @@ import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
 import { useSidebarRoom, type SidebarRoom } from '../ChannelList';
 import { Avatar, Glyph, type IconName } from '../Icons';
-import { IdentityMarks } from '../Identity';
+import { AgentVoiceMark } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, RosterInList, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
 import { platform } from '../platform';
@@ -648,6 +648,7 @@ export function VoicePanel({
       me,
       camera: false,
       kind: 'share',
+      principalKind: people.get(stream.principal)?.kind ?? null,
       watched,
       startedAt: stream.startedAt,
       render: (focus, compact, onToggleLayout, showCompactPublisher) => {
@@ -657,6 +658,7 @@ export function VoicePanel({
             client={client}
             principal={stream.principal}
             name={name}
+            kind={people.get(stream.principal)?.kind ?? null}
             quality={quality}
             preview={previewing.has(stream.principal)}
             still={narrow}
@@ -677,7 +679,7 @@ export function VoicePanel({
             }}
           />
         );
-        return <ShareView client={client} state={state} principal={stream.principal} name={name} audio={stream.sharingAudio} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
+        return <ShareView client={client} state={state} principal={stream.principal} name={name} kind={people.get(stream.principal)?.kind ?? null} audio={stream.sharingAudio} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
       },
     };
   });
@@ -697,9 +699,10 @@ export function VoicePanel({
       me: false,
       camera: false,
       kind: 'share',
+      principalKind: people.get(principal)?.kind ?? null,
       watched: true,
       render: (focus, compact, onToggleLayout, showCompactPublisher) => (
-        <ShareView client={client} state={state} principal={principal} name={name} audio={false} reconnecting volume={shareVolumes.current.get(principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} />
+        <ShareView client={client} state={state} principal={principal} name={name} kind={people.get(principal)?.kind ?? null} audio={false} reconnecting volume={shareVolumes.current.get(principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} />
       ),
     };
   });
@@ -715,6 +718,7 @@ export function VoicePanel({
   // keeps it as its live stream did (heldTiles).
   const callOpen = inVoice && (state.viewing || streamTiles.length > 0) && !strip;
   const call = callOpen && state.viewing ? callTiles(roster, viewer, state.cameraTrack !== 'none', (id) => nameOf(people, id, viewer), viewerName, hideNonVideo, streamTiles.length) : null;
+  const cameraTiles = call?.tiles.map((t) => ({ ...t, principalKind: people.get(t.principal)?.kind ?? null })) ?? [];
   stageTiles = streamTiles.length + (call?.tiles.length ?? 0);
   // In the phone layout under Chat and Channels (the strip) the stage holds a
   // focused watched share only: no call view and no camera tile, and no camera
@@ -725,7 +729,7 @@ export function VoicePanel({
       client={client}
       state={state}
       viewer={viewer}
-      tiles={[...(call?.tiles ?? []), ...streamTiles]}
+      tiles={[...cameraTiles, ...streamTiles]}
       liveStreams={liveStreams}
       hidden={call?.hidden ?? 0}
       open={callOpen}
@@ -1473,7 +1477,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
       <span className="face"><Avatar id={viewer} name={ownName} /></span>
       {/* The real chip's name carries the empty flag slot (#3124): held too, so the row is as tall now as then. */}
       <span className="named"><span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span><Flag text={undefined} own /></span>
-      <IdentityMarks kind={people.get(viewer)?.kind} only={['agent']} />
+      <AgentVoiceMark kind={people.get(viewer)?.kind} />
       {!mayModerate || channel === undefined ? null : <button type="button" tabIndex={-1} aria-label={`Remove ${ownName} from voice`}>Remove from voice</button>}
     </li>
   );
@@ -1523,7 +1527,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
             onClick={(event) => {
               // The whole chip is a touch target for the name. Its own buttons
               // and the open popover keep their normal interactions.
-              if (event.target instanceof Element && event.target.closest('button, .who, .voice-full-name') === null) {
+              if (event.target instanceof Element && event.target.closest('button, .who, .voice-full-name, .agent-voice-tip') === null) {
                 event.currentTarget.querySelector<HTMLElement>('.who[role="button"]')?.click();
               }
             }}
@@ -1535,7 +1539,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
               {face}
               <span className={sharing ? 'live-name' : 'occupant-name'}>{named}{sharing ? <LiveBadge named /> : null}</span>
             </span>
-            <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
+            <AgentVoiceMark kind={people.get(o.principal)?.kind} />
             {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
             <Said text={mark} />
             {/* Others' claims; the person's own camera is said from their

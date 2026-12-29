@@ -13,6 +13,8 @@ import { decisionsText } from './useOpenApprovals';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 import { useVisibleOccupancy } from './voice/departure';
+import { AgentVoiceMark } from './Identity';
+import type { OccupantNames } from './voice/useOccupantNames';
 import { percent, PersonVolume, volumeWords } from './voice/PersonVolume';
 import { VoiceSilence, type Silence } from './voice/VoiceSilence';
 import { ModerationConfirm } from './Moderation';
@@ -26,7 +28,7 @@ import type { ChannelSettingsFailure } from './useNotifications';
 // "+M more" (issue #1103).
 export const shownInVoice = 5;
 
-const noNames: ReadonlyMap<number, string> = new Map();
+const noNames: OccupantNames = new Map();
 const noDecisions: ReadonlyMap<number, number> = new Map();
 
 const badgeId = (channel: number) => `unread-${String(channel)}`;
@@ -212,7 +214,7 @@ function VoicePeople({
   readonly channel: ChannelV0;
   readonly people: readonly number[];
   readonly sharing: readonly number[];
-  readonly names: ReadonlyMap<number, string>;
+  readonly names: OccupantNames;
   readonly viewer: number;
   readonly onOpen: (name: string) => void;
   readonly kick: VoiceKick | null;
@@ -263,6 +265,7 @@ function VoicePeople({
         const setVolume = menus && id !== viewer ? room.onVolume : null;
         const moderate = menus ? room.moderate : null;
         const menu = setVolume !== null || moderate !== null;
+        const agent = names.agents?.has(id) === true;
         const content = (
           <>
             {/* The one light for voice on desktop (issue #3365): a ring around
@@ -283,7 +286,7 @@ function VoicePeople({
           </>
         );
         return (
-          <li key={id} className={[live ? 'live' : '', state ?? '', id === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          <li key={id} className={[live ? 'live' : '', state ?? '', id === viewer ? 'me' : '', agent ? 'agent' : ''].filter((c) => c !== '').join(' ') || undefined}>
             {menu ? (
               <OccupantMenu
                 id={id}
@@ -302,6 +305,9 @@ function VoicePeople({
                 {content}
               </button>
             )}
+            {/* Beside the row's button, never in it: the mark is a button of
+                its own (issue #3245). */}
+            <AgentVoiceMark kind={agent ? 'agent' : undefined} />
           </li>
         );
       })}
@@ -466,7 +472,7 @@ function ChannelRow({
   readonly unread: number;
   readonly deciding: number;
   readonly voiced: Voices | undefined;
-  readonly voiceNames: ReadonlyMap<number, string>;
+  readonly voiceNames: OccupantNames;
   readonly viewer: number;
   readonly mayRename: boolean;
   readonly renderRename: ((channel: ChannelV0, close: () => void) => ReactNode) | undefined;
@@ -940,7 +946,7 @@ export function ChannelList({
   readonly occupancy?: InVoice;
   // The names the page has for people, by principal id (issue #1103): the
   // people listed under a channel are named from it, "Member N" otherwise.
-  readonly voiceNames?: ReadonlyMap<number, string>;
+  readonly voiceNames?: OccupantNames;
   // The viewer's principal id: in a list they are "You".
   readonly viewer?: number;
   // What an empty list says: by default, who can change that. Someone who can

@@ -3991,3 +3991,97 @@ describe('the sharer\'s preview', () => {
     expect(own.classList.contains('idle')).toBe(false);
   });
 });
+
+// Issue #3245 (Permissions V2 B4): every place voice draws someone marks an
+// agent, from the member record's kind, and the mark says what the agent
+// receives.
+describe('the agent mark in voice', () => {
+  const tip = 'This agent can hear and see this room, including screen shares';
+  const one = (id: number, sharing = false) => ({ principal_id: id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...(sharing ? { sharing: true, share_started_at: '2026-10-18T00:00:00Z' } : {}) });
+  const room = (sharing: boolean): Snapshot => ({ kind: 'presence', presence: { ...presence, rooms: [{ participants: [one(7), one(3, sharing), one(4, sharing)] }] } });
+  const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'bot', kind: 'agent' }], [4, { name: 'bob', kind: 'human' }]]);
+  const joined = (patch: Partial<VoiceState> = {}): VoiceState => ({ ...inVoice('connected', 'c'), ...patch });
+
+  // The mark, and what it says to a pointer, a key, a tap and a screen reader.
+  function expectMark(within_: HTMLElement) {
+    const button = within(within_).getByRole('button', { name: /^\[\s*Agent\s*\]$/ });
+    expect(within_.querySelectorAll('.identity-agent')).toHaveLength(1);
+    expect(button.getAttribute('title')).toBe(tip);
+    const words = document.getElementById(button.getAttribute('aria-describedby') ?? '');
+    expect(words?.textContent).toBe(tip);
+    expect(words?.getAttribute('popover')).toBe('auto');
+    expect(button.getAttribute('popovertarget')).toBe(words?.id);
+    expect(button.getAttribute('style')).toBeNull();
+  }
+  const noMark = (within_: HTMLElement) => { expect(within_.querySelector('.identity-agent, .agent-voice-mark')).toBeNull(); };
+  const chip = (name: string) => within(screen.getByRole('list', { name: '3 in voice' })).getByText(name).closest('li') as HTMLElement;
+  const camera = (name: string) => within(screen.getByRole('region', { name: 'Video call' })).getByText(name, { selector: '.call-person-name' }).closest('figure') as HTMLElement;
+  const stream = (name: string) => screen.getByRole('region', { name: `${name}'s stream` });
+
+  it.each([
+    { tile: 'occupant', state: joined(), sharing: false, find: chip },
+    { tile: 'camera', state: joined({ viewing: true }), sharing: false, find: camera },
+    { tile: 'sharer, not watched', state: joined(), sharing: true, find: stream },
+    { tile: 'sharer in the roster', state: joined(), sharing: true, find: (name: string) => within(screen.getByRole('list', { name: '3 in voice' })).getByRole('listitem', { name: `${name}, sharing their screen` }) },
+  ])('marks an agent and not a person: $tile', ({ state, sharing, find }) => {
+    panel(state, 'c', room(sharing), people);
+    expectMark(find('bot'));
+    noMark(find('bob'));
+  });
+
+  it.each([
+    { tile: 'a watched stream', patch: {}, id: 3, marked: true },
+    { tile: 'a watched stream', patch: {}, id: 4, marked: false },
+    { tile: 'a watched stream in a compact tile', patch: { share: { kind: 'sharing' as const, audio: false } }, id: 3, marked: true },
+  ])('marks $tile of $id: $marked', ({ patch, id, marked }) => {
+    panel(joined({ watched: new Set([id]), ...patch }), 'c', room(true), people);
+    if ('share' in patch) fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    const tile = screen.getByRole('region', { name: 'Shared screen' });
+    if (marked) expectMark(tile);
+    else noMark(tile);
+  });
+
+  it('keeps the mark on a watched stream held through a reconnect', () => {
+    const { redraw } = panel(joined({ watched: new Set([3]) }), 'c', room(true), people);
+    redraw(joined({ watched: new Set([3]) }), room(false));
+    expectMark(screen.getByRole('region', { name: 'Shared screen' }));
+  });
+
+  it('says agent in the phone switcher between streams', () => {
+    const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390);
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: !query.includes('pointer: fine'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+    try {
+      panel(joined({ watched: new Set([3]), focusedShare: 3 }), 'c', room(true), people);
+      const options = within(screen.getByRole('combobox')).getAllByRole('option').map((o) => o.textContent);
+      expect(options).toEqual(['bot [agent]', 'bob']);
+    } finally {
+      vi.unstubAllGlobals();
+      width.mockRestore();
+    }
+  });
+
+  it('keeps Enter and Space on the mark from the talk key', () => {
+    const heard: string[] = [];
+    const listen = (event: KeyboardEvent) => { heard.push(event.key); };
+    window.addEventListener('keydown', listen);
+    try {
+      panel(joined(), 'c', room(false), people);
+      const button = within(chip('bot')).getByRole('button', { name: /^\[\s*Agent\s*\]$/ });
+      for (const key of [' ', 'Enter', 'a']) fireEvent.keyDown(button, { key });
+      expect(heard).toEqual(['a']);
+    } finally {
+      window.removeEventListener('keydown', listen);
+    }
+  });
+
+  it('marks an agent occupant in the channel list, outside the row button', () => {
+    const channels = [{ id: 1, name: 'c', created_at: '2026-10-18T00:00:00Z' }];
+    const voiceNames = Object.assign(new Map([[3, 'bot'], [4, 'bob']]), { agents: new Set([3]) });
+    render(<ChannelList channels={channels} selected="c" unread={new Map()} occupancy={new Map([[1, { count: 2, people: [3, 4] }]])} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />);
+    const rows = within(screen.getByRole('list', { name: 'In voice in #c' }));
+    const row = (name: string) => rows.getByText(name).closest('li') as HTMLElement;
+    expectMark(row('bot'));
+    expect(row('bot').querySelector('button button')).toBeNull();
+    noMark(row('bob'));
+  });
+});
