@@ -2329,11 +2329,11 @@ describe('what the strip says is true', () => {
       const voice = control(state, [], stale);
       // As useOccupancy keeps them: a frame that changes nothing is the same
       // document, and any change is a new one.
-      const documents = new Map<string, InVoice>();
+      let previous: { readonly key: string; readonly occupancy: InVoice } | undefined;
       const draw = (state: VoiceState, snapshot: Snapshot, ids: readonly number[], viewed: string) => {
         const key = ids.join(',');
-        const occupancy = documents.get(key) ?? new Map([[1, { count: ids.length, people: ids }]]);
-        documents.set(key, occupancy);
+        if (previous?.key !== key) previous = { key, occupancy: new Map([[1, { count: ids.length, people: ids }]]) };
+        const { occupancy } = previous;
         return <RosterInList.Provider value={inList}>
           <ChannelList channels={channels} selected={viewed} unread={new Map()} occupancy={occupancy} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />
           <VoicePanel voice={{ ...voice, state, snapshot }} viewer={7} viewerName="alice" people={people} viewed={viewed} channels={channels} occupancy={occupancy} onOpen={() => undefined} />
@@ -2435,11 +2435,12 @@ describe('what the strip says is true', () => {
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
       expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['bob', 'carol']);
 
-      // Either feed can update first. Once presence has moved on, the
-      // correction is over: occupancy is the server's, stale for a moment.
+      // Either feed can update first. If presence updates first, the old
+      // occupancy must not put alice back in the channel list.
       redraw(left, first === 'presence' ? fresh : stale, first === 'occupancy' ? remaining : all);
       expect(strip.getByRole('list', { name: '2 in voice' }).textContent).toBe('bobcarol');
-      expect(screen.getByRole('img', { name: first === 'presence' ? '3 in voice' : '2 in voice' })).toBeTruthy();
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['bob', 'carol']);
       redraw(left, fresh, remaining);
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
       // A join on another device that occupancy reports before presence is
@@ -2541,7 +2542,7 @@ describe('what the strip says is true', () => {
 
     it('ends the correction when the page joins again', () => {
       const { sidebar, redraw } = withSidebar(joined());
-      redraw(left, stale);
+      redraw(left, fresh);
       expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
       redraw(joined(), stale);
       expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();

@@ -18,7 +18,7 @@ import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
 import { AndroidAppBanner, useAndroidAppBanner } from './AndroidAppBanner';
 import { desktopAppUrl } from './desktopApp';
-import { downloadPagePath } from './download';
+import { downloadChoicePath, downloadPagePath } from './download';
 import { KeyboardShortcuts, matchesShortcut, navigationShortcuts } from './KeyboardShortcuts';
 import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
@@ -849,7 +849,7 @@ export function Lobby({
   // moved the page by its height each time (issue #3127). It gives way only
   // to a watched share, whose stage needs the rows (and the window's height,
   // under roomForBanner).
-  const showDesktopAppBanner = browser && !phone && roomForBanner && !watchingShare && !desktopAppDismissed && !androidApp.android;
+  const showDesktopAppBanner = browser && !phone && roomForBanner && !watchingShare && !desktopAppDismissed && androidApp.offer === null;
   // Gone while in voice on a phone: the strip and a call's controls keep the
   // phone's room (issue #2889).
   const showAndroidAppBanner = androidApp.show && !live;
@@ -877,7 +877,7 @@ export function Lobby({
           </section>
         ) : null}
         {showAndroidAppBanner ? (
-          <AndroidAppBanner onDismiss={(hadFocus) => {
+          <AndroidAppBanner choosePlatform={androidApp.offer === 'choose'} onDismiss={(hadFocus) => {
             if (hadFocus) settingsButton.current?.focus();
             androidApp.dismiss();
           }} />
@@ -1148,7 +1148,7 @@ export function Lobby({
               Settings
             </h2>
             {browser && health?.downloadPage ? (
-              <a className="get-app-link" href={downloadPagePath} target="_blank" rel="noopener noreferrer">Get the apps</a>
+              <a className="get-app-link" href={androidApp.offer === 'choose' ? downloadChoicePath : downloadPagePath} target="_blank" rel="noopener noreferrer">Get the apps</a>
             ) : null}
             <button type="button" className="icon-button close" onClick={closeSettings}>
               <Glyph name="close" />
@@ -1253,7 +1253,7 @@ export function Lobby({
           </section>
           <section aria-label="Help" className="drawer-section">
             <KeyboardShortcutsEntry onOpen={openShortcuts} />
-            {browser ? (
+            {browser && androidApp.offer === null ? (
               <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
             ) : null}
             {report}
