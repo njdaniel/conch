@@ -1030,7 +1030,7 @@ func TestOperatorRecoveryEndToEnd(t *testing.T) {
 		}
 	}
 	assertErrorBody(t, f.completeLogin(t, pending, f.code(oldSecret), ""), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
-	// The password alone: no challenge, since the second factor is gone.
+	// The password is gone with the second factor (issue #3175).
 	assertErrorBody(t, f.login(t, "root", rootPassword, ""), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
 
 	setup := f.redeemSetup(t, rec.Setup.Token)
