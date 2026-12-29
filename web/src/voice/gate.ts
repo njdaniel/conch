@@ -50,6 +50,10 @@ export class TransmitGate {
   private mode: GateMode = 'ptt';
   private blocked = true;
   private threshold = 0.1;
+  // Whether the open microphone waits for a pause before it may open
+  // (awaitPause), and the timer of the quiet heard so far.
+  private pausing = false;
+  private pauseTimer: unknown = null;
   private tailTimer: unknown = null;
   private hangTimer: unknown = null;
   private maxTimer: unknown = null;
@@ -120,9 +124,28 @@ export class TransmitGate {
     if (this.mode === 'ptt') this.shut();
   }
 
+  // awaitPause keeps the open microphone shut until the level has been below
+  // the threshold for as long as ends a transmission (hang): speech already
+  // under way opens nothing, and new speech after a pause does. Push to talk
+  // needs a new press after a block anyway.
+  awaitPause(): void {
+    this.pausing = true;
+    this.clear('pause');
+  }
+
   // level is the microphone level, 0 to 1, in the open-microphone mode.
   level(value: number): void {
     if (this.mode !== 'open' || this.blocked) return;
+    if (this.pausing) {
+      if (value >= this.threshold) this.clear('pause');
+      else if (this.pauseTimer === null) {
+        this.pauseTimer = this.clock.setTimeout(() => {
+          this.pauseTimer = null;
+          this.pausing = false;
+        }, this.hang);
+      }
+      return;
+    }
     if (value >= this.threshold) {
       this.clear('hang');
       this.openNow();
@@ -139,6 +162,8 @@ export class TransmitGate {
     this.clear('tail');
     this.clear('hang');
     this.clear('max');
+    // Nothing is heard while shut away: a pause is counted afresh.
+    this.clear('pause');
     if (!this.isOpen) return;
     this.isOpen = false;
     this.onChange(false);
@@ -150,12 +175,13 @@ export class TransmitGate {
     this.onChange(true);
   }
 
-  private clear(which: 'tail' | 'hang' | 'max'): void {
-    const handle = which === 'tail' ? this.tailTimer : which === 'hang' ? this.hangTimer : this.maxTimer;
+  private clear(which: 'tail' | 'hang' | 'max' | 'pause'): void {
+    const handle = which === 'tail' ? this.tailTimer : which === 'hang' ? this.hangTimer : which === 'max' ? this.maxTimer : this.pauseTimer;
     if (handle !== null) this.clock.clearTimeout(handle);
     if (which === 'tail') this.tailTimer = null;
     else if (which === 'hang') this.hangTimer = null;
-    else this.maxTimer = null;
+    else if (which === 'max') this.maxTimer = null;
+    else this.pauseTimer = null;
   }
 }
 

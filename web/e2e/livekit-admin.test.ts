@@ -2,7 +2,7 @@
 // fetch is replaced.
 import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { adminToken, answered, listIdentities, listTracks, LiveKitNoAnswerError, LiveKitStatusError, mustAnswer, noAnswer, roomCount, untilAnswered, type AdminGrant } from './livekit-admin';
+import { adminToken, allowSources, answered, listIdentities, listTracks, LiveKitNoAnswerError, LiveKitStatusError, mustAnswer, noAnswer, roomCount, untilAnswered, type AdminGrant } from './livekit-admin';
 
 const secret = 'unit-test-NOT-A-REAL-SECRET-0123456789';
 const unb64 = (part: string): string => atob(part.replaceAll('-', '+').replaceAll('_', '/'));
@@ -107,6 +107,41 @@ describe('listIdentities', () => {
     const err = await listIdentities('http://x', 'k', secret).catch((e: unknown) => e);
     expect((err as Error).message).toBe('livekit ListRooms: unreadable answer');
     expect((err as Error).message).not.toContain('secret-room-name');
+  });
+});
+
+describe('allowSources', () => {
+  const stub = () => {
+    const writes: { body: unknown; video: AdminGrant }[] = [];
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      const method = url.split('/').pop() ?? '';
+      const body = JSON.parse(init.body as string) as { room?: string };
+      const auth = (init.headers as Record<string, string>)['Authorization'] ?? '';
+      if (method === 'UpdateParticipant') writes.push({ body, video: (decode(auth.split('.')[1] ?? '') as { video: AdminGrant }).video });
+      const answer = method === 'ListRooms' ? { rooms: [{ name: 'r1' }, { name: 'r2' }] } : { participants: [{ identity: body.room === 'r2' ? 'p1' : 'p10' }] };
+      return Promise.resolve(new Response(JSON.stringify(answer), { status: 200 }));
+    });
+    return writes;
+  };
+
+  it('writes the whole permission, in the room that has the person and with that room\'s grant', async () => {
+    const writes = stub();
+    await allowSources('http://x', 'k', secret, 'p1', ['CAMERA']);
+    expect(writes).toEqual([
+      {
+        body: { room: 'r2', identity: 'p1', permission: { can_subscribe: true, can_publish_data: true, can_publish: true, can_publish_sources: ['CAMERA'] } },
+        video: { roomAdmin: true, room: 'r2' },
+      },
+    ]);
+  });
+
+  it.each<[string, string, string[]]>([
+    ['nobody by that identity', 'p7', ['CAMERA']],
+    ['no source, which LiveKit reads as every one', 'p1', []],
+  ])('fails and writes nothing for %s', async (_what, identity, sources) => {
+    const writes = stub();
+    await expect(allowSources('http://x', 'k', secret, identity, sources)).rejects.toThrow('livekit UpdateParticipant');
+    expect(writes).toEqual([]);
   });
 });
 
