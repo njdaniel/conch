@@ -319,6 +319,8 @@ export class ShareSound {
     // A new pick is learned afresh by presence.
     this.#pick++;
     this.#watch = null;
+    // End the old sound and keep the capture just granted.
+    if (this.#owned !== null) void this.#end(this.#owned, 'unused', true);
     this.#changed();
     this.#schedulePresence();
   }

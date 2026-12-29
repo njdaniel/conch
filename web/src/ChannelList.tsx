@@ -226,9 +226,21 @@ function VoicePeople({
   const [all, setAll] = useState(false);
   const [menuFor, setMenuFor] = useState<number | null>(null);
   const listId = useId();
+  const inVoice = room !== null && room.onVolume !== null;
+  const wasInVoice = useRef(inVoice);
+  const confirmation = useRef<HTMLLIElement>(null);
   // A removal is confirmed only by a moderator of the room shown.
-  const confirming = kick !== null && room?.moderate === kick.channel ? kick : null;
-  if (people.length === 0 && confirming === null) return null;
+  // Clear the row's removal before paint. The focused control is still there
+  // so we can tell whether focus belongs back on the channel button.
+  useLayoutEffect(() => {
+    const leftVoice = wasInVoice.current && !inVoice;
+    wasInVoice.current = inVoice;
+    if (kick === null || (!leftVoice && room?.moderate === kick.channel)) return;
+    const focused = confirmation.current?.contains(document.activeElement) === true;
+    setKick(null);
+    if (focused) onFocusChannel();
+  }, [inVoice, kick, onFocusChannel, room?.moderate, setKick]);
+  if (people.length === 0 && kick === null) return null;
   const ordered = voiceOrder(people, sharing);
   const shown = menus && all ? ordered : ordered.slice(0, shownInVoice);
   const more = people.length - Math.min(people.length, shownInVoice);
@@ -306,10 +318,10 @@ function VoicePeople({
           )}
         </li>
       ) : null}
-      {confirming === null ? null : (
-        <li className="voice-person-confirm">
-          <ModerationConfirm key={confirming.id} op="kickVoice" channel={confirming.channel} id={confirming.id} name={confirming.name} onClose={() => {
-            const row = document.getElementById(occupantId(channel.id, confirming.id));
+      {kick === null ? null : (
+        <li ref={confirmation} className="voice-person-confirm">
+          <ModerationConfirm key={kick.id} op="kickVoice" channel={kick.channel} id={kick.id} name={kick.name} onClose={() => {
+            const row = document.getElementById(occupantId(channel.id, kick.id));
             setKick(null);
             if (row === null) onFocusChannel();
             else row.focus();
