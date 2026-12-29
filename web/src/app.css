@@ -1905,6 +1905,10 @@ label {
   color: var(--danger);
 }
 
+.conversation > .banner[role='alert'] {
+  overflow-wrap: anywhere;
+}
+
 .banner.update-notice {
   /* The notice sits above the lobby; UpdateNotice measures it into
      --notice-h and the lobby gives up that much height, so the page never
@@ -5278,6 +5282,12 @@ dd > .identity-agent {
   padding: var(--s3) var(--s4) 0;
 }
 
+/* Joining voice mounts a closed call view even when it draws no tiles.
+   Leave room above visible stage content, including the stop notice. */
+.stage:has(> .call-stage > .call-pass:empty):not(:has(> .stage-notice)) {
+  padding-top: 0;
+}
+
 /* Its title and controls keep their height; the picture's row gives way,
    down to 3rem. (A single share in the open call view has a 6rem floor and
    its controls over the picture: see call-single-share.) */
@@ -7191,9 +7201,9 @@ button.link {
   /* While a share is watched on a phone, the picture, the channel's title
      row, a few lines of the conversation and the composer share the column.
      The title row stays under the player (issue #3122, browser-ui-polish §1),
-     and a banner (an account notice, say) goes below the composer, so
-     nothing sits between the player and the log. */
-  .centre:has(> .stage:not(:empty)) > .conversation > :is(.banner, .notice, .hint) {
+     and ordinary banners go below the composer. The lost-access alert
+     stays above it. */
+  .centre:has(> .stage:not(:empty)) > .conversation > :is(.banner:not([role='alert']), .notice, .hint) {
     order: 1;
   }
 
