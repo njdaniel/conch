@@ -15,6 +15,10 @@ conch-voice-api = { path = "../crates/conch-voice-api" }
 conch-voice-audio = { path = "../crates/conch-voice-audio" }
 conch-voice-control = { path = "../crates/conch-voice-control" }
 livekit = { workspace = true }
+# Where the SDK takes its signalling transport from: src/signalling.rs keeps the socket open
+# until Leave has arrived (#3463). It must be the version livekit itself uses, which a test
+# checks. Already in the tree through livekit, so Cargo.lock gains no crate.
+livekit-net = "=0.1.3"
 # The builder interface only: `derive` and `color` would each add crates to Cargo.lock.
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
 # StreamExt, to read the SDK's stream of received audio frames.
@@ -64,6 +68,9 @@ wasapi = "=0.26.0"
 winit = { version = "=0.30.13", default-features = false }
 
 [dev-dependencies]
+# The server the signalling tests close a connection to.
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 # The stub conchd is written by hand on tokio's listener. The Leave deadline test pauses time.
 tokio = { version = "1.53", default-features = false, features = ["io-util", "net", "test-util"] }
 # Without its default feature, as the rest of the tree has it.
