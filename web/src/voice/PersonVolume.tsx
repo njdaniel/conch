@@ -30,6 +30,37 @@ export function volumeWords(volume: number | undefined): string | null {
 export const muteName = (name: string, muted: boolean): string => (muted ? `Unmute ${name}` : `Mute ${name} for you`);
 export const muteWords = (muted: boolean): string => (muted ? 'Unmute' : 'Mute for me');
 
+// Someone else in the room joined, by name, and whether they share a screen.
+export interface Other {
+  readonly principal: number;
+  readonly name: string;
+  readonly sharing: boolean;
+}
+
+// VolumeList is a slider for each other person in the room, 0 to 100% in steps
+// of 5%, with Mute for me: Voice options' list of them, the browser's and the
+// desktop app's. They change only how loud this client plays them. A channel
+// list occupant row's menu holds the same (PersonVolume, issue #3365). note is
+// what is said while they are not saved.
+export function VolumeList({ others, volumes, note, onVolume, onMute }: {
+  readonly others: readonly Other[];
+  readonly volumes: ReadonlyMap<number, number>;
+  readonly note: string | null;
+  readonly onVolume: SetVolume;
+  readonly onMute: SetMuted;
+}) {
+  if (others.length === 0) return null;
+  return (
+    <fieldset className="voice-volumes">
+      <legend>Volume of each person</legend>
+      {others.map((o) => (
+        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={volumes.get(o.principal)} sharing={o.sharing} onVolume={onVolume} onMute={onMute} />
+      ))}
+      {note === null ? null : <p className="hint">{note}</p>}
+    </fieldset>
+  );
+}
+
 // PersonVolume is the slider, 0 to 100% in steps of 5%, with its label and
 // value, and the mute. sharing says they share a screen, whose sound is not
 // theirs to be muted here: it has a volume and a mute of its own (ShareView).
