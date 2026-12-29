@@ -11,8 +11,7 @@
 # Left out, because they say what was run or measured at the time:
 #   - docs/adr/, docs/design/, docs/reports/, docs/reviews/, CHANGELOG.md and
 #     changelog.d/;
-#   - e2e/sdkprobe/, whose measurements were taken on 1.13.7 (#3402). Measuring
-#     again on the current version, and ending this exception, is #3438.
+#   - the single baseline image sentence in e2e/sdkprobe/README.md (#3402).
 # This script and its test are left out too.
 #
 # Usage:
@@ -43,29 +42,34 @@ if [ -z "$pin" ] || [ "$(wc -l <<<"$pin")" -ne 1 ]; then
     exit 1
 fi
 
-# file:line:image for each image named in a tracked file.
-found=$(git grep -nIoE 'livekit/livekit-server(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?@?(sha256:[0-9a-fA-F.]+)?' -- . \
+# file:line:text for each tracked line that names the image.
+image_ref='livekit/livekit-server(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?@?(sha256:[0-9a-fA-F.]+)?'
+found=$(git grep -nIE "$image_ref" -- . \
     ':!docs/adr/' ':!docs/design/' ':!docs/reports/' ':!docs/reviews/' \
-    ':!CHANGELOG.md' ':!changelog.d/' ':!e2e/sdkprobe/' \
+    ':!CHANGELOG.md' ':!changelog.d/' \
     ':!scripts/livekit-pins-check.sh' ':!scripts/livekit-pins-check-test.sh') || {
     rc=$?
     [ "$rc" -eq 1 ] || exit "$rc"
 }
 
-bad=$(awk -v pin="$pin" '
+bad=$(awk -v pin="$pin" -v image_ref="$image_ref" '
+/^e2e\/sdkprobe\/README[.]md:[0-9]+:The baseline ran on `livekit\/livekit-server:v1[.]13[.]7`[.]$/ { next }
 {
-    # file:line:image, where the image holds colons.
     i = index($0, ":"); rest = substr($0, i + 1); j = index(rest, ":")
-    where = substr($0, 1, i + j - 1); image = substr(rest, j + 1)
-    # The name alone names no version.
-    if (image == "livekit/livekit-server") next
-    want = pin
-    if (image !~ /@sha256:[0-9a-fA-F]/) {
-        sub(/@.*$/, "", want)
-        sub(/@.*$/, "", image)
-        sub(/[.]$/, "", image)    # the end of a sentence
+    where = substr($0, 1, i + j - 1); rest = substr(rest, j + 1)
+    while (match(rest, image_ref)) {
+        image = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        # The name alone names no version.
+        if (image == "livekit/livekit-server") continue
+        want = pin
+        if (image !~ /@sha256:[0-9a-fA-F]/) {
+            sub(/@.*$/, "", want)
+            sub(/@.*$/, "", image)
+            sub(/[.]$/, "", image)    # the end of a sentence
+        }
+        if (image != want) printf "%s: %s\n", where, image
     }
-    if (image != want) printf "%s: %s\n", where, image
 }' <<<"$found")
 for f in "${must_pin[@]}"; do
     grep -qF -- "$pin" "$f" 2>/dev/null || bad+="${bad:+$'\n'}$f: does not name $pin"
