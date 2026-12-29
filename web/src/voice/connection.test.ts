@@ -428,6 +428,8 @@ function setup(
   viewers: VoiceViewerResult[] = [],
   // Issue #1581: the desktop's screen companion, made with the order log.
   companion?: (order: string[]) => CompanionEnv,
+  // Issue #3575: when the saved volumes are known; absent, nothing is waited for.
+  volumesReady?: () => Promise<void>,
 ) {
   const clock = new FakeClock();
   const order: string[] = [];
@@ -463,6 +465,7 @@ function setup(
     {
       clock,
       mode: pushToTalk,
+      ...(volumesReady === undefined ? {} : { volumesReady }),
       createViewer: (channel) => {
         viewerLog.push(`POST ${channel} publish=none`);
         return Promise.resolve(viewers.shift() ?? okViewer());
@@ -2128,6 +2131,40 @@ describe('a share across a renewed room', () => {
     expect(t.client.snapshot().share).toEqual({ kind: 'sharing', audio: true, resumed: true });
   });
 
+  // Issue #2921: conchd retired the claim before it deleted the room.
+  it.each([
+    ['Stop sharing', (t: ReturnType<typeof setup>) => { t.client.stopShare(); }, 'self'],
+    ['leaving voice', (t: ReturnType<typeof setup>) => { void t.client.leave(); }, 'left'],
+  ] as const)('%s after the room was deleted releases nothing, unless presence still shows that share', async (_name, end, ended) => {
+    for (const [shown, released] of [[false, []], [true, ['stop general']]] as const) {
+      const t = setup([okSession(), okSession()]);
+      await joined(t);
+      t.client.startShare();
+      await settle();
+      t.client.presence(presenceWith(7), voicePresenceV2Schema);
+      t.rooms[0]?.events?.onDisconnected('room_deleted');
+      await settle();
+      expect(t.client.snapshot().share).toEqual({ kind: 'resuming' });
+      if (shown) t.client.presence(presenceWith(7), voicePresenceV2Schema);
+      end(t);
+      await settle();
+      expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended });
+      expect(t.shares, String(shown)).toEqual(['claim general', 'claim general', ...released]);
+    }
+  });
+
+  it.each(['lost', 'server_shutdown', 'participant_removed'] as const)('a connection ended as %s does not say the claim is over: it is released', async (cause) => {
+    const t = setup([okSession(), okSession()]);
+    await joined(t);
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.rooms[0]?.events?.onDisconnected(cause);
+    await settle();
+    expect(t.shares).toEqual(['claim general', 'claim general', 'stop general']);
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'lost' });
+  });
+
   it('a sharer who was the one removed gets no session: nothing is claimed again and the capture stops', async () => {
     const t = setup([okSession(), { ok: false, failure: 'unauthorized' }]);
     await joined(t);
@@ -3118,34 +3155,68 @@ describe('the speakers chosen', () => {
   });
 });
 
-// Issue #661: each other person's volume, on this page only. Held by the
-// client until the page is reloaded, never stored, and handed to every room
-// before it connects, so it holds through a reconnect, a renewed room, and a
-// Leave and a Join.
+// Issue #661: each other person's volume, on this page only. The client is told
+// them all (volumes.ts, issue #3575) and hands them to every room before it
+// connects, so they hold through a reconnect, a renewed room, and a Leave and a
+// Join.
 describe('the volume of each person', () => {
   it('is handed to the room at once, and is in the state; 100% leaves the person out', async () => {
     const t = await joined();
-    t.client.setVolume(8, 0.4);
+    t.client.setVolumes(new Map([[8, 0.4]]));
     expect(t.rooms[0]?.volumes).toEqual([{ principal: 8, volume: 0.4, connected: true }]);
     expect(t.client.snapshot().volumes).toEqual(new Map([[8, 0.4]]));
-    t.client.setVolume(8, 1);
+    t.client.setVolumes(new Map());
     expect(t.rooms[0]?.volumes.at(-1)).toEqual({ principal: 8, volume: 1, connected: true });
     expect(t.client.snapshot().volumes.size).toBe(0);
   });
 
-  it('is kept between 0 and 1, in steps of 5%', async () => {
+  it('tells the room only of what changed, and nobody of a set like the last', async () => {
     const t = await joined();
-    t.client.setVolume(8, -1);
-    t.client.setVolume(9, 7);
-    t.client.setVolume(10, 0.42);
-    t.client.setVolume(11, Number.NaN);
-    expect(t.rooms[0]?.volumes.map((v) => v.volume)).toEqual([0, 1, 0.4, 1]);
-    expect(t.client.snapshot().volumes).toEqual(new Map([[8, 0], [10, 0.4]]));
+    t.client.setVolumes(new Map([[8, 0], [9, 0.33]]));
+    const seen = vi.fn();
+    t.client.subscribe(seen);
+    t.client.setVolumes(new Map([[8, 0], [9, 0.33]]));
+    expect(seen).not.toHaveBeenCalled();
+    t.client.setVolumes(new Map([[9, 0.33], [10, 0.5]]));
+    expect(t.rooms[0]?.volumes.slice(2)).toEqual([
+      { principal: 8, volume: 1, connected: true },
+      { principal: 10, volume: 0.5, connected: true },
+    ]);
+  });
+
+  // Issue #3575: nobody muted is heard for a moment at the start of a join.
+  it('waits for the saved ones before any room is made, at a join and at a reconnect', async () => {
+    let tell: () => void = () => undefined;
+    const t = setup([okSession(), okSession()], [], 0, false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => new Promise((resolve) => { tell = resolve; }));
+    t.client.join('general');
+    await settle();
+    expect(t.rooms).toHaveLength(0);
+    t.client.setVolumes(new Map([[8, 0]]));
+    tell();
+    await settle();
+    expect(t.rooms[0]?.volumes).toEqual([{ principal: 8, volume: 0, connected: false }]);
+    t.rooms[0]?.events?.onDisconnected('room_deleted');
+    await settle();
+    expect(t.rooms).toHaveLength(1);
+    tell();
+    await settle();
+    expect(t.rooms).toHaveLength(2);
+  });
+
+  it('left while it waits for them, joins nothing', async () => {
+    let tell: () => void = () => undefined;
+    const t = setup([okSession(), okSession()], [], 0, false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => new Promise((resolve) => { tell = resolve; }));
+    t.client.join('general');
+    await settle();
+    await t.client.leave();
+    tell();
+    await settle();
+    expect(t.rooms).toHaveLength(0);
   });
 
   it('set before joining is handed to the first room before it connects', async () => {
     const t = setup();
-    t.client.setVolume(8, 0);
+    t.client.setVolumes(new Map([[8, 0]]));
     t.client.join('general');
     await settle();
     expect(t.rooms[0]?.volumes).toEqual([{ principal: 8, volume: 0, connected: false }]);
@@ -3153,8 +3224,7 @@ describe('the volume of each person', () => {
 
   it('is handed to every new room before it connects: a reconnect, a renewed room, and a Leave and a Join', async () => {
     const t = await joined();
-    t.client.setVolume(8, 0);
-    t.client.setVolume(9, 0.25);
+    t.client.setVolumes(new Map([[8, 0], [9, 0.25]]));
     const kept = [
       { principal: 8, volume: 0, connected: false },
       { principal: 9, volume: 0.25, connected: false },
@@ -3177,7 +3247,7 @@ describe('the volume of each person', () => {
 
   it('deafen is apart from it: undeafen leaves every volume as it was', async () => {
     const t = await joined();
-    t.client.setVolume(8, 0.4);
+    t.client.setVolumes(new Map([[8, 0.4]]));
     t.client.setDeafened(true);
     t.client.setDeafened(false);
     expect(t.rooms[0]?.volumes).toHaveLength(1);

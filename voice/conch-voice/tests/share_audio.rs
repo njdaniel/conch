@@ -1778,6 +1778,39 @@ async fn a_reconnect_closes_the_captures_and_the_same_room_opens_them_again() {
     assert_eq!(rig.exit_code().await, 0);
 }
 
+/// The microphone's permission taken away does not end the share's sound, whose own
+/// permission stands: its track stays published and its captures go on (#3391).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_the_microphones_permission_leaves_the_share_sound_on() {
+    let world = ShareWorld::default();
+    world.play(2);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    let track = rig.sdk.share_track();
+    assert!(track.is_some());
+    rig.sdk.permit(false, true);
+    until_v3(&rig, "listening only", |state| {
+        state
+            .blocked
+            .iter()
+            .any(|b| b.as_str() == "no_publish_grant")
+    })
+    .await;
+    let frames = rig.sdk.share_frames();
+    wait_for("the share's sound going on", || {
+        rig.sdk.share_frames() > frames + 3
+    })
+    .await;
+    assert_eq!(rig.sdk.share_track(), track);
+    assert_eq!(world.open(), 2);
+    assert!(!rig.sdk.calls().contains(&Call::ShareUnpublish));
+    rig.send(&v3("leave", 3, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
 /// A revoke followed at once by a re-grant, both read after they happened, still ends the
 /// share's sound: the change that said no is enough, whatever the permission says by then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

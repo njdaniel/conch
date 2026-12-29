@@ -347,7 +347,7 @@ export function NativeVoicePanel({
       else if (o.mark !== undefined) marks.set(o.principal, o.mark);
       if (o.camera) cameras.add(o.principal);
     }
-    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes: noVolumes, onVolume: null, moderate: null };
+    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes: noVolumes, onVolume: null, onMute: null, moderate: null };
   };
   const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, room: buildRoom() }));
   if (held.key !== `${String(viewer)}/${listKey}`) setHeld({ key: `${String(viewer)}/${listKey}`, room: buildRoom() });
