@@ -3146,8 +3146,8 @@ impl CaptureRig {
                 "deafened": false,
             }),
         );
-        rig.state("connected with capture on", |state| {
-            state.phase == VoiceControlPhase::Connected && state.capture.as_str() == "on"
+        rig.state("connected", |state| {
+            state.phase == VoiceControlPhase::Connected
         })
         .await;
         rig.wait_for_stream(0).await;
@@ -3297,6 +3297,64 @@ impl CaptureRig {
 
 const NO_FRAME_LIMIT: Duration = Duration::from_secs(5);
 const READ_TICK: Duration = Duration::from_millis(20);
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_microphone_keeps_its_first_frame_window_past_a_pending_retry() {
+    let mut rig = CaptureRig::start([MicRead::NoMicrophone]).await;
+    rig.unavailable().await;
+    rig.poll_for(Duration::from_millis(900)).await;
+    rig.read_as(MicRead::NotYet);
+    rig.poll_after(READ_TICK).await;
+
+    rig.poll_for(NO_FRAME_LIMIT - READ_TICK).await;
+    assert_eq!(rig.names(), [None], "the first stream gets its full window");
+    rig.unavailable().await;
+    rig.read_as(MicRead::Ready);
+    rig.poll_after(READ_TICK).await;
+    rig.capture_on().await;
+    assert_eq!(
+        rig.names(),
+        [None],
+        "the first frame came from the same stream"
+    );
+    assert!(rig.sdk.is_muted());
+    assert_eq!(rig.sdk.frames(), 0);
+    rig.leave(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn brief_microphone_recoveries_keep_the_retry_backoff() {
+    let mut rig = CaptureRig::start([MicRead::Ready]).await;
+    for wait in [1, 2] {
+        let opens = rig.names().len();
+        rig.poll_for(READ_TICK * 3).await;
+        rig.read_as(MicRead::NotYet);
+        rig.poll_after(READ_TICK).await;
+        rig.poll_for(NO_FRAME_LIMIT).await;
+        rig.unavailable().await;
+
+        rig.poll_for(Duration::from_millis(wait * 1000 - 100)).await;
+        assert_eq!(rig.names().len(), opens, "the retry waits {wait} seconds");
+        rig.poll_after(Duration::from_millis(100) + READ_TICK).await;
+        rig.capture_on().await;
+        assert_eq!(rig.names().len(), opens + 1, "only one retry was due");
+        assert!(rig.sdk.is_muted());
+    }
+    assert_eq!(rig.sdk.frames(), 0);
+    rig.leave(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn steady_microphone_capture_is_never_reopened() {
+    let mut rig = CaptureRig::start([MicRead::Ready]).await;
+    rig.poll_for(Duration::from_secs(15)).await;
+    rig.capture_on().await;
+    assert_eq!(rig.names(), [None]);
+    assert!(rig.events().iter().all(|event| !matches!(event,
+        VoiceControlEventV2::State(state) if state.capture.as_str() == "unavailable"
+    )));
+    rig.leave(2).await;
+}
 
 #[tokio::test(start_paused = true)]
 async fn not_yet_on_every_read_makes_the_first_microphone_unavailable() {
@@ -3497,6 +3555,8 @@ async fn stalled_switched_and_reopened_streams_get_a_full_window_and_recovery_re
     assert_eq!(state.talk_mode.as_str(), "open");
     assert_eq!(rig.sdk.frames(), 0);
 
+    // Each 20 ms tick delivers one 10 ms frame. Give the stream three seconds of audio.
+    rig.poll_for(Duration::from_secs(6)).await;
     rig.read_as(MicRead::NotYet);
     rig.poll_after(READ_TICK).await;
     rig.poll_for(NO_FRAME_LIMIT).await;
