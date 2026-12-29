@@ -1302,12 +1302,14 @@ describe('removing someone from voice', () => {
 
   it('offers it only where the viewer manages the channel voice is joined in, not the one on screen', async () => {
     await joinedInGeneralViewingOps(false);
-    expect(within(voice()).queryByRole('button', { name: 'Remove bea from voice' })).toBeNull();
+    expect(within(voice()).getByText('bea', { selector: '.who' })).toBeTruthy();
+    expect(within(voice()).queryByRole('button', { name: 'bea' })).toBeNull();
   });
 
   it('sends the removal, and asks the question, for the channel voice is joined in', async () => {
     vi.mocked(api.moderate).mockResolvedValue({ ok: true, value: null });
     await joinedInGeneralViewingOps(true);
+    fireEvent.click(within(voice()).getByRole('button', { name: 'bea' }));
     fireEvent.click(within(voice()).getByRole('button', { name: 'Remove bea from voice' }));
     expect(screen.getByText(/Remove bea from voice in #general now/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Remove from voice' }));

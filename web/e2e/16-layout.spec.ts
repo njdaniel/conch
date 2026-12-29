@@ -1960,8 +1960,9 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
   }
 });
 
-// A long publisher name and LIVE stay together while the moderation button
-// and camera tag can wrap within the chip (#2555).
+// A long publisher name and LIVE stay together in a moderator's roster, with
+// the camera under them (#2555), and neither adds a row (#2832). Remove from
+// voice is in the person's menu.
 for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.width === 320 || viewport.width === 360)) {
   test(`P2555 at ${size} the moderator can see the publisher name beside LIVE`, async ({ meet, secrets, world }) => {
     const tag = `p2555-${String(Date.now())}`;
@@ -1979,14 +1980,16 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     await signIn(page, world, moderator.token, moderator.name);
     await openChannel(page, channel);
     await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    const roster = voice.getByRole('list', { name: '4 in voice' });
+    const before = await boxOf(roster, `${size}: the roster`);
     presence.show(everyone, { id: publisher.id, camera: true });
 
-    const live = page.getByRole('region', { name: 'Voice', exact: true }).getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+    const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
     await live.scrollIntoViewIfNeeded();
-    const remove = live.getByRole('button', { name: `Remove ${publisher.name} from voice` });
     const camera = live.locator('.tag').filter({ hasText: 'camera' });
-    await expect(remove).toBeVisible();
     await expect(camera).toBeVisible();
+    expect(Math.abs((await boxOf(roster, `${size}: the roster`)).height - before.height), `${size}: LIVE and the camera add no row`).toBeLessThanOrEqual(0.5);
 
     const publisherName = live.locator('.who');
     const name = await boxOf(publisherName, `${size}: the publisher name`);
@@ -1999,11 +2002,15 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     const pill = await boxOf(badge, `${size}: the LIVE pill`);
     expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: LIVE is on the name's line`).toBeLessThanOrEqual(1);
     const nameRowBottom = Math.max(name.y + name.height, pill.y + pill.height);
-    const button = await boxOf(remove, `${size}: Remove from voice`);
     const tagBox = await boxOf(camera, `${size}: the camera tag`);
-    expect(button.y, `${size}: Remove from voice wraps below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
-    expect(tagBox.y, `${size}: the camera tag wraps below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
+    expect(tagBox.y, `${size}: the camera tag is below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
     await expectUncovered(page, badge, `${size}: the LIVE pill`);
+    // Not in voice, there is no volume to set: the menu is the removal alone.
+    await badge.tap();
+    const menu = voice.getByRole('group', { name: `${publisher.name} in voice`, exact: true });
+    await expect(menu.getByRole('button', { name: `Remove ${publisher.name} from voice`, exact: true })).toBeVisible();
+    await expect(menu.getByRole('slider')).toHaveCount(0);
+    await expectFits(page, `${size}: the publisher's menu`);
   });
 }
 

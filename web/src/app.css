@@ -4503,6 +4503,8 @@ dd > .identity-agent {
    is inside it, clear of the chip's edge and the name's own clipping. */
 .voice-roster .who[role='button'] {
   cursor: pointer;
+  /* A press that puts the text caret in it would drop its ellipsis (#2832). */
+  user-select: none;
 }
 
 .voice-roster .who[role='button']:focus-visible {
@@ -8369,28 +8371,43 @@ button.link {
      joining or leaving within four changes no row. Each chip is half the
      row; a name that fits is whole, and one that does not ends in an
      ellipsis, which RosterName makes a control that shows the whole name.
-     Chips with Remove from voice keep the wrapping layout above. */
-  .lobby.phone.view-voice .voice-who:has(> .voice-roster:not(.moderated)) {
-    flex-direction: column;
+     A moderator's roster is the same (#2832), with a hint on the count's
+     line; what they may do to a person is in the person's menu. */
+  .lobby.phone.view-voice .voice-bar .voice-who:has(> .voice-roster) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: stretch;
-    gap: var(--s1);
+    gap: 0 var(--s2);
+  }
+
+  .lobby.phone.view-voice .voice-who > .voice-who-hint {
+    margin: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--small);
+    line-height: 1.25rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* The count is a heading once presence lists the page and a plain line in
      the unseen roster held before (#2202): the same line either way. */
-  .lobby.phone.view-voice .voice-who:has(> .voice-roster:not(.moderated)) > .voice-count {
+  .lobby.phone.view-voice .voice-bar .voice-who:has(> .voice-roster) > .voice-count {
     line-height: 1.25rem;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) {
-    --voice-chip-height: calc(1.6rem + 0.3rem + 2px);
+  .lobby.phone.view-voice .voice-who > .voice-roster {
+    /* The drawn chip, and 4px above and below it that take a tap for it: the
+       space between two rows, and 44 px for a finger (#2832). */
+    --voice-chip-height: max(44px, calc(1.6rem + 0.3rem + 2px + 8px));
     display: grid;
-    flex: none;
+    grid-column: 1 / -1;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, var(--voice-chip-height));
     grid-auto-rows: var(--voice-chip-height);
-    gap: var(--s2);
+    gap: 0 var(--s2);
     align-content: start;
+    padding-block: 0;
   }
 
   /* A chip is a grid of its own: the avatar over both lines, then the
@@ -8401,7 +8418,7 @@ button.link {
      end, over the word line, so the two share the width (#2775). Both lines
      are centred on the avatar, and the word line has no height while it
      holds nothing, so a quiet name sits where the viewer's own does. */
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li {
+  .lobby.phone.view-voice .voice-who > .voice-roster li {
     box-sizing: border-box;
     display: grid;
     grid-template-columns: auto minmax(3ch, 1fr) repeat(4, auto);
@@ -8411,19 +8428,37 @@ button.link {
     min-width: 0;
     height: var(--voice-chip-height);
     overflow: hidden;
+    position: relative;
+    isolation: isolate;
+    padding-block: 0;
+    background: none;
+    border-width: 0;
+    border-radius: 0;
+  }
+
+  /* The chip as drawn, inside the area that takes the tap. */
+  .lobby.phone.view-voice .voice-who > .voice-roster li::before {
+    content: '';
+    position: absolute;
+    inset: 4px 0;
+    z-index: -1;
+    background: var(--raised);
+    border: 1px solid;
+    border-color: inherit;
+    border-radius: 999px;
   }
 
   /* The capped roster's chips past the third are shown again above (as
      flex); here they are chips like the rest. */
-  .lobby.phone.view-voice .voice-roster.capped:not(.moderated) li.beyond {
+  .lobby.phone.view-voice .voice-who > .voice-roster.capped li.beyond {
     display: grid;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.occupant, .occupant-name, .live-occupant, .live-name, .named) {
+  .lobby.phone.view-voice .voice-who > .voice-roster li :is(.occupant, .occupant-name, .live-occupant, .live-name, .named) {
     display: contents;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .face {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .face {
     grid-row: 1 / -1;
     grid-column: 1;
     margin-inline-end: 0.35rem;
@@ -8431,7 +8466,7 @@ button.link {
 
   /* Specific enough to win over the capped roster's restored names: the
      fourth person caps the roster, and that must change nothing here. */
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.named, .occupant-name, .live-name) > .who {
+  .lobby.phone.view-voice .voice-who > .voice-roster li :is(.named, .occupant-name, .live-name) > .who {
     display: block;
     grid-row: 2;
     grid-column: 2 / -1;
@@ -8443,11 +8478,11 @@ button.link {
     white-space: nowrap;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .live-name .who {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .live-name .who {
     grid-column: 2 / 3;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .live-badge {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .live-badge {
     grid-row: 2;
     grid-column: 3 / -1;
     align-self: center;
@@ -8458,46 +8493,46 @@ button.link {
     line-height: 0.95rem;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .flag-slot {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .flag-slot {
     grid-row: 3;
     grid-column: 2 / 4;
     justify-self: start;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .flag-slot:not(:has(.flag))::before,
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .flag-slot:not(:has(.flag))::after {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .flag-slot:not(:has(.flag))::before,
+  .lobby.phone.view-voice .voice-who > .voice-roster li .flag-slot:not(:has(.flag))::after {
     line-height: 0;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.agent-voice-mark, .tag-camera, .tag-speaker) {
+  .lobby.phone.view-voice .voice-who > .voice-roster li :is(.agent-voice-mark, .tag-camera, .tag-speaker) {
     grid-row: 3;
     margin-inline-start: 0.15rem;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .agent-voice-mark {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .agent-voice-mark {
     grid-column: 4;
   }
 
   /* The word line holds the agent mark at the size of the words beside it
      (#3245): at a badge's usual size the two lines outgrow the chip, and the
      name is cut at its top edge. */
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .agent-voice-mark .identity-mark {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .agent-voice-mark .identity-mark {
     padding-inline: 0.3rem;
     font-size: 0.625rem;
     line-height: 0.625rem;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .tag-camera {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .tag-camera {
     grid-column: 5;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .tag-speaker {
+  .lobby.phone.view-voice .voice-who > .voice-roster li .tag-speaker {
     grid-column: 6;
   }
 
   /* Camera and volume are icons here; their words are still read out. */
   /* The words have no size here (font-size 0), so only the icon shows. */
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.tag-camera, .tag-speaker) {
+  .lobby.phone.view-voice .voice-who > .voice-roster li :is(.tag-camera, .tag-speaker) {
     display: inline-flex;
     align-items: center;
     padding: 0 0.15rem;
@@ -8505,7 +8540,7 @@ button.link {
     line-height: 0;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.tag-camera, .tag-speaker) > .icon {
+  .lobby.phone.view-voice .voice-who > .voice-roster li :is(.tag-camera, .tag-speaker) > .icon {
     display: block;
     width: 0.625rem;
     height: 0.625rem;
@@ -8530,8 +8565,13 @@ button.link {
   /* While watching, keep the count and names on one row so the dock
      controls fit above the navigation. Swipe or focus the list to scroll. */
   .lobby.phone.view-voice > .dock .voice-who.scroll-roster {
+    display: flex;
     flex-flow: row nowrap;
     align-items: center;
+  }
+
+  .lobby.phone.view-voice > .dock .scroll-roster > .voice-who-hint {
+    display: none;
   }
 
   .lobby.phone.view-voice .scroll-roster > .voice-roster {
@@ -8555,9 +8595,58 @@ button.link {
     white-space: nowrap;
   }
 
-  .lobby.phone.view-voice .scroll-roster .voice-roster li > button {
+  /* A person's menu in a moderator's roster (#2832): a sheet over the page,
+     on the phone's navigation, so opening it moves nothing. The person's own
+     controls come first; Remove from voice is apart from them, on a row of
+     its own at the end, where the confirmation then has Cancel. */
+  .lobby.phone.view-voice .voice-person-sheet {
+    position: fixed;
+    right: 0;
+    bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+    left: 0;
+    z-index: 20;
+    display: grid;
+    gap: var(--s3);
+    box-sizing: border-box;
+    max-height: calc(100vh - var(--phone-nav-button-height) - env(safe-area-inset-bottom) - var(--s3));
+    max-height: calc(100dvh - var(--phone-nav-button-height) - env(safe-area-inset-bottom) - var(--s3));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--s3);
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 0.5rem 0.5rem 0 0;
+    box-shadow: 0 -4px 16px rgb(0 0 0 / 0.25);
+  }
+
+  .voice-person-sheet-name {
+    min-width: 0;
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .voice-person-sheet .voice-options-head > button {
     flex: none;
-    min-height: 44px;
+  }
+
+  .voice-person-sheet > .voice-volumes {
+    padding-block: var(--s2);
+    border-block: 1px solid var(--border);
+  }
+
+  .voice-person-sheet button {
+    min-height: max(44px, 2.75rem);
+  }
+
+  .voice-person-sheet > .member-confirm > p {
+    margin: 0 0 var(--s3);
+  }
+
+  .voice-person-sheet .actions {
+    flex-direction: column;
+    flex-wrap: nowrap;
   }
 
   .lobby.phone.view-voice .voice-controls {

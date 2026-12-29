@@ -3,7 +3,7 @@
 // action, and the channel voice is in is a way back to it while another is on
 // screen. Driven by a fake VoiceControl: no SDK, no network, no device.
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelList } from '../ChannelList';
 import { BlocksProvider, type Blocks } from '../blocks';
 import type { ChannelV0 } from '../schema/channel';
@@ -690,17 +690,14 @@ describe('the strip in voice', () => {
     const other: Occupant = { principal: 7, transmitting: false, camera: false, sharing: false, sharingAudio: false, joinedAt: '2026-10-18T00:00:00Z' };
     const own: Occupant = { ...other, principal: 3 };
 
-    it('carries the moderation button when the viewer may moderate, hidden and inert', () => {
-      const chip = drawn([], true).querySelector('li.reserved');
+    // The same for a moderator (#2832): what they may do is in a menu, so
+    // their standing arriving after the join changes no chip.
+    it.each([[true], [false]])('is the name alone, hidden and inert, for a moderator: %s', (mayModerate) => {
+      const chip = drawn([], mayModerate).querySelector('li.reserved');
       expect(chip?.getAttribute('aria-hidden')).toBe('true');
       expect(chip?.hasAttribute('inert')).toBe(true);
-      expect(chip?.textContent).toBe('AnaRemove from voice');
-      expect(chip?.querySelector('button')?.tabIndex).toBe(-1);
-      expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull();
-    });
-
-    it('has no button for a viewer who may not moderate', () => {
-      expect(drawn([], false).querySelector('li.reserved button')).toBeNull();
+      expect(chip?.textContent).toBe('Ana');
+      expect(chip?.querySelector('button, [role="button"]')).toBeNull();
     });
 
     // The held chip takes the slot the real one will sort into (by principal).
@@ -718,7 +715,7 @@ describe('the strip in voice', () => {
       const container = drawn([other, own], true);
       expect(container.querySelectorAll('li.reserved')).toHaveLength(0);
       expect(container.querySelectorAll('li')).toHaveLength(2);
-      expect(screen.getByRole('button', { name: 'Remove Ana from voice' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Ana' })).toBeTruthy();
     });
   });
 
@@ -763,10 +760,10 @@ describe('the strip in voice', () => {
       }
     });
 
-    it('opens from the name, Enter or a tap anywhere on the chip but its buttons', () => {
+    it('opens from the name, Enter or a tap anywhere on the chip', () => {
       const restore = clip();
       try {
-        render(roster(new Set(), true));
+        render(roster(new Set()));
         const name = screen.getByRole('button', { name: 'Bartholomew' });
         const chip = name.closest('li');
         if (chip === null) throw new Error('no chip');
@@ -782,8 +779,6 @@ describe('the strip in voice', () => {
         fireEvent.click(avatar);
         expect(show).toHaveBeenCalledTimes(3);
         expect(show).toHaveBeenCalledWith({ source: name });
-        fireEvent.click(within(chip).getByRole('button', { name: 'Remove Bartholomew from voice' }));
-        expect(show).toHaveBeenCalledTimes(3);
       } finally {
         restore();
       }
@@ -852,6 +847,137 @@ describe('the strip in voice', () => {
       fireEvent.blur(name);
       expect(name.hasAttribute('tabindex')).toBe(false);
       expect(name.hasAttribute('role')).toBe(false);
+    });
+  });
+
+  // Issue #2832: a moderator's roster is the list everyone sees, so nothing
+  // moves when it or their standing changes. A person's name is a button that
+  // opens their menu, which has Remove from voice.
+  describe('a person\'s menu in a moderator\'s roster', () => {
+    const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'Ana' } as Person], [7, { name: 'Bartholomew' } as Person], [9, { name: 'Cleo' } as Person]]);
+    const occupant = (principal: number): Occupant => ({ principal, transmitting: false, camera: false, sharing: false, sharingAudio: false, joinedAt: '2026-10-18T00:00:00Z' });
+    const onVolume = vi.fn();
+    const onMute = vi.fn();
+    const roster = ({ ids = [3, 7, 9], mayModerate = true, inVoice: joinedHere = true, channel = 'c' } = {}) => (
+      <Roster channel={channel} mayModerate={mayModerate} roster={ids.map(occupant)} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set()} volumes={new Map()} onVolume={joinedHere ? onVolume : undefined} onMute={joinedHere ? onMute : undefined} />
+    );
+    const nameOfPerson = (name: string) => screen.getByRole('button', { name });
+    const menuFor = (name: string) => screen.getByRole('group', { name: `${name} in voice` });
+    beforeEach(() => { onVolume.mockClear(); onMute.mockClear(); });
+
+    it('has the list everyone sees, and says a person has options', () => {
+      const shape = (mayModerate: boolean) => {
+        const { container } = render(roster({ mayModerate }));
+        const list = Array.from(container.querySelectorAll('ul, ul *')).map((el) => `${el.tagName}.${el.className}`);
+        const hint = container.querySelector('.voice-who-hint')?.textContent;
+        cleanup();
+        return { list, hint };
+      };
+      const moderator = shape(true);
+      const member = shape(false);
+      expect(moderator.list).toEqual(member.list);
+      expect(moderator.hint).toBe('Tap a person for options');
+      expect(member.hint).toBeUndefined();
+    });
+
+    it('opens from the name, a tap on the chip, Enter or Space, and closes from it, Escape, Close or a press outside', () => {
+      render(roster());
+      const name = nameOfPerson('Bartholomew');
+      const avatar = name.closest('li')?.querySelector('.avatar');
+      if (avatar == null) throw new Error('no avatar');
+      const closed = () => {
+        expect(screen.queryByRole('group')).toBeNull();
+        expect(name.getAttribute('aria-expanded')).toBe('false');
+      };
+      closed();
+      const ways: (readonly [() => void, () => void])[] = [
+        [() => { fireEvent.click(name); }, () => { fireEvent.click(name); }],
+        [() => { fireEvent.click(avatar); }, () => { fireEvent.pointerDown(avatar); fireEvent.click(avatar); }],
+        [() => { fireEvent.keyDown(name, { key: 'Enter' }); }, () => { fireEvent.keyDown(document.activeElement ?? name, { key: 'Escape' }); }],
+        [() => { fireEvent.keyDown(name, { key: ' ' }); }, () => { fireEvent.click(within(menuFor('Bartholomew')).getByRole('button', { name: 'Close' })); }],
+      ];
+      for (const [open, close] of ways) {
+        open();
+        expect(name.getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(within(menuFor('Bartholomew')).getByRole('button', { name: 'Close' }));
+        close();
+        closed();
+        expect(document.activeElement).toBe(name);
+      }
+      fireEvent.click(name);
+      fireEvent.pointerDown(document.body);
+      closed();
+      // A held key opens it once.
+      fireEvent.keyDown(name, { key: 'Enter' });
+      fireEvent.keyDown(name, { key: 'Enter', repeat: true });
+      expect(menuFor('Bartholomew')).toBeTruthy();
+    });
+
+    it('holds the volume and Mute for me, then Remove from voice, named for its person', () => {
+      render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      const menu = menuFor('Bartholomew');
+      expect(within(menu).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Close', 'Mute Bartholomew for you', 'Remove Bartholomew from voice']);
+      fireEvent.change(within(menu).getByRole('slider', { name: 'Volume of Bartholomew' }), { target: { value: '40' } });
+      expect(onVolume).toHaveBeenCalledWith(7, 0.4);
+      fireEvent.click(within(menu).getByRole('button', { name: 'Mute Bartholomew for you' }));
+      expect(onMute).toHaveBeenCalledWith(7, true);
+    });
+
+    it.each([
+      ['the viewer\'s own', 'Ana', true],
+      ['anyone\'s, while this page is not in voice', 'Cleo', false],
+    ])('holds Remove from voice alone: %s', (_what, name, joinedHere) => {
+      render(roster({ inVoice: joinedHere }));
+      fireEvent.click(nameOfPerson(name));
+      expect(within(menuFor(name)).queryByRole('slider')).toBeNull();
+      expect(within(menuFor(name)).getByRole('button', { name: `Remove ${name} from voice` })).toBeTruthy();
+    });
+
+    it('asks before it removes, with focus on Cancel, which goes back to the name; a press outside leaves the question', () => {
+      render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Bartholomew from voice' }));
+      const question = screen.getByRole('group', { name: 'Confirm moderation' });
+      expect(question.textContent).toContain('Remove Bartholomew from voice in #c now.');
+      expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Cancel' }));
+      fireEvent.pointerDown(document.body);
+      expect(screen.getByRole('group', { name: 'Confirm moderation' })).toBe(question);
+      fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(nameOfPerson('Bartholomew'));
+    });
+
+    it('closes when its person leaves, giving its focus to a name still there', () => {
+      const { rerender } = render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      rerender(roster({ ids: [3, 9] }));
+      expect(screen.queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(nameOfPerson('Ana'));
+    });
+
+    it('drops the question when the roster becomes another channel\'s', () => {
+      const { rerender } = render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Bartholomew from voice' }));
+      rerender(roster({ channel: 'd' }));
+      expect(screen.queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(nameOfPerson('Bartholomew'));
+    });
+
+    it('keeps the name and its focus when the standing arrives late, and closes when it goes', () => {
+      const { rerender, container } = render(roster({ mayModerate: false }));
+      const chips = container.querySelector('ul');
+      const name = within(container).getByText('Bartholomew');
+      expect(screen.queryByRole('button')).toBeNull();
+      rerender(roster());
+      expect(container.querySelector('ul')).toBe(chips);
+      expect(nameOfPerson('Bartholomew')).toBe(name);
+      fireEvent.click(name);
+      rerender(roster({ mayModerate: false }));
+      expect(screen.queryByRole('group')).toBeNull();
+      rerender(roster());
+      expect(screen.queryByRole('group')).toBeNull();
     });
   });
 
@@ -1256,8 +1382,8 @@ describe('what is sent, as the strip says it', () => {
       }
     });
 
-    it('reads out "(sending)" after the name and the button, as the pill did', () => {
-      expect(chipOf(true, new Set(), true).textContent).toBe('BartholomewRemove from voice (sending)');
+    it('reads out "(sending)" after the name, as the pill did', () => {
+      expect(chipOf(true, new Set(), true).textContent).toBe('Bartholomew (sending)');
     });
   });
 
