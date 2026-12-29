@@ -6,14 +6,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server"
+	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch rooms …` (issues #3234 and #3236) against a server that answers as conchd does:
+// `conch rooms …` (issues #3234 to #3237) against a server that answers as conchd does:
 // what each command sends, and what it prints.
 func TestRoomsCommands(t *testing.T) {
 	var asked []string
@@ -46,6 +50,10 @@ func TestRoomsCommands(t *testing.T) {
 			answer = schema.ListChannelBansResponseV1{Bans: []schema.ChannelBanV1{{PrincipalID: 9, Name: "mal", CreatedBy: 2, CreatedAt: schema.NewTimestamp(time.Unix(0, 0).UTC())}}}
 		case "PUT /v1/channels/den/members/9", "DELETE /v1/channels/den/members/9", "PUT /v1/channels/den/bans/9", "DELETE /v1/channels/den/bans/9":
 			asked = append(asked, r.Method+" "+r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "PUT /v1/temporary-rooms/7/owner", "PUT /v1/temporary-rooms/12/owner":
+			asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case "DELETE /v1/temporary-rooms/7", "DELETE /v1/temporary-rooms/12":
@@ -89,6 +97,9 @@ func TestRoomsCommands(t *testing.T) {
 		{name: "close it to others", args: []string{"access", "den", "invite-only"}, sent: `PUT /v1/temporary-rooms/7 {"access":"invite_only"}`, want: changed},
 		{name: "join a room not in the list", args: []string{"join", "attic"}, line: "it is invite-only: its owner must add you"},
 		{name: "add to a room the caller is not in", args: []string{"add", "attic", "9"}, line: "no such temporary room, or you are not in it"},
+		{name: "pass it on by name", args: []string{"owner", "den", "9"}, sent: `PUT /v1/temporary-rooms/7/owner {"principal_id":9}`, want: "principal 9 owns room den\n"},
+		{name: "pass it on by id", args: []string{"owner", "12", "9"}, sent: `PUT /v1/temporary-rooms/12/owner {"principal_id":9}`, want: "principal 9 owns room 12\n"},
+		{name: "pass on a room not in the list", args: []string{"owner", "attic", "9"}, line: "is named by its id"},
 		{name: "end by name", args: []string{"end", "den"}, sent: `DELETE /v1/temporary-rooms/7 `, want: "ended room den\n"},
 		{name: "end by id", args: []string{"end", "12"}, sent: `DELETE /v1/temporary-rooms/12 `, want: "ended room 12\n"},
 		{name: "end a room not in the list", args: []string{"end", "attic"}, line: "is ended by its id"},
@@ -140,6 +151,8 @@ func TestRoomsUsage(t *testing.T) {
 		{"a capacity of none", []string{"create", "a", "--capacity", "0"}, "capacity"},
 		{"no person", []string{"add", "den"}, "expected <room> <principal-id>"},
 		{"a person by name", []string{"ban", "den", "mal"}, "must be a positive integer"},
+		{"nobody to own it", []string{"owner", "den"}, "expected <room> <principal-id>"},
+		{"an owner by name", []string{"owner", "den", "ada"}, "must be a positive integer"},
 		{"no access", []string{"access", "den"}, "expected <room> <member-visible|invite-only>"},
 		{"another access", []string{"access", "den", "public"}, "expected member-visible or invite-only"},
 		{"json where there is none", []string{"add", "den", "9", "--json"}, "json"},
@@ -159,14 +172,110 @@ func TestRoomsUsage(t *testing.T) {
 	}
 }
 
-// TestRoomsAgainstConchd: the real server's refusals in the commands' words. It
-// makes no room yet (temporaryRoomCreationReady in internal/server), so the
-// creation is refused with everything else in place.
-func TestRoomsAgainstConchd(t *testing.T) {
+// TestRoomsWithoutLiveKit: a server without voice starts no room, and the
+// command says why.
+func TestRoomsWithoutLiveKit(t *testing.T) {
 	e := newAdminEnv(t)
 	for _, args := range [][]string{{"channel", "create", "hall"}, {"channel", "settings", "hall", "--public", "--lobby", "on"}, {"temporary-rooms", "settings", "--enable"}} {
 		if _, _, err := e.admin(t, e.operatorToken, "", args...); err != nil {
 			t.Fatal(err)
+		}
+	}
+	stdout, _, err := e.cli(t, e.operatorToken, "rooms", "create", "hall")
+	if !IsServerCode(err, schema.ErrorCodeVoiceNotConfigured) || !strings.Contains(err.Error(), "voice is not configured on this server, and a temporary room needs it") || stdout != "" {
+		t.Errorf("create = %q, %v", stdout, err)
+	}
+}
+
+// newVoiceAdminEnv is newAdminEnv on a server with a LiveKit that has nobody in
+// any room.
+func newVoiceAdminEnv(t *testing.T) *adminEnv {
+	t.Helper()
+	lk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(lk.Close)
+	voice, err := livekit.ParseConfig("wss://livekit.example.test", lk.URL, "key", strings.Repeat("s", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newAdminEnvWith(t, server.Config{LiveKit: voice})
+}
+
+// TestCloseEveryRoom: what the manual says to do before going back to an older
+// conchd. The list shows an operator the open rooms, somebody else's
+// invite-only one too, and switching the feature off ends them all.
+func TestCloseEveryRoom(t *testing.T) {
+	e := newVoiceAdminEnv(t)
+	for _, args := range [][]string{{"channel", "create", "hall"}, {"channel", "settings", "hall", "--public", "--lobby", "on"}, {"temporary-rooms", "settings", "--enable"},
+		{"permissions", "set", "create_temporary_rooms", "--members", "on"}, {"member", "add", "hall", strconv.FormatInt(e.memberID, 10)}} {
+		if _, _, err := e.admin(t, e.operatorToken, "", args...); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	for tok, args := range map[string][]string{e.memberToken: {"rooms", "create", "hall", "--name", "den", "--invite-only"}, e.operatorToken: {"rooms", "create", "hall", "--name", "loft"}} {
+		if _, _, err := e.cli(t, tok, args...); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	open := func() []string {
+		t.Helper()
+		stdout, _, err := e.cli(t, e.operatorToken, "channels", "list", "--all", "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list schema.ChannelDirectoryResponseV1
+		if err := json.Unmarshal([]byte(stdout), &list); err != nil {
+			t.Fatalf("%v in %q", err, stdout)
+		}
+		names := []string{}
+		for _, ch := range list.Channels {
+			if ch.Temporary && ch.ArchivedAt == nil {
+				names = append(names, ch.Name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	if got := open(); !slices.Equal(got, []string{"den", "loft"}) {
+		t.Fatalf("open rooms = %q", got)
+	}
+	if _, _, err := e.admin(t, e.operatorToken, "", "temporary-rooms", "settings", "--disable"); err != nil {
+		t.Fatal(err)
+	}
+	if got := open(); len(got) != 0 {
+		t.Errorf("open rooms after --disable = %q", got)
+	}
+}
+
+// TestRoomsAgainstConchd: the commands on the real server, first with the
+// feature off, then on: a room is made, changed and ended, and the server's
+// refusals are said in the commands' words. Its LiveKit has nobody in any room,
+// so nobody can be made a room's owner.
+func TestRoomsAgainstConchd(t *testing.T) {
+	e := newVoiceAdminEnv(t)
+	for _, args := range [][]string{{"channel", "create", "hall"}, {"channel", "settings", "hall", "--public", "--lobby", "on"}} {
+		if _, _, err := e.admin(t, e.operatorToken, "", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := e.cli(t, e.operatorToken, "rooms", "create", "hall"); !IsServerCode(err, schema.ErrorCodeTemporaryRoomsOff) || !strings.Contains(err.Error(), "temporary rooms are off on this server") {
+		t.Errorf("create with the feature off = %v", err)
+	}
+	if _, _, err := e.admin(t, e.operatorToken, "", "temporary-rooms", "settings", "--enable"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"rooms", "create", "hall", "--name", "den", "--capacity", "3"}, "started room den (id "},
+		{[]string{"rooms", "set", "den", "--name", "loft"}, "room loft (id "},
+		{[]string{"rooms", "access", "loft", "invite-only"}, "invite only, up to 3 people"},
+	} {
+		if stdout, _, err := e.cli(t, e.operatorToken, step.args...); err != nil || !strings.Contains(stdout, step.says) {
+			t.Fatalf("%q = %q, %v; want %q", step.args, stdout, err, step.says)
 		}
 	}
 	for _, tt := range []struct {
@@ -175,7 +284,9 @@ func TestRoomsAgainstConchd(t *testing.T) {
 		code string
 		line string
 	}{
-		{"create", []string{"rooms", "create", "hall"}, schema.ErrorCodeTemporaryRoomsOff, "its version cannot make them yet"},
+		{"a second room", []string{"rooms", "create", "hall"}, schema.ErrorCodeTemporaryRoomQuota, "how many you own at once"},
+		{"an owner nobody sees in the room", []string{"rooms", "owner", "loft", "2"}, schema.ErrorCodeTemporaryRoomNotAllowed, "this person cannot own the room now"},
+		{"an owner of a channel that is no room", []string{"rooms", "owner", "hall", "2"}, "channel_not_found", "no such temporary room"},
 		{"join a channel that is no room", []string{"rooms", "join", "hall"}, "channel_not_found", "no such temporary room"},
 		{"end a channel that is no room", []string{"rooms", "end", "hall"}, "channel_not_found", "no such temporary room"},
 		{"read a channel that is no room", []string{"rooms", "messages", "1"}, "channel_not_found", "no such temporary room"},
@@ -187,5 +298,8 @@ func TestRoomsAgainstConchd(t *testing.T) {
 				t.Errorf("err = %v, stdout %q; want the server's %s in the words %q", err, stdout, tt.code, tt.line)
 			}
 		})
+	}
+	if stdout, _, err := e.cli(t, e.operatorToken, "rooms", "end", "loft"); err != nil || stdout != "ended room loft\n" {
+		t.Errorf("end = %q, %v", stdout, err)
 	}
 }

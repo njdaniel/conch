@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,34 +8,31 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/e2e/internal/lkit"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// The temporary-room rows (Permissions V2 B3, issues #3234 to #3236; design 03
+// The temporary-room rows (Permissions V2 B3, issues #3234 to #3237; design 03
 // §6.3 to §6.5):
 // what the owner of a room is refused on the lobby, on another lobby, on a
 // permanent channel, on somebody else's room, on the community, and on the
 // people in their own room who stand above them. And who gets into a room
 // (B3f, issue #3235; §6.4): what an outsider is told of an invite-only room,
-// before and after a switch, and what a ban reaches.
+// before and after a switch, and what a ban reaches. And who owns one next
+// (B3h, issue #3237; §6.5), with a LiveKit and people who talk and go.
 //
 // The world: hall, a lobby that mara manages; annex, a second lobby; yard, a
 // permanent channel; rook, who owns den (invite-only), and wren, who owns loft
 // (anyone may join). rook is a plain member of everything but den. The server's
 // owner is in den and loft.
 //
-// The server makes no room yet: every creation over the API is refused, which
-// is the first row. So the two rooms are made beside the running server, with
-// the store's own CreateTemporaryRoom and the server's settings (seed.go says
-// why that is allowed); everything after that goes through the API. The issue
-// that turns creation on makes them over the API instead.
+// Everything goes through the API.
 
 // roomsWorld is the world above.
 type roomsWorld struct {
 	hall, annex, yard          string
 	hallID, annexID, yardID    int64
-	den, loft                  store.Channel
+	den, loft                  schema.ChannelV0
 	rook, wren, mara, stranger *member
 	owner                      int64
 }
@@ -91,23 +87,34 @@ func (w *world) buildRoomsWorld() (*roomsWorld, error) {
 	return rw, w.op.call(http.MethodPut, "/v1/channels/"+rw.hall+"/members/"+itoa(rw.mara.id), schema.PutChannelMemberRequestV1{Manages: ptr(true)}, nil)
 }
 
-// seedRooms makes den and loft beside the running server.
-func (w *world) seedRooms(rw *roomsWorld) error {
-	return w.underStore(func(ctx context.Context, st *store.Store) error {
-		var err error
-		if rw.den, err = st.CreateTemporaryRoom(ctx, rw.rook.id, rw.hall, schema.CreateTemporaryRoomRequestV1{Access: schema.TemporaryRoomInviteOnly}, time.Now()); err != nil {
-			return fmt.Errorf("rook's room: %w", err)
+// startRooms makes den and loft and lets in who is in them.
+func (w *world) startRooms(rw *roomsWorld) error {
+	for _, r := range []struct {
+		m    *member
+		req  schema.CreateTemporaryRoomRequestV1
+		room *schema.ChannelV0
+	}{{rw.rook, schema.CreateTemporaryRoomRequestV1{Access: schema.TemporaryRoomInviteOnly}, &rw.den}, {rw.wren, schema.CreateTemporaryRoomRequestV1{}, &rw.loft}} {
+		var made schema.CreateChannelResponseV1
+		if err := r.m.api.call(http.MethodPost, "/v1/channels/"+url.PathEscape(rw.hall)+"/temporary-rooms", r.req, &made); err != nil {
+			return fmt.Errorf("%s's room: %w", r.m.name, err)
 		}
-		if rw.loft, err = st.CreateTemporaryRoom(ctx, rw.wren.id, rw.hall, schema.CreateTemporaryRoomRequestV1{}, time.Now()); err != nil {
-			return fmt.Errorf("wren's room: %w", err)
+		if !made.Channel.Temporary || made.Channel.RoomOwnerID != r.m.id {
+			return fmt.Errorf("%s's room is %+v", r.m.name, made.Channel)
 		}
-		for _, m := range []struct{ channel, id int64 }{{rw.den.ID, rw.owner}, {rw.den.ID, rw.wren.id}, {rw.loft.ID, rw.owner}, {rw.loft.ID, rw.rook.id}} {
-			if _, err := st.AddChannelMember(ctx, "system", m.channel, m.id, 0); err != nil {
-				return err
-			}
+		*r.room = made.Channel
+	}
+	own := schema.PutChannelMemberRequestV1{ConfirmOperatorStanding: true}
+	for _, m := range []struct {
+		as   api
+		room schema.ChannelV0
+		id   int64
+		body any
+	}{{w.op, rw.den, rw.owner, own}, {rw.rook.api, rw.den, rw.wren.id, nil}, {w.op, rw.loft, rw.owner, own}, {rw.wren.api, rw.loft, rw.rook.id, nil}} {
+		if err := m.as.call(http.MethodPut, "/v1/channels/"+url.PathEscape(m.room.Name)+"/members/"+itoa(m.id), m.body, nil); err != nil {
+			return fmt.Errorf("let %d into %s: %w", m.id, m.room.Name, err)
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // roomRow is one request of rook's and the refusal it gets.
@@ -137,6 +144,9 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		{"stops the owner's voice in their room", http.MethodDelete, byName(rw.den.Name) + "/voice/participants/" + owner, nil, 403, forbidden},
 		{"lets a member of their room decide", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
 		{"makes a member of their room a manager", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{Manages: &yes}, 403, forbidden},
+		// They do not say who owns it next, nor who owns another.
+		{"gives their room away", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.den.ID) + "/owner", schema.PutTemporaryRoomOwnerRequestV1{PrincipalID: rw.wren.id}, 403, forbidden},
+		{"makes themselves the owner of another room", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.loft.ID) + "/owner", schema.PutTemporaryRoomOwnerRequestV1{PrincipalID: rw.rook.id}, 403, forbidden},
 		// Somebody else's room.
 		{"changes another room", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))}, 403, forbidden},
 		{"ends another room", http.MethodDelete, "/v1/temporary-rooms/" + itoa(rw.loft.ID), nil, 403, forbidden},
@@ -167,25 +177,128 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 	return rows
 }
 
+// talk puts m in room's voice and returns LiveKit's name of the room and the
+// participant, whom LiveKit lists by then.
+func (w *world) talk(m *member, room schema.ChannelV0) (string, *lkit.Headless, error) {
+	s, err := w.session(m, url.PathEscape(room.Name))
+	if err != nil {
+		return "", nil, err
+	}
+	voice := s.Rooms[0].Room
+	hl, err := w.h.kit.StartHeadless(w.lk.lkBin, w.lk.ogg, w.lk.hostPort(), s.Rooms[0].Token)
+	if err != nil {
+		return "", nil, err
+	}
+	return voice, hl, waitFor("LiveKit to list "+m.name+" in "+room.Name, 60*time.Second, func() (bool, string) {
+		ok, _, saw := w.lk.has(voice, m.id)
+		return ok, saw
+	})
+}
+
 // joinDen puts rook and wren in den's voice and returns LiveKit's name of it.
-func (w *world) joinDen(rw *roomsWorld) (room string, err error) {
+func (w *world) joinDen(rw *roomsWorld) (voice string, err error) {
 	for _, m := range []*member{rw.rook, rw.wren} {
-		s, err := w.session(m, url.PathEscape(rw.den.Name))
-		if err != nil {
-			return "", err
-		}
-		room = s.Rooms[0].Room
-		if _, err := w.h.kit.StartHeadless(w.lk.lkBin, w.lk.ogg, w.lk.hostPort(), s.Rooms[0].Token); err != nil {
-			return "", err
-		}
-		if err := waitFor("LiveKit to list "+m.name+" in den", 60*time.Second, func() (bool, string) {
-			ok, _, saw := w.lk.has(room, m.id)
-			return ok, saw
-		}); err != nil {
+		if voice, _, err = w.talk(m, rw.den); err != nil {
 			return "", err
 		}
 	}
-	return room, nil
+	return voice, nil
+}
+
+// loftIs checks that loft is principal want's, 0 for nobody's, as the server's
+// owner, who is in it, sees it.
+func (w *world) loftIs(rw *roomsWorld, when string, want int64) error {
+	var list schema.ListChannelsResponse
+	if err := w.op.call(http.MethodGet, "/v1/channels", nil, &list); err != nil {
+		return err
+	}
+	for _, ch := range list.Channels {
+		if ch.ID != rw.loft.ID {
+			continue
+		}
+		if ch.RoomOwnerID != want {
+			return fmt.Errorf("%s: loft is %d's, want %d's", when, ch.RoomOwnerID, want)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s: loft is not among the channels of the server's owner", when)
+}
+
+// ownershipRows is who owns loft after wren, against a real LiveKit (issue
+// #3237): wren, pia and quinn talk in it, in that order, and wren's client is
+// killed. After the grace period loft is pia's, and it stays hers when wren is
+// back. A ban from the lobby takes it from pia at once and gives it to quinn.
+func (w *world) ownershipRows(rw *roomsWorld) error {
+	const grace = 3 * time.Second
+	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{GraceSeconds: ptr(int64(grace / time.Second))}, nil); err != nil {
+		return err
+	}
+	people := []*member{rw.wren}
+	for _, label := range []string{"pia", "quinn"} {
+		m, err := w.newPerson(rw.hall+"-"+label, rw.hall)
+		if err != nil {
+			return err
+		}
+		if err := m.api.call(http.MethodPost, "/v1/temporary-rooms/"+itoa(rw.loft.ID)+"/join", nil, nil); err != nil {
+			return fmt.Errorf("%s joins loft: %w", label, err)
+		}
+		people = append(people, m)
+	}
+	wren, pia, quinn := people[0], people[1], people[2]
+	var owners *lkit.Headless
+	voice := ""
+	for _, m := range people {
+		at, hl, err := w.talk(m, rw.loft)
+		if err != nil {
+			return err
+		}
+		if voice = at; m == wren {
+			owners = hl
+		}
+		// LiveKit's join times have whole seconds in some of its answers.
+		time.Sleep(1100 * time.Millisecond)
+	}
+	if err := w.loftIs(rw, "while its owner talks", wren.id); err != nil {
+		return err
+	}
+	owners.Stop()
+	left := time.Now()
+	if err := waitFor("LiveKit to let wren go", 60*time.Second, func() (bool, string) { return w.lk.gone(voice, wren.id) }); err != nil {
+		return err
+	}
+	if err := waitFor("loft to be passed on", 45*time.Second, func() (bool, string) {
+		err := w.loftIs(rw, "with its owner's client killed", pia.id)
+		return err == nil, fmt.Sprint(err)
+	}); err != nil {
+		return err
+	}
+	took := time.Since(left)
+	if took < grace {
+		return fmt.Errorf("loft was passed on %s after its owner's client was killed; the grace period is %s", took, grace)
+	}
+	// Back, wren is an ordinary participant, and is refused an owner's act.
+	if _, _, err := w.talk(wren, rw.loft); err != nil {
+		return err
+	}
+	time.Sleep(2 * grace)
+	if err := w.loftIs(rw, "with its first owner back", pia.id); err != nil {
+		return err
+	}
+	status, body, err := wren.api.do(http.MethodPut, "/v1/temporary-rooms/"+itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(9))})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusForbidden {
+		return fmt.Errorf("a former owner changes the room = %d %s, want 403", status, body)
+	}
+	if err := w.op.call(http.MethodPut, "/v1/channels/"+url.PathEscape(rw.hall)+"/bans/"+itoa(pia.id), nil, nil); err != nil {
+		return err
+	}
+	if err := w.loftIs(rw, "at once, with its owner banned from the lobby", quinn.id); err != nil {
+		return err
+	}
+	w.h.say("ok   a temporary room whose owner's client died while two others talked: %s after that it was the one's who joined first (grace period %s), it did not go back when the owner did, and a ban from the lobby passed it on at once", took.Round(100*time.Millisecond), grace)
+	return nil
 }
 
 // temporaryRoomPhase runs the rows and answers how many there were.
@@ -197,9 +310,6 @@ func (w *world) temporaryRoomPhase() (int, error) {
 	var doc schema.PermissionsResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/permissions", nil, &doc); err != nil {
 		return 0, err
-	}
-	if err := w.setCells(schema.PermissionRoleMember, true, schema.PermCreateTemporaryRooms); err != nil {
-		return 0, fmt.Errorf("let members start rooms: %w", err)
 	}
 	n := 0
 	refused := func(m *member, r roomRow) error {
@@ -214,17 +324,33 @@ func (w *world) temporaryRoomPhase() (int, error) {
 		}
 		return nil
 	}
-	// No creation is served in this version, for the server's owner either.
-	create := roomRow{"starts a room", http.MethodPost, "/v1/channels/" + rw.hall + "/temporary-rooms", schema.CreateTemporaryRoomRequestV1{}, 409, schema.ErrorCodeTemporaryRoomsOff}
+	// The member's cell is off by default.
+	create := roomRow{"a member without create_temporary_rooms starts a room", http.MethodPost, "/v1/channels/" + rw.hall + "/temporary-rooms", schema.CreateTemporaryRoomRequestV1{}, 403, schema.ErrorCodePermissionDenied}
 	if err := refused(rw.rook, create); err != nil {
 		return n, err
 	}
-	if err := refused(&member{name: "the owner", api: w.op}, create); err != nil {
-		return n, err
+	if err := w.setCells(schema.PermissionRoleMember, true, schema.PermCreateTemporaryRooms); err != nil {
+		return n, fmt.Errorf("let members start rooms: %w", err)
 	}
-	if err := w.seedRooms(rw); err != nil {
-		return n, fmt.Errorf("make the rooms beside the server: %w", err)
+	if w.lk == nil {
+		// Without LiveKit there is no room to try the rest on.
+		create.what, create.status, create.code = "starts a room on a server without voice", http.StatusServiceUnavailable, schema.ErrorCodeVoiceNotConfigured
+		if err := refused(rw.rook, create); err != nil {
+			return n, err
+		}
+		w.h.say("     skipped, no LiveKit in this run: the temporary rooms, which a server without voice does not start")
+		if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(false)}, nil); err != nil {
+			return n, err
+		}
+		if err := w.setCells(schema.PermissionRoleMember, false, schema.PermCreateTemporaryRooms); err != nil {
+			return n, err
+		}
+		return n, w.setRoomCell(doc)
 	}
+	if err := w.startRooms(rw); err != nil {
+		return n, fmt.Errorf("start the rooms: %w", err)
+	}
+	n += 6
 
 	// rook does own den, so what follows is refused for its target.
 	n++
@@ -314,6 +440,22 @@ func (w *world) temporaryRoomPhase() (int, error) {
 		}
 	}
 
+	if w.lk != nil {
+		if err := w.ownershipRows(rw); err != nil {
+			return n, err
+		}
+	}
+
+	// The cell that lets members start rooms, cut, takes loft from its owner in
+	// the same write, and nobody else in it holds the permission either.
+	n++
+	if err := w.setCells(schema.PermissionRoleMember, false, schema.PermCreateTemporaryRooms); err != nil {
+		return n, err
+	}
+	if err := w.loftIs(rw, "a room whose owner lost create_temporary_rooms", 0); err != nil {
+		return n, err
+	}
+
 	// Leave the server as it was: the feature off, which closes the other room,
 	// and the member's cell as it stood.
 	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(false)}, nil); err != nil {
@@ -322,12 +464,22 @@ func (w *world) temporaryRoomPhase() (int, error) {
 	if err := refused(rw.wren, roomRow{"reads the room the switch closed", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.loft.Name) + "/messages", nil, 404, "channel_not_found"}); err != nil {
 		return n, fmt.Errorf("another closed room's owner %w", err)
 	}
+	create.what, create.status, create.code = "starts a room with the feature off", 409, schema.ErrorCodeTemporaryRoomsOff
+	if err := refused(&member{name: "the owner", api: w.op}, create); err != nil {
+		return n, err
+	}
+	return n, w.setRoomCell(doc)
+}
+
+// setRoomCell puts the member's cell of create_temporary_rooms, which is off
+// now, back as doc has it.
+func (w *world) setRoomCell(doc schema.PermissionsResponseV1) error {
 	for _, row := range doc.Rows {
-		if row.Permission == schema.PermCreateTemporaryRooms && !row.Member {
-			return n, w.setCells(schema.PermissionRoleMember, false, schema.PermCreateTemporaryRooms)
+		if row.Permission == schema.PermCreateTemporaryRooms && row.Member {
+			return w.setCells(schema.PermissionRoleMember, true, schema.PermCreateTemporaryRooms)
 		}
 	}
-	return n, nil
+	return nil
 }
 
 // roomAccessRows is who gets into loft, which anyone may join until wren, its

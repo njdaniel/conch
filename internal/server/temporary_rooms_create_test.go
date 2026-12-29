@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -18,8 +19,8 @@ import (
 // Issue #3234 (Permissions V2 B3e): the routes that make and change a
 // temporary room, and everything its owner is refused over REST.
 
-// roomRouteFixture is a channelV1Fixture on a server that makes rooms, as one
-// will once temporaryRoomCreationReady is removed: the feature is on,
+// roomRouteFixture is a channelV1Fixture on a server whose members make rooms:
+// the feature is on,
 // town-square is a lobby (member-1 and carol are in it, member-2 manages it,
 // operator-1 is in it), and members hold create_temporary_rooms.
 type roomRouteFixture struct {
@@ -31,7 +32,6 @@ type roomRouteFixture struct {
 func newRoomRouteFixture(t *testing.T) *roomRouteFixture {
 	t.Helper()
 	f := &roomRouteFixture{channelV1Fixture: newChannelV1Fixture(t)}
-	f.srv.makesRooms = true
 	openForRooms(t, f.authFixture, f.pubJoined)
 	ctx := context.Background()
 	var err error
@@ -48,9 +48,17 @@ func newRoomRouteFixture(t *testing.T) *roomRouteFixture {
 }
 
 // openForRooms turns the feature on, marks ch as a lobby and gives members
-// create_temporary_rooms, as the owner.
+// create_temporary_rooms, as the owner. A room needs voice, so a server without
+// LiveKit gets one that answers.
 func openForRooms(t *testing.T, f *authFixture, ch store.Channel) {
 	t.Helper()
+	if f.srv.lk == nil {
+		lk, err := livekit.New(voiceConfig(t, newScriptedLiveKit(t).URL))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.srv.lk = lk
+	}
 	ctx := context.Background()
 	owner := principalActorOf(f.root.ID)
 	yes := true
@@ -61,11 +69,12 @@ func openForRooms(t *testing.T, f *authFixture, ch store.Channel) {
 	if _, err := f.srv.store.ChannelSettings(ctx, owner, f.root.ID, ch.ID, store.ChannelSettingsChange{Visibility: &public, TemporaryRoomLobby: &yes}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	setMemberCell(t, f, schema.PermCreateTemporaryRooms, true)
+	letMembersMakeRooms(t, f, true)
 }
 
-// setMemberCell sets the member role's cell of perm, as the owner.
-func setMemberCell(t *testing.T, f *authFixture, perm schema.Permission, granted bool) {
+// letMembersMakeRooms sets the member role's cell of create_temporary_rooms,
+// as the owner.
+func letMembersMakeRooms(t *testing.T, f *authFixture, granted bool) {
 	t.Helper()
 	ctx := context.Background()
 	doc, err := f.srv.store.Permissions(ctx)
@@ -73,7 +82,7 @@ func setMemberCell(t *testing.T, f *authFixture, perm schema.Permission, granted
 		t.Fatal(err)
 	}
 	if _, err := f.srv.store.PutPermissions(ctx, principalActorOf(f.root.ID), f.root.ID, schema.PutPermissionsRequestV1{
-		Revision: doc.Revision, Changes: []schema.PermissionChangeV1{{Permission: perm, Role: schema.PermissionRoleMember, Granted: granted}}}, time.Now()); err != nil {
+		Revision: doc.Revision, Changes: []schema.PermissionChangeV1{{Permission: schema.PermCreateTemporaryRooms, Role: schema.PermissionRoleMember, Granted: granted}}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -115,10 +124,6 @@ func TestCreateTemporaryRoomRoute(t *testing.T) {
 		permission schema.Permission
 		says       string // part of the message
 	}{
-		{name: "this version makes no room", setup: func(_ *testing.T, f *roomRouteFixture) { f.srv.makesRooms = temporaryRoomCreationReady },
-			status: 409, code: schema.ErrorCodeTemporaryRoomsOff, says: "this version"},
-		{name: "this version makes no room for the owner", setup: func(_ *testing.T, f *roomRouteFixture) { f.srv.makesRooms = temporaryRoomCreationReady },
-			token: func(f *roomRouteFixture) string { return f.rootTok }, status: 409, code: schema.ErrorCodeTemporaryRoomsOff},
 		{name: "the feature is off", setup: func(t *testing.T, f *roomRouteFixture) {
 			no := false
 			if _, err := f.srv.store.PutTemporaryRoomSettings(context.Background(), principalActorOf(f.root.ID), f.root.ID, schema.PutTemporaryRoomSettingsRequestV1{Enabled: &no}, time.Now()); err != nil {
@@ -137,11 +142,16 @@ func TestCreateTemporaryRoomRoute(t *testing.T) {
 			}
 		}, status: 404, code: "channel_not_found"},
 		{name: "without the permission", setup: func(t *testing.T, f *roomRouteFixture) {
-			setMemberCell(t, f.authFixture, schema.PermCreateTemporaryRooms, false)
+			letMembersMakeRooms(t, f.authFixture, false)
 		}, status: 403, code: schema.ErrorCodePermissionDenied, permission: schema.PermCreateTemporaryRooms},
 		{name: "the lobby's manager without the permission", setup: func(t *testing.T, f *roomRouteFixture) {
-			setMemberCell(t, f.authFixture, schema.PermCreateTemporaryRooms, false)
+			letMembersMakeRooms(t, f.authFixture, false)
 		}, token: func(f *roomRouteFixture) string { return f.member2Tok }, status: 403, code: schema.ErrorCodePermissionDenied, permission: schema.PermCreateTemporaryRooms},
+		{name: "no LiveKit", setup: func(_ *testing.T, f *roomRouteFixture) { f.srv.lk = nil }, status: 503, code: schema.ErrorCodeVoiceNotConfigured},
+		{name: "no LiveKit, and without the permission", setup: func(t *testing.T, f *roomRouteFixture) {
+			f.srv.lk = nil
+			letMembersMakeRooms(t, f.authFixture, false)
+		}, status: 403, code: schema.ErrorCodePermissionDenied, permission: schema.PermCreateTemporaryRooms},
 		{name: "a second room", setup: func(t *testing.T, f *roomRouteFixture) {
 			startRoom(t, f.authFixture, f.memberTok, f.pubJoined.Name, `{}`)
 		}, status: 409, code: schema.ErrorCodeTemporaryRoomQuota, says: "temporary_rooms_owned_per_person"},
@@ -209,27 +219,29 @@ func roomCounts(t *testing.T, f *authFixture) string {
 	return fmt.Sprintf("%d channels, %d members", channels, members)
 }
 
-// TestNoRoomBeforeItCanBeClosed: a new server makes no room, whoever asks and
-// whatever the settings say, until a room can be joined, closed and passed on
-// (issues #3235, #3236 and #3237). The issue that lands last deletes this test with the
-// constant.
-func TestNoRoomBeforeItCanBeClosed(t *testing.T) {
-	if temporaryRoomCreationReady {
-		t.Fatal("rooms can be made: joining (#3235), closing (#3236) and transfer (#3237) must be there")
-	}
+// TestNoRoomByDefault: on a new server nobody starts a room. The feature is
+// off, and once an owner switches it on and marks a lobby, a member's cell is
+// still off, so members start one only after an owner says so (D-B3-7).
+func TestNoRoomByDefault(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
+	before := roomCounts(t, f)
+	refused := func(tok string, status int, code string) {
+		t.Helper()
+		assertErrorBody(t, f.do(t, http.MethodPost, createRoomPath("general"), tok, `{}`), status, code)
+		if after := roomCounts(t, f); after != before {
+			t.Errorf("wrote %s, before %s", after, before)
+		}
+	}
+	for _, tok := range []string{f.rootTok, f.aliceTok} {
+		refused(tok, http.StatusConflict, schema.ErrorCodeTemporaryRoomsOff)
+	}
 	general, err := f.srv.store.ChannelByName(context.Background(), "general")
 	if err != nil {
 		t.Fatal(err)
 	}
 	openForRooms(t, f, general)
-	before := roomCounts(t, f)
-	for _, tok := range []string{f.rootTok, f.aliceTok} {
-		assertErrorBody(t, f.do(t, http.MethodPost, createRoomPath("general"), tok, `{}`), http.StatusConflict, schema.ErrorCodeTemporaryRoomsOff)
-	}
-	if after := roomCounts(t, f); after != before {
-		t.Errorf("wrote %s, before %s", after, before)
-	}
+	letMembersMakeRooms(t, f, false) // openForRooms put it on
+	refused(f.aliceTok, http.StatusForbidden, schema.ErrorCodePermissionDenied)
 }
 
 // TestPutTemporaryRoomRoute: who changes a room, the codes, and the answer.
@@ -608,7 +620,6 @@ func TestTemporaryRoomIsNoApprovalChannelOverREST(t *testing.T) {
 func TestStoredRoomIsNoApprovalChannel(t *testing.T) {
 	ctx := context.Background()
 	d := newDoorFixture(t, schema.PermManageMembers)
-	d.srv.makesRooms = true
 	lobby, err := d.srv.store.CreateChannel(ctx, "lounge")
 	if err != nil {
 		t.Fatal(err)
@@ -705,7 +716,6 @@ func TestStoredRoomIsNoApprovalChannel(t *testing.T) {
 func TestTemporaryRoomOwnerCannotDecideFullChain(t *testing.T) {
 	ctx := context.Background()
 	d := newDoorFixture(t, schema.PermManageMembers)
-	d.srv.makesRooms = true
 	lobby, err := d.srv.store.CreateChannel(ctx, "lounge")
 	if err != nil {
 		t.Fatal(err)

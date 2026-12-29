@@ -597,6 +597,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/dms/settings":                                            {reauthAlways, "opens or closes direct messages server-wide"},
 	"POST /v1/channels/{lobby}/temporary-rooms":                       {reauthNone, "a member makes a room: no grant beyond their own membership of it (issue #3234)"},
 	"PUT /v1/temporary-rooms/{id}":                                    {reauthNone, "a room's name, capacity and access are its owner's, as a channel manager's changes are (issues #3234, #3235)"},
+	"PUT /v1/temporary-rooms/{id}/owner":                              {reauthOperators, "makes somebody the manager of a room, as PUT .../members/{principal_id} does; a lobby manager's is a member's write (issue #3237)"},
 	"POST /v1/temporary-rooms/{id}/join":                              {reauthNone, "a member joins a room anyone may join (issue #3235)"},
 	"DELETE /v1/temporary-rooms/{id}":                                 {reauthNone, "ending a room takes away its own memberships and grants nothing; its owner may do it (issue #3236)"},
 	"GET /v1/temporary-rooms/{id}/messages":                           {reauthNonOwners, "a closed room's messages, read by who was not in it: the audit export's rule (issue #3236)"},
@@ -774,6 +775,15 @@ func TestRecentAuthGate(t *testing.T) {
 		path := exp.path
 		if pattern == "POST /v1/principals/{id}/credentials/revoke-all" {
 			path = fmt.Sprintf("/v1/principals/%d/credentials/revoke-all", f.alice.ID)
+		}
+		if pattern == "PUT /v1/temporary-rooms/{id}/owner" {
+			// The manager class reads the channel first, and an id that is
+			// none is a 404 whoever asks.
+			ch, err := f.srv.store.ChannelByName(context.Background(), "general")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path = fmt.Sprintf("/v1/temporary-rooms/%d/owner", ch.ID)
 		}
 		body := exp.body
 		if rule == reauthOperatorsUnlessLimited {

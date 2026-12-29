@@ -16,8 +16,8 @@ import (
 // (Permissions V2 B3d, issue #3233; docs/design/permissions-v2/03-design.md
 // §6.2), then the creation of a room and its owner's standing (B3e, issue
 // #3234; §6.3, §6.5). Who else gets into a room is temporary_room_access.go's
-// (issue #3235), and closing one temporary_room_lifecycle.go's (issue #3236).
-// Nor does a room yet leave an owner who may no longer own one: issue #3237.
+// (issue #3235), closing one temporary_room_lifecycle.go's (issue #3236), and
+// who owns it afterwards temporary_room_owner.go's (issue #3237).
 // The four quotas are limits (limits.go, temporaryRoomCeilingTx).
 
 // temporaryRoomStorageMigration is migration 94. It adds columns and tables
@@ -62,6 +62,10 @@ var temporaryRoomStorageMigration = []string{
 // ErrTemporaryRoomsOff is a room asked for while the feature is off (HTTP 409
 // temporary_rooms_off). Nothing was written.
 var ErrTemporaryRoomsOff = errors.New("store: temporary rooms are off")
+
+// ErrRoomWithoutVoice is a room asked for on a server without LiveKit (HTTP 503
+// voice_not_configured). Nothing was written.
+var ErrRoomWithoutVoice = errors.New("store: a temporary room needs voice")
 
 // ErrTemporaryRoomNotAllowed and ErrTemporaryRoomQuota are the two kinds of
 // TemporaryRoomError: an act the channel does not allow (HTTP 409
@@ -357,8 +361,12 @@ const roomCreationWindow = time.Hour
 //  3. lobby is a lobby the caller is in (ErrNotFound, roomLobbyTx);
 //  4. the caller holds create_temporary_rooms, which needs use_voice and no
 //     voice brake (*PermissionError);
-//  5. the four quotas (temporaryRoomQuotaTx);
-//  6. the name (*TemporaryRoomNameError, or ErrDuplicate for a name asked for
+//  5. the server has voice, which it says with voice (ErrRoomWithoutVoice). A
+//     room without it would never be seen empty or without its owner, so it
+//     would never close by itself or pass on. As for every voice route, only
+//     somebody who may otherwise do this is told;
+//  6. the four quotas (temporaryRoomQuotaTx);
+//  7. the name (*TemporaryRoomNameError, or ErrDuplicate for a name asked for
 //     that is taken).
 //
 // A field req leaves out takes the lobby's template's, as it is now, and then
@@ -375,7 +383,7 @@ const roomCreationWindow = time.Hour
 // caller's creations of the hour: the refusal says that a channel the caller
 // may not know of has the name, so it is bounded, and no audit row repeats
 // it.
-func (s *Store) CreateTemporaryRoom(ctx context.Context, callerID int64, lobby string, req schema.CreateTemporaryRoomRequestV1, now time.Time) (Channel, error) {
+func (s *Store) CreateTemporaryRoom(ctx context.Context, callerID int64, lobby string, voice bool, req schema.CreateTemporaryRoomRequestV1, now time.Time) (Channel, error) {
 	if err := req.Validate(); err != nil {
 		return Channel{}, err
 	}
@@ -404,6 +412,9 @@ func (s *Store) CreateTemporaryRoom(ctx context.Context, callerID int64, lobby s
 		}
 		if err := requirePermissionTx(ctx, tx, callerID, schema.PermCreateTemporaryRooms); err != nil {
 			return err
+		}
+		if !voice {
+			return ErrRoomWithoutVoice
 		}
 		var tmpl schema.TemporaryRoomTemplateV1
 		if from.TemporaryRoomTemplate != nil {
@@ -478,6 +489,11 @@ func (s *Store) CreateTemporaryRoom(ctx context.Context, callerID int64, lobby s
 	return room, nil
 }
 
+// ownedRoomsCountSQL counts the live temporary rooms one person owns, for
+// temporary_rooms_owned_per_person: at a creation and at every change of owner
+// (roomsOwnedTx).
+const ownedRoomsCountSQL = "SELECT COUNT(*) FROM channels WHERE temporary = 1 AND archived_at IS NULL AND room_owner_id = ?"
+
 // roomLobbyTx is the channel named name if callerID may start a room from it:
 // it is marked as a lobby, public, not archived and not itself a temporary
 // room, all as they are now, and the caller is in it. Anything else is
@@ -520,7 +536,7 @@ func (s *Store) temporaryRoomQuotaTx(ctx context.Context, tx execer, callerID in
 		says string
 	}{
 		{schema.LimitTemporaryRoomsOwnedPerPerson, s.temporaryRoomsOwnedPerPersonTx,
-			"SELECT COUNT(*) FROM channels WHERE temporary = 1 AND archived_at IS NULL AND room_owner_id = ?", []any{callerID},
+			ownedRoomsCountSQL, []any{callerID},
 			"you own %d now"},
 		{schema.LimitTemporaryRoomCreationsPerHour, s.temporaryRoomCreationsPerHourTx,
 			"SELECT COUNT(*) FROM temporary_room_creations WHERE principal_id = ?", []any{callerID},
@@ -712,7 +728,8 @@ func roomProtectedTargetTx(ctx context.Context, tx execer, channelID, targetID i
 // end it when it is a temporary room (EndTemporaryRoom):
 // memberActorStandingTx's and, in a temporary room, a manager's for a manager
 // of the room's lobby (03 §6.7). A lobby manager need not be in the room and
-// is no manager of it: this answer is for those two acts and nothing else.
+// is no manager of it while it has an owner: this answer is for those two acts
+// and nothing else. An ownerless room's is roomManagerStandingTx's.
 func roomVoiceStandingTx(ctx context.Context, tx execer, channelID, actorID int64) (memberActorStanding, error) {
 	standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
 	if !errors.Is(err, ErrManagerRefused) {
@@ -741,8 +758,11 @@ type TemporaryRoomUpdate struct {
 // UpdateTemporaryRoom changes a live room's name, access and capacity (03
 // §6.4, §6.5) in one IMMEDIATE transaction. An id that is no temporary room is
 // ErrNotFound. The caller of opt (0 with authentication off) must stand there as its owner or
-// as a holder of manage_channels (memberActorStandingTx, ErrManagerRefused),
-// read under the write lock; a closed room is ErrChannelArchived. The name
+// as a holder of manage_channels or, while it has no owner, as a manager of its
+// lobby (roomManagerStandingTx, ErrManagerRefused), read under the write lock; a
+// closed room is ErrChannelArchived. A manager of the lobby may close an
+// ownerless room to all but the invited, and may not open an invite-only one
+// (ErrManagerRefused), since that would let them read it (§6.7). The name
 // goes through the one rename of any channel (renameChannelTx), so the owner's
 // renames are bounded and audited as a channel manager's are, and ErrDuplicate
 // is the caller's to record (RecordChannelRenameRefused). The capacity is held
@@ -756,8 +776,9 @@ func (s *Store) UpdateTemporaryRoom(ctx context.Context, actor string, id int64,
 	}
 	now = now.Truncate(time.Millisecond)
 	var out TemporaryRoomUpdate
+	var moved []RoomOwnerChange
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		out = TemporaryRoomUpdate{}
+		out, moved = TemporaryRoomUpdate{}, nil
 		room, err := channelByIDTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -765,14 +786,20 @@ func (s *Store) UpdateTemporaryRoom(ctx context.Context, actor string, id int64,
 		if !room.Temporary {
 			return fmt.Errorf("store: channel %d is no temporary room: %w", id, ErrNotFound)
 		}
-		if _, err := memberActorStandingTx(ctx, tx, id, opt.CallerID); err != nil {
+		_, byLobby, err := roomManagerStandingTx(ctx, tx, id, opt.CallerID)
+		if err != nil {
 			return err
 		}
 		if room.Archived() {
 			return ErrChannelArchived
 		}
+		// A lobby manager who opened an invite-only room could walk in and
+		// read it.
+		if byLobby && req.Access != nil && *req.Access != schema.TemporaryRoomInviteOnly && roomAccess(room) == schema.TemporaryRoomInviteOnly {
+			return ErrManagerRefused
+		}
 		if req.Access != nil {
-			out.Removed, out.Changed, err = switchRoomAccessTx(ctx, tx, actor, opt.CallerID, room, *req.Access, now)
+			out.Removed, out.Changed, err = s.switchRoomAccessTx(ctx, tx, &moved, actor, opt.CallerID, room, *req.Access, now)
 			if err != nil {
 				return err
 			}
@@ -808,5 +835,6 @@ func (s *Store) UpdateTemporaryRoom(ctx context.Context, actor string, id int64,
 	if err != nil {
 		return TemporaryRoomUpdate{}, err
 	}
+	s.announceRoomOwners(moved)
 	return out, nil
 }

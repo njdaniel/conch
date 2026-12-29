@@ -19,6 +19,8 @@ var (
 	expectRoomPath      = roomPolicy{kind: roomPath}
 	expectRoomInRequest = roomPolicy{kind: roomInRequest}
 	expectRoomRefused   = roomPolicy{kind: roomRefused, message: roomRefusalText}
+	// The routes that manage a room, and let nobody in (issue #3237).
+	expectOwnerlessLobby = roomPolicy{kind: roomPath, ownerlessLobby: true}
 )
 
 // routeRoomPolicies is the independently stated temporary-room decision of
@@ -50,10 +52,10 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"GET /v1/channels/{channel}/notices":                                                   expectRoomRefused,
 	"POST /v1/channels/{channel}/members":                                                  expectRoomPath,
 	"PUT /v1/channels/{channel}/members/{principal_id}":                                    expectRoomPath,
-	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 expectRoomPath,
-	"GET /v1/channels/{channel}/bans":                                                      expectRoomPath,
-	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       expectRoomPath,
-	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    expectRoomPath,
+	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 expectOwnerlessLobby,
+	"GET /v1/channels/{channel}/bans":                                                      expectOwnerlessLobby,
+	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       expectOwnerlessLobby,
+	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    expectOwnerlessLobby,
 	"POST /v1/channels/{channel}/nets":                                                     {kind: roomRefused, message: "a temporary room cannot have nets"},
 	"GET /v1/channels/{channel}/nets":                                                      {kind: roomRefused, message: "a temporary room cannot have nets"},
 	"DELETE /v1/channels/{channel}/nets/{net}":                                             {kind: roomRefused, message: "a temporary room cannot have nets"},
@@ -89,7 +91,8 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  expectRoomPath,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/own":                              expectRoomAllowed,
 	"POST /v1/channels/{lobby}/temporary-rooms":                                            expectRoomPath,
-	"PUT /v1/temporary-rooms/{id}":                                                         expectRoomPath,
+	"PUT /v1/temporary-rooms/{id}":                                                         expectOwnerlessLobby,
+	"PUT /v1/temporary-rooms/{id}/owner":                                                   {kind: roomPath, oversight: true},
 	"POST /v1/temporary-rooms/{id}/join":                                                   expectRoomPath,
 	"DELETE /v1/temporary-rooms/{id}":                                                      {kind: roomPath, lobbyManagers: true},
 	"GET /v1/temporary-rooms/{id}/messages":                                                expectRoomPath,

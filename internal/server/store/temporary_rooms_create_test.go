@@ -86,7 +86,7 @@ func (f *roomFixture) setCell(role schema.PermissionRole, perm schema.Permission
 
 // create makes a room from the lobby as p, now.
 func (f *roomFixture) create(p Principal, req schema.CreateTemporaryRoomRequestV1) (Channel, error) {
-	return f.s.CreateTemporaryRoom(f.ctx, p.ID, f.lobby.Name, req, f.now)
+	return f.s.CreateTemporaryRoom(f.ctx, p.ID, f.lobby.Name, true, req, f.now)
 }
 
 // room makes a room of p's, named name, and adds the others to it as a
@@ -330,7 +330,7 @@ func TestCreateTemporaryRoomRefusals(t *testing.T) {
 				lobby = f.lobby.Name
 			}
 			before := f.roomState()
-			if _, err := f.s.CreateTemporaryRoom(f.ctx, id, lobby, tt.req, f.now); !tt.want(err) {
+			if _, err := f.s.CreateTemporaryRoom(f.ctx, id, lobby, true, tt.req, f.now); !tt.want(err) {
 				t.Errorf("create = %v", err)
 			}
 			if after := f.roomState(); !slices.Equal(after, before) {
@@ -480,7 +480,7 @@ func TestTemporaryRoomQuotaRaces(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					_, errs[i] = s.CreateTemporaryRoom(context.Background(), id, f.lobby.Name, schema.CreateTemporaryRoomRequestV1{Name: fmt.Sprintf("race %d", i)}, f.now)
+					_, errs[i] = s.CreateTemporaryRoom(context.Background(), id, f.lobby.Name, true, schema.CreateTemporaryRoomRequestV1{Name: fmt.Sprintf("race %d", i)}, f.now)
 				}()
 			}
 			close(start)

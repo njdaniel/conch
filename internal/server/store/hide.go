@@ -101,9 +101,10 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		out    HideResult
 		runs   []EndedRun
 		paused []int64
+		moved  []RoomOwnerChange
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
-		out, runs, paused = HideResult{}, nil, nil
+		out, runs, paused, moved = HideResult{}, nil, nil, nil
 		// manage_members again, under the write lock; a bulk hide hides each
 		// target here, so each is checked (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
@@ -175,6 +176,10 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		if err := pauseAgentsOfLostSponsorTx(ctx, tx, actor, id, SponsorLostHidden, now, &runs, &paused); err != nil {
 			return err
 		}
+		// A hidden person owns no temporary room (issue #3237).
+		if err := s.settleRoomOwnersTx(ctx, tx, &moved, now, id); err != nil {
+			return err
+		}
 		if out.Principal, err = principalByIDTx(ctx, tx, id); err != nil {
 			return err
 		}
@@ -186,6 +191,7 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 	}
 	s.announceRunsEnded(runs)
 	s.announceAgentsPaused(paused)
+	s.announceRoomOwners(moved)
 	return out, nil
 }
 

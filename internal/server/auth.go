@@ -593,10 +593,10 @@ func (s *Server) guard(rt route) http.Handler {
 					return
 				}
 				// A manager of the lobby a temporary room was made from is
-				// let through on the one route whose room policy says so
-				// (03-design.md §6.7), in the room or not; the store decides
-				// it again.
-				if rt.roomPolicy.lobbyManagers {
+				// let through on the routes whose room policy says so
+				// (03-design.md §6.5, §6.7), in the room or not, on some only
+				// while the room has no owner; the store decides it again.
+				if rt.roomPolicy.admitsLobbyManagers(channel) {
 					lobby, ok := s.managesRoomLobby(w, r, channel, caller)
 					if !ok {
 						return

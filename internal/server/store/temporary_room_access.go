@@ -278,10 +278,11 @@ func admitToRoomTx(ctx context.Context, tx execer, standing memberActorStanding,
 // set it, which the room's owner is. Audited temporary_room_access_changed.
 //
 // While the room has an owner, a manager of its lobby may not switch it, nor
-// add anyone to it (ADR-014 A3): that would let them in. The ownerless room,
-// which they do manage, is issue #3237's, and its place is the standing that
-// UpdateTemporaryRoom and the adds ask for (memberActorStandingTx).
-func switchRoomAccessTx(ctx context.Context, tx execer, actor string, callerID int64, room Channel, to schema.TemporaryRoomAccess, now time.Time) (removed []int64, changed bool, err error) {
+// add anyone to it (ADR-014 A3): that would let them in. They manage a room
+// without an owner, but still get no way into it: UpdateTemporaryRoom lets them
+// make it invite-only and not the reverse, and the adds do not know them at all
+// (roomManagerStandingTx, issue #3237).
+func (s *Store) switchRoomAccessTx(ctx context.Context, tx execer, moved *[]RoomOwnerChange, actor string, callerID int64, room Channel, to schema.TemporaryRoomAccess, now time.Time) (removed []int64, changed bool, err error) {
 	from := roomAccess(room)
 	if to == from {
 		return nil, false, nil
@@ -315,7 +316,7 @@ func switchRoomAccessTx(ctx context.Context, tx execer, actor string, callerID i
 		return nil, false, fmt.Errorf("store: re-check bans of temporary room %d: %w", room.ID, err)
 	}
 	for _, id := range banned {
-		if err := banFromRoomTx(ctx, tx, actor, room.ID, room.RoomOwnerID, id, now); err != nil {
+		if err := s.banFromRoomTx(ctx, tx, moved, actor, room.ID, room.RoomOwnerID, id, now); err != nil {
 			return nil, false, err
 		}
 	}
@@ -335,14 +336,14 @@ func roomAccess(room Channel) schema.TemporaryRoomAccess {
 // removed from every room started from channelID, and the rooms are returned
 // so that the caller ends their sockets and media there. A ban from a room
 // itself reaches no other channel.
-func lobbyBanRoomsTx(ctx context.Context, tx execer, actor string, channelID, principalID int64, now time.Time) ([]int64, error) {
+func (s *Store) lobbyBanRoomsTx(ctx context.Context, tx execer, moved *[]RoomOwnerChange, actor string, channelID, principalID int64, now time.Time) ([]int64, error) {
 	ch, err := channelByIDTx(ctx, tx, channelID)
 	if err != nil {
 		return nil, err
 	}
 	if ch.Temporary {
 		// BanChannelMember removed them; here only the ownership is left.
-		return nil, roomOwnerBannedTx(ctx, tx, channelID, ch.RoomOwnerID, principalID, now)
+		return nil, s.roomOwnerBannedTx(ctx, tx, moved, ch.RoomOwnerID, principalID, now)
 	}
 	rooms, err := roomIDsTx(ctx, tx,
 		`SELECT c.id FROM channels c JOIN channel_members m ON m.channel_id = c.id
@@ -355,7 +356,7 @@ func lobbyBanRoomsTx(ctx context.Context, tx execer, actor string, channelID, pr
 		if err != nil {
 			return nil, err
 		}
-		if err := banFromRoomTx(ctx, tx, actor, id, room.RoomOwnerID, principalID, now); err != nil {
+		if err := s.banFromRoomTx(ctx, tx, moved, actor, id, room.RoomOwnerID, principalID, now); err != nil {
 			return nil, err
 		}
 	}
@@ -372,20 +373,22 @@ func roomIDsTx(ctx context.Context, tx execer, query string, args ...any) ([]int
 }
 
 // banFromRoomTx removes principalID, whom a ban bars, from room roomID.
-func banFromRoomTx(ctx context.Context, tx execer, actor string, roomID, ownerID, principalID int64, now time.Time) error {
+func (s *Store) banFromRoomTx(ctx context.Context, tx execer, moved *[]RoomOwnerChange, actor string, roomID, ownerID, principalID int64, now time.Time) error {
 	if _, err := cleanMembershipTx(ctx, tx, actor, roomID, principalID, now); err != nil {
 		return err
 	}
-	return roomOwnerBannedTx(ctx, tx, roomID, ownerID, principalID, now)
+	return s.roomOwnerBannedTx(ctx, tx, moved, ownerID, principalID, now)
 }
 
-// roomOwnerBannedTx is the call site of the transfer a ban causes (03 §6.4 and
-// §6.5; issue #3237, which fills it): when the person just banned from room
-// roomID is its owner, ownership passes on in this transaction, with reason
-// owner_banned. Until then it does nothing. The banned owner is out of the
-// room, so their standing there is gone already (managesSQL reads a live
-// membership), and the room stays without anyone who manages it but a holder
-// of manage_channels.
-func roomOwnerBannedTx(_ context.Context, _ execer, _, _, _ int64, _ time.Time) error {
-	return nil
+// roomOwnerBannedTx is the transfer a ban causes (03 §6.4 and §6.5; issue
+// #3237): when principalID, just banned from a room or its lobby and out of it,
+// is ownerID, the room's owner, ownership passes on in this transaction, with
+// reason owner_banned. The change is added to moved. A ban on the lobby bars
+// them from every room of theirs that it started, so the first call may pass on
+// more than one; the later ones then find another owner.
+func (s *Store) roomOwnerBannedTx(ctx context.Context, tx execer, moved *[]RoomOwnerChange, ownerID, principalID int64, now time.Time) error {
+	if ownerID != principalID {
+		return nil
+	}
+	return s.settleRoomOwnersTx(ctx, tx, moved, now, principalID)
 }

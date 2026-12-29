@@ -1743,6 +1743,11 @@ type Store struct {
 	// agentsPaused, when set, is told which agents a committed transaction
 	// paused because their sponsor was lost (issue #3148).
 	agentsPaused func([]int64)
+	// roomPresence, when set, says who is connected to a temporary room now,
+	// and roomOwnersChanged is told which rooms changed owner in a committed
+	// transaction (issue #3237, temporary_room_owner.go).
+	roomPresence      func(roomID int64) []RoomParticipant
+	roomOwnersChanged func([]RoomOwnerChange)
 	// guestsEnded, when set, is told which guest visits a committed
 	// transaction ended (issue #705).
 	guestsEnded func([]EndedGuest)

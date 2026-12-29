@@ -431,7 +431,9 @@ func run(h *harness) (summary, error) {
 	if err != nil {
 		return sum, fmt.Errorf("temporary rooms: %w", err)
 	}
-	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; a room its owner ended and one the switch closed were gone for their owners; an invite-only room, made so or switched to it, answered the lobby's manager and a stranger as one that never existed, joining and adding included; a ban on the lobby reached its rooms", tn)
+	if lk != nil {
+		h.say("ok   temporary rooms: %d requests; a member without the permission started none; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; a room its owner ended and one the switch closed were gone for their owners; an invite-only room, made so or switched to it, answered the lobby's manager and a stranger as one that never existed, joining and adding included; a ban on the lobby reached its rooms; a room's owner did not say who owns it next, and losing the permission took the room at once", tn)
+	}
 
 	// B's sockets have been open through all of it: a second control, and
 	// every frame since they opened is scanned again.

@@ -21,9 +21,6 @@ import (
 // with a route that names a channel in its path and has no decision
 // (mustDeclareRoomPolicy), and TestRouteTable fails any route that neither
 // has one nor is listed there as naming no channel.
-//
-// The server makes no room yet (temporaryRoomCreationReady), so no refusal
-// here is reachable outside tests.
 
 // roomPolicyKind is a route's decision for a temporary room.
 type roomPolicyKind int
@@ -69,8 +66,8 @@ const (
 )
 
 // roomPolicy is a route's temporary-room decision. message and query are set
-// only when kind is roomRefused; oversight and lobbyManagers only when it is
-// roomPath.
+// only when kind is roomRefused; oversight, lobbyManagers and ownerlessLobby
+// only when it is roomPath.
 type roomPolicy struct {
 	kind    roomPolicyKind
 	message string
@@ -83,6 +80,16 @@ type roomPolicy struct {
 	// manager of the room's lobby besides the room's own managers
 	// (roomsByPathOrLobby). It reaches nothing but the route's own act.
 	lobbyManagers bool
+	// ownerlessLobby: as lobbyManagers, but only while the room has no owner
+	// (roomsByPathOrOwnerlessLobby).
+	ownerlessLobby bool
+}
+
+// admitsLobbyManagers reports whether the policy lets a manager of the lobby of
+// room, a channel, through the accessChannelManager class. The handler and the
+// store decide for themselves; a channel that is no room has no such lobby.
+func (p roomPolicy) admitsLobbyManagers(room store.Channel) bool {
+	return p.lobbyManagers || p.oversight || p.ownerlessLobby && room.RoomOwnerID == 0 && !room.Archived()
 }
 
 // The temporary-room policies of the route table.
@@ -95,12 +102,18 @@ var (
 	// principal the client chooses, so in its write transaction the store
 	// must check both that the caller holds manage_channels or manages the
 	// lobby, and that the principal named is an eligible participant of the
-	// room now. No route has it yet.
+	// room now (ReassignTemporaryRoom).
 	roomsByOversight = roomPolicy{kind: roomPath, oversight: true}
 
 	// roomsByPathOrLobby: stopping someone's voice or ending the room, which
 	// a manager of the room's lobby may do without being in it (03 §6.7).
 	roomsByPathOrLobby = roomPolicy{kind: roomPath, lobbyManagers: true}
+	// roomsByPathOrOwnerlessLobby: roomsByPath, and in a room without an owner
+	// the managers of its lobby manage it (ADR-014 A3; issue #3237). It is on
+	// the routes that manage a room and not on the ones that let anyone in: a
+	// lobby's manager gets no read of an invite-only room by it (03 §6.7), and
+	// the store refuses them the one change that would (UpdateTemporaryRoom).
+	roomsByPathOrOwnerlessLobby = roomPolicy{kind: roomPath, ownerlessLobby: true}
 
 	roomsRefused = roomPolicy{kind: roomRefused, message: "this cannot be done in a temporary room"}
 	// roomsRefusedQuery and roomsRefusedQueryID: roomsRefused for a route

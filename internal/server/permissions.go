@@ -43,8 +43,8 @@ import (
 //     then an owner may turn the cell on, and it grants nothing.
 //   - Row 13 (create_temporary_rooms) joined with Permissions V2 B3a
 //     (#3230). POST /v1/channels/{lobby}/temporary-rooms (#3234) asks it in
-//     its transaction (store.CreateTemporaryRoom), while the server makes no
-//     room for anyone yet (temporaryRoomCreationReady).
+//     its transaction (store.CreateTemporaryRoom), and so does every change
+//     of a room's owner (#3237, store.roomOwners).
 //
 // TestEnforcedPermissionsAreHonest fails when a permission is listed here
 // while one of its gates still reads only the role or the brake.

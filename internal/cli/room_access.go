@@ -10,16 +10,18 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch rooms join|add|remove|ban|unban|bans|access` (Permissions V2 B3f,
-// issue #3235): who is in a temporary room. Joining is POST
-// /v1/temporary-rooms/{id}/join and access is PUT /v1/temporary-rooms/{id};
+// `conch rooms join|add|remove|ban|unban|bans|access|owner` (Permissions V2
+// B3f, issue #3235, and B3h, issue #3237): who is in a temporary room, and who
+// owns it. Joining is POST /v1/temporary-rooms/{id}/join, access is PUT
+// /v1/temporary-rooms/{id} and owner is PUT /v1/temporary-rooms/{id}/owner;
 // the rest are the channel's own member and ban routes, which a room answers
 // by its rules. `conch channels leave` and `conch channels members` serve a
 // room as they serve any channel.
 
 // roomManager is the 403 of the routes only a room's owner or a holder of
-// manage_channels passes. The manager of the lobby is refused too.
-const roomManager = "only the room's owner, or an operator holding manage_channels, may do this, and not to an operator or an owner; managing its lobby is not enough"
+// manage_channels passes. The manager of the lobby is refused too, but on most
+// of them only while the room has an owner, so the line says that much.
+const roomManager = "only the room's owner, or an operator holding manage_channels, may do this, and not to an operator or an owner; a manager of its lobby may not let people in, and may do the rest only while the room has no owner"
 
 // notInRoom is the 404 of a room: gone, invite-only and the caller outside it,
 // or never there. The server does not say which.
@@ -55,6 +57,12 @@ var roomAccessVerbs = map[string]struct {
 	"ban":    {"principal-id", roomPeople},
 	"unban":  {"principal-id", refusalLines{"forbidden": "only the room's owner may lift a ban they made; an operator holding manage_channels may lift any", "channel_not_found": notInRoom}},
 	"bans":   {"", refusalLines{"forbidden": roomManager, "channel_not_found": notInRoom}},
+	"owner": {"principal-id", refusalLines{
+		"forbidden":                             "only a manager of the room's lobby, or an operator holding manage_channels, may say who owns it",
+		"channel_not_found":                     notInRoom + "; one that is not in your channel list is named by its id",
+		"channel_archived":                      "the room is closed",
+		schema.ErrorCodeTemporaryRoomNotAllowed: "this person cannot own the room now: it must be a person who is in its voice, is in its lobby, may start temporary rooms and does not own as many as the limit",
+	}},
 	"access": {"member-visible|invite-only", refusalLines{"forbidden": roomManager, "channel_not_found": notInRoom, "channel_archived": "the room is closed"}},
 }
 
@@ -145,6 +153,16 @@ func runRoomAccess(ctx context.Context, verb string, args []string, stdout, stde
 			return out.json(resp)
 		}
 		return printBans(out.say, room, resp)
+	}
+	if verb == "owner" {
+		id, err := roomIDOrNumber(ctx, client, pos[0], v.lines)
+		if err != nil {
+			return err
+		}
+		if err := client.PutTemporaryRoomOwner(ctx, id, who); err != nil {
+			return refused(err, v.lines)
+		}
+		return out.say("principal %d owns room %s\n", who, room)
 	}
 	id, err := roomID(ctx, client, pos[0], v.lines)
 	if err != nil {

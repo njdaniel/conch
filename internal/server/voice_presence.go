@@ -149,7 +149,12 @@ type voiceSeen struct {
 	joinedAt time.Time
 	// joinedKnown is whether joinedAt came from LiveKit rather than being
 	// the time conchd first saw the participant.
-	joinedKnown  bool
+	joinedKnown bool
+	// reportedJoin is LiveKit's own time for the connection as the last pass
+	// read it, zero when it gave none. It orders the people who may become a
+	// temporary room's owner (temporary_room_owner.go), so conchd's clock is
+	// never put in its place.
+	reportedJoin time.Time
 	transmitting bool
 	// viaViewer says the person is in the room only as p<id>.view: there is
 	// no p<id>, so no microphone to observe, and joinedAt is the viewer's.
@@ -212,6 +217,9 @@ type voiceRoomState struct {
 	// LiveKit call for this room failed and it has not been read since.
 	// Presence shows nobody in a stale room.
 	stale bool
+	// polled means a pass has read the room: before, participants is empty
+	// because nobody looked.
+	polled bool
 	// retired means the room was rotated away and its state dropped: a pass
 	// that was already reading it must not report what it finds.
 	retired bool
@@ -513,6 +521,12 @@ type voicePoller struct {
 	// roomCloseSeam runs inside the transaction that closes an empty room,
 	// once the poller agreed to it. Tests set it; nothing else may.
 	roomCloseSeam func()
+	// roomOwners is Store.RoomOwners, a test seam like the reads above, and
+	// passOnSeam runs inside the transaction that passes a room on, before
+	// the poller is asked whether its owner is still away (issue #3237).
+	// Tests set it; nothing else may.
+	roomOwners func(ctx context.Context, ids []int64) (map[int64]int64, error)
+	passOnSeam func()
 }
 
 func newVoicePoller(s *Server) *voicePoller {
@@ -542,6 +556,7 @@ func newVoicePoller(s *Server) *voicePoller {
 		watches:         make(map[int64]*roomWatch),
 		liveRooms:       s.store.LiveTemporaryRooms,
 		heldOpen:        s.store.HoldsTemporaryRoomOpen,
+		roomOwners:      s.store.RoomOwners,
 	}
 }
 
@@ -733,7 +748,8 @@ func (p *voicePoller) loop(ctx context.Context) {
 }
 
 // tick is one turn of the loop: a sweep when one is due, then a pass, then the
-// temporary rooms that have been empty for long enough are closed.
+// temporary rooms that have been empty for long enough are closed, and those
+// whose owner is gone are passed on.
 func (p *voicePoller) tick(ctx context.Context) {
 	p.mu.Lock()
 	sweepDue := !p.now().Before(p.nextSweep)
@@ -746,6 +762,10 @@ func (p *voicePoller) tick(ctx context.Context) {
 	}
 	if ctx.Err() == nil {
 		p.closeEmptyRooms(ctx)
+	}
+	// After the close: a room that is over needs no other owner.
+	if ctx.Err() == nil {
+		p.passOnRooms(ctx)
 	}
 }
 
@@ -1406,7 +1426,7 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	for pid, part := range seen {
 		s := voiceSeen{
 			transmitting: part.Transmitting(), joinedAt: part.JoinedAt, joinedKnown: !part.JoinedAt.IsZero(),
-			viaViewer: fold.viaViewer[pid], participantSID: part.SID, presenceOwner: part.Metadata,
+			reportedJoin: part.JoinedAt, viaViewer: fold.viaViewer[pid], participantSID: part.SID, presenceOwner: part.Metadata,
 		}
 		if !s.joinedKnown {
 			s.joinedAt = now
@@ -1561,6 +1581,7 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone, staleScreens)
 	r.participants = next
 	r.stale = false
+	r.polled = true
 	r.marked = again
 	p.mu.Unlock()
 

@@ -181,12 +181,17 @@ func managerBanTargetTx(ctx context.Context, tx execer, channelID, principalID i
 //
 // A ban from a lobby also removes them from every temporary room started from
 // it (lobbyBanRoomsTx, issue #3235), whose subscriptions the caller closes
-// too (BanResult.Rooms).
+// too (BanResult.Rooms). A room they owned passes on in the same transaction
+// (roomOwnerBannedTx, issue #3237). In a temporary room without an owner, a
+// manager here is also one of its lobby's (roomManagerStandingTx), in a ban, in
+// the lifting of one and in the list.
 func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, principalID, actorID int64) (BanResult, error) {
 	now := time.Now().Truncate(time.Millisecond)
 	var res BanResult
+	var moved []RoomOwnerChange
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
+		moved = nil
+		standing, _, err := roomManagerStandingTx(ctx, tx, channelID, actorID)
 		if err != nil {
 			return err
 		}
@@ -231,7 +236,7 @@ func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, p
 		if res.Cleaned, err = cleanMembershipTx(ctx, tx, actor, channelID, principalID, now); err != nil {
 			return err
 		}
-		if res.Rooms, err = lobbyBanRoomsTx(ctx, tx, actor, channelID, principalID, now); err != nil {
+		if res.Rooms, err = s.lobbyBanRoomsTx(ctx, tx, &moved, actor, channelID, principalID, now); err != nil {
 			return err
 		}
 		// A banned sponsor is no member there: its agents' grants there are
@@ -241,6 +246,7 @@ func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, p
 	if err != nil {
 		return BanResult{}, err
 	}
+	s.announceRoomOwners(moved)
 	return res, nil
 }
 
@@ -258,7 +264,7 @@ func (s *Store) UnbanChannelMember(ctx context.Context, actor string, channelID,
 	now := time.Now().Truncate(time.Millisecond)
 	var res BanResult
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
+		standing, _, err := roomManagerStandingTx(ctx, tx, channelID, actorID)
 		if err != nil {
 			return err
 		}
@@ -315,7 +321,7 @@ func (s *Store) UnbanChannelMember(ctx context.Context, actor string, channelID,
 // of someone outside their view does not tell them the person exists.
 // The admin door is refused a temporary room's (refuseDoorRoomBansTx).
 func (s *Store) ListChannelBans(ctx context.Context, channelID, viewerID int64) ([]ChannelBan, error) {
-	standing, err := memberActorStandingTx(ctx, s.db, channelID, viewerID)
+	standing, _, err := roomManagerStandingTx(ctx, s.db, channelID, viewerID)
 	if err != nil {
 		return nil, err
 	}

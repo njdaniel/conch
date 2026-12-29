@@ -1116,6 +1116,8 @@ the next instance.
 
 ### Roll back one instance
 
+**First, close every temporary room.** Skip this if the instance never had the feature on. As an operator holding `change_server_settings` (and `manage_channels`, for the list below), run `conch admin temporary-rooms settings --disable` against the instance: it ends every open room at once and starts no more. `conch channels list --all --json | jq '.channels[] | select(.temporary and .archived_at == null) | {id, name}'` must then print nothing. A release from before temporary rooms refuses the newer database, as below. If it could open it, it would take an open room for an ordinary channel managed by its owner, and never close it.
+
 **Schema unchanged.** Run `/opt/conch/bin/conch-upgrade.sh --rollback alpha` on the verified droplet as root. It repoints only `alpha` to the previous release and restarts its unit. Writes made since the upgrade are kept.
 
 **Schema changed.** The old binary refuses a newer database (`database schema version N is newer than this binary`). Weigh the value of post-upgrade writes against the time to ship a fix. To keep those writes, fix forward with a new tag tested in staging and deploy it to the affected instance. If you choose to restore, announce that all writes since the pre-upgrade backup will be lost and everyone on that instance will be signed out, then run the same named rollback command. It checks the archive before stopping the service, unpacks it as the instance's user and prints the path of the replaced directory (`/var/lib/conch/alpha.rolled-back-<time>`).

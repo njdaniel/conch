@@ -321,7 +321,7 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			room, err := d.srv.store.CreateTemporaryRoom(ctx, d.alice.ID, lobby.Name, schema.CreateTemporaryRoomRequestV1{}, time.Now())
+			room, err := d.srv.store.CreateTemporaryRoom(ctx, d.alice.ID, lobby.Name, true, schema.CreateTemporaryRoomRequestV1{}, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}

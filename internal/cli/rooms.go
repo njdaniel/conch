@@ -30,8 +30,9 @@ var roomRefusals = map[string]refusalLines{
 		"forbidden":                        communityOnly,
 		"channel_not_found":                commonRefusals["channel_not_found"] + ": a temporary room starts from a lobby you are in",
 		"channel_exists":                   "there is already a channel with that name, perhaps one you are not in; choose another name",
-		schema.ErrorCodeTemporaryRoomsOff:  "temporary rooms are off on this server, or its version cannot make them yet",
+		schema.ErrorCodeTemporaryRoomsOff:  "temporary rooms are off on this server",
 		schema.ErrorCodeTemporaryRoomQuota: roomQuota,
+		schema.ErrorCodeVoiceNotConfigured: errVoiceNotConfigured.Error() + ", and a temporary room needs it",
 	},
 	"set": {
 		"forbidden":                             "only the room's owner, or an operator holding manage_channels, may change it",
@@ -64,6 +65,7 @@ var roomsUsage = map[string]string{
 	"ban":      "conch rooms ban [--server <url>] <room> <principal-id>",
 	"unban":    "conch rooms unban [--server <url>] <room> <principal-id>",
 	"bans":     "conch rooms bans [--server <url>] [--json] <room>",
+	"owner":    "conch rooms owner [--server <url>] <room or id> <principal-id>",
 	"access":   "conch rooms access [--server <url>] [--json] <room> member-visible|invite-only",
 	"end":      "conch rooms end [--server <url>] <room or id>",
 	"messages": "conch rooms messages [--server <url>] [--json] [--after <id>] [--limit <n>] <room id>",
@@ -88,6 +90,12 @@ func (c *Client) PutTemporaryRoom(ctx context.Context, id int64, request schema.
 	return result, nil
 }
 
+// PutTemporaryRoomOwner makes a person in a temporary room its owner (PUT
+// /v1/temporary-rooms/{id}/owner).
+func (c *Client) PutTemporaryRoomOwner(ctx context.Context, id, principalID int64) error {
+	return c.roundTrip(ctx, "change the owner of a temporary room", http.MethodPut, c.resolve("v1", "temporary-rooms", strconv.FormatInt(id, 10), "owner"), schema.PutTemporaryRoomOwnerRequestV1{PrincipalID: principalID}, nil)
+}
+
 // EndTemporaryRoom closes a temporary room (DELETE /v1/temporary-rooms/{id}).
 func (c *Client) EndTemporaryRoom(ctx context.Context, id int64) error {
 	return c.roundTrip(ctx, "end temporary room", http.MethodDelete, c.resolve("v1", "temporary-rooms", strconv.FormatInt(id, 10)), nil, nil)
@@ -109,7 +117,7 @@ func (c *Client) ClosedRoomMessages(ctx context.Context, id, after int64, limit 
 }
 
 func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	const verbs = "create, set, join, add, remove, ban, unban, bans, access, end, messages"
+	const verbs = "create, set, join, add, remove, ban, unban, bans, access, owner, end, messages"
 	if len(args) == 0 {
 		return fmt.Errorf("cli: rooms requires a subcommand (%s)", verbs)
 	}
@@ -240,14 +248,9 @@ func runRoomsEnd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 	lines := roomRefusals["end"]
-	id, err := roomID(ctx, client, target, lines)
+	id, err := roomIDOrNumber(ctx, client, target, lines)
 	if err != nil {
-		n, perr := strconv.ParseInt(target, 10, 64)
-		var missing *refusalError
-		if perr != nil || n <= 0 || !errors.As(err, &missing) || missing.line != lines["channel_not_found"] {
-			return err
-		}
-		id = n
+		return err
 	}
 	if err := client.EndTemporaryRoom(ctx, id); err != nil {
 		return refused(err, lines)
@@ -303,6 +306,22 @@ func runRoomsMessages(ctx context.Context, args []string, stdout, stderr io.Writ
 func roomLine(ch schema.ChannelV0) string {
 	return fmt.Sprintf("room %s (id %d): %s, up to %d people", safeLine(ch.Name), ch.ID,
 		either(ch.Visibility == schema.ChannelPrivate, "invite only", "anyone in the community may join"), ch.Capacity)
+}
+
+// roomIDOrNumber is roomID for the commands a lobby's manager may use on a room
+// that is not in their channel list: a target that is no name there and is a
+// number is the room's id.
+func roomIDOrNumber(ctx context.Context, client *Client, target string, lines refusalLines) (int64, error) {
+	id, err := roomID(ctx, client, target, lines)
+	if err == nil {
+		return id, nil
+	}
+	n, perr := strconv.ParseInt(target, 10, 64)
+	var missing *refusalError
+	if perr != nil || n <= 0 || !errors.As(err, &missing) || missing.line != lines["channel_not_found"] {
+		return 0, err
+	}
+	return n, nil
 }
 
 // roomID finds the room named name in the channel directory, since the route

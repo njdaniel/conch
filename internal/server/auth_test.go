@@ -246,6 +246,7 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"PUT /v1/channels/{id}/topic":                                                          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/temporary-rooms/{id}":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/temporary-rooms/{id}":                                                         {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/temporary-rooms/{id}/owner":                                                   {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"POST /v1/channels/{lobby}/temporary-rooms":                                            {"forbidden", "agents_use_mcp", "agents cannot make temporary rooms"},
 	"POST /v1/temporary-rooms/{id}/join":                                                   {"forbidden", "agents_use_mcp", "agents cannot join temporary rooms"},
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -1009,10 +1010,11 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/channels/{id}/name":  {classManager, "/v1/channels/9999/name", `{}`, 404},
 	"PUT /v1/channels/{id}/topic": {classManager, "/v1/channels/9999/topic", `{"topic":5}`, 404},
 	// The temporary-room routes (issue #3234): the room is looked up by its
-	// id before the body, and the server makes no room yet.
+	// id before the body, and the feature is off.
 	"DELETE /v1/temporary-rooms/{id}":           {classManager, "/v1/temporary-rooms/9999", "", 404},
 	"GET /v1/temporary-rooms/{id}/messages":     {classOp, "/v1/temporary-rooms/9999/messages", "", 404},
 	"PUT /v1/temporary-rooms/{id}":              {classManager, "/v1/temporary-rooms/9999", `{"capacity":4}`, 404},
+	"PUT /v1/temporary-rooms/{id}/owner":        {classManager, "/v1/temporary-rooms/9999/owner", `{"principal_id":1}`, 404},
 	"POST /v1/channels/{lobby}/temporary-rooms": {classAuth, "/v1/channels/general/temporary-rooms", `{}`, 409},
 	"POST /v1/temporary-rooms/{id}/join":        {classAuth, "/v1/temporary-rooms/9999/join", "", 404},
 
@@ -1319,7 +1321,7 @@ func TestRoleMatrix(t *testing.T) {
 			if exp.class == classOp || exp.class == classSelf || exp.class == classOwner || exp.class == classManager || exp.class == classPerm {
 				memberWant = http.StatusForbidden
 			}
-			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" || strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") {
+			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" || strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") || isRoomOwnerRoute(rt.pattern) {
 				memberWant = exp.allowed // a non-member cannot discover the channel id
 			}
 			// Nobody makes v1 invites (issue #1134): the route answers
@@ -1334,7 +1336,7 @@ func TestRoleMatrix(t *testing.T) {
 			agentWant := memberWant
 			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" ||
 				strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") || rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" ||
-				rt.pattern == "POST /v1/temporary-rooms/{id}/join" {
+				rt.pattern == "POST /v1/temporary-rooms/{id}/join" || isRoomOwnerRoute(rt.pattern) {
 				agentWant = http.StatusForbidden // kind is refused before channel lookup
 			}
 			// Agents have no avatar (issue #2596): refused before anything.

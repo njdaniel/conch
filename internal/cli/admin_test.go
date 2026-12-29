@@ -33,6 +33,13 @@ type adminEnv struct {
 
 func newAdminEnv(t *testing.T) *adminEnv {
 	t.Helper()
+	return newAdminEnvWith(t, server.Config{})
+}
+
+// newAdminEnvWith is newAdminEnv on a server with cfg, whose data directory,
+// address and version it sets.
+func newAdminEnvWith(t *testing.T, cfg server.Config) *adminEnv {
+	t.Helper()
 	isolateConfig(t)
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "conch.db")
@@ -53,7 +60,8 @@ func newAdminEnv(t *testing.T) *adminEnv {
 	if err != nil {
 		t.Fatalf("create member credential: %v", err)
 	}
-	srv := server.New(server.Config{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Version: "vtest"}, st)
+	cfg.DataDir, cfg.Listen, cfg.Version = t.TempDir(), "127.0.0.1:0", "vtest"
+	srv := server.New(cfg, st)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &adminEnv{url: ts.URL, operatorToken: operatorToken, memberToken: memberToken, memberID: member.ID, dbPath: dbPath}

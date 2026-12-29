@@ -370,6 +370,7 @@ var routeClasses = map[string]routeClass{
 	"PUT /v1/reports/{id}":                                               classBounded,
 	"PUT /v1/temporary-rooms/settings":                                   classBounded,
 	"PUT /v1/temporary-rooms/{id}":                                       classBounded,
+	"PUT /v1/temporary-rooms/{id}/owner":                                 classBounded,
 	"DELETE /v1/temporary-rooms/{id}":                                    classBounded,
 	"GET /v1/temporary-rooms/{id}/messages":                              classBounded,
 	"PUT /v1/translation/preferences":                                    classBounded,

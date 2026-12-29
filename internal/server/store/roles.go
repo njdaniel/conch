@@ -186,8 +186,13 @@ func (s *Store) BootstrapOperatorWith(ctx context.Context, name string, opts Boo
 		}
 		// The new owner's setup choice, by the route's rules, in this
 		// transaction: a refusal undoes the bootstrap too.
-		res.SetupChoice, err = chooseSetupTx(ctx, tx, s, id, opts.Members, nil, now)
-		return err
+		if res.SetupChoice, err = chooseSetupTx(ctx, tx, s, id, opts.Members, nil, now); err != nil {
+			return err
+		}
+		// As ChooseSetup does (issue #3237). This runs offline, on a new
+		// server or one that lost its operators, so nobody is told.
+		var moved []RoomOwnerChange
+		return s.settleRoomOwnersTx(ctx, tx, &moved, now)
 	})
 	if err != nil {
 		return BootstrapResult{}, err
@@ -412,9 +417,10 @@ func (s *Store) SetRole(ctx context.Context, actor string, actorID, targetID int
 		out    RoleChangeResult
 		runs   []EndedRun
 		paused []int64
+		moved  []RoomOwnerChange
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
-		runs, paused = nil, nil
+		runs, paused, moved = nil, nil, nil
 		var err error
 		out, err = setRoleTx(ctx, tx, actor, actorID, targetID, role, owner, now, &runs)
 		if err != nil || !out.Changed {
@@ -431,6 +437,11 @@ func (s *Store) SetRole(ctx context.Context, actor string, actorID, targetID int
 		if err := reconcileSponsorCeilingTx(ctx, tx, actor, targetID, now); err != nil {
 			return err
 		}
+		// A demotion, or the loss of the owner mark, takes the permissions of
+		// the role, and with them a temporary room (issue #3237).
+		if err := s.settleRoomOwnersTx(ctx, tx, &moved, now, targetID); err != nil {
+			return err
+		}
 		return reconcileHeldPrivateCall(ctx, tx, targetID, now)
 	})
 	if err != nil {
@@ -438,6 +449,7 @@ func (s *Store) SetRole(ctx context.Context, actor string, actorID, targetID int
 	}
 	s.announceRunsEnded(runs)
 	s.announceAgentsPaused(paused)
+	s.announceRoomOwners(moved)
 	return out, nil
 }
 

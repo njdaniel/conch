@@ -35,7 +35,6 @@ func newCloseFixture(t *testing.T) *closeFixture {
 	f := &closeFixture{presenceFixture: newPresenceFixture(t, presenceOpts{auth: AuthRequired})}
 	f.p = f.srv.voice
 	f.clock.Set(time.Now().Add(time.Second))
-	f.srv.makesRooms = true
 	openForRooms(t, f.authFixture, f.ops2)
 	if _, err := f.srv.store.AddChannelMember(context.Background(), "system", f.ops2.ID, f.ids["ann2"], 0); err != nil {
 		t.Fatal(err)
@@ -578,7 +577,7 @@ func TestTemporaryRoomReconcile(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.p.readRoomsAtStart(context.Background())
-		ch, err := f.srv.store.CreateTemporaryRoom(context.Background(), f.ids["ann"], "ops2", schema.CreateTemporaryRoomRequestV1{Name: "den"}, time.Now())
+		ch, err := f.srv.store.CreateTemporaryRoom(context.Background(), f.ids["ann"], "ops2", true, schema.CreateTemporaryRoomRequestV1{Name: "den"}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -596,7 +595,7 @@ func TestTemporaryRoomReconcile(t *testing.T) {
 	// never heard of it.
 	left := func(t *testing.T, f *closeFixture, who, name string) (store.Channel, string) {
 		t.Helper()
-		ch, err := f.srv.store.CreateTemporaryRoom(context.Background(), f.ids[who], "ops2", schema.CreateTemporaryRoomRequestV1{Name: name}, time.Now())
+		ch, err := f.srv.store.CreateTemporaryRoom(context.Background(), f.ids[who], "ops2", true, schema.CreateTemporaryRoomRequestV1{Name: name}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -744,6 +743,54 @@ func TestTemporaryRoomsOffRoute(t *testing.T) {
 	}
 	if rec := f.do(t, http.MethodPost, createRoomPath("ops2"), f.tokens["ann"], `{}`); rec.Code != http.StatusConflict {
 		t.Errorf("a new room with the feature off = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestRoomsLeftWithoutLiveKit: rooms that are open when a server comes back
+// without LiveKit. Nothing closes them by itself, since nobody can tell that
+// they are empty. Ending one and turning the feature off close them, as with
+// LiveKit, and no new one is started.
+func TestRoomsLeftWithoutLiveKit(t *testing.T) {
+	f := newRoomRouteFixture(t)
+	f.srv.lk = nil // what a start without the LiveKit settings leaves
+	ctx := context.Background()
+	open := func(id int64) bool {
+		t.Helper()
+		ch, err := f.srv.store.ChannelByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !ch.Archived()
+	}
+	old := func(who store.Principal, name string) int64 {
+		t.Helper()
+		ch, err := f.srv.store.CreateTemporaryRoom(ctx, who.ID, f.pubJoined.Name, true, schema.CreateTemporaryRoomRequestV1{Name: name}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch.ID
+	}
+	den, loft, attic := old(f.member, "den"), old(f.carol, "loft"), old(f.root, "attic")
+	clock := newTestClock()
+	f.srv.voice.now = clock.Now
+	for range 3 {
+		clock.Set(clock.Now().Add(2 * schema.MaxTemporaryRoomGraceSeconds * time.Second))
+		f.srv.voice.tick(ctx)
+	}
+	if !open(den) || !open(loft) || !open(attic) {
+		t.Fatal("a room closed by itself, and nobody can know that it is empty")
+	}
+	for who, id := range map[string]int64{f.memberTok: den, f.member2Tok: loft} { // its owner; the lobby's manager
+		if rec := f.do(t, http.MethodDelete, putRoomPath(id), who, ""); rec.Code != http.StatusNoContent || open(id) {
+			t.Errorf("end room %d = %d %s, open %t", id, rec.Code, rec.Body, open(id))
+		}
+	}
+	if !open(attic) {
+		t.Error("another room was closed too")
+	}
+	assertErrorBody(t, f.do(t, http.MethodPost, createRoomPath(f.pubJoined.Name), f.memberTok, `{}`), http.StatusServiceUnavailable, schema.ErrorCodeVoiceNotConfigured)
+	if rec := f.do(t, http.MethodPut, "/v1/temporary-rooms/settings", f.rootTok, `{"enabled":false}`); rec.Code != http.StatusOK || open(attic) {
+		t.Errorf("off = %d %s, open %t", rec.Code, rec.Body, open(attic))
 	}
 }
 

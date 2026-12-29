@@ -897,7 +897,9 @@ func (s *Store) putPermissions(ctx context.Context, actor string, actorID int64,
 	}
 	now = now.Truncate(time.Millisecond)
 	var out PermissionsWrite
+	var moved []RoomOwnerChange
 	write := func(tx execer) error {
+		moved = nil
 		var err error
 		out, err = putPermissionsTx(ctx, tx, s, actor, actorID, req, now)
 		if err != nil {
@@ -907,6 +909,11 @@ func (s *Store) putPermissions(ctx context.Context, actor string, actorID int64,
 		// #3150): the agents' grants are suspended or restored here.
 		if len(out.Changes) > 0 {
 			if err := reconcileAllCeilingsTx(ctx, tx, actor, now); err != nil {
+				return err
+			}
+			// And it may take create_temporary_rooms or use_voice from the
+			// owners of temporary rooms (issue #3237).
+			if err := s.settleRoomOwnersTx(ctx, tx, &moved, now); err != nil {
 				return err
 			}
 		}
@@ -934,6 +941,9 @@ func (s *Store) putPermissions(ctx context.Context, actor string, actorID int64,
 	})
 	if err = finishDryRun(err); err != nil {
 		return PermissionsWrite{}, PermissionsDryRun{}, err
+	}
+	if !dry {
+		s.announceRoomOwners(moved)
 	}
 	return out, result, nil
 }

@@ -3416,7 +3416,7 @@
     "human": {
       "status": 409,
       "code": "temporary_rooms_off",
-      "message": "this version of the server cannot make temporary rooms yet"
+      "message": "temporary rooms are off in this community"
     }
   },
   "POST /v1/credentials/{credential_id}/renew": {
@@ -5654,6 +5654,29 @@
       "message": "agents cannot administer channels",
       "denied": [
         "PUT /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
+  "PUT /v1/temporary-rooms/{id}/owner": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id}/owner capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id}/owner capability=n/a target=none reason=agents_use_mcp"
       ]
     },
     "human": {
