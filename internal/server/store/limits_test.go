@@ -95,7 +95,7 @@ func (f *inviteFixture) enforced(l schema.PermissionLimit, most int) (int, error
 		}
 	default:
 		// The temporary-room limits: what the store answers a write that asks
-		// (nothing makes a room before issue #3234).
+		// (CreateTemporaryRoom's tests are where they bound a room).
 		read, ok := f.roomLimits()[l]
 		if !ok {
 			f.t.Fatalf("no enforcement of %s", l)

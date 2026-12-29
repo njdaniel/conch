@@ -319,6 +319,7 @@ func TestCommunityCommandsRefusals(t *testing.T) {
 		{"channels join", []string{"channels", "join", "general"}, neutral},
 		{"channels leave", []string{"channels", "leave", "general"}, communityOnly},
 		{"channels create", []string{"channels", "create", "general"}, communityOnly},
+		{"rooms create", []string{"rooms", "create", "general"}, communityOnly},
 		{"channel settings", []string{"admin", "channel", "settings", "general", "--private"}, operatorOnly},
 		{"channel settings --archive", []string{"admin", "channel", "settings", "general", "--archive"}, operatorOnly},
 		{"channel settings --restore", []string{"admin", "channel", "settings", "general", "--restore"}, operatorOnly},

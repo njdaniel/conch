@@ -145,8 +145,8 @@ type Channel struct {
 	// The temporary-room fields (migration 94, issue #3233). Temporary is
 	// true on a temporary room, LobbyID the lobby it was made from,
 	// RoomOwnerID its owner (0 for none) and Capacity the most people it
-	// admits; no code makes one yet (issue #3234). TemporaryRoomLobby marks
-	// a lobby, and TemporaryRoomTemplate is its room template, nil for none.
+	// admits (CreateTemporaryRoom). TemporaryRoomLobby marks a lobby, and
+	// TemporaryRoomTemplate is its room template, nil for none.
 	Temporary             bool
 	LobbyID               int64
 	RoomOwnerID           int64

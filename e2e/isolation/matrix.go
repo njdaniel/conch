@@ -382,6 +382,17 @@ func coreMatrixRows() []row {
 		byChannel("PUT /v1/channels/{id}/name", "renames A's channel", func(_ *world, s subject) probe {
 			return put("/v1/channels/"+id(s.id)+"/name", schema.RenameChannelRequestV1{Name: "renamed", From: s.name})
 		}),
+		// Temporary rooms (issue #3234). The server makes none yet, whatever
+		// the channel; a room is changed by its id, and A's channel is none
+		// B's member can see (temporaryrooms.go has the rooms' own rows).
+		{route: "POST /v1/channels/{lobby}/temporary-rooms", what: "starts a temporary room from A's channel", pick: aChannel,
+			want: answer{http.StatusConflict, schema.ErrorCodeTemporaryRoomsOff},
+			probe: func(_ *world, s subject) probe {
+				return post(ch(s)+"/temporary-rooms", schema.CreateTemporaryRoomRequestV1{})
+			}},
+		byChannel("PUT /v1/temporary-rooms/{id}", "changes A's channel as if it were a room", func(_ *world, s subject) probe {
+			return put("/v1/temporary-rooms/"+id(s.id), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))})
+		}),
 		// Setting a channel's topic (issue #1503) hides A's channel from B's
 		// members, a manager of a different channel included: the class
 		// answers channel_not_found before the body is read.

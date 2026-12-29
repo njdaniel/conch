@@ -156,7 +156,7 @@ func managerBanTargetTx(ctx context.Context, tx execer, channelID, principalID i
 	if PrincipalKind(kind) != PrincipalHuman || Role(role) == RoleOperator || owner == 1 || canDecide == 1 {
 		return ErrManagerRefused
 	}
-	return nil
+	return roomProtectedTargetTx(ctx, tx, channelID, principalID)
 }
 
 // BanChannelMember bans principalID from channelID and, in the same
