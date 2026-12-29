@@ -36,7 +36,7 @@ rustix = { version = "=1.1.6", default-features = false, features = ["fs", "net"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The PipeWire microphone and speakers (ADR-006 as amended, issue #184). Its own public
 # repository, by commit; the source is allowed by exact URL in deny.toml.
-dmn-audio = { git = "https://github.com/njdaniel/dmn-audio", rev = "bbb1ec700b4fcd0714d4330a756ad05acf497745" }
+dmn-audio = { git = "https://github.com/njdaniel/dmn-audio", rev = "e83083e00c44140b5668fd6bd926590dada3831f" }
 # Linux only (issue #2657): the XWayland key source. An X11 client in pure Rust, its own
 # connection over the X socket (no libxcb, no `allow-unsafe-code`, which the crate then
 # forbids), with only the XInput extension, for the raw key and button events of the root
