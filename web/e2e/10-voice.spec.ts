@@ -10,7 +10,7 @@ import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/
 import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { liveKitJoinFallbackLog, withoutJoinTokenInSocketRefusals } from './console-lines';
 import { inVoiceList, occupantRow, rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
-import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, type Someone } from './people';
+import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, leaveVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchLiveKitJoin, watchPage, type Member, type VoiceWorld } from './voice-world';
 
 // The longest the roster may take to stop saying "transmitting" after the
@@ -1157,6 +1157,11 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         }
         await phone(browser, size, options, bodies[bodies.length - 1] ?? '');
       }
+      // The next test holds a presence frame that must list only Alice.
+      await Promise.all(others.map((o) => leaveVoice(o)));
+      for (const o of others) {
+        await expect(inVoiceList(o.page, vw.channel).getByRole('listitem')).toHaveCount(0, { timeout: rosterBound });
+      }
     } finally {
       for (const o of others) await closeAll(o.context);
     }
@@ -1271,9 +1276,11 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       // connecting after LiveKit has answered. Once armed, the first frame
       // that lists a connection of alice's not seen before (the last size's
       // may still be listed for a pass) reaches the page, and every frame
-      // after it is held until released, then delivered in order.
+      // on the room feed after it is held until released. The channel list
+      // gets its occupancy updates until just before the leave.
       let armed = false;
       let holding = false;
+      let holdOccupancy = false;
       const held: (() => void)[] = [];
       const stale = new Set<string>();
       const listings = (message: string): string[] => {
@@ -1299,10 +1306,15 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           };
         });
         await page.routeWebSocket(/\/v1\/voice\/(?:occupancy\/)?ws(?:\?|$)/, (ws) => {
+          const occupancy = new URL(ws.url()).pathname === '/v1/voice/occupancy/ws';
           const server = ws.connectToServer();
           server.onMessage((message) => {
-            if (holding) {
+            if (occupancy ? holdOccupancy : holding) {
               held.push(() => { ws.send(message); });
+              return;
+            }
+            if (occupancy) {
+              ws.send(message);
               return;
             }
             const seen = typeof message === 'string' ? listings(message) : [];
@@ -1314,6 +1326,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       });
       const release = () => {
         holding = false;
+        holdOccupancy = false;
         for (const send of held.splice(0)) send();
       };
       try {
@@ -1359,6 +1372,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           await expectFits(a.page, view);
         };
         await expect(join, size).toBeEnabled();
+        await expect(inVoiceList(a.page, vw.channel).getByRole('listitem'), `${size}: the room is empty before joining`).toHaveCount(0, { timeout: rosterBound });
         await expectWatchHint('in the lobby');
         // The verbs are always on screen, and so is the room's name: on a
         // phone, in the Voice view, which has the room for it (issue #929).
@@ -1480,29 +1494,23 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         await expect(voice).toContainText('Connected · #voice-room');
         await expect(voice).not.toContainText('Reconnecting');
         await expect(back).toHaveCount(0);
-        // Presence lists alice: the phone's roster names her; beside the
-        // channel list the strip says how many (#3365), the list's rows
-        // following the occupancy feed, which this test holds.
-        if (phone) await expect(inVoiceList(voice)).toContainText(a.member.name);
-        else await expect(voice.locator('.voice-count-line')).toHaveText('1 in voice');
+        // The phone names alice in the Voice view. On desktop the channel
+        // list names her and the strip says how many (#3365).
+        const list = inVoiceList(a.page, vw.channel);
+        const alice = list.getByText(/^alice(?: \(on another device\))?$/);
+        await expect(alice, size).toBeVisible();
+        if (!phone) await expect(voice.locator('.voice-count-line')).toHaveText('1 in voice');
         expect(sessions, `${size}: no new voice session`).toBe(1);
         await expectFits(a.page, `${size}: the strip after going back`);
 
-        // Issue #2681: presence listed alice once, while the page was still
-        // connecting, and has said nothing since. The strip drops her the
-        // moment it says Not in voice, and the controls do not move up under
-        // the hint's measurement when the server catches up.
-        const leaving = voice.evaluate((region) => new Promise<boolean>((resolve) => {
-          const look = () => {
-            if (region.textContent.includes('Not in voice')) resolve(region.querySelector('#voice-roster') !== null);
-            else requestAnimationFrame(look);
-          };
-          look();
-        }));
+        // The page drops alice when the leave is confirmed, even while
+        // both feeds still list her (#2681, #3372).
+        holdOccupancy = true;
         await press(voice.getByRole('button', { name: 'Leave voice' }));
-        expect(await leaving, `${size}: the roster still lists alice as the strip says Not in voice`).toBe(false);
+        await expect(voice.locator('.voice-state'), size).toHaveText('Not in voice');
+        expect(await alice.count(), `${size}: alice is gone before either feed updates`).toBe(0);
         release();
-        await expect(voice.getByRole('list', { name: /in voice/ })).toHaveCount(0, { timeout: 10_000 });
+        await expect(list.getByRole('listitem'), size).toHaveCount(0, { timeout: 10_000 });
         await showView(a.page, 'Voice');
         await expect(voice).toContainText('Not in voice', { timeout: 10_000 });
         await expectWatchHint('after leaving voice');

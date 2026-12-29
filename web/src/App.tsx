@@ -2,7 +2,7 @@ import { ModerationScope } from './Moderation';
 // The browser client's top level: sign-in, the operator warning, then the
 // lobby. The auth, connection and channels reducers hold the state; src/api.ts
 // does every call and is the only code that sees the credential.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { privateCallAPI, type PrivateCallMedia } from './calls/api';
 import { platform } from './platform';
@@ -73,7 +73,7 @@ import { usePush } from './usePush';
 import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import { SearchPanel } from './SearchPanel';
-import { useReadState } from './useReadState';
+import { useFeedVisibility, useReadState } from './useReadState';
 import { useFrames } from './useFrames';
 import { useChannelRefresh } from './useChannelRefresh';
 import { MembersPanel } from './agents/MembersPanel';
@@ -87,6 +87,8 @@ import { RunDetail } from './agents/RunDetail';
 import { useAgents } from './agents/useAgents';
 import { useNow } from './agents/useNow';
 import { VoiceStatus } from './VoiceStatus';
+import { VoiceKeepAliveBar } from './VoiceKeepAliveBar';
+import { usePageReady } from './pageRecovery';
 import { useOccupancy } from './voice/useOccupancy';
 import { leaveVoice, useInVoice } from './voice/useVoice';
 import { useNativeVoice } from './voice/native/useNativeVoice';
@@ -216,6 +218,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   // A credential left by an earlier load of this tab is checked once.
   const restoring = auth.phase === 'restoring';
+  usePageReady(!restoring);
   useEffect(() => {
     if (!restoring) return;
     let live = true;
@@ -247,7 +250,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // person: a guest by its attribution, never by the text of its handle.
   const visit = principal === null ? null : visitOf(principal);
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
-  const showingDm = (dm?.inbox.state.selected ?? null) !== null;
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
   // sends the page back to sign-in.
@@ -430,8 +432,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [signedIn, dispatchChannels, selectDm]);
 
   // The open channel is remembered and in the address, under its new name
-  // once it is renamed. The hash is set as when another channel is opened:
-  // the one way the page writes the address bar (hygiene.test.ts).
+  // once it is renamed.
   useEffect(() => {
     if (channels.selected === null) return;
     rememberChannel(channels.selected);
@@ -443,8 +444,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (asked !== null && !channels.channels.some((c) => c.name === asked)) {
       if (messageFromHash(window.location.hash) !== null) setLinkNotice("This message isn't available");
       showChannelInAddress(channels.selected);
+    } else {
+      // Keep the history entry for Back. Only browser navigation needs to
+      // fire hashchange and close a DM.
+      window.history.pushState(null, '', hashForChannel(channels.selected));
+      setMessageLink(null);
+      setLinkNotice('');
+      setHighlightedId(null);
     }
-    else window.location.hash = hash;
   }, [channels.selected]);
 
   // A channel renamed (issue #728), however the page learned it: the
@@ -853,15 +860,18 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [channelId, historyMessages, removedMessages]);
   const headId = held === null ? 0 : lastId(held);
   const head = held?.byId.get(headId);
+  const feed = useFeedVisibility();
+  const feedReplaced = searchOpen || agents.state.detail !== null;
   const { counts: unread, openingMark } = useReadState({
     signedIn,
     channels: channels.channels,
     loaded: channels.loaded,
     open: channelId === null ? null : selected,
-    paused: previewing || showingDm,
-    ready: held?.history === 'ready',
+    paused: previewing,
+    history: held?.history ?? 'idle',
     newest: head === undefined ? null : { id: head.id, author: head.author_id },
     atBottom: bottom.channel === channelId ? bottom.atBottom : true,
+    feed,
     status: live.status,
     eventsLive: agents.state.link === 'live',
     frames,
@@ -874,7 +884,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // does nothing, and a notification click cannot open a DM during sign-out.
   const signingOut = useRef(false);
   const notifications = useNotifications({
-    openChannel: previewing || showingDm ? null : channelId,
+    openChannel: feed.shown && !previewing ? channelId : null,
     signedIn,
     origin,
     principal: principal === null ? null : { id: principal.id, name: shownName },
@@ -1798,11 +1808,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     },
   };
 
+  const voiceBar = <VoiceKeepAliveBar voice={platform.nativeVoice} />;
+  const withVoiceBar = (page: ReactNode) => <>{voiceBar}{page}</>;
+
   // An invite link is answered before anything else, once a stored sign-in
   // has been checked, so the page can say who is signed in already.
   if (inviteCode !== null && auth.phase !== 'restoring') {
     const signedInAs = auth.phase === 'signedIn' || auth.phase === 'operatorWarning' ? auth.principal.name : null;
-    return (
+    return withVoiceBar(
       <Invite
         origin={origin}
         inviteCode={inviteCode}
@@ -1824,7 +1837,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A sign-in link likewise, once a stored sign-in has been checked.
   if (signInCode !== null && auth.phase !== 'restoring') {
     const signedInAs = auth.phase === 'signedIn' || auth.phase === 'operatorWarning' ? auth.principal.name : null;
-    return (
+    return withVoiceBar(
       <SignInLink
         origin={origin}
         signInCode={signInCode}
@@ -1842,7 +1855,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }
 
   if (settingUp && (auth.phase === 'signedOut' || auth.phase === 'checking')) {
-    return (
+    return withVoiceBar(
       <Setup
         key={setupGeneration}
         origin={origin}
@@ -1860,7 +1873,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   switch (auth.phase) {
     case 'code':
-      return (
+      return withVoiceBar(
         <SignIn
           origin={origin}
           notice={null}
@@ -1877,7 +1890,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         />
       );
     case 'restoring':
-      return (
+      return withVoiceBar(
         <main className="signin">
           <h1>Conch</h1>
           <p role="status">Checking your sign-in…</p>
@@ -1885,7 +1898,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       );
     case 'signedOut':
     case 'checking':
-      return (
+      return withVoiceBar(
         <SignIn
           origin={origin}
           notice={auth.phase === 'signedOut' ? auth.notice : null}
@@ -1904,9 +1917,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         />
       );
     case 'signInComplete':
-      return <SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />;
+      return withVoiceBar(<SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />);
     case 'operatorWarning':
-      return (
+      return withVoiceBar(
         <OperatorWarning
           name={auth.principal.name}
           onContinue={() => {
@@ -1933,7 +1946,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             channels={{ channels: store.channels, loaded: true, selected: shown }}
             unread={noUnread}
             connection={connection}
-            band={<PreviewBanner store={store} problem={problem} onExit={preview.exit} onRefresh={preview.refresh} />}
+            band={<><PreviewBanner store={store} problem={problem} onExit={preview.exit} onRefresh={preview.refresh} />{voiceBar}</>}
             conversation={<PreviewConversation store={store} channel={shown} />}
             panel={<AvatarUnauthorized.Provider value={onUnauthorized}><PreviewPanel store={store} channel={shown} /></AvatarUnauthorized.Provider>}
             newChannel={<PreviewControls store={store} />}
@@ -2018,7 +2031,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           channels={channels}
           unread={unread}
           decisions={decisionCounts}
-          feedShown={!searchOpen && agents.state.detail === null && held?.history === 'ready' && held.byId.size > 0}
+          feedShown={feed.shown && held?.history === 'ready' && held.byId.size > 0}
           directoryTick={directory.tick + permissionsTick}
           {...(auth.principal.kind === 'human' && visit === null
             ? {
@@ -2378,8 +2391,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   />
                 )}
                 {linkNotice === '' ? null : <p role="status">{linkNotice}</p>}
-                <div className="conversation-body" hidden={agents.state.detail !== null || searchOpen}>
+                <div className="conversation-body" hidden={feedReplaced}>
               <Conversation
+                feedRef={feed.ref}
                 highlightedId={highlightedId}
                 highlightRequest={highlightRequest}
                 key={channelId}

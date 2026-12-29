@@ -511,7 +511,9 @@ describe('dates in the message history', () => {
       message(2, 'next day reply', { created_at: midnight, thread_root_id: 1 }),
     ];
     await openChat();
-    fireEvent.click(await screen.findByRole('button', { name: '1 reply' }));
+    await screen.findByRole('button', { name: '1 reply' });
+    // The history render can replace the button before the wait resumes.
+    fireEvent.click(screen.getByRole('button', { name: '1 reply' }));
     const thread = within(await screen.findByRole('list', { name: 'Root and replies' }));
     expect(thread.getAllByRole('separator').map((row) => row.textContent)).toEqual([dateOf(beforeMidnight), dateOf(midnight)]);
     expect(thread.getAllByRole('listitem').map((row) => row.querySelector('.body')?.textContent)).toEqual(['thread root', 'next day reply']);
@@ -2189,6 +2191,33 @@ describe('scrolling', () => {
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
+  it('stays at the newest message when an older request fails after jumping', async () => {
+    server.history.general = Array.from({ length: 101 }, (_, i) => message(i + 1, `m${String(i + 1)}`));
+    const fetchHistory = globalThis.fetch;
+    let finish = () => {};
+    const failed = new Promise<Response>((resolve) => { finish = () => { resolve(json({}, 500)); }; });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return url.includes('before=') ? failed : fetchHistory(input, init);
+    });
+
+    await openChat();
+    await screen.findByText('m101');
+    const log = screen.getByRole('log');
+    const geo = { height: 1020, top: 200, client: 300 };
+    geometry(log, geo);
+    rowPositions(log, geo, new Map([[101, 1000]]));
+    fireEvent.scroll(log);
+    fireEvent.click(screen.getByText('Load older messages'));
+    fireEvent.click(screen.getByRole('button', { name: /^Jump to latest/ }));
+    // Only the alert above the list adds height.
+    geo.top = geo.height - geo.client;
+    geo.height += 30;
+    finish();
+    await screen.findByText('Cannot load older messages');
+    expect(geo.top).toBe(geo.height);
+  });
+
   it('offers Jump to latest instead of moving a reader who has scrolled up', async () => {
     server.history.general = [message(1, 'one')];
     const socket = await openChat();
@@ -2227,6 +2256,24 @@ describe('scrolling', () => {
     geo.top = 710;
     fireEvent.scroll(log);
     expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
+  it('follows a message sent by a reader who was scrolled up', async () => {
+    server.history.general = [message(1, 'earlier message')];
+    const socket = await openChat();
+    await connect(socket);
+    await screen.findByText('earlier message');
+    const log = screen.getByRole('log');
+    const geo = { height: 2000, top: 300, client: 300 };
+    geometry(log, geo);
+    fireEvent.scroll(log);
+
+    const composer = screen.getByLabelText('Message #general');
+    fireEvent.change(composer, { target: { value: 'sent from above' } });
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await within(log).findByText('sent from above');
+    expect(geo.top).toBe(geo.height);
+    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
   it('follows new messages for a reader at the bottom', async () => {
@@ -2321,6 +2368,27 @@ describe('scrolling', () => {
     expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
   });
 
+  it('keeps the same rows in view when content above a reader at the end grows', async () => {
+    stubObserver();
+    server.history.general = [message(1, 'one'), message(2, 'two')];
+    await openChat();
+    await screen.findByText('two');
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    const positions = new Map([[1, 550], [2, 780]]);
+    rowPositions(log, geo, positions);
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+
+    geo.height = 1100;
+    positions.set(2, 880);
+    resized(log);
+    expect(geo.top).toBe(800);
+    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+  });
+
   // A thread opening at the bottom makes the log overflow, and a classic
   // scrollbar then takes some of its width: that is not the log resized, so
   // the reader is not moved to the end past the thread's start.
@@ -2412,6 +2480,77 @@ describe('scrolling', () => {
     geo.client = 503;
     resized(log);
     expect(geo.top).toBe(300);
+  });
+
+  it('remembers a browser clamp when the log shrinks before the resize observer runs', async () => {
+    stubObserver();
+    const socket = await openChat();
+    await connect(socket);
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+
+    geo.client = 480;
+    geo.top = 520;
+    fireEvent.scroll(log);
+    geo.client -= 45;
+    resized(log);
+    expect(geo.top).toBe(1000);
+
+    geo.top = geo.height - geo.client;
+    geo.height += 100;
+    socket.send(message(1, 'after resizing'));
+    await screen.findByText('after resizing');
+    expect(geo.top).toBe(1100);
+  });
+
+  it('still follows after two resizes clamp the scroll before the observer runs', async () => {
+    stubObserver();
+    await openChat();
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+
+    geo.client = 310;
+    geo.top = 690;
+    geo.client = 247;
+    fireEvent.scroll(log);
+    resized(log);
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => { resolve(); });
+      });
+    });
+    expect(geo.top).toBe(1000);
+  });
+
+  it.each([true, false])('keeps a scroll up during a resize (scroll event first: %s)', async (eventFirst) => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    await openChat();
+    await screen.findByText('one');
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    rowPositions(log, geo, new Map([[1, 900]]), new Map([[1, 40]]));
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+
+    geo.client = 250;
+    geo.top = 400;
+    if (eventFirst) fireEvent.scroll(log);
+    resized(log);
+    if (!eventFirst) fireEvent.scroll(log);
+    expect(geo.top).toBe(400);
+    expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
   });
 
   it('leaves a reader who has scrolled up where they are when the log changes height', async () => {

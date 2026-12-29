@@ -1,6 +1,7 @@
 // Where voice appears: join and leave, mute and deafen, push-to-talk or an open
 // microphone, and who is in the room and who is talking. The SDK and the
 // microphone are reached only from src/voice/.
+import { useRecoveryScreenShare } from './pageRecovery';
 import { useState } from 'react';
 import { readTalkKeyLabel, writeTalkKeyLabel } from './api';
 import { isArchived } from './archived';
@@ -28,6 +29,10 @@ export function VoiceStatus(props: Props) {
 function NativeStatus({ native, ...props }: Props & { readonly native: NonNullable<typeof platform.nativeVoice> }) {
   const [label, setLabel] = useState(readTalkKeyLabel);
   const companion = useCompanion(native);
+  useRecoveryScreenShare(() => {
+    const share = companion?.client.snapshot().share.kind;
+    return share === 'sharing' || share === 'resuming';
+  });
   return (
       <NativeVoicePanel
         source={native}

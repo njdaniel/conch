@@ -33,6 +33,7 @@
 //! for every identity it was ever shown, and nothing reads them.)
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
 use conch_voice_audio::{
     AudioError, CountingSink, Frame, JitterBuffer, Mixer, Pacing, Popped, SILENCE, SignalMeter,
@@ -188,10 +189,15 @@ pub trait Speakers: SpeakerSink {
 
 impl Speakers for CountingSink {}
 
-/// What the mix is played to when the speakers asked for could not be opened: nothing. They
-/// are never playing, and no other speakers play in their place. A frame is still mixed for
-/// them every 10 ms and dropped, so that each speaker's jitter buffer is drained as it would
-/// be by speakers that are there.
+/// The wait before trying to open speakers again. It starts at one second and doubles
+/// after each failed retry, up to ten seconds.
+pub(crate) fn speaker_retry_wait(failed_retries: u32) -> Duration {
+    Duration::from_secs((1 << failed_retries.min(4)).min(10))
+}
+
+/// What the mix is played to while there is no stream for the chosen speakers: nothing.
+/// A frame is still mixed every 10 ms and dropped, so that each speaker's jitter buffer
+/// is drained as it would be by speakers that are there.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoSpeakers;
 

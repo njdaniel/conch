@@ -2492,6 +2492,12 @@ label {
   padding: var(--s2) var(--s2) var(--s3);
 }
 
+/* The feed handles following the end. When reading back, the browser
+   anchors the visible rows as content above them changes. */
+.log[data-following] {
+  overflow-anchor: none;
+}
+
 /* In a short desktop window the page can scroll to fit the dock. Keep a
    wheel over the transcript there when it reaches either end, so a reader
    can scroll messages without moving the composer or the rest of the page. */
@@ -5013,6 +5019,36 @@ dd > .identity-agent {
   border: 0;
   text-decoration: underline;
   text-underline-offset: 0.15em;
+}
+
+.voice-key-changes {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.voice-key-changes:not(:has(button)) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.voice-key-changes .hint {
+  margin: 0;
+  color: var(--text);
+}
+
+.voice-key-changes button {
+  flex: none;
+}
+
+@media (max-width: 699px) {
+  .voice-key-changes button {
+    min-height: 44px;
+  }
 }
 
 /* The full share notes and the three moved sections, under Voice options. */
@@ -8296,6 +8332,39 @@ button.link {
 
   .lobby.phone.view-voice .voice:has(.voice-roster.capped) .share-line {
     font-size: inherit;
+  }
+
+  /* While watching, keep the count and names on one row so the dock
+     controls fit above the navigation. Swipe or focus the list to scroll. */
+  .lobby.phone.view-voice > .dock .voice-who.scroll-roster {
+    flex-flow: row nowrap;
+    align-items: center;
+  }
+
+  .lobby.phone.view-voice .scroll-roster > .voice-roster {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .lobby.phone.view-voice .scroll-roster > .voice-roster > li {
+    flex: none;
+    flex-wrap: nowrap;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .lobby.phone.view-voice .scroll-roster .voice-roster li .named > .who {
+    contain: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lobby.phone.view-voice .scroll-roster .voice-roster li > button {
+    flex: none;
+    min-height: 44px;
   }
 
   .lobby.phone.view-voice .voice-controls {

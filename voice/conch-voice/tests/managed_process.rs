@@ -28,7 +28,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 #[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
@@ -1009,6 +1009,31 @@ fn socket_str(socket: &Path) -> String {
     socket.display().to_string()
 }
 
+async fn wait_for_connection_refusal(path: &Path) {
+    // A child forked by another test can hold the listener until it execs.
+    // Probe without blocking even if the listener's queue fills up.
+    let refused = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match tokio::net::UnixStream::connect(path).await {
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => return,
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => panic!(
+                    "expected a refused connection to {}: {error}",
+                    path.display()
+                ),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        refused.is_ok(),
+        "the socket at {} did not refuse connections within 2 seconds",
+        path.display()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_attach_line_comes_first_then_the_hello_and_the_nonce_is_on_the_wire_exactly_once() {
     let conchd = refusing_stub().await;
@@ -1318,22 +1343,29 @@ async fn an_attach_line_that_cannot_be_written_is_exit_2_having_done_nothing_els
         }
         let stderr = helper.stderr();
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        assert!(stderr.contains("attach not written"), "{stderr}");
         assert!(!stderr.contains(FAKE_NONCE), "{stderr}");
         assert_eq!(conchd.whoami_requests(), 0, "no request to conchd");
         assert_eq!(conchd.session_requests(), 0, "no request to conchd");
+        // macOS can take the line just before the owner closes, and then refuse to clear
+        // the timeout of the closed socket (`channel::attach`): the write won the race.
+        if cfg!(not(target_os = "linux")) && stderr.contains("attach timeout not cleared") {
+            eprintln!("attempt {attempt}: the line was written before the close; trying again");
+            continue;
+        }
+        assert!(stderr.contains("attach not written"), "{stderr}");
         eprintln!("the attach write failed on attempt {attempt}");
         return;
     }
     panic!("the helper's attach write never failed in 40 tries");
 }
 
-#[test]
-fn nobody_listening_is_exit_2_at_once_without_a_retry() {
+#[tokio::test]
+async fn nobody_listening_is_exit_2_at_once_without_a_retry() {
     let private = Private::new(None);
     let owner = listening(&private);
-    // The file stays, as a stale one does after a crash; the listener behind it is gone.
+    // The file stays, as a stale one does after a crash.
     drop(owner.listener);
+    wait_for_connection_refusal(&owner.socket).await;
     let began = Instant::now();
     let mut helper = spawn_endpoint(
         &private,
@@ -1344,7 +1376,12 @@ fn nobody_listening_is_exit_2_at_once_without_a_retry() {
         &NO_DEVICES,
     );
     helper.send_to_a_helper_that_may_have_exited("{}");
-    assert_eq!(helper.exit_within(Duration::from_secs(10)), Some(2));
+    assert_eq!(
+        helper.exit_within(Duration::from_secs(10)),
+        Some(2),
+        "{}",
+        helper.stderr()
+    );
     assert!(
         began.elapsed() < Duration::from_secs(4),
         "{:?}",
@@ -1539,8 +1576,12 @@ fn a_socket_stream_on_fd_3_without_an_endpoint_is_exit_2_not_a_pipe_having_done_
         "{stderr}"
     );
     // Nothing was written to the socket: the other end sees its end and no byte.
+    // A child forked by another test can also hold the other end until it execs.
     let mut ours = ours;
+    ours.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     let mut got = Vec::new();
-    ours.read_to_end(&mut got).unwrap();
+    ours.read_to_end(&mut got)
+        .expect("the socket did not reach EOF");
     assert!(got.is_empty(), "{got:?}");
 }
