@@ -32,6 +32,11 @@ const (
 	// slot back between polls (server.Admission.Park). It never borrows:
 	// a large body is read for up to two minutes.
 	classLongWait
+	// classWebClient is the web client's files, which anyone may ask for
+	// without an account (issue #3420). It never borrows, holds its slot
+	// only until its response begins, and has a limit of its own
+	// (admission.web) for the rest: its time is the client's.
+	classWebClient
 )
 
 // String is the class's name in the design's table.
@@ -47,6 +52,8 @@ func (c routeClass) String() string {
 		return "upgrade"
 	case classLongWait:
 		return "long_wait"
+	case classWebClient:
+		return "request/unbounded (web client)"
 	}
 	return "unclassified"
 }
@@ -69,13 +76,19 @@ type slotDeadlines struct {
 // uploads; the large /mcp body keeps its own 2 minutes (mcp_auth.go sets
 // it, after this). The write deadlines leave room for the class's work:
 // an upload's body, a long read's response, await_decision's 60 s cap.
+//
+// The web client's is a file at a time, for anyone, so it is the shortest a
+// slow phone allows (§10.3.8): the first load is 0.6 MB compressed, which
+// 60 s carries at 10 KB/s (80 kbit/s), and 2.3 MB when no gzip worker is
+// free, at 38 KB/s (310 kbit/s).
 func defaultDeadlines() map[routeClass]slotDeadlines {
 	return map[routeClass]slotDeadlines{
-		classBounded:  {body: 10 * time.Second, write: 30 * time.Second},
-		classUpload:   {body: 2 * time.Minute, write: 3 * time.Minute},
-		classLongRead: {body: 10 * time.Second, write: 5 * time.Minute},
-		classUpgrade:  {body: 10 * time.Second, write: 10 * time.Second},
-		classLongWait: {body: 10 * time.Second, write: 4 * time.Minute},
+		classBounded:   {body: 10 * time.Second, write: 30 * time.Second},
+		classUpload:    {body: 2 * time.Minute, write: 3 * time.Minute},
+		classLongRead:  {body: 10 * time.Second, write: 5 * time.Minute},
+		classUpgrade:   {body: 10 * time.Second, write: 10 * time.Second},
+		classLongWait:  {body: 10 * time.Second, write: 4 * time.Minute},
+		classWebClient: {body: 10 * time.Second, write: time.Minute},
 	}
 }
 
@@ -120,8 +133,9 @@ var routeClasses = map[string]routeClass{
 	"POST /v1/dms/{conversation}/files": classUpload,
 	"POST /v2/channels/{channel}/files": classUpload,
 	"PUT /v1/principals/{id}/avatar":    classUpload,
-	// long reads: history pages, search, audit, file and avatar downloads, the web client's assets
-	"GET /app/":                                       classLongRead,
+	// the web client's files: anyone's, under a limit of their own
+	"GET /app/": classWebClient,
+	// long reads: history pages, search, audit, file and avatar downloads
 	"GET /v0/channels/{channel}/messages":             classLongRead,
 	"GET /v1/audit":                                   classLongRead,
 	"GET /v1/audit/permissions":                       classLongRead,

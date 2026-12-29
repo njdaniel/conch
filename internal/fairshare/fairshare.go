@@ -173,6 +173,12 @@ type Request struct {
 	// slot above it (admission's unbounded routes, decision Q15b). While
 	// it is its key's head waiter, the key's later requests wait behind
 	// it (FIFO).
+	//
+	// NoBorrow requests also never hold a pool's last slot between them,
+	// whatever their keys (issue #3420): of a pool of T >= 2 they hold at
+	// most T - 1, so work whose time its client sets always leaves a slot
+	// for work whose time the server sets. A NoBorrow request held back by
+	// that alone lets its key's first other request pass it.
 	NoBorrow bool
 }
 
@@ -190,8 +196,10 @@ type Pool struct {
 
 	mu   sync.Mutex
 	keys map[ShareKey]*keyState
-	held int    // slots held across every key
-	seq  uint64 // grant and arrival counter, for the round robin and FIFO
+	held int // slots held across every key
+	// noBorrowHeld is how many of held are NoBorrow requests'.
+	noBorrowHeld int
+	seq          uint64 // grant and arrival counter, for the round robin and FIFO
 }
 
 // keyState is one key's part of a pool. Guarded by Pool.mu.
@@ -335,14 +343,14 @@ func (p *Pool) await(ctx context.Context, w *waiter) (func(), error) {
 		p.mu.Unlock()
 		if granted {
 			// Granted as ctx ended: the slot goes straight back.
-			p.releaser(k)()
+			p.releaser(w)()
 		}
 		return nil, ctx.Err()
 	}
 	if w.refused {
 		return nil, ErrBusy
 	}
-	return p.releaser(k), nil
+	return p.releaser(w), nil
 }
 
 // TryAcquire takes a slot under key only if the rule grants one at once.
@@ -362,7 +370,7 @@ func (p *Pool) TryAcquire(key ShareKey) (release func(), ok bool) {
 		k.refused = now
 		return nil, false
 	}
-	return p.releaser(k), true
+	return p.releaser(w), true
 }
 
 // keyLocked is key's state, made on first use.
@@ -386,34 +394,39 @@ func (p *Pool) queueBoundLocked(k *keyState, now time.Time) int {
 // it one. ok is false when k's queue was full.
 //
 // Only new arrivals meet the bound: waiters already queued when A rose are
-// never trimmed (decision Q17).
+// never trimmed (decision Q17). A full queue does not refuse a request the
+// pool has kept its last slot for (Request.NoBorrow): it is granted at once
+// if the rule gives it that slot, behind any earlier such waiter, and is
+// refused if not.
 func (p *Pool) arriveLocked(k *keyState, now time.Time, bound int, req Request) (*waiter, bool) {
 	// A pool with no queue still grants a free slot at once, so its bound
 	// is one place, held only for the grant below.
 	if p.queued == 0 {
 		bound = 1
 	}
-	if len(k.waiters) >= bound {
+	full := len(k.waiters) >= bound
+	if full && (req.NoBorrow || !p.noBorrowFullLocked()) {
 		return nil, false
 	}
 	p.seq++
 	w := &waiter{k: k, seq: p.seq, noBorrow: req.NoBorrow, done: make(chan struct{}), stop: func() bool { return false }}
 	k.waiters = append(k.waiters, w)
 	p.dispatchLocked(now)
-	if !w.granted && p.queued == 0 {
+	if !w.granted && (full || p.queued == 0) {
 		p.removeLocked(w)
 		return nil, false
 	}
 	return w, true
 }
 
-// releaser is the release function of one slot of k.
-func (p *Pool) releaser(k *keyState) func() {
+// releaser is the release function of the slot w was granted.
+func (p *Pool) releaser(w *waiter) func() {
 	var once sync.Once
-	return func() { once.Do(func() { p.release(k) }) }
+	return func() { once.Do(func() { p.release(w) }) }
 }
 
-func (p *Pool) release(k *keyState) {
+func (p *Pool) release(w *waiter) {
+	k := w.k
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.clock.Now()
@@ -422,6 +435,9 @@ func (p *Pool) release(k *keyState) {
 	}
 	k.holding--
 	p.held--
+	if w.noBorrow {
+		p.noBorrowHeld--
+	}
 	k.released = now
 	p.dispatchLocked(now)
 }
@@ -501,12 +517,12 @@ func (p *Pool) pruneLocked(k *keyState, now time.Time) {
 // dispatchLocked grants free slots to waiters, in the two tiers of §10.4.2.
 func (p *Pool) dispatchLocked(now time.Time) {
 	for p.held < p.running {
-		k := p.pickLocked(now)
-		if k == nil {
+		w := p.pickLocked(now)
+		if w == nil {
 			break
 		}
-		w := k.waiters[0]
-		k.waiters = k.waiters[1:]
+		k := w.k
+		p.removeLocked(w)
 		w.stop()
 		w.granted = true
 		if p.policy != nil {
@@ -514,6 +530,9 @@ func (p *Pool) dispatchLocked(now time.Time) {
 		}
 		k.holding++
 		p.held++
+		if w.noBorrow {
+			p.noBorrowHeld++
+		}
 		p.seq++
 		k.lastGrant = p.seq
 		close(w.done)
@@ -527,22 +546,23 @@ func (p *Pool) dispatchLocked(now time.Time) {
 	}
 }
 
-// pickLocked is the key whose head waiter gets the next free slot, or nil:
-// tier 1, keys under s; then tier 2, keys under the borrowing cap whose head
-// waiter may borrow. Within a tier by rank, then the key granted least
-// recently, then the oldest head waiter.
-func (p *Pool) pickLocked(now time.Time) *keyState {
+// pickLocked is the waiter that gets the next free slot, or nil: of each key,
+// its next waiter (nextLocked); of the keys, tier 1, those under s; then tier
+// 2, those under the borrowing cap whose next waiter may borrow. Within a
+// tier by rank, then the key granted least recently, then the oldest waiter.
+func (p *Pool) pickLocked(now time.Time) *waiter {
 	active := p.activeCountLocked(nil, now)
 	v := View{p: p, now: now, active: active}
 	share, borrow, _ := p.params(active)
 	for tier, limit := range [2]int{share, borrow} {
-		var best *keyState
+		var best *waiter
 		bestRank := math.Inf(1)
 		for _, k := range p.keys {
-			if len(k.waiters) == 0 || k.holding >= limit {
+			w := p.nextLocked(k)
+			if w == nil || k.holding >= limit {
 				continue
 			}
-			if tier == 1 && k.holding >= share && !p.mayBorrowLocked(k, v) {
+			if tier == 1 && k.holding >= share && !p.mayBorrowLocked(w, v) {
 				continue
 			}
 			r := 0.0
@@ -553,9 +573,9 @@ func (p *Pool) pickLocked(now time.Time) *keyState {
 				r = p.rank(k.key)
 			}
 			if best == nil || r < bestRank ||
-				(r == bestRank && (k.lastGrant < best.lastGrant ||
-					(k.lastGrant == best.lastGrant && k.waiters[0].seq < best.waiters[0].seq))) {
-				best, bestRank = k, r
+				(r == bestRank && (k.lastGrant < best.k.lastGrant ||
+					(k.lastGrant == best.k.lastGrant && w.seq < best.seq))) {
+				best, bestRank = w, r
 			}
 		}
 		if best != nil {
@@ -565,11 +585,30 @@ func (p *Pool) pickLocked(now time.Time) *keyState {
 	return nil
 }
 
-// mayBorrowLocked reports whether k's head waiter may take a slot above the
-// share: not a NoBorrow request, and not a key its Policy holds to s.
-func (p *Pool) mayBorrowLocked(k *keyState, v View) bool {
-	if k.waiters[0].noBorrow {
+// nextLocked is the waiter of k that a free slot would go to: the head of
+// its queue, or, while NoBorrow requests hold every slot they may (all but
+// the pool's last), the first that is not one. Nil when k has none.
+func (p *Pool) nextLocked(k *keyState) *waiter {
+	full := p.noBorrowFullLocked()
+	for _, w := range k.waiters {
+		if !w.noBorrow || !full {
+			return w
+		}
+	}
+	return nil
+}
+
+// noBorrowFullLocked reports whether NoBorrow requests hold every slot they
+// may between them: all but the pool's last, of a pool of two or more.
+func (p *Pool) noBorrowFullLocked() bool {
+	return p.running > 1 && p.noBorrowHeld >= p.running-1
+}
+
+// mayBorrowLocked reports whether w may take a slot above its key's share:
+// not a NoBorrow request, and not of a key its Policy holds to s.
+func (p *Pool) mayBorrowLocked(w *waiter, v View) bool {
+	if w.noBorrow {
 		return false
 	}
-	return p.policy == nil || p.policy.MayBorrow(k.key, v)
+	return p.policy == nil || p.policy.MayBorrow(w.k.key, v)
 }

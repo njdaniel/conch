@@ -303,26 +303,23 @@ func postMessage(t *testing.T, h *testHost, slug, token, body string) {
 func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 	w := newWorld(t)
 	h := runHost(t, []CellSpec{specOf(w[0].slug, w[0].dir)}, Options{StopTimeout: 20 * time.Millisecond})
-	body, bodyW := io.Pipe()
-	uploadDone := make(chan response, 1)
+	// The server's own work, which cutting the client off does not end
+	// (TestStopCutsOffSlowClients has the client's).
+	gate := make(chan struct{})
+	swapHandler(h, idOf("alpha"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-gate
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	workDone := make(chan struct{})
 	go func() {
-		req, _ := http.NewRequest("POST", h.url+"/c/alpha/v2/channels/general/files?filename=a.txt", body)
-		req.Header.Set("Authorization", "Bearer "+w[0].token)
-		req.Header.Set("Content-Type", "text/plain")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			uploadDone <- response{status: -1, body: err.Error()}
-			return
+		defer close(workDone)
+		// The connection was cut off: whether an answer arrives is not pinned.
+		if resp, err := http.Get(h.url + "/c/alpha/healthz"); err == nil { // #nosec G107 -- the test's own listener
+			_ = resp.Body.Close()
 		}
-		b, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		uploadDone <- response{status: resp.StatusCode, body: string(b)}
 	}()
-	if _, err := bodyW.Write([]byte("slow ")); err != nil {
-		t.Fatal(err)
-	}
 	a := h.byID[idOf("alpha")]
-	waitFor(t, "the upload is in flight", func() bool {
+	waitFor(t, "the request is in flight", func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.inflight == 1
@@ -347,16 +344,14 @@ func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 		t.Fatalf("Stop returned %v with a request in flight", err)
 	default:
 	}
-	_ = bodyW.Close()
+	close(gate)
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
 	if s := h.state(t, idOf("alpha")); s.State != StateStopped {
 		t.Fatalf("alpha = %s, want stopped", s.State)
 	}
-	if got := <-uploadDone; got.status == -1 {
-		t.Logf("the upload ended with %s", got.body)
-	}
+	<-workDone
 	if err := h.Start(context.Background(), idOf("alpha")); err != nil {
 		t.Fatalf("Start once stopped: %v", err)
 	}
