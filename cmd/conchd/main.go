@@ -743,8 +743,17 @@ func runServe(args []string) error {
 		return err
 	}
 
+	// One serve per data directory: everything below may write to it (issue
+	// #3167). The lock is released last, after the store is closed.
+	unlock, err := lockDataDir(ctx, opts.dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// A backup unpacked here and not yet made safe holds every credential
 	// and visit it held when it was taken: it is not served (issue #716).
+	// Checked under the lock, since the directory may have changed while
+	// this start waited for it.
 	if err := refuseUnfinishedRestore("serve", opts.dataDir); err != nil {
 		return err
 	}
