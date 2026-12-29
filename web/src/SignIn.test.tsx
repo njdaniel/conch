@@ -5,6 +5,7 @@ import { SignIn } from './SignIn';
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -70,5 +71,20 @@ describe('Get the app on the browser sign-in page', () => {
     const link = screen.queryByRole('link', { name: 'Get the app' });
     if (href === null) expect(link).toBeNull();
     else expect(link?.getAttribute('href')).toBe(href);
+  });
+
+  it.each([
+    ['an Android phone', 'Linux; Android 10; K', 'Get the Conch Android app', '/get-conch'],
+    ['Android in desktop-site mode', 'X11; Linux x86_64', 'Get Conch for Android or desktop', '/get-conch?platform=all'],
+  ])('offers downloads on %s', async (_device, platform, name, href) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(`Mozilla/5.0 (${platform}) AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36`);
+    vi.stubGlobal('navigator', Object.create(navigator, { maxTouchPoints: { value: 5 } }));
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => Promise.resolve(input === '/healthz'
+      ? Response.json({ status: 'ok', version: 'v1.2.3', db: 'ok', voice: 'ok', download_page: true })
+      : Response.json({}, { status: 404 })));
+    render(<SignIn origin="https://chat.example.org" notice={null} checking={false} onSubmit={vi.fn()} onPassword={vi.fn()} onForget={vi.fn()} onJoined={vi.fn()} />);
+
+    expect((await screen.findByRole('link', { name })).getAttribute('href')).toBe(href);
+    expect(screen.queryByRole('link', { name: 'Get the desktop app' })).toBeNull();
   });
 });

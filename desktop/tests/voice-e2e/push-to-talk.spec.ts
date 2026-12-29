@@ -29,19 +29,22 @@
 // by-hand grant): the runner has both. Elsewhere it is skipped and says why;
 // on the runner it fails.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { constants, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cp, readFile, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 import type { Disposable } from '../smoke/conchd.ts';
-import { livePage } from '../smoke/launch.ts';
+import { APP, livePage } from '../smoke/launch.ts';
 import { startMicrophoneInput } from './echo.ts';
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { RIGHT_CTRL, cannotRun, grantByHand, installTestRules, keyboardA, keyboardB, readable, restore, runShownCommands, startKeyboard, type VirtualKeyboard } from './keyboard.ts';
-import { analysePress, startListening, takeMeasuredPress, stopListening, toneSamples, quietCheckMs, type PressResult } from './listener.ts';
+import { analysePress, listenerTrace, pressVerdict, startListening, takeMeasuredPress, stopListening, quietCheckMs, type PressResult, type PressVerdict, type ToneSample } from './listener.ts';
+import { startMicrophoneWitness } from './mic-recording.ts';
+import { helperTrace, pipeWireTrace } from './press-trace.ts';
 import { keepConnections } from './watcher.ts';
 
 // The dock's words (web/src/voice/native/words.ts, issue #2632), as a person reads them.
@@ -57,7 +60,12 @@ test.skip(why !== null && process.env['GITHUB_ACTIONS'] !== 'true', `cannot run 
 test.describe.configure({ mode: 'serial' });
 
 type World = Awaited<ReturnType<typeof startServer>>;
-interface Listener { readonly context: BrowserContext; readonly page: Page; readonly label: string }
+interface Listener {
+  readonly context: BrowserContext;
+  readonly page: Page;
+  readonly label: string;
+  readonly witness: ReturnType<typeof startMicrophoneWitness>;
+}
 interface CaptureStatus {
   readonly running_capture_streams: number;
   readonly active_audio_source_links: number;
@@ -70,9 +78,10 @@ let microphone: ReturnType<typeof startMicrophoneInput> | undefined;
 let app: ReturnType<typeof launchSharer> | undefined;
 let cdp: Browser | undefined;
 let userData: string | undefined;
+let appCopy: string | undefined;
 let desktop: Page;
 let listener: Listener | undefined;
-const presses: (PressResult & { readonly where: string })[] = [];
+const presses: (PressResult & { readonly where: string; readonly measured: boolean; readonly runnerMaxDelayMs: number; readonly samples: ToneSample[]; readonly verdict: PressVerdict })[] = [];
 
 const kbA = (): VirtualKeyboard => keyboards[0] ?? (() => { throw new Error('keyboard A is not running'); })();
 const kbB = (): VirtualKeyboard => keyboards[1] ?? (() => { throw new Error('keyboard B is not running'); })();
@@ -83,6 +92,36 @@ const line = (): Locator => voice(desktop).locator('.voice-bar > .voice-warning'
 const lineWords = (): Locator => line().locator('.voice-warning-text');
 const talkKeyOptions = (): Locator => desktop.locator('#voice-options').getByRole('region', { name: 'Talk key', exact: true });
 const run = promisify(execFile);
+
+async function tracedDesktop(copy: string): Promise<string> {
+  await cp(dirname(APP), copy, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  // Copying a setuid sandbox loses its root owner. Use the original sandbox
+  // helper, as the packaged voice smoke tests do.
+  const builtSandbox = join(dirname(APP), 'chrome-sandbox');
+  const sandbox = statSync(builtSandbox);
+  if (sandbox.uid === 0 && (sandbox.mode & 0o4000) !== 0) {
+    rmSync(join(copy, 'chrome-sandbox'));
+    symlinkSync(builtSandbox, join(copy, 'chrome-sandbox'));
+  }
+
+  const resources = join(copy, 'resources');
+  const helper = join(resources, 'conch-voice');
+  mkdirSync(join(resources, 'real'));
+  renameSync(helper, join(resources, 'real', 'conch-voice'));
+  // Keep the helper's PID, arguments and pipes. Save just the timing lines
+  // since the desktop normally keeps only a bounded stderr tail.
+  writeFileSync(helper, `#!/bin/bash
+dir=\${0%/*}
+if [[ $1 == managed ]]; then
+  exec "$dir/real/conch-voice" "$@" --log-level debug 2> >(awk -v file="$dir/audio-timing.log" '
+    /^conch-voice: debug: audio timing / { sub(/^conch-voice: debug: audio timing /, ""); print >> file; fflush(file); next }
+    { print > "/dev/stderr"; fflush("/dev/stderr") }
+  ')
+fi
+exec "$dir/real/conch-voice" "$@"
+`, { mode: 0o755 });
+  return join(copy, basename(APP));
+}
 
 // The fed tone goes through the helper's audio processing unless it is off;
 // as in share.spec.ts, keep it from treating a steady tone as noise. Written
@@ -146,21 +185,29 @@ async function shownGrant(name: string): Promise<{ readonly line: string; readon
   };
 }
 
-// Save, and the outcome. A saved binding closes the setup and leaves its words
-// as the panel's note; a refused one stays in the setup, which is then closed.
+const talkRejoin = 'Rejoin voice to use your new talk key';
+const muteRejoin = 'Rejoin voice to use your new mute key';
+const saveRefused = /^(The key was not saved|The device was not saved|Nothing was saved)/u;
+const rejoinButton = (): Locator => voice(desktop).getByRole('button', { name: 'Rejoin', exact: true });
+
+// Saving in voice closes setup and offers Rejoin. A refusal stays in setup.
 async function save(saved: string | null): Promise<string> {
   await activateDesktopControl(setup().getByRole('button', { name: 'Save', exact: true }));
-  const refused = setup().getByRole('status').filter({ hasText: /^(The key was not saved|The device was not saved|Nothing was saved)/u });
+  const refused = setup().getByRole('status').filter({ hasText: saveRefused });
   await expect.poll(async () => await setup().count() === 0 || await refused.isVisible(), { timeout: 20_000, message: 'the save finished' }).toBe(true);
   let text: string;
   if (await setup().count() === 0) {
-    text = (await voice(desktop).getByRole('status').filter({ hasText: /^Saved: /u }).last().textContent()) ?? '';
+    const notice = voice(desktop).getByText(saved ?? muteRejoin, { exact: true });
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute('role', 'status');
+    await expect(rejoinButton()).toBeEnabled();
+    text = (await notice.textContent()) ?? '';
   } else {
     text = (await refused.textContent()) ?? '';
     await activateDesktopControl(setup().getByRole('button', { name: 'Close', exact: true }));
     await expect(setup()).toHaveCount(0);
   }
-  if (saved !== null) expect(text).toContain(saved);
+  if (saved !== null) expect(text).toBe(saved);
   return text;
 }
 
@@ -170,14 +217,20 @@ async function waitReadable(keyboard: VirtualKeyboard): Promise<void> {
 
 async function openListener(browser: Browser, server: Disposable, label: string): Promise<Listener> {
   const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.addInitScript(keepConnections);
-  await page.goto(`${server.origin}/app/`);
-  await signIn(page, server.other);
-  await showVoice(page);
-  await joinBrowserVoice(page, 'Join voice');
-  await startListening(page);
-  return { context, page, label };
+  const witness = startMicrophoneWitness();
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(keepConnections);
+    await page.goto(`${server.origin}/app/`);
+    await signIn(page, server.other);
+    await showVoice(page);
+    await joinBrowserVoice(page, 'Join voice');
+    await startListening(page);
+    return { context, page, label, witness };
+  } catch (error) {
+    await Promise.all([witness.stop(), context.close()]);
+    throw error;
+  }
 }
 
 async function closeListener(info: TestInfo): Promise<void> {
@@ -187,7 +240,7 @@ async function closeListener(info: TestInfo): Promise<void> {
   try {
     await stopListening(current.page, info, current.label, info.status !== info.expectedStatus);
   } finally {
-    await current.context.close();
+    await Promise.all([current.witness.stop(), current.context.close()]);
   }
 }
 
@@ -226,27 +279,52 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
   const ear = listener;
   if (ear === undefined) throw new Error('no listener');
   const down = await keyboard.down(RIGHT_CTRL);
+  const runner = monitorEventLoopDelay({ resolution: 10 });
+  runner.enable();
   let up: number;
+  let missed: { readonly cause: unknown } | undefined;
   try {
     await expect(voice(desktop).getByText('TALKING', { exact: true }), `${where}: the packaged app transmits while the key is held`).toBeVisible({ timeout: 5_000 });
     await delay(Math.max(0, down + 1_500 - Date.now()));
   } catch (error) {
     // Sample while the key is still down and keep the original assertion if diagnostics fail.
     await attachMissedPress(keyboard, where).catch(() => undefined);
-    throw error;
+    missed = { cause: error };
   } finally {
-    up = await keyboard.up(RIGHT_CTRL);
+    try { up = await keyboard.up(RIGHT_CTRL); } finally { runner.disable(); }
   }
   // Past the quiet check, and far enough that the next press's look-back
   // starts after this release's budget.
   await delay(quietCheckMs + 500);
-  const result = analysePress(await toneSamples(ear.page), down, up);
-  if (measured) presses.push({ ...result, where });
+  const span = { from: down - quietCheckMs, to: up + quietCheckMs };
+  const fifo = process.env['CONCH_CI_MIC_FIFO'];
+  const logs = process.env['CI_WAYLAND_LOG_DIR'] ?? (fifo === undefined ? undefined : dirname(fifo));
+  const [{ samples, receive }, helper, pipeWire] = await Promise.all([
+    listenerTrace(ear.page, span),
+    appCopy === undefined ? '' : readFile(join(appCopy, 'resources', 'audio-timing.log'), 'utf8').catch(() => ''),
+    logs === undefined ? null : readFile(join(logs, 'pipewire-pulse.log'), 'utf8').catch(() => null),
+  ]);
+  const result: PressResult = {
+    ...analysePress(samples, down, up),
+    trace: {
+      ...helperTrace(helper, span),
+      feed: microphone?.feedTiming(span.from, span.to) ?? [],
+      pipeWire: pipeWire === null ? null : pipeWireTrace(pipeWire, span),
+      witness: ear.witness.samples(span.from, span.to),
+      witnessTicks: ear.witness.ticks(span.from, span.to),
+      receive,
+    },
+  };
+  const verdict = pressVerdict(result);
+  presses.push({ ...result, where, measured, runnerMaxDelayMs: runner.max / 1e6, samples, verdict });
+  if (missed !== undefined) {
+    const detail = verdict.kind === 'ok' ? 'the tone reached the listener' : verdict.problem;
+    throw new Error(`${where}: the desktop did not show TALKING while the key was held; ${detail}`, missed);
+  }
   return result;
 }
 
-// A timed press. One whose listener sampling had a gap is retaken (a few
-// times, each logged); one that was measured and is wrong fails at once.
+// Retake an invalid measurement under the same limit as a listener sampling gap.
 async function timedPress(keyboard: VirtualKeyboard, where: string): Promise<void> {
   let take = 0;
   const { verdict, takes } = await takeMeasuredPress(
@@ -260,6 +338,8 @@ async function timedPress(keyboard: VirtualKeyboard, where: string): Promise<voi
 // The first press after a join may wait for the subscription; it is not
 // timed, but the tone must arrive while it is held.
 async function warmUp(keyboard: VirtualKeyboard, where: string): Promise<void> {
+  const ear = listener;
+  if (ear === undefined) throw new Error('no listener');
   // The helper can report "mic on" as soon as it opens a capture stream.
   // PipeWire connects it asynchronously. Check the current helper's live audio route,
   // then its reported readiness, before sending the first key-down.
@@ -269,6 +349,7 @@ async function warmUp(keyboard: VirtualKeyboard, where: string): Promise<void> {
   }, { message: `${where}: the current helper is capturing from a PipeWire source`, timeout: 15_000 }).toBe(true);
   await expect(voice(desktop).getByText(ready).first(), `${where}: the helper is ready for the talk key`).toBeVisible({ timeout: 20_000 });
 
+  await ear.witness.waitForTone();
   const result = await press(keyboard, where, false);
   expect(result.onsetMs, `${where}: the first press reaches the listener at all`).not.toBeNull();
 }
@@ -282,10 +363,11 @@ test.beforeAll(async () => {
   expect(readable(kbA().node()), 'a fresh keyboard is not readable by this user (not in the input group)').toBe(false);
   worldA = await startServer();
   worldB = await startServer();
-  microphone = startMicrophoneInput();
+  microphone = startMicrophoneInput(true);
   await microphone.playTone();
   userData = mkdtempSync('/tmp/conch-ptt-e2e-');
-  app = launchSharer(userData);
+  appCopy = mkdtempSync('/tmp/conch-ptt-app-');
+  app = launchSharer(userData, await tracedDesktop(appCopy));
   const launched = app;
   const cdpUrl = await voiceStep('Wait for the packaged desktop to open DevTools', launched.cdpUrl);
   const connected = await chromium.connectOverCDP(cdpUrl, { timeout: 10_000 });
@@ -307,6 +389,7 @@ test.afterAll(async ({}, info) => {
   await attempt(() => closeListener(info));
   await attempt(async () => { if (presses.length > 0) await writeFile(info.outputPath('presses.json'), JSON.stringify(presses, null, 2)); });
   await attempt(async () => { if (app !== undefined) await stopSharer(app, info, cdp); });
+  await attempt(() => { if (appCopy !== undefined) rmSync(appCopy, { recursive: true, force: true }); });
   await attempt(() => { microphone?.stop(); });
   await attempt(async () => { for (const keyboard of keyboards) await keyboard.stop(); keyboards = []; });
   await attempt(() => { if (why === null) restore(); });
@@ -330,13 +413,13 @@ test('with no talk key, joining says push-to-talk is not set up', async () => {
 test('a key granted by hand works until the keyboard is replugged; then the Fix line says it cannot be read', async () => {
   test.setTimeout(120_000);
   await fixFromBar('Set a push-to-talk key');
-  await chooseKey('ControlRight', 'Right Ctrl');
+  await chooseKey('Pause', 'Pause');
   await expect(setup()).toContainText('Conch needs access to a keyboard');
   // As a person does from a terminal: it lasts until the device is unplugged.
   grantByHand(kbA().node());
   await activateDesktopControl(setup().getByRole('button', { name: 'Check again' }));
   await expect(setup()).toContainText(`Using ${keyboardA.byId}.`, { timeout: 15_000 });
-  await save('Saved: hold Right Ctrl to talk.');
+  await save(talkRejoin);
   await leave();
   await kbA().replug();
   expect(readable(kbA().node()), 'the replugged keyboard lost the by-hand grant').toBe(false);
@@ -345,6 +428,7 @@ test('a key granted by hand works until the keyboard is replugged; then the Fix 
   await expect(line()).toHaveText(`${unreadable} Talk key options`);
   await activateDesktopControl(line().getByRole('button', { name: 'Talk key options', exact: true }));
   await expect(talkKeyOptions().getByRole('button', { name: 'Fix push-to-talk key access' })).toHaveText('Fix');
+  await expect(talkKeyOptions().getByText('Talk key: Pause.', { exact: true })).toBeVisible();
   await desktop.keyboard.press('Escape');
   await expect(desktop.locator('#voice-options')).toBeHidden();
   await expect.poll(() => app?.output() ?? '', { message: 'the helper says why it has no key source' }).toMatch(/keys: source: neither \(the key device: /u);
@@ -362,10 +446,12 @@ test('Fix shows the documented udev rule; its commands, run as shown, make the k
   await waitReadable(kbA());
   await activateDesktopControl(setup().getByRole('button', { name: 'Check again' }));
   await expect(setup()).toContainText(`Using ${keyboardA.byId}.`, { timeout: 15_000 });
-  await save('Saved: hold Right Ctrl to talk.');
-  await leave();
-  await joinVoice();
-  await expect(voice(desktop).getByText(ready).first()).toBeVisible({ timeout: 20_000 });
+  await save(talkRejoin);
+  await activateDesktopControl(rejoinButton());
+  await expect(voice(desktop).getByText('Connected · #general', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(voice(desktop).getByText('mic on · hold Right Ctrl to talk', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(rejoinButton()).toHaveCount(0);
+  await expect(voice(desktop).getByText(talkRejoin, { exact: true })).toHaveCount(0);
   await expect(line()).toHaveText('');
   await expect.poll(() => app?.output() ?? '').toContain('keys: source: evdev (the key device opened)');
 });
@@ -425,6 +511,10 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   // The helper refuses a mute key that would move the talk key's device; a
   // design that allowed it must still leave the talk key where it is.
   const outcome = await save(null);
+  if (outcome !== muteRejoin) {
+    expect(outcome).toMatch(saveRefused);
+    await expect(rejoinButton()).toHaveCount(0);
+  }
   await writeFile(info.outputPath('mute-save.txt'), `${outcome}\n`);
   await leave();
   await joinVoice();
@@ -440,5 +530,5 @@ test('the helper log names its key source and no key', () => {
   const output = app?.output() ?? '';
   expect(output).toContain('keys: source: evdev (the key device opened)');
   expect(output, 'no evdev key name in the log').not.toMatch(/KEY_[A-Z0-9]+/u);
-  expect(output, 'no key label in the log').not.toMatch(/Right Ctrl|RIGHTCTRL/u);
+  expect(output, 'no key label in the log').not.toMatch(/Right Ctrl|RIGHTCTRL|\bPause\b/u);
 });
