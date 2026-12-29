@@ -21,24 +21,41 @@ import (
 // VoiceHold is one principal's place in one voice room.
 type VoiceHold struct{ RoomID, PrincipalID int64 }
 
-// VoiceHalves is which halves of voice somebody was given.
-type VoiceHalves struct{ Listen, Talk bool }
+// VoiceGiven is what somebody was given in a voice room: the two halves of
+// voice, and the sources of a screen share and of a camera (issue #3573).
+type VoiceGiven struct{ Listen, Talk, Share, Camera bool }
 
-// Beyond reports whether h has a half that v does not.
-func (h VoiceHalves) Beyond(v AgentVoice) bool {
-	return (h.Listen && !v.Listen) || (h.Talk && !v.Talk)
+// Or is everything in g or in h.
+func (g VoiceGiven) Or(h VoiceGiven) VoiceGiven {
+	return VoiceGiven{Listen: g.Listen || h.Listen, Talk: g.Talk || h.Talk, Share: g.Share || h.Share, Camera: g.Camera || h.Camera}
 }
 
-// InvalidVoiceRoomsGiven is InvalidVoiceRooms by a caller who knows which
-// halves of voice agents were given in their rooms, which the store does not
-// record. An agent that still has one half and was given both is then invalid
-// too: the token it holds, and the ones LiveKit renews from it, carry the
-// half it lost. An agent that given does not name is judged without.
+// Lost is empty when an agent in good standing, which has v, still has the
+// right to all of g, and else why its room is rotated: VoiceRotateAgentManifest
+// for a half of voice, VoiceRotateAgentBrake for share_screen or use_camera.
+// It asks for the right and not for a share or a camera, so ending one loses
+// nothing.
+func (g VoiceGiven) Lost(v AgentVoice) string {
+	switch {
+	case (g.Listen && !v.Listen) || (g.Talk && !v.Talk):
+		return VoiceRotateAgentManifest
+	case (g.Share && !v.Share) || (g.Camera && !v.Camera):
+		return VoiceRotateAgentBrake
+	}
+	return ""
+}
+
+// InvalidVoiceRoomsGiven is InvalidVoiceRooms by a caller who knows what
+// agents were given in their rooms, which the store does not record. An agent
+// that still has one half of voice and was given both is then invalid too, and
+// so is one that was given a screen share or a camera and no longer has the
+// right to it: the token it holds, and the ones LiveKit renews from it, may
+// carry what it lost. An agent that given does not name is judged without.
 //
 // An error means that not every holder could be judged. The rooms returned
 // beside it are invalid all the same and are to be rotated; that a room is
 // not among them then says nothing about it.
-func (s *Store) InvalidVoiceRoomsGiven(ctx context.Context, now time.Time, given map[VoiceHold]VoiceHalves) (out []VoiceViolation, err error) {
+func (s *Store) InvalidVoiceRoomsGiven(ctx context.Context, now time.Time, given map[VoiceHold]VoiceGiven) (out []VoiceViolation, err error) {
 	err = s.withReadTx(ctx, func(tx execer) error {
 		out, err = s.invalidVoiceRooms(ctx, tx, now, 0, given)
 		return err
@@ -59,7 +76,7 @@ func (s *Store) InvalidVoiceRoomsGiven(ctx context.Context, now time.Time, given
 // and rotating would interrupt the people in it at every try for as long as
 // the row is bad. The caller tries again soon, as a pass does with a
 // participant it cannot judge.
-func invalidAgentHoldersTx(ctx context.Context, tx execer, roomID int64, given map[VoiceHold]VoiceHalves, out []VoiceViolation) ([]VoiceViolation, error) {
+func invalidAgentHoldersTx(ctx context.Context, tx execer, roomID int64, given map[VoiceHold]VoiceGiven, out []VoiceViolation) ([]VoiceViolation, error) {
 	type hold struct {
 		room        VoiceRoom
 		agent, cred int64
@@ -109,8 +126,8 @@ func invalidAgentHoldersTx(ctx context.Context, tx execer, roomID int64, given m
 			continue
 		}
 		reason := v.Loss
-		if reason == "" && given[VoiceHold{RoomID: h.room.ID, PrincipalID: h.agent}].Beyond(v) {
-			reason = VoiceRotateAgentManifest
+		if reason == "" {
+			reason = given[VoiceHold{RoomID: h.room.ID, PrincipalID: h.agent}].Lost(v)
 		}
 		if reason != "" {
 			invalid[h.room.ID] = true

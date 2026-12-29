@@ -42,19 +42,32 @@ func agentMediaHeldTx(ctx context.Context, tx execer, agentID int64, perm schema
 	if !agentMediaPermission(perm) {
 		return false, nil
 	}
-	p, found, err := queryPrincipal(ctx, tx, agentID)
-	if err != nil || !found {
-		return false, err
-	}
-	if p.Kind != PrincipalAgent || p.guestTarget() || p.DisabledAt != nil || p.HiddenAt != nil {
-		return false, nil
-	}
-	d, err := readPermissionDocTx(ctx, tx)
+	held, err := agentMediaTx(ctx, tx, agentID)
 	if err != nil {
 		return false, err
 	}
+	return held(perm), nil
+}
+
+// agentMediaTx is agentMediaHeldTx for every one of the three permissions,
+// answered from one read of the agent and the document.
+func agentMediaTx(ctx context.Context, tx execer, agentID int64) (held func(schema.Permission) bool, err error) {
+	none := func(schema.Permission) bool { return false }
+	p, found, err := queryPrincipal(ctx, tx, agentID)
+	if err != nil || !found {
+		return none, err
+	}
+	if p.Kind != PrincipalAgent || p.guestTarget() || p.DisabledAt != nil || p.HiddenAt != nil {
+		return none, nil
+	}
+	d, err := readPermissionDocTx(ctx, tx)
+	if err != nil {
+		return none, err
+	}
 	member := Principal{ID: p.ID, Kind: PrincipalHuman, Role: RoleMember, VoiceAllowed: p.VoiceAllowed}
-	return principalHolds(member, d, perm), nil
+	return func(perm schema.Permission) bool {
+		return agentMediaPermission(perm) && principalHolds(member, d, perm)
+	}, nil
 }
 
 // AgentMediaHeld is agentMediaHeldTx in a read of its own.
@@ -87,6 +100,10 @@ type AgentVoice struct {
 	// holds, and the agent's own switch. It does not change Listen or Talk,
 	// because a route answers its loss with another refusal.
 	Held bool
+	// Share is share_screen and Camera use_camera, as AgentMediaHeld answers
+	// them. Neither is a condition of being in voice: a loss counts only for
+	// an agent that was given the source (VoiceGiven.Lost).
+	Share, Camera bool
 	// Loss is empty when all of it holds, and else why the agent may not be
 	// in the channel's voice (VoiceRotateAgent...). It is what a pass and the
 	// rotation's rule go by, where a route goes by the fields above.
@@ -247,9 +264,11 @@ func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, cred
 	if err != nil {
 		return AgentVoice{}, err
 	}
-	if v.Held, err = agentMediaHeldTx(ctx, tx, agentID, schema.PermUseVoice); err != nil {
+	held, err := agentMediaTx(ctx, tx, agentID)
+	if err != nil {
 		return AgentVoice{}, err
 	}
+	v.Held, v.Share, v.Camera = held(schema.PermUseVoice), held(schema.PermShareScreen), held(schema.PermUseCamera)
 	if !v.Held && v.Loss != VoiceRotateAgentManifest {
 		v.Loss = VoiceRotateAgentBrake
 	}

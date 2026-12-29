@@ -900,7 +900,8 @@ func TestPeopleNoticeNothing(t *testing.T) {
 // TestAgentKeepsWhatItHolds: the hooks and the passes that ask about a share,
 // a camera or voice ask an agent's own rule, so a change to something else
 // ends nothing of an agent's, and one that takes a right from members takes
-// it from the agent.
+// it from the agent, whose room is then rotated (issue #3573;
+// TestAgentLosesShareOrCamera has the rest).
 func TestAgentKeepsWhatItHolds(t *testing.T) {
 	f, room := newAgentVoiceFixture(t, vListen, vTalk)
 	f.at(200)
@@ -928,12 +929,12 @@ func TestAgentKeepsWhatItHolds(t *testing.T) {
 	f.srv.endShareIfWithheld(context.Background(), f.ids["robo"])
 	f.srv.endCameraIfWithheld(context.Background(), f.ids["robo"])
 	held("the hooks asked", true, true)
+	f.requireRotations(t, "nothing lost")
 	f.must(t, "PUT", "/v1/permissions", f.cellsOff(t, schema.PermUseCamera))
-	held("no cameras for members", true, false)
-	f.setCells(t, []schema.Permission{schema.PermShareScreen}, schema.PermissionRoleMember)
-	f.pass(t)
-	held("no shares for members, underneath the routes", false, false)
-	f.requireRotations(t, "none of it is voice")
+	if f.lk.has(room) {
+		t.Error("the agent's room outlived its right to a camera")
+	}
+	f.requireRotations(t, "no cameras for members", "agent_brake")
 }
 
 // TestAgentWatchersClose: an agent's presence and occupancy sockets end with
@@ -1019,10 +1020,10 @@ func TestWhoAmIVoiceOfAnAgent(t *testing.T) {
 
 // TestAgentGiven is the memory of what agents were given.
 func TestAgentGiven(t *testing.T) {
-	listen, talk := store.VoiceHalves{Listen: true}, store.VoiceHalves{Talk: true}
-	both := store.VoiceHalves{Listen: true, Talk: true}
+	listen, talk := store.VoiceGiven{Listen: true}, store.VoiceGiven{Talk: true}
+	both := store.VoiceGiven{Listen: true, Talk: true}
 	var g agentGiven
-	is := func(want map[store.VoiceHold]store.VoiceHalves) {
+	is := func(want map[store.VoiceHold]store.VoiceGiven) {
 		t.Helper()
 		if got := g.all(); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("remembered %v, want %v", got, want)
@@ -1033,21 +1034,28 @@ func TestAgentGiven(t *testing.T) {
 	}
 	g.add(5, 1, 7, talk)
 	g.add(3, 2, 7, talk)
-	is(map[store.VoiceHold]store.VoiceHalves{{RoomID: 5, PrincipalID: 7}: both, {RoomID: 3, PrincipalID: 7}: talk})
+	is(map[store.VoiceHold]store.VoiceGiven{{RoomID: 5, PrincipalID: 7}: both, {RoomID: 3, PrincipalID: 7}: talk})
 	g.add(6, 1, 7, listen) // a session in the next room, before the rotation says so
 	g.begin(store.VoiceRoom{ID: 6, ChannelID: 1})
 	g.add(5, 1, 7, both) // the old room, late
 	if !g.listed(5, 1, 7, both) {
 		t.Error("a late list of an old room is not a wrong one")
 	}
-	is(map[store.VoiceHold]store.VoiceHalves{{RoomID: 6, PrincipalID: 7}: listen, {RoomID: 3, PrincipalID: 7}: talk})
+	is(map[store.VoiceHold]store.VoiceGiven{{RoomID: 6, PrincipalID: 7}: listen, {RoomID: 3, PrincipalID: 7}: talk})
+	source := store.VoiceGiven{Listen: true, Share: true}
+	if g.listed(6, 1, 7, source) || g.listed(6, 1, 7, store.VoiceGiven{Camera: true}) {
+		t.Error("a source that was never given in a room seen from its beginning was believed")
+	}
+	if got := g.of(6, 1, 7); got != listen || g.of(5, 1, 7) != (store.VoiceGiven{}) || g.of(6, 1, 9) != (store.VoiceGiven{}) {
+		t.Errorf("of the present room %+v, of the one before %+v", got, g.of(5, 1, 7))
+	}
 	if g.listed(6, 1, 7, both) || g.listed(6, 1, 8, listen) {
 		t.Error("a half that was never given in a room seen from its beginning was believed")
 	}
 	if !g.listed(6, 1, 7, listen) {
 		t.Error("what was given was not believed")
 	}
-	is(map[store.VoiceHold]store.VoiceHalves{{RoomID: 6, PrincipalID: 7}: listen, {RoomID: 3, PrincipalID: 7}: talk})
+	is(map[store.VoiceHold]store.VoiceGiven{{RoomID: 6, PrincipalID: 7}: listen, {RoomID: 3, PrincipalID: 7}: talk})
 }
 
 // TestAudienceWithinTwice: a token is cut by what the caller held when the
@@ -1058,27 +1066,27 @@ func TestAudienceWithinTwice(t *testing.T) {
 	listen, talk, both := voiceTerms{listen: true}, voiceTerms{talk: true}, voiceTerms{listen: true, talk: true}
 	for _, tt := range []struct {
 		first, second voiceTerms
-		want          store.VoiceHalves
+		want          store.VoiceGiven
 		label         string
 	}{
-		{both, both, store.VoiceHalves{Listen: true, Talk: true}, "channel:publish"},
-		{both, talk, store.VoiceHalves{Talk: true}, "channel:talk_only"},
-		{listen, both, store.VoiceHalves{Listen: true}, "channel:listen"},
-		{talk, both, store.VoiceHalves{Talk: true}, "channel:talk_only"},
-		{talk, listen, store.VoiceHalves{}, ""},
-		{listen, talk, store.VoiceHalves{}, ""},
+		{both, both, store.VoiceGiven{Listen: true, Talk: true}, "channel:publish"},
+		{both, talk, store.VoiceGiven{Talk: true}, "channel:talk_only"},
+		{listen, both, store.VoiceGiven{Listen: true}, "channel:listen"},
+		{talk, both, store.VoiceGiven{Talk: true}, "channel:talk_only"},
+		{talk, listen, store.VoiceGiven{}, ""},
+		{listen, talk, store.VoiceGiven{}, ""},
 	} {
 		a, err := whole.within(tt.first)
 		if err != nil {
 			t.Fatal(err)
 		}
 		a, err = a.within(tt.second)
-		if (err != nil) != (tt.label == "") || (err == nil && (a.halves() != tt.want || a.label != tt.label)) {
-			t.Errorf("%+v then %+v: %+v %q, %v; want %+v %q", tt.first, tt.second, a.halves(), a.label, err, tt.want, tt.label)
+		if (err != nil) != (tt.label == "") || (err == nil && (a.gives() != tt.want || a.label != tt.label)) {
+			t.Errorf("%+v then %+v: %+v %q, %v; want %+v %q", tt.first, tt.second, a.gives(), a.label, err, tt.want, tt.label)
 		}
 	}
 	screen := voiceAudience{companion: &livekit.CompanionJoin{PublishScreen: true}}
-	if got := screen.halves(); got != (store.VoiceHalves{Talk: true}) {
+	if got := screen.gives(); got != (store.VoiceGiven{Talk: true, Share: true}) {
 		t.Errorf("a companion that only publishes gives %+v", got)
 	}
 }

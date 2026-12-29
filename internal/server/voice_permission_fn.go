@@ -128,9 +128,11 @@ func (p *voicePoller) setPublishPermission(ctx context.Context, r *voiceRoomStat
 		perm = perm.WithoutSubscribe()
 	}
 	if terms.agent {
-		// Before the write, so that a loss that comes after it finds it.
-		p.given.add(r.id, r.channelID, principalID, store.VoiceHalves{
+		// Before the write, so that a loss that comes after it finds it, also
+		// when the write fails: LiveKit may have done it all the same.
+		p.given.add(r.id, r.channelID, principalID, store.VoiceGiven{
 			Listen: terms.listen && (role == voiceRolePerson || in.canSubscribe), Talk: perm.CanPublish,
+			Share: perm.CanPublish && in.share, Camera: perm.CanPublish && camera && role == voiceRolePerson,
 		})
 	}
 	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), perm)

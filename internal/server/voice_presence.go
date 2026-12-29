@@ -397,7 +397,7 @@ type voicePoller struct {
 	// does not answer is waited out in milliseconds; nothing else may.
 	hookReadTimeout time.Duration
 	invalid         func(ctx context.Context, now time.Time) ([]store.VoiceViolation, error)
-	// given is which halves of voice agents were given (agent_voice_passes.go).
+	// given is what agents were given in voice (agent_voice_passes.go).
 	given agentGiven
 	// recordHolder is Store.RecordVoiceHolder, called by the session path
 	// before a token is signed. A test seam like the others.
@@ -1157,6 +1157,7 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 		slog.ErrorContext(ctx, "voice: could not tell the agents in a room; the next pass retries", "channel", r.channelID, "error", err)
 		again = true
 	}
+	p.noteAgentsListed(r, parts, agents, err != nil)
 	for _, part := range parts {
 		pid, reason, err := p.entitle(ctx, part.Identity, r.channelID)
 		_, role, parsed := parseVoiceParticipant(part.Identity)
@@ -1241,7 +1242,8 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	// §4.5): use_camera, which covers use_voice, the brake and the cell.
 	p.camerasWithheld(ctx, r)
 	// Last, so that whatever the pass saw is applied: an agent that lost
-	// voice, or half of it, has its room rotated (issue #3243).
+	// voice, or half of it, has its room rotated (issue #3243), and so has one
+	// that lost the right to a share or a camera it was given (issue #3573).
 	p.enforceAgents(ctx, r, parts, agents, lost)
 	return nil
 }
