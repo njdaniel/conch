@@ -10,8 +10,9 @@
 // is made up here.
 //
 // usage: fake-helper.ts <scenario.json> managed --events-pipe <path> [...]
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 interface Step {
@@ -58,6 +59,8 @@ export interface Scenario {
   // writes to standard output before the helper exits 0 (otherwise it is the
   // managed session's replay, which has no device list to give).
   readonly devices?: string;
+  // Let the packaged talk-key smoke exercise the app's one-shot save.
+  readonly saveTalkBinding?: boolean;
 }
 
 const scenarioPath = process.argv[2] ?? '';
@@ -80,6 +83,17 @@ if (args[0] === 'devices' && scenario.devices !== undefined) {
 // before a join: a one-shot with nothing to adopt, never a replay.
 if (args[0] === 'config' && args[1] === 'adopt-keys') {
   report({ t: 'adopt-keys' });
+  process.exit(0);
+}
+
+if (scenario.saveTalkBinding === true && args[0] === 'config' && args[1] === 'set-talk-binding') {
+  const [, , separator, device, code] = args;
+  const dir = process.env['CONCH_CONFIG_DIR'];
+  if (separator !== '--' || !device || !code || !dir) process.exit(1);
+  const file = join(dir, 'voice.toml');
+  const next = file + '.tmp';
+  writeFileSync(next, `[keys]\ndevice = ${JSON.stringify(device)}\ntalk = ${code}\n`, { mode: 0o600 });
+  renameSync(next, file);
   process.exit(0);
 }
 
