@@ -157,6 +157,9 @@ Agents are first-class members of a server (owner requirement, 2026-12-01, and N
 - **Approval-path.** B5 touches scope re-approval, the sponsor pause in `permittedTx` and the deciding transaction. Implementation is labelled `approval-path`, ships the full request, notify, resolve, audit test (including a write that both widens and narrows, and a sponsor who loses a grant between request and decision), gets a `security-reviewer` pass, and is merged by Nick.
 - **Additive schema.** A sponsor per agent, the membership `via` column, and new vocabulary values: no wire version bump.
 - **Upgrade.** Existing agents are backfilled with a sponsor as item 1 says. Agents already over the ceiling are reassigned to the lowest-id enabled owner and the owners are notified; nothing is suspended by the upgrade itself.
+
+  > **Amended 2026-12-28 (#3150).** This also qualifies item 1. With no eligible owner, the ceiling migration leaves the sponsor in place. Grants above that sponsor's ceiling are refused at use, and the migration writes no suspension rows. An agent left without an eligible sponsor is refused at use.
+
 - **Owners gain a queue.** Each widening by someone other than an owner is a request in the agent-scope approval channel, and a server that names none cannot widen a manifest except through an owner or the host.
 - **Pauses are visible.** A sponsor's demotion or disable pauses their agents and notifies the owners; this is intended, and re-enabling restores nothing.
 - **Open until Nick merges:** D-B5-1 and D-B5-3. If he decides either differently, this text changes before it merges.
