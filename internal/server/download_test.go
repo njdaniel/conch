@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,28 @@ func TestDownloadPageIsPublic(t *testing.T) {
 			if style.Code != http.StatusOK || style.Header().Get("Content-Type") != "text/css; charset=utf-8" || style.Body.Len() == 0 {
 				t.Errorf("stylesheet without credentials: HTTP %d, headers %v, length %d", style.Code, style.Header(), style.Body.Len())
 			}
+		})
+	}
+}
+
+// The page names the Android app as the phone shows it, and by its old name
+// for someone whose installed or offered app is older (#3596).
+func TestDownloadAndroidAppName(t *testing.T) {
+	for _, tc := range []struct{ name, version string }{
+		{"release build", "v1.2.3"},
+		{"development build", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const want = "Open Conch (older versions are called Conch Spike), enter this server’s HTTPS address, and sign in."
+			for _, card := range newDownloadPage(tc.version, "android", true).Cards {
+				if card.Platform == "android" {
+					if !slices.Contains(card.Steps, want) {
+						t.Errorf("android steps = %q, want one to be %q", card.Steps, want)
+					}
+					return
+				}
+			}
+			t.Fatal("no android card")
 		})
 	}
 }

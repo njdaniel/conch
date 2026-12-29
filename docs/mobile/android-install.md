@@ -49,6 +49,9 @@ your phone.
 
 ## Install
 
+The app is called **Conch**. Older versions are called **Conch Spike**: with
+one of those installed, look for that name wherever this guide says Conch.
+
 1. Open the APK on the phone: from the browser's downloads, or copy it over
    USB and open it in **Files**.
 2. Android asks to allow installs from that app (the browser or Files): turn
@@ -57,7 +60,7 @@ your phone.
    access → Install unknown apps**.
 3. Google Play Protect may say the app is from an unknown developer or offer
    to scan it. Scanning is fine; install only an APK you verified.
-4. Open **Conch Spike** (the preview's name on the phone), type your server's `https://` address, and sign in with
+4. Open **Conch**, type your server's `https://` address, and sign in with
    your name and password, or paste a one-use sign-in link. An operator
    account that needs a code from an authenticator app can't sign in here yet:
    use the browser.
@@ -115,7 +118,7 @@ If something is wrong:
 - **"Notifications need ntfy…"**: no UnifiedPush app is installed. Do steps
   1 and 2.
 - **"Notifications are off for this app in Settings"**: allow notifications
-  for Conch Spike in **Settings → Apps → Conch Spike → Notifications**, then
+  for Conch in **Settings → Apps → Conch → Notifications**, then
   turn them on again in Conch.
 - **"ntfy stopped delivering to Conch"**: ntfy was removed or its
   subscription deleted. Turn notifications on again.
@@ -129,19 +132,20 @@ Install the newer signed APK over the installed app. The release APKs
 share the application ID `com.gankbears.conch` and signing key. The newer
 version code lets Android update the app in place. Sign in again after the
 update unless notifications are on: otherwise the preview keeps sign-ins in
-memory. **Settings → Apps → Conch Spike** shows the installed release tag.
+memory. **Settings → Apps → Conch** shows the installed release tag.
 Android refuses downgrades.
 
 ## Uninstall
 
-**Settings → Apps → Conch Spike → Uninstall**, or `adb uninstall com.gankbears.conch`.
+**Settings → Apps → Conch → Uninstall**, or `adb uninstall com.gankbears.conch`.
 
 ## Other Android builds
 
 CI's `conch-android-spike-<commit>` artifact and local builds are signed with
 the spike's public debug key, under their own IDs
-(`com.gankbears.conch.spike`, `com.gankbears.conch.debug`). They install beside
-the release app, never over it. They are for development only: see
+(`com.gankbears.conch.spike`, `com.gankbears.conch.debug`) and their own names,
+**Conch (test)** and **Conch (dev)**. They install beside the release app,
+never over it. They are for development only: see
 [the spike's README](../../spikes/mobile/android/README.md).
 
 ## Common errors
