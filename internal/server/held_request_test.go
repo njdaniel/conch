@@ -542,6 +542,145 @@ func TestHeldHookPostAfterHookEnds(t *testing.T) {
 	}
 }
 
+// TestHeldHookPostAfterAccessLost holds a webhook post in each body format,
+// takes the hook's person or agent out of the channel, or narrows the agent's
+// manifest, and sends the rest (issue #3482). It answers as an unknown token
+// does, posts nothing, and an agent's refusal is audited once. With nothing
+// changed the post goes through and spends the agent's budget once.
+func TestHeldHookPostAfterAccessLost(t *testing.T) {
+	ctx := context.Background()
+	post := []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}
+	manifest := func(t *testing.T, f *memberFixture, caps []schema.Capability, perms []schema.ChannelPermission) {
+		t.Helper()
+		if _, _, err := f.srv.store.PutAgentManifest(ctx, "system", f.bot.ID, schema.PutAgentManifestRequestV1{
+			DisplayName: "test agent", Tier: schema.AgentTierC, Capabilities: caps,
+			Channels:   []schema.ChannelGrant{{ChannelID: f.general.ID, Permissions: perms}},
+			RateLimits: []schema.RateLimit{{Capability: schema.CapabilityMessagesPost, Max: 2, WindowSeconds: 3600}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	caps := []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost}
+	remove := func(t *testing.T, f *memberFixture, id int64) {
+		t.Helper()
+		if removed, err := f.srv.store.RemoveChannelMember(ctx, "system", f.general.ID, id); err != nil || !removed {
+			t.Fatalf("remove member = %v, %v", removed, err)
+		}
+	}
+	unchanged := func(*testing.T, *memberFixture, int64) {}
+	for _, format := range []struct {
+		format schema.HookFormat
+		body   string
+	}{
+		{schema.HookFormatConch, `{"body":"held"}`},
+		{schema.HookFormatDiscord, `{"content":"held"}`},
+		{schema.HookFormatSlack, `{"text":"held"}`},
+	} {
+		for _, tt := range []struct {
+			name   string
+			agent  bool
+			change func(t *testing.T, f *memberFixture, id int64)
+			posts  bool
+			reason string // of the agent's one access_denied row
+		}{
+			{"person removed", false, remove, false, ""},
+			{"agent removed", true, remove, false, denyNotMember},
+			{"agent loses the capability", true, func(t *testing.T, f *memberFixture, _ int64) {
+				manifest(t, f, caps[:1], post)
+			}, false, denyCapability},
+			{"agent loses post in the channel", true, func(t *testing.T, f *memberFixture, _ int64) {
+				manifest(t, f, caps, post[:1])
+			}, false, denyChannelPermission},
+			{"person unchanged", false, unchanged, true, ""},
+			{"agent unchanged", true, unchanged, true, ""},
+		} {
+			t.Run(string(format.format)+"/"+tt.name, func(t *testing.T) {
+				f := newMemberFixture(t)
+				manifest(t, f, caps, post)
+				base := heldServer(t, f.srv)
+				db := heldTestDB(t, f.srv)
+				id := f.alice.ID
+				if tt.agent {
+					id = f.bot.ID
+				}
+				if _, err := f.srv.store.CreateHookWithFormat(ctx, "system", "hook-token", "", format.format, f.general.ID, id); err != nil {
+					t.Fatal(err)
+				}
+				unknownStatus, unknownBody := callWith(t, base, "POST", "/v1/hooks/no-such-token", "", format.body)
+
+				h := mustHold(t, base, "POST", "/v1/hooks/hook-token", "", format.body)
+				tt.change(t, f, id)
+				status, _, body := h.finish(t)
+
+				want := 0
+				if tt.posts {
+					want = 1
+					if status >= 300 {
+						t.Errorf("held post with nothing changed = %d %s", status, body)
+					}
+				} else if status != http.StatusNotFound || status != unknownStatus || body != unknownBody {
+					t.Errorf("held post after access was lost = %d %s, want the unknown token's %d %s", status, body, unknownStatus, unknownBody)
+				}
+				if got := countRows(t, db, "SELECT COUNT(*) FROM messages"); got != want {
+					t.Errorf("messages = %d, want %d", got, want)
+				}
+				var denied []string
+				for _, e := range f.audit(t) {
+					if e.Action == "access_denied" {
+						denied = append(denied, e.Actor+" "+e.Subject+" "+e.Detail)
+					}
+				}
+				var wantDenied []string
+				if tt.reason != "" {
+					wantDenied = []string{fmt.Sprintf("principal:%d POST /v1/hooks/{token} capability=messages.post target=channel:%d reason=%s", id, f.general.ID, tt.reason)}
+				}
+				if !slices.Equal(denied, wantDenied) {
+					t.Errorf("audited refusals = %q, want %q", denied, wantDenied)
+				}
+				if tt.agent && tt.posts {
+					// The manifest allows two posts: the held one was one of them.
+					if status, body := callWith(t, base, "POST", "/v1/hooks/hook-token", "", format.body); status >= 300 {
+						t.Errorf("second post = %d %s, want it within the budget", status, body)
+					}
+					if status, _ := callWith(t, base, "POST", "/v1/hooks/hook-token", "", format.body); status != http.StatusTooManyRequests {
+						t.Errorf("third post = %d, want 429", status)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestHeldHookPostFollowsItsChannel renames the hook's channel while a post is
+// held, and gives the old name to a new channel: the post lands in the channel
+// the hook was made for, whose membership was checked, and not in the new one.
+func TestHeldHookPostFollowsItsChannel(t *testing.T) {
+	ctx := context.Background()
+	f := newMemberFixture(t)
+	base := heldServer(t, f.srv)
+	db := heldTestDB(t, f.srv)
+	if _, err := f.srv.store.CreateHook(ctx, "system", "hook-token", f.general.ID, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	h := mustHold(t, base, "POST", "/v1/hooks/hook-token", "", `{"body":"held"}`)
+	if _, err := f.srv.store.RenameChannel(ctx, "system", f.general.ID, f.general.Name, "renamed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.srv.store.CreateChannel(ctx, f.general.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := h.finish(t); status != http.StatusCreated {
+		t.Errorf("held post after a rename = %d %s, want 201", status, body)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM messages WHERE channel_id = ?", f.general.ID); n != 1 {
+		t.Errorf("messages in the hook's channel = %d, want 1", n)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM messages WHERE channel_id = ?", other.ID); n != 0 {
+		t.Errorf("messages in the channel that took its name = %d, want none", n)
+	}
+}
+
 // TestHeldDecisionAfterCredentialEndsFullChain is the rule 3 chain for issue
 // #3426: request -> notify -> a held decision whose credential ends before
 // its body does, refused -> resolve on a live credential -> notify -> audit.

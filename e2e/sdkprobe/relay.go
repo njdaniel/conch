@@ -13,7 +13,8 @@ import (
 )
 
 // relay carries every datagram between the clients and a LiveKit in a
-// container, and is the only way between them (server.go says how). It can
+// container, and is meant to be the only way between them. server.go says how,
+// and why some media goes around it since LiveKit 1.14 (issue #3503). It can
 // lose and delay what goes to the clients, and it writes down every RTP packet
 // that LiveKit sends to them, whether or not the client is still there to read
 // it, and when each client sent one itself. How many packets went to which
