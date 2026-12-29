@@ -1,0 +1,4 @@
+# Add accepted advisories in a reviewed pull request, one per line.
+# Format: advisory ID|end date (YYYY-MM-DD, UTC)|accepted by|reason
+# The end date is inclusive and may be at most 90 days ahead.
+# Remove an entry when its vulnerable call is gone.

@@ -41,24 +41,90 @@ test('UX-02 a channel read in one client clears its count in the same person\'s 
   await expect(badgeOf(second, 'nets-demo')).toHaveCount(0);
 });
 
+test('P2732 phone Channels keeps a new post unread until the feed is shown', async ({ meet, world }) => {
+  const channel = `phone-unread-${Date.now().toString(36)}`;
+  await makeChannel(world, channel);
+  for (const token of [world.tokens.nick, world.tokens.guest]) {
+    await memberOf(world, channel, await principalId(world, token), true);
+  }
+  const first = await post(world, world.tokens.guest, channel, 'A post to read in Chat');
+  const { page } = await meet({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const other = (await meet()).page;
+  await signIn(other, world, world.tokens.nick, 'nick-test');
+  const otherBadge = channelButton(other, channel).locator('xpath=..').getByRole('img', { name: '1 unread' });
+  await expect(otherBadge).toBeVisible();
+
+  await signIn(page, world, world.tokens.nick, 'nick-test');
+  await page.getByRole('button', { name: /Settings, signed in/ }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByLabel('Message notifications').selectOption('all');
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  await openChannel(page, channel);
+  const currentRead = async () => (await readState(world, world.tokens.nick)).find((s) => s.channel_id === first.channel_id);
+  await expect.poll(currentRead).toMatchObject({ last_read_id: first.id, unread: 0 });
+  await expect(otherBadge).toHaveCount(0);
+
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  await nav.getByRole('button', { name: 'Channels', exact: true }).click();
+  await expect(messages(page)).toBeHidden();
+  const next = await post(world, world.tokens.guest, channel, 'A new post while the phone shows Channels');
+  const badge = channelButton(page, channel).locator('xpath=..').getByRole('img', { name: '1 unread' });
+  await expect(badge).toBeVisible();
+  await expect(otherBadge).toBeVisible();
+  const bell = page.getByRole('button', { name: /^Notifications\b/ });
+  await bell.click();
+  const alert = page.getByRole('button', { name: `New message in #${channel} ${next.body}` });
+  await expect(alert).toBeVisible();
+  await expect.poll(currentRead).toMatchObject({ last_read_id: first.id, unread: 1 });
+
+  await bell.click();
+  await nav.getByRole('button', { name: 'Chat', exact: true }).click();
+  await expect(messages(page).getByText(next.body)).toBeVisible();
+  await expect.poll(currentRead).toMatchObject({ last_read_id: next.id, unread: 0 });
+  await expect(otherBadge).toHaveCount(0);
+  await bell.click();
+  await expect(alert).toHaveCount(0);
+  await bell.click();
+  await nav.getByRole('button', { name: 'Channels', exact: true }).click();
+  await expect(badge).toHaveCount(0);
+});
+
 test('UX-02 a non-open channel updates live, suppresses own posts and scoped messages, and shares read marks', async ({ meet, world }) => {
   const first = (await meet()).page;
   const second = (await meet()).page;
   const reads: string[] = [];
+  let answered = 0;
   let roster = false;
   second.on('request', (request) => {
     const url = new URL(request.url());
     if (url.pathname === '/v1/read-state') reads.push(request.url());
   });
-  second.on('websocket', (socket) => {
-    socket.on('framereceived', (frame) => {
-      if (String(frame.payload).includes('conch.session_roster.v1')) roster = true;
+  // The events socket is held until the first read state is answered, so that
+  // the socket going live is always a request of its own (issue #3533). A
+  // socket live before the channel list is read would ask nothing more.
+  let listed = (): void => undefined;
+  const firstAnswer = new Promise<void>((done) => { listed = done; });
+  second.on('response', (response) => {
+    if (new URL(response.url()).pathname !== '/v1/read-state') return;
+    answered++;
+    listed();
+  });
+  await second.routeWebSocket(/\/v1\/events\/ws/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((frame) => {
+      void firstAnswer.then(() => {
+        if (String(frame).includes('conch.session_roster.v1')) roster = true;
+        socket.send(frame);
+      });
     });
   });
   await signIn(first, world, world.tokens.nick, 'nick-test');
   await signIn(second, world, world.tokens.nick, 'nick-test');
   await expect.poll(() => roster).toBe(true);
-  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  // Sign-in asks three times: the channel list is read, the events socket is
+  // live, and the channel it opens is read again once markInterval has passed
+  // since the first. Counting starts when all three are answered.
+  await expect.poll(() => answered, { message: 'the read-state requests of the sign-in' }).toBe(3);
   const badge = channelButton(second, 'nets-demo').locator('xpath=..').getByRole('img', { name: / unread$/ });
   await expect(badge).toHaveCount(0);
   reads.length = 0;
@@ -85,6 +151,8 @@ test('UX-02 a non-open channel updates live, suppresses own posts and scoped mes
 
   await channelButton(first, 'nets-demo').click();
   await expect(badge).toHaveCount(0);
+  // The other client's visit cleared the count here without a read.
+  expect(reads).toHaveLength(0);
   await second.reload();
   await expect(badge).toHaveCount(0);
 });

@@ -109,6 +109,7 @@ const named: Record<
   privateCall: true,
   voiceLeave: true,
   voiceRetry: true,
+  voiceRejoin: true,
   voiceSetMute: true,
   voiceSetDeafen: true,
   voiceSetDevices: true,
@@ -214,7 +215,7 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:putAvatar', 7, 'AQI=');
     await bridge.deleteAvatar(7);
     expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
-    expect(INVOKED_FUNCTIONS).toHaveLength(84);
+    expect(INVOKED_FUNCTIONS).toHaveLength(85);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -406,6 +407,7 @@ describe('the preload’s voice family', () => {
     await bridge.voiceJoin({ channel: 'general', muted: true, deafened: false });
     await bridge.voiceLeave();
     await bridge.voiceRetry();
+    await bridge.voiceRejoin?.(2);
     await bridge.voiceSetMute(true);
     await bridge.voiceSetDeafen(false);
     await bridge.voiceSetDevices({ input: 'Mic' });
@@ -420,6 +422,7 @@ describe('the preload’s voice family', () => {
       ['conch:voiceJoin', [{ channel: 'general', muted: true, deafened: false }]],
       ['conch:voiceLeave', []],
       ['conch:voiceRetry', []],
+      ['conch:voiceRejoin', [2]],
       ['conch:voiceSetMute', [true]],
       ['conch:voiceSetDeafen', [false]],
       ['conch:voiceSetDevices', [{ input: 'Mic' }]],
@@ -449,6 +452,24 @@ describe('the preload’s voice family', () => {
     sendVoice(view);
     expect(a).toEqual([view, running, view]);
     expect(b).toEqual([view, running]);
+  });
+
+  it('delivers only pending talk and mute actions for running channel voice', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const keys = { ...running, keyBindings: { pending: ['talk', 'mute'] } };
+    sendVoice(keys);
+    sendVoice({ ...keys, status: 'starting' });
+    sendVoice({ ...keys, channel: null });
+    sendVoice({ ...keys, call: 'private-call' });
+    sendVoice({ ...keys, keyBindings: { talk: 29, pending: [] } });
+    sendVoice({ ...keys, keyBindings: { pending: ['mute', 'mute'] } });
+    sendVoice({ ...keys, keyBindings: { pending: ['deafen'] } });
+    sendVoice({ ...keys, keyBindings: { pending: Array<unknown>(1) } });
+    sendVoice({ ...keys, keyBindings: { pending: ['device'] } });
+    sendVoice({ ...keys, keyBindings: { pending: [], device: '/dev/input/event0' } });
+    expect(seen).toEqual([keys]);
   });
 
   it('delivers the v5 connected state with its LiveKit participant SID', () => {

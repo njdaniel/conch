@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { applicationHz, maxReturnedToneFraction, median, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
-import { analysePress, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
+import { analysePress, listenerTrace, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, quietCheckMs, startListening, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
 import { helperTrace, pipeWireTrace, type PressTrace } from './press-trace.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
@@ -59,6 +59,18 @@ test('playback calibration detects a full leak of a weak returned tone', () => {
     .toBeLessThan(maxReturnedToneFraction);
 });
 
+test('a loud call tone with a quiet stretch fails the playback floor', () => {
+  const continuous = mix(0.2, 0.6, 0);
+  const interrupted = continuous.slice();
+  const withoutCall = mix(0.2, 0, 0);
+  interrupted.set(withoutCall.subarray(4_096, 12_288), 4_096);
+
+  const reading = toneAmplitudes(interrupted);
+  expect(toneAmplitudes(continuous).quietestMic).toBeGreaterThan(0.5);
+  expect(reading.levels.mic).toBeGreaterThan(0.1);
+  expect(reading.quietestMic).toBeLessThan(0.002);
+});
+
 // The speakers of #3442: both applications at full level throughout, and one
 // 256-frame quantum lost in the middle of the window.
 function applications(sample: (i: number) => { readonly at: number; readonly on: boolean }): Float32Array {
@@ -101,7 +113,7 @@ function tone(down: number, up: number, onset: number, release: number, leakBefo
   const samples: ToneSample[] = [];
   for (let at = down - 1_000; at < up + 1_200; at += 10) {
     const on = at >= down + onset && at < up + release;
-    samples.push({ at, amplitude: on ? 0.6 : at < down ? leakBefore : 0.001 });
+    samples.push({ at, frame: at * 48, seenAt: at, amplitude: on ? 0.6 : at < down ? leakBefore : 0.001 });
   }
   return samples;
 }
@@ -124,7 +136,7 @@ test('a press is not passed on samples that are missing or on a burst of tone', 
   const up = 11_500;
   const samples = tone(down, up, 150, 120);
   // One loud sample and nothing else: no coverage before, during or after.
-  const burst = analysePress([{ at: down + 100, amplitude: 0.6 }], down, up);
+  const burst = analysePress([{ at: down + 100, frame: 0, seenAt: down + 100, amplitude: 0.6 }], down, up);
   expect(pressProblem(burst)).toMatch(/no sample for/);
   // A timer stall across the release hides when the tone stopped.
   const stalled = samples.filter((s) => s.at < up || s.at > up + 400);
@@ -188,6 +200,102 @@ test('a sampling gap invalidates a press and it is retaken; a measured fault fai
   }
   // A gap does not hide what the gap check says first.
   expect(pressProblem(gapped)).toMatch(/no sample for/);
+});
+
+// The main thread's stalls are in seenAt alone, the audio thread's in at, and
+// audio that is missing in the frames (#3396).
+test('a stalled main thread leaves a press measured; missing audio or a late audio thread does not', async () => {
+  const down = 10_000;
+  const up = 11_500;
+  const samples = tone(down, up, 150, 120);
+  const stalls = [down + 100, down + 600, up];
+  const late = samples.map((s) => {
+    const stall = stalls.find((from) => s.at >= from && s.at < from + 300);
+    return stall === undefined ? s : { ...s, seenAt: stall + 300 };
+  });
+  const logs: string[] = [];
+  const { result, verdict, takes } = await takeMeasuredPress(() => Promise.resolve(analysePress(late, down, up)), (m) => logs.push(m));
+  expect({ verdict: verdict.kind, takes, onset: result.onsetMs, release: result.releaseMs }).toEqual({ verdict: 'ok', takes: 1, onset: 150, release: 120 });
+  expect(result.mainThreadLateMs).toBe(300);
+  expect(logs).toEqual([expect.stringMatching(/main thread was 300 ms late; the audio thread missed nothing/)]);
+
+  const from = down + 600;
+  for (const [what, changed] of [
+    // The audio thread ran on time, and 60 ms of audio never came to it.
+    ['audio skipped', samples.map((s) => s.at < from ? s : { ...s, frame: s.frame + 60 * 48 })],
+    // It stalled for 60 ms, then rendered everything it had missed at once.
+    ['audio thread late', samples.map((s) => s.at < from || s.at >= from + 60 ? s : { ...s, at: from + 60 })],
+    ['both', samples.filter((s) => s.at < from || s.at >= from + 60)],
+  ] as const) {
+    expect(pressVerdict(analysePress(changed, down, up)), what).toMatchObject({ kind: 'invalid', problem: expect.stringMatching(/no sample for/) });
+  }
+  // 80 ms of silence, rendered in two late batches: too short on the wall clock, not in the audio.
+  const batched = samples.map((s) => {
+    if (s.at < from || s.at >= from + 120) return s;
+    return { ...s, at: s.at < from + 40 ? from + 40 : from + 80, amplitude: s.at < from + 80 ? 0.001 : s.amplitude };
+  });
+  expect(analysePress(batched, down, up).longestGapMs).toBeLessThanOrEqual(maxSampleGapMs);
+  expect(pressVerdict(analysePress(batched, down, up))).toMatchObject({ kind: 'failed', problem: expect.stringMatching(/tone stopped for 80 ms/) });
+});
+
+// The real listener on a page whose main thread stalls for 300 ms twice in each
+// press, around the onset and around the release. The tone is a local track with
+// a known schedule in place of a received one, so no server and no sound card is
+// needed. The page has conchd's script policy.
+test.describe('the real listener', () => {
+  test.use({ bypassCSP: true });
+  test('the listener times a press through 300 ms stalls of its page, and still fails a late, long or broken tone', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.route('http://localhost/tone', (route) => route.fulfill({
+      contentType: 'text/html', body: '<!doctype html>', headers: { 'content-security-policy': "default-src 'self'; script-src 'self'" },
+    }));
+    await page.goto('http://localhost/tone');
+    await page.evaluate(async (hz) => {
+      const context = new AudioContext({ sampleRate: 48_000 });
+      await context.resume();
+      const oscillator = new OscillatorNode(context, { frequency: hz });
+      const gain = new GainNode(context, { gain: 0 });
+      const output = context.createMediaStreamDestination();
+      oscillator.connect(gain).connect(output);
+      oscillator.start();
+      const [track] = output.stream.getAudioTracks();
+      const connection = { connectionState: 'connected', getReceivers: () => [{ track, getStats: () => Promise.resolve(new Map()) }] };
+      Object.assign(window, { voiceTestConnections: [connection], testTone: { context, gain: gain.gain } });
+    }, microphoneHz);
+    await startListening(page);
+
+    // Times in ms after key-down; the key is held for a second.
+    const take = async (schedule: readonly (readonly [at: number, level: number])[]): Promise<PressResult> => {
+      const { down, up } = await page.evaluate(async (schedule) => {
+        const { context, gain } = (window as unknown as { testTone: { context: AudioContext; gain: AudioParam } }).testTone;
+        const wait = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+        const down = Date.now();
+        const start = context.currentTime;
+        for (const [at, level] of schedule) gain.setValueAtTime(level, start + at / 1_000);
+        for (const at of [50, 950]) {
+          await wait(down + at - Date.now());
+          const until = performance.now() + 300;
+          while (performance.now() < until);
+        }
+        return { down, up: down + 1_000 };
+      }, schedule);
+      await page.waitForTimeout(Math.max(0, up + quietCheckMs + 500 - Date.now()));
+      const { samples } = await listenerTrace(page, { from: down - quietCheckMs, to: up + quietCheckMs });
+      return analysePress(samples, down, up);
+    };
+    for (const [what, schedule, verdict] of [
+      ['on time', [[100, 0.6], [1_100, 0]], { kind: 'ok' }],
+      ['late start', [[400, 0.6], [1_100, 0]], { kind: 'failed', problem: expect.stringMatching(/ ms after key-down/) }],
+      ['late stop', [[100, 0.6], [1_400, 0]], { kind: 'failed', problem: expect.stringMatching(/ ms after key-up/) }],
+      ['dropout', [[100, 0.6], [500, 0], [600, 0.6], [1_100, 0]], { kind: 'failed', problem: expect.stringMatching(/the tone stopped for/) }],
+    ] as const) {
+      await test.step(what, async () => {
+        const pressed = await takeMeasuredPress(() => take(schedule), (message) => { console.log(`${what}: ${message}`); });
+        expect(pressed.verdict).toMatchObject(verdict);
+        expect(pressed.result.mainThreadLateMs, 'the page stalled during the press').toBeGreaterThan(200);
+      });
+    }
+  });
 });
 
 test('a confirmed PipeWire source stall can be retaken, within the existing limit', async () => {
