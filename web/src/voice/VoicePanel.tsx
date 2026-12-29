@@ -268,6 +268,7 @@ export function VoicePanel({
   // A touch screen has no talk key to explain (F18).
   const coarse = useCoarsePointer();
   const inVoice = state.phase !== 'idle' && state.phase !== 'stopped';
+  const watchingShare = browser && state.watched.size > 0;
   // About talking and sharing starts closed on every join: leaving unmounts Voice options.
   // The open microphone has no level meter to hear with, while a connection
   // holds the microphone (as VoiceStatus's captured): said in the notes, and
@@ -835,7 +836,7 @@ export function VoicePanel({
       <div className="voice-bar" inert={covered}>
         {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip || inList ? null : (
-          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
+          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} scrollable={narrow && inVoice && watchingShare} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
         {strip ? focusWarning : null}
@@ -1033,7 +1034,7 @@ export function VoicePanel({
       ) : null}
 
       {inVoice ? (
-        <Options panel={panel} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !strip}>
+        <Options panel={panel} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !strip} watchingShare={watchingShare}>
           <BrowserOptions
             voice={voice}
             open={options && !strip}
@@ -1336,8 +1337,8 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
   return new Set([...mine, ...others].slice(0, phoneChips).map((o) => o.principal));
 }
 
-// RosterName is a chip's name (#2512). Where the roster clips it (the phone's
-// Voice view gives each chip half a row), it ends in an ellipsis and becomes
+// RosterName is a chip's name (#2512). Where the roster clips it (such as
+// half a row in the phone's Voice view), it ends in an ellipsis and becomes
 // a tab stop: focus, a tap on the chip, Enter or Space show the whole name in
 // a popover under it, and Escape or a press elsewhere closes it. Its
 // accessible name is always the whole name. The element is the same span
@@ -1418,19 +1419,20 @@ export function occupantState(o: Occupant, viewer: number, elsewhere: boolean, o
 // Another person's speaking, mute or deafen is a word under the name, on a
 // line of its own (#2692).
 // The phone's Voice view and windows at 700 px and wider show everyone,
-// with names, wrapping onto more lines. A narrow native dock under Chat
-// or Channels shows three chips, including the viewer, and "+N more" opens
-// the rest. While this page is in voice (reserve) and presence does not yet
+// with names. A phone watching a share scrolls the names on one row. A narrow
+// native dock under Chat or Channels shows three chips, including the viewer,
+// and "+N more" opens the rest. While in voice (reserve), if presence does not yet
 // list it, the roster holds the page's own chip, invisible, in the slot the
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
 // above the controls a row that wrapped differently would push them (issue #2202).
-export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes }: {
+export function Roster({ channel, mayModerate: standing, reserve = false, scrollable = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes }: {
   // The channel the roster belongs to, and whether the viewer may moderate it
   // (when not said, the standing in the channel on screen).
   readonly channel?: string;
   readonly mayModerate?: boolean;
   readonly reserve?: boolean;
+  readonly scrollable?: boolean;
   readonly roster: readonly Occupant[];
   readonly people: ReadonlyMap<number, Person>;
   readonly viewer: number;
@@ -1463,6 +1465,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   // Every chip carries Remove from voice: on a phone those chips keep their
   // own wrapping layout, not the Voice view's two columns.
   const moderated = mayModerate && channel !== undefined;
+  const holderClass = scrollable ? 'voice-who scroll-roster' : 'voice-who';
   const ownName = nameOf(people, viewer, viewer, false, viewerName);
   const placeholder = (
     <li key="held" className="me reserved" aria-hidden="true" inert>
@@ -1477,18 +1480,18 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   const heldAt = slot < 0 ? roster.length : slot;
   if (roster.length === 0 && kick === null) {
     return unlisted ? (
-      <div className="voice-who reserved" aria-hidden="true" inert>
+      <div className={`${holderClass} reserved`} aria-hidden="true" inert>
         <span className="voice-count">1 in voice</span>
         <ul className={moderated ? 'voice-roster moderated' : 'voice-roster'}>{placeholder}</ul>
       </div>
     ) : null;
   }
   return (
-    <div className="voice-who">
+    <div className={holderClass}>
       <h2 id="voice-count" className="voice-count">
         {roster.length} in voice
       </h2>
-      <ul id="voice-roster" aria-labelledby="voice-count" className={['voice-roster', capped ? 'capped' : '', moderated ? 'moderated' : ''].filter((c) => c !== '').join(' ')}>
+      <ul id="voice-roster" aria-labelledby="voice-count" tabIndex={scrollable ? 0 : undefined} className={['voice-roster', capped ? 'capped' : '', moderated ? 'moderated' : ''].filter((c) => c !== '').join(' ')}>
         {roster.flatMap((o, i) => {
           const { silence, mark } = occupantState(o, viewer, elsewhere, ownSilence, speaking);
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
@@ -2198,7 +2201,7 @@ export function useOptionsDisclosure({ hidden, capturing = false, toAbout = fals
 // nothing under it. It is fixed, so the dock's own scroll does not clip it;
 // it fits between the top bar and dock on wide layouts, or opens as a bottom
 // sheet where there is too little room above the section.
-export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor, children }: {
+export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor, watchingShare = false, children }: {
   readonly panel: RefObject<HTMLDivElement | null>;
   // Closes the panel and returns focus to its button.
   readonly onClose: () => void;
@@ -2212,6 +2215,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
   readonly open: boolean;
   // The desktop toggle, in the row the panel must keep clear.
   readonly anchor?: RefObject<HTMLButtonElement | null>;
+  readonly watchingShare?: boolean;
   readonly children: ReactNode;
 }) {
   // The panel's bounds follow the voice section, dock and top bar while open:
@@ -2258,7 +2262,10 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       // browser panel is a bottom sheet. On desktop, the sheet shares the
       // anchored bounds and is modal only on a narrow Voice view with little
       // room on either side of the controls.
-      const sheet = (opensBelow ? below : bottom) < view * 0.4 && (row === undefined || narrow);
+      // A short phone watching a share needs room for the diagnostics and
+      // their toggle together. Use the sheet if the compact dock leaves less.
+      const sheetThreshold = watchingShare && narrow ? Math.max(320, view * 0.4) : view * 0.4;
+      const sheet = (opensBelow ? below : bottom) < sheetThreshold && (row === undefined || narrow);
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.
@@ -2301,7 +2308,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       watch?.disconnect();
       shellChanges.disconnect();
     };
-  }, [open, panel, onSheet, onShrink, anchor]);
+  }, [open, panel, onSheet, onShrink, anchor, watchingShare]);
   // Make a closing native launcher inert before key setup checks focus.
   return (
     <div

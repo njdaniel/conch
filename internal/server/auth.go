@@ -389,7 +389,11 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			s.store.NoteGuestUse(r.Context(), cred.ID)
 		}
 		ctx := withRequestCredential(withCredentialID(withCaller(r.Context(), principal), cred.ID), cred)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		// The body may arrive long after this: what it asks for is done only
+		// if the credential is still live then (issue #3426).
+		w, r, done := s.withLiveCredentialBody(w, r.WithContext(ctx), cred)
+		next.ServeHTTP(w, r)
+		done()
 	})
 }
 
