@@ -22,6 +22,11 @@ import (
 // other check refuses it, which fails closed.
 const currentAuthSQL = `(c.auth_generation = p.auth_generation AND c.scope = 'full')`
 
+// currentSetupAuthSQL is currentAuthSQL for a credential the middleware
+// admitted with setup scope (RequestCredentialLive); the setup may have been
+// finished since, which made it full.
+const currentSetupAuthSQL = `(c.auth_generation = p.auth_generation AND c.scope IN ('setup', 'full'))`
+
 // credentialRenewStep is how far a renewable credential's expiry must have
 // fallen behind before a use moves it (issue #439): at most one write a day
 // per credential, however often it is used.
@@ -223,22 +228,39 @@ func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs 
 // database failure is returned as an error; callers must treat it as "not
 // live".
 func (s *Store) CredentialLive(ctx context.Context, id int64) (bool, error) {
+	return credentialLiveTx(ctx, s.db, id, currentAuthSQL)
+}
+
+// RequestCredentialLive is CredentialLive for the authentication middleware,
+// which asks again about a credential it resolved when the request began
+// (issue #3426). One resolved with setup scope is live with that scope: it was
+// admitted to a route that finishes setup, and nothing else is reached here.
+func (s *Store) RequestCredentialLive(ctx context.Context, cred RequestCredential) (bool, error) {
+	if cred.Scope == schema.CredentialScopeSetup {
+		return credentialLiveTx(ctx, s.db, cred.ID, currentSetupAuthSQL)
+	}
+	return credentialLiveTx(ctx, s.db, cred.ID, currentAuthSQL)
+}
+
+// credentialLiveTx is CredentialLive on tx, so a write can ask inside its own
+// transaction. current is currentAuthSQL or currentSetupAuthSQL.
+func credentialLiveTx(ctx context.Context, tx execer, id int64, current string) (bool, error) {
 	var expiresAt, revokedAt, disabledAt sql.NullInt64
 	var idle credentialIdle
-	var current bool
-	err := s.db.QueryRowContext(ctx,
-		`SELECT c.expires_at, c.revoked_at, p.disabled_at, `+idleBoundColumns+`, `+currentAuthSQL+`
+	var isCurrent bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT c.expires_at, c.revoked_at, p.disabled_at, `+idleBoundColumns+`, `+current+`
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id
 		 WHERE c.id = ?`, id,
 	).Scan(&expiresAt, &revokedAt, &disabledAt, &idle.createdAt, &idle.idleMs, &idle.lastUsedAt,
-		&idle.guestState, &idle.guestExpiresAt, &current)
+		&idle.guestState, &idle.guestExpiresAt, &isCurrent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("store: credential liveness: %w", err)
 	}
-	if revokedAt.Valid || disabledAt.Valid || !current {
+	if revokedAt.Valid || disabledAt.Valid || !isCurrent {
 		return false, nil
 	}
 	now := credentialNow()

@@ -680,6 +680,10 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     The proof slides in this transaction, so only a decision that
 //     commits moves it (ADR-012 step-up amendment, item 3), and what is
 //     returned says when that proof was made, for the decision's audit.
+//   - The deciding credential must be live now (issue #3426): one revoked or
+//     expired since the request was authenticated decides nothing, of any
+//     approval, however late its body arrived (ErrCredentialInvalid). It is
+//     asked last, so that a refusal above keeps its own answer.
 func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approval, principalID int64) (keptProof, error) {
 	perm, gated, err := s.requiredDecisionPermissionTx(ctx, tx, a.ID)
 	if err != nil {
@@ -780,6 +784,11 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	proof, err := requireKeptRecentAuthTx(ctx, tx, principalID, cred.id, cred.now())
 	if err != nil {
 		return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+	}
+	if live, err := credentialLiveTx(ctx, tx, cred.id, currentAuthSQL); err != nil {
+		return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+	} else if !live {
+		return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, ErrCredentialInvalid)
 	}
 	return proof, nil
 }
