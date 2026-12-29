@@ -509,7 +509,7 @@ No response field but `token` and `room`, no log line, no audit row and no metri
 
 ## 14. Personal voice preferences
 
-*Issue #2630, part 1: the wire shape, the table, the two routes and the CLI. The Mute control in the browser and the desktop is built on this by a later change and is not described here.*
+*Issue #2630, part 1: the wire shape, the table, the two routes and the CLI. The browser's Mute for me (#3575) is described under "How a client uses it"; the desktop's is #3576.*
 
 A person keeps, for themself alone, how loud each other participant plays in voice. A volume of zero is a mute. The setting is kept by `conchd` per account, so it holds across calls, reloads and devices.
 
@@ -582,6 +582,14 @@ The limit of 500 counts the entries in the request, before entries at full volum
 - **The slider:** set `volume_percent`; an entry that is no longer at 0 carries no `unmute_percent` (the schema refuses it). Send the PUT when the slider is let go, not on every step (see the limits below).
 - **A block still forces silence.** The block list ([blocks.md](blocks.md)) is a separate list on the server, and neither route here reads or writes it. A client plays a blocked participant at 0 whatever this document says, and does not write the block into this document, so that unblocking leaves the volume the person had chosen.
 
+**The browser** (#3575, `web/src/voice/volumes.ts`) keeps one rule for what plays: a blocked person at 0 unless the viewer chose to hear them on that page, else what was set on the page, else what is saved, else full volume.
+
+- It reads at sign-in and again at each join or reconnect (not twice within 10 seconds). A join waits up to 2 seconds for that read and for the block list, so that nobody muted is heard first; a server slower than that does not keep anyone out of voice, and the page says that the saved volumes could not be read yet.
+- It saves a mute at once and a slider once it has rested for 0.8 seconds, at most one write every 2 seconds, and one every 20 seconds after 20 writes in 10 minutes. Each save reads the document first and changes only the people set on that page since its last save, so entries of people who are absent, or that another device wrote before the read, are kept.
+- **Two devices that write at once.** The API has no revision to compare, so the later write wins. If both read before either wrote, the earlier device's change (one person's volume, or the few set in the same moment) is missing from the document. That device keeps playing and showing its own until it next reads, and then follows the server.
+- A change that is not saved holds on the page, and the page says so. No answer, a limit or a server error is tried again, no sooner than `Retry-After` asks. `own_sign_in_required` and `guest_not_allowed` are not tried again: that sign-in never keeps preferences. A page that knows it already (a guest, or `capabilities.dm` absent from whoami, which is the same rule: a person's own sign-in) does not ask at all, so a load of the page writes no `access_denied` row.
+- A shared screen's sound is not the person's voice: it keeps its own volume and Mute share ([voice-multi-share.md](voice-multi-share.md)), as a stream does in Discord.
+
 ### Who may call
 
 | Caller | Answer |
@@ -620,7 +628,7 @@ Migration 71, `voice_volumes`: `(owner_id, principal_id)` is the key, with `volu
 
 A participant is named by principal id, as in `conch voice kick`; the CLI has no name lookup of its own. A document from the server that does not validate is neither printed nor written back. Refusals are one line in the client's own words.
 
-Part 1 saves the preference. Clients apply it during playback once they support voice preferences.
+The CLI saves the preference and plays nothing. The browser applies it; the desktop does not yet (#3576).
 
 ### Tests
 

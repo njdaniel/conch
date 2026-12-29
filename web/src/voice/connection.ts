@@ -58,10 +58,12 @@
 // system default, and the page says so; one the SDK moved away from, its
 // output gone, is the output it moved to.
 //
-// Each other person has a volume on this page alone (issue #661), held here
-// until the page is reloaded and never stored: handed to every new room
-// before it connects, so that it holds through a reconnect, a renewed room,
-// and a Leave and a Join. Nobody else hears a difference.
+// Each other person has a volume of their own here (issue #661), a mute being
+// 0. What it is, and that it is saved, is volumes.ts's (issue #3575); this
+// client is told the volumes, and hands them to every new room before it
+// connects, so that they hold through a reconnect, a renewed room, and a Leave
+// and a Join. A join waits for the saved ones first (volumesReady). Nobody
+// else hears a difference.
 //
 // And the camera (ADR-015): the person's own (camera.ts), the camera chosen,
 // kept by id and by name and re-matched by name only to exactly one camera
@@ -543,6 +545,10 @@ export interface VoiceEnv {
   readonly companion?: CompanionEnv;
   readonly report: (channel: string, state: VoiceTransmitState, signal: AbortSignal) => Promise<TransmitAnswer>;
   readonly newRoom: () => Room;
+  // Resolves once the person's saved volumes were given to setVolumes, or soon
+  // after anyway (volumes.ts): asked for at every connection, and waited for
+  // before anybody can be heard. Absent, there are none to wait for.
+  readonly volumesReady?: () => Promise<void>;
   readonly claimShare: (channel: string, quality?: SettledQuality) => Promise<ShareClaimResult>;
   // Releases the share whose claim started at startedAt (issue #487).
   readonly stopShare: (channel: string, startedAt: string) => Promise<unknown>;
@@ -2237,16 +2243,15 @@ export class VoiceClient {
     this.applyBlock();
   }
 
-  // setVolume sets how loud this page plays one person, 0 to 1, in steps of
-  // 5%: on this connection at once, and on every one after it until the page
-  // is reloaded.
-  setVolume(principal: number, volume: number): void {
-    const v = Number.isFinite(volume) ? Math.round(Math.min(1, Math.max(0, volume)) * 20) / 20 : 1;
-    const volumes = new Map(this.state.volumes);
-    if (v === 1) volumes.delete(principal);
-    else volumes.set(principal, v);
-    this.room?.setVolume(principal, v);
-    this.set({ volumes });
+  // setVolumes sets how loud this page plays each person, 0 to 1, whoever is
+  // not among them at 1: on this connection at once, and on every one after it.
+  // volumes.ts decides them all, and nothing else calls this.
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    const before = this.state.volumes;
+    const changed = [...new Set([...before.keys(), ...volumes.keys()])].filter((id) => (before.get(id) ?? 1) !== (volumes.get(id) ?? 1));
+    if (changed.length === 0) return;
+    for (const principal of changed) this.room?.setVolume(principal, volumes.get(principal) ?? 1);
+    this.set({ volumes: new Map(volumes) });
   }
 
   setThreshold(threshold: number): void {
@@ -2541,6 +2546,8 @@ export class VoiceClient {
     const mine = known ?? ++this.attempt;
     const channel = this.channel;
     if (channel === null) return;
+    // Read beside the session, so that a join waits for the longer of the two.
+    const volumesReady = this.env.volumesReady?.();
     let session: VoiceSessionResult;
     if (this.state.companion) {
       // Only with the grant main hands over, and never a session of the
@@ -2578,6 +2585,11 @@ export class VoiceClient {
     if (grant === undefined) {
       this.act({ kind: 'stop', why: 'This channel has no voice room for everyone' }, mine);
       return;
+    }
+    // Someone muted is never heard for a moment first (issue #3575).
+    if (volumesReady !== undefined) {
+      await volumesReady;
+      if (mine !== this.attempt) return;
     }
     if (this.state.companion && this.notConnectingCompanion()) return;
     // The viewer's identity is p<id>.view: the person it stands for is p<id>.

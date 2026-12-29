@@ -1529,8 +1529,7 @@ label {
   grid-template-columns: minmax(0, 1fr) 2.5rem;
 }
 
-.channel-list .voice-person-menu .voice-volume label,
-.channel-list .voice-person-menu .voice-volume-unmute {
+.channel-list .voice-person-menu .voice-volume > :is(label, .voice-volume-mute, .hint) {
   grid-column: 1 / -1;
 }
 
@@ -5285,11 +5284,12 @@ dd > .identity-agent {
   flex-basis: 100%;
   display: grid;
   gap: var(--s1);
+  container-type: inline-size;
 }
 
 .voice-volume {
   display: grid;
-  grid-template-columns: minmax(0, 12rem) minmax(4rem, 14rem) 3rem;
+  grid-template-columns: minmax(0, 12rem) minmax(4rem, 14rem) 3rem max-content;
   align-items: center;
   gap: var(--s2);
   font-size: var(--small);
@@ -5306,6 +5306,44 @@ dd > .identity-agent {
 
 .voice-volume-value {
   font-variant-numeric: tabular-nums;
+}
+
+/* Mute for me and Unmute (issue #3575): one width for both words, so that a
+   press moves nothing; why someone is muted is a line under them. */
+.voice-volume-mute {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s1);
+  min-width: 8.5rem;
+}
+
+.voice-volume > .hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+/* Where the four do not fit in one line, a phone's sheet, the name has a line
+   of its own; with larger text the button has one too. */
+@container (max-width: 34rem) {
+  .voice-volumes > .voice-volume {
+    grid-template-columns: minmax(0, 1fr) 3rem max-content;
+    margin-block-end: var(--s2);
+  }
+
+  .voice-volumes > .voice-volume > label {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (max-width: 17rem) {
+  .voice-volumes > .voice-volume {
+    grid-template-columns: minmax(0, 1fr) 3rem;
+  }
+
+  .voice-volumes > .voice-volume > .voice-volume-mute {
+    grid-column: 1 / -1;
+  }
 }
 
 /* Screen share (issue #444): the watch view, on the stage above the
@@ -5758,6 +5796,86 @@ dd > .identity-agent {
 
 .call-frame .call-pip {
   inset: var(--s1) auto auto var(--s1);
+}
+
+/* Mute for me (issue #3575): the same button on the tile's bottom right
+   corner, clear of the name on its left. */
+.call-frame .call-mute {
+  position: absolute;
+  inset: auto var(--s1) var(--s1) auto;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: var(--s1);
+  background: color-mix(in srgb, #000000 60%, transparent);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: #ffffff;
+}
+
+/* A button under the pointer takes the theme's own background, on which a
+   light theme would not show this white icon. */
+.call-frame .call-mute:hover:not(:disabled) {
+  background: color-mix(in srgb, #000000 80%, transparent);
+}
+
+.call-frame:has(> .call-mute) > .call-name {
+  box-sizing: border-box;
+  max-width: calc(100% - 2.75rem - 3 * var(--s1));
+}
+
+/* "Muted by you" beside the name: a crossed speaker and the words, or in a
+   tile too narrow for both the speaker, with the words still read out. */
+.call-muted {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  margin-inline-start: var(--s1);
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.call-muted .icon {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.call-view:not(.compact) .call-frame:has(> .call-mute, .call-muted) {
+  container-type: inline-size;
+}
+
+.call-view.compact .call-muted .words {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@container (max-width: 16rem) {
+  .call-muted .words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* The smallest tiles, larger text in many columns: one line of the name
+   beside the button, not a letter to a line. */
+@container (max-width: 7rem) {
+  .call-mute ~ .call-name,
+  .call-name:has(~ .call-mute) {
+    padding-inline: var(--s1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .share-frame .share-pip[aria-pressed='true'],
@@ -11118,8 +11236,7 @@ button.reaction-chip[aria-disabled="true"] {
   align-items: baseline;
   margin: 0.25rem 0;
 }
-.profile-card-block,
-.voice-volume-unmute {
+.profile-card-block {
   margin-top: 0.25rem;
 }
 

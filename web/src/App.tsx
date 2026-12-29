@@ -249,6 +249,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A temporary guest's live visit (issue #713), and how the page names the
   // person: a guest by its attribution, never by the text of its handle.
   const visit = principal === null ? null : visitOf(principal);
+  // conchd keeps volumes and mutes for the sign-ins it opens DMs to: a person's
+  // own. whoami says which this is, so no page asks what is known to be refused.
+  const volumesKept = visit !== null ? 'guest' : principal?.capabilities?.dm === true ? 'server' : 'own_sign_in';
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
   const showingDm = (dm?.inbox.state.selected ?? null) !== null;
 
@@ -2226,6 +2229,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               reachable={connection === 'connected'}
               channels={channels.channels}
               occupancy={occupancy}
+              volumesKept={volumesKept}
               onUnauthorized={onUnauthorized}
               onOpen={onOpen}
             /></ModerationScope>

@@ -3829,7 +3829,7 @@ describe('the volume of each person', () => {
     room.setDeafened(true);
     expect(played().map((el) => [el.muted, el.volume])).toEqual([[true, 0], [true, 0.4], [true, 1]]);
     room.setDeafened(false);
-    expect(played().map((el) => [el.muted, el.volume])).toEqual([[false, 0], [false, 0.4], [false, 1]]);
+    expect(played().map((el) => [el.muted, el.volume])).toEqual([[true, 0], [false, 0.4], [false, 1]]);
     await room.close();
   });
 
@@ -3876,6 +3876,29 @@ describe('the volume of each person', () => {
     el.muted = false;
     el.dispatchEvent(new Event('volumechange'));
     expect(el.muted).toBe(false);
+  });
+
+  // Issue #3575: a browser may keep an element at full volume whatever the page
+  // sets (iPhone and iPad do), so someone at 0 is muted at the element as well.
+  it('someone at 0 is muted at their element too, from the first and through a tap, and plays again above 0', async () => {
+    const room = newLiveKitRoom();
+    room.setVolume(8, 0);
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    arrive(voice('a'), 'p8');
+    arrive(voice('b'), 'p9');
+    const muted = () => played().map((el) => el.muted);
+    expect(muted()).toEqual([true, false]);
+    await room.startAudio();
+    expect(muted()).toEqual([true, false]);
+    const el = played()[0];
+    if (el === undefined) throw new Error('no element');
+    el.muted = false;
+    el.dispatchEvent(new Event('volumechange'));
+    expect(el.muted).toBe(true);
+    room.setVolume(9, 0);
+    room.setVolume(8, 0.4);
+    expect(muted()).toEqual([false, true]);
+    await room.close();
   });
 
   it('holds through a switch of the speakers', async () => {

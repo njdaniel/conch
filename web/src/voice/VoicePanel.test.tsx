@@ -5,6 +5,7 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChannelList } from '../ChannelList';
+import { BlocksProvider, type Blocks } from '../blocks';
 import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
 import type { Person } from '../useLiveChannel';
@@ -53,6 +54,9 @@ function control(state: VoiceState, calls: string[], snapshot: Snapshot): VoiceC
     secure: true,
     features: chrome,
     client,
+    setVolume: () => undefined,
+    setMuted: () => undefined,
+    volumesNote: null,
     setTalkKey: () => undefined,
     setReleaseDelay: (ms: number) => {
       calls.push(`release ${String(ms)}`);
@@ -70,10 +74,10 @@ function control(state: VoiceState, calls: string[], snapshot: Snapshot): VoiceC
   };
 }
 
-function panel(state: VoiceState, viewed: string | null, snapshot: Snapshot = { kind: 'presence', presence }, people: ReadonlyMap<number, Person> = new Map(), viewerName = '') {
+function panel(state: VoiceState, viewed: string | null, snapshot: Snapshot = { kind: 'presence', presence }, people: ReadonlyMap<number, Person> = new Map(), viewerName = '', over: Partial<VoiceControl> = {}) {
   const calls: string[] = [];
   const opened: string[] = [];
-  const voice = control(state, calls, snapshot);
+  const voice = { ...control(state, calls, snapshot), ...over };
   const { rerender, unmount } = render(
     <VoicePanel
       voice={voice}
@@ -2324,10 +2328,10 @@ describe('what the strip says is true', () => {
     const stale = room(one(3), one(4), one(7));
     const fresh = room(one(3), one(4));
 
-    function withSidebar(state: VoiceState, inList = false) {
+    function withSidebar(state: VoiceState, inList = false, over: Partial<VoiceControl> = {}) {
       const people = new Map([...bob, [4, { name: 'carol', kind: null }]]);
       const voiceNames = new Map([[3, 'bob'], [4, 'carol'], [7, 'alice']]);
-      const voice = control(state, [], stale);
+      const voice = { ...control(state, [], stale), ...over };
       // As useOccupancy keeps them: a frame that changes nothing is the same
       // document, and any change is a new one.
       let previous: { readonly key: string; readonly occupancy: InVoice } | undefined;
@@ -2358,8 +2362,9 @@ describe('what the strip says is true', () => {
     // speaks or sends, the viewer included, and set each person's volume.
     it('leaves who is in voice to the channel list where the list is beside it', () => {
       const state = joined({ speaking: new Set([3]) });
-      const { strip, sidebar, redraw, voice } = withSidebar(state, true);
-      const setVolume = vi.spyOn(voice.client, 'setVolume').mockImplementation(() => undefined);
+      const setVolume = vi.fn();
+      const setMuted = vi.fn();
+      const { strip, sidebar, redraw } = withSidebar(state, true, { setVolume, setMuted });
       expect(strip.queryByRole('list', { name: / in voice$/ })).toBeNull();
       expect(strip.queryByRole('heading', { name: / in voice$/ })).toBeNull();
       expect(strip.getByText('3 in voice')).toBeTruthy();
@@ -2371,6 +2376,8 @@ describe('what the strip says is true', () => {
       const volume = screen.getByRole('slider', { name: 'Volume of bob' });
       fireEvent.change(volume, { target: { value: '25' } });
       expect(setVolume).toHaveBeenCalledWith(3, 0.25);
+      fireEvent.click(screen.getByRole('button', { name: 'Mute bob for you' }));
+      expect(setMuted).toHaveBeenCalledWith(3, true);
     });
 
     // Issue #2692 (UI-talk-4): the sidebar's list of who is in the joined
@@ -3153,12 +3160,45 @@ describe('the volume of each person', () => {
     const bob = within(options(voice)).getByRole<HTMLInputElement>('slider', { name: 'Volume of bob' });
     expect(bob.value).toBe('40');
     expect(bob.getAttribute('aria-valuetext')).toBe('40%');
-    expect(bob.closest('.voice-volume')?.textContent).toBe('Volume of bob40%');
+    expect(bob.closest('.voice-volume')?.textContent).toBe('Volume of bob40%Mute for me');
   });
 
-  it('moving a slider calls the client for that person alone', () => {
-    const { voice, client } = panel(joined(), 'c', room, people);
-    const set = vi.spyOn(client, 'setVolume').mockReturnValue();
+  // Issue #3575.
+  it('has Mute for me beside each slider, and Unmute for someone muted, saying who', () => {
+    const setMuted = vi.fn();
+    const { voice } = panel(joined({ volumes: new Map([[5, 0]]) }), 'c', room, people, '', { setMuted });
+    const opts = within(options(voice));
+    const mute = opts.getByRole('button', { name: 'Mute bob for you' });
+    const unmute = opts.getByRole('button', { name: 'Unmute carol' });
+    expect([mute.textContent, unmute.textContent]).toEqual(['Mute for me', 'Unmute']);
+    fireEvent.click(mute);
+    fireEvent.click(unmute);
+    expect(setMuted.mock.calls).toEqual([[3, true], [5, false]]);
+  });
+
+  it('says that someone is muted because they are blocked, and offers Unmute', () => {
+    const blocks: Blocks = { blocked: new Set([5]), list: [], loaded: true, block: () => Promise.resolve(true), unblock: () => Promise.resolve(true), signal: () => undefined };
+    render(
+      <BlocksProvider value={blocks}>
+        <VoicePanel voice={control(joined({ volumes: new Map([[3, 0], [5, 0]]) }), [], room)} viewer={7} people={people} viewed="c" onOpen={() => undefined} />
+      </BlocksProvider>,
+    );
+    const opts = within(options(screen.getByRole('region', { name: 'Voice' })));
+    const said = (name: string) => opts.getByRole('button', { name: `Unmute ${name}` }).closest('.voice-volume')?.textContent;
+    expect(said('carol')).toContain('You blocked them, so they are muted here.');
+    expect(said('bob')).not.toContain('blocked');
+  });
+
+  it('says in the notes and beside the volumes that they are not saved', () => {
+    const volumesNote = 'Not saved: for this test.';
+    const { voice } = panel(joined(), 'c', room, people, '', { volumesNote });
+    expect(within(voice).getAllByRole('status').map((s) => s.textContent)).toContain(volumesNote);
+    expect(within(options(voice)).getByRole('group', { name: 'Volume of each person' }).textContent).toContain(volumesNote);
+  });
+
+  it('moving a slider sets the volume of that person alone', () => {
+    const set = vi.fn();
+    const { voice } = panel(joined(), 'c', room, people, '', { setVolume: set });
     const opts = options(voice);
     fireEvent.change(within(opts).getByRole('slider', { name: 'Volume of carol' }), { target: { value: '0' } });
     fireEvent.change(within(opts).getByRole('slider', { name: 'Volume of bob' }), { target: { value: '45' } });
@@ -3174,7 +3214,7 @@ describe('the volume of each person', () => {
   it('tags a chip with the volume while it is not 100%, read as " (volume 40%)"', () => {
     const { voice, redraw } = panel(joined({ volumes: new Map([[3, 0.4], [5, 0]]) }), 'c', room, people);
     expect(chip(voice, 'bob')?.textContent).toBe('bob (volume 40%)');
-    expect(chip(voice, 'carol')?.textContent).toBe('carol (volume 0%)');
+    expect(chip(voice, 'carol')?.textContent).toBe('carol (muted by you)');
     expect(within(chip(voice, 'bob') ?? voice).getByText('volume 40%', { selector: '.tag' })).toBeTruthy();
     expect(chip(voice, 'You')?.querySelector('.tag')).toBeNull();
     redraw(joined());
