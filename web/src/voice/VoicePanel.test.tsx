@@ -22,6 +22,7 @@ import { useState } from 'react';
 import { privateNote } from './MicTest';
 import { MicTestShown, RosterInList, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
+import { listenOnlyCamera } from './camera';
 import type { Snapshot, VoiceControl } from './useVoice';
 import { followsNote, hearLabel, meterNote, meterStripNote, missingNote, noOtherOutputs, noOutputChoice, processingLabel, processingOffNote, processingUseNote, reportedNote, stoppedFor, thresholdHint, Roster, VoicePanel } from './VoicePanel';
 
@@ -2329,11 +2330,11 @@ describe('what the strip says is true', () => {
       const voice = control(state, [], stale);
       // As useOccupancy keeps them: a frame that changes nothing is the same
       // document, and any change is a new one.
-      const documents = new Map<string, InVoice>();
+      let previous: { readonly key: string; readonly occupancy: InVoice } | undefined;
       const draw = (state: VoiceState, snapshot: Snapshot, ids: readonly number[], viewed: string) => {
         const key = ids.join(',');
-        const occupancy = documents.get(key) ?? new Map([[1, { count: ids.length, people: ids }]]);
-        documents.set(key, occupancy);
+        if (previous?.key !== key) previous = { key, occupancy: new Map([[1, { count: ids.length, people: ids }]]) };
+        const { occupancy } = previous;
         return <RosterInList.Provider value={inList}>
           <ChannelList channels={channels} selected={viewed} unread={new Map()} occupancy={occupancy} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />
           <VoicePanel voice={{ ...voice, state, snapshot }} viewer={7} viewerName="alice" people={people} viewed={viewed} channels={channels} occupancy={occupancy} onOpen={() => undefined} />
@@ -2435,11 +2436,12 @@ describe('what the strip says is true', () => {
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
       expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['bob', 'carol']);
 
-      // Either feed can update first. Once presence has moved on, the
-      // correction is over: occupancy is the server's, stale for a moment.
+      // Either feed can update first. If presence updates first, the old
+      // occupancy must not put alice back in the channel list.
       redraw(left, first === 'presence' ? fresh : stale, first === 'occupancy' ? remaining : all);
       expect(strip.getByRole('list', { name: '2 in voice' }).textContent).toBe('bobcarol');
-      expect(screen.getByRole('img', { name: first === 'presence' ? '3 in voice' : '2 in voice' })).toBeTruthy();
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['bob', 'carol']);
       redraw(left, fresh, remaining);
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
       // A join on another device that occupancy reports before presence is
@@ -2541,7 +2543,7 @@ describe('what the strip says is true', () => {
 
     it('ends the correction when the page joins again', () => {
       const { sidebar, redraw } = withSidebar(joined());
-      redraw(left, stale);
+      redraw(left, fresh);
       expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
       redraw(joined(), stale);
       expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
@@ -2690,6 +2692,27 @@ describe('the notes about sharing', () => {
     expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bob · LIVE');
     redraw(joined(), nobodyShares);
     expect(within(voice).getByText(line)).toBeTruthy();
+  });
+
+  // Issue #3565: the microphone's permission went during the call, and the
+  // share and the camera, which go on, must still be the person's to stop.
+  it('listen only during a share keeps Stop sharing and its line, and offers no new share', () => {
+    const { voice, redraw } = panel(joined({ listenOnly: true, share: { kind: 'sharing', audio: false } }), 'c');
+    expect(within(voice).getByRole('button', { name: 'Stop sharing' })).toBeTruthy();
+    expect(voice.querySelector('.sharing-note')).not.toBeNull();
+    redraw(joined({ listenOnly: true }));
+    expect(within(voice).queryByRole('button', { name: 'Stop sharing' })).toBeNull();
+    expect(within(voice).queryByRole('button', { name: 'Share screen' })).toBeNull();
+  });
+
+  it('listen only with the camera on keeps the camera button and its choice, and loses them once it is off', () => {
+    const { voice, redraw } = panel(joined({ listenOnly: true, camera: { kind: 'sending' }, cameraTrack: 'published' }), 'c');
+    expect(within(voice).getByRole('button', { name: 'Camera' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
+    expect(voice.textContent).not.toContain(listenOnlyCamera);
+    redraw(joined({ listenOnly: true }));
+    expect(within(voice).queryByRole('button', { name: 'Camera' })).toBeNull();
+    expect(voice.textContent).toContain(listenOnlyCamera);
   });
 
   it('a listen-only viewer gets the LIVE tile but no sharing options', () => {

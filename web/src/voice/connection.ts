@@ -216,6 +216,11 @@ export interface RoomEvents {
   // The microphone was lost: its capture ended, or the device chosen is no
   // longer listed. The room has stopped the capture.
   readonly onMicrophoneLost: () => void;
+  // LiveKit changed whether this connection may publish the microphone
+  // (issue #3565); never told of a change to anything else. On false the room
+  // has let go of the capture, and nothing is captured or published until
+  // publishMicrophone is asked for again, which it may be on true.
+  readonly onMicrophonePermission: (allowed: boolean) => void;
   // Whether the level meter (the tap on the microphone) works. Without it
   // the open microphone cannot hear speech, so its gate stays shut.
   // When it does not, name is the browser's error name, if it gave one.
@@ -405,6 +410,8 @@ export interface VoiceState {
   // lasts until the person mutes or unmutes; the page says why meanwhile.
   readonly mutedOnHide: boolean;
   readonly deafened: boolean;
+  // This connection may not publish the microphone: as its session said, or
+  // since LiveKit took the permission away during the call (issue #3565).
   readonly listenOnly: boolean;
   // Joined to watch: connected without the microphone, until asked for it.
   readonly watchOnly: boolean;
@@ -939,6 +946,18 @@ export class VoiceClient {
   // blocked meanwhile, and only the last one's outcome counts.
   private switching = false;
   private switches = 0;
+  // The permission to publish the microphone (issue #3565): whether this
+  // connection has it now, and whether the microphone is away for want of it,
+  // which is what the state calls listen only. The two differ while it is
+  // being published again (returnMicrophone). withdrawals counts the times it
+  // was taken away, and returningOn is the room it is being published on.
+  private micAllowed = true;
+  private micAway = false;
+  private withdrawals = 0;
+  private returningOn: Room | null = null;
+  // Whether a report conchd does not take may be let go of: the press it is
+  // about ended with the permission, and nothing was pressed since.
+  private reportsExcused = false;
   private readonly processing: ProcessingStore;
   private readonly modes: ModeStore | null;
   // Numbers the changes of output: only the last one's refusal counts.
@@ -1243,6 +1262,7 @@ export class VoiceClient {
     this.releaseAudio();
     this.audio = audio;
     const mine = this.attempt;
+    const withdrawals = this.withdrawals;
     this.set({ watchOnly: false });
     this.muteIfHidden();
     try {
@@ -1252,7 +1272,9 @@ export class VoiceClient {
       room.setProcessing(this.state.processing);
       await room.publishMicrophone(audio);
     } catch (err: unknown) {
-      if (mine !== this.attempt) return;
+      // Taken away meanwhile: listen only now, and the microphone asked for
+      // here is published if the permission returns (returnMicrophone).
+      if (mine !== this.attempt || withdrawals !== this.withdrawals) return;
       // The connection stays: the person keeps watching, told why. A chosen
       // device that is not there is let go, as at a join.
       const name = errorName(err);
@@ -1264,9 +1286,84 @@ export class VoiceClient {
       this.set({ watchOnly: true, why: deviceReason(name, true) ?? 'The microphone could not be used' });
       return;
     }
-    if (mine !== this.attempt) return;
+    if (mine !== this.attempt || withdrawals !== this.withdrawals) return;
     this.set(inUseOn(room));
     this.applyBlock();
+    void this.readMicrophones(mine, room);
+  }
+
+  // withdrawMicrophone is LiveKit taking away the permission to publish the
+  // microphone while the connection stays (issue #3565): the room has let go
+  // of the capture. The gate shuts at once, as for a mute, and only then does
+  // the page say listen only, so it never says both that and sending. The
+  // camera, the share and what is heard are not touched.
+  private withdrawMicrophone(): void {
+    this.withdrawals++;
+    this.micAway = true;
+    // A switch under way went with the capture; its choice is kept.
+    this.switches++;
+    this.switching = false;
+    this.gate.setBlocked(true);
+    // conchd may refuse what is still to be reported of the press just ended.
+    this.reportsExcused = true;
+    // While connecting nothing is shown yet: the connection says it (connect).
+    const { phase } = this.state;
+    if (phase !== 'connected' && phase !== 'reconnecting') return;
+    this.set({ listenOnly: true, microphones: null, reportNote: null, ...nothingInUse });
+  }
+
+  // returnMicrophone publishes the microphone, muted, once LiveKit allows it
+  // (again) and the connection is up. Called at each of the two; it does
+  // nothing unless both hold. Only once it is published does listen only end,
+  // and it opens nothing by ending: a key held needs a new press, and the open
+  // microphone a pause and new speech.
+  //
+  // It is not tried again by itself. A microphone the browser refuses, or a
+  // publish that fails, is a microphone missing: the page says why, and the
+  // person's next choice of one tries again. Only where the permission or the
+  // connection went meanwhile is it left to their return.
+  private async returnMicrophone(mine: number, room: Room): Promise<void> {
+    if (mine !== this.attempt || !this.micAway || !this.micAllowed || this.state.phase !== 'connected' || this.returningOn === room) return;
+    // Nothing was being used: listen only ends, and that is all.
+    if (this.state.watchOnly || this.state.missing) {
+      this.micAway = false;
+      this.set({ listenOnly: false });
+      void this.readMicrophones(mine, room);
+      return;
+    }
+    const { withdrawals, connection } = this;
+    this.returningOn = room;
+    await this.findChosen(room);
+    if (mine !== this.attempt) return;
+    const microphone = this.state.microphone?.id ?? null;
+    const processing = this.state.processing;
+    room.setMicrophone(microphone);
+    room.setProcessing(processing);
+    let failure: { readonly err: unknown } | null = null;
+    try {
+      await room.publishMicrophone();
+    } catch (err: unknown) {
+      failure = { err };
+    }
+    if (mine !== this.attempt) return;
+    this.returningOn = null;
+    // Taken away meanwhile, or failed across a reconnect: begun again if the
+    // permission and the connection are already back, else once they are.
+    if (withdrawals !== this.withdrawals || (failure !== null && connection !== this.connection)) {
+      void this.returnMicrophone(mine, room);
+      return;
+    }
+    this.micAway = false;
+    this.set({
+      listenOnly: false,
+      ...(failure === null ? inUseOn(room) : { missing: true, ...nothingInUse, why: deviceReason(errorName(failure.err)) ?? 'The microphone could not be used' }),
+    });
+    this.muteIfHidden();
+    this.gate.awaitPause();
+    this.applyBlock();
+    // Chosen again meanwhile, as at a join (connect).
+    const now = this.state.microphone?.id ?? null;
+    if (failure === null && (now !== microphone || this.state.processing !== processing)) void this.switchTo(room, now);
     void this.readMicrophones(mine, room);
   }
 
@@ -2278,6 +2375,8 @@ export class VoiceClient {
   // transmitting.
   private async opened(talk: number, edge: number): Promise<void> {
     if (talk !== this.talk) return;
+    // A press still held: conchd is to take its reports again (issue #3565).
+    if (edge === this.edge) this.reportsExcused = false;
     // Always reported, so that the `stopped` that follows a press is never
     // alone, even for one let go before the track could open.
     this.reports.push('started');
@@ -2327,10 +2426,13 @@ export class VoiceClient {
         break;
       case 'retrying':
       case 'rate_limited':
-        this.set({ reportNote: event });
+        if (!this.reportsExcused) this.set({ reportNote: event });
         break;
       case 'gave_up':
       case 'no_session':
+        // About a press the lost permission ended (issue #3565): nothing is
+        // sent any more, so the call goes on without it.
+        if (this.reportsExcused) break;
         // Drop the connection, so nothing is delivered late, and ask conchd.
         // A camera held is claimed again by name on the next connection.
         this.drop({ kind: 'new_session' }, 'keep');
@@ -2524,6 +2626,7 @@ export class VoiceClient {
         this.reconnectTimer = null;
         this.set({ phase: 'connected', participantSid: room.participantSid?.() });
         this.applyBlock();
+        void this.returnMicrophone(mine, room);
         void this.share.reconnected();
         void this.camera.reconnected();
       },
@@ -2578,6 +2681,12 @@ export class VoiceClient {
         this.set({ missing: true, ...nothingInUse });
         this.applyBlock();
         void this.readMicrophones(mine, room);
+      },
+      onMicrophonePermission: (allowed) => {
+        if (mine !== this.attempt || this.state.companion || this.state.viewer) return;
+        this.micAllowed = allowed;
+        if (allowed) void this.returnMicrophone(mine, room);
+        else this.withdrawMicrophone();
       },
       onMeter: (available, name) => {
         if (mine !== this.attempt) return;
@@ -2651,6 +2760,10 @@ export class VoiceClient {
     // A microphone missing is not captured at all: the connection is made
     // without it, until the person chooses one.
     const publish = grant.can_publish && !this.state.watchOnly;
+    // From here LiveKit's word on the permission is followed (issue #3565).
+    this.micAllowed = grant.can_publish;
+    this.micAway = !grant.can_publish;
+    this.reportsExcused = false;
     if (publish && !this.state.missing) {
       await this.findChosen(room);
       // Left or dropped meanwhile: whoever did closed this room.
@@ -2719,7 +2832,7 @@ export class VoiceClient {
       return;
     }
     this.connectedAt = this.now();
-    this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
+    this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: this.micAway, ...inUseOn(room) });
     this.muteIfHidden();
     this.recordListing();
     this.applyBlock();
@@ -2727,7 +2840,9 @@ export class VoiceClient {
     // connecting: the capture may have been made as it was, so it is made
     // again as it is now (issue #669 for the device).
     const now = this.state.microphone?.id ?? null;
-    if (publish && !this.state.missing && (now !== microphone || this.state.processing !== processing)) void this.switchTo(room, now);
+    if (publish && !this.micAway && !this.state.missing && (now !== microphone || this.state.processing !== processing)) void this.switchTo(room, now);
+    // Taken away and given back while connecting: published now.
+    void this.returnMicrophone(mine, room);
     void this.readMicrophones(mine, room);
     // The companion never touches a camera.
     if (!this.state.companion) void this.readCameras(mine, room);

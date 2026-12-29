@@ -317,13 +317,11 @@ export function VoicePanel({
   }
   // The connection this page left, by Leave voice (issue #2681): while the
   // channel's presence on screen still shows exactly that listing, it is
-  // this page's old place, left out of the roster and out of the channel
-  // list's count until the server catches up. The client names one only when
-  // this page was the person's one connection, so nothing live is dropped.
-  // Whatever presence says, the correction ends departureBound after the
-  // leave; the channel list's, at the first occupancy document after it.
-  // Once it is known, or when the room held another connection of theirs as
-  // this page left, whoever presence lists for the viewer is another device.
+  // this page's old place, left out of the roster. The client names one only
+  // when this page was the person's one connection, so nothing live is dropped.
+  // The channel list can still show the old occupancy after presence drops
+  // the listing. Correct that document until occupancy updates or presence
+  // lists a new connection. Both corrections expire after departureBound.
   const departure = inVoice ? null : state.departed;
   const [departing, setDeparting] = useState<{ readonly departure: Departure; readonly occupancy: InVoice; readonly expired: boolean } | null>(null);
   if (departure !== (departing?.departure ?? null)) setDeparting(departure === null ? null : { departure, occupancy, expired: false });
@@ -337,8 +335,9 @@ export function VoicePanel({
     };
   }, [departing]);
   const live = departing !== null && !departing.expired && departing.departure === departure;
-  const ownLeft = live && presence !== null && presence.available && presence.channel_id === departing.departure.channel && own?.joinedAt === departing.departure.joinedAt;
-  useDepartedOccupancy(ownLeft ? departing.departure.channel : null, viewer, departing?.occupancy ?? occupancy);
+  const departedRoom = live && presence?.available === true && presence.channel_id === departing.departure.channel;
+  const ownLeft = departedRoom && own?.joinedAt === departing.departure.joinedAt;
+  useDepartedOccupancy(departedRoom && (ownLeft || !listed) ? departing.departure.channel : null, viewer, departing?.occupancy ?? occupancy);
   const elsewhere = !inVoice && listed && !ownLeft && (departure !== null || state.besideOnLeave || !lingers);
   const shownRoster = ownLeft ? reportedRoster.filter((o) => o.principal !== viewer) : reportedRoster;
   // Every live share gets a tile; anyone else's may be watched on demand
@@ -1881,7 +1880,9 @@ function CameraChoice({ voice }: { readonly voice: VoiceControl }) {
 function CameraOptions({ voice, open, cameraAllowed }: { readonly voice: VoiceControl; readonly open: boolean; readonly cameraAllowed: boolean }) {
   const { state, client } = voice;
   if (state.watchOnly) return <p className="hint">{watchOnlyCamera}</p>;
-  if (state.listenOnly) return <p className="hint">{listenOnlyCamera}</p>;
+  // A camera that was on when the microphone's permission went stays on, and
+  // keeps its choice (issue #3565).
+  if (state.listenOnly && !cameraOn(state.camera)) return <p className="hint">{listenOnlyCamera}</p>;
   if (!cameraAllowed) return <p className="hint">{cameraOffForYou}</p>;
   const off = !cameraOn(state.camera);
   return (
@@ -2501,7 +2502,9 @@ function ShareButton({ voice }: { readonly voice: VoiceControl }) {
   const cautionId = useId();
   const caution = cautionFor(state.shareQuality);
   const share = state.share;
-  if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
+  // A share that was live when the microphone's permission went goes on, and
+  // can still be stopped (issue #3565).
+  if ((state.listenOnly && share.kind === 'idle') || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
       <button type="button" className="voice-icon" aria-label="Share screen" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
@@ -2547,7 +2550,7 @@ function StoppedNote({ text, othersShare }: { readonly text: string; readonly ot
 function ShareNotes({ voice, onMore, othersShare, showLine = true }: { readonly voice: VoiceControl; readonly onMore: () => void; readonly othersShare: boolean; readonly showLine?: boolean }) {
   const { state, features, client } = voice;
   const share = state.share;
-  if (state.listenOnly) return null;
+  if (state.listenOnly && share.kind === 'idle') return null;
   const inCall = state.phase !== 'idle' && state.phase !== 'stopped';
   // The one-line sharing note is behind About talking in Voice options.
   const line = !showLine ? null : (

@@ -13,6 +13,7 @@ go run ./e2e/sdkprobe -only autocreate
 go run ./e2e/sdkprobe -only cutoff
 go run ./e2e/sdkprobe -only return
 go run ./e2e/sdkprobe -only race
+go run ./e2e/sdkprobe -only whip -reps 20
 ```
 
 ## Host load
@@ -45,7 +46,7 @@ For last-packet times the numbers are p50 / p95 / worst, in milliseconds. A nega
 | Reuse first and refreshed tokens to join and reconnect in 25 deleted rooms for 30 minutes | 15,800/15,800 refused, zero packets | 14,454/14,454 refused, zero packets | Equal. On 1.14.1 the rule for a complete proof wasn't met, see below. |
 | Reuse tokens after removal alone, room still present | Join 5/5 with each kind of token. Reconnect 0/5 with each. | Join 5/5 with each kind of token. Reconnect 0/5 with each. | Equal |
 | Return control, creation on | 5/5 returns detected | 5/5 returns detected | Equal |
-| Join during deletion, creation off | 49/300 names live on. 40 live past 1.2 s and 3 s. 9 more live up to 1.11 ms. | 63/300 names live on. 33 live past 1.2 s and 3 s. 30 more live up to 0.47 ms. | Fewer long revivals, more revivals overall. LiveKit alone missed the 1.2 s target on both versions. |
+| Join during deletion, creation off | 49/300 names live on. 40 live past 1.2 s and 3 s. 9 more live up to 1.11 ms. | 63/300 names live on. 33 live past 1.2 s and 3 s. 30 more live up to 0.47 ms. | Fewer long revivals, more revivals overall ([a later run](#old-tokens-shortly-after-a-deletion) had more long ones). LiveKit alone missed the 1.2 s target on both versions. |
 | Race control, join 100 ms after deletion with creation on | 5/5 names live on | 5/5 names live on | Equal |
 
 The table uses the lower-load `cutoff` repeat. No trial that counts exceeded its limit. The probe calls a target shown only if all 60 trials count, so on 1.14.1 it says "not shown" for the three cutoff targets. The void trials are gaps in what the relay sees, not lost audio: see the next section. When the last packet came in those trials isn't known.
@@ -62,7 +63,53 @@ In the first 1.14.1 `race` run, 36/300 names lived past 1.2 s and all 36 still l
 
 In the `race` repeat, the first participant could rejoin in all 32 tried cases, compared with 39/39 on 1.13.7. A second deletion removed all 31 names, but 21/31 latecomer connections were still open one second later, compared with 28/38 on 1.13.7. On both versions one followed name was still live at 2m3s with people connected, and another at 6m3s after the latecomer left. All 81 attempts that happened to fall after the deletion answer in the repeat were refused, up to 4.62 ms after the answer. In the baseline all 54 were refused, up to 3.3 ms after the answer.
 
-The race aims attempts at the deletion and reports what LiveKit alone did. The 1.2 s target assumes a separate sweep that deletes revived names once a second. The latecomer only uses signalling. The later join window and WHIP are tracked in [#3424](https://github.com/njdaniel/conch/issues/3424). These runs cover one setup and give no result for Conch's authorization, a real network or a multi-node LiveKit deployment.
+The race aims attempts at the deletion and reports what LiveKit alone did. The 1.2 s target assumes a separate sweep that deletes revived names once a second. The latecomer only uses signalling. Joins after that and WHIP are [below](#old-tokens-shortly-after-a-deletion). These runs cover one setup and give no result for Conch's authorization, a real network or a multi-node LiveKit deployment.
+
+## Old tokens shortly after a deletion
+
+These rows were added for [#3424](https://github.com/njdaniel/conch/issues/3424) and ran on 2026-12-28 UTC, 10:06 to 10:47. Both versions ran at the same time on the same six CPUs. The host's one-minute load was 1.3–3.7, median 1.9.
+
+One person is in the room through the SDK. The room is deleted, and somebody else asks to join over `/rtc` with a token that was good before the deletion, 3 to 100 ms after the answer. The program then looks for the room for three seconds, every 10 ms: whether LiveKit accepts a token for it, and whether LiveKit lists it.
+
+| Measurement | LiveKit 1.13.7 | LiveKit 1.14.1 |
+| --- | --- | --- |
+| Rooms brought back, creation off | 0/300 | 0/300 |
+| Latest join that brought one back | none | none |
+| When they really asked after the answer (earliest / median / latest) | 3.68 / 52.1 / 100.1 ms | 3.93 / 52.1 / 100.6 ms |
+| Longest stretch in which nobody asked | 1.32 ms | 1.36 ms |
+| On purpose, creation on | 5/5 found | 5/5 found |
+
+All 600 were refused with "requested room does not exist", and no room was seen again. So the report in [livekit#4972](https://github.com/livekit/livekit/issues/4972) wasn't reproduced: there, one join 3 to 21 ms after the answer brought the room back in 11 of 20 attempts. Here 54 attempts on 1.13.7 and 55 on 1.14.1 fell into the first 21 ms. The reason for the difference isn't known. The setups differ: there a deletion took 21–36 ms and everybody was in the room with signalling only, here the median deletion takes 0.7 ms. A short trial with three more people in the room with signalling only was refused as well, 100/100 on each version (a temporary build, load not sampled).
+
+The code of LiveKit 1.14.1 fits this: `DeleteRoom` answers after the room is out of its list, and a join looks at that list first. This is for one LiveKit without Redis.
+
+**What still brings a room back is a join that was asked before the answer.** The same runs repeated the row for that:
+
+| Join during deletion, creation off | LiveKit 1.13.7 | LiveKit 1.14.1 |
+| --- | --- | --- |
+| Names that live past 1.2 s and 3 s | 32/300 | 44/300 |
+| Names that live up to 0.4 ms | 20/300 | 13/300 |
+| Latest join that brought one back, from the request to delete | 0.06 ms | 0.17 ms |
+| Joins that fell after the answer | 83/83 refused, up to 3.61 ms | 77/77 refused, up to 4.76 ms |
+
+This time 1.14.1 had more of the long ones, not fewer. Over all runs it is 72/600 on 1.13.7 and 113/900 on 1.14.1, both 12–13%, so there is no sign that 1.14.1 is better or worse here. Because the attempts are aimed, the share isn't how often it happens by chance.
+
+`race` now joins 3 to 100 ms after the answer in its row on purpose too, instead of always after 100 ms.
+
+## Old tokens over WHIP
+
+WHIP is LiveKit's way to publish with one HTTP request, `POST /whip/v1`. The probe sends it a valid offer and no media, 20 times for each setting. It ran on 2026-12-28 UTC, 10:05–10:07, at a load of 1.7–2.8.
+
+| Request, creation off | LiveKit 1.13.7 | LiveKit 1.14.1 |
+| --- | --- | --- |
+| Token for a deleted room | **20/20 answer 201, and the room is there again** | 20/20 answer 404, no room |
+| Token for a name that never existed | **20/20 answer 201, and the room is made** | 20/20 answer 404, no room |
+| Control, a room that exists | 20/20 answer 201 | 20/20 answer 201 |
+| On purpose, creation on: both kinds of token | 40/40 make a room | 40/40 make a room |
+
+So the report in [livekit#4972](https://github.com/livekit/livekit/issues/4972) holds for WHIP on 1.13.7. Once the room is back, somebody else's token for it works on `/rtc` too (20/20). LiveKit 1.14.0 added the missing check ([livekit#5062](https://github.com/livekit/livekit/pull/5062)). A request over WHIP at the very moment of the deletion wasn't tried.
+
+Conch doesn't use WHIP, and [its Caddyfile](../../ops/deploy/Caddyfile) passes only `/rtc*` to LiveKit. The [manual](../../docs/manual.md#run-livekit-beside-conchd) says what another proxy may pass on.
 
 ## Media that goes around the relay
 
