@@ -44,12 +44,12 @@ type approvalGate struct {
 	table      string
 	column     string
 	permission func(ctx context.Context, s *Store, tx execer, approvalID int64) (schema.Permission, error)
-	// parties, when set, names the principals besides the approval's
-	// requester who may not decide an approval a row links unless an
-	// owner, and whose act-as credentials decide nothing (agent scope
-	// requests: the writer, everyone behind the writer's credential and the
-	// agent's sponsor; ADR-010 amendment item 4). found is false when no
-	// row links approvalID.
+	// parties, when set, names the principals who, like the approval's
+	// requester (a party at every gate, approvalPartiesTx), may not decide
+	// an approval a row links unless an owner, and whose act-as credentials
+	// decide nothing (agent scope requests: the writer, everyone behind the
+	// writer's credential and the agent's sponsor; ADR-010 amendment item
+	// 4). found is false when no row links approvalID.
 	parties func(ctx context.Context, tx execer, approvalID int64) (ids []int64, found bool, err error)
 }
 
@@ -101,16 +101,17 @@ func adminActionGatePermission(ctx context.Context, s *Store, tx execer, approva
 	return perm, nil
 }
 
-// approvalPartiesTx is the parties of approvalID by every registered gate
-// that names them (approvalGate.parties), deduplicated: the principals who
-// may not decide it unless an owner. None for a gate without parties.
-func (s *Store) approvalPartiesTx(ctx context.Context, tx execer, approvalID int64) ([]int64, error) {
-	var out []int64
+// approvalPartiesTx is the parties to a gated approval, each once: its
+// requester, whatever the gate (issue #3162), and whoever else a registered
+// gate names (approvalGate.parties). None of them decides it, and no
+// credential one of them stands behind does, unless that party is an owner.
+func (s *Store) approvalPartiesTx(ctx context.Context, tx execer, a Approval) ([]int64, error) {
+	out := []int64{a.RequesterID}
 	for _, g := range approvalGates {
 		if g.parties == nil {
 			continue
 		}
-		ids, found, err := g.parties(ctx, tx, approvalID)
+		ids, found, err := g.parties(ctx, tx, a.ID)
 		if err != nil {
 			return nil, err
 		}

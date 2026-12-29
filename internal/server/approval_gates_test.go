@@ -275,8 +275,9 @@ func (d *doorFixture) rotateOver(t *testing.T, tok string, id int64) int64 {
 // table-driven over every registered gate: the requester as decider gets
 // ErrSelfDecision, a decider without the gate's permission gets
 // ErrDecisionNeedsPermission, an act-as credential a lesser issuer stands
-// behind, at any number of steps, gets ErrActAsDecision, and an owner succeeds (as requester too: an owner is
-// exempt). A gate in the registry without a row here fails the test.
+// behind, at any number of steps, gets ErrActAsDecision, so does one the
+// requester made (issue #3162), and an owner succeeds (as requester too: an
+// owner is exempt). A gate in the registry without a row here fails the test.
 //
 // Today the door only lets its agent request a gated action, and agents
 // never decide, so the requester arm rewrites the stored requester to a
@@ -323,6 +324,8 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 		{name: "a lesser issuer's act-as credential, rotated through itself", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["rotated through itself"])},
 		{name: "a lesser issuer's act-as credential, through a third operator's", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["through a third operator's"])},
 		{name: "a lesser issuer's act-as credential, two steps in a row", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["two steps in a row"])},
+		{name: "an act-as credential the requester made", want: store.ErrActAsDecision, run: requesterIssuedArm(func(t *testing.T, d *doorFixture) store.Principal { return d.operator(t, "quinn") })},
+		{name: "an act-as credential the requester made, being an owner", run: requesterIssuedArm(func(_ *testing.T, d *doorFixture) store.Principal { return d.root })},
 		{name: "an owner", run: func(t *testing.T, d *doorFixture, row gateRow, _ store.Principal, id int64) error {
 			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, row.approveOption(), "x")
 			if err == nil && res == nil {
