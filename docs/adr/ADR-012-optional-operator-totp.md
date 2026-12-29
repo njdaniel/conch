@@ -6,6 +6,7 @@
 - **Proposal:** [#875](https://github.com/njdaniel/conch/issues/875)
 - **Amends:** [ADR-011](ADR-011-temporary-servers.md) items 1, 2.1, 4 and 5: password-only operator sign-in becomes a setting of its own, which temporary mode turns on, instead of a part of temporary mode alone. Through it, [ADR-009](ADR-009-guests-and-open-joining.md) item 6 and [ADR-010](ADR-010-delegated-administration.md)'s re-authentication, on servers with the setting on.
 - **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Sign-in belongs to the instance account. Window/tab scope and kept sign-ins are unchanged. The operator session class follows ADR-024 Decision 7. MFA is an instance floor plus a stricter community option. Open sign-up creates accounts only as `account_creation` allows. Guests are community-only. The text below is unchanged.
+- **Amended 2026-12-28 (#3161, #3170).** After “Operators sign in like members” below, the browser stores a member-style operator sign-in in `localStorage` on an `optional` server that reports `operators_as_members`, including after sign-in with an authenticator code. The `required` server's browser session stays tab-scoped.
 
 ## Context
 

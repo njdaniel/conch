@@ -393,7 +393,8 @@ type SetupChoice string
 
 const (
 	// SetupChoicePending: a new server whose owner has not answered. It runs
-	// the defaults, which are the open choice, until the owner answers.
+	// the defaults, which let members create private channels. Choosing Open
+	// selects Community, which turns off private channel creation for members.
 	SetupChoicePending SetupChoice = "pending"
 	// SetupChoiceOpen: the owner chose open, which selects the Community
 	// profile: members create public channels, make member links and see
