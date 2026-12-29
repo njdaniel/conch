@@ -41,6 +41,54 @@ test('UX-02 a channel read in one client clears its count in the same person\'s 
   await expect(badgeOf(second, 'nets-demo')).toHaveCount(0);
 });
 
+test('P2732 phone Channels keeps a new post unread until the feed is shown', async ({ meet, world }) => {
+  const channel = `phone-unread-${Date.now().toString(36)}`;
+  await makeChannel(world, channel);
+  for (const token of [world.tokens.nick, world.tokens.guest]) {
+    await memberOf(world, channel, await principalId(world, token), true);
+  }
+  const first = await post(world, world.tokens.guest, channel, 'A post to read in Chat');
+  const { page } = await meet({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const other = (await meet()).page;
+  await signIn(other, world, world.tokens.nick, 'nick-test');
+  const otherBadge = channelButton(other, channel).locator('xpath=..').getByRole('img', { name: '1 unread' });
+  await expect(otherBadge).toBeVisible();
+
+  await signIn(page, world, world.tokens.nick, 'nick-test');
+  await page.getByRole('button', { name: /Settings, signed in/ }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByLabel('Message notifications').selectOption('all');
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  await openChannel(page, channel);
+  const currentRead = async () => (await readState(world, world.tokens.nick)).find((s) => s.channel_id === first.channel_id);
+  await expect.poll(currentRead).toMatchObject({ last_read_id: first.id, unread: 0 });
+  await expect(otherBadge).toHaveCount(0);
+
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  await nav.getByRole('button', { name: 'Channels', exact: true }).click();
+  await expect(messages(page)).toBeHidden();
+  const next = await post(world, world.tokens.guest, channel, 'A new post while the phone shows Channels');
+  const badge = channelButton(page, channel).locator('xpath=..').getByRole('img', { name: '1 unread' });
+  await expect(badge).toBeVisible();
+  await expect(otherBadge).toBeVisible();
+  const bell = page.getByRole('button', { name: /^Notifications\b/ });
+  await bell.click();
+  const alert = page.getByRole('button', { name: `New message in #${channel} ${next.body}` });
+  await expect(alert).toBeVisible();
+  await expect.poll(currentRead).toMatchObject({ last_read_id: first.id, unread: 1 });
+
+  await bell.click();
+  await nav.getByRole('button', { name: 'Chat', exact: true }).click();
+  await expect(messages(page).getByText(next.body)).toBeVisible();
+  await expect.poll(currentRead).toMatchObject({ last_read_id: next.id, unread: 0 });
+  await expect(otherBadge).toHaveCount(0);
+  await bell.click();
+  await expect(alert).toHaveCount(0);
+  await bell.click();
+  await nav.getByRole('button', { name: 'Channels', exact: true }).click();
+  await expect(badge).toHaveCount(0);
+});
+
 test('UX-02 a non-open channel updates live, suppresses own posts and scoped messages, and shares read marks', async ({ meet, world }) => {
   const first = (await meet()).page;
   const second = (await meet()).page;

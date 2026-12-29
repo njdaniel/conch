@@ -134,6 +134,16 @@ pub enum TxEvent {
         /// How many times the microphone had been changed when this was said.
         changes: u64,
     },
+    /// A missing microphone has started streaming but has yet to deliver a frame.
+    MicrophoneWaitingForFrames {
+        /// How many times the microphone had been changed when this was said.
+        changes: u64,
+    },
+    /// The microphone has delivered enough steady frames to reset the retry waits.
+    MicrophoneSteady {
+        /// How many times the microphone had been changed when this was said.
+        changes: u64,
+    },
     /// The microphone was dropped after [`TxCommand::CloseMicrophone`]: its stream has
     /// closed, rather than the close merely having been queued.
     MicrophoneClosed {
@@ -539,6 +549,7 @@ pub fn spawn_with_press_cap<F: MicFeed>(
         mic: None,
         mic_present: Some(false),
         mic_gap: None,
+        mic_steady: None,
         pace: Pace::new(Pacing::Timer),
         feed: None,
         commands: command_rx,
@@ -567,11 +578,12 @@ struct Task<F> {
     open_max_ms: Option<u32>,
     press_max_ms: Option<u32>,
     mic: Option<BoxedMic>,
-    /// What the session was last told about the microphone. For a switch, wait for the
-    /// first frame or loss before reporting either.
+    /// The last presence reported, or `None` while waiting for the first frame or loss.
     mic_present: Option<bool>,
     /// The last `NotYet` read and the gap accumulated across consecutive empty reads.
     mic_gap: Option<(Duration, Duration)>,
+    /// The last frame's time and the count of steady frames through it.
+    mic_steady: Option<(Duration, u32)>,
     /// What wakes the task to read the microphone: the microphone's ring, or a timer for
     /// one that has no clock.
     pace: Pace,
@@ -737,6 +749,12 @@ const MIC_NO_FRAME_LIMIT: Duration = Duration::from_secs(5);
 /// Cap what one empty read adds so a process pause cannot look like a capture stall.
 const MIC_NO_FRAME_STEP: Duration = Duration::from_millis(100);
 
+/// Three seconds of captured audio keeps short bursts from resetting the retry waits.
+const MIC_STEADY_FRAMES: u32 = 3_000 / FRAME_MS;
+
+/// Allow for normal gaps between audio callbacks while counting steady frames.
+const MIC_STEADY_GAP: Duration = Duration::from_millis(100);
+
 /// A 5 ms linear ramp within a 10 ms frame. It reaches zero at the transmission's edge.
 const FADE_SAMPLES: usize = FRAME_LEN / 2;
 
@@ -818,6 +836,7 @@ impl<F: MicFeed> Task<F> {
         if changes_microphone(&command) {
             self.mic_changes += 1;
             self.mic_gap = None;
+            self.mic_steady = None;
         }
         match command {
             TxCommand::Gate(GateCommand::Open) => {
@@ -825,6 +844,7 @@ impl<F: MicFeed> Task<F> {
                 self.discard_waiting();
                 match self.gate.open() {
                     OpenOutcome::Opened => {
+                        log::debug!("audio timing gate {} open", crate::logger::audio_debug_ms());
                         // What the canceller puts out next can still hold audio captured
                         // while the gate was shut: it is hidden ([`EchoCanceller::gate_opened`]).
                         // An opening during the release tail follows audio that was sent.
@@ -910,6 +930,13 @@ impl<F: MicFeed> Task<F> {
         };
         let present = match mic.read(captured) {
             MicRead::NotYet => {
+                if self.mic_gap.is_none() && self.mic_present == Some(false) {
+                    // Streaming after a loss starts a fresh first-frame window.
+                    self.mic_present = None;
+                    self.report(TxEvent::MicrophoneWaitingForFrames {
+                        changes: self.mic_changes,
+                    });
+                }
                 let now = self.listen.clock.now();
                 let (last_read, gap) = self.mic_gap.get_or_insert((now, Duration::ZERO));
                 *gap += now.saturating_sub(*last_read).min(MIC_NO_FRAME_STEP);
@@ -920,9 +947,14 @@ impl<F: MicFeed> Task<F> {
                 }
                 false
             }
-            read @ (MicRead::Ready | MicRead::NoMicrophone) => {
+            MicRead::Ready => {
                 self.mic_gap = None;
-                read == MicRead::Ready
+                true
+            }
+            MicRead::NoMicrophone => {
+                self.mic_gap = None;
+                self.mic_steady = None;
+                false
             }
         };
         if self.mic_present != Some(present) {
@@ -936,6 +968,7 @@ impl<F: MicFeed> Task<F> {
             self.no_frame();
             return false;
         }
+        self.note_mic_frame();
         // With echo cancellation on, what the speakers played is taken out of the frame
         // first, in place, so that neither the detector nor the gate judges the echo. The
         // frame still goes onward only through the gate below.
@@ -946,6 +979,7 @@ impl<F: MicFeed> Task<F> {
         // nowhere. Its word goes to the machine; the frame itself goes to the gate below,
         // which is shut for an onset frame.
         let status = self.gate.status();
+        let frame_at = log::log_enabled!(log::Level::Debug).then(crate::logger::audio_debug_ms);
         let sound = self.listen.frame(captured);
         let quiet_without_tail =
             sound.is_some_and(|said| self.listen.quiet_without_tail(said, status));
@@ -961,12 +995,20 @@ impl<F: MicFeed> Task<F> {
             self.fade_open_mic(captured, status, quiet_without_tail);
         }
         let gated = self.gate.pass(captured);
-        if let (Some(frame), Some(feed)) = (gated.frame(), self.feed.as_mut()) {
+        let passed = gated.frame();
+        let mut sent_at = 0;
+        if let (Some(frame), Some(feed)) = (passed, self.feed.as_mut()) {
             // The only call of `MicFeed::send` in this crate, handed over under the lock a
             // mute takes.
             if feed.send(frame, &self.track_lock).await {
                 self.frames_sent.fetch_add(1, Ordering::Relaxed);
+                if frame_at.is_some() {
+                    sent_at = crate::logger::audio_debug_ms();
+                }
             }
+        }
+        if let Some(at) = frame_at {
+            log::debug!("audio timing frame {at} {} {sent_at}", passed.is_some());
         }
         // With zero tail, finish on the frame that completed the hang. Report quiet
         // after handing off that frame and before reporting the shut.
@@ -979,6 +1021,23 @@ impl<F: MicFeed> Task<F> {
             self.shut(shut);
         }
         true
+    }
+
+    fn note_mic_frame(&mut self) {
+        let now = self.listen.clock.now();
+        let (last, frames) = self.mic_steady.get_or_insert((now, 0));
+        if now.saturating_sub(*last) >= MIC_STEADY_GAP {
+            *frames = 0;
+        }
+        *last = now;
+        if *frames < MIC_STEADY_FRAMES {
+            *frames += 1;
+            if *frames == MIC_STEADY_FRAMES {
+                self.report(TxEvent::MicrophoneSteady {
+                    changes: self.mic_changes,
+                });
+            }
+        }
     }
 
     /// Apply gain at the transmission edges. The frame still has to pass the gate
@@ -1034,6 +1093,10 @@ impl<F: MicFeed> Task<F> {
 
     /// Reports that the gate has shut.
     fn shut(&self, shut: GateShut) {
+        log::debug!(
+            "audio timing gate {} closed",
+            crate::logger::audio_debug_ms()
+        );
         let limit = GateShutReason::Forced(ForceShut::MaxPressLength);
         self.report(TxEvent::GateShut {
             limit_reached: shut.reason == limit,
@@ -1306,6 +1369,7 @@ mod tests {
             mic: Some(Box::new(RingMic(ring.clone()))),
             mic_present: Some(true),
             mic_gap: None,
+            mic_steady: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1352,6 +1416,7 @@ mod tests {
             mic: Some(Box::new(RingMic(ring.clone()))),
             mic_present: Some(true),
             mic_gap: None,
+            mic_steady: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1465,6 +1530,7 @@ mod tests {
                 mic: Some(Box::new(RingMic(ring.clone()))),
                 mic_present: Some(true),
                 mic_gap: None,
+                mic_steady: None,
                 pace: Pace::new(Pacing::Ring),
                 feed: Some(levels.clone()),
                 commands,
@@ -1541,6 +1607,7 @@ mod tests {
             mic: Some(Box::new(RingMic(ring.clone()))),
             mic_present: Some(true),
             mic_gap: None,
+            mic_steady: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1624,6 +1691,7 @@ mod tests {
             mic: Some(Box::new(RingMic(ring.clone()))),
             mic_present: Some(true),
             mic_gap: None,
+            mic_steady: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1673,6 +1741,7 @@ mod tests {
             mic: Some(Box::new(RingMic(ring.clone()))),
             mic_present: Some(true),
             mic_gap: None,
+            mic_steady: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1764,6 +1833,7 @@ mod tests {
             mic: Some(Box::new(RingMic(ring.clone()))),
             mic_present: Some(true),
             mic_gap: None,
+            mic_steady: None,
             pace: Pace::new(Pacing::Ring),
             feed: Some(record.clone()),
             commands,
@@ -1956,6 +2026,7 @@ mod tests {
                 mic: Some(Box::new(RingMic(ring.clone()))),
                 mic_present: Some(true),
                 mic_gap: None,
+                mic_steady: None,
                 pace: Pace::new(Pacing::Ring),
                 feed: Some(record.clone()),
                 commands,
