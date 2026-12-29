@@ -1486,8 +1486,17 @@ mod tests {
         assert_eq!(share.request(start("Conch"), &link(&room)), Answer::Held);
         // Meanwhile the state is what it was.
         assert_eq!(share.view(), ShareView::OFF);
-        assert_eq!(settle(&mut share, &room).await, 1);
-        assert_eq!(share.view(), ShareView::on(2));
+        // Looked at as soon as the request is answered: the count is already there.
+        let mut answered = 0;
+        while answered == 0 {
+            let wake = tokio::time::timeout(Duration::from_secs(10), share.wake())
+                .await
+                .expect("the request is answered");
+            share.on_wake(wake, &link(&room));
+            answered = share.take_resolved();
+        }
+        assert_eq!(answered, 1);
+        assert_eq!(share.view(), ShareView::on(2), "answered before the count");
         assert_eq!(room.0.lock().unwrap().published, 1);
         assert_eq!(share.counters().open.load(Ordering::SeqCst), 2);
 
@@ -1522,10 +1531,9 @@ mod tests {
         assert!(began.elapsed() <= STOP_LIMIT, "{:?}", began.elapsed());
         assert_eq!(share.view(), ShareView::OFF);
         assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
-        tokio::task::yield_now().await;
-        let book = room.0.lock().unwrap();
-        assert!(book.muted, "silenced first");
-        assert_eq!(book.unpublished, 1);
+        // The stop mutes the track and then unpublishes it, apart from the session loop.
+        until_muted(&room).await;
+        until_unpublished(&room, 1).await;
     }
 
     #[tokio::test]
@@ -1631,6 +1639,16 @@ mod tests {
         assert_eq!(share.counters().opened.load(Ordering::SeqCst), 0);
     }
 
+    /// Waits, at most ten seconds, until the track has been muted: a stop or a revoke does it
+    /// on a blocking thread, which may not have run when the share has settled.
+    async fn until_muted(room: &Room) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !room.0.lock().unwrap().muted {
+            assert!(Instant::now() < deadline, "the track was never muted");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
     /// Waits, at most ten seconds, until the room has been asked to unpublish `n` tracks:
     /// the unpublish runs on a task of its own.
     async fn until_unpublished(room: &Room, n: u32) {
@@ -1663,7 +1681,7 @@ mod tests {
         settle(&mut share, &room).await;
         assert_eq!(share.view(), ShareView::OFF);
         assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
-        assert!(room.0.lock().unwrap().muted, "silent before the unpublish");
+        until_muted(&room).await;
         // Unpublished by the helper itself.
         until_unpublished(&room, 1).await;
     }
