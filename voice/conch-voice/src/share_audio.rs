@@ -1270,6 +1270,12 @@ mod tests {
         fn mute(&self) {}
         fn unmute(&self) {}
         fn disable(&self) {}
+        fn is_published(&self) -> bool {
+            true
+        }
+        fn unpublish(self) -> impl Future<Output = ()> + Send + 'static {
+            std::future::ready(())
+        }
     }
     impl MicFeed for NoMic {
         async fn send(
@@ -1287,8 +1293,10 @@ mod tests {
         type ShareTrack = Track;
         type ShareFeed = Feed;
 
-        async fn publish_microphone(&self) -> Result<(NoMic, NoMic), SdkError> {
-            Ok((NoMic, NoMic))
+        fn publish_microphone(
+            &self,
+        ) -> impl Future<Output = Result<(NoMic, NoMic), SdkError>> + Send + 'static {
+            std::future::ready(Ok((NoMic, NoMic)))
         }
 
         fn publish_share_audio(
