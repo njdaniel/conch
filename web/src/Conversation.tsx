@@ -2,7 +2,7 @@ import { BlockedRow, isCollapsedFor, useBlocksContext } from './blocks';
 import { platform } from './platform';
 import { hashForMessage } from './route';
 import { ModerationConfirm, useMayModerate, useMayRemoveOwn, useTombstones } from './Moderation';
-import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
 import { archivedLine } from './archived';
@@ -825,6 +825,7 @@ function newestEnd(log: HTMLElement): number | null {
 
 // The open channel: its messages in id order, and the box to write in.
 export function Conversation({
+  feedRef,
   highlightedId = null,
   highlightRequest = 0,
   channelId,
@@ -899,6 +900,7 @@ export function Conversation({
   readonly onReload: () => void;
   // Told whether the reader is at the newest message, whenever that changes.
   readonly onBottom: (atBottom: boolean) => void;
+  readonly feedRef?: Ref<HTMLDivElement>;
   readonly onUnauthorized?: () => void;
   readonly onSearch?: () => void;
   // An edit of the viewer's own message saved (issue #845): the server's copy,
@@ -1773,7 +1775,7 @@ export function Conversation({
         </div>
         {onSearch === undefined ? null : <button id="channel-search-open" type="button" onClick={onSearch}>Search</button>}
       </header>
-      <div className="conversation-feed" inert={threadPage}>
+      <div ref={feedRef} className="conversation-feed" inert={threadPage}>
       {live === 'reconnecting' ? <p className="stale banner">This conversation may be out of date</p> : null}
       <TranslationNotes channelId={channelId} />
       {chat.history === 'error' ? (
