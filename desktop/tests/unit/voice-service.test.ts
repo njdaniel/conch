@@ -153,6 +153,118 @@ afterEach(() => {
 
 const join = (channel = 'general', muted = false, deafened = false) => svc.join({ channel, muted, deafened });
 
+describe('saved Linux voice keys', () => {
+  const snapshot = vi.fn(() => ({ dir: '/snapshot', release: () => undefined }));
+  const save = (binding: 'talk' | 'mute' = 'talk', code = 29) =>
+    svc.saveTalkBinding({ deviceId: 'keyboard', code, ...(binding === 'mute' ? { binding } : {}) });
+
+  beforeEach(async () => {
+    snapshot.mockClear();
+    svc.close();
+    svc = new VoiceService({
+      platform: 'linux',
+      locked: () => false,
+      supervisor: fake,
+      oneShot,
+      identity: () => Promise.resolve(id),
+      log: (line) => { logs.push(line); },
+      muteKey: { blocked: () => false, snapshot, watch: () => () => undefined },
+      keyDevices: {
+        newId: () => 'keyboard',
+        fs: {
+          readdir: () => Promise.resolve(['test-event-kbd']),
+          readlink: () => Promise.resolve('/dev/input/event1'),
+          lstat: () => Promise.resolve({ isCharacterDevice: () => true }),
+          canRead: () => Promise.resolve(true),
+        },
+      },
+    });
+    svc.subscribe((view) => { views.push(view); });
+    await svc.keyDevices();
+  });
+  afterEach(() => { svc.close(); });
+
+  it('publishes both successful saves once per binding, including a re-save of the same key', async () => {
+    expect(await save()).toEqual({ ok: true });
+    expect((await join()).keyBindings).toEqual({ pending: [] });
+    expect(await save()).toEqual({ ok: true });
+    expect(views.at(-1)?.keyBindings).toEqual({ pending: ['talk'] });
+    expect(await save('mute', 58)).toEqual({ ok: true });
+    expect(views.at(-1)?.keyBindings).toEqual({ pending: ['talk', 'mute'] });
+    expect(await save('mute', 58)).toEqual({ ok: true });
+    expect(svc.state().keyBindings).toEqual({ pending: ['talk', 'mute'] });
+    expect(fake.starts).toHaveLength(1);
+    await svc.leave();
+    expect(svc.state().keyBindings).toBeUndefined();
+    fake.next = { status: 'running', generation: 2, helper: helper() };
+    expect((await join()).keyBindings).toEqual({ pending: [] });
+  });
+
+  it('ignores failed saves and saves during a private call', async () => {
+    await join();
+    oneShot.saveAnswer = { ok: false, error: 'failed' };
+    expect(await save()).toEqual({ ok: false, error: 'failed', failed: 'talk' });
+    expect(svc.state().keyBindings).toEqual({ pending: [] });
+    await svc.leave();
+    await svc.joinCall('call_id', { confirm: () => Promise.resolve(true) });
+    expect(svc.state().call).toBe('call_id');
+    oneShot.saveAnswer = { ok: true };
+    expect(await save()).toEqual({ ok: true });
+    expect(svc.state().keyBindings).toBeUndefined();
+  });
+
+  it('counts a save begun before the snapshot that finishes during startup', async () => {
+    let finishSave: (result: VoiceSaveResult) => void = () => undefined;
+    const saving = new Promise<VoiceSaveResult>((resolve) => { finishSave = resolve; });
+    const writing = vi.spyOn(oneShot, 'saveTalkBinding').mockReturnValueOnce(saving);
+    const saved = save();
+    await until(() => writing.mock.calls.length === 1);
+    expect(snapshot).not.toHaveBeenCalled();
+
+    let finishStart: () => void = () => undefined;
+    fake.gate = new Promise<void>((resolve) => { finishStart = resolve; });
+    const joining = join();
+    await until(() => fake.state.status === 'starting');
+    expect(snapshot).toHaveBeenCalledOnce();
+    finishSave({ ok: true });
+    expect(await saved).toEqual({ ok: true });
+    finishStart();
+    expect((await joining).keyBindings).toEqual({ pending: ['talk'] });
+  });
+
+  it('keeps pending bindings across reconnect and clears them when the session ends', async () => {
+    await join('ops');
+    await save('mute');
+    fake.set({ status: 'running', generation: 1, helper: helper({ phase: 'reconnecting' }) });
+    expect(svc.state().keyBindings).toEqual({ pending: ['mute'] });
+    fake.set({ status: 'lost', generation: 1, reason: 'events-ended' });
+    expect(svc.state().keyBindings).toBeUndefined();
+    fake.next = { status: 'running', generation: 2, helper: helper() };
+    expect((await svc.retry()).keyBindings).toEqual({ pending: [] });
+    expect(fake.starts[1]?.channel).toBe('ops');
+  });
+
+  it.each([true, false])('rejoins the active channel and returns its ordinary join result (success: %s)', async (ok) => {
+    await join('ops');
+    const endCompanion = vi.fn().mockResolvedValue(undefined);
+    await svc.rejoin(1, () => true, endCompanion);
+    await save();
+    await svc.rejoin(2, () => true, endCompanion);
+    await svc.rejoin(1, () => false, endCompanion);
+    expect(endCompanion).not.toHaveBeenCalled();
+
+    fake.set({ status: 'running', generation: 1, helper: helper({ muted: true, deafened: true }) });
+    fake.next = ok
+      ? { status: 'running', generation: 2, helper: helper() }
+      : { status: 'ended', generation: 2, helper: helper({ phase: 'failed', reason: 'connect_failed' }) };
+    const result = await svc.rejoin(1, () => true, endCompanion);
+    expect(endCompanion).toHaveBeenCalledOnce();
+    expect(fake.starts[1]).toMatchObject({ channel: 'ops', muted: true, deafened: true });
+    if (ok) expect(result.keyBindings).toEqual({ pending: [] });
+    else expect(result).toMatchObject({ status: 'ended', channel: 'ops', problem: 'connect_failed' });
+  });
+});
+
 describe('global mute key', () => {
   function withMuteKey(locked?: () => boolean) {
     svc.close();
@@ -211,6 +323,7 @@ describe('global mute key', () => {
     });
     svc.close();
     svc = new VoiceService({
+      platform: 'linux',
       locked: () => false,
       supervisor: fake,
       oneShot,
@@ -226,7 +339,7 @@ describe('global mute key', () => {
       },
     });
     try {
-      await join();
+      expect((await join()).keyBindings).toEqual({ pending: [] });
       expect(readByManaged).toEqual([existing ? initial : undefined]);
       expect(readByWatcher).toEqual(readByManaged);
       await svc.leave();
