@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,27 @@ func TestCandidateBaseRefusesOffMainTag(t *testing.T) {
 	f.addRecords(mode)
 
 	f.check(t, fmt.Sprintf("tag %s commit %s must be on main's first-parent history", candidate, f.commit))
+}
+
+func TestCandidateBaseRefusesMismatchedCertificate(t *testing.T) {
+	f := newFixture(t, "valid")
+	f.addRecords("valid")
+	source := f.gitRun("rev-parse", olderTag)
+	// The base and tag agree. Only the base's certificate names another commit.
+	put(t, filepath.Join(f.root, "release", "attested-base-source"), []byte(source+"\n"), 0o644)
+
+	f.check(t, fmt.Sprintf("tag %s commit %s does not match an attestation certificate source commit (found [%s])", candidate, f.commit, source))
+}
+
+func TestCandidateDeploymentRefusesUnpublishedExecutable(t *testing.T) {
+	f := newFixture(t, "valid")
+	link := f.addRecords("valid")
+	d := f.candidateDeployment("opctl", link)
+	d.Deployment.ExecutableSHA256 = digest([]byte("unpublished candidate conchd"))
+	f.writeRecord(4, d)
+	f.save("review candidate deployment with an unpublished executable")
+
+	f.check(t, fmt.Sprintf("%q executable SHA-256 does not match a conchd for %s", evidenceRoot+"/"+candidate+"/04-deployment.json", candidate))
 }
 
 func TestMigrationRefusesOffMainRollbackTarget(t *testing.T) {
@@ -57,6 +79,48 @@ func TestMigrationRefusesRollbackTargetWithMismatchedCertificate(t *testing.T) {
 	f.gitRun("tag", "-f", olderTag, f.commit)
 
 	f.check(t, fmt.Sprintf("migration baseline %s (production instance opctl): tag %s commit %s does not match an attestation certificate source commit (found [%s])", olderTag, olderTag, f.commit, source))
+}
+
+func TestMigrationRefusesUnverifiedRollbackTarget(t *testing.T) {
+	const mode = "rollback-baseline"
+	for _, name := range []string{"invalid checksums attestation", "missing certificate source", "defective directory"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, mode)
+			link := f.addRecords(mode)
+			m := f.record("migration", link)
+			m.Migration = &schema.ReleaseEvidenceMigrationV1{PreviousTag: olderTag, Result: "pass"}
+			f.writeRecord(4, m)
+			f.save("review a successful rollback target rehearsal")
+			f.check(t, "")
+
+			commit := f.gitRun("rev-parse", olderTag)
+			want := "migration baseline " + olderTag + " (production instance opctl): "
+			if name == "invalid checksums attestation" {
+				t.Setenv("FIXTURE_MODE", "rollback-invalid-attestation")
+				want += "verify checksums for commit " + commit + ": attestation for checksums.txt"
+			} else {
+				if err := os.Remove(filepath.Join(f.root, "prior", olderTag, "attested-source")); err != nil {
+					t.Fatal(err)
+				}
+				want += fmt.Sprintf("tag %s commit %s does not match an attestation certificate source commit (found [])", olderTag, commit)
+			}
+			if name == "defective directory" {
+				// An unanchored matrix makes the directory defective without
+				// invalidating any production instance's rollback observation.
+				put(t, filepath.Join(f.root, "prior", olderTag, "attested-base-source"), []byte(commit+"\n"), 0o644)
+				r := f.record("matrix", digest([]byte("wrong base")))
+				r.Tag, r.CandidateSHA256 = olderTag, f.prior[olderTag].manifest
+				r.Matrix = &schema.ReleaseEvidenceMatrixV1{RunID: 34}
+				f.writeRecord(1, r)
+				f.save("review an unanchored rollback target matrix")
+			}
+
+			out := f.check(t, want)
+			if name == "defective directory" && !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) {
+				t.Fatalf("missing rollback target defect:\n%s", out)
+			}
+		})
+	}
 }
 
 func TestPublishedRootRefusesBaseWithDifferentManifestDigest(t *testing.T) {

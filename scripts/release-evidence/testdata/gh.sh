@@ -54,6 +54,7 @@ case "$1 $2" in
         [[ $mode != wrong-workflow ]] || signer=njdaniel/conch/.github/workflows/dev-artifacts.yml
         [[ $mode != wrong-ref ]] || ref=refs/heads/main
         [[ $mode != invalid-attestation ]]
+        [[ $mode != rollback-invalid-attestation || $9 != refs/tags/v0.1.0-alpha.28 || ${3##*/} != checksums.txt ]]
         [[ $# = 11 && $4 = --repo && $5 = njdaniel/conch && $6 = --signer-workflow &&
             $7 = "$signer" && $8 = --source-ref && $9 = "$ref" && ${10} = --format && ${11} = json ]]
         file=$3 name=${3##*/}
@@ -63,7 +64,9 @@ case "$1 $2" in
         if [[ $name = checksums.txt && -f $release/attested-base ]]; then
             read -r base <"$release/attested-base"
         fi
-        if [[ $name = checksums.txt && -f $release/attested-source ]]; then
+        if [[ $name = release-evidence.json && -f $release/attested-base-source ]]; then
+            read -r source_commit <"$release/attested-base-source"
+        elif [[ -f $release/attested-source ]]; then
             read -r source_commit <"$release/attested-source"
         fi
         [[ $mode != wrong-subject ]] || name=another-file
