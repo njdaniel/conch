@@ -515,7 +515,7 @@ The refusal is `schema.ErrorCodeServerBusy`: no new wire shape. `Park`'s change 
 
 An audit of the cell host found four weaknesses to close before P3 makes it reachable.
 Two are below. The third, the start, is in §10.2.3; the fourth, operator setup and
-recovery, is in §10.5 and still open.
+recovery, is in §10.4.6.
 
 **Slow readers with no account.** `GET /app/` was a long read, so 16 connections that
 never read filled a 2-vCPU host for 5 minutes, with no account. Now:
@@ -692,8 +692,8 @@ and figures, pinned by each budget's own tests, unedited, and by
 | gzip workers | the host channel of 2 (#3279), unkeyed (decision Q11) | none |
 | Server-wide redeem | one `fairshare.Rate` of 20 a minute; each community's share `ceil(20 / A)` | community |
 | Push wakes | each cell's own limiter as today, plus one host `fairshare.Rate` of 600 a minute | (community, registration); the host rate by community |
-| Recovery per-server cap (#3312) | one `fairshare.Rate` of 20 a minute in place of each cell's bucket; the per-address and per-name buckets stay the cell's | community; (community, address), (community, name) |
-| Setup total (#3312) | one `fairshare.Rate` of 20 a minute, spent by every setup try past the cell's per-address limit; single mode has none | community; the per-address limit (community, address) |
+| Recovery per-server cap (#3312) | one `fairshare.Rate` of 20 a minute in place of each cell's bucket; the per-name buckets stay the cell's; the per-address ones are the host's (#3420) | community; address; (community, name) |
+| Setup attempts (#3312, #3420) | one `fairshare.Rate` of 200 a minute, spent by every setup try past the host's per-address limit; single mode has none | community; address |
 | Login lockout, socket cap, connection log | each cell's own, as built per `Server` | (community, name, address); (community, cell credential) |
 
 Where the build settles what §10.4 and §10.6 left open:
@@ -713,10 +713,45 @@ Recovery and setup, as built by #3312 (`recovery_requests.go`, `operator_auth.go
 | Item | As built | Why |
 | --- | --- | --- |
 | Recovery cap | the host rate replaces the cell's 20-a-minute bucket; a refusal there gives the name's try back, as the bucket's did | one community alone answers as single mode, grant for grant and `Retry-After` for `Retry-After` (`TestRecoverySetupLimitsOneCellIsSingleMode`) |
-| Setup total | §10.6's "inside one host total" is a host rate of its own at the redeem limit's figures (20 a minute), taken after the cell's per-address bucket on every try, success or not; a host refusal gives the address's try back and answers 429 `setup_redeem_per_server`. Decided under Nick's overnight delegation (2026-12-24), on this section's recommendation | the redeem rate counts only redemptions that succeed (a failed one is refunded), so without a total of its own a flood of bad setup tokens across communities had no host bound; the setup route's policy is the redeem limiter's, so its figure is too |
+| Setup total (changed by #3420, below) | §10.6's "inside one host total" is a host rate of its own at the redeem limit's figures (20 a minute), taken after the cell's per-address bucket on every try, success or not; a host refusal gives the address's try back and answers 429 `setup_redeem_per_server`. Decided under Nick's overnight delegation (2026-12-24), on this section's recommendation | the redeem rate counts only redemptions that succeed (a failed one is refunded), so without a total of its own a flood of bad setup tokens across communities had no host bound; the setup route's policy is the redeem limiter's, so its figure is too |
 | Single mode | `Config.Host` nil reaches neither rate; no setup total; today's figures and answers pinned by `TestRecoverySetupLimitsSingleMode` and the existing route tests, unedited | §10.1 |
 | Refusals | the zero key is refused (fail closed); a refusal is today's 429 body and `Retry-After`, byte for byte, the same for a name that exists and one that does not (`TestRecoverySetupLimitsRefusalRevealsNothing`) | no account oracle |
 | Memory | the host rates hold a bucket per active community and prune the rest; the cell's buckets keep today's key bounds | §10.4 |
+
+**Two addresses (#3420).** The audit found that two addresses could use up a community's
+setup and recovery. Each had ten tries in *every* community, failed tries spent the
+host's 20 a minute, and that total is split by the active communities, so a share is a
+few tries. Now, under a host:
+
+| Item | As built | Why |
+| --- | --- | --- |
+| Limit per address | one bucket per address for the whole host, for setup and for recovery: 10 in 10 minutes, as in single mode. The address is the one behind `TrustedProxies`; an IPv6 /64 is one address; each table has the same bound as a single server's (65,536 addresses and 4,096 overflow buckets), once for the host instead of per cell | trying more communities buys no more tries |
+| Recovery, at once | also 3 a minute per address | ten at once from two addresses is the host's whole 20 |
+| Setup, a refused token | gives back the community's share of the redemptions (20 a minute, §10.6), as a refused invite does | a failed try costs nobody a redemption |
+| Setup, the attempts | 200 a minute across the host, never given back | the bound on guesses stays: per address, per community and per host. A second total of 20 beside the redemptions' would only repeat it |
+| Floor | `fairshare.RateOptions.Floor`: while at least half of the host's tokens are left, a community may have 30 setup attempts or 9 recovery requests a minute, even if its share is smaller. A busier host goes back to the shares | with many communities active a share is one or two, which one address can spend. The floors are what three addresses can spend, so two always leave some: 10 setup attempts, or 3 recovery requests a minute |
+| Recovery, an unknown name | still spends the share | giving it back would tell which names exist |
+
+`TestTwoAddressesCannotUseUpSetupOrRecovery` runs it for 1 to 50 communities over ten
+minutes.
+
+**What stays open, for P3:**
+
+- **Many addresses** can still use up a community's setup or recovery for as long as they
+  keep trying, and one IPv6 customer has many: the limit is per /64, and a customer often
+  gets a /60, /56 or /48. The security review measured it with 50 communities: a /60 (16
+  /64s) gets about two thirds of honest recovery requests refused, and 64 /64s get every
+  setup try refused. That is worse than a single server, where other people's failed tries
+  never block a setup. **P3 adds a second, wider IPv6 limit** (per /56 or /48) on these
+  routes.
+- **`TrustedProxies` must be right, and the same for every cell;** P3 sets it once, for
+  the host. Missing, all visitors count as the proxy and share one address's tries. Too
+  wide, a client inside the range chooses its own address in `X-Forwarded-For`, so the
+  limits per address stop nothing. What remains is the host's totals (200 setup attempts
+  and 20 recovery requests a minute), the communities' shares of them, and recovery's
+  limit per name.
+- **People behind one address** share its tries across every community of the host, so an
+  operator who sets up many communities in one go can meet the limit.
 
 ## 10.5 D. The share key
 
@@ -766,11 +801,12 @@ var ErrBusy = errors.New("fairshare: at capacity")
   sign-ins (at N = 10, 1 running and 1 queued), not another's. Flooding every slug
   takes the whole pool, as one flood takes it today. Cheap community creation (P3/P4)
   would multiply shares, so creating communities needs a quota.
-- **What the audit added** (#3420), still open. The share is no protection where failed
-  tries spend it and the limit per address counts per community: two addresses can use up
-  a community's operator setup and recovery (§10.4.6). The more communities are active,
-  the fewer tries it takes. Before P3, limits per address on those routes must count
-  across the host, and a refused setup token must cost the community no redemption.
+- **A share is not the only limit an anonymous route needs** (#3420). The more
+  communities are active, the smaller a share, and the fewer tries use it up. So an
+  anonymous budget that failed tries can spend also needs a limit per address **counted
+  across the host**, small beside the least a community may have (§10.4.6). P3's
+  instance routes need the same. The invite and sign-in limits per address are still
+  per community.
 - **P3 decides the instance sign-in's key** (decision Q10). `/v1/instance/login` is
   P3's. Its recommendation is recorded in the log; P2 builds nothing for it beyond
   reserving `Unattributed`.
@@ -792,8 +828,8 @@ host, keyed by community):
 | `mcpLargeSlots` | the 2 places for `/mcp` requests above `MaxPostRequestBytes` | host pool, `TryAcquire`. The MCP `active` map is not a field or a package var: it is `mcpLargePrincipals.active`, which goes with this row, keyed by (community, principal) | #3286 |
 | `avatarSlots` | the 1 avatar decoder, 5 s wait | host pool, T = 1 rule (§10.4.2) | #3286 |
 | `inviteLimits` | the server-wide redeem limit (20/min) and the per-address invite limits | the server-wide limit becomes one host total with a fair share; the per-address limits are keyed (community, address) | #3286 |
-| `recoveryLimits` | password-recovery requests, by address and by name, with a per-server cap that guards the dummy Argon2 work | the per-server cap becomes one host total with a fair share; address and name keyed (community, …) | #3286 |
-| `setupLimits` | operator setup, per address, under the redeem limiter's policy | keyed (community, address), inside one host total | #3286 |
+| `recoveryLimits` | password-recovery requests, by address and by name, with a per-server cap that guards the dummy Argon2 work | the per-server cap becomes one host total with a fair share; name keyed (community, name); address counted across the host (#3420) | #3312 |
+| `setupLimits` | operator setup, per address, under the redeem limiter's policy | address counted across the host (#3420), inside one host total of attempts | #3312 |
 | `logins` | login lockout and probes, by name, address and principal | keyed (community, …), so a lockout in one community never locks a name in another; P3 adds account keys | #3286 |
 | `sockets` | 32 sockets per credential | keyed (community, cell credential); P3 rekeys it to the instance credential (I-45) | #3286 |
 | `pushSender` | owns the push wake limiter (`push/limiter.go`) | keyed (registration, community), plus the host bucket (S-F5) | #3286 |
