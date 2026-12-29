@@ -447,7 +447,9 @@ export function NativeVoicePanel({
   return (
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
-        {roster.length === 0 || inList ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={volumes} onVolume={onVolume ?? undefined} onMute={onMute ?? undefined} />}
+        {/* In voice, the roster holds the viewer's place until presence lists them,
+            as the browser's does, so the controls under it do not move (#2846). */}
+        {inList ? null : <Roster reserve={session} roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={volumes} onVolume={onVolume ?? undefined} onMute={onMute ?? undefined} />}
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">
