@@ -208,7 +208,8 @@ async function waitReadable(keyboard: VirtualKeyboard): Promise<void> {
 }
 
 async function openListener(browser: Browser, server: Disposable, label: string): Promise<Listener> {
-  const context = await browser.newContext();
+  // startListening needs bypassCSP. This is the listener's browser, not the app.
+  const context = await browser.newContext({ bypassCSP: true });
   const witness = startMicrophoneWitness();
   try {
     const page = await context.newPage();
