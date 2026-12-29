@@ -156,11 +156,19 @@ type voiceSeen struct {
 	joinedAt time.Time
 	// joinedKnown is whether joinedAt came from LiveKit rather than being
 	// the time conchd first saw the participant.
-	joinedKnown  bool
+	joinedKnown bool
+	// reportedJoin is LiveKit's own time for the connection as the last pass
+	// read it, zero when it gave none. It orders the people who may become a
+	// temporary room's owner (temporary_room_owner.go), so conchd's clock is
+	// never put in its place.
+	reportedJoin time.Time
 	transmitting bool
 	// viaViewer says the person is in the room only as p<id>.view: there is
 	// no p<id>, so no microphone to observe, and joinedAt is the viewer's.
 	viaViewer bool
+	// agent says the pass that found them found an agent, whose joins and
+	// leaves have an account of their own (agent_voice_audit.go).
+	agent bool
 	// These control settings belong to this connection. The observed track
 	// state above still feeds the transmit audit rule independently.
 	participantSID, presenceOwner string
@@ -348,6 +356,12 @@ type voiceEvent struct {
 	// at is the time the row carries. Zero means the moment it is written,
 	// which is what every row but the transmit rule's uses.
 	at time.Time
+	// agentID is the agent whose voice_joined or voice_left this is, which is
+	// kept when it cannot be written (writeStay); 0 for every other row.
+	agentID int64
+	// sponsorID is who the agent's sponsor was when such a row could not be
+	// written, 0 if that could not be read.
+	sponsorID int64
 }
 
 // transmitEvents turns the transmit rule's rows for a room of channelID into
@@ -399,6 +413,22 @@ type voicePoller struct {
 	invalid         func(ctx context.Context, now time.Time) ([]store.VoiceViolation, error)
 	// given is what agents were given in voice (agent_voice_passes.go).
 	given agentGiven
+	// stays is the agents the audit log has in voice, with the connection it
+	// has each by (agent_voice_audit.go). Under mu.
+	stays map[voicePlace]agentStay
+	// joins is how far the read of the log at the start has come; only sweeps
+	// touch it. unwritten is the rows about agents that could not be written,
+	// and rowsAt when a pass tries them again, zero when none waits. Under mu.
+	joins     openJoinsRead
+	unwritten agentRows
+	rowsAt    time.Time
+	// openVoiceJoins is Store.OpenVoiceJoins, and voiceIssuers
+	// Store.AgentVoiceIssuers. Test seams like the reads above.
+	openVoiceJoins func(ctx context.Context, within int64) ([]store.OpenVoiceJoin, error)
+	voiceIssuers   func(ctx context.Context, agentID, roomID int64) ([]int64, error)
+	// appendAuditLate is Store.AppendAuditEventLate, the write behind a row
+	// about an agent that waited. A test seam like the two below.
+	appendAuditLate func(ctx context.Context, actor, action, subject, detail string, at time.Time, sponsorID int64) (store.AuditEvent, error)
 	// recordHolder is Store.RecordVoiceHolder, called by the session path
 	// before a token is signed. A test seam like the others.
 	recordHolder func(ctx context.Context, roomID, principalID, credentialID int64) error
@@ -519,6 +549,10 @@ func newVoicePoller(s *Server) *voicePoller {
 		entitle:         s.voiceEntitlement,
 		storedRooms:     s.store.ListVoiceRooms,
 		agentsAmong:     s.store.AgentsAmong,
+		stays:           make(map[voicePlace]agentStay),
+		openVoiceJoins:  s.store.OpenVoiceJoins,
+		voiceIssuers:    s.store.AgentVoiceIssuers,
+		appendAuditLate: s.store.AppendAuditEventLate,
 		memberRooms:     s.store.VoiceRoomsForMember,
 		channelRooms:    s.store.VoiceRoomsForChannel,
 		hookReadTimeout: voiceEvictTimeout,
@@ -775,12 +809,16 @@ func (p *voicePoller) nextDelay() time.Duration {
 	d := p.nextSweep.Sub(now)
 	inUse := p.anyInUseLocked(now)
 	backoff := p.retryAt.Sub(now)
+	rowsAt := p.rowsAt
 	p.mu.Unlock()
 	if inUse {
 		// Drawn only when there is a pass to wait for, and with the lock
 		// released: gap is a function a test may replace, and nothing of
 		// the poller's may be held while it runs.
 		d = min(d, p.gap())
+	} else if !rowsAt.IsZero() {
+		// A pass writes what waits, also when it has no room to poll.
+		d = min(d, rowsAt.Sub(now))
 	}
 	return max(d, backoff, voiceMinDelay)
 }
@@ -895,6 +933,7 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	if p.s.lk == nil {
 		return false
 	}
+	joinsAt := p.readOpenJoins(ctx)
 	_, invErr := p.rotateInvalid(ctx)
 	if invErr != nil && ctx.Err() == nil {
 		// Until this read works again, a credential expiring and any change
@@ -953,13 +992,18 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		// not in thirty seconds.
 		next = now.Add(voiceSweepRetry)
 	}
+	if !joinsAt.IsZero() && joinsAt.Before(next) {
+		next = joinsAt
+	}
 	p.nextSweep = next
 	for _, sr := range stored {
 		if sr.NetID != 0 {
 			continue
 		}
 		r := p.roomLocked(sr)
-		if _, ok := inLiveKit[sr.RoomName]; ok {
+		// A room LiveKit no longer has is polled while the log has an agent
+		// in it: that the agent is gone is for a pass to say.
+		if _, ok := inLiveKit[sr.RoomName]; ok || p.hasStayLocked(sr.ChannelID) {
 			r.marked = true
 		}
 	}
@@ -975,6 +1019,7 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		}
 	}
 	p.deleteRooms(ctx, stale)
+	p.closeUnpolledStays(ctx, stored, inLiveKit)
 	// A room of this instance's that the store holds neither live nor
 	// retired is deleted too (issue #782). Only classify orphans when all
 	// room reads succeeded, so a failed read cannot cause a false orphan.
@@ -1044,6 +1089,10 @@ func (p *voicePoller) runPass(ctx context.Context) bool {
 		return false
 	}
 	defer p.pass.Store(false)
+	// Last, whichever way the pass ends: a write that the database holds up
+	// must not keep anybody in a room. A newer row of the same agent has
+	// queued behind by then (writeStay).
+	defer p.writeWaiting(ctx)
 
 	now := p.now()
 	p.mu.Lock()
@@ -1136,6 +1185,7 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	fold := voiceFold{
 		direct: map[int64]bool{}, viaViewer: map[int64]bool{},
 		screens: map[int64]livekit.Participant{}, views: map[int64]livekit.Participant{},
+		listed: parts,
 	}
 	// undecided holds the principals whose entitlement could not be read.
 	undecided := make(map[int64]struct{})
@@ -1150,14 +1200,17 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	// room is then polled on the next pass whatever its state says, instead
 	// of waiting for the next sweep to notice it is still occupied.
 	again := false
+	// stuck is who the pass wanted out and LiveKit did not remove.
+	var stuck []livekit.Participant
 	agents, err := p.agentsListed(ctx, parts)
-	if err != nil {
+	agentsUnknown := err != nil
+	if agentsUnknown {
 		// Nobody is judged as an agent on this pass, and no person's place
 		// depends on the answer.
 		slog.ErrorContext(ctx, "voice: could not tell the agents in a room; the next pass retries", "channel", r.channelID, "error", err)
 		again = true
 	}
-	p.noteAgentsListed(r, parts, agents, err != nil)
+	p.noteAgentsListed(r, parts, agents, agentsUnknown)
 	for _, part := range parts {
 		pid, reason, err := p.entitle(ctx, part.Identity, r.channelID)
 		_, role, parsed := parseVoiceParticipant(part.Identity)
@@ -1189,6 +1242,7 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 			}
 			if !p.removeObserved(ctx, r, part, pid, reason) {
 				again = true
+				stuck = append(stuck, part)
 			}
 			continue
 		}
@@ -1211,6 +1265,7 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 			fold.viaViewer[pid] = true
 		}
 	}
+	fold.agents = p.agentsInRoom(ctx, r, seen, stuck, agents, agentsUnknown, undecided)
 	withdraw, camWithdraw, orphans := p.applyRoom(ctx, r, seen, fold, undecided, lost, again, since)
 	// Companions whose person has been gone past the grace are removed, like
 	// the withdrawals, after the pass is applied and outside its locks.
@@ -1355,6 +1410,8 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	// between this pass and its rows.
 	r.order.Lock()
 	defer r.order.Unlock()
+	releaseStays := p.holdStays(r, fold)
+	defer releaseStays()
 	p.mu.Lock()
 	now := p.now()
 	if r.retired {
@@ -1405,8 +1462,9 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	for pid, part := range seen {
 		s := voiceSeen{
 			transmitting: part.Transmitting(), joinedAt: part.JoinedAt, joinedKnown: !part.JoinedAt.IsZero(),
-			viaViewer: fold.viaViewer[pid], participantSID: part.SID, presenceOwner: part.Metadata,
+			reportedJoin: part.JoinedAt, viaViewer: fold.viaViewer[pid], participantSID: part.SID, presenceOwner: part.Metadata,
 		}
+		_, s.agent = fold.agents[pid]
 		if !s.joinedKnown {
 			s.joinedAt = now
 			if o, ok := old[pid]; ok {
@@ -1430,6 +1488,14 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	}
 	for pid := range next {
 		if _, ok := old[pid]; !ok {
+			pids = append(pids, pid)
+		}
+	}
+	// The joins and leaves of agents are not read off old and next: some of
+	// these agents are in neither.
+	stays := p.passStaysLocked(r, old, fold, keep, gone)
+	for pid := range stays {
+		if !slices.Contains(pids, pid) {
 			pids = append(pids, pid)
 		}
 	}
@@ -1487,6 +1553,9 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 		}
 	}
 	ev := func(action string, pid int64) {
+		if _, agent := stays[pid]; agent {
+			return // stays has its rows
+		}
 		events = append(events, voiceEvent{
 			actor: fmt.Sprintf("principal:%d", pid), action: action, channelID: r.channelID,
 			detail: fmt.Sprintf("channel=%d audience=channel source=observed", r.channelID),
@@ -1499,10 +1568,11 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 		// A transmission closed because its principal left is written
 		// before the leaving, as it always was.
 		events = append(events, transmitEvents(r.channelID, left[pid])...)
-		if wasThere && !isThere {
+		if wasThere && (!isThere || n.agent && n.viaViewer) {
 			events = append(events, transmitEvents(r.channelID, judged[pid])...)
 			delete(judged, pid)
 		}
+		events = append(events, stays[pid]...)
 		switch {
 		case wasThere && (!isThere || replaced):
 			// Gone, or displaced by a new connection between two passes
@@ -1563,7 +1633,12 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	r.marked = again
 	p.mu.Unlock()
 
-	p.writeEvents(ctx, events...)
+	// Up to the last join or leave of an agent the rows of the stays are to
+	// stay in order; the rest is nobody else's concern.
+	staysEnd := lastStay(events)
+	p.writeEvents(ctx, events[:staysEnd]...)
+	releaseStays()
+	p.writeEvents(ctx, events[staysEnd:]...)
 	if changed {
 		p.notify(r.channelID)
 	}
@@ -1578,9 +1653,15 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 // viaViewer, that the participant presence shows for the person is their
 // p<id>.view because they have no p<id>; screens and views hold the
 // participants of those roles, by principal.
+//
+// For the audit of agents (agent_voice_audit.go), listed is everybody LiveKit
+// listed, entitled or not, and agents every agent that is still in the room as
+// far as the pass knows, also one it could not remove.
 type voiceFold struct {
 	direct, viaViewer map[int64]bool
 	screens, views    map[int64]livekit.Participant
+	listed            []livekit.Participant
+	agents            map[int64]agentListed
 }
 
 // voiceOrphan is a p<id>.screen to remove: its person has not been in the room
@@ -1813,6 +1894,7 @@ func (p *voicePoller) evictFromRoom(ctx context.Context, room store.VoiceRoom, p
 // removal (a moderator's, docs/design/moderation.md §4) needs it, the rest
 // leave a failure to the passes.
 func (p *voicePoller) evictForgotten(ctx context.Context, room store.VoiceRoom, principalID int64, identity, reason string, was voiceSeen, ok bool) error {
+	stay := p.stayIn(room, principalID)
 	removed, err := p.s.lk.Evict(ctx, room.RoomName, identity)
 	var events []voiceEvent
 	if err != nil {
@@ -1836,10 +1918,19 @@ func (p *voicePoller) evictForgotten(ctx context.Context, room store.VoiceRoom, 
 	// row.
 	companionEvents, companionErr := p.evictCompanions(ctx, room, principalID, reason)
 	events = append(events, companionEvents...)
+	// An agent has left once LiveKit has let go of all it had there, whether
+	// or not presence showed it.
+	if stay != nil {
+		p.unwritten.order.Lock()
+		defer p.unwritten.order.Unlock()
+	}
+	events = append(events, p.closeEvictedStay(room, principalID, stay, err == nil && companionErr == nil)...)
 	if ok {
-		actor := fmt.Sprintf("principal:%d", principalID)
-		detail := fmt.Sprintf("channel=%d audience=channel source=observed", room.ChannelID)
-		events = append(events, voiceEvent{actor: actor, action: store.AuditVoiceLeft, channelID: room.ChannelID, detail: detail})
+		if !was.agent {
+			actor := fmt.Sprintf("principal:%d", principalID)
+			detail := fmt.Sprintf("channel=%d audience=channel source=observed", room.ChannelID)
+			events = append(events, voiceEvent{actor: actor, action: store.AuditVoiceLeft, channelID: room.ChannelID, detail: detail})
+		}
 		p.notify(room.ChannelID)
 		p.notifyOccupancy()
 	}
@@ -1898,7 +1989,8 @@ func (p *voicePoller) forgetEverywhere(ctx context.Context, principalID int64) {
 		r.order.Lock()
 		p.mu.Lock()
 		now := p.now()
-		if _, ok := r.participants[principalID]; r.retired || !ok {
+		was, ok := r.participants[principalID]
+		if r.retired || !ok {
 			// Forgotten, or gone from it, while this waited its turn.
 			p.mu.Unlock()
 			r.order.Unlock()
@@ -1914,7 +2006,9 @@ func (p *voicePoller) forgetEverywhere(ctx context.Context, principalID int64) {
 		events := p.endShareLocked(r, principalID, voiceShareStopAccessLost)
 		events = append(events, p.endCameraLocked(r, principalID, voiceCameraStopAccessLost, 0)...)
 		events = append(events, transmitEvents(r.channelID, r.transmit.leave(now, principalID))...)
-		events = append(events, voiceEvent{actor: actor, action: store.AuditVoiceLeft, channelID: r.channelID, detail: detail})
+		if !was.agent { // an agent is still connected: the pass that sees it gone writes that
+			events = append(events, voiceEvent{actor: actor, action: store.AuditVoiceLeft, channelID: r.channelID, detail: detail})
+		}
 		p.mu.Unlock()
 		p.writeEvents(ctx, events...)
 		r.order.Unlock()
@@ -1975,6 +2069,10 @@ func (p *voicePoller) forget(ctx context.Context, room string, principalID int64
 func (p *voicePoller) writeEvents(ctx context.Context, events ...voiceEvent) {
 	ctx = context.WithoutCancel(ctx)
 	for _, e := range events {
+		if e.agentID != 0 {
+			p.writeStay(ctx, e)
+			continue
+		}
 		if err := p.writeEvent(ctx, e); err != nil {
 			slog.ErrorContext(ctx, "voice: audit write failed", "action", e.action, "channel", e.channelID, "error", err)
 		}
@@ -1987,6 +2085,10 @@ func (p *voicePoller) writeEvent(ctx context.Context, e voiceEvent) error {
 	subject := "voice"
 	if e.channelID > 0 {
 		subject = fmt.Sprintf("channel:%d", e.channelID)
+	}
+	if e.agentID != 0 && !e.at.IsZero() {
+		_, err := p.appendAuditLate(ctx, e.actor, e.action, subject, e.detail, e.at, e.sponsorID)
+		return err
 	}
 	if e.at.IsZero() {
 		_, err := p.appendAuditNow(ctx, e.actor, e.action, subject, e.detail)
@@ -2703,13 +2805,14 @@ func (p *voicePoller) forgetRoom(ctx context.Context, name string) (*voiceRoomSt
 	slices.Sort(pids)
 	for _, pid := range pids {
 		events = append(events, transmitEvents(r.channelID, closing[pid])...)
-		if _, ok := r.participants[pid]; !ok {
-			continue
+		if was, ok := r.participants[pid]; !ok || was.agent {
+			continue // an agent has left when the room is gone (retireStaysLocked)
 		}
 		actor := fmt.Sprintf("principal:%d", pid)
 		detail := fmt.Sprintf("channel=%d audience=channel source=observed", r.channelID)
 		events = append(events, voiceEvent{actor: actor, action: store.AuditVoiceLeft, channelID: r.channelID, detail: detail})
 	}
+	p.retireStaysLocked(r)
 	channelID := r.channelID
 	p.mu.Unlock()
 	p.writeEvents(ctx, events...)
@@ -2826,7 +2929,9 @@ func (p *voicePoller) deleteRooms(ctx context.Context, rooms []store.VoiceRoom) 
 			if err := p.s.lk.DeleteRoom(ctx, room.RoomName); err != nil {
 				slog.WarnContext(ctx, "voice: deleting a retired room failed; the sweep retries", "channel", room.ChannelID, "error", err)
 				p.sweepSoon()
+				return
 			}
+			p.closeStaysOf(ctx, room.RoomName)
 		}()
 	}
 	wg.Wait()

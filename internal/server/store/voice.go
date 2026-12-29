@@ -45,6 +45,12 @@ const (
 	AuditVoiceParticipantKicked = "voice_participant_kicked"
 )
 
+// VoiceJoinedAtKey begins, in the detail of an agent's voice_joined row, the
+// time LiveKit gives for the connection (issue #3246). A person's row has no
+// such part, so it is also how the row of an agent is told from a person's:
+// by the row alone, also when the agent is no longer there to be asked about.
+const VoiceJoinedAtKey = " joined_at="
+
 // Audit actions added with transmit reports (issue #135,
 // docs/design/conch-voice.md §6). Neither carries a token or a room name.
 const (

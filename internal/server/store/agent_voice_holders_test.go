@@ -269,3 +269,47 @@ func TestUnreadableAgentHolder(t *testing.T) {
 		t.Errorf("checked rotation: %v, %q, %v; want it rotated as expired", rotated, reason, err)
 	}
 }
+
+// TestAgentVoiceIssuers: everybody but the agent who made a credential that a
+// session of the agent in this room came with, each once; not the makers of
+// its other credentials, and nobody of another agent's sessions.
+func TestAgentVoiceIssuers(t *testing.T) {
+	ctx := context.Background()
+	f := newScopeFixture(t)
+	room, _ := f.holds(t, 0)
+	require := func(when string, want ...int64) {
+		t.Helper()
+		got, err := f.s.AgentVoiceIssuers(ctx, f.agent.ID, room.ID)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	hold := func(id, cred int64) int64 {
+		mustDo(t, f.s.RecordVoiceHolder(ctx, room.ID, id, cred))
+		return cred
+	}
+	require("the host")
+	if got, err := f.s.AgentVoiceIssuers(ctx, f.agent.ID, room.ID+1); err == nil {
+		t.Errorf("a room it has no session in: %v, want an error", got)
+	}
+	hold(f.agent.ID, f.madeBy(t, f.agent.ID, 0, f.agent.ID))
+	require("and itself")
+	hold(f.agent.ID, f.madeBy(t, f.op2.ID, 0, f.agent.ID))
+	require("and an operator", f.op2.ID)
+	hold(f.agent.ID, f.madeBy(t, f.op.ID, 0, f.agent.ID))
+	hold(f.agent.ID, f.madeBy(t, f.op2.ID, 0, f.agent.ID))
+	want := []int64{f.op.ID, f.op2.ID}
+	slices.Sort(want)
+	require("and another, and the first again", want...)
+	f.madeBy(t, f.owner2.ID, 0, f.agent.ID)
+	hold(f.op.ID, f.madeBy(t, f.owner2.ID, 0, f.op.ID))
+	other, err := f.s.ChannelVoiceRoom(ctx, f.d.ID)
+	mustDo(t, err)
+	mustDo(t, f.s.RecordVoiceHolder(ctx, other.ID, f.agent.ID, f.madeBy(t, f.owner2.ID, 0, f.agent.ID)))
+	require("an owner's, for no session, for somebody else's, and in another room", want...)
+	old := hold(f.agent.ID, f.madeBy(t, f.owner2.ID, 0, f.agent.ID))
+	f.mustExec(t, "UPDATE credentials SET made_with = NULL WHERE id = ?", old)
+	if got, err := f.s.AgentVoiceIssuers(ctx, f.agent.ID, room.ID); err == nil {
+		t.Errorf("one whose makers are not on record: %v, want an error", got)
+	}
+}
