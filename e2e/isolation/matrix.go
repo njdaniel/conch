@@ -881,6 +881,10 @@ func coreMatrixRows() []row {
 			mode := schema.OpenJoiningAccount
 			return put("/v1/join/settings", schema.PutJoinSettingsRequestV1{OpenJoining: &mode, OpenChannels: &[]string{s.name}})
 		}),
+		operator("GET /v1/temporary-rooms/settings", "reads the temporary-room settings", nil, func(*world, subject) probe { return get("/v1/temporary-rooms/settings") }),
+		operator("PUT /v1/temporary-rooms/settings", "turns temporary rooms on", nil, func(*world, subject) probe {
+			return put("/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true)})
+		}),
 		operator("GET /v1/guests", "lists the guest visits", nil, func(*world, subject) probe { return get("/v1/guests") }),
 		operator("POST /v1/guests/{id}/end", "ends an A member's visit", aMember, func(_ *world, s subject) probe {
 			return post("/v1/guests/"+id(s.id)+"/end", nil)

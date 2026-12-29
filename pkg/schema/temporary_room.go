@@ -11,8 +11,9 @@ import (
 // public voice channel a manage_channels holder marks; a member holding
 // create_temporary_rooms makes a room from it, which lasts until it is
 // empty. This file is the wire contract only: every shape here is additive
-// and versioned by its V1 suffix, no published fixture changes, and nothing
-// reads or writes them until B3c and B3d.
+// and versioned by its V1 suffix, and no published fixture changes. The
+// settings and the lobby fields are read and written from issue #3233; no
+// server makes a room yet (issue #3234).
 //
 // Where the quotas live (decision D-B3-2): in the limits block, as the four
 // PermissionLimit values of permission_limits.go, not here. The settings
@@ -128,7 +129,7 @@ const (
 )
 
 // The wire names of the temporary-room error codes. The HTTP status of each
-// is the route's, in B3c and B3d.
+// is the route's.
 const (
 	// ErrorCodeTemporaryRoomsOff (HTTP 409): the feature switch
 	// (TemporaryRoomSettingsV1.Enabled) is off, so no room can be made.

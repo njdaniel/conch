@@ -269,18 +269,6 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	// The lobby fields are named and valid in the schema (B3b, #3231), but
-	// store.ChannelSettingsChange cannot carry them, so a write of one would
-	// answer 200 and change nothing. Refuse it before the write, so a mixed
-	// request changes nothing either: 400 invalid_request, as before the
-	// fields existed (clients read channel_settings_conflict as the
-	// default-channel conflict). B3c (#3232) wires them through and removes
-	// this.
-	if req.TemporaryRoomLobby != nil || req.TemporaryRoomTemplate != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request",
-			"this server does not support temporary_room_lobby or temporary_room_template yet")
-		return
-	}
 	if req.Posting != nil && caller.Kind == store.PrincipalAgent {
 		dispatch, ok := dispatchedHere(r)
 		if !ok || dispatch.action != schema.AdminActionSetChannelPosting || dispatch.approvalID == 0 {
@@ -289,7 +277,9 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, err := s.store.ChannelSettings(ctx, auditActor(ctx), actorID, id, store.ChannelSettingsChange{Visibility: req.Visibility, Default: req.Default, Archived: req.Archived, Posting: req.Posting}, s.now())
+	res, err := s.store.ChannelSettings(ctx, auditActor(ctx), actorID, id, store.ChannelSettingsChange{Visibility: req.Visibility, Default: req.Default, Archived: req.Archived, Posting: req.Posting,
+		TemporaryRoomLobby: req.TemporaryRoomLobby, TemporaryRoomTemplate: req.TemporaryRoomTemplate}, s.now())
+	var room *store.TemporaryRoomError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
@@ -304,6 +294,12 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		// Decision 4 (issue #844): a default channel is never archived, so
 		// archiving cannot turn open sign-up off as a side effect.
 		writeError(w, http.StatusConflict, schema.ErrorCodeChannelArchiveDefault, "a default channel cannot be archived: stop it being a default channel first")
+		return
+	case errors.As(err, &room) && errors.Is(err, store.ErrTemporaryRoomQuota):
+		writeError(w, http.StatusConflict, schema.ErrorCodeTemporaryRoomQuota, room.Reason)
+		return
+	case errors.As(err, &room):
+		writeError(w, http.StatusConflict, schema.ErrorCodeTemporaryRoomNotAllowed, room.Reason)
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "channels: settings failed", "channel", id, "error", err)
@@ -586,5 +582,12 @@ func channelFromStore(channel store.Channel) schema.ChannelV0 {
 		Default:    channel.IsDefault,
 		Topic:      channel.Topic,
 		Posting:    channel.Posting,
+
+		Temporary:             channel.Temporary,
+		LobbyID:               channel.LobbyID,
+		RoomOwnerID:           channel.RoomOwnerID,
+		Capacity:              channel.Capacity,
+		TemporaryRoomLobby:    channel.TemporaryRoomLobby,
+		TemporaryRoomTemplate: channel.TemporaryRoomTemplate,
 	}
 }
