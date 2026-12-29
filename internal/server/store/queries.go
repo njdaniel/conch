@@ -625,7 +625,11 @@ func (s *Store) AppendAuditEvent(ctx context.Context, actor, action, subject, de
 // guaranteed to rise with id: id order is the order of writing, created_at is
 // when the thing happened.
 func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, detail string, at time.Time) (AuditEvent, error) {
-	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+		return err
+	})
 	return ev, err
 }
 

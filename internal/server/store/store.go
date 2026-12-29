@@ -1706,6 +1706,10 @@ type Store struct {
 	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
 	// before they acquire a database connection.
 	avatarAttemptSlot chan struct{}
+	// writeTurn is the line this store's writers stand in, and writeTurnWait
+	// the longest any of them waits (write_queue.go).
+	writeTurn     chan struct{}
+	writeTurnWait time.Duration
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1862,7 +1866,7 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	// caches during quiet periods.
 	db.SetConnMaxIdleTime(time.Minute)
 
-	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1), writeTurn: newWriteTurn(), writeTurnWait: writeTurnWait}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err

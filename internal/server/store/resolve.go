@@ -210,7 +210,7 @@ func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs 
 	}
 	// Not cancelled with the request: the renewal is one short write.
 	ctx = context.WithoutCancel(ctx)
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.execWrite(ctx,
 		`UPDATE credentials SET expires_at = ?
 		 WHERE id = ? AND revoked_at IS NULL AND renew_ms = ? AND expires_at = ? AND expires_at > ?
 		   AND NOT EXISTS (SELECT 1 FROM bot_profiles b WHERE b.principal_id = credentials.principal_id AND b.enabled = 0)`,

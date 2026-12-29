@@ -122,7 +122,7 @@ func (s *Store) renewKeptOperatorSignIn(ctx context.Context, credID, principalID
 		  AND auth_generation = (SELECT auth_generation FROM principals WHERE id = credentials.principal_id)`
 	ctx = context.WithoutCancel(ctx)
 	if !audit {
-		_, err := s.db.ExecContext(ctx, update, ms, credID, ms, ms, ms)
+		_, err := s.execWrite(ctx, update, ms, credID, ms, ms, ms)
 		return err
 	}
 	return s.withImmediateTx(ctx, func(tx execer) error {

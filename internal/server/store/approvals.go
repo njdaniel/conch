@@ -173,7 +173,8 @@ type execer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// withImmediateTx runs fn inside BEGIN IMMEDIATE … COMMIT on a dedicated
+// immediateTxInTurn is withImmediateTx for a caller whose turn to write has
+// come (takeWriteTurn). It runs fn inside BEGIN IMMEDIATE … COMMIT on a dedicated
 // connection. IMMEDIATE takes the write lock up front, so concurrent
 // approval-path transactions serialize at begin instead of failing with a
 // busy-snapshot error at their first write — this is what makes the in-tx
@@ -188,7 +189,7 @@ type execer interface {
 // the abandoned transaction: reported as done, never committed. So the
 // transaction is ended on a context that cannot be cancelled, and a connection
 // that cannot be shown to be clean is discarded instead of reused.
-func (s *Store) withImmediateTx(ctx context.Context, fn func(tx execer) error) error {
+func (s *Store) immediateTxInTurn(ctx context.Context, fn func(tx execer) error) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("store: acquire connection: %w", err)
