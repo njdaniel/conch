@@ -42,6 +42,7 @@ export const world = {
   channel: need('CONCH_E2E_CHANNEL'),
   a: { id: Number(need('CONCH_E2E_A_ID')), token: need('CONCH_E2E_A_TOKEN'), tone: Number(need('CONCH_E2E_TONE_A')) },
   c: { id: Number(need('CONCH_E2E_C_ID')), token: need('CONCH_E2E_C_TOKEN'), tone: Number(need('CONCH_E2E_TONE_C')) },
+  d: { id: Number(need('CONCH_E2E_D_ID')), token: need('CONCH_E2E_D_TOKEN'), tone: Number(need('CONCH_E2E_TONE_D')) },
 };
 export type Who = typeof world.a;
 
@@ -133,8 +134,8 @@ export interface OwnerOptions {
   readonly who: Who;
   // Replaces the 30 s ceiling through the same extraArgs path.
   readonly ceilingSecs?: number;
-  // Ask the synthetic sink to report this test tone on stdout.
-  readonly countTone?: number;
+  // Ask the synthetic sink to report these test tones on stdout.
+  readonly countTone?: number | readonly number[];
 }
 
 // Owner is one desktop instance: its own scratch directories (runtime,
@@ -146,7 +147,10 @@ export class Owner {
   readonly children: ReturnType<typeof defaultSpawn>[] = [];
   readonly sockets: Socket[] = [];
   readonly views: NativeVoiceView[] = [];
+  // What arrived from each speaker, before this helper's own volumes.
   readonly heard: (HeardLine & { speaker: string })[] = [];
+  // What this helper played: the mix handed to its sink, volumes applied.
+  readonly played: (HeardLine & { rms: number })[] = [];
   readonly service: VoiceService;
   readonly sup: Supervisor;
   readonly profileId: string;
@@ -174,8 +178,10 @@ export class Owner {
           createInterface({ input: child.stdout }).on('line', (line) => {
             // Native libraries can also write to the helper's stdout.
             if (!line.startsWith('{')) return;
-            const stat = JSON.parse(line) as { event?: string; speakers?: { speaker: string; frames: number; audible_frames: number; dominant_hz: number }[] };
+            const stat = JSON.parse(line) as { event?: string; mix?: { frames: number; audible_frames: number; rms: number; dominant_hz: number }; speakers?: { speaker: string; frames: number; audible_frames: number; dominant_hz: number }[] };
             if (stat.event !== 'stats') return;
+            const { mix } = stat;
+            if (mix !== undefined) this.played.push({ at: Date.now(), frames: mix.frames, audible: mix.audible_frames, hz: mix.dominant_hz, rms: mix.rms });
             for (const s of stat.speakers ?? []) {
               this.heard.push({ at: Date.now(), speaker: s.speaker, frames: s.frames, audible: s.audible_frames, hz: s.dominant_hz });
             }
@@ -211,7 +217,7 @@ export class Owner {
         kept.push(arg);
       }
       const ceiling = o.ceilingSecs === undefined ? [] : [CEILING_ARGS[0] ?? '', String(o.ceilingSecs)];
-      const sink = o.countTone === undefined ? 'count' : `count:${String(o.countTone)}`;
+      const sink = o.countTone === undefined ? 'count' : `count:${[o.countTone].flat().join(',')}`;
       return start({ ...req, extraArgs: [...kept, ...ceiling, '--mic', `tone:${String(o.who.tone)}`, '--sink', sink, '--test-key-device', this.fifo] });
     };
     this.service = new VoiceService({

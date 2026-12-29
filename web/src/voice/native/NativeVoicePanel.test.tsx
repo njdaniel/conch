@@ -558,9 +558,10 @@ describe('NativeVoicePanel', () => {
       expect(roster()).toEqual(['nick', 'Ada']);
     });
 
-    // Issue #3575: the helper plays the voices, and this page sets none of them.
-    it('offers no Mute for me and no volume, which this page cannot set (#3576)', async () => {
-      strip(new Fake(running()), 'general', undefined, 'nick');
+    // An older helper plays everyone as they send. One that can do more is in
+    // NativeVolumes.test.tsx.
+    it('offers no Mute for me and no volume, which a helper before v6 cannot set (#3576)', async () => {
+      strip(new Fake(running({ version: 5 })), 'general', undefined, 'nick');
       await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
       fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       expect(screen.queryByRole('button', { name: /for you$/ })).toBeNull();

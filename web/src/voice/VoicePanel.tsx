@@ -84,7 +84,7 @@ import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import type { SetMuted, SetVolume } from './volumes';
-import { mutedForYou, PersonVolume, volumeWords } from './PersonVolume';
+import { mutedForYou, PersonVolume, volumeWords, VolumeList, type Other } from './PersonVolume';
 import { microphoneCaptured, transmitLabel, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -1688,30 +1688,6 @@ function VolumeTag({ volume }: { readonly volume: number | undefined }) {
   return <Tag text={words} glyph={mutedForYou(volume) ? 'speakerOff' : 'speaker'} />;
 }
 
-// Someone else in the room joined, by name, and whether they share a screen.
-interface Other {
-  readonly principal: number;
-  readonly name: string;
-  readonly sharing: boolean;
-}
-
-// Volumes is a slider for each other person in the room, 0 to 100% in steps
-// of 5%, with Mute for me. They change only how loud this page plays them. A
-// channel list occupant row's menu holds the same (PersonVolume, issue #3365).
-function Volumes({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly Other[] }) {
-  const { state, setVolume, setMuted, volumesNote } = voice;
-  if (others.length === 0) return null;
-  return (
-    <fieldset className="voice-volumes">
-      <legend>Volume of each person</legend>
-      {others.map((o) => (
-        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={state.volumes.get(o.principal)} sharing={o.sharing} onVolume={setVolume} onMute={setMuted} />
-      ))}
-      {volumesNote === null ? null : <p className="hint">{volumesNote}</p>}
-    </fieldset>
-  );
-}
-
 // The tap that lets the browser play the channel. startAudio is called inside
 // the click itself: no await, timer or effect comes before it, or the browser
 // no longer counts it as the gesture.
@@ -2468,7 +2444,7 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed, d
       <MicrophoneChoice voice={voice} />
       <CameraOptions voice={voice} open={open} cameraAllowed={cameraAllowed} />
       <SpeakersChoice voice={voice} />
-      <Volumes voice={voice} others={others} />
+      <VolumeList others={others} volumes={state.volumes} note={voice.volumesNote} onVolume={voice.setVolume} onMute={voice.setMuted} />
       <fieldset className="voice-mode" disabled={state.listenOnly || state.watchOnly}>
         <legend>Microphone</legend>
         <label>

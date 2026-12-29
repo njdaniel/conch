@@ -58,11 +58,14 @@ pub enum DisconnectReason {
 
 /// Something the SDK reported about a joined room.
 pub enum SdkEvent {
-    /// A remote participant's microphone track was subscribed to. `frames` yields its audio
+    /// A remote participant's audio track was subscribed to. `frames` yields its audio
     /// as it arrives, 10 ms at a time, until the track goes away.
     TrackSubscribed {
         /// The participant's identity, which `conchd` sets to `p<principal id>`.
         speaker: String,
+        /// Whether it is anything but the sound of their screen share: a person's volume is
+        /// of their voice, and leaves a share's sound alone (#3576).
+        voice: bool,
         /// The track's id: what [`SdkEvent::TrackUnsubscribed`] will name.
         track: String,
         /// The track's audio.

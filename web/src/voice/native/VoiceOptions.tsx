@@ -99,6 +99,7 @@ export function VoiceOptions({
   binding,
   lockMuted = false,
   idle = null,
+  volumes = null,
   diagnostics = null,
 }: {
   readonly source: NativeVoice;
@@ -109,6 +110,8 @@ export function VoiceOptions({
   readonly binding?: string;
   readonly lockMuted?: boolean;
   readonly idle?: string | null;
+  // How loud each other person is played, where the helper can (issue #3576).
+  readonly volumes?: ReactNode;
   readonly diagnostics?: ReactNode;
 }) {
   const windows = useContext(DesktopOS) === 'win32';
@@ -264,6 +267,7 @@ export function VoiceOptions({
         </>
       )}
       {session && !live && lists !== null ? <p className="hint">Your device selection {nextTime}.</p> : null}
+      {volumes}
       <fieldset className="voice-mode" disabled={busy !== null}>
         <legend>Talk mode</legend>
         <label>
