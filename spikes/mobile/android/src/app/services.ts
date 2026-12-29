@@ -1,7 +1,7 @@
 // The app's singletons, built once: the diagnostics, the API client (which
-// holds the bearer in memory), the voice controller, and the wiring of the
-// lifecycle bridge to the OS. Nothing here persists; with notifications on,
-// the native push module keeps the sign-in (#2866, app/push.ts).
+// holds the bearer in memory), the voice controller, the update notice and the
+// wiring of the lifecycle bridge to the OS. The native modules keep the update
+// preferences (#2955) and, with notifications on, the sign-in (#2866).
 import { AppState } from 'react-native';
 import { Diagnostics } from '../logic/diagnostics';
 import { ApiClient } from './client';
@@ -14,8 +14,10 @@ import { isLocked, nativePort, onNativeEvent, routes } from './native';
 import type { LocalAudioTrack } from 'livekit-client';
 import { cameraStore } from './camera/store';
 import type { AuthSignal, AuthStep } from '../logic/auth';
+import { updateActivity } from '../logic/updateNotice';
 import { push } from './push';
 import { signOutAll } from './notifications';
+import { createUpdateNotice } from './updateNotice';
 
 export const diagnostics = new Diagnostics(200);
 quietSdk(diagnostics);
@@ -78,6 +80,8 @@ export const clock = {
   },
 };
 
+export const updateNotice = createUpdateNotice(clock, (message) => diagnostics.add('info', message));
+
 const peopleSession = new PeopleSession(client, clock);
 
 export const controller = new VoiceController({
@@ -138,12 +142,21 @@ export async function signOut(): Promise<void> {
 }
 
 // The lifecycle bridge (bridge.ts): AppState, and the native lock, audio focus
-// and route events. Installed once; the app never stops listening.
+// and route events. The update notice follows the resulting foreground and
+// media state. Installed once; the app never stops listening.
 let bridged = false;
 export function bridgeLifecycle(): void {
   if (bridged) return;
   bridged = true;
   controller.appState(appStateOf(AppState.currentState ?? 'active'));
+  const syncUpdateActivity = () => {
+    // A voice room stays busy through join and reconnect, covering any media
+    // in the room, including a screen share.
+    const { foreground, busy } = updateActivity(appStateOf(AppState.currentState ?? 'unknown'), controller.lifecycle.reasons, controller.state.phase !== 'idle');
+    updateNotice.activityChanged(foreground, busy);
+  };
+  controller.subscribe(syncUpdateActivity);
+  syncUpdateActivity();
   AppState.addEventListener('change', (state) => {
     diagnostics.add('lifecycle', `app ${state}`);
     controller.appState(appStateOf(state));

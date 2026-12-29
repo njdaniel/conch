@@ -7,7 +7,8 @@ import { pushWords, stateLine } from '../../logic/push';
 import { askPermission, onPushEvent, push } from '../push';
 import { turnOn } from '../notifications';
 import { client } from '../services';
-import { Button, Note, Screen } from './common';
+import { Button, Note } from './common';
+import { ScreenWithUpdates } from './Updates';
 
 export function Notifications(props: { onBack: () => void }) {
   const [state, setState] = useState<string>('off');
@@ -50,7 +51,7 @@ export function Notifications(props: { onBack: () => void }) {
   // tried again or turned off (which deletes what is kept).
   const enabled = state === 'on' || state === 'pending';
   return (
-    <Screen title="Notifications">
+    <ScreenWithUpdates title="Notifications">
       <ScrollView>
         <Note text={pushWords.explain} />
         <Note text={line} kind={state === 'failed' ? 'warn' : 'plain'} />
@@ -60,6 +61,6 @@ export function Notifications(props: { onBack: () => void }) {
         {state === 'off' ? null : <Button label="Turn off notifications" disabled={busy} onPress={() => void off()} />}
         <Button label="Back" onPress={props.onBack} />
       </ScrollView>
-    </Screen>
+    </ScreenWithUpdates>
   );
 }

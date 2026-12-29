@@ -130,6 +130,30 @@ update unless notifications are on: otherwise the preview keeps sign-ins in
 memory. **Settings → Apps → Conch Spike** shows the installed release tag.
 Android refuses downgrades.
 
+## Staying up to date
+
+In builds with the update notice, Conch checks GitHub shortly after startup
+and about every six hours while the app is in the foreground. It asks for
+published Conch releases, including pre-releases, without sending your sign-in,
+server address or device identifier. A failed check shows no notice.
+
+When a newer release is available, the notice waits until your current call,
+voice session or screen share ends. **Open release page** opens that release
+in your browser. **Dismiss** hides it until a still-newer release appears,
+even after restarting the app. You can turn off **Check for updates
+automatically** on the sign-in screen or the channel list. Development builds
+skip the check.
+
+A release published from a compromised GitHub account would be advertised.
+The notice's only action is opening the release page. You download, verify and
+install the APK by hand. [Download and verify](#download-and-verify)
+
+The check is not anonymous: GitHub still sees your phone's IP address, a fixed
+User-Agent and when each check happens, as for any page you open. It goes
+direct, ignoring an HTTP proxy set on your Wi-Fi (so it can never be handed a
+proxy login); a VPN still applies. On a network that allows only proxied
+traffic the check fails quietly and shows nothing.
+
 ## Uninstall
 
 **Settings → Apps → Conch Spike → Uninstall**, or `adb uninstall com.gankbears.conch`.

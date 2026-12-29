@@ -6,7 +6,8 @@ import { ScrollView, Text, TextInput, View } from 'react-native';
 import { client, signedIn } from '../services';
 import { keptIsOther } from '../notifications';
 import { push } from '../push';
-import { Button, Note, Screen, styles } from './common';
+import { Button, Note, styles } from './common';
+import { ScreenWithUpdates, UpdateSetting } from './Updates';
 
 const refusals: Readonly<Record<string, string>> = {
   auth_failed: 'The name or password is not right.',
@@ -82,7 +83,7 @@ export function SignIn(props: { onDone: () => void }) {
   };
 
   return (
-    <Screen title="Sign in">
+    <ScreenWithUpdates title="Sign in">
       <ScrollView keyboardShouldPersistTaps="handled">
         <Text style={styles.label}>Server</Text>
         <TextInput
@@ -114,7 +115,8 @@ export function SignIn(props: { onDone: () => void }) {
         <Button label="Use the link" disabled={busy || server.trim() === '' || link.trim() === ''} onPress={() => void withLink()} />
         <Note text={problem} kind="warn" />
         <Note text="Your sign-in is kept in memory only, and closing the app signs you out, unless you turn on notifications: then this phone keeps it, encrypted, until you sign out." />
+        <UpdateSetting />
       </ScrollView>
-    </Screen>
+    </ScreenWithUpdates>
   );
 }
