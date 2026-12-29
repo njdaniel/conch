@@ -14,13 +14,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/njdaniel/conch/e2e/internal/lkit"
 )
 
 const (
-	// livekitImage is the image e2e/voice pins, by version and by the digest
-	// of the multi-architecture index for it.
-	livekitImage   = "livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3"
-	livekitVersion = "1.13.7"
 	// labelKey is this program's own label, so nothing here can remove a
 	// container e2e/voice (label conch-voice-check) or anyone else started.
 	// Its value is made up per run, so two runs cannot remove each other's.
@@ -92,10 +90,12 @@ type server struct {
 // nothing about its network: the container is on Docker's own bridge instead
 // of the host's network, with no port published, and LiveKit is told to name
 // the relay's address, on localhost, as its own. Signalling goes straight to the
-// container's address. Three settings make the relay the only way for media:
-// LiveKit has one UDP port for it and no TCP port, and is an ICE "lite" agent,
-// which answers the clients' connectivity checks and makes none (its own would
-// reach the clients directly from the bridge). These three differ from
+// container's address. Three settings are there to make the relay the only way
+// for media: LiveKit has one UDP port for it and no TCP port, and is an ICE
+// "lite" agent, which answers the clients' connectivity checks and makes none
+// (its own would reach the clients directly from the bridge). Since 1.14.0 the
+// last one doesn't hold for a client with a single peer connection, and some
+// media goes around the relay (README.md). These three differ from
 // production: what is measured this way says nothing about LiveKit's TCP port,
 // TURN or its range of UDP ports.
 func (r *run) startLiveKit(set settings) (*server, error) {
@@ -157,7 +157,7 @@ room:
 	r.srv = srv
 	args := slices.Concat([]string{"run", "-d", "--name", srv.name, "--label", srv.label}, network,
 		[]string{"-e", "LIVEKIT_KEYS", "-v", cfgPath + ":/etc/livekit.yaml:ro",
-			livekitImage, "--config", "/etc/livekit.yaml", "--node-ip", "127.0.0.1"})
+			lkit.Image, "--config", "/etc/livekit.yaml", "--node-ip", "127.0.0.1"})
 	cmd := exec.CommandContext(stopCtx, "docker", args...) // #nosec G204 -- constant command; args are this program's own
 	cmd.Env = append(os.Environ(), "LIVEKIT_KEYS="+srv.key+": "+srv.secret)
 	raw, err := cmd.CombinedOutput()
