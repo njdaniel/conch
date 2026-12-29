@@ -2032,7 +2032,8 @@ for (const { title, large, manages } of [
   const channel = `${tag}-voice`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
   const me = await member(world, channel, `${tag}-me`, { manages, can_decide: false });
-  const quiet = await member(world, channel, `Jo${tag.slice(-3)}`);
+  // Short, and its own in each of these tests: three digits of the clock alone repeat.
+  const quiet = await member(world, channel, `Jo${large ? (manages ? '3' : '2') : '1'}${tag.slice(-3)}`);
   const publisher = await member(world, channel, `A publisher with a long display name ${tag}`);
   const fourth = await member(world, channel, `${tag}-fourth`);
   secrets.push(me.token, quiet.token, publisher.token, fourth.token);
