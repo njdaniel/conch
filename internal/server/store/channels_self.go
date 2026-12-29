@@ -336,7 +336,7 @@ func (s *Store) ChannelDirectoryForAgent(ctx context.Context, agentID int64) ([]
 // channelDirectoryTx is ChannelDirectory's member view read through q.
 func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]ChannelListing, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting,
+		`SELECT `+channelColumnsOfC+`,
 		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0)
 		 FROM channels c
 		 LEFT JOIN `+liveMembers+` m ON m.channel_id = c.id AND m.principal_id = ?
@@ -373,7 +373,7 @@ func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]Channe
 // are.
 func (s *Store) channelDirectoryAll(ctx context.Context, viewerID int64) ([]ChannelListing, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting,
+		`SELECT `+channelColumnsOfC+`,
 		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0),
 		        (SELECT COUNT(*) FROM `+liveMembers+` n WHERE n.channel_id = c.id),
 		        g.principal_id, p.name, p.kind

@@ -712,29 +712,37 @@ func TestChannelSettings(t *testing.T) {
 		f := newChannelV1Fixture(t)
 		assertErrorBody(t, f.putSettings(t, f.chanA.ID, `{}`), http.StatusBadRequest, "invalid_request")
 	})
-	t.Run("a lobby field is 400 until B3c, and changes nothing", func(t *testing.T) {
+	t.Run("a lobby field is stored", func(t *testing.T) {
 		f := newChannelV1Fixture(t)
 		before := len(f.audit(t))
-		for _, body := range []string{
-			`{"temporary_room_lobby":true}`,
-			`{"temporary_room_template":{}}`,
-			`{"visibility":"private","temporary_room_lobby":true}`,
-		} {
-			rec := f.putSettings(t, f.pubJoined.ID, body)
-			assertErrorBody(t, rec, http.StatusBadRequest, "invalid_request")
-			if !strings.Contains(rec.Body.String(), "does not support temporary_room_lobby") {
-				t.Errorf("%s: body = %s, want it to name the unsupported fields", body, rec.Body)
+		rec := f.putSettings(t, f.pubJoined.ID, `{"temporary_room_lobby":true,"temporary_room_template":{"default_capacity":8}}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mark a lobby = %d %s, want 200", rec.Code, rec.Body)
+		}
+		// An empty template clears it, and the mark stays.
+		for _, tt := range []struct {
+			body     string
+			capacity int64 // 0 for no template
+		}{{`{"posting":"managers"}`, 8}, {`{"temporary_room_template":{}}`, 0}} {
+			if rec := f.putSettings(t, f.pubJoined.ID, tt.body); rec.Code != http.StatusOK {
+				t.Fatalf("%s = %d %s, want 200", tt.body, rec.Code, rec.Body)
+			}
+			ch, err := f.srv.store.ChannelByID(ctx, f.pubJoined.ID)
+			if err != nil || !ch.TemporaryRoomLobby {
+				t.Fatalf("after %s town-square = %+v, %v; want still a lobby", tt.body, ch, err)
+			}
+			if tm := ch.TemporaryRoomTemplate; (tm != nil) != (tt.capacity != 0) || tm != nil && *tm.DefaultCapacity != tt.capacity {
+				t.Errorf("after %s the template = %+v, want capacity %d", tt.body, tm, tt.capacity)
 			}
 		}
-		if ch, err := f.srv.store.ChannelByID(ctx, f.pubJoined.ID); err != nil || ch.Visibility != schema.ChannelPublic {
-			t.Errorf("after the refusals town-square = %+v, %v; want it still public", ch, err)
+		if n := len(f.audit(t)) - before; n != 3 {
+			t.Errorf("three changes wrote %d audit rows, want 3", n)
 		}
-		if n := len(f.audit(t)) - before; n != 0 {
-			t.Errorf("the refusals wrote %d audit rows, want 0", n)
-		}
-		// The control: without the lobby field the same visibility change applies.
-		if rec := f.putSettings(t, f.pubJoined.ID, `{"visibility":"private"}`); rec.Code != http.StatusOK {
-			t.Errorf("the control = %d %s, want 200", rec.Code, rec.Body)
+		// Turning the lobby private in one request with marking it is
+		// refused, and changes nothing.
+		assertErrorBody(t, f.putSettings(t, f.pubOther.ID, `{"visibility":"private","temporary_room_lobby":true}`), http.StatusConflict, schema.ErrorCodeTemporaryRoomNotAllowed)
+		if ch, err := f.srv.store.ChannelByID(ctx, f.pubOther.ID); err != nil || ch.Visibility != schema.ChannelPublic || ch.TemporaryRoomLobby {
+			t.Errorf("after the refusal back-porch = %+v, %v; want it public and no lobby", ch, err)
 		}
 	})
 	t.Run("a private default is 409", func(t *testing.T) {

@@ -22,7 +22,7 @@ import (
 // (mustDeclareRoomPolicy), and TestRouteTable fails any route that neither
 // has one nor is listed there as naming no channel.
 //
-// No room exists before issue #3234, so no refusal here is reachable yet.
+// No code makes a room before issue #3234, so no refusal here is reachable yet.
 
 // roomPolicyKind is a route's decision for a temporary room.
 type roomPolicyKind int
@@ -175,11 +175,12 @@ func mustDeclareRoomPolicy(rt route) {
 	}
 }
 
-// channelIsTemporaryRoom reports whether ch is a temporary room. No channel
-// is one before issue #3234. When the channels table gains its temporary
-// column (issue #3233), this must read it:
-// TestTemporaryRoomColumnIsRead fails until it does.
-func channelIsTemporaryRoom(store.Channel) bool { return false }
+// channelIsTemporaryRoom reports whether ch is a temporary room: the
+// channels table's temporary column (issue #3233), read with the channel. A
+// row whose column cannot be read is an error of that read, which
+// refuseTemporaryRoom answers with a 500 and never with the handler. No code
+// makes a room before issue #3234.
+func channelIsTemporaryRoom(ch store.Channel) bool { return ch.Temporary }
 
 // applyRoomPolicy is rt's handler with its temporary-room decision applied.
 // guard puts it innermost, so a caller the agent decision, the class or the

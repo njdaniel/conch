@@ -158,7 +158,8 @@ Usage:
   conch admin preview [--server <url>] [--json] <member>
   conch admin why [--server <url>] [--json] [--channel <c>] <member|agent> <action>
   conch admin channel create [--server <url>] [--json] <name>
-  conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] <channel>
+  conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] [--lobby on|off] [--room-name <pattern>] [--room-capacity <n>] [--room-access member_visible|invite_only] [--no-room-template] <channel>
+  conch admin temporary-rooms settings [--server <url>] [--json] [--enable|--disable] [--grace <seconds>]
   conch admin principal create [--server <url>] [--json] --kind human|agent <name>
   conch admin principal disable|enable [--server <url>] [--json] <id>
   conch admin principal rename [--server <url>] [--json] <id> <name>

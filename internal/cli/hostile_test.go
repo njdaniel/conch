@@ -212,6 +212,15 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "admin channel settings", ownWords: true, args: func(u, _ string) []string {
 			return []string{"admin", "channel", "settings", "--server", u, "--private", "--default", "off", "general"}
 		}},
+		{key: "admin channel settings", ownWords: true, args: func(u, _ string) []string {
+			return []string{"admin", "channel", "settings", "--server", u, "--lobby", "on", "--room-name", "r", "general"}
+		}},
+		{key: "admin temporary-rooms settings", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"admin", "temporary-rooms", "settings", "--server", u}
+		}},
+		{key: "admin temporary-rooms settings", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"admin", "temporary-rooms", "settings", "--server", u, "--enable"}
+		}},
 		{key: "admin principal voice", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
 			return []string{"admin", "principal", "voice", "--server", u, "9", "off"}
 		}},
@@ -742,8 +751,11 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 		case "POST /v1/channels":
 			write(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile)}})
 		case "PUT /v1/channels/1/settings":
-			write(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelPrivate},
+			write(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelPrivate,
+				TemporaryRoomLobby: true, TemporaryRoomTemplate: &schema.TemporaryRoomTemplateV1{NamePattern: hostile, DefaultAccess: schema.TemporaryRoomAccess(hostile)}},
 				OpenSignupTurnedOff: true, Warnings: []schema.PermissionsWarning{schema.PermissionsWarning(hostile)}})
+		case "GET /v1/temporary-rooms/settings", "PUT /v1/temporary-rooms/settings":
+			write(w, http.StatusOK, schema.TemporaryRoomSettingsV1{Enabled: true, GraceSeconds: 60})
 		case "PUT /v1/principals/9/voice-permission":
 			write(w, http.StatusOK, schema.VoicePermissionResponseV1{PrincipalID: 9, Changed: true})
 		case "GET /v1/hooks":

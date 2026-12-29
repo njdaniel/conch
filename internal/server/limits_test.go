@@ -53,6 +53,15 @@ func TestLimitReadsGoThroughTheirFunction(t *testing.T) {
 		// The lifetime channel cap (#3157): its flag, its default.
 		{ident: "ChannelsPerMember", selector: true, allowed: []string{"limits.go limitCeilings"}},
 		{ident: "DefaultChannelsPerMember", selector: true},
+		// The temporary-room quotas (#3233): their flags, their defaults.
+		{ident: "TemporaryRoomsOwnedPerPerson", selector: true, allowed: []string{"limits.go limitCeilings"}},
+		{ident: "TemporaryRoomCreationsPerHour", selector: true, allowed: []string{"limits.go limitCeilings"}},
+		{ident: "TemporaryRoomsAtOnce", selector: true, allowed: []string{"limits.go limitCeilings"}},
+		{ident: "TemporaryRoomMaxCapacity", selector: true, allowed: []string{"limits.go limitCeilings"}},
+		{ident: "DefaultTemporaryRoomsOwnedPerPerson", selector: true},
+		{ident: "DefaultTemporaryRoomCreationsPerHour", selector: true},
+		{ident: "DefaultTemporaryRoomsAtOnce", selector: true},
+		{ident: "DefaultTemporaryRoomMaxCapacity", selector: true},
 	}
 	storeRules := []rule{
 		{ident: "DefaultPersonalInviteAllowance", allowed: []string{"limits.go *"}},
@@ -63,6 +72,12 @@ func TestLimitReadsGoThroughTheirFunction(t *testing.T) {
 		{ident: "effectiveLimitTx", allowed: []string{"limits.go *"}},
 		{ident: "DefaultChannelsPerMember", allowed: []string{"limits.go *"}},
 		{ident: "channelCapNoCapTx", allowed: []string{"limits.go *"}},
+		{ident: "DefaultTemporaryRoomsOwnedPerPerson", selector: true, allowed: []string{"limits.go limitCompiled"}},
+		{ident: "DefaultTemporaryRoomCreationsPerHour", selector: true, allowed: []string{"limits.go limitCompiled"}},
+		{ident: "DefaultTemporaryRoomsAtOnce", selector: true, allowed: []string{"limits.go limitCompiled"}},
+		{ident: "DefaultTemporaryRoomMaxCapacity", selector: true, allowed: []string{"limits.go limitCompiled"}},
+		{ident: "temporaryRoomCeilingTx", selector: true, allowed: []string{"limits.go temporaryRoomsOwnedPerPersonTx", "limits.go temporaryRoomCreationsPerHourTx",
+			"limits.go temporaryRoomsAtOnceTx", "limits.go temporaryRoomMaxCapacityTx"}},
 	}
 	check := func(dir string, rules []rule, sqlTable bool) {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -311,37 +326,66 @@ func TestPermissionsLimitsWrite(t *testing.T) {
 	assertErrorBody(t, rec, http.StatusBadRequest, "invalid_request")
 }
 
-// The temporary-room limits are valid in the schema but not enforced yet
-// (B3b, #3231): a write naming one is refused, never a 200 that wrote
-// nothing, and a request that also names an enforced limit writes nothing
-// either. A request carries one kind of change, so a cell cannot be mixed in.
-// B3c removes the refusal.
-func TestPermissionsLimitsUnenforcedRefused(t *testing.T) {
-	f := newLimitsFixture(t)
+// The temporary-room limits (issue #3233) are written as any other limit is:
+// the write answers 200 with the new block, a mixed request writes both, a
+// dry run writes nothing, a value above the host's flag is refused for the
+// owner too, and an operator without change_server_settings is refused.
+func TestPermissionsTemporaryRoomLimits(t *testing.T) {
+	f := newInviteFixture(t, Config{InviteAllowance: store.BoundOf(3), TemporaryRoomsOwnedPerPerson: store.BoundOf(3), TemporaryRoomsAtOnce: store.BoundOf(5)})
 	doc := decodeBody[schema.PermissionsResponseV1](t, f.do(t, http.MethodGet, "/v1/permissions", f.rootTok, ""))
-	for _, tt := range []struct {
-		name   string
-		limits string
-		query  string
+	for _, want := range []struct {
+		limit                       schema.PermissionLimit
+		def, effective, hostCeiling int64
 	}{
-		{"only a temporary-room limit", `[{"limit":"temporary_rooms_at_once","value":5}]`, ""},
-		{"a clear of one", `[{"limit":"temporary_room_max_capacity","clear":true}]`, ""},
-		{"mixed with an enforced limit", `[{"limit":"member_link_allowance","value":1},{"limit":"temporary_room_creations_per_hour","value":3}]`, ""},
-		{"dry run, only one", `[{"limit":"temporary_rooms_owned_per_person","value":2}]`, "?dry_run=1"},
-		{"dry run, mixed", `[{"limit":"channels_per_day","value":1},{"limit":"temporary_rooms_owned_per_person","value":2}]`, "?dry_run=1"},
+		{schema.LimitTemporaryRoomsOwnedPerPerson, 1, 1, 3},
+		{schema.LimitTemporaryRoomCreationsPerHour, 6, 6, 6},
+		{schema.LimitTemporaryRoomsAtOnce, 20, 5, 5},
+		{schema.LimitTemporaryRoomMaxCapacity, 25, 25, 25},
+	} {
+		if v := limitOf(t, doc, want.limit); v.Value != nil || !limitIs(v.Default, want.def) || !limitIs(v.Effective, want.effective) || !limitIs(v.Ceiling, want.hostCeiling) {
+			t.Errorf("%s = %+v, want default %d, effective %d, ceiling %d", want.limit, v, want.def, want.effective, want.hostCeiling)
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		changes []schema.PermissionLimitChangeV1
+		dry     bool
+		status  int
+		code    string
+		limit   schema.PermissionLimit
+		value   *int64
+	}{
+		{name: "set one", changes: []schema.PermissionLimitChangeV1{limitSet(schema.LimitTemporaryRoomsOwnedPerPerson, 2)}, status: 200, limit: schema.LimitTemporaryRoomsOwnedPerPerson, value: int64Ptr(2)},
+		{name: "a dry run writes nothing", changes: []schema.PermissionLimitChangeV1{limitSet(schema.LimitTemporaryRoomsOwnedPerPerson, 3)}, dry: true, status: 200, limit: schema.LimitTemporaryRoomsOwnedPerPerson, value: int64Ptr(2)},
+		{name: "above the flag", changes: []schema.PermissionLimitChangeV1{limitSet(schema.LimitTemporaryRoomsOwnedPerPerson, 4)}, status: 409, code: schema.ErrorCodeLimitAboveCeiling, limit: schema.LimitTemporaryRoomsOwnedPerPerson, value: int64Ptr(2)},
+		{name: "mixed with an older limit", changes: []schema.PermissionLimitChangeV1{limitSet(schema.LimitMemberLinkAllowance, 1), limitSet(schema.LimitTemporaryRoomsAtOnce, 0)}, status: 200, limit: schema.LimitTemporaryRoomsAtOnce, value: int64Ptr(0)},
+		{name: "clear", changes: []schema.PermissionLimitChangeV1{limitClear(schema.LimitTemporaryRoomsAtOnce)}, status: 200, limit: schema.LimitTemporaryRoomsAtOnce},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			body := fmt.Sprintf(`{"revision":%d,"limits":%s}`, doc.Revision, tt.limits)
-			rec := f.do(t, http.MethodPut, "/v1/permissions"+tt.query, f.rootTok, body)
-			assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodePermissionsConflict)
-			if !strings.Contains(rec.Body.String(), "does not enforce temporary_room") {
-				t.Errorf("body = %s, want it to name the unenforced limit", rec.Body)
+			now := decodeBody[schema.PermissionsResponseV1](t, f.do(t, http.MethodGet, "/v1/permissions", f.rootTok, ""))
+			body, err := json.Marshal(schema.PutPermissionsRequestV1{Revision: now.Revision, Limits: tt.changes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/v1/permissions"
+			if tt.dry {
+				path += "?dry_run=1"
+			}
+			rec := f.do(t, http.MethodPut, path, f.rootTok, string(body))
+			if rec.Code != tt.status {
+				t.Fatalf("PUT = %d %s, want %d", rec.Code, rec.Body, tt.status)
+			}
+			if tt.code != "" {
+				assertErrorBody(t, rec, tt.status, tt.code)
 			}
 			after := decodeBody[schema.PermissionsResponseV1](t, f.do(t, http.MethodGet, "/v1/permissions", f.rootTok, ""))
-			if !reflect.DeepEqual(after, doc) {
-				t.Errorf("the document changed after a refused write:\nbefore %+v\nafter  %+v", doc, after)
+			if v := limitOf(t, after, tt.limit); !reflect.DeepEqual(v.Value, tt.value) {
+				t.Errorf("%s = %+v, want value %v", tt.limit, v, tt.value)
 			}
 		})
+	}
+	if code, e, _ := f.putLimits(t, f.aliceTok, limitSet(schema.LimitTemporaryRoomsOwnedPerPerson, 0)); code != http.StatusForbidden {
+		t.Errorf("a member's write = %d %+v, want 403", code, e)
 	}
 }
 
