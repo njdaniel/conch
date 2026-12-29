@@ -1053,20 +1053,27 @@ test('P3368 at desktop widths the user panel is at the foot of the sidebar, not 
     await expect(topbar.getByRole('status', { name: 'Status' })).toHaveCount(0);
     await expect(topbar.getByRole('button', { name: 'Members', exact: true })).toBeVisible();
     // At the foot of the sidebar, whole, and not scrolled away with the list.
-    const sb = await sidebar.boundingBox();
-    const pb = await panel.boundingBox();
-    expect(sb, 'the sidebar').not.toBeNull();
-    expect(pb, 'the user panel').not.toBeNull();
-    if (sb !== null && pb !== null) {
-      expect(Math.abs(pb.y + pb.height - (sb.y + sb.height)), `${size}: the panel sits on the sidebar's bottom edge`).toBeLessThanOrEqual(1);
-      expect(pb.x, `${size}: the panel is inside the sidebar`).toBeGreaterThanOrEqual(sb.x - 1);
-      expect(pb.x + pb.width).toBeLessThanOrEqual(sb.x + sb.width + 1);
-    }
+    // Read both boxes together because the voice dock can resize after sign-in.
+    const { bottomGap, leftInset, rightInset } = await sidebar.evaluate((el) => {
+      const userPanel = el.querySelector('.user-panel');
+      if (userPanel === null) throw new Error('No user panel in the sidebar');
+      const sb = el.getBoundingClientRect();
+      const pb = userPanel.getBoundingClientRect();
+      return { bottomGap: Math.abs(pb.bottom - sb.bottom), leftInset: pb.left - sb.left, rightInset: sb.right - pb.right };
+    });
+    expect(bottomGap, `${size}: the panel sits on the sidebar's bottom edge`).toBeLessThanOrEqual(1);
+    expect(leftInset, `${size}: the panel is inside the sidebar`).toBeGreaterThanOrEqual(-1);
+    expect(rightInset, `${size}: the panel is inside the sidebar`).toBeGreaterThanOrEqual(-1);
     await expectUncovered(page, settings, `${size}: Settings`);
-    await sidebar.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    const last = await panel.boundingBox();
+    const scrollMovement = await sidebar.evaluate((el) => {
+      const userPanel = el.querySelector('.user-panel');
+      if (userPanel === null) throw new Error('No user panel in the sidebar');
+      const before = userPanel.getBoundingClientRect().top;
+      el.scrollTop = el.scrollHeight;
+      return Math.abs(userPanel.getBoundingClientRect().top - before);
+    });
     // To a pixel: how far the sidebar scrolls is rounded to a whole one.
-    expect(Math.abs((last?.y ?? NaN) - (pb?.y ?? NaN)), `${size}: the panel stays put as the sidebar scrolls`).toBeLessThanOrEqual(1);
+    expect(scrollMovement, `${size}: the panel stays put as the sidebar scrolls`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with the user panel`);
     await settings.click();
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
@@ -1094,8 +1101,8 @@ test('P3267 at 390×844 a locked permission reason never draws over the sticky S
   const region = drawer.getByRole('region', { name: 'Roles and permissions' });
   await expect(region.getByRole('heading', { name: /^Permissions (in|on) / })).toBeVisible();
   const locked = region.locator('.cell.locked input[type="checkbox"]');
+  await expect(locked.first(), 'the page has locked cells').toBeAttached();
   const count = await locked.count();
-  expect(count, 'the page has locked cells').toBeGreaterThan(0);
   let met = 0;
   for (let i = 0; i < count; i++) {
     const found = await locked.nth(i).evaluate((box) => {

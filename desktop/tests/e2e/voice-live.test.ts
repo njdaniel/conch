@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { VOICE_CONTROL_GATE_SHUT_MS, VOICE_CONTROL_OWNER_LOSS_EXIT_MS, VOICE_CONTROL_STOP_KILL_AFTER_MS } from '../../../web/src/schema/generated.ts';
 import { until } from '../unit/voice-support.ts';
-import { HEAR_MS, RELEASE_TAIL_MS, SETTLE_MS, absentSoon, alive, closeOwners, heard, note, onlyOnce, owner, sleep, waitHeard, world, inRoom, expectSilentFrom, ask } from './support.ts';
+import { HEAR_MS, RELEASE_TAIL_MS, SETTLE_MS, absentSoon, alive, closeOwners, heard, note, onlyOnce, owner, sleep, waitHeard, world, inRoom, expectSilentFrom, ask, stopSecondSession } from './support.ts';
 
 afterEach(closeOwners);
 
@@ -198,7 +198,7 @@ describe('the desktop voice owner with the real conch-voice, LiveKit and a liste
     // The second session is the one participant of A now.
     const mine = (await inRoom()).participants.filter((p) => p.identity === `p${String(world.a.id)}`);
     expect(mine).toHaveLength(1);
-    await ask('DELETE', '/second-session');
+    await stopSecondSession();
   });
 
   it('two owners: A and C with separate runtime directories; stopping one leaves the other connected and untouched', async () => {
