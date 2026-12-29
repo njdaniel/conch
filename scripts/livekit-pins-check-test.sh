@@ -17,6 +17,11 @@ b=$(printf 'b%.0s' $(seq 64))
 image=livekit/livekit-server
 pin="$image:v2.0.1@sha256:$a"
 kit=e2e/internal/lkit/kit.go
+probe=e2e/sdkprobe/server.go
+results=e2e/sdkprobe/README.md
+old="$image:v1.13.7"
+# shellcheck disable=SC2016 # Markdown's backticks
+baseline=$(printf 'The baseline ran on `%s`.' "$old")
 
 # fresh makes $tmp/repo a repository whose pins agree, with old pins where
 # they are allowed.
@@ -30,9 +35,11 @@ fresh() {
     printf 'Run it:\n\n  %s \\\n' "$pin" >docs/manual.md
     # shellcheck disable=SC2016 # Markdown's backticks
     printf 'The image (`%s:v2.0.1@sha256:...`), that is %s:v2.0.1.\n' "$image" "$image" >docs/deploy.md
-    for f in docs/design/old.md docs/reviews/old.md e2e/sdkprobe/server.go CHANGELOG.md; do
+    for f in docs/design/old.md docs/reviews/old.md CHANGELOG.md; do
         printf '%s:v1.0.0@sha256:%s\n' "$image" "$b" >"$f"
     done
+    printf 'const image = "%s"\n' "$pin" >"$probe"
+    printf '%s\n' "$baseline" >"$results"
     git add -A
 }
 
@@ -47,6 +54,22 @@ expect() {
 
 fresh
 expect 0 "every pin is $pin" "pins that agree"
+
+fresh
+printf 'const image = "%s@sha256:%s"\n' "$old" "$b" >"$probe"
+expect 1 "$probe:1: $old@sha256:$b" "the baseline image pinned in probe code"
+
+fresh
+printf 'Run the probe with %s.\n' "$old" >>"$results"
+expect 1 "$results:2: $old" "the baseline image used as a current instruction"
+
+fresh
+printf '%s Use %s:v2.0.0.\n' "$baseline" "$image" >"$results"
+expect 1 "$results:1: $image:v2.0.0" "a stale image on the same line as the baseline"
+
+fresh
+printf '// %s\n' "$baseline" >"$probe"
+expect 1 "$probe:1: $old" "the baseline sentence outside the results"
 
 fresh
 printf "const image = '%s:v2.0.0@sha256:%s';\n" "$image" "$a" >web/e2e/world.ts

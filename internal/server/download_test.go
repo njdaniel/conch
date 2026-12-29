@@ -47,6 +47,8 @@ func TestDownloadDeviceOrder(t *testing.T) {
 	for _, tc := range []struct{ platform, ua, first string }{
 		{"", "Mozilla/5.0 (X11; Linux x86_64)", "linux"},
 		{"", "Mozilla/5.0 (Linux; Android 13)", "android"},
+		{`"Android"`, "Mozilla/5.0 (X11; Linux x86_64)", "android"},
+		{"", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36", "android"},
 		{"", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", "iphone"},
 		{"", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "mac"},
 		{`"Windows"`, "", "windows"},
@@ -62,6 +64,24 @@ func TestDownloadDeviceOrder(t *testing.T) {
 				t.Errorf("first card = %q, want %q", got, tc.first)
 			}
 		})
+	}
+}
+
+func TestDownloadPageAllowsAPlatformChoice(t *testing.T) {
+	srv := newTestServerWithConfig(t, Config{AuthMode: AuthRequired, Version: "v1.2.3"})
+	req := httptest.NewRequest(http.MethodGet, downloadPagePath+"?platform=all", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64)")
+	req.Header.Set("Sec-CH-UA-Platform", `"Linux"`)
+	res := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(res, req)
+	body := res.Body.String()
+	for _, want := range []string{`aria-label="Choose a platform"`, `href="#android-title"`, `href="#linux-title"`, "Download Android APK"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("platform choice is missing %q", want)
+		}
+	}
+	if strings.Contains(body, `class="current"`) || res.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("manual platform choice must have no preferred card and must not be cached")
 	}
 }
 

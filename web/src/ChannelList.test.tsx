@@ -413,6 +413,17 @@ describe('an occupant row\'s menu', () => {
     );
   }
   const people = () => within(screen.getByRole('list', { name: 'In voice in #game-night' }));
+  const confirmation = { name: 'Confirm moderation' };
+  function askToRemoveBob() {
+    fireEvent.click(people().getByRole('button', { name: 'bob' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'bob in voice' })).getByRole('button', { name: 'Remove from voice' }));
+    return within(screen.getByRole('group', confirmation));
+  }
+  function pendingRemovalAnswer() {
+    let resolve!: (answer: api.InviteResult<null>) => void;
+    const promise = new Promise<api.InviteResult<null>>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
 
   it('sets a person\'s volume from their row, and offers no removal to someone who may not moderate', () => {
     const onVolume = vi.fn();
@@ -474,25 +485,79 @@ describe('an occupant row\'s menu', () => {
     }
   });
 
+  it.each([
+    ['the room changes', { channel: 1, moderate: 'general' }],
+    ['the viewer leaves voice', { onVolume: null }],
+    ['moderation rights are lost', { moderate: null }],
+  ] satisfies [string, Partial<SidebarRoom>][])('clears the removal when %s', (_, change) => {
+    const value = room({ moderate: 'game-night', onVolume: vi.fn() });
+    const view = render(<Room value={value} />);
+    askToRemoveBob();
+    const general = screen.getByRole('button', { name: 'general' });
+    general.focus();
+
+    view.rerender(<Room value={{ ...value, ...change }} />);
+    expect(screen.queryByRole('group', confirmation)).toBeNull();
+    expect(document.activeElement).toBe(general);
+    view.rerender(<Room value={value} />);
+    expect(screen.queryByRole('group', confirmation)).toBeNull();
+  });
+
+  it('moves focus from a hidden removal to the channel button', () => {
+    const view = render(<Room value={room({ moderate: 'game-night' })} />);
+    const confirm = askToRemoveBob();
+    expect(document.activeElement).toBe(confirm.getByRole('button', { name: 'Cancel' }));
+
+    view.rerender(<Room value={room()} />);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'game-night' }));
+  });
+
+  it('does not bring back a cleared removal when its answer arrives', async () => {
+    const { promise, resolve } = pendingRemovalAnswer();
+    const moderate = vi.spyOn(api, 'moderate').mockReturnValue(promise);
+    try {
+      const value = room({ moderate: 'game-night' });
+      const view = render(<Room value={value} />);
+      const confirm = askToRemoveBob();
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+
+      view.rerender(<Room value={room({ channel: 1 })} />);
+      expect(screen.queryByRole('group', confirmation)).toBeNull();
+      await act(() => {
+        resolve({ ok: true, value: null });
+        return promise;
+      });
+      view.rerender(<Room value={value} />);
+      expect(screen.queryByRole('group', confirmation)).toBeNull();
+    } finally {
+      moderate.mockRestore();
+    }
+  });
+
   // The confirmation is the channel row's: occupancy dropping the channel for
   // a moment, or the last person going, keeps it and its answer, and its
   // Close then hands focus to the channel's button.
   it('keeps a removal\'s confirmation and answer while the channel is out of occupancy, and closes to the channel', async () => {
-    const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+    const { promise, resolve } = pendingRemovalAnswer();
+    const moderate = vi.spyOn(api, 'moderate').mockReturnValue(promise);
     try {
       const value = room({ moderate: 'game-night' });
       const view = render(<Room value={value} people={[11]} />);
-      fireEvent.click(people().getByRole('button', { name: 'bob' }));
-      fireEvent.click(within(screen.getByRole('group', { name: 'bob in voice' })).getByRole('button', { name: 'Remove from voice' }));
-      view.rerender(<Room value={value} people={null} />);
-      const confirm = within(people().getByRole('group', { name: 'Confirm moderation' }));
+      const confirm = askToRemoveBob();
       fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
-      await act(() => Promise.resolve());
       expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
-      view.rerender(<Room value={value} people={[]} />);
-      expect(within(people().getByRole('group', { name: 'Confirm moderation' })).getByRole('status').textContent).toBe('Removed or already absent/removed.');
-      expect(people().queryAllByRole('button', { name: 'bob' })).toEqual([]);
-      fireEvent.click(within(people().getByRole('group', { name: 'Confirm moderation' })).getByRole('button', { name: 'Close' }));
+      view.rerender(<Room value={value} people={null} />);
+      expect(people().queryByRole('button', { name: 'bob' })).toBeNull();
+      expect(people().getByRole('group', confirmation)).toBeTruthy();
+      await act(() => {
+        resolve({ ok: true, value: null });
+        return promise;
+      });
+      view.rerender(<Room value={{ ...value }} people={[]} />);
+      const answer = within(people().getByRole('group', confirmation));
+      expect(answer.getByRole('status').textContent).toBe('Removed or already absent/removed.');
+      fireEvent.click(answer.getByRole('button', { name: 'Close' }));
       expect(screen.queryByRole('list', { name: 'In voice in #game-night' })).toBeNull();
       expect(document.activeElement?.querySelector('.channel-name')?.textContent).toBe('game-night');
     } finally {
