@@ -7207,6 +7207,19 @@ button.link {
     display: block;
   }
 
+  /* In the browser's Voice options, each share quality choice has a line of
+     its own, so its label does not break around the select before it (#3614). */
+  .voice-about > label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s1) var(--s2);
+  }
+
+  .voice-about > label + label {
+    margin-top: var(--s1);
+  }
+
   /* Each group's first tooltip opens inward from the left edge. */
   .voice:not(.strip) :is(.voice-media-controls, .voice-end-controls) > :first-child .voice-tooltip {
     left: 0;
@@ -11065,6 +11078,29 @@ button.reaction-chip[aria-disabled="true"] {
   display: inline-flex;
   align-items: center;
   gap: var(--s2);
+}
+
+/* On a phone-width window a quality choice is no wider than the notes
+   (#3614). Its label is one line, and the select gives way: shortened to
+   10rem, and past that on a line of its own under the label. The open list
+   shows each choice whole. */
+@media (max-width: 699px) {
+  .share-quality {
+    flex-wrap: wrap;
+    max-width: 100%;
+    row-gap: var(--s1);
+  }
+
+  .share-quality > .label {
+    white-space: nowrap;
+  }
+
+  .share-quality > select {
+    flex: 1 1 10rem;
+    min-width: 0;
+    max-width: max-content;
+    text-overflow: ellipsis;
+  }
 }
 
 /* Keep the caution outside the dock's scroll clip. ShareQualityCaution
