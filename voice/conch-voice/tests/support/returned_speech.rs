@@ -136,6 +136,7 @@ async fn replay(
         mic: Some(Box::new(RingMic(ring.clone()))),
         mic_present: Some(true),
         mic_gap: None,
+        mic_steady: None,
         pace: Pace::new(Pacing::Ring),
         feed: Some(record.clone()),
         commands,
