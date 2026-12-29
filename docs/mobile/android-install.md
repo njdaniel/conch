@@ -58,7 +58,9 @@ your phone.
 3. Google Play Protect may say the app is from an unknown developer or offer
    to scan it. Scanning is fine; install only an APK you verified.
 4. Open **Conch Spike** (the preview's name on the phone), type your server's `https://` address, and sign in with
-   your name and password, or paste a one-use sign-in link.
+   your name and password, or paste a one-use sign-in link. An operator
+   account that needs a code from an authenticator app can't sign in here yet:
+   use the browser.
 
 With USB debugging on, `adb install -r conch-android-<tag>.apk` does the
 same from a computer.
