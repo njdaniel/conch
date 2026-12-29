@@ -181,6 +181,12 @@ async function openChat(onRender?: (view: ReturnType<typeof render>) => void, st
   return socket;
 }
 
+// The net cannot be chosen before the list of nets has arrived: a change to an
+// option the To: list does not have yet is lost (issue #3595).
+async function netOffered() {
+  await screen.findByText('net alpha', { selector: 'option' });
+}
+
 function choose(...files: File[]) {
   fireEvent.change(screen.getByLabelText('Choose files'), { target: { files } });
 }
@@ -307,6 +313,7 @@ describe('Composer and App attachment sending', () => {
     choose(image('ready.png'), image('large.png'));
     await screen.findByText('large.png');
     fireEvent.click(screen.getByRole('button', { name: 'Mark large.png as spoiler' }));
+    await netOffered();
     fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
     await screen.findByLabelText('Message net alpha');
     fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'channel' } });
@@ -367,6 +374,7 @@ describe('Composer and App attachment sending', () => {
     fireEvent.click(screen.getByRole('button', { name: 'general' }));
     await screen.findByText('private.png');
     expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').value).toBe('general words');
+    await netOffered();
     fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
     await screen.findByLabelText('Message net alpha');
     expect(screen.queryByText('private.png')).toBeNull();
@@ -383,6 +391,7 @@ describe('Composer and App attachment sending', () => {
     clickSend();
     await screen.findByRole('progressbar');
     expect(screen.getByLabelText<HTMLSelectElement>('To:').disabled).toBe(true);
+    await netOffered();
     fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
     await act(async () => { finish(); await Promise.resolve(); });
     await screen.findByText('Sent');
@@ -543,6 +552,7 @@ describe('Composer and App attachment sending', () => {
       }
       return real(input, init);
     });
+    await netOffered();
     fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
     await screen.findByLabelText('Message net alpha');
     choose(image('kept.png'));
@@ -560,7 +570,9 @@ describe('Composer and App attachment sending', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use credential' }));
     await screen.findByRole('log', { name: 'Messages' });
     await screen.findByText('caption kept');
-    expect(screen.getByRole('log', { name: 'Messages' }).textContent).toContain('→ net alpha');
+    // The nets are read again after signing in, and until they arrive the row
+    // says "net #5".
+    await waitFor(() => { expect(screen.getByRole('log', { name: 'Messages' }).textContent).toContain('→ net alpha'); });
     expect(screen.getByText(/^Not confirmed/)).toBeDefined();
     expect(server.posts).toHaveLength(1);
     expect(server.uploads).toHaveLength(1);

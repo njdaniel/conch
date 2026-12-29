@@ -429,14 +429,17 @@ describe('rendering', () => {
     await openChat();
     await screen.findByText('named');
     const log = screen.getByRole('log');
+    // The names of the net and the authors can arrive after the messages.
+    await waitFor(() => {
+      expect(lines()).toEqual([
+        `${clock(at)} <b>mallory</b>: named`,
+        `→ net <i>red</i> ${clock(at)} bot [agent]: to a net`,
+        `→ whisper to 2 ${clock(at)} bot [agent]: quiet`,
+        `→ net #9 ${clock(at)} bot [agent]: lost net`,
+      ]);
+    });
     expect(log.querySelector('b')).toBeNull();
     expect(log.querySelector('i')).toBeNull();
-    expect(lines()).toEqual([
-      `${clock(at)} <b>mallory</b>: named`,
-      `→ net <i>red</i> ${clock(at)} bot [agent]: to a net`,
-      `→ whisper to 2 ${clock(at)} bot [agent]: quiet`,
-      `→ net #9 ${clock(at)} bot [agent]: lost net`,
-    ]);
   });
 
   it('renders an approval message as a card with no controls', async () => {
