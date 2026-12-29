@@ -4,6 +4,8 @@
 // How far ahead of real time the feed keeps the pipe, in samples (50 ms).
 const microphoneLeadSamples = 2_400;
 export const microphoneChunkSamples = 480;
+export const microphoneHz = 440;
+export const microphoneToneThreshold = 0.05;
 const sampleRate = 48_000;
 
 // Where the feed stands after a possible stall. Chunks whose time has already

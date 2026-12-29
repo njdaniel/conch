@@ -374,6 +374,7 @@ impl Transport for LiveKit {
         let mut options = RoomOptions::default();
         // Nothing is subscribed to unless `Subscription` wants it (`offer`).
         options.auto_subscribe = false;
+        crate::signalling::install();
         // The token's one use. The SDK keeps its own copy for as long as the room lives.
         let (room, events) = Room::connect(url, token.expose(), options)
             .await
@@ -679,7 +680,8 @@ impl RoomHandle for LiveKitRoom {
 
     async fn close(self) {
         // Closing a room that is already closed is an error the SDK reports and nobody
-        // needs: either way the room is left.
+        // needs: either way the room is left. It returns once Leave has arrived
+        // (`signalling`).
         let _ = self.room.close().await;
     }
 }
