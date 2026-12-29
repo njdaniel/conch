@@ -59,6 +59,18 @@ test('playback calibration detects a full leak of a weak returned tone', () => {
     .toBeLessThan(maxReturnedToneFraction);
 });
 
+test('a loud call tone with a quiet stretch fails the playback floor', () => {
+  const continuous = mix(0.2, 0.6, 0);
+  const interrupted = continuous.slice();
+  const withoutCall = mix(0.2, 0, 0);
+  interrupted.set(withoutCall.subarray(4_096, 12_288), 4_096);
+
+  const reading = toneAmplitudes(interrupted);
+  expect(toneAmplitudes(continuous).quietestMic).toBeGreaterThan(0.5);
+  expect(reading.levels.mic).toBeGreaterThan(0.1);
+  expect(reading.quietestMic).toBeLessThan(0.002);
+});
+
 // The speakers of #3442: both applications at full level throughout, and one
 // 256-frame quantum lost in the middle of the window.
 function applications(sample: (i: number) => { readonly at: number; readonly on: boolean }): Float32Array {
