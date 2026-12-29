@@ -21,9 +21,9 @@
 //!   hands it the mix of the captures and nothing else.
 //! - **The SDK's `LocalTrackUnpublished` is always this client's own doing** (livekit 0.9.4
 //!   sends it only from its own `unpublish_track`: a stop, `close`, a full reconnect's
-//!   republish). It is not passed on. The server taking a share's grant back is seen only as
-//!   a change of this participant's permission, which is passed on as
-//!   [`SdkEvent::PermissionChanged`], with whether that permission allows the share.
+//!   republish). It is not passed on. The server taking a share's grant back, or the
+//!   microphone's, is seen only as a change of this participant's permission, which is passed
+//!   on as [`SdkEvent::PermissionChanged`], with whether that permission allows each of them.
 //! - **Every text the SDK produces is scrubbed, put on one line and cut to a length before
 //!   it leaves this file** (`secrets.rs`): an error's message may hold an address or a
 //!   header on a path nobody measured, and when a join is refused it quotes the answer,
@@ -329,18 +329,20 @@ struct Published {
     share: ShareCells,
 }
 
-/// The protocol's wire value of `TrackSource::SCREEN_SHARE_AUDIO` (livekit-protocol 0.8.0,
-/// which the SDK does not re-export by name).
+/// The protocol's wire value of `TrackSource::MICROPHONE` (livekit-protocol 0.8.0, which the
+/// SDK does not re-export by name).
+const MICROPHONE: i32 = 2;
+/// As [`MICROPHONE`], of `TrackSource::SCREEN_SHARE_AUDIO`.
 const SCREEN_SHARE_AUDIO: i32 = 4;
 
 /// Whether a participant with this permission (`can_publish`, `can_publish_sources`) may
-/// publish a share's sound. An empty source list with `can_publish` means every source. No
+/// publish `source`. An empty source list with `can_publish` means every source. No
 /// permission known: allowed here, and the server decides when the track is published.
-fn share_allowed(permission: Option<(bool, &[i32])>) -> bool {
+fn may_publish(permission: Option<(bool, &[i32])>, source: i32) -> bool {
     match permission {
         None => true,
         Some((can_publish, sources)) => {
-            can_publish && (sources.is_empty() || sources.contains(&SCREEN_SHARE_AUDIO))
+            can_publish && (sources.is_empty() || sources.contains(&source))
         }
     }
 }
@@ -638,17 +640,20 @@ async fn pump(
                     .unwrap_or_else(PoisonError::into_inner) = Some(republished);
                 SdkEvent::Republished
             }
-            // This participant's own permission: the share's grant may have been taken back.
+            // This participant's own permission: the microphone's or the share's grant may
+            // have been taken back, or given.
             RoomEvent::ParticipantPermissionChanged {
                 participant: Participant::Local(_),
                 permission,
-            } => SdkEvent::PermissionChanged {
-                allowed: share_allowed(
-                    permission
-                        .as_ref()
-                        .map(|held| (held.can_publish, held.can_publish_sources.as_slice())),
-                ),
-            },
+            } => {
+                let held = permission
+                    .as_ref()
+                    .map(|held| (held.can_publish, held.can_publish_sources.as_slice()));
+                SdkEvent::PermissionChanged {
+                    microphone: may_publish(held, MICROPHONE),
+                    share_audio: may_publish(held, SCREEN_SHARE_AUDIO),
+                }
+            }
             RoomEvent::Disconnected { reason: why } => SdkEvent::Disconnected(reason(why)),
             // Nothing else changes what this client does. A refreshed token in particular
             // is the SDK's own business: it is not kept, used or shown here.
@@ -756,45 +761,48 @@ impl RoomHandle for LiveKitRoom {
         }
     }
 
-    async fn publish_microphone(&self) -> Result<(LiveKitTrack, LiveKitFeed), SdkError> {
-        // The SDK's audio processing is off: a frame is sent as the gate passed it.
-        let source = NativeAudioSource::new(
-            AudioSourceOptions::default(),
-            SAMPLE_RATE,
-            1,
-            SOURCE_QUEUE_MS,
-        );
-        let track = LocalAudioTrack::create_audio_track(
-            "microphone",
-            RtcAudioSource::Native(source.clone()),
-        );
-        let options = TrackPublishOptions {
-            source: TrackSource::Microphone,
-            ..Default::default()
-        };
-        let published = self
-            .room
-            .local_participant()
-            .publish_track(LocalTrack::Audio(track.clone()), options)
-            .await
-            .map_err(|error| {
-                scrubbed(&self.scrubber, "could not publish the microphone", &error)
-            })?;
-        *self
-            .publication
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(published);
-        let track = LiveKitTrack {
-            track,
-            publication: Arc::clone(&self.publication),
-        };
-        let feed = LiveKitFeed {
-            source,
-            samples: vec![0; FRAME_LEN],
-            scrubber: Arc::clone(&self.scrubber),
-            failed: false,
-        };
-        Ok((track, feed))
+    fn publish_microphone(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(LiveKitTrack, LiveKitFeed), SdkError>> + Send + 'static
+    {
+        let room = Arc::clone(&self.room);
+        let publication = Arc::clone(&self.publication);
+        let scrubber = Arc::clone(&self.scrubber);
+        async move {
+            // The SDK's audio processing is off: a frame is sent as the gate passed it.
+            let source = NativeAudioSource::new(
+                AudioSourceOptions::default(),
+                SAMPLE_RATE,
+                1,
+                SOURCE_QUEUE_MS,
+            );
+            let track = LocalAudioTrack::create_audio_track(
+                "microphone",
+                RtcAudioSource::Native(source.clone()),
+            );
+            let options = TrackPublishOptions {
+                source: TrackSource::Microphone,
+                ..Default::default()
+            };
+            let published = room
+                .local_participant()
+                .publish_track(LocalTrack::Audio(track.clone()), options)
+                .await
+                .map_err(|error| scrubbed(&scrubber, "could not publish the microphone", &error))?;
+            *publication.lock().unwrap_or_else(PoisonError::into_inner) = Some(published);
+            let track = LiveKitTrack {
+                room: Arc::downgrade(&room),
+                track,
+                publication,
+            };
+            let feed = LiveKitFeed {
+                source,
+                samples: vec![0; FRAME_LEN],
+                scrubber,
+                failed: false,
+            };
+            Ok((track, feed))
+        }
     }
 
     fn is_connected(&self) -> bool {
@@ -817,19 +825,19 @@ impl RoomHandle for LiveKitRoom {
 /// The published microphone track.
 #[derive(Clone)]
 pub struct LiveKitTrack {
+    /// The room it is published in, which the track does not keep.
+    room: Weak<Room>,
     track: LocalAudioTrack,
     publication: Publication,
 }
 
 impl LiveKitTrack {
-    fn with_publication(&self, act: impl FnOnce(&LocalTrackPublication)) {
+    fn with_publication<T>(&self, act: impl FnOnce(&LocalTrackPublication) -> T) -> Option<T> {
         let publication = self
             .publication
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(publication) = publication.as_ref() {
-            act(publication);
-        }
+        publication.as_ref().map(act)
     }
 }
 
@@ -844,6 +852,36 @@ impl MicTrack for LiveKitTrack {
 
     fn disable(&self) {
         self.track.disable();
+    }
+
+    fn is_published(&self) -> bool {
+        let Some(room) = self.room.upgrade() else {
+            return false;
+        };
+        self.with_publication(LocalTrackPublication::sid)
+            .is_some_and(|sid| {
+                room.local_participant()
+                    .track_publications()
+                    .contains_key(&sid)
+            })
+    }
+
+    fn unpublish(self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let sid = self.with_publication(LocalTrackPublication::sid);
+        let room = self.room.upgrade();
+        async move {
+            let (Some(sid), Some(room)) = (sid, room) else {
+                return;
+            };
+            // As for a share's track, below: off this client before anything can fail, and
+            // not found is a track already gone.
+            match room.local_participant().unpublish_track(&sid).await {
+                Ok(_) | Err(livekit::RoomError::Internal(_)) => {}
+                Err(_) => log::warn!(
+                    "the media server may still hold the microphone's old track; it was muted"
+                ),
+            }
+        }
     }
 }
 
@@ -939,10 +977,11 @@ impl ShareAudioTrack for LiveKitShareTrack {
 
     fn is_allowed(&self) -> bool {
         let permission = self.room.local_participant().permission();
-        share_allowed(
+        may_publish(
             permission
                 .as_ref()
                 .map(|held| (held.can_publish, held.can_publish_sources.as_slice())),
+            SCREEN_SHARE_AUDIO,
         )
     }
 
@@ -1436,6 +1475,7 @@ mod tests {
         let track =
             LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source));
         let ours = LiveKitTrack {
+            room: Weak::new(),
             track: track.clone(),
             // Not published: there is no room. Muting therefore does nothing here, and is
             // not what this test is about.
@@ -1603,7 +1643,7 @@ mod tests {
     #[test]
     fn the_share_is_allowed_by_the_permission_to_publish_its_source() {
         let camera = 1;
-        let microphone = 2;
+        let microphone = MICROPHONE;
         let screen = 3;
         for (permission, allowed) in [
             (None, true),
@@ -1614,8 +1654,41 @@ mod tests {
             (Some((false, &[][..])), false),
             (Some((false, &[SCREEN_SHARE_AUDIO][..])), false),
         ] {
-            assert_eq!(share_allowed(permission), allowed, "{permission:?}");
+            assert_eq!(
+                may_publish(permission, SCREEN_SHARE_AUDIO),
+                allowed,
+                "{permission:?}"
+            );
         }
+    }
+
+    /// The microphone's permission is judged by the same rule, by its own source: what the
+    /// permission says of the share's sound, a screen or a camera changes nothing for it.
+    #[test]
+    fn the_microphone_is_allowed_by_the_permission_to_publish_its_source() {
+        let camera = 1;
+        let screen = 3;
+        let share = [screen, SCREEN_SHARE_AUDIO];
+        let both = [MICROPHONE, screen, SCREEN_SHARE_AUDIO];
+        for (can_publish, sources, allowed) in [
+            (true, &[][..], true),
+            (true, &[MICROPHONE][..], true),
+            (true, &share[..], false),
+            (true, &both[..], true),
+            (true, &[camera, MICROPHONE][..], true),
+            (true, &[camera][..], false),
+            (false, &[][..], false),
+            (false, &[MICROPHONE][..], false),
+            (false, &share[..], false),
+            (false, &both[..], false),
+        ] {
+            assert_eq!(
+                may_publish(Some((can_publish, sources)), MICROPHONE),
+                allowed,
+                "can_publish {can_publish}, sources {sources:?}"
+            );
+        }
+        assert!(may_publish(None, MICROPHONE), "left to the server");
     }
 
     /// A republish is followed into the cell of the track whose publication had the id

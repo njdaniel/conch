@@ -19,8 +19,11 @@
 // join order, with the viewer last, and streams keep claim-start order; nothing
 // reorders while someone speaks: the speaking person's tile gets a ring and the
 // word "speaking", and focus stays where it was. Tiles show a mute or deafen
-// icon while either control is on, alongside activity the poller still sees. The
-// grid is gridOf's. Camera
+// icon while either control is on, alongside activity the poller still sees.
+// Someone else's tile has Mute for me (issue #3575) on its bottom right corner,
+// in its controls once enlarged, and none when compact; muted, it says "muted
+// by you" beside their name with a crossed speaker, never the crossed
+// microphone of their own mute. The grid is gridOf's. Camera
 // video is muted, plays inline and starts by itself: a camera has no sound. The
 // person's own tile is mirrored, by a class, and "Hide self-view" hides that
 // tile alone.
@@ -62,11 +65,15 @@ import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
 import { fullscreenVideo } from './fullscreen';
+import { AgentVoiceMark } from '../Identity';
+import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, sharingLabel } from './LiveBadge';
+import { mutedByYou, mutedForYou, muteName, muteWords } from './PersonVolume';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import { VoiceStatus } from './VoiceStatus';
+import type { SetMuted } from './volumes';
 
 // How many tiles this view draws: camera and stream tiles share the grid cap,
 // which matches the room's camera cap (voiceCameraCap,
@@ -90,6 +97,8 @@ export interface Tile {
   readonly silence?: Silence;
   readonly transmitting?: boolean;
   readonly kind?: 'person' | 'share';
+  // What conchd's record says the person is, which marks an agent (#3245).
+  readonly principalKind?: PrincipalKind | null;
   readonly watched?: boolean;
   readonly startedAt?: string;
   readonly render?: (focus: (() => void) | undefined, compact: boolean, onExpand: (() => void) | undefined, showCompactPublisher: boolean) => ReactElement;
@@ -166,7 +175,7 @@ function changed(before: Cameras, now: Cameras): string {
 // main area and strip (design §7.4, §7.7). Its
 // docked compact layout is an in-memory choice, changed only by its button;
 // neither navigation nor a camera or speaker changes it (issue #1498, O8).
-export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
+export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, onMute, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
   readonly client: VoiceClient;
   readonly state: VoiceState;
   readonly tiles: readonly Tile[];
@@ -181,6 +190,8 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   readonly viewed?: string | null;
   readonly onOpen?: (name: string) => void;
   readonly nameOf?: (principal: number) => string;
+  // Mutes someone for the viewer; without it no tile offers to.
+  readonly onMute?: SetMuted;
   readonly hideNonVideo?: boolean;
   readonly onHideNonVideo?: () => void;
   // Keep the last camera-off announcement when filtering closed the view.
@@ -363,13 +374,13 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   // Where focus goes when the tile it was in went: Hide video; without video
   // asked for, which has none, the first control left on the stage (a
   // stream's Watch, say); with none, the view itself. Never the page's body.
-  const fallback = (): HTMLElement | null => hideButton.current ?? view.current?.querySelector<HTMLElement>('ul button') ?? view.current;
+  const fallback = (): HTMLElement | null => hideButton.current ?? view.current?.querySelector<HTMLElement>('ul button:not(.call-mute)') ?? view.current;
   // What is left of a tile that lost its place or its player: its enlarge or
   // focus button, else its first control (a still card's Watch), else the
-  // fallback.
+  // fallback. Never Mute for me: a press meant for the view would mute someone.
   const landing = (key: string): HTMLElement | null => {
     const item = items.current.get(key);
-    return item?.querySelector<HTMLElement>('button.call-enlarge') ?? item?.querySelector<HTMLElement>('button') ?? fallback();
+    return item?.querySelector<HTMLElement>('button.call-enlarge') ?? item?.querySelector<HTMLElement>('button:not(.call-mute)') ?? fallback();
   };
 
   // Focusing a watched stream selects it, for the stage and its layer left to
@@ -578,7 +589,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
             client.switchStream(Number(e.target.value));
           }}>
             {liveStreams?.has(focusedStream.principal) === false ? <option value={focusedStream.principal} disabled>{focusedStream.name} (reconnecting)</option> : null}
-            {switchable.map((t) => <option key={t.principal} value={t.principal}>{t.name}</option>)}
+            {switchable.map((t) => <option key={t.principal} value={t.principal}>{t.principalKind === 'agent' ? `${t.name} [agent]` : t.name}</option>)}
           </select>
         </label>
       ) : null}
@@ -607,6 +618,8 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
                   arrived={t.me || state.cameraTracks.has(t.principal)}
                   silence={silence}
                   speaking={speaking}
+                  muted={!t.me && mutedForYou(state.volumes.get(t.principal))}
+                  onMute={t.me ? undefined : onMute}
                   main={isMain}
                   compact={compact}
                   frameRef={isMain ? mainFrame : null}
@@ -629,13 +642,16 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
 // this view is open), or their initial and "Camera off". The same element
 // whether the tile is in the grid, enlarged or in the strip, so its video is
 // never started again by a change of place, nor taken out of picture-in-picture.
-function TileView({ client, tile, sharing, arrived, silence, speaking, main, compact, frameRef, onEnlarge, buttonRef }: {
+function TileView({ client, tile, sharing, arrived, silence, speaking, muted, onMute, main, compact, frameRef, onEnlarge, buttonRef }: {
   readonly client: VoiceClient;
   readonly tile: Tile;
   readonly sharing: boolean;
   readonly arrived: boolean;
   readonly silence: Silence | undefined;
   readonly speaking: boolean;
+  // Whether the viewer muted them, and how to change it.
+  readonly muted: boolean;
+  readonly onMute: SetMuted | undefined;
   readonly main: boolean;
   readonly compact: boolean;
   readonly frameRef: RefObject<HTMLElement | null> | null;
@@ -705,15 +721,24 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, main, com
     if (frameRef !== null) frameRef.current = el;
   };
   const name = main ? enlargedWords(tile) : tile.name;
+  const states = [...(sharing ? [sharingLabel] : []), ...(muted ? [mutedByYou] : [])];
+  const mute = onMute === undefined || compact ? null : (
+    <button type="button" className={main ? undefined : 'call-mute'} aria-label={muteName(tile.name, muted)} title={main ? undefined : muteWords(muted)} onClick={() => { onMute(principal, !muted); }}>
+      <Glyph name={muted ? 'speakerOff' : 'speaker'} />
+      {main ? <span className="label">{muteWords(muted)}</span> : null}
+    </button>
+  );
 
   return (
     <>
-      <figure ref={setFrame} className={on ? 'call-frame' : 'call-frame off'} tabIndex={main ? -1 : undefined} aria-label={sharing ? `${name}, ${sharingLabel}` : main ? name : undefined}>
+      <figure ref={setFrame} className={on ? 'call-frame' : 'call-frame off'} tabIndex={main ? -1 : undefined} aria-label={states.length > 0 ? [name, ...states].join(', ') : main ? name : undefined}>
         {on ? <video ref={video} className={me ? 'mirrored' : undefined} aria-label={me ? 'Your camera' : `${tile.name}'s camera`} muted playsInline autoPlay /> : <CameraOff principal={me ? 0 : principal} name={tile.name} />}
         {on && !arrived ? <p className="hint call-waiting">Waiting for the picture</p> : null}
         <figcaption className={sharing ? 'call-name live-name' : 'call-name'}>
           <span className="call-person-name">{tile.name}</span>
           {sharing ? <LiveBadge named /> : null}
+          <AgentVoiceMark kind={tile.principalKind} />
+          {muted ? <span className="call-muted" title="Muted by you"><Glyph name="speakerOff" /><span className="words">{mutedByYou}</span></span> : null}
         </figcaption>
         {speaking ? <span className="call-speaking">speaking</span> : null}
         {silence === undefined ? null : <VoiceSilence silence={silence} />}
@@ -721,8 +746,9 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, main, com
         {/* After the enlarge button, which covers the tile, so it is drawn
             over it and comes after it by Tab. */}
         {main ? null : popOut('call-pip', 'vh')}
+        {main ? null : mute}
       </figure>
-      {main ? <div className="call-tile-controls"><button ref={fullButton} type="button" onClick={fullscreen}><Glyph name="fullscreen" /><span className="label">Full screen</span></button>{popOut(undefined, 'label')}</div> : null}
+      {main ? <div className="call-tile-controls"><button ref={fullButton} type="button" onClick={fullscreen}><Glyph name="fullscreen" /><span className="label">Full screen</span></button>{popOut(undefined, 'label')}{mute}</div> : null}
       {pip.failed && on && !me ? <p role="status" className="hint">Picture-in-picture could not open. Try again when the picture is playing.</p> : null}
     </>
   );

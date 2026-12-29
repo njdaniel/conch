@@ -65,6 +65,8 @@
 # units. sqlite3 is a host prerequisite and jq parses the test's deployment
 # records. The test fails if either is missing. shellcheck and systemd-analyze
 # are skipped with a line when absent, and are a failure when CI is set.
+# When it fails it prints the end of each stand-in instance's own output, with
+# links, tokens and keys removed, and says so when an instance's port was taken.
 # The ls calls name files this test made; "A && B || fail" is the test idiom.
 # shellcheck disable=SC2012,SC2015
 set -euo pipefail
@@ -74,14 +76,24 @@ deploy=$PWD/ops/deploy
 
 ./scripts/conch-staging-test.sh
 
-fail() { echo "deploy-scripts-test: FAIL: $*" >&2; exit 1; }
+# What a failure prints goes to a CI log that others read. redact_links drops
+# setup links and conch_ tokens, which add-instance's output holds. redact also
+# drops anything else shaped like a key or a secret, for an instance's log.
+redact_links() {
+    sed -E -e 's@(#/[A-Za-z0-9_-]+/)[^[:space:]"]+@\1[redacted]@g' -e 's/conch_[A-Za-z0-9_-]{8,}/[redacted]/g'
+}
+redact() {
+    redact_links | sed -E -e 's/((_key|secret|token|password)[a-z_]*"?[=:] *)[^[:space:]]+/\1[redacted]/gI' \
+        -e 's@[A-Za-z0-9+/]{43}=@[redacted]@g' -e 's/[A-Za-z0-9_+=-]{32,}/[redacted]/g'
+}
+fail() { printf 'deploy-scripts-test: FAIL: %s\n' "$*" | redact_links >&2; exit 1; }
 ok() { echo "deploy-scripts-test: ok: $*"; }
 skip() {
     if [ -n "${CI:-}" ]; then fail "$1 is not installed (CI is set, so this is not a skip)"; fi
     echo "deploy-scripts-test: skipped: $1 is not installed"
 }
 
-for tool in sqlite3 curl tar sha256sum script setsid ssh-keygen jq; do
+for tool in sqlite3 curl tar sha256sum script setsid ssh-keygen jq ss; do
     command -v "$tool" >/dev/null || fail "$tool is required"
 done
 
@@ -91,7 +103,8 @@ case "$work" in *[[:space:]*?[]*) fail "the test's work directory must be a plai
 pids=()
 # shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 cleanup() {
-    local p
+    local status=$? p
+    [ "$status" -eq 0 ] || report_instances >&2 || true
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     for p in "$work"/pids/*; do
         [ -f "$p" ] || continue
@@ -100,6 +113,25 @@ cleanup() {
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
+
+# report_instances: for each instance the stand-in systemctl started, the most
+# recently started last: its port, what the stand-in noted, and the end of the
+# instance's own output. An undone add-instance removes the env file, so the
+# port is the one the stand-in wrote down.
+report_instances() {
+    local inst port
+    [ -f "$work/started" ] || return 0
+    echo "deploy-scripts-test: the instances the stand-in systemctl started:"
+    while read -r inst port; do
+        echo "--- conchd@$inst on port $port"
+        if grep -q "127\.0\.0\.1:$port: bind: address already in use" "$work/$inst.log" 2>/dev/null; then
+            echo "PORT TAKEN: conchd@$inst could not bind port $port, something else held it"
+        fi
+        { tail -n 12 "$work/$inst.notes" || true; } 2>/dev/null | redact
+        echo "last lines of its output:"
+        { tail -n 20 "$work/$inst.log" || true; } 2>/dev/null | redact
+    done < <(tac "$work/started" | awk '!seen[$1]++' | tac)
+}
 
 # --- static checks ---------------------------------------------------------
 
@@ -159,12 +191,58 @@ ok "no secret in ops/deploy"
 
 # --- helpers ---------------------------------------------------------------
 
+# A link, a token and keys as a log could hold them: none is printed.
+canary=c4n4ryc4n4ryc4n4ryc4n4ryc4n4ryc4n4ry
+for line in "https://a.example.test/app/#/setup/short-$canary" "token conch_setup_$canary" \
+    "CONCHD_LIVEKIT_API_SECRET=short-c4n4ry" 'level=INFO totp_key=c4n4ry' "a bare $canary" \
+    "base64 c4n4ry/c4n4ry+c4n4ryc4n4ryc4n4ryc4n4ryc4n4ry="; do
+    case "$(printf '%s\n' "$line" | redact)" in *c4n4ry*) fail "redact left a secret in: ${line%%c4n4ry*}..." ;; esac
+done
+kept='conchd v0.0.1 listening on 127.0.0.1:20000 (data /tmp/tmp.AbCdEfGhIj/updata/gamma)'
+[ "$(printf '%s\n' "$kept" | redact)" = "$kept" ] || fail "redact changed a line with no secret"
+kept='level=INFO msg="passkeys: off: no passkey RP ID is set (CONCHD_PASSKEY_RP_ID)"'
+[ "$(printf '%s\n' "$kept" | redact)" = "$kept" ] || fail "redact changed a line about passkeys"
+ok "a failure's report drops links, tokens and keys"
+
 # Two copies of this test can run at once (two worktrees, two workers), so no
 # port is picked by looking for a free one and binding it later: another run can
 # take it in between, and the curl then reaches that run's conchd, which does not
 # know our token. conchd binds port 0 and prints the address it holds
 # ("listening on 127.0.0.1:PORT"). That line is written by the process we
 # started, after it bound, so the port read from it is ours.
+
+# An instance that the upgrade or add-instance starts needs its port named
+# before it starts. Such a port comes from below the kernel's ephemeral range
+# (32768 and up by default): there, an outgoing connection, one of this test's
+# own curls included, can hold the port by the time conchd binds it, and conchd
+# then exits. ss -l, which add-instance asks, does not show such a connection.
+ephemeral_low=32768
+if [ -r /proc/sys/net/ipv4/ip_local_port_range ]; then
+    read -r ephemeral_low _ </proc/sys/net/ipv4/ip_local_port_range
+fi
+port_end=$ephemeral_low
+if [ "$port_end" -lt 21000 ] || [ "$port_end" -gt 40000 ]; then port_end=40000; fi
+
+# port_sockets <port>: every TCP socket on the local port, listening or not.
+port_sockets() { ss -Htan "sport = :$1"; }
+
+# pick_port <count> [port to leave alone]...: set picked to the first of <count>
+# ports in a row that no socket holds. It sets a variable rather than printing,
+# so RANDOM advances in this shell.
+pick_port() {
+    local count=$1 base i p
+    shift
+    for _ in $(seq 1 100); do
+        base=$((20000 + RANDOM % (port_end - 20000 - count + 1)))
+        for ((i = 0; i < count; i++)); do
+            p=$((base + i))
+            [[ " $* " != *" $p "* ]] && [ -z "$(port_sockets "$p")" ] || continue 2
+        done
+        picked=$base
+        return 0
+    done
+    fail "found no $count free ports in a row from 20000 to $port_end"
+}
 
 # Both waits are bounded by the clock, not by a count of polls: a poll count
 # is only as long as the machine is fast, and under load (a dozen builds at
@@ -635,7 +713,8 @@ stop)
     if [ -e "$work/fail-stop-\$unit" ]; then rm -f "$work/fail-stop-\$unit"; exit 1; fi
     if [ -n "\$inst" ] && [ -f "\$pidfile" ]; then
         pid=\$(cat "\$pidfile")
-        kill "\$pid" 2>/dev/null || true
+        if kill "\$pid" 2>/dev/null; then was="was still running"; else was="had already exited"; fi
+        echo "stand-in systemctl stop: conchd@\$inst \$was" >>"$work/\$inst.notes"
         for _ in \$(seq 1 100); do kill -0 "\$pid" 2>/dev/null || break; sleep 0.1; done
         rm -f "\$pidfile"
     fi ;;
@@ -650,6 +729,15 @@ start)
             exit 1
         fi
         set -a; . "$etc/\$inst.env"; set +a
+        # For report_instances: the port, and who was on it before the start.
+        port=\${CONCHD_LISTEN:-}
+        port=\${port##*:}
+        echo "\$inst \$port" >>"$work/started"
+        held=\$(ss -Htanp "sport = :\$port" 2>&1) || true
+        if [ -n "\$held" ]; then
+            printf 'sockets on port %s when conchd@%s was started (a TIME-WAIT of its own last run is harmless):\n%s\n' \
+                "\$port" "\$inst" "\$held" >>"$work/\$inst.notes"
+        fi
         exec_start=\$(cat "$work/exec-start")
         exec_start=\${exec_start//%i/\$inst}
         # nohup: a stand-in for a unit, so the end of a test terminal (script) does not hang it up
@@ -704,7 +792,8 @@ btoken=$("$opt/current/conchd" bootstrap-operator --data "$up_data/beta" --name 
 # the next port is tried; the port is ours once our own conchd printed it.
 bport=""
 for _ in 1 2 3 4 5 6 7 8; do
-    cand=$((20000 + RANDOM % 20000))
+    pick_port 1
+    cand=$picked
     printf 'CONCHD_DATA=%s\nCONCHD_LISTEN=127.0.0.1:%s\n' "$up_data/beta" "$cand" >"$etc/beta.env"
     : >"$work/beta.log"
     "$work/systemctl" start conchd@beta
@@ -756,7 +845,8 @@ mkdir -m 0700 "$up_data/peer"
 peer_token=$("$opt/current/conchd" bootstrap-operator --data "$up_data/peer" --name tester)
 peer_port=""
 for _ in 1 2 3 4 5 6 7 8; do
-    cand=$((20000 + RANDOM % 20000))
+    pick_port 1 "$bport"
+    cand=$picked
     printf 'CONCHD_DATA=%s\nCONCHD_LISTEN=127.0.0.1:%s\n' "$up_data/peer" "$cand" >"$etc/peer.env"
     : >"$work/peer.log"
     "$work/systemctl" start conchd@peer
@@ -1513,7 +1603,9 @@ ok "add-instance: with no terminal and no --yes it refuses, before any change"
 # A failure partway is undone, newest first, back to the same bytes: the
 # data directory, Caddy's validation and reload, LiveKit's restart, and the
 # operator bootstrap (conchd refuses an operator named as the server).
-gport=$((20000 + RANDOM % 20000))
+# gport and the three after it are used below (dport, kport and theirs).
+pick_port 4 "$bport"
+gport=$picked
 up_mode=$(stat -c %a "$up_data")
 for f in datadir caddy reload-caddy restart-livekit bootstrap; do
     extra=()
