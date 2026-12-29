@@ -127,26 +127,67 @@ func (w *world) checkRecoveryCodesSurviveSignOut() error {
 	return err
 }
 
+// storedRecoveryCodes requires that principal's recovery code set holds want
+// codes in the server's database. Nobody can ask the API between a host
+// recovery and the new setup, and a refused code does not tell: while the
+// operator has no password every code is refused.
+func (w *world) storedRecoveryCodes(principal int64, want int) error {
+	n, err := w.underCount("SELECT COUNT(*) FROM password_recovery_codes WHERE principal_id = ?", principal)
+	if err != nil {
+		return err
+	}
+	if n != want {
+		return fmt.Errorf("the server stores %d recovery codes for principal %d, want %d", n, principal, want)
+	}
+	return nil
+}
+
+// checkHostRecoveryCodes recovers the operator before on the host. The old
+// password and recovery codes end with the command itself, and the setup
+// token it prints is the way back in (issue #3175). req is the sign-in that
+// worked until then.
 func (w *world) checkHostRecoveryCodes(before *member, req schema.LoginRequestV1) error {
 	codes, err := w.makeRecoveryCodes(before.api)
 	if err != nil {
 		return err
 	}
-	if _, err := w.d.hostCommand(w.h, "recover", "--data", w.d.dataDir, id(before.id)); err != nil {
+	if err := w.storedRecoveryCodes(before.id, len(codes)); err != nil {
+		return fmt.Errorf("before host recovery: %w", err)
+	}
+	token, err := w.d.hostCommand(w.h, "recover", "--data", w.d.dataDir, id(before.id))
+	if err != nil {
 		return err
 	}
-	// Optional TOTP lets us inspect the set before a new setup could clear it.
+	if err := w.storedRecoveryCodes(before.id, 0); err != nil {
+		return fmt.Errorf("after host recovery, before a new setup: %w", err)
+	}
+	oldPassword := func(when string) error {
+		return refusedAs(w.newcomer("someone with the operator's old password, "+when), http.MethodPost, "/v1/login", req,
+			answer{http.StatusUnauthorized, schema.ErrorCodeAuthFailed}, "the operator's old password, "+when)
+	}
+	if err := oldPassword("after host recovery, before a new setup"); err != nil {
+		return err
+	}
+	if err := w.checkRecoveryCodeRefusal(w.newcomer("the operator's old recovery code"), before.name, codes[0], resetPassword); err != nil {
+		return err
+	}
+	// Back in: a new password through the setup token. No authenticator is
+	// enrolled, which this server leaves to the operator.
+	if _, err := w.operatorSetPassword(w.newcomer("the operator's setup after host recovery"), token, operatorNewPassword); err != nil {
+		return err
+	}
+	if err := oldPassword("after the new setup"); err != nil {
+		return err
+	}
+	req.Password = operatorNewPassword
 	after, err := w.operatorLogin(w.newcomer("the password-only operator after host recovery"), before.id, req, nil, "")
 	if err != nil {
 		return err
 	}
 	if err := recoveryCodeCount(after.api, 0); err != nil {
-		return fmt.Errorf("after host recovery: %w", err)
+		return fmt.Errorf("after host recovery and a new setup: %w", err)
 	}
-	if err := w.checkRecoveryCodeRefusal(w.newcomer("the operator's old recovery code"), before.name, codes[0], resetPassword); err != nil {
-		return err
-	}
-	w.h.say("ok   host recovery: the operator's recovery code set was empty before a new setup and an old code was refused")
+	w.h.say("ok   host recovery: before a new setup the operator's recovery code set was empty, and the old password and an old code were refused; the setup token set a new password, which signed the operator in")
 	return nil
 }
 

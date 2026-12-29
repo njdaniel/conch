@@ -133,8 +133,8 @@ and enrols an authenticator app, then signs in with both. "operator bootstrap"
 makes the first operator that way, with no script credential; "operator setup"
 gives an existing operator whose setup is incomplete a token and revokes
 nothing; "operator recover" revokes every credential of the operator, removes
-its authenticator and ends its pending sign-ins first. There is no network
-route that resets an operator.
+its password and authenticator and ends its pending sign-ins first. There is no
+network route that resets an operator.
 
 ai-admin works offline too: "create" makes an AI administrator (an agent that
 holds a few operator permissions and asks the approval channel's deciders
