@@ -1,4 +1,3 @@
-import { useBlockedVoiceMute, useBlocksContext } from '../blocks';
 import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderation';
 // The voice section. Every state says what is true: not set up, not in voice,
 // connecting, connected, reconnecting, unavailable, or stopped with the reason.
@@ -30,9 +29,11 @@ import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderati
 // #3366), so the strip stays one row: where you are, Join voice, Watch only.
 // Joining voice, or closing Voice options, ends it.
 //
-// And a volume for each other person in voice (issue #661), on this page
-// only: a slider each, under Voice options, and on a person's chip in the
-// roster how loud they are played while it is not 100%.
+// And a volume and Mute for me for each other person in voice (issues #661,
+// #3575), for the viewer alone and saved to their account (volumes.ts): under
+// Voice options, and on a person's chip in the roster how loud they are played
+// while it is not 100%, or "muted by you". What is not saved is said in the
+// notes and beside the volumes.
 //
 // And the camera (ADR-015, design §7.1): a Camera button beside Mute and
 // Share, offered to someone who holds use_camera on a grant that may
@@ -82,7 +83,7 @@ import { nobody, type InVoice } from './useOccupancy';
 import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
-import { PersonVolume, volumeWords } from './PersonVolume';
+import { mutedForYou, PersonVolume, volumeWords } from './PersonVolume';
 import { microphoneCaptured, transmitLabel, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -160,7 +161,7 @@ function Tag({ text, glyph }: { readonly text: string; readonly glyph?: IconName
     );
   }
   return (
-    <span className={`tag tag-${glyph}`}>
+    <span className={`tag tag-${glyph === 'speakerOff' ? 'speaker' : glyph}`}>
       <Glyph name={glyph} />
       <span className="vh"> (</span>
       {text}
@@ -248,7 +249,7 @@ export function VoicePanel({
   // is in, from any other.
   readonly onOpen: (name: string) => void;
 }) {
-  const { state, snapshot, client } = voice;
+  const { state, snapshot, client, setVolume, setMuted } = voice;
   const stage = useContext(StageHost);
   const [hideNonVideo, setHideNonVideo] = useState(readHideNonVideo);
   const [focusShow, setFocusShow] = useState(false);
@@ -513,7 +514,6 @@ export function VoicePanel({
   const speechLive = state.phase === 'connected' && presence?.available === true && presence.channel_id === speechChannel;
   const rosterId = channels.find((channel) => channel.name === rosterChannel)?.id ?? null;
   const roomLive = presence?.available === true && presence.channel_id === rosterId;
-  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
   const listRoom = useMemo((): SidebarRoom | null => {
     if (rosterId === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
@@ -536,9 +536,10 @@ export function VoicePanel({
       elsewhere,
       volumes: inVoice ? state.volumes : noVolumes,
       onVolume: inVoice ? setVolume : null,
+      onMute: inVoice ? setMuted : null,
       moderate: mayModerateRoster && rosterChannel !== null ? rosterChannel : null,
     };
-  }, [rosterId, roomLive, shownRoster, viewer, elsewhere, ownSilence, speechLive, state.speaking, inVoice, state.volumes, setVolume, mayModerateRoster, rosterChannel]);
+  }, [rosterId, roomLive, shownRoster, viewer, elsewhere, ownSilence, speechLive, state.speaking, inVoice, state.volumes, setVolume, setMuted, mayModerateRoster, rosterChannel]);
   useSidebarRoom(listRoom);
 
   // Where else people are talking, while this page is not in voice: in voice,
@@ -735,6 +736,7 @@ export function VoicePanel({
       viewed={viewed}
       onOpen={onOpen}
       nameOf={(principal) => nameOf(people, principal, viewer, false, viewerName)}
+      onMute={setMuted}
       hideNonVideo={hideNonVideo}
       onHideNonVideo={() => {
         const next = !hideNonVideo;
@@ -798,7 +800,7 @@ export function VoicePanel({
   // sharing line. The focus warning still follows whether a talk key applies.
   const talkLine = state.mode === 'ptt' && !listenOnly && !state.watchOnly && !coarse;
   // Everyone else in the room joined, whose volumes Voice options sets.
-  const others = roster.filter((o) => o.principal !== viewer).map((o) => ({ principal: o.principal, name: nameOf(people, o.principal, viewer) }));
+  const others = roster.filter((o) => o.principal !== viewer).map((o) => ({ principal: o.principal, name: nameOf(people, o.principal, viewer), sharing: liveStreams.has(o.principal) }));
   const more = () => {
     setOptions(true);
     setToAbout(true);
@@ -838,7 +840,6 @@ export function VoicePanel({
           leaves the controls where they were. The phone's strip keeps its
           controls in one row (issue #1028). */}
       <div className="voice-bar" inert={covered}>
-        {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip || inList ? null : (
           <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} scrollable={narrow && inVoice && watchingShare} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
@@ -977,6 +978,11 @@ export function VoicePanel({
             {state.outputNote === null ? null : (
               <p role="status" className="hint">
                 {state.outputNote}
+              </p>
+            )}
+            {voice.volumesNote === null ? null : (
+              <p role="status" className="hint">
+                {voice.volumesNote}
               </p>
             )}
             {/* A switch that failed says why instead (state.why). */}
@@ -1564,41 +1570,35 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
 const noVolumes: ReadonlyMap<number, number> = new Map();
 // Nobody speaking: the channel list's room while its speech is not live.
 const noSpeakers: ReadonlySet<number> = new Set();
-// BlockedVoiceMute holds the default mute of blocked people (issue #1832)
-// while this page is in voice: a component, so its hooks run in a fixed order
-// whatever the panel shows. It renders nothing.
-function BlockedVoiceMute({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly { readonly principal: number }[] }) {
-  const { blocked } = useBlocksContext();
-  const client = voice.client;
-  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
-  const ids = others.map((o) => o.principal).join(',');
-  // The room by its ids, so a new array of the same people is not a change.
-  const room = useMemo(() => (ids === '' ? [] : ids.split(',').map((id) => ({ principal: Number(id) }))), [ids]);
-  useBlockedVoiceMute(blocked, room, voice.state.volumes, setVolume);
-  return null;
-}
 
 // VolumeTag says on a chip that this page plays the person at other than
-// full volume (issue #661): why they may sound quiet.
+// full volume (issue #661), or that the viewer muted them (issue #3575).
 function VolumeTag({ volume }: { readonly volume: number | undefined }) {
   const words = volumeWords(volume);
   if (words === null) return null;
-  return <Tag text={words} glyph="speaker" />;
+  return <Tag text={words} glyph={mutedForYou(volume) ? 'speakerOff' : 'speaker'} />;
+}
+
+// Someone else in the room joined, by name, and whether they share a screen.
+interface Other {
+  readonly principal: number;
+  readonly name: string;
+  readonly sharing: boolean;
 }
 
 // Volumes is a slider for each other person in the room, 0 to 100% in steps
-// of 5%. It changes only how loud this page plays them. A channel list
-// occupant row's menu holds the same slider (PersonVolume, issue #3365).
-function Volumes({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly { readonly principal: number; readonly name: string }[] }) {
-  const { state, client } = voice;
-  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
+// of 5%, with Mute for me. They change only how loud this page plays them. A
+// channel list occupant row's menu holds the same (PersonVolume, issue #3365).
+function Volumes({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly Other[] }) {
+  const { state, setVolume, setMuted, volumesNote } = voice;
   if (others.length === 0) return null;
   return (
     <fieldset className="voice-volumes">
       <legend>Volume of each person</legend>
       {others.map((o) => (
-        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={state.volumes.get(o.principal)} onVolume={setVolume} />
+        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={state.volumes.get(o.principal)} sharing={o.sharing} onVolume={setVolume} onMute={setMuted} />
       ))}
+      {volumesNote === null ? null : <p className="hint">{volumesNote}</p>}
     </fieldset>
   );
 }
@@ -2343,7 +2343,7 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed, d
   readonly open: boolean;
   readonly cameraAllowed: boolean;
   // Everyone else in the room joined, by name, for their volumes.
-  readonly others: readonly { readonly principal: number; readonly name: string }[];
+  readonly others: readonly Other[];
   // Whether the full share notes and the About talking sharing line are said.
   readonly sharable: boolean;
   readonly about: RefObject<HTMLElement | null>;

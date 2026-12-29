@@ -4,6 +4,7 @@
 // releases (blur, hidden, pagehide).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as api from '../api';
+import { useBlocksContext } from '../blocks';
 import { usePrivateCalls } from '../calls/PrivateCallControls';
 import { isArchived } from '../archived';
 import { soundAudience, sounds, voiceSounds } from '../sounds';
@@ -24,6 +25,7 @@ import { parsePresence } from './presence';
 import { usePresenceState } from './usePresenceState';
 import { canChooseOutput, newLiveKitRoom } from './sdk';
 import { browserFeatures, type ShareFeatures } from './share';
+import { personVolumes, type PersonVolumes, type SetMuted, type SetVolume, type VolumesKept } from './volumes';
 
 const realClock = {
   setTimeout: (run: () => void, ms: number) => window.setTimeout(run, ms),
@@ -332,6 +334,11 @@ export interface VoiceControl {
   readonly features: ShareFeatures;
   readonly privateAudioBusy?: boolean;
   readonly client: VoiceClient;
+  // How loud this page plays each other person (volumes.ts), and what it says
+  // while that is not saved. What plays is state.volumes.
+  readonly setVolume: SetVolume;
+  readonly setMuted: SetMuted;
+  readonly volumesNote: string | null;
   readonly setTalkKey: (code: string) => void;
   // Sets the release delay, and keeps it for the tab.
   readonly setReleaseDelay: (ms: number) => void;
@@ -352,6 +359,8 @@ export function useVoice({
   channels = noChannels,
   voiceAllowed,
   reachable,
+  viewer = null,
+  volumesKept = 'server',
   onUnauthorized,
 }: {
   signedIn: boolean;
@@ -365,10 +374,16 @@ export function useVoice({
   voiceAllowed: boolean;
   // Whether conchd is reached: the status line's Connected.
   reachable: boolean;
+  // Who is signed in, whose volumes these are, and where they are kept.
+  viewer?: number | null;
+  volumesKept?: VolumesKept;
   onUnauthorized: () => void;
 }): VoiceControl {
   const privateCalls = usePrivateCalls();
   const clientRef = useRef<VoiceClient | null>(null);
+  const volumesRef = useRef<PersonVolumes | null>(null);
+  volumesRef.current ??= personVolumes((all) => clientRef.current?.setVolumes(all));
+  const volumes = volumesRef.current;
   if (clientRef.current === null) {
     clientRef.current = new VoiceClient({
       clock: realClock,
@@ -380,6 +395,7 @@ export function useVoice({
       companion: companionEnv(platform.nativeVoice),
       report: api.reportVoiceTransmit,
       newRoom: newLiveKitRoom,
+      volumesReady: () => volumes.ready(),
       claimShare: api.claimVoiceShare,
       stopShare: api.stopVoiceShare,
       claimCamera: api.claimVoiceCamera,
@@ -493,6 +509,20 @@ export function useVoice({
       client.pageShown();
     },
   }), [client]);
+
+  // The volumes are the signed-in person's: read once they are known, and
+  // dropped, before the page is painted, when they sign out or someone else
+  // signs in.
+  const account = signedIn && voiceAllowed ? viewer : null;
+  const { blocked, loaded: blocksLoaded } = useBlocksContext();
+  useLayoutEffect(() => {
+    volumes.use(account, volumesKept);
+    return () => { volumes.use(null, 'guest'); };
+  }, [volumes, account, volumesKept]);
+  useLayoutEffect(() => {
+    volumes.setBlocked(blocked, blocksLoaded);
+  }, [volumes, account, volumesKept, blocked, blocksLoaded]);
+  const volumesNote = useSyncExternalStore(volumes.subscribe, volumes.note);
 
   // Signing out ends voice.
   useEffect(() => {
@@ -722,6 +752,9 @@ export function useVoice({
     features,
     privateAudioBusy: privateCalls?.audioBusy(),
     client,
+    setVolume: volumes.setVolume,
+    setMuted: volumes.setMuted,
+    volumesNote,
     setTalkKey,
     setReleaseDelay,
     capture: setCapturing,

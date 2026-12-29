@@ -44,7 +44,9 @@
 // microphone, when it is attached and at every change: the SDK keeps a volume
 // for an element attached later only when it is not 0, so a person turned
 // right down would come back at full volume. Deafen is the element's mute,
-// which is apart from its volume. A share's sound has a volume of its own,
+// which is apart from its volume. Someone at 0 has both: a browser may keep an
+// element at full volume whatever the page sets (iPhone and iPad do), and
+// someone muted would be heard there. A share's sound has a volume of its own,
 // in the watch view, and is never touched here.
 //
 // Leave can come at any point of a connection. Once the adapter is closed,
@@ -1642,7 +1644,7 @@ class LiveKitAdapter implements Room {
   private output = '';
   // The elements playing each microphone, by track sid, and whose it is; and
   // the volume of each person not at full volume, by principal (issue #661).
-  // held is the element's volumechange listener, which keeps deafen on (the
+  // held is the element's volumechange listener, which keeps the mute on (the
   // SDK unmutes an element when it starts playback, a tap's or its own).
   private readonly elements = new Map<string, { readonly el: HTMLMediaElement; readonly track: RemoteTrack; readonly principal: number | null; readonly held: () => void }>();
   private readonly volumes = new Map<number, number>();
@@ -1810,12 +1812,12 @@ class LiveKitAdapter implements Room {
         }
         if (track.kind !== Track.Kind.Audio) return;
         const el = track.attach();
-        el.muted = this.deafened;
+        el.muted = this.silent(principal);
         el.volume = this.volumeOf(principal);
         // A muted flag changed under us (the SDK's restart of playback when
-        // an iOS page is visible again) is put back to deafen's.
+        // an iOS page is visible again) is put back.
         const held = (): void => {
-          if (el.muted !== this.deafened) el.muted = this.deafened;
+          if (el.muted !== this.silent(principal)) el.muted = this.silent(principal);
         };
         el.addEventListener('volumechange', held);
         // A voice the browser refused (paused) or let go of is told as the
@@ -1910,7 +1912,7 @@ class LiveKitAdapter implements Room {
         // element's (playbackAllowed): playing starts and is refused again (a
         // call, an interruption) as the browser decides.
         if (this.closed) return;
-        this.keepDeafened();
+        this.keepMuted();
         events.onPlayback(this.playbackAllowed());
       })
       .on(RoomEvent.MediaDevicesChanged, () => {
@@ -2368,8 +2370,8 @@ class LiveKitAdapter implements Room {
   startAudio(): Promise<void> {
     const started = this.room.startAudio();
     // The SDK unmutes every attached element, synchronously, before its first
-    // await: deafen is put back at once.
-    this.keepDeafened();
+    // await: deafen, and the mute of someone at 0, are put back at once.
+    this.keepMuted();
     return started;
   }
 
@@ -2388,14 +2390,19 @@ class LiveKitAdapter implements Room {
     this.events?.onPlayback(this.playbackAllowed());
   };
 
-  // Every voice element is muted exactly when the person is deafened.
-  private keepDeafened(): void {
-    for (const { el } of this.elements.values()) el.muted = this.deafened;
+  // A voice element is muted exactly when the person is deafened or has turned
+  // that voice to 0.
+  private silent(principal: number | null): boolean {
+    return this.deafened || this.volumeOf(principal) === 0;
+  }
+
+  private keepMuted(): void {
+    for (const { el, principal } of this.elements.values()) el.muted = this.silent(principal);
   }
 
   setDeafened(on: boolean): void {
     this.deafened = on;
-    this.keepDeafened();
+    this.keepMuted();
   }
 
   // setVolume sets how loud this page plays one person's microphone, 0 to
@@ -2406,6 +2413,7 @@ class LiveKitAdapter implements Room {
     for (const entry of this.elements.values()) {
       if (entry.principal === principal) entry.el.volume = this.volumeOf(principal);
     }
+    this.keepMuted();
   }
 
   private volumeOf(principal: number | null): number {
