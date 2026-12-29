@@ -98,8 +98,8 @@ var (
 	// room now. No route has it yet.
 	roomsByOversight = roomPolicy{kind: roomPath, oversight: true}
 
-	// roomsByPathOrLobby: stopping someone's voice, which a manager of the
-	// room's lobby may do without being in the room (03 §6.7).
+	// roomsByPathOrLobby: stopping someone's voice or ending the room, which
+	// a manager of the room's lobby may do without being in it (03 §6.7).
 	roomsByPathOrLobby = roomPolicy{kind: roomPath, lobbyManagers: true}
 
 	roomsRefused = roomPolicy{kind: roomRefused, message: "this cannot be done in a temporary room"}

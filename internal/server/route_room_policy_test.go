@@ -91,6 +91,8 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"POST /v1/channels/{lobby}/temporary-rooms":                                            expectRoomPath,
 	"PUT /v1/temporary-rooms/{id}":                                                         expectRoomPath,
 	"POST /v1/temporary-rooms/{id}/join":                                                   expectRoomPath,
+	"DELETE /v1/temporary-rooms/{id}":                                                      {kind: roomPath, lobbyManagers: true},
+	"GET /v1/temporary-rooms/{id}/messages":                                                expectRoomPath,
 	"GET /v1/notifications/channels/{channel_id}":                                          expectRoomRefused,
 	"PATCH /v1/notifications/channels/{channel_id}":                                        expectRoomRefused,
 	"DELETE /v1/notifications/channels/{channel_id}":                                       expectRoomRefused,

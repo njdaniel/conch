@@ -336,6 +336,8 @@ var botRouteDispositions = map[string]botDisposition{
 	"PUT /v1/reports/{id}":                                               botRefuse,
 	"PUT /v1/temporary-rooms/settings":                                   botRefuse,
 	"PUT /v1/temporary-rooms/{id}":                                       botRefuse,
+	"DELETE /v1/temporary-rooms/{id}":                                    botRefuse,
+	"GET /v1/temporary-rooms/{id}/messages":                              botRefuse,
 	"PUT /v1/translation/preferences":                                    botRefuse,
 	"PUT /v1/translation/settings":                                       botRefuse,
 	"PUT /v1/voice/preferences":                                          botRefuse,

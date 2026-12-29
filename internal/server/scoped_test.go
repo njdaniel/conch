@@ -437,6 +437,11 @@ func TestEveryMessageReadPathIsInTheLeakTest(t *testing.T) {
 	// the trigger's scope", is pinned by TestBotContextScopes
 	// (bot_contract_test.go), and the isolation matrix has its rows.
 	reactionReads["GET /v2/channels/{channel}/messages/{message_id}/context"] = true
+	// The read of a closed temporary room (issue #3236) answers a moderator who
+	// was not in it, about a channel this fixture has none of: a live one is
+	// refused. Its set, the channel-wide messages and no scoped one, is pinned
+	// by TestClosedRoomIsReadOnlyByModerators (temporary_room_close_test.go).
+	reactionReads["GET /v1/temporary-rooms/{id}/messages"] = true
 	for _, rt := range f.srv.routes {
 		// The voice presence socket (issue #127) ends in /ws but carries
 		// presence documents, never messages; it has its own leak-table row

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/e2e/internal/lkit"
+	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -72,6 +73,31 @@ func (lk *liveKit) has(room string, id int64) (bool, lkit.Participant, string) {
 		}
 	}
 	return false, lkit.Participant{}, fmt.Sprintf("LiveKit lists %v", ids)
+}
+
+// checkMissingRoom asks the pinned LiveKit, through conchd's own client, about
+// a room it does not have. Closing an empty temporary room rests on the
+// answers (issue #3236): were a missing room an error, conchd would take
+// LiveKit for down, and no room would ever close.
+func (lk *liveKit) checkMissingRoom() error {
+	ctx, cancel := context.WithTimeout(stopCtx, 10*time.Second)
+	defer cancel()
+	c, err := livekit.New(livekit.Config{URL: lk.srv.WSURL, APIURL: lk.srv.APIURL, APIKey: lk.srv.Key, APISecret: livekit.NewSecret(lk.srv.Secret)})
+	if err != nil {
+		return err
+	}
+	const room = "a-room-livekit-never-had"
+	parts, err := c.ListParticipants(ctx, room)
+	if err != nil {
+		return fmt.Errorf("LiveKit, asked who is in a room it does not have: %w", err)
+	}
+	if len(parts) != 0 {
+		return fmt.Errorf("LiveKit lists %d participants in a room it does not have", len(parts))
+	}
+	if err := c.DeleteRoom(ctx, room); err != nil {
+		return fmt.Errorf("LiveKit, told to delete a room it does not have: %w", err)
+	}
+	return nil
 }
 
 // gone reports that LiveKit says p<id> is not in room, or that the room is

@@ -314,6 +314,8 @@ func TestChannelStateWriters(t *testing.T) {
 		"temporary_rooms.go CreateTemporaryRoom": 1,
 		// A live room, which is never a lobby (issue #3235).
 		"temporary_room_access.go switchRoomAccessTx": 1,
+		// A temporary room, which is never a lobby (issue #3236).
+		"temporary_room_lifecycle.go closeTemporaryRoomTx": 1,
 	}
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
