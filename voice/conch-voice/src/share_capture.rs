@@ -22,6 +22,8 @@
 //!   every [`REEVALUATE_EVERY`] besides: a stream that appears is captured if the target
 //!   takes it (`share_match.rs`: only the matched or chosen application's streams, unless
 //!   everything but the call was asked for), one that goes is closed, and the count follows.
+//!   The full look also closes failed captures. It opens them again if their applications
+//!   are still playing and selected.
 //!   The call's playback and Conch's own are left out before the target is looked at. The tree is read again with it, from `/proc`; when it
 //!   cannot be, every capture is closed.
 //! - **Fail closed, whole.** A tree that cannot be read is [`Report::NoProcessTree`]; an audio
@@ -624,6 +626,12 @@ impl Worker {
                 next_look = Instant::now();
             }
             if Instant::now() >= next_full {
+                let ended = self
+                    .captures
+                    .extract_if(.., |_, capture| capture.health() == Health::Ended)
+                    .map(|(_, capture)| capture)
+                    .collect();
+                stop_group(ended, STOP_BUDGET, &self.counters);
                 force = true;
                 next_full = Instant::now() + REEVALUATE_EVERY;
             }
@@ -1405,6 +1413,37 @@ mod tests {
             run.engine.stop();
             until_report(&mut run.reports, Report::Closed);
         }
+    }
+
+    #[test]
+    fn a_failed_share_capture_is_reopened_only_if_its_application_is_still_playing() {
+        let app = |serial| StreamFacts {
+            application_process_id: Some(9000 + serial as u32),
+            ..other(serial)
+        };
+        let graph = Scripted::default();
+        graph.set(vec![app(2), app(3)]);
+        graph.0.lock().unwrap().capture_health = Some(Health::Ended);
+        let mut run = running_with_graph(graph.clone());
+        let initial = next_reported(&mut run.reports);
+        assert_eq!(initial.report, Report::Sources(0));
+        assert_eq!(initial.streams.unwrap().len(), 2);
+
+        graph.0.lock().unwrap().capture_health = None;
+        graph.set(vec![app(2)]);
+        let after_exit = next_reported(&mut run.reports);
+        assert_eq!(after_exit.report, Report::Sources(0));
+        assert_eq!(
+            after_exit.streams.unwrap()[0].reason,
+            StreamReason::StreamEnded
+        );
+
+        // The next full look retries the remaining capture without another registry change.
+        until_report(&mut run.reports, Report::Sources(1));
+        let state = graph.0.lock().unwrap();
+        assert_eq!(state.graphs, 1);
+        assert_eq!(state.opened, [2, 3, 2].map(CaptureSpec::of_stream));
+        assert_eq!(run.counters.open.load(Ordering::SeqCst), 1);
     }
 
     #[test]
