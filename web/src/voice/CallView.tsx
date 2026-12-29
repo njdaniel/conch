@@ -62,6 +62,8 @@ import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
 import { fullscreenVideo } from './fullscreen';
+import { AgentVoiceMark } from '../Identity';
+import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, sharingLabel } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
@@ -90,6 +92,8 @@ export interface Tile {
   readonly silence?: Silence;
   readonly transmitting?: boolean;
   readonly kind?: 'person' | 'share';
+  // What conchd's record says the person is, which marks an agent (#3245).
+  readonly principalKind?: PrincipalKind | null;
   readonly watched?: boolean;
   readonly startedAt?: string;
   readonly render?: (focus: (() => void) | undefined, compact: boolean, onExpand: (() => void) | undefined, showCompactPublisher: boolean) => ReactElement;
@@ -578,7 +582,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
             client.switchStream(Number(e.target.value));
           }}>
             {liveStreams?.has(focusedStream.principal) === false ? <option value={focusedStream.principal} disabled>{focusedStream.name} (reconnecting)</option> : null}
-            {switchable.map((t) => <option key={t.principal} value={t.principal}>{t.name}</option>)}
+            {switchable.map((t) => <option key={t.principal} value={t.principal}>{t.principalKind === 'agent' ? `${t.name} [agent]` : t.name}</option>)}
           </select>
         </label>
       ) : null}
@@ -714,6 +718,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, main, com
         <figcaption className={sharing ? 'call-name live-name' : 'call-name'}>
           <span className="call-person-name">{tile.name}</span>
           {sharing ? <LiveBadge named /> : null}
+          <AgentVoiceMark kind={tile.principalKind} />
         </figcaption>
         {speaking ? <span className="call-speaking">speaking</span> : null}
         {silence === undefined ? null : <VoiceSilence silence={silence} />}

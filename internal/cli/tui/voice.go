@@ -232,6 +232,13 @@ func (m Model) voiceNames() map[int64]string {
 	return names
 }
 
+// voiceAgent reports whether the member list of the channel on screen says the
+// principal is an agent: conchd's own record (kind), never anything LiveKit or
+// a name says.
+func (m Model) voiceAgent(id int64) bool {
+	return m.members[m.current()][id].Kind == schema.PrincipalAgent
+}
+
 // voiceLine is the one line of voice roster, "" when nothing is to be shown.
 // It never exceeds width cells.
 func (m Model) voiceLine(width int) string {
@@ -308,14 +315,18 @@ func (m Model) shareText() string {
 	names := make([]string, len(sharers))
 	var details []string
 	for i, p := range sharers {
-		names[i], _ = m.authorName(m.current(), p.PrincipalID)
+		name, agent := m.authorName(m.current(), p.PrincipalID)
+		names[i] = name
+		if agent {
+			names[i] += " " + agentBadge
+		}
 		detail := shareDetail(p)
 		switch {
 		case detail == "":
 		case len(sharers) == 1:
 			details = append(details, detail)
 		default:
-			details = append(details, names[i]+" "+detail)
+			details = append(details, name+" "+detail)
 		}
 	}
 	var text string
@@ -348,7 +359,7 @@ func shareDetail(p schema.VoiceParticipantV2) string {
 
 // roster lists the people in the channel-wide voice room as `conch voice
 // status` names them (id, then the name made safe for one line), a mark after whoever
-// is transmitting, and "+N" for those that do not fit in width.
+// is transmitting, "[agent]" after an agent, and "+N" for those that do not fit in width.
 func (m Model) roster(width int) string {
 	// Only the channel-wide room. A room with a narrower audience (a net, from
 	// V5) is left out rather than merged in: listed here, its people would read
@@ -377,7 +388,16 @@ func (m Model) roster(width int) string {
 			entry = "●" + entry
 		}
 		if name, ok := names[p.PrincipalID]; ok {
-			entry += " " + cli.VoiceName(name)
+			// A quoted name cannot read as the badge. In a bare one "[" is
+			// escaped, as safeName does, so that it cannot either.
+			shown := cli.VoiceName(name)
+			if shown == name {
+				shown = strings.ReplaceAll(shown, "[", "\\[")
+			}
+			entry += " " + shown
+		}
+		if m.voiceAgent(p.PrincipalID) {
+			entry += " " + agentBadge
 		}
 		cost := cellWidth(entry)
 		if i > 0 {
@@ -512,16 +532,23 @@ func (m Model) voicePeople(cols int) []string {
 	}
 	sort.SliceStable(people, func(i, j int) bool { return people[i].PrincipalID < people[j].PrincipalID })
 	for _, p := range people {
-		name, _ := m.authorName(m.current(), p.PrincipalID)
+		name, agent := m.authorName(m.current(), p.PrincipalID)
+		suffix := ""
+		if agent {
+			suffix = " " + agentBadge
+		}
 		if p.PrincipalID == m.authorID {
-			name += " (you)"
+			suffix += " (you)"
 		}
 		mark, word := "  ", ""
 		if p.Transmitting {
 			mark, word = "● ", "talking"
 		}
 		room := max(1, cols-2-1-cellWidth(word))
-		lines = append(lines, mark+padCells(fitCells(name, room), room)+" "+activeStyle.Render(word))
+		// The name gives way to the badge, never the other way round: a
+		// badge cut off would leave an agent reading as a person.
+		who := fitCells(fitCells(name, max(1, room-cellWidth(suffix)))+suffix, room)
+		lines = append(lines, mark+padCells(who, room)+" "+activeStyle.Render(word))
 	}
 	if share := m.shareText(); share != "" {
 		lines = append(lines, statusStyle.Render(fitCells(share, cols)))

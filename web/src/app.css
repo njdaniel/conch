@@ -4524,7 +4524,9 @@ dd > .identity-agent {
   cursor: pointer;
 }
 
-/* The whole name, in the top layer under the chip: it moves nothing. */
+/* The whole name, and the agent mark's words (#3245), in the top layer under
+   what opened them: they move nothing. */
+.agent-voice-tip,
 .voice-full-name {
   max-inline-size: min(24rem, calc(100vw - 2 * var(--s3)));
   box-sizing: border-box;
@@ -4543,12 +4545,82 @@ dd > .identity-agent {
   content: attr(data-name);
 }
 
+/* The agent mark on someone in voice (#3245): the badge is the button, no
+   taller than the badge, so no chip, row or caption grows for it. The area
+   that takes a press reaches past it, to a finger's size, and lies above a
+   tile's enlarge or focus button. */
+.agent-voice-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/* Over the 44px a phone gives every other button in the lobby. */
+.agent-voice-mark.agent-voice-mark > button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: help;
+}
+
+.agent-voice-mark > button::after {
+  content: '';
+  position: absolute;
+  inset: -0.75rem -0.25rem;
+}
+
+.call-name:not(.live-name) > .agent-voice-mark {
+  margin-inline-start: var(--s1);
+}
+
+/* As wide as its words, so that near an edge it flips to the other side
+   rather than wrapping into a narrow column. */
+.agent-voice-tip.agent-voice-tip {
+  /* Its own type, whatever title or caption the mark is in. */
+  font: 400 15px / 1.45 var(--font);
+  white-space: normal;
+  inline-size: max-content;
+  max-inline-size: min(18rem, calc(100vw - 2 * var(--s3)));
+}
+
+.channel-list .in-voice-people > li.agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  padding-inline-end: var(--s1);
+}
+
+.channel-list .in-voice-people > li.agent > button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The row's menu goes under the row and its mark, not between them. */
+.channel-list .in-voice-people > li.agent > .voice-person-menu {
+  order: 1;
+  flex: 1 0 100%;
+}
+
 @supports (position-area: block-end) {
+  .agent-voice-tip,
   .voice-full-name {
     inset: auto;
     margin: var(--s1) 0;
     position-area: block-end span-inline-end;
     position-try-fallbacks: flip-block, flip-inline;
+  }
+}
+
+@supports (position-area: block-end) {
+  /* The words keep this far from the sides of the screen. */
+  .agent-voice-tip.agent-voice-tip {
+    margin-inline: var(--s3);
   }
 }
 
@@ -8295,13 +8367,22 @@ button.link {
     line-height: 0;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.identity-mark, .tag-camera, .tag-speaker) {
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.agent-voice-mark, .tag-camera, .tag-speaker) {
     grid-row: 3;
     margin-inline-start: 0.15rem;
   }
 
-  .lobby.phone.view-voice .voice-roster:not(.moderated) li .identity-mark {
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .agent-voice-mark {
     grid-column: 4;
+  }
+
+  /* The word line holds the agent mark at the size of the words beside it
+     (#3245): at a badge's usual size the two lines outgrow the chip, and the
+     name is cut at its top edge. */
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .agent-voice-mark .identity-mark {
+    padding-inline: 0.3rem;
+    font-size: 0.625rem;
+    line-height: 0.625rem;
   }
 
   .lobby.phone.view-voice .voice-roster:not(.moderated) li .tag-camera {

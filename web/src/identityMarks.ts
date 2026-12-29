@@ -3,6 +3,9 @@ import type { PrincipalKind, PrincipalRole } from './schema/principal';
 
 export type IdentityKey = 'you' | 'agent' | 'owner' | 'operator' | 'manager' | 'approver';
 
+// The tooltip of the agent mark in voice (03 §5.2, issue #3245).
+export const agentVoiceTip = 'This agent can hear and see this room, including screen shares';
+
 export interface IdentityMark {
   readonly key: IdentityKey;
   readonly label: string;
