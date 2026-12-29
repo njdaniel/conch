@@ -136,6 +136,9 @@ func newDownloadPage(version, device string, browserAvailable bool) downloadPage
 }
 
 func downloadDevice(r *http.Request) string {
+	if r.URL.Query().Get("platform") == "all" {
+		return ""
+	}
 	ua := strings.ToLower(r.UserAgent())
 	platform := strings.ToLower(strings.Trim(r.Header.Get("Sec-CH-UA-Platform"), `"`))
 	switch {

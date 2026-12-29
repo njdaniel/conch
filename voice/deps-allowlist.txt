@@ -12,6 +12,10 @@
 # exact version in voice/Cargo.toml; it links the prebuilt libwebrtc that
 # scripts/voice-toolchain.sh fetches and verifies.
 livekit
+# The SDK's own transport layer, already in the tree through livekit: the only public way to
+# keep the signalling socket open until Leave has arrived. From #3463, signed off by
+# Nick on 2026-12-28.
+livekit-net
 # The async runtime the SDK requires; also timers and signal handling. From #183.
 tokio
 # Wire types to and from JSON, checked against pkg/schema's golden fixtures. From #180.
