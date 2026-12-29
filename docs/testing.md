@@ -532,6 +532,11 @@ one of them should change the helper). All are in `web/e2e/`:
   socket's frames live to a trace file and `context.close()` zips that file
   while it is still growing (found in #1660, seen under load). A page closed
   first has closed its sockets, and its `pagehide` ends its voice session.
+  `closeAll` waits until each page is gone. `page.close({ runBeforeUnload: true })`
+  on its own does not: it returns with the page still open, which is how `leave`
+  still met this race (#3072). `101-close-all` pins the order. A spec that calls
+  `page.close({ runBeforeUnload: true })` itself still closes its context with
+  `closeAll` or `leave`.
 - `voice-world.ts` (the `vw` of a voice world):
   - `vw.members(n)`: n more principals, each in the channel.
   - `vw.participants()`: LiveKit's own list of who is connected, as identities
