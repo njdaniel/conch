@@ -248,6 +248,9 @@ var notPermissionAuditActions = []string{
 	store.AuditVoiceShareAudioStarted, store.AuditVoiceShareAudioStopped,
 	store.AuditVoiceCameraStarted, store.AuditVoiceCameraStopped, store.AuditVoiceCameraUnclaimed,
 	store.AuditVoiceCompanionRemoved, store.AuditVoiceRoomRotated,
+	// A moderator's voice mute (issue #2631): named in pkg/schema before
+	// #3607 writes them. Moderation, as a ban is, not a change of permissions.
+	schema.AuditActionVoiceServerMuted, schema.AuditActionVoiceServerUnmuted,
 }
 
 // permissionAuditAll is every category's selection together.
