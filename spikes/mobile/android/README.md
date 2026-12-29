@@ -70,6 +70,14 @@ Alerts while the app is closed, with no Google services, under [mobile-notificat
 
 The core (`push/core`) is pure Kotlin. `check.sh` fails if it imports a platform class. Its JVM tests run with `./gradlew pushCoreTest` and in every `assembleSpike` (CI's build), with no test framework: JUnit would be a new dependency. The JavaScript side's tests are `test/push.test.ts`.
 
+## Look (#3005)
+
+The app is dark whatever the phone's own setting, as the browser app is by default, and has no theme setting. `src/logic/theme.ts` holds the browser app's dark palette (`web/src/app.css`, `:root`), and `res/values/colors.xml` the few colours Android draws before React Native does (the launch screen, the window behind it, the bars). `test/theme.test.ts` fails when either differs from `app.css`. The window is drawn edge to edge, so `MainActivity` pads it by the bars, the cutout and the keyboard.
+
+The icons are cut from the browser app's `web/public/pwa-512.png` by `./gen-icons.sh` (ImageMagick): the adaptive icon's shell, which is also its monochrome layer and the launch screen's picture, the older square and round sizes, and the tile on the sign-in screen. Run it only when the artwork changes, and commit what it writes.
+
+The sign-in screen's words are in `src/logic/signin.ts`, taken from the browser app's page. An account that needs a code from an authenticator app (an operator's) cannot sign in here yet: the app says so and names the browser.
+
 ## Checks
 
 `./check.sh` runs `scripts/web-depgate.sh` and `scripts/web-licences.sh` against this directory's manifest, lockfile and allowlists, then `npm ci` and `tsc --noEmit`, then checks the Gradle lockfiles for exact versions. It also checks that every Gradle `implementation(...)` in `android/app/build.gradle` is a line of `deps-allowlist.txt`, at the same exact version, and that the push core stays pure Kotlin.

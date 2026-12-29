@@ -2,6 +2,8 @@ package com.conchspike
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
+import android.view.WindowInsets
 import com.conchspike.push.Notifier
 import com.conchspike.push.PushTaps
 import com.facebook.react.ReactActivity
@@ -32,7 +34,21 @@ class MainActivity : ReactActivity() {
   // anything.
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    keepClearOfBars()
     if (savedInstanceState == null) tap(intent)
+  }
+
+  // The window is drawn edge to edge (React Native's edgeToEdgeEnabled, and
+  // Android 15 for any app), so nothing else keeps the screens clear of the
+  // status bar, a cutout, the navigation buttons or the keyboard (#3005). The
+  // padding shows the window's own background, the one colour behind the bars
+  // and the app.
+  private fun keepClearOfBars() {
+    findViewById<View>(android.R.id.content).setOnApplyWindowInsetsListener { view, insets ->
+      val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+      view.setPadding(i.left, i.top, i.right, i.bottom)
+      insets
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
