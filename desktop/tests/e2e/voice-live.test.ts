@@ -86,6 +86,72 @@ describe('the desktop voice owner with the real conch-voice, LiveKit and a liste
     a.release();
   });
 
+  // Issue #3619: the app offers the switch in every version from v2 on, and a
+  // session of today is v5. The synthetic microphone gives the same tone under
+  // every name, so what is checked is the switch and not which device is heard.
+  it('a microphone chosen in the call ends a press and the next press is heard; speakers chosen do not end one', async () => {
+    const a = owner({ name: 'desk-a', who: world.a });
+    await a.join();
+    expect(a.helper.version).toBeGreaterThanOrEqual(5);
+    const pressed = a.press();
+    await until(() => a.view.helper?.transmitting === true, 5_000, 'transmitting after the press');
+    await waitHeard(world.a, pressed);
+
+    // Speakers: the press goes on.
+    const views = a.views.length;
+    expect(await a.service.setDevices({ output: 'other-speakers' })).toEqual({ ok: true });
+    await sleep(500);
+    expect(a.views.slice(views).filter((v) => v.helper?.transmitting !== true), 'the press goes on').toEqual([]);
+
+    // The microphone: the press is over before the answer comes.
+    const asked = Date.now();
+    expect(await a.service.setDevices({ input: 'other-microphone' })).toEqual({ ok: true });
+    note(`the microphone switch was answered after ${String(Date.now() - asked)} ms`);
+    expect(a.helper.transmitting).toBe(false);
+    // The key is still held, and what it would send is not heard.
+    await until(() => a.view.helper?.capture === 'on', 5_000, 'the new microphone');
+    await expectSilentFrom(world.a, asked + VOICE_CONTROL_GATE_SHUT_MS + SETTLE_MS);
+    expect(a.helper.transmitting).toBe(false);
+
+    a.release();
+    const again = a.press();
+    await until(() => a.view.helper?.transmitting === true, 5_000, 'transmitting from the new microphone');
+    await waitHeard(world.a, again);
+    a.release();
+    await until(() => a.view.helper?.transmitting === false, 5_000, 'not transmitting after the release');
+
+    // A second choice while the first is under way: both are answered, and the
+    // microphone chosen last works.
+    expect(await Promise.all([a.service.setDevices({ input: 'third-microphone' }), a.service.setDevices({ input: 'default' })])).toEqual([{ ok: true }, { ok: true }]);
+    await until(() => a.view.helper?.capture === 'on', 5_000, 'the microphone chosen last');
+    const last = a.press();
+    await waitHeard(world.a, last);
+    a.release();
+    await until(() => a.view.helper?.transmitting === false, 5_000, 'not transmitting after the last release');
+
+    // Muted and deafened stay as they were through a switch of both devices,
+    // and a press is not heard until both are lifted.
+    expect(await a.service.setDeafen(true)).toMatchObject({ ok: true });
+    expect(await a.service.setMute(true)).toMatchObject({ ok: true });
+    const quiet = Date.now();
+    expect(await a.service.setDevices({ input: 'fourth-microphone', output: 'fourth-speakers' })).toEqual({ ok: true });
+    await until(() => a.view.helper?.capture === 'on' && a.view.helper.playback === 'on', 5_000, 'both new devices');
+    expect(a.helper.muted).toBe(true);
+    expect(a.helper.deafened).toBe(true);
+    a.press();
+    await expectSilentFrom(world.a, quiet + SETTLE_MS);
+    expect(a.helper.transmitting).toBe(false);
+    a.release();
+    expect(await a.service.setDeafen(false)).toMatchObject({ ok: true });
+    expect(await a.service.setMute(false)).toMatchObject({ ok: true });
+    const lifted = a.press();
+    await waitHeard(world.a, lifted);
+    a.release();
+    await onlyOnce(world.a);
+    expect(a.children, 'one helper throughout').toHaveLength(1);
+    expect(a.logs.filter((l) => /microphone|speakers/u.test(l.line) && /other-|third-|fourth-/u.test(l.line)), 'no device is named in the log').toEqual([]);
+  });
+
   it('owner loss: the events connection closed ends the gate and the helper within the bounds', async () => {
     const a = owner({ name: 'desk-a', who: world.a });
     await a.join();

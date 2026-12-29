@@ -161,9 +161,8 @@ export function VoiceOptions({
 
   const h = view.helper;
   const session = h !== undefined && view.status === 'running';
-  const live = session && h.version === 2;
-  // Live talk-mode changes are available from v2 onward.
-  const liveTalk = session && h.version >= 2;
+  // Live device and talk-mode changes are available from v2 onward.
+  const live = session && h.version >= 2;
   const talkProblem = talkKeyProblem(h);
   const talkStatus = talkProblem?.text ?? (h?.talkMode === 'open' ? 'Open microphone needs no talk key.' : h?.ptt === 'ready' ? 'Talk key ready.' : pttWords[h?.ptt ?? 'unknown']);
   const saveNote = 'Could not keep that choice for next time.';
@@ -199,7 +198,7 @@ export function VoiceOptions({
     setBusy('talk');
     try {
       let saved: VoiceSaveResult | undefined;
-      if (liveTalk) {
+      if (live) {
         const out = await source.setTalkMode(mode, true);
         if (!out.ok) {
           setNote('Voice could not switch; try again.');
@@ -219,7 +218,7 @@ export function VoiceOptions({
 
   const mic = live && h.capture === 'unavailable';
   const speakers = live && h.playback === 'unavailable';
-  const talk: VoiceControlTalkMode | undefined = liveTalk ? (h.talkMode ?? chosen.talk) : chosen.talk;
+  const talk: VoiceControlTalkMode | undefined = live ? (h.talkMode ?? chosen.talk) : chosen.talk;
   const lists = devices.kind === 'ok' ? devices : null;
 
   return (
@@ -245,6 +244,7 @@ export function VoiceOptions({
             list={lists.microphones}
             value={chosen.input ?? lists.configuredInput}
             busy={busy === 'input'}
+            disabled={busy === 'input' || busy === 'output'}
             onChoose={(v) => { void choose('input', v); }}
             missing={mic}
             missingNote={micMissing}
@@ -256,6 +256,7 @@ export function VoiceOptions({
             list={lists.speakers}
             value={chosen.output ?? lists.configuredOutput}
             busy={busy === 'output'}
+            disabled={busy === 'input' || busy === 'output'}
             onChoose={(v) => { void choose('output', v); }}
             missing={speakers}
             missingNote={speakersMissing}
@@ -297,8 +298,8 @@ export function VoiceOptions({
             <button type="button" onClick={dismissConfirm}>Cancel</button>
           </p>
         ) : null}
-        {talk === undefined ? <span className="hint">Choose a talk mode{liveTalk ? '' : `; it ${nextTime}`}.</span> : null}
-        {session && !liveTalk ? <span className="hint">Talk mode {nextTime}.</span> : null}
+        {talk === undefined ? <span className="hint">Choose a talk mode{live ? '' : `; it ${nextTime}`}.</span> : null}
+        {session && !live ? <span className="hint">Talk mode {nextTime}.</span> : null}
       </fieldset>
       {note === null ? null : <p role="status" className="hint">{note}</p>}
       {onKeySetup === undefined ? null : (
@@ -338,6 +339,7 @@ function DeviceChoice({
   list,
   value,
   busy,
+  disabled,
   onChoose,
   missing,
   missingNote,
@@ -348,6 +350,9 @@ function DeviceChoice({
   readonly list: readonly VoiceDevice[];
   readonly value: string | undefined;
   readonly busy: boolean;
+  // While either device is being switched to or saved. The helper is run for
+  // one save at a time, so a second choice made meanwhile would not be kept.
+  readonly disabled: boolean;
   readonly onChoose: (value: string) => void;
   readonly missing: boolean;
   readonly missingNote: string;
@@ -365,7 +370,7 @@ function DeviceChoice({
       <select
         id={id}
         value={value ?? ''}
-        disabled={busy}
+        disabled={disabled}
         onChange={(e) => {
           if (e.target.value !== '') onChoose(e.target.value);
         }}
