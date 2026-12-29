@@ -240,13 +240,25 @@ func TestJoinTokenCompanionGrants(t *testing.T) {
 	}
 }
 
-// A caller cannot combine the person's microphone right with a companion's
-// grant.
+// A caller cannot combine a companion's grant with the person's microphone
+// right, nor with NoSubscribe.
 func TestJoinTokenCompanionRefusesCanPublish(t *testing.T) {
-	c := testClient(t, "http://unused")
-	tok, err := c.JoinToken(JoinParams{Identity: "p7.screen", Room: "r", CanPublish: true, Companion: &CompanionJoin{PublishScreen: true}, Lifetime: time.Second})
-	if err == nil || tok != "" {
-		t.Fatalf("token %q, err %v; want an error", tok, err)
+	for _, tt := range []struct {
+		name string
+		p    JoinParams
+	}{
+		{"can publish", JoinParams{CanPublish: true}},
+		{"no subscribe", JoinParams{NoSubscribe: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testClient(t, "http://unused")
+			tt.p.Identity, tt.p.Room, tt.p.Lifetime = "p7.screen", "r", time.Second
+			tt.p.Companion = &CompanionJoin{PublishScreen: true}
+			tok, err := c.JoinToken(tt.p)
+			if err == nil || tok != "" {
+				t.Fatalf("token %q, err %v; want an error", tok, err)
+			}
+		})
 	}
 }
 
@@ -312,6 +324,11 @@ func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
 			name: "viewer with metadata",
 			p:    JoinParams{Identity: "p7.view", Room: "conch-abc", Companion: &CompanionJoin{CanSubscribe: true}, Metadata: "owner-marker", Lifetime: 15 * time.Second},
 			want: `{"iss":"devkey","sub":"p7.view","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false},"metadata":"owner-marker"}`,
+		},
+		{
+			name: "one that may talk and not listen",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, NoSubscribe: true, Metadata: "owner-marker", Lifetime: 15 * time.Second},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":false,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"owner-marker"}`,
 		},
 		{
 			name: "an empty attribute map is unset",

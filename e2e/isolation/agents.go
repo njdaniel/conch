@@ -457,6 +457,99 @@ func (w *world) ceilingPhase() (err error) {
 	return nil
 }
 
+// agentVoicePhase is the voice grants' rows (issue #3242): an agent of B's
+// that B's owner gave voice.join, voice_listen and voice_talk in B's first
+// channel, with a credential the owner made. A's private channel answers it on
+// every voice route as one never made. In its own channel, and on the routes
+// without one, it is refused as every agent is, audited agents_no_voice: no
+// server lets an agent into voice before issues #3243, #3244 and #3245 land
+// (agentVoiceReady in internal/server/agent_voice.go). The change that
+// removes that constant turns the second half into what the agent is given,
+// and what it is not told of A's voice.
+func (w *world) agentVoicePhase() error {
+	agent, err := w.newAgent(w.bName("voice-agent"), w.b)
+	if err != nil {
+		return err
+	}
+	manifest := fmt.Sprintf("/v1/principals/%d/manifest", agent.id)
+	req := schema.PutAgentManifestRequestV1{DisplayName: agent.name, Tier: schema.AgentTierA,
+		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityVoiceJoin},
+		Channels: []schema.ChannelGrant{{ChannelID: w.b.chanIDs[0], Permissions: []schema.ChannelPermission{
+			schema.ChannelPermissionRead, schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk}}}}
+	if err := w.op.call(http.MethodPut, manifest, req, nil); err != nil {
+		return fmt.Errorf("the owner's voice grant: %w", err)
+	}
+	var stored schema.GetAgentManifestResponseV1
+	if err := w.op.call(http.MethodGet, manifest, nil, &stored); err != nil {
+		return err
+	}
+	if !stored.Manifest.Allows(schema.CapabilityVoiceJoin) || !stored.Manifest.AllowsChannel(w.b.chanIDs[0], schema.ChannelPermissionVoiceTalk) {
+		return fmt.Errorf("the voice grant was not stored, so its refusal would prove nothing")
+	}
+	answerOf := func(method, path string, body any) (answer, string, error) {
+		status, raw, err := agent.api.do(method, path, body)
+		if err != nil {
+			return answer{}, "", fmt.Errorf("%s %s: %w", method, w.h.redact(path), err)
+		}
+		var e schema.Error
+		_ = json.Unmarshal(raw, &e)
+		return answer{status, e.Code}, string(raw), nil
+	}
+	onChannel := []struct {
+		method, suffix string
+		body           any
+	}{
+		{http.MethodPost, "/voice/session", nil},
+		{http.MethodGet, "/voice", nil},
+		{http.MethodPost, "/voice/share", nil},
+		{http.MethodDelete, "/voice/share", nil},
+		{http.MethodPost, "/voice/camera", nil},
+		{http.MethodDelete, "/voice/camera", nil},
+		{http.MethodPost, "/voice/companion", schema.VoiceCompanionRequestV1{Publish: schema.VoiceCompanionPublishScreen, Subscribe: true}},
+		{http.MethodDelete, "/voice/companion", nil},
+		{http.MethodPut, "/voice/companion/audio", schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeSystemExcludingCall}},
+		{http.MethodDelete, "/voice/companion/audio", nil},
+		{http.MethodPost, "/voice/transmit", schema.VoiceTransmitReportV1{State: schema.VoiceTransmitStateStarted}},
+		{http.MethodPut, "/voice/presence-state", schema.VoicePresenceStateV1{ParticipantSID: "PA_x", Revision: 1}},
+	}
+	refused := answer{http.StatusForbidden, "forbidden"}
+	for _, r := range onChannel {
+		what := r.method + " /v1/channels/{channel}" + r.suffix
+		aAnswer, aBody, err := answerOf(r.method, "/v1/channels/"+url.PathEscape(w.a.main())+r.suffix, r.body)
+		if err != nil {
+			return err
+		}
+		never, neverBody, err := answerOf(r.method, "/v1/channels/"+url.PathEscape(w.bName("never-made"))+r.suffix, r.body)
+		if err != nil {
+			return err
+		}
+		if aAnswer != channelNotFound || aAnswer != never || aBody != neverBody {
+			return fmt.Errorf("%s: A's channel answers %v %s, one never made %v %s", what, aAnswer, w.h.redact(aBody), never, w.h.redact(neverBody))
+		}
+		own, body, err := answerOf(r.method, "/v1/channels/"+url.PathEscape(w.b.main())+r.suffix, r.body)
+		if err != nil {
+			return err
+		}
+		if own != refused {
+			return fmt.Errorf("%s in its own channel = %v %s, want %v", what, own, w.h.redact(body), refused)
+		}
+		if err := w.agentVoiceDenied(agent, what); err != nil {
+			return err
+		}
+	}
+	for _, path := range []string{"/v1/voice/occupancy", "/v1/voice/occupancy/ws", "/v1/voice/preferences", "/v1/voice/ws?channel=" + url.QueryEscape(w.b.main())} {
+		got, body, err := answerOf(http.MethodGet, path, nil)
+		if err != nil {
+			return err
+		}
+		if got != refused {
+			return fmt.Errorf("GET %s = %v %s, want %v", w.h.redact(path), got, w.h.redact(body), refused)
+		}
+	}
+	w.h.say("ok   agent voice: B's agent, given voice.join, voice_listen and voice_talk by the owner, was answered for A's private channel exactly as for one never made on %d voice routes, and was refused voice in its own channel, audited agents_no_voice, as every agent is until #3243, #3244 and #3245", len(onChannel))
+	return nil
+}
+
 // withoutMemberLike is caps without the member-like capabilities of issue
 // #3152, for the agents whose rows prove a route refuses an agent without
 // them.

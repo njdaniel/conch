@@ -15,7 +15,7 @@ V3 ships channel-wide voice control: a member of a channel asks `conchd` for a v
 Not in V3:
 
 - **Nets and whispers in voice.** The model below already has one room per audience, so nets become more rooms when V2 has landed and V5 turns them on. Whisper mapping is still open (ADR-004).
-- **Agents in voice.** ADR-004 defers them. An agent credential is refused.
+- **Agents in voice.** ADR-004 defers them. An agent credential is refused. (Decided since; §15 says what is built and what is still closed.)
 - **Any audio through `conchd`.** It never touches media and records none.
 
 ## 2. Configuration and degradation
@@ -144,7 +144,7 @@ Surfaces:
 - `GET /v1/channels/{channel}/voice` returns a snapshot: whether voice is configured and available, and for each room the caller may see, its participants with `transmitting` and `joined_at`.
 - `GET /v1/voice/ws?channel=` streams the same snapshot, as a `conch.voice_presence.v1` document, whenever it changes. A new route, because the existing sockets carry bare message envelopes and a client decoding those must not meet another type.
 
-Both require an authenticated **human member** of the channel, checked exactly as on the message routes: no credential is 401, a non-member gets the unknown-channel 404, and a presence socket is closed when its subscriber loses membership. Agent callers are refused with 403 in V3. With `--auth off` both answer 400 `voice_requires_auth` before the channel is looked at, as the session endpoint does: voice is never anonymous. A server with voice not configured still answers a member with a snapshot (`configured: false`, `available: false`, no rooms), and the socket sends that document. ADR-004 defers agents in voice, and whether an agent may see who is talking is part of that decision, not this one.
+Both require an authenticated **human member** of the channel, checked exactly as on the message routes: no credential is 401, a non-member gets the unknown-channel 404, and a presence socket is closed when its subscriber loses membership. Agent callers are refused with 403 in V3. With `--auth off` both answer 400 `voice_requires_auth` before the channel is looked at, as the session endpoint does: voice is never anonymous. A server with voice not configured still answers a member with a snapshot (`configured: false`, `available: false`, no rooms), and the socket sends that document. ADR-004 defers agents in voice, and whether an agent may see who is talking is part of that decision, not this one (§15 has it).
 
 A snapshot never contains a room name or a token, so reading presence gives nothing that helps join a room.
 
@@ -178,7 +178,7 @@ A snapshot is the whole state, not a delta, so a client that misses one loses no
 
 | Event | When | Detail |
 |---|---|---|
-| `voice_session_issued` | a session is returned | channel, rooms granted, publish or listen |
+| `voice_session_issued` | a session is returned | channel, rooms granted, publish or listen; for an agent also `channel:talk_only`, and `issuer=<id>` when somebody else stands behind its credential (§15) |
 | `voice_joined`, `voice_left` | a participant appears or disappears between passes | channel, audience |
 | `voice_transmit_started`, `voice_transmit_stopped` | a client reports a press or a release that changes its reported state (V4, #135). Written by the transmit endpoint, timed when `conchd` applied the report. A report that changes nothing writes nothing. | channel, audience, `source=reported` |
 | `voice_transmit_unreported` | the poller sees a transmission the client did not report: two unaccounted passes in a row, or one alone that is not excused ([conch-voice.md](conch-voice.md) §6). **Timed at the first pass that saw it**, which is earlier than the row is written. | channel, audience, `source=observed` |
@@ -570,7 +570,7 @@ The limit of 500 counts the entries in the request, before entries at full volum
 - **One document, replaced whole.** As the DM and notification preferences are. Mute, Unmute and a volume change are each one PUT of the whole document. Two devices that write at the same moment do not merge: the later write is the document, and the earlier one's change is lost unless the later one carried it. A client keeps the answer to its last read or write and changes that, and a device that has been open a long time reads again before it writes.
 - **A participant's id is stored as given and never looked up**, on the rule of the notification preferences' muted list ([mobile-notifications.md](mobile-notifications.md) §5.5). An id that is nobody, a hidden account, a guest or someone the caller shares no channel with is kept and answered exactly like any other. A PUT that checked would be one more place where "not yours" and "nobody" must answer alike, for nothing: the entry does something only when a client plays that participant. So neither route is a probe for who exists, and a stale entry is harmless. There is no foreign key on the participant for the same reason.
 - **The caller's own id is refused.** Nobody hears themself, so there is nothing to set, and an entry for it would be a row that means nothing.
-- **Agents can be muted, and do not have preferences of their own.** `principal_id` may name an agent (the issue: "Agents can be muted the same way"). An agent calling either route is refused as on every voice route today (ADR-004). If agents join voice as participants later (the permissions work in #2265), this is the one line to revisit.
+- **Agents can be muted, and do not have preferences of their own.** `principal_id` may name an agent (the issue: "Agents can be muted the same way"). An agent calling either route is refused as on every voice route today (ADR-004). If agents join voice as participants later (the permissions work in #2265), this is the one line to revisit. (#3242 did: §15.)
 - **Not gated on `use_voice`.** The document is the person's own data whether or not they may join a room today, and a client reads it once on sign-in without having to know.
 - **No audit row, no log line, no events-socket signal, no MCP tool.** Whom a person mutes is theirs alone; an audit row would be readable by operators. A device learns of a change made on another device at its next read (sign-in, reload, or a read before a write). A signal to the owner's other sockets, as `conch.blocks_changed.v1` is for blocks, is a possible follow-up and was left out of this part. There is no MCP tool because the routes refuse agents; nothing here is MCP-only or CLI-only (rule 4).
 
@@ -588,7 +588,7 @@ The limit of 500 counts the entries in the request, before entries at full volum
 |---|---|
 | Member, operator or owner with a full, self-made credential | `200` with their own document |
 | An operator-made credential, including act-as | `403 own_sign_in_required`, audited as `access_denied` |
-| An agent | `403 forbidden`, "agents do not use voice", audited as `access_denied` with `reason=agents_no_voice`, as on every voice route |
+| An agent | `403 forbidden`, "agents do not use voice", audited as `access_denied` with `reason=agents_no_voice`, as on every voice route; once agents are let into voice (§15), its own document when its manifest holds `voice.join` and its credential is one it made itself |
 | A guest | `403 guest_not_allowed` |
 | No credential, or one that is revoked, expired or unknown | `401` |
 | Authentication off | `400 voice_requires_auth`: there is no principal to hold a document |
@@ -629,3 +629,24 @@ Part 1 saves the preference. Clients apply it during playback once they support 
 - `internal/server/voice_preferences_test.go`: the routes; that an id that is nobody is answered like any other; that no caller reads or changes another's document; every kind of caller; the validation table; the limit; the rate limits; and that the muted person's own reads (presence, occupancy, their own document) do not differ.
 - `e2e/isolation` covers both routes with a member's self-made sign-in, an operator-made credential, an agent and a guest. The ghost comparison shows that a PUT naming a hidden principal answers as one naming nobody.
 - `internal/cli/voice_preferences_test.go` and `voice_preferences_server_test.go`: table tests against an httptest fake of the two routes, and the same commands against `conchd`'s own handler.
+
+## 15. Agents (Permissions V2 B4d, #3242)
+
+ADR-014 A4 and ADR-004 as amended: an agent may use a channel's voice as a member does, when its manifest says so. The design is [permissions-v2/03-design.md](permissions-v2/03-design.md) §5.2; this section is what the routes do.
+
+**Closed for now.** No server lets an agent into voice yet. `agentVoiceReady` (`internal/server/agent_voice.go`) is a constant and is false: every voice route answers an agent as it always has, `403 forbidden` audited `agents_no_voice`, and a stored voice grant does nothing. Three issues have to land before it goes. Until #3243, a pass removes every agent from a room for being one, and the holder check gives everybody in the room a new one for it (`not_human`), so an agent in voice would break the call for the people in it. Until #3244, nothing in LiveKit marks an agent as one. Until #3245, the terminal client draws no mark on an agent in voice, and the clients' mark is the one people see. #3243 also has to end the half an agent loses while connected (`voice_talk` or `voice_listen`), judge the manifest within the sponsor's ceiling as the routes do, and make `whoami`'s `voice_allowed` answer for an agent what the routes would. The rest of this section holds once it is open.
+
+**Who is let in.** After the checks a person gets first (authentication, then membership, with the unknown-channel 404), an agent needs all of these, read from the community's own store on every request:
+
+1. its manifest, within its sponsor's ceiling, holds `voice.join` and, in this channel, what the route needs. Publishing (the share and camera claims, a companion that publishes, the companion's audio, the transmit report, the mute state) needs `voice_talk`. The session, presence and its socket, and letting go of a share, a camera or a companion need either grant. A companion that receives, a viewer among them, needs `voice_listen`. A route that is not in `agentVoiceNeeds` admits no agent;
+2. everyone who stands behind its credential, not only whoever made it last (#3415), is the agent, the host, an owner whose account is enabled, or somebody who holds `use_voice` now and is a member of the channel. A credential from before migration 93, or made with one, does not say who that is: it is refused, and the message says to make the agent a new credential;
+3. `use_voice` (and `share_screen` or `use_camera` for the claims) as every member holds it, and the agent's own voice switch (`AgentMediaHeld`). The operator column is never read, and an owner's cells give an agent nothing. A refusal here is the one a person gets;
+4. its manifest's rate limit on `voice.join`, spent last; and for a token 20 a minute for one agent, sessions, companions and viewers together, whatever the manifest says (D-B4-5). The fixed one bounds tokens only. The manifest's bounds the rest, and an approved scope request can loosen or remove it like any other rate limit, without an owner. Past either: `429 rate_limited`, audited `agent_rate_limited`.
+
+A refusal by 1 or 2 is `403 forbidden` with `agents_no_voice`, whichever it was. Temporary rooms refuse agents until #3249. Private calls and removing somebody from voice refuse agents always. So does the admin door: a call it makes for an agent never opens voice.
+
+**What it gets.** The person's token, with the same keys, less what the manifest does not give: `canSubscribe` false without `voice_listen`, `canPublish` false without `voice_talk`. `canPublishData` is false and `canUpdateOwnMetadata` is false, as for a person. The grant is read again after LiveKit has been asked and just before signing, so one narrowed meanwhile narrows the token and one removed refuses it. A permission conchd writes later, for a share or a camera, is held to the manifest in the same way (`permissionTerms`), because LiveKit replaces a permission whole. An agent's share and camera count towards the room's caps like anyone's.
+
+**What it sees.** `GET /v1/voice/occupancy` lists the channels it holds voice in. The presence and occupancy sockets ask again at every re-check: one that has lost its grant is closed, or told of nothing.
+
+**Audit.** `voice_session_issued` as for a person, with `channel:publish`, `channel:listen` or `channel:talk_only`, or the companion's label, and ` issuer=<id>` naming the nearest principal behind the credential when that is not the agent.

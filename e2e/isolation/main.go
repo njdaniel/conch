@@ -438,6 +438,9 @@ func run(h *harness) (summary, error) {
 	if err := w.memberGrantPhase(); err != nil {
 		return sum, fmt.Errorf("the member-like agent grants: %w", err)
 	}
+	if err := w.agentVoicePhase(); err != nil {
+		return sum, fmt.Errorf("an agent's voice grants: %w", err)
+	}
 	for _, setting := range []string{"on", "off"} {
 		if err := h.keepSignInRows(setting); err != nil {
 			return sum, fmt.Errorf("the keep sign-in rows with the switch %s: %w", setting, err)

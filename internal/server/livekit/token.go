@@ -21,6 +21,12 @@ type JoinParams struct {
 	// CanPublish allows publishing the microphone source alone, for both
 	// channel voice and private calls. Without it the holder can only listen.
 	CanPublish bool
+	// NoSubscribe withholds receiving from a standard join grant: an agent
+	// that may talk in a channel and not listen to it (Permissions V2 B4,
+	// issue #3242). False is a person's grant, exactly as it was before the
+	// field. A companion says whether it receives in Companion, so the two
+	// are not combined.
+	NoSubscribe bool
 	// Companion, when set, replaces the person's grant (a microphone, and
 	// receiving) with a companion's or a viewer's (issue #933). Nil uses
 	// the person's standard join grant.
@@ -137,6 +143,9 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 	if p.Companion != nil && p.CanPublish {
 		return "", errors.New("livekit: a companion join token takes its publish rights from Companion alone")
 	}
+	if p.Companion != nil && p.NoSubscribe {
+		return "", errors.New("livekit: a companion join token says whether it receives in Companion alone")
+	}
 	if _, empty := p.Attributes[""]; empty {
 		return "", errors.New("livekit: join token attributes need non-empty keys")
 	}
@@ -147,7 +156,7 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 	grant := joinGrant{
 		RoomJoin:          true,
 		Room:              p.Room,
-		CanSubscribe:      true,
+		CanSubscribe:      !p.NoSubscribe,
 		CanPublish:        p.CanPublish,
 		CanPublishData:    false,
 		CanPublishSources: []string{"microphone"},

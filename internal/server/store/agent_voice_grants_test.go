@@ -314,6 +314,11 @@ func TestVoiceGrantRevokesForeignAccess(t *testing.T) {
 			_, err := f.s.DisablePrincipal(ctx, "system", xena)
 			mustDo(t, err)
 		}},
+		{name: "made by an owner now disabled", by: func(_ *testing.T, f *scopeFixture, _ int64) (int64, int64) { return f.owner2.ID, 0 },
+			after: func(t *testing.T, f *scopeFixture, _, _, _ int64) {
+				_, err := f.s.DisablePrincipal(ctx, "system", f.owner2.ID)
+				mustDo(t, err)
+			}},
 		{name: "made by another agent", by: byXena, after: func(t *testing.T, f *scopeFixture, _, cred, hook int64) {
 			f.mustExec(t, "UPDATE credentials SET issued_by = ? WHERE id = ?", f.aiAdminFixture.agent.ID, cred)
 			f.mustExec(t, "UPDATE hooks SET issued_by = ? WHERE id = ?", f.aiAdminFixture.agent.ID, hook)

@@ -127,6 +127,7 @@ server.Server.awaitPolled per_cell test hook on the Server; set per instance in 
 server.Server.beforeAuthorityWrite per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.gzWorkers per_cell the Server's own static-file compression pool of 2, unless Config.Host shares one (host.go)
 server.Server.isTemporaryRoom per_cell injectable seam on the Server; per cell
+server.Server.agentVoice per_cell whether agents are let into voice; set once in New from the constant agentVoiceReady (#3242), tests set it before serving
 server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
@@ -209,6 +210,8 @@ server.setupTOTPOnlyRoutes immutable constant lookup table or value built at ini
 server.slackEntities immutable constant lookup table or value built at init; never written
 server.totpBase32 immutable constant lookup table or value built at init; never written
 server.voiceShareQualityLimit immutable constant lookup table or value built at init; never written
+server.agentVoiceNeeds immutable constant lookup table or value built at init; never written
+server.agentVoiceSessionLimit immutable constant lookup table or value built at init; never written
 server.wakeReadRoutes immutable constant lookup table or value built at init; never written
 store.DefaultCellOpenOptions immutable constant lookup table or value built at init; never written (#3280: the cell host passes it to store.OpenWithOptions)
 store.agentGrantSuspensionsMigration immutable schema migration statements; read-only

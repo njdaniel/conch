@@ -131,12 +131,20 @@ func revokeVoiceForeignAccessTx(ctx context.Context, tx execer, actor string, ag
 }
 
 // principalCoversVoiceTx reports whether principal id may stand behind a
-// credential of an agent with voice in channels: an owner now, or a holder of
-// use_voice now (permittedTx, so the cell and the brake count, and nobody
-// disabled holds it) who is a member of each channel.
+// credential of an agent with voice in channels: an enabled owner now, or a
+// holder of use_voice now (permittedTx, so the cell and the brake count) who
+// is a member of each channel. Nobody disabled may, an owner included: what
+// they made stays live when somebody else sponsors the agent, and it must not
+// be heard through (the security review of issue #3242). ownerMarkTx reads
+// the mark alone, for the revocations that leave a disabled owner's
+// credentials be, so it is not the test here.
 func principalCoversVoiceTx(ctx context.Context, tx execer, id int64, channels []int64) (bool, error) {
-	if owner, err := ownerMarkTx(ctx, tx, id); err != nil || owner {
-		return owner, err
+	p, found, err := queryPrincipal(ctx, tx, id)
+	if err != nil || !found {
+		return false, err
+	}
+	if p.IsOwner() && p.DisabledAt == nil {
+		return true, nil
 	}
 	if ok, err := permittedTx(ctx, tx, id, schema.PermUseVoice); err != nil || !ok {
 		return false, err

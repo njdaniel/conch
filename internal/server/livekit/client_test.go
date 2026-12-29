@@ -1080,3 +1080,27 @@ func TestListParticipantsIfRoomExists(t *testing.T) {
 		})
 	}
 }
+
+// TestPermissionWithoutSubscribe: it changes receiving alone, keeps every
+// source, and never gives receiving back.
+func TestPermissionWithoutSubscribe(t *testing.T) {
+	for name, p := range map[string]Permission{
+		"a person's":        {CanPublish: true},
+		"with a share":      {CanPublish: true, ScreenShare: true},
+		"a listener's":      {},
+		"by source":         SourcePermission(true, true, SourceScreenShare, SourceScreenShareAudio),
+		"already without":   SourcePermission(false, true, SourceScreenShare),
+		"twice, one source": SourcePermission(true, true, SourceScreenShare).WithoutSubscribe(),
+	} {
+		q := p.WithoutSubscribe()
+		if q.subscribes() {
+			t.Errorf("%s: still receives", name)
+		}
+		if q.CanPublish != p.CanPublish || !reflect.DeepEqual(q.sources(), p.sources()) {
+			t.Errorf("%s: publishing went from %v %v to %v %v", name, p.CanPublish, p.sources(), q.CanPublish, q.sources())
+		}
+		if err := q.check(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

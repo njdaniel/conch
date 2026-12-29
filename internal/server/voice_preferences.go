@@ -25,11 +25,12 @@ import (
 // anything. They read a document of their own, and that is all.
 //
 // The routes are for people with a full, self-made credential. An act-as
-// credential is refused with 403 own_sign_in_required. An agent is refused as
-// on every voice route, 403 forbidden and audited (agents do not use voice,
-// ADR-004); a guest gets 403 guest_not_allowed (membersOnly, in routes.go; a
-// guest is short-lived and keeps no preferences); a request with no
-// credential is 401; and with authentication off there is no principal to
+// credential is refused with 403 own_sign_in_required. An agent needs
+// voice.join in its manifest (issue #3242), without which it is refused as on
+// every voice route, 403 forbidden and audited, and then a credential it made
+// itself, as a person does; a guest gets 403 guest_not_allowed (membersOnly,
+// in routes.go; a guest is short-lived and keeps no preferences); a request
+// with no credential is 401; and with authentication off there is no principal to
 // hold a document, which is 400 voice_requires_auth, as voice is everywhere.
 // Holding use_voice is not asked: the document is the person's own data
 // whether or not they may join a room today, and a client reads it once on
@@ -49,8 +50,8 @@ import (
 // (voice_preference_limits.go), spent before the store is touched.
 
 // voicePreferenceCaller is the check both routes start with: a verified
-// human with a self-made credential. It writes the response and returns false
-// when the request must stop.
+// person, or an agent with voice.join, with a self-made credential. It writes
+// the response and returns false when the request must stop.
 func (s *Server) voicePreferenceCaller(w http.ResponseWriter, r *http.Request) (store.Principal, int64, bool) {
 	ctx := r.Context()
 	caller, ok := callerFrom(ctx)
@@ -60,12 +61,10 @@ func (s *Server) voicePreferenceCaller(w http.ResponseWriter, r *http.Request) (
 		writeError(w, http.StatusBadRequest, schema.ErrorCodeVoiceRequiresAuth, "voice requires authentication")
 		return store.Principal{}, 0, false
 	}
-	// Humans only, as on every voice route (voiceOccupancyCaller): an agent
-	// hears nobody, so it has nothing to set, and the refusal is audited
-	// like its others.
-	if caller.Kind != store.PrincipalHuman {
-		s.auditAgentDenial(ctx, caller.ID, r.Pattern, "", 0, denyAgentVoice)
-		writeError(w, http.StatusForbidden, errForbidden.Code, "agents do not use voice")
+	// An agent needs voice.join (issue #3242): one that never joins has
+	// nothing to set. No channel is named, so no grant in one is asked, as a
+	// person's use_voice is not.
+	if caller.Kind != store.PrincipalHuman && !s.agentPreferencesAdmitted(w, r, caller) {
 		return store.Principal{}, 0, false
 	}
 	credentialID, ok := credentialIDFrom(ctx)

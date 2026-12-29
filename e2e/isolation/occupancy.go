@@ -187,31 +187,34 @@ func checkOwnOccupancy(_ *world, a api, body []byte) error {
 // audit log as an access_denied of the agent's, for the route, as a voice
 // refusal.
 func checkAgentVoiceDenied(route string) func(w *world, a api) error {
-	return func(w *world, _ api) error {
-		status, body, err := w.op.do(http.MethodGet, "/v1/audit", nil)
-		if err != nil {
-			return err
-		}
-		if status != http.StatusOK {
-			return fmt.Errorf("the operator reads the audit log: status %d", status)
-		}
-		actor := fmt.Sprintf("principal:%d", w.prober.id)
-		sc := bufio.NewScanner(bytes.NewReader(body))
-		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-		for sc.Scan() {
-			var e schema.AuditEventV1
-			if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-				return err
-			}
-			if e.Action == "access_denied" && e.Actor == actor && e.Subject == route && strings.Contains(e.Detail, "reason=agents_no_voice") {
-				return nil
-			}
-		}
-		if err := sc.Err(); err != nil {
-			return err
-		}
-		return fmt.Errorf("no access_denied of %s for %s in the audit log", actor, route)
+	return func(w *world, _ api) error { return w.agentVoiceDenied(w.prober, route) }
+}
+
+// agentVoiceDenied requires the audited voice refusal of agent's on route.
+func (w *world) agentVoiceDenied(agent *member, route string) error {
+	status, body, err := w.op.do(http.MethodGet, "/v1/audit", nil)
+	if err != nil {
+		return err
 	}
+	if status != http.StatusOK {
+		return fmt.Errorf("the operator reads the audit log: status %d", status)
+	}
+	actor := fmt.Sprintf("principal:%d", agent.id)
+	sc := bufio.NewScanner(bytes.NewReader(body))
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		var e schema.AuditEventV1
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			return err
+		}
+		if e.Action == "access_denied" && e.Actor == actor && e.Subject == route && strings.Contains(e.Detail, "reason=agents_no_voice") {
+			return nil
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("no access_denied of %s for %s in the audit log", actor, route)
 }
 
 // presencePeople is who is in each of channels' channel-wide rooms as a
