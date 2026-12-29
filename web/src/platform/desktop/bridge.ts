@@ -574,6 +574,8 @@ export interface ShareSoundView {
   readonly unavailable?: ShareSoundReason;
 }
 
+export type VoiceKeyAction = 'talk' | 'mute';
+
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
@@ -593,6 +595,10 @@ export interface NativeVoiceView {
   readonly detail?: string;
   readonly retryable: boolean;
   readonly helper?: NativeVoiceHelper;
+  // Linux channel voice. Bindings saved in the app since the session's snapshot.
+  readonly keyBindings?: {
+    readonly pending: readonly VoiceKeyAction[];
+  };
   // Set while main's mute at a screen lock (issue #1588) is still in force:
   // the strip says "You were muted when your screen locked".
   readonly mutedByLock?: true;
@@ -726,6 +732,7 @@ export interface DesktopVoiceBridge {
   voiceJoin(request: { readonly channel: ChannelName; readonly muted: boolean; readonly deafened: boolean }): Promise<NativeVoiceView>;
   voiceLeave(): Promise<NativeVoiceView>;
   voiceRetry(): Promise<NativeVoiceView>;
+  voiceRejoin?(generation: number): Promise<NativeVoiceView>;
   voiceSetMute(muted: boolean): Promise<VoiceCommandResult>;
   voiceSetDeafen(deafened: boolean): Promise<VoiceCommandResult>;
   voiceSetDevices(devices: { readonly input?: string; readonly output?: string }): Promise<VoiceCommandResult>;

@@ -127,12 +127,6 @@ func (s *suite) agree(t *tui, session int64, status schema.SessionStatus, run in
 // states.
 func (s *suite) p306Runs() error {
 	t := s.tuiA
-	// P3-07 will need to know when the server sweeps (the server restarted in
-	// P3-09, so it is learned here); the probe takes a few seconds, and this
-	// row is where they are free.
-	if err := s.startSweepProbe(); err != nil {
-		return err
-	}
 	if err := s.stopAgent(s.worker); err != nil {
 		return err
 	}
@@ -307,32 +301,30 @@ func (s *suite) p307Freeze() error {
 		return err
 	}
 
-	// Opened before the freeze, so every roster frame from then on is kept.
+	// Both begin before the freeze, so every roster frame and every state the
+	// members line shows from then on is kept.
 	feed, err := s.followEvents(partNick, chGeneral)
 	if err != nil {
 		return err
 	}
-	at, err := s.nextFreeze(time.Now())
-	if err != nil {
-		return err
-	}
-	if err := s.until("the moment to freeze the agent", 15*time.Second, func() (bool, error) { return !time.Now().Before(at), nil }); err != nil {
-		return err
-	}
+	line := &memberLine{name: "worker-test"}
+	t.onDraw(line.note)
+	defer t.onDraw(nil)
 	if err := s.worker.signal("STOP"); err != nil {
 		return err
 	}
+	stopped := time.Now()
 	adapter := s.worker
 	s.cleanup(func() { _ = adapter.signal("CONT") })
 
 	// Stale first (the events socket and the TUI's members line both say so),
 	// then offline with the outcome unknown. The run is not touched. Whether
-	// the session was stale is read from the roster frames the events socket
-	// delivered, in order, so a pause that makes a poll skip the stale window
-	// cannot hide it; the TUI is watched while it waits.
-	var staleTUI bool
+	// the session was stale is read from what was recorded, in order: the
+	// roster frames the events socket delivered, and the states the members
+	// line was drawn with. A pause of the suite cannot hide it from either, and
+	// the thresholds make the server mark it whatever moment the freeze came at
+	// (see suiteSessionStale).
 	err = s.until("worker-test's session to go stale and then offline", 40*time.Second, func() (bool, error) {
-		staleTUI = staleTUI || showing(t.rows(), "worker-test ◐")
 		if err := feed.closed(); err != nil {
 			return false, fmt.Errorf("the events socket closed while the agent was frozen: %w", err)
 		}
@@ -342,13 +334,13 @@ func (s *suite) p307Freeze() error {
 		return err
 	}
 	if err := staleBeforeOffline(feed.rostersSeen(), session); err != nil {
-		return err
-	}
-	if !staleTUI {
-		return fmt.Errorf("the members line never showed worker-test stale (◐):\n%s", dump(t.rows()))
+		return fmt.Errorf("%w; %s", err, silence(feed.rostersSeen(), session, stopped))
 	}
 	if err := t.waitFor("worker-test offline in the members line", 10*time.Second, func(r []string) bool { return showing(r, "worker-test ○") }); err != nil {
 		return err
+	}
+	if err := line.staleBeforeOffline(); err != nil {
+		return fmt.Errorf("%w:\n%s", err, dump(t.rows()))
 	}
 	roster, err := s.roster(partNick, chGeneral)
 	if err != nil {
@@ -370,6 +362,7 @@ func (s *suite) p307Freeze() error {
 	if err := s.worker.signal("CONT"); err != nil {
 		return err
 	}
+	var back schema.SessionV1
 	err = s.until("the same session to come back online", 30*time.Second, func() (bool, error) {
 		roster, err := s.roster(partNick, chGeneral)
 		if err != nil {
@@ -382,13 +375,13 @@ func (s *suite) p307Freeze() error {
 		if mine[0].ID != session {
 			return false, fmt.Errorf("worker-test came back as session #%d, want #%d", mine[0].ID, session)
 		}
-		return mine[0].State == schema.SessionStateOnline, nil
+		back = mine[0]
+		return back.State == schema.SessionStateOnline, nil
 	})
 	if err != nil {
 		return err
 	}
-	roster, _ = s.roster(partNick, chGeneral)
-	if back, _ := sessionOf(roster, session); back.OutcomeUnknown || back.Status != schema.SessionStatusRunning {
+	if back.OutcomeUnknown || back.Status != schema.SessionStatusRunning {
 		return fmt.Errorf("the revived session shows status %q, outcome unknown %v; want running, false", back.Status, back.OutcomeUnknown)
 	}
 	return t.waitFor("worker-test online again in the members line", 15*time.Second, func(r []string) bool { return showing(r, "worker-test ●") })

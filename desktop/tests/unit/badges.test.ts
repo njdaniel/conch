@@ -1130,7 +1130,7 @@ describe('a notice about another server, in the app (issue #3037)', () => {
   // person is asked in main's own dialog, never ignored.
   describe('while a call is live', () => {
     const refusal = { refusal: 'in-call', where: '#lounge on home' } as const;
-    function fake(confirm: boolean) {
+    function fake(confirm: boolean, answer: typeof refusal & { readonly endsOperatorSignIn?: true } = refusal) {
       const calls: unknown[][] = [];
       const asked: string[] = [];
       const raised: number[] = [];
@@ -1138,7 +1138,7 @@ describe('a notice about another server, in the app (issue #3037)', () => {
         badgeTargets: () => ['p1'],
         switchTo: (id: string, options?: { leaveCall: true }) => {
           calls.push([id, options]);
-          return Promise.resolve(options?.leaveCall === true ? true : refusal);
+          return Promise.resolve(options?.leaveCall === true ? true : answer);
         },
       };
       const open = serverNoticeOpener({ profiles, showWindow: () => raised.push(1), log: () => undefined, confirmLeave: (id, where) => { asked.push(`${id} ${where}`); return Promise.resolve(confirm); } });
@@ -1159,6 +1159,17 @@ describe('a notice about another server, in the app (issue #3037)', () => {
       f.open('p1');
       await settle();
       expect(f.asked).toHaveLength(1);
+      expect(f.calls).toEqual([['p1', undefined]]);
+    });
+
+    // Leaving would end an operator's window-only sign-in as well: a click
+    // never offers that (issue #2724).
+    it('does not ask where the switch would also end an operator’s sign-in', async () => {
+      const f = fake(true, { ...refusal, endsOperatorSignIn: true });
+      f.open('p1');
+      await settle();
+      expect(f.raised).toHaveLength(1);
+      expect(f.asked).toEqual([]);
       expect(f.calls).toEqual([['p1', undefined]]);
     });
   });

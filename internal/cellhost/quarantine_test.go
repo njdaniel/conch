@@ -123,6 +123,22 @@ func skipAsRoot() string {
 	return ""
 }
 
+func (h *testHost) checkStartupQuarantineLog(t *testing.T, id CellID, details ...string) {
+	t.Helper()
+	// runHost waits for the cell states to settle. The startup opens
+	// release their slots after logging, so wait for them before counting.
+	waitFor(t, "startup opens to finish", func() bool { return len(h.openSlots) == 0 })
+	lines := h.logs.lines("cell quarantined", "cell="+string(id)+" ")
+	if len(lines) != 1 {
+		t.Fatalf("quarantine log lines for %s = %q, want exactly one", id, lines)
+	}
+	for _, detail := range details {
+		if !strings.Contains(lines[0], detail) {
+			t.Errorf("log line %q: want %q", lines[0], detail)
+		}
+	}
+}
+
 // TestQuarantineAtStartup: one host, one healthy cell and one cell per
 // breakage. The healthy cell serves; each broken cell is quarantined with
 // its reason in exactly one log line; Start without a fix leaves it
@@ -159,13 +175,7 @@ func TestQuarantineAtStartup(t *testing.T) {
 			if s.State != StateQuarantined || s.Reason != ReasonStoreOpen {
 				t.Fatalf("status = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonStoreOpen)
 			}
-			lines := h.logs.lines("cell quarantined", "cell="+string(spec.ID)+" ")
-			if len(lines) != 1 {
-				t.Fatalf("quarantine log lines = %q, want exactly one", lines)
-			}
-			if !strings.Contains(lines[0], "reason="+string(ReasonStoreOpen)) || !strings.Contains(lines[0], b.wantErr) {
-				t.Errorf("log line %q: want reason %s and %q", lines[0], ReasonStoreOpen, b.wantErr)
-			}
+			h.checkStartupQuarantineLog(t, spec.ID, "reason="+string(ReasonStoreOpen), b.wantErr)
 			if got := h.call(t, "GET", "/c/"+spec.Slug+"/healthz", "", nil); got.status != http.StatusNotFound {
 				t.Errorf("a quarantined cell's /healthz = %d, want the host's 404", got.status)
 			}
