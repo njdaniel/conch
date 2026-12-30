@@ -24,8 +24,33 @@ const (
 	vTalk   = schema.ChannelPermissionVoiceTalk
 )
 
-// admitAgents opens the stop on the fixture's server.
-func (f *presenceFixture) admitAgents() { f.srv.agentVoice = true }
+// admitAgents opens the stop on the fixture's server, and has the scripted
+// LiveKit list an agent with the marks it would be given now.
+func (f *presenceFixture) admitAgents() {
+	f.srv.agentVoice = true
+	f.lk.config(func(l *scriptedLiveKit) {
+		l.marksOf = func(identity string) *fakeMarks {
+			id, _, ok := parseVoiceParticipant(identity)
+			if !ok {
+				return nil
+			}
+			p, err := f.srv.store.PrincipalByID(context.Background(), id)
+			if err != nil || p.Kind != store.PrincipalAgent {
+				return nil
+			}
+			return marksFor(id, p.Name)
+		}
+	})
+}
+
+// marksFor is how LiveKit lists agent id, connected while it was called name,
+// written out here and not taken from the code under test. LiveKit adds the
+// time of the join itself.
+func marksFor(id int64, name string) *fakeMarks {
+	return &fakeMarks{name: "[agent] " + name, attributes: map[string]string{
+		"conch.kind": "agent", "conch.principal": fmt.Sprint(id), "lk.rtc.joinRequestTime": "1791547200000",
+	}}
+}
 
 // voiceManifest is a manifest with voice.join and perms in ops.
 func (f *presenceFixture) voiceManifest(perms ...schema.ChannelPermission) schema.PutAgentManifestRequestV1 {
@@ -124,12 +149,16 @@ func (f *presenceFixture) refusedAsAgent(t *testing.T, name string, do func() wi
 	return res
 }
 
+// agentClaims is what a token says beyond a person's when it is for the agent
+// called %s with id %d.
+const agentClaims = `,"name":"[agent] %s","attributes":{"conch.kind":"agent","conch.principal":"%d"}`
+
 // TestAgentVoiceTokens is the token grant table: the exact claims of the
 // token an agent gets for each set of grants. The keys are the person's, and
 // none of hidden, recorder, roomAdmin, roomCreate, roomList, canPublishData
 // or canUpdateOwnMetadata is ever there and true.
 func TestAgentVoiceTokens(t *testing.T) {
-	const claims = `<{"iss":"devkey-not-real","sub":"%s","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":%t,"canPublish":%t,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"R"}>`
+	const claims = `<{"iss":"devkey-not-real","sub":"%s","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":%t,"canPublish":%t,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"R"` + agentClaims + `}>`
 	for _, tt := range []struct {
 		name         string
 		perms        []schema.ChannelPermission
@@ -150,7 +179,7 @@ func TestAgentVoiceTokens(t *testing.T) {
 				t.Errorf("can_publish = %v, want %v", g.CanPublish, tt.talk)
 			}
 			decodeVoiceJWT(t, g.Token, voiceTestSecret) // the signature
-			if got, want := pinned(t, g.Token), fmt.Sprintf(claims, f.identity("robo"), tt.listen, tt.talk); got != want {
+			if got, want := pinned(t, g.Token), fmt.Sprintf(claims, f.identity("robo"), tt.listen, tt.talk, "robo", f.ids["robo"]); got != want {
 				t.Errorf("claims =\n%s\nwant\n%s", got, want)
 			}
 			rows := f.audits(t, store.AuditVoiceSessionIssued)
@@ -162,9 +191,11 @@ func TestAgentVoiceTokens(t *testing.T) {
 				t.Error("the token was not recorded against the credential")
 			}
 			if tt.listen && tt.talk {
-				// The whole of voice is a person's token, but for the name.
+				// The whole of voice is a person's token, but for the identity and
+				// the marks.
 				ann := pinned(t, decodeSession(t, f.session(t, "ann", "ops")).Rooms[0].Token)
-				if mine := strings.ReplaceAll(pinned(t, g.Token), f.identity("robo"), f.identity("ann")); mine != ann {
+				mine := strings.Replace(pinned(t, g.Token), fmt.Sprintf(agentClaims, "robo", f.ids["robo"]), "", 1)
+				if mine = strings.ReplaceAll(mine, f.identity("robo"), f.identity("ann")); mine != ann {
 					t.Errorf("an agent's token is not a person's:\n%s\n%s", mine, ann)
 				}
 			}
@@ -179,7 +210,7 @@ func TestAgentVoiceTokens(t *testing.T) {
 // TestAgentVoiceCompanionTokens: a companion carries a person's companion
 // grant and never a half the agent does not hold.
 func TestAgentVoiceCompanionTokens(t *testing.T) {
-	const claims = `<{"iss":"devkey-not-real","sub":"%s","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":%t,"canPublish":%t,"canPublishData":false,"canPublishSources":[%s]}}>`
+	const claims = `<{"iss":"devkey-not-real","sub":"%s","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":%t,"canPublish":%t,"canPublishData":false,"canPublishSources":[%s],"canUpdateOwnMetadata":false}` + agentClaims + `}>`
 	both := []schema.ChannelPermission{vListen, vTalk}
 	for _, tt := range []struct {
 		name  string
@@ -212,7 +243,7 @@ func TestAgentVoiceCompanionTokens(t *testing.T) {
 			if !tt.publish {
 				identity, sources = f.viewID("robo"), ""
 			}
-			if got, want := pinned(t, resp.Token), fmt.Sprintf(claims, identity, tt.subscribe, tt.publish, sources); got != want {
+			if got, want := pinned(t, resp.Token), fmt.Sprintf(claims, identity, tt.subscribe, tt.publish, sources, "robo", f.ids["robo"]); got != want {
 				t.Errorf("claims =\n%s\nwant\n%s", got, want)
 			}
 			rows := f.audits(t, store.AuditVoiceSessionIssued)

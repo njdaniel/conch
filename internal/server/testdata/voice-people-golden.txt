@@ -16,11 +16,11 @@ ann POST /v1/channels/ops/voice/camera
   livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE SCREEN_SHARE SCREEN_SHARE_AUDIO CAMERA]
   audit principal:2 voice_camera_started channel:1 channel=1
 ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
-  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[]}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
   livekit CreateRoom 
   audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.view grants=companion:view
 ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
-  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.screen","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.screen","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"]}}>","publish":"screen","subscribe":true,"expires_at":"TIME","channel_id":1}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.screen","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.screen","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"],"canUpdateOwnMetadata":false}}>","publish":"screen","subscribe":true,"expires_at":"TIME","channel_id":1}
   livekit CreateRoom 
   audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.screen grants=companion:screen:subscribe
 ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
@@ -239,7 +239,7 @@ ann POST /v1/channels/ops/voice/camera
   409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
   livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE CAMERA]
 ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
-  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[]}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
   livekit CreateRoom 
   audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.view grants=companion:view
 ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
@@ -414,11 +414,11 @@ ann POST /v1/channels/ops/voice/share
 ann POST /v1/channels/ops/voice/camera 
   403 {"code":"permission_denied","message":"turning on a camera is not part of your access to this server","permission":"use_camera"}
 ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
-  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[]}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
   livekit CreateRoom 
   audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.view grants=companion:view
 ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
-  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.screen","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.screen","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"]}}>","publish":"screen","subscribe":true,"expires_at":"TIME","channel_id":1}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.screen","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.screen","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"],"canUpdateOwnMetadata":false}}>","publish":"screen","subscribe":true,"expires_at":"TIME","channel_id":1}
   livekit CreateRoom 
   audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.screen grants=companion:screen:subscribe
 ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}

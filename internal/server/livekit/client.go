@@ -85,6 +85,11 @@ type Participant struct {
 	// SID identifies the media connection. Metadata is set by its join grant.
 	SID      string
 	Metadata string
+	// Name and Attributes are the join token's as well (JoinParams): an
+	// agent's marks, and empty for a person. LiveKit adds attributes of its
+	// own (lk.rtc.joinRequestTime).
+	Name       string
+	Attributes map[string]string
 	// JoinedAt is zero when LiveKit did not report it.
 	JoinedAt time.Time
 	// MicrophonePublished is true when a microphone track is published.
@@ -213,6 +218,7 @@ type wireParticipant struct {
 	Identity     string  `json:"identity"`
 	SID          string  `json:"sid"`
 	Metadata     string  `json:"metadata"`
+	Name         string  `json:"name"`
 	JoinedAt     flexInt `json:"joinedAt"`
 	SnakeJoined  flexInt `json:"joined_at"`
 	JoinedAtMs   flexInt `json:"joinedAtMs"`
@@ -224,11 +230,12 @@ type wireParticipant struct {
 		Muted  bool     `json:"muted"`
 	} `json:"tracks"`
 	Permission *participantPermission `json:"permission"`
+	Attributes map[string]string      `json:"attributes"`
 }
 
 // participant reads what conchd needs of w.
 func (p wireParticipant) participant() Participant {
-	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata}
+	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata, Name: p.Name, Attributes: p.Attributes}
 	switch ms, s := max(p.JoinedAtMs, p.SnakeJoinedM), max(p.JoinedAt, p.SnakeJoined); {
 	case ms > 0:
 		part.JoinedAt = time.UnixMilli(int64(ms)).UTC()
@@ -613,6 +620,11 @@ func (pp *participantPermission) grantsShare() bool {
 // (measured on 1.13.7). It also sends the connection a fresh token of its own
 // carrying the new permission, so a client that reconnects on the token it
 // was last sent keeps exactly what it has now.
+//
+// The request carries the permission and nothing else. LiveKit's call can also
+// set the participant's metadata, name and attributes; leaving them out leaves
+// them as the join token wrote them (measured in issue #3239, KA1), and an
+// agent's name and attributes are its marks (issue #3244).
 //
 // found is false, with a nil error, when LiveKit has nobody by that identity
 // in the room: the not_found Twirp answer (measured on 1.13.7: 404,

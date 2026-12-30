@@ -93,6 +93,9 @@ func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Per
 // replaces a permission whole, so every grant, withdrawal and rollback is one
 // call to this, and a change to one term cannot take another's away.
 //
+// It sends the permission alone, so an agent keeps the name and the attributes
+// that mark it (issue #3244).
+//
 // The caller holds the room's claims (voiceRoomState.claims), which is what
 // serializes every write of one participant's permission. The camera term is
 // read here, at the moment of writing, from the person's current claims in r
