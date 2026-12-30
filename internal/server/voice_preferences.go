@@ -1,10 +1,17 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -48,6 +55,12 @@ import (
 // recent authentication. Successful reads and writes add no audit row, and
 // nothing here logs whom anyone mutes. Each has a limit of its own
 // (voice_preference_limits.go), spent before the store is touched.
+//
+// Two devices that write at once (issue #3581): both routes answer an ETag of
+// the document (voicePreferencesTag), and a PUT that names it in If-Match is
+// refused with 412 when the document has changed since. The client then reads
+// again and makes its change in what it read. A PUT without If-Match replaces
+// whatever is there, as it always did.
 
 // voicePreferenceCaller is the check both routes start with: a verified
 // person, or an agent with voice.join, with a self-made credential. It writes
@@ -85,6 +98,62 @@ func (s *Server) voicePreferenceCaller(w http.ResponseWriter, r *http.Request) (
 	return caller, credentialID, true
 }
 
+// newVoicePreferencesTagKey is the key of one server's document tags.
+func newVoicePreferencesTagKey() (key [32]byte) {
+	_, _ = rand.Read(key[:]) // never fails (crypto/rand)
+	return key
+}
+
+// voicePreferencesTag is the strong ETag of ownerID's document: a keyed hash of
+// the owner and what is stored. A client sends it back in a request header,
+// which a proxy in front may log, and a plain hash of so small a document
+// could be guessed back to whom it mutes. The key is made at each start and
+// kept nowhere, so a tag from before a restart matches nothing: that client
+// reads once more.
+func (s *Server) voicePreferencesTag(ownerID int64, prefs schema.VoicePreferencesV1) string {
+	mac := hmac.New(sha256.New, s.voicePreferencesTagKey[:])
+	_, _ = fmt.Fprintf(mac, "%d", ownerID)
+	for _, v := range prefs.Volumes {
+		_, _ = fmt.Fprintf(mac, ";%d,%d,%d", v.PrincipalID, v.VolumePercent, v.UnmutePercent)
+	}
+	return `"` + hex.EncodeToString(mac.Sum(nil)) + `"`
+}
+
+// writeVoicePreferences answers ownerID's document with its ETag.
+func (s *Server) writeVoicePreferences(w http.ResponseWriter, ownerID int64, prefs schema.VoicePreferencesV1) {
+	w.Header().Set("ETag", s.voicePreferencesTag(ownerID, prefs))
+	writeJSON(w, http.StatusOK, prefs)
+}
+
+// maxIfMatchBytes bounds an If-Match header, all its lines together. One tag is
+// 66 bytes. The header is compared while the store's one writer is held, so it
+// must not be as long as a request's headers may be.
+const maxIfMatchBytes = 1 << 10
+
+// ifMatchTooLong reports whether If-Match lines hold more than maxIfMatchBytes.
+func ifMatchTooLong(lines []string) bool {
+	total := 0
+	for _, line := range lines {
+		total += len(line)
+	}
+	return total > maxIfMatchBytes
+}
+
+// ifMatchNames reports whether an If-Match header, by its lines, names tag:
+// "*", or a list that holds it. The comparison is strong (RFC 9110 §13.1.1), so
+// a weak tag names nothing, and neither does a header that is no list of tags.
+func ifMatchNames(lines []string, tag string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "*" {
+			return true
+		}
+		if slices.ContainsFunc(strings.Split(line, ","), func(part string) bool { return strings.TrimSpace(part) == tag }) {
+			return true
+		}
+	}
+	return false
+}
+
 // handleGetVoicePreferences serves GET /v1/voice/preferences: the caller's
 // document, ascending by principal id; the default, an empty list, for a
 // caller who has set nothing.
@@ -99,7 +168,7 @@ func (s *Server) handleGetVoicePreferences(w http.ResponseWriter, r *http.Reques
 		writeInternalError(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, prefs)
+	s.writeVoicePreferences(w, caller.ID, prefs)
 }
 
 // handlePutVoicePreferences serves PUT /v1/voice/preferences: the body
@@ -108,7 +177,9 @@ func (s *Server) handleGetVoicePreferences(w http.ResponseWriter, r *http.Reques
 // body that is not a valid document is 400 with nothing stored: one that
 // leaves volumes out or null, holds more than schema.MaxVoiceVolumes
 // entries, names a participant twice, carries a volume out of range or a
-// field the schema does not have, or names the caller.
+// field the schema does not have, or names the caller. With If-Match, a
+// document that is no longer the one named is 412 with nothing stored; an
+// If-Match over maxIfMatchBytes is 400.
 func (s *Server) handlePutVoicePreferences(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, _, ok := s.voicePreferenceCaller(w, r)
@@ -144,13 +215,29 @@ func (s *Server) handlePutVoicePreferences(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	named := r.Header.Values("If-Match")
+	if ifMatchTooLong(named) {
+		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("If-Match must be at most %d bytes", maxIfMatchBytes))
+		return
+	}
 	// Spent after the body is known to be valid, so a malformed request
 	// spends nothing; still before the store is touched.
 	if !s.takeVoicePreferenceWriteToken(w, caller.ID) {
 		return
 	}
-	prefs, err := s.store.SetVoicePreferences(ctx, caller.ID, req, s.now())
+	// The stored document is compared in the transaction that replaces it.
+	// Without If-Match there is nothing to compare.
+	var current func(schema.VoicePreferencesV1) bool
+	if len(named) > 0 {
+		current = func(stored schema.VoicePreferencesV1) bool {
+			return ifMatchNames(named, s.voicePreferencesTag(caller.ID, stored))
+		}
+	}
+	prefs, err := s.store.ReplaceVoicePreferences(ctx, caller.ID, req, current, s.now())
 	switch {
+	case errors.Is(err, store.ErrVoicePreferencesChanged):
+		writeError(w, http.StatusPreconditionFailed, "conflict", "your voice preferences changed since you read them: read them again and make the change in what you read")
+		return
 	case errors.Is(err, store.ErrVoiceVolumeSelf):
 		writeVoiceVolumeSelf(w)
 		return
@@ -159,7 +246,7 @@ func (s *Server) handlePutVoicePreferences(w http.ResponseWriter, r *http.Reques
 		writeInternalError(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, prefs)
+	s.writeVoicePreferences(w, caller.ID, prefs)
 }
 
 // writeVoiceVolumeSelf refuses a document that names the caller.

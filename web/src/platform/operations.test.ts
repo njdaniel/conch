@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { call, fileQuery, isOperationServed, operations, pathOf, previewCall, queryOf, type OperationId } from './operations';
+import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, pathOf, previewCall, queryOf, type OperationId } from './operations';
 
 // Verify the operation table's availability against the handlers registered
 // in internal/server/routes.go. The UI uses the same availability to offer controls.
@@ -194,6 +194,31 @@ describe('the operation table', () => {
     const sockets = entries.filter(([, entry]) => entry.socket === true);
     expect(sockets.map(([id]) => id).sort()).toEqual(['eventsSocket', 'messagesSocket', 'occupancySocket', 'personSocket', 'voiceSocket']);
     for (const [, entry] of sockets) expect(entry.method).toBe('GET');
+  });
+});
+
+describe('a document’s tag and a write’s condition (issue #3581)', () => {
+  const hex = '0a'.repeat(32);
+
+  it.each<[string, string | null, boolean]>([
+    ['conchd’s', `"${hex}"`, true],
+    ['none, from an older server', null, false],
+    ['one a proxy made weak', `W/"${hex}"`, false],
+    ['one a proxy marked with an encoding', `"${hex}-gzip"`, false],
+    ['one without quotes', hex, false],
+  ])('a tag is kept only as conchd made it: %s', (_what, etag, kept) => {
+    expect(documentTag(etag)).toBe(kept ? etag : undefined);
+  });
+
+  it('are the voice preferences’ read and write alone', () => {
+    expect(entries.filter(([, entry]) => entry.tagged === true).map(([id, entry]) => [id, entry.method])).toEqual([['getVoicePreferences', 'GET']]);
+    expect(entries.filter(([, entry]) => entry.conditional === true).map(([id, entry]) => [id, entry.method])).toEqual([['putVoicePreferences', 'PUT']]);
+  });
+
+  it('a condition is set by ifMatchCall alone, on a conditional write', () => {
+    expect(ifMatchCall('putVoicePreferences', `"${hex}"`)).toEqual({ op: 'putVoicePreferences', ifMatch: `"${hex}"` });
+    expect(ifMatchCall('putVoicePreferences', undefined)).toEqual({ op: 'putVoicePreferences' });
+    expect(() => ifMatchCall('getVoicePreferences', `"${hex}"`)).toThrow();
   });
 });
 

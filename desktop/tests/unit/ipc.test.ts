@@ -1022,6 +1022,19 @@ describe('the registry', () => {
     expect(parseRequest({ operation: 'login', body: {} })).toBeNull();
   });
 
+  it('lets ifMatch through on the voice preferences’ write, as a tag, and on nothing else (issue #3581)', () => {
+    const ifMatch = `"${'a'.repeat(64)}"`;
+    const write = { operation: 'putVoicePreferences', body: { volumes: [] } };
+    expect(parseRequest({ ...write, ifMatch })).toEqual({ ...write, ifMatch });
+    for (const bad of ['', '*', 'a', `W/${ifMatch}`, `${ifMatch}, ${ifMatch}`, `${ifMatch}\r\nX: y`, `${ifMatch}\n`, 7, null]) {
+      expect(parseRequest({ ...write, ifMatch: bad })).toBeNull();
+    }
+    expect(parseRequest({ operation: 'getVoicePreferences', ifMatch })).toBeNull();
+    const other = { operation: 'putNotificationPreferences', body: { policy: 'all', muted: [], preview: true, quiet_when_unreachable: false } };
+    expect(parseRequest(other)).not.toBeNull();
+    expect(parseRequest({ ...other, ifMatch })).toBeNull();
+  });
+
   it('lets previewAs through on the five previewable reads, and on nothing else (issue #1540)', () => {
     const params = { listMembers: { channel: 'general' } } as const;
     for (const operation of ['preview', 'listChannels', 'channelDirectory', 'directoryMembers', 'listMembers'] as const) {
