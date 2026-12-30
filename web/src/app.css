@@ -8320,8 +8320,12 @@ button.link {
     color: var(--danger);
   }
 
-  .voice-open.server-muted .voice-open-sending::before {
+  .voice-open.server-muted .voice-open-sending:not(.unsaid)::before {
     display: none;
+  }
+
+  .voice-open.server-muted .voice-open-sending.unsaid {
+    visibility: hidden;
   }
 
   .voice-open.server-muted .voice-open-sending .icon {
@@ -12049,6 +12053,15 @@ button.reaction-chip[aria-disabled="true"] {
       padding: 0 8px;
     }
 
+    /* A person's badges run past the panel's edge, and took a moderator's
+       mute (issue #3609) with them. It is on the picture's corner, as in the
+       other lists, and nothing moves for it. */
+    .lobby.phone .ag-person > .member-details > .voice-silence.server-muted {
+      position: absolute;
+      top: 1.55rem;
+      left: 1.15rem;
+    }
+
     /* The voice strip took three or four rows, and Leave voice ended under
        the view tabs. It is two: where voice is, on one line, then every
        control with its word, no smaller than at the ordinary size. */
@@ -12069,6 +12082,18 @@ button.reaction-chip[aria-disabled="true"] {
       box-sizing: border-box;
       max-width: none;
       min-height: 44px;
+    }
+
+    /* With the camera on there is no third line, and no room on this one: the
+       word is drawn in place of "Camera on", beside the camera's glyph (issue
+       #3609). The words are clipped, so they stay in the button's name. */
+    .lobby.phone .voice.strip .voice-open.has-camera.talk-sending .voice-open-phase {
+      clip-path: inset(0 calc(100% - 1rem) 0 0);
+    }
+
+    .lobby.phone .voice.strip .voice-open.has-camera > .voice-open-sending {
+      position: absolute;
+      margin-left: 1.1rem;
     }
 
     .lobby.phone .voice.strip .voice-open-line {

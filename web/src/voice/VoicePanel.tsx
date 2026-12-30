@@ -1196,6 +1196,9 @@ function StripState({
           <span className="voice-open-phase">{voiceStripLabel(phase)}</span>
         )}
         {camera ? null : <span className="voice-open-sending" aria-hidden="true">{word}</span>}
+        {/* "Sending" keeps its room, unseen, while "Muted" is in its place:
+            the narrower word would move the channel's name. */}
+        {muted && !camera ? <span className="voice-open-sending unsaid" aria-hidden="true">Sending</span> : null}
       </span>
       {camera ? <span className="voice-open-sending with-camera" aria-hidden="true">{word}</span> : null}
       {channel === null ? null : (
