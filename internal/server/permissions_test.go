@@ -808,6 +808,10 @@ var permissionGates = map[schema.Permission][][2]string{
 		{"voice_occupancy.go", "Server.voiceOccupancyCaller"},
 		{"voice_presence.go", "Server.voiceEntitlement"},
 		{"voice_presence.go", "Server.voiceWithheldAmong"},
+		// Coming into a temporary voice room (#3235), in the transaction
+		// that writes the membership.
+		{"store/temporary_room_access.go", "Store.JoinTemporaryRoom"},
+		{"store/temporary_room_access.go", "admitToRoomTx"},
 	},
 	schema.PermShareScreen: {
 		{"voice_share.go", "Server.handleVoiceShareStart"},

@@ -312,6 +312,10 @@ func TestChannelStateWriters(t *testing.T) {
 		"community.go migrateToCommunity":  1, // migration 40, before lobbies existed
 		// The new room itself, which is no lobby (issue #3234).
 		"temporary_rooms.go CreateTemporaryRoom": 1,
+		// A live room, which is never a lobby (issue #3235).
+		"temporary_room_access.go switchRoomAccessTx": 1,
+		// A temporary room, which is never a lobby (issue #3236).
+		"temporary_room_lifecycle.go closeTemporaryRoomTx": 1,
 	}
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {

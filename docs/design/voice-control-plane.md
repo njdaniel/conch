@@ -509,7 +509,7 @@ No response field but `token` and `room`, no log line, no audit row and no metri
 
 ## 14. Personal voice preferences
 
-*Issue #2630, part 1: the wire shape, the table, the two routes and the CLI. The browser's Mute for me (#3575) is described under "How a client uses it"; the desktop's is #3576.*
+*Issue #2630, part 1: the wire shape, the table, the two routes and the CLI. The browser's Mute for me (#3575) and the desktop app's (#3576) are described under "How a client uses it".*
 
 A person keeps, for themself alone, how loud each other participant plays in voice. A volume of zero is a mute. The setting is kept by `conchd` per account, so it holds across calls, reloads and devices.
 
@@ -589,6 +589,16 @@ The limit of 500 counts the entries in the request, before entries at full volum
 - **Two devices that write at once.** The API has no revision to compare, so the later write wins. If both read before either wrote, the earlier device's change (one person's volume, or the few set in the same moment) is missing from the document. That device keeps playing and showing its own until it next reads, and then follows the server.
 - A change that is not saved holds on the page, and the page says so. No answer, a limit or a server error is tried again, no sooner than `Retry-After` asks. `own_sign_in_required` and `guest_not_allowed` are not tried again: that sign-in never keeps preferences. A page that knows it already (a guest, or `capabilities.dm` absent from whoami, which is the same rule: a person's own sign-in) does not ask at all, so a load of the page writes no `access_denied` row.
 - A shared screen's sound is not the person's voice: it keeps its own volume and Mute share ([voice-multi-share.md](voice-multi-share.md)), as a stream does in Discord.
+
+**The desktop app** (#3576) uses the same store, rule, words and controls (`web/src/voice/volumes.ts`), and its voice helper plays the voices in place of the browser. The page hands every volume that is not 100 to main (`useHelperVolumes.ts`), and main hands them to the helper with `set_volumes`, the one command that `conch.voice_control.v6` adds to v5 (`pkg/schema/voice_control_v6.go`).
+
+- **Nobody muted is heard first, by order and not by timing.** A join waits for the page's read as in the browser (2 seconds at most), then until main has every volume. Main writes them right after the start. The helper of a v6 session plays nobody until it has read the first `set_volumes` with `more` false, however late that is.
+- **A list and not one person a line.** An account keeps up to 500 volumes and the owner has at most 8 commands unanswered, so a line names up to 64 people, which fits the 4096-byte line whatever the ids are. 500 people are 8 lines. An empty list says that nobody is turned down.
+- **The volume is the session's, not a track's.** It holds for people who are not in the room yet, for someone who leaves and comes back, and across the helper's reconnects. Main keeps the volumes for the next helper too, and drops them at sign-out or a switch of server once the helper has stopped.
+- **What plays is the echo reference.** The helper applies the volume to the person's frame before the mix, over one 10 ms frame so that there is no click, and the echo canceller is given that mix.
+- The person's voice only: a stream's sound is the page's own and keeps its Mute share.
+- **An older helper** (v5 and before) plays everyone as sent. The page then offers no volumes, and marks nobody as muted.
+- Neither side logs who is turned down or how far.
 
 ### Who may call
 
