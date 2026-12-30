@@ -1910,7 +1910,7 @@ func securePermissions(path string) error {
 	// Only world-writable is flagged. Group-writable is the normal result of
 	// a umask of 002 where each user has a private group, and warning about
 	// it on every start would teach operators to ignore the line.
-	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 {
+	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 { // #nosec G703 -- operator-configured data directory
 		slog.Warn("store: the data directory is writable by other users, who could replace the database; restrict it to its owner",
 			"dir", filepath.Dir(path), "mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	}
@@ -1938,7 +1938,7 @@ func securePermissions(path string) error {
 // other permission bit set, makes it 0600. It reports the previous mode and
 // whether it changed anything. A missing file is not an error.
 func restrictToOwner(p string, flags int) (was os.FileMode, changed bool, err error) {
-	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304 -- operator-configured data directory
+	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304,G703 -- operator-configured data directory
 	if os.IsNotExist(err) {
 		return 0, false, nil
 	}
