@@ -29,6 +29,12 @@ import (
 // undone by its next connection on a token from before, which still carries
 // the half it lost.
 //
+// share_screen and use_camera are the same (issue #3573): an agent that loses
+// the right to one, and was given it in this room, has the room rotated,
+// whether it is sharing now or stopped long ago. LiveKit's token from that
+// time still names the source. An agent that ends its share or camera, or
+// whose claim ends by itself, has lost no right and rotates nothing.
+//
 // Who finds the loss:
 //
 //   - the hook of the change, before the change is answered
@@ -71,16 +77,21 @@ func (s *Server) agentEntitlement(ctx context.Context, id, channelID int64) (int
 	return id, v.Loss, nil
 }
 
-// agentGiven remembers which halves of voice each agent was given in each
-// channel's present room: what its tokens were signed with, what conchd wrote
-// to LiveKit since, and what a pass saw LiveKit list. It is what makes the
-// loss of one half a loss (store.InvalidVoiceRoomsGiven). It is kept in memory
-// only: after a restart the first pass fills it from LiveKit's list, and an
-// agent that is not connected then is found by the pass that sees it use the
-// half it lost.
+// agentGiven remembers what each agent was given in each channel's present
+// room, the halves of voice and the sources of a share and a camera: what its
+// tokens were signed with, what conchd wrote to LiveKit since, and what a pass
+// saw LiveKit list. It is what makes the loss of one of them a loss
+// (store.InvalidVoiceRoomsGiven). It is kept in memory only: after a restart
+// the first pass fills it from LiveKit's list, and an agent that is not
+// connected then, or whose share or camera had ended by then, is found by the
+// pass that sees it use what it lost. Until a pass lists it, it can publish on
+// a token from before, and bursts between two passes can repeat: LiveKit gives
+// each connection a fresh token of ten minutes.
 //
-// It holds one room per channel, the newest it was told of, since a retired
-// room's holders are gone. The zero value is ready.
+// Nothing is taken out of it while the room lives, also not when a share or a
+// camera ends: a token from before may still name the source. It holds one
+// room per channel, the newest it was told of, since a retired room's holders
+// are gone. The zero value is ready.
 type agentGiven struct {
 	mu    sync.Mutex
 	rooms map[int64]agentGivenRoom // by channel
@@ -89,9 +100,9 @@ type agentGiven struct {
 type agentGivenRoom struct {
 	id int64
 	// whole says this process has seen the room from its beginning, so that
-	// every half anybody holds a token for is in halves.
+	// everything anybody holds a token for is in agents.
 	whole  bool
-	halves map[int64]store.VoiceHalves // by agent
+	agents map[int64]store.VoiceGiven
 }
 
 // roomLocked is the entry of room id of channelID, made if the room is newer
@@ -102,7 +113,7 @@ func (g *agentGiven) roomLocked(id, channelID int64) (agentGivenRoom, bool) {
 	case known && r.id > id:
 		return agentGivenRoom{}, false
 	case !known || r.id < id:
-		r = agentGivenRoom{id: id, halves: map[int64]store.VoiceHalves{}}
+		r = agentGivenRoom{id: id, agents: map[int64]store.VoiceGiven{}}
 		if g.rooms == nil {
 			g.rooms = map[int64]agentGivenRoom{}
 		}
@@ -124,14 +135,24 @@ func (g *agentGiven) begin(room store.VoiceRoom) {
 
 // add notes that agentID is about to be given h in room id. It is called
 // before a token is signed or a permission is written, so that a loss that
-// comes after finds it.
-func (g *agentGiven) add(id, channelID, agentID int64, h store.VoiceHalves) {
+// comes after finds it, also when LiveKit's answer to the write was lost.
+func (g *agentGiven) add(id, channelID, agentID int64, h store.VoiceGiven) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if r, ok := g.roomLocked(id, channelID); ok {
-		was := r.halves[agentID]
-		r.halves[agentID] = store.VoiceHalves{Listen: was.Listen || h.Listen, Talk: was.Talk || h.Talk}
+		r.agents[agentID] = r.agents[agentID].Or(h)
 	}
+}
+
+// of is what is remembered of agentID in room id: nothing for a room that is
+// not its channel's newest.
+func (g *agentGiven) of(id, channelID, agentID int64) store.VoiceGiven {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if r, ok := g.rooms[channelID]; ok && r.id == id {
+		return r.agents[agentID]
+	}
+	return store.VoiceGiven{}
 }
 
 // listed notes that LiveKit lists agentID in room id with h, and reports
@@ -139,12 +160,12 @@ func (g *agentGiven) add(id, channelID, agentID int64, h store.VoiceHalves) {
 // room and gave no such thing in it. Such a list is wrong, and must not
 // rotate the room: the next one would be as wrong, and the rotations would
 // never end.
-func (g *agentGiven) listed(id, channelID, agentID int64, h store.VoiceHalves) bool {
+func (g *agentGiven) listed(id, channelID, agentID int64, h store.VoiceGiven) bool {
 	g.mu.Lock()
 	r, ok := g.roomLocked(id, channelID)
-	was := r.halves[agentID]
+	was := r.agents[agentID]
 	g.mu.Unlock()
-	if ok && r.whole && ((h.Listen && !was.Listen) || (h.Talk && !was.Talk)) {
+	if ok && r.whole && was.Or(h) != was {
 		return false
 	}
 	g.add(id, channelID, agentID, h)
@@ -152,12 +173,12 @@ func (g *agentGiven) listed(id, channelID, agentID int64, h store.VoiceHalves) b
 }
 
 // all is everything remembered, as the store takes it.
-func (g *agentGiven) all() map[store.VoiceHold]store.VoiceHalves {
+func (g *agentGiven) all() map[store.VoiceHold]store.VoiceGiven {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	out := map[store.VoiceHold]store.VoiceHalves{}
+	out := map[store.VoiceHold]store.VoiceGiven{}
 	for _, r := range g.rooms {
-		for agent, h := range r.halves {
+		for agent, h := range r.agents {
 			out[store.VoiceHold{RoomID: r.id, PrincipalID: agent}] = h
 		}
 	}
@@ -184,12 +205,36 @@ func (p *voicePoller) agentsListed(ctx context.Context, parts []livekit.Particip
 	return p.agentsAmong(ctx, ids)
 }
 
+// listedGiven is what LiveKit lists part with: its permission, and for a
+// share and a camera a published track too, which shows that it had one.
+func listedGiven(part livekit.Participant) store.VoiceGiven {
+	return store.VoiceGiven{
+		Listen: part.CanSubscribe, Talk: part.CanPublish,
+		Share:  part.ShareSourcesGranted || part.Sharing(),
+		Camera: part.CameraGranted || len(part.Cameras) != 0,
+	}
+}
+
+// noteAgentsListed remembers what LiveKit lists agents with in r. A pass does
+// it before anything else, because after a restart the list is all there is,
+// and the pass itself then takes away a share or a camera nobody claims: a
+// later list no longer shows it. all says that the agents could not be told
+// from the people; everybody is then remembered, and the holder check asks
+// only about agents.
+func (p *voicePoller) noteAgentsListed(r *voiceRoomState, parts []livekit.Participant, agents []int64, all bool) {
+	for _, part := range parts {
+		if id, _, ok := parseVoiceParticipant(part.Identity); ok && (all || slices.Contains(agents, id)) {
+			p.given.listed(r.id, r.channelID, id, listedGiven(part))
+		}
+	}
+}
+
 // enforceAgents is the end of a pass over r for agents, who are the agents
 // among parts, the participants LiveKit listed; lost is who the pass found not
-// entitled, and has put out. If an agent was lost, or is listed with a half of
-// voice it no longer holds, the holder check runs and the rooms it finds are
-// rotated. A pass over a room of people asks the store whether any of them is
-// an agent, and LiveKit nothing.
+// entitled, and has put out. If an agent was lost, or was given or is listed
+// with something it no longer has the right to, the holder check runs and the
+// rooms it finds are rotated. A pass over a room of people asks the store
+// whether any of them is an agent, and LiveKit nothing.
 func (p *voicePoller) enforceAgents(ctx context.Context, r *voiceRoomState, parts []livekit.Participant, agents []int64, lost map[int64]bool) {
 	if len(agents) == 0 || ctx.Err() != nil {
 		return
@@ -217,15 +262,15 @@ func (p *voicePoller) enforceAgents(ctx context.Context, r *voiceRoomState, part
 			p.markRoom(r)
 			continue
 		}
-		has := store.VoiceHalves{Listen: part.CanSubscribe, Talk: part.CanPublish}
+		has := listedGiven(part)
 		possible := p.given.listed(r.id, r.channelID, id, has)
+		excess := has.Lost(v)
 		switch {
-		case !has.Beyond(v):
-		case possible:
+		case p.given.of(r.id, r.channelID, id).Lost(v) != "", excess != "" && possible:
 			check = true
-		default:
+		case excess != "":
 			slog.WarnContext(ctx, "voice: LiveKit lists an agent with more than it was ever given in this room; removing it", "channel", r.channelID, "principal", id)
-			if !p.removeObserved(ctx, r, part, id, store.VoiceRotateAgentManifest) {
+			if !p.removeObserved(ctx, r, part, id, excess) {
 				p.markRoom(r)
 			}
 		}
