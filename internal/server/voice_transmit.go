@@ -126,7 +126,25 @@ func (s *Server) handleVoiceTransmit(w http.ResponseWriter, r *http.Request) {
 		writeVoiceNoSession(w)
 		return
 	}
-	err = s.voice.reportTransmit(ctx, room, caller.ID, report.State == schema.VoiceTransmitStateStarted)
+	started := report.State == schema.VoiceTransmitStateStarted
+	if started {
+		// A press of somebody a moderator muted opens nothing: LiveKit refuses
+		// their microphone. It is answered like any other and not recorded,
+		// because clients leave a call whose reports keep failing
+		// (docs/design/moderation.md §12.3). A release is applied as always:
+		// it only ever closes a press from before the mute.
+		muted, err := s.voice.voiceMuted(ctx, channel.ID, caller.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "voice: mute check for a transmit report failed", "channel", channel.ID, "error", err)
+			writeInternalError(w)
+			return
+		}
+		if muted {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	err = s.voice.reportTransmit(ctx, room, caller.ID, started)
 	switch {
 	case errors.Is(err, errVoiceReportRoomGone):
 		// Rotated between the holder check and the report's turn: the same

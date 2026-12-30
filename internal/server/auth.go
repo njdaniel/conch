@@ -593,7 +593,7 @@ func (s *Server) guard(rt route) http.Handler {
 					return
 				}
 				// A manager of the lobby a temporary room was made from is
-				// let through on the one route whose room policy says so
+				// let through on the routes whose room policy says so
 				// (03-design.md §6.7), in the room or not; the store decides
 				// it again.
 				if rt.roomPolicy.lobbyManagers {
@@ -773,7 +773,12 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
-	voice := voiceAllowed(caller) && slices.Contains(perms, schema.PermUseVoice)
+	voice, err := s.whoamiVoice(r.Context(), caller, perms)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "whoami: read an agent's voice failed", "principal", caller.ID, "error", err)
+		writeInternalError(w)
+		return
+	}
 	invites := slices.Contains(perms, schema.PermMakeMemberLinks)
 	resp := schema.WhoAmIResponseV1{
 		ID:            caller.ID,
@@ -858,8 +863,8 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 }
 
 // voiceAllowed is the brake half of what whoami says about voice (issue
-// #468): what the person's access grants, and false for an agent, which
-// every voice route refuses whatever its grant says (voicePresenceChannel).
+// #468): what the person's access grants, and false for an agent, whose
+// answer is whoamiVoice's.
 // whoami ANDs it with use_voice (design §8.3); may_invite is
 // make_member_links, read from the same effective list.
 func voiceAllowed(p store.Principal) bool {

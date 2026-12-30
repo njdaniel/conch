@@ -92,7 +92,8 @@ func TestJoinToken(t *testing.T) {
 			wantVideo := map[string]any{
 				"roomJoin": true, "room": "conch-abc", "canSubscribe": true,
 				"canPublish": tt.canPublish, "canPublishData": false,
-				"canPublishSources": []any{"microphone"},
+				"canPublishSources":    []any{"microphone"},
+				"canUpdateOwnMetadata": false,
 			}
 			if !reflect.DeepEqual(claims["video"], wantVideo) {
 				t.Errorf("video = %v, want %v", claims["video"], wantVideo)
@@ -117,6 +118,7 @@ func TestJoinTokenRejectsBadParams(t *testing.T) {
 		{"no identity", JoinParams{Room: "r", Lifetime: time.Second}},
 		{"no room", JoinParams{Identity: "p1", Lifetime: time.Second}},
 		{"zero lifetime", JoinParams{Identity: "p1", Room: "r"}},
+		{"a name longer than LiveKit admits", JoinParams{Identity: "p1", Room: "r", Lifetime: time.Second, Name: strings.Repeat("n", MaxNameBytes+1)}},
 		{"negative backdate", JoinParams{Identity: "p1", Room: "r", Lifetime: time.Second, BackdateNotBefore: -time.Second}},
 	}
 	for _, tt := range tests {
@@ -192,6 +194,7 @@ func TestJoinTokenCompanionGrants(t *testing.T) {
 			want: map[string]any{
 				"roomJoin": true, "room": "conch-abc", "canSubscribe": true,
 				"canPublish": true, "canPublishData": false, "canPublishSources": []any{"screen_share"},
+				"canUpdateOwnMetadata": false,
 			},
 		},
 		{
@@ -199,6 +202,7 @@ func TestJoinTokenCompanionGrants(t *testing.T) {
 			want: map[string]any{
 				"roomJoin": true, "room": "conch-abc", "canSubscribe": false,
 				"canPublish": true, "canPublishData": false, "canPublishSources": []any{"screen_share"},
+				"canUpdateOwnMetadata": false,
 			},
 		},
 		{
@@ -206,6 +210,7 @@ func TestJoinTokenCompanionGrants(t *testing.T) {
 			want: map[string]any{
 				"roomJoin": true, "room": "conch-abc", "canSubscribe": true,
 				"canPublish": false, "canPublishData": false, "canPublishSources": []any{},
+				"canUpdateOwnMetadata": false,
 			},
 		},
 	}
@@ -240,13 +245,25 @@ func TestJoinTokenCompanionGrants(t *testing.T) {
 	}
 }
 
-// A caller cannot combine the person's microphone right with a companion's
-// grant.
+// A caller cannot combine a companion's grant with the person's microphone
+// right, nor with NoSubscribe.
 func TestJoinTokenCompanionRefusesCanPublish(t *testing.T) {
-	c := testClient(t, "http://unused")
-	tok, err := c.JoinToken(JoinParams{Identity: "p7.screen", Room: "r", CanPublish: true, Companion: &CompanionJoin{PublishScreen: true}, Lifetime: time.Second})
-	if err == nil || tok != "" {
-		t.Fatalf("token %q, err %v; want an error", tok, err)
+	for _, tt := range []struct {
+		name string
+		p    JoinParams
+	}{
+		{"can publish", JoinParams{CanPublish: true}},
+		{"no subscribe", JoinParams{NoSubscribe: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testClient(t, "http://unused")
+			tt.p.Identity, tt.p.Room, tt.p.Lifetime = "p7.screen", "r", time.Second
+			tt.p.Companion = &CompanionJoin{PublishScreen: true}
+			tok, err := c.JoinToken(tt.p)
+			if err == nil || tok != "" {
+				t.Fatalf("token %q, err %v; want an error", tok, err)
+			}
+		})
 	}
 }
 
@@ -267,12 +284,12 @@ func claimsWithoutJTI(t *testing.T, token, secret string) string {
 	return strings.Replace(string(raw), `"jti":"`+id+`"`, `"jti":"JTI"`, 1)
 }
 
-// Every token conchd's routes issue today, over the inputs of the tests
-// above and the metadata channel voice sets, is byte for byte what main
-// issued before Name and Attributes existed (issue #3239). The wanted bodies
-// were captured from main's token.go, before the change. This is the voice
-// regression test: no route sets Name or Attributes.
-func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
+// Every token conchd's routes issue a person, over the inputs of the tests
+// above and the metadata channel voice sets, byte for byte: what main issued
+// before Name and Attributes existed (issue #3239), and since issue #3244
+// canUpdateOwnMetadata false on every one, where it was left out of a token
+// without metadata.
+func TestJoinTokenWithoutMarks(t *testing.T) {
 	tests := []struct {
 		name string
 		p    JoinParams
@@ -281,17 +298,17 @@ func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
 		{
 			name: "publisher",
 			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Lifetime: 60 * time.Second, BackdateNotBefore: 30 * time.Second},
-			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547170,"exp":1791547260,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547170,"exp":1791547260,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false}}`,
 		},
 		{
 			name: "listener only",
 			p:    JoinParams{Identity: "p7", Room: "conch-abc", Lifetime: 60 * time.Second, BackdateNotBefore: 30 * time.Second},
-			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547170,"exp":1791547260,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547170,"exp":1791547260,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false}}`,
 		},
 		{
 			name: "no backdate",
 			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Lifetime: 5 * time.Minute},
-			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547500,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547500,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false}}`,
 		},
 		{
 			name: "channel voice with its presence-owner metadata",
@@ -301,12 +318,12 @@ func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
 		{
 			name: "companion that subscribes",
 			p:    JoinParams{Identity: "p7.screen", Room: "conch-abc", Companion: &CompanionJoin{CanSubscribe: true, PublishScreen: true}, Lifetime: 15 * time.Second},
-			want: `{"iss":"devkey","sub":"p7.screen","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"]}}`,
+			want: `{"iss":"devkey","sub":"p7.screen","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"],"canUpdateOwnMetadata":false}}`,
 		},
 		{
 			name: "publish-only companion",
 			p:    JoinParams{Identity: "p7.screen", Room: "conch-abc", Companion: &CompanionJoin{PublishScreen: true}, Lifetime: 15 * time.Second},
-			want: `{"iss":"devkey","sub":"p7.screen","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":false,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"]}}`,
+			want: `{"iss":"devkey","sub":"p7.screen","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":false,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"],"canUpdateOwnMetadata":false}}`,
 		},
 		{
 			name: "viewer with metadata",
@@ -314,9 +331,14 @@ func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
 			want: `{"iss":"devkey","sub":"p7.view","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false},"metadata":"owner-marker"}`,
 		},
 		{
+			name: "one that may talk and not listen",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, NoSubscribe: true, Metadata: "owner-marker", Lifetime: 15 * time.Second},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":false,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"owner-marker"}`,
+		},
+		{
 			name: "an empty attribute map is unset",
 			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Attributes: map[string]string{}, Lifetime: 5 * time.Minute},
-			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547500,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547500,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false}}`,
 		},
 	}
 	for _, tt := range tests {
@@ -336,9 +358,8 @@ func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
 	}
 }
 
-// Name and Attributes write exactly the "name" and "attributes" claims, and
-// either one makes the grant forbid the participant changing its own name,
-// metadata or attributes (03-design §5.2, marking). Nothing else changes.
+// Name and Attributes write exactly the "name" and "attributes" claims
+// (03-design §5.2, marking). Nothing else changes.
 func TestJoinTokenNameAndAttributes(t *testing.T) {
 	const base = `"iss":"devkey","sub":"p9","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false}`
 	tests := []struct {

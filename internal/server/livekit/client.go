@@ -85,6 +85,11 @@ type Participant struct {
 	// SID identifies the media connection. Metadata is set by its join grant.
 	SID      string
 	Metadata string
+	// Name and Attributes are the join token's as well (JoinParams): an
+	// agent's marks, and empty for a person. LiveKit adds attributes of its
+	// own (lk.rtc.joinRequestTime).
+	Name       string
+	Attributes map[string]string
 	// JoinedAt is zero when LiveKit did not report it.
 	JoinedAt time.Time
 	// MicrophonePublished is true when a microphone track is published.
@@ -109,6 +114,13 @@ type Participant struct {
 	// as LiveKit reports it. It is false when LiveKit reported no permission,
 	// so a caller that restores a grant from it never widens one.
 	CanPublish bool
+	// PermissionKnown is whether LiveKit reported a permission at all.
+	PermissionKnown bool
+	// MicrophoneGranted is true when the participant's current permission lets
+	// it publish a microphone (docs/design/moderation.md §12.3): it may
+	// publish, and its list of sources names the microphone or is empty, as
+	// for ShareSourcesGranted. False when LiveKit reported no permission.
+	MicrophoneGranted bool
 	// CanSubscribe is the participant's current permission to receive, as
 	// LiveKit reports it; false when LiveKit reported no permission, so a
 	// caller that restores a grant from it never widens one.
@@ -213,6 +225,7 @@ type wireParticipant struct {
 	Identity     string  `json:"identity"`
 	SID          string  `json:"sid"`
 	Metadata     string  `json:"metadata"`
+	Name         string  `json:"name"`
 	JoinedAt     flexInt `json:"joinedAt"`
 	SnakeJoined  flexInt `json:"joined_at"`
 	JoinedAtMs   flexInt `json:"joinedAtMs"`
@@ -224,11 +237,12 @@ type wireParticipant struct {
 		Muted  bool     `json:"muted"`
 	} `json:"tracks"`
 	Permission *participantPermission `json:"permission"`
+	Attributes map[string]string      `json:"attributes"`
 }
 
 // participant reads what conchd needs of w.
 func (p wireParticipant) participant() Participant {
-	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata}
+	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata, Name: p.Name, Attributes: p.Attributes}
 	switch ms, s := max(p.JoinedAtMs, p.SnakeJoinedM), max(p.JoinedAt, p.SnakeJoined); {
 	case ms > 0:
 		part.JoinedAt = time.UnixMilli(int64(ms)).UTC()
@@ -287,6 +301,8 @@ func (p wireParticipant) participant() Participant {
 	part.MicrophoneMuted = mics > 0 && muted == mics
 	part.ShareSourcesGranted = p.Permission.grantsShare()
 	part.CameraGranted = p.Permission.grantsCamera()
+	part.PermissionKnown = p.Permission != nil
+	part.MicrophoneGranted = p.Permission.grantsMicrophone()
 	part.CanPublish = p.Permission != nil && (p.Permission.CanPublish || p.Permission.SnakeCanPublish)
 	part.CanSubscribe = p.Permission != nil && (p.Permission.CanSubscribe || p.Permission.SnakeSubscribe)
 	return part
@@ -437,6 +453,12 @@ type Permission struct {
 	// without CanPublish, and independent of ScreenShare: each term only adds
 	// its own sources.
 	Camera bool
+	// NoMicrophone leaves the microphone out: the person is muted for
+	// everyone by a moderator (docs/design/moderation.md §12.3), and publishes
+	// exactly the screen share and the camera the other two terms add. With
+	// neither there is no source left to name, which LiveKit reads as every
+	// source, so CanPublish must then be false (check).
+	NoMicrophone bool
 
 	// explicit, with sources, is the per-source form (SourcePermission): the
 	// list of sources is exactly sources, and CanPublish, ScreenShare and
@@ -448,8 +470,18 @@ type Permission struct {
 }
 
 // subscribes is the can_subscribe a request for p carries: always true,
-// except for a per-source permission built to leave subscribing off.
+// except for a per-source permission built to leave subscribing off, and one
+// made WithoutSubscribe.
 func (p Permission) subscribes() bool { return !p.noSubscribe }
+
+// WithoutSubscribe is p for a participant that must not receive: an agent
+// that may talk in a channel and not listen to it (issue #3242). It takes
+// away and never gives: the right to receive of a permission already without
+// it does not come back.
+func (p Permission) WithoutSubscribe() Permission {
+	p.noSubscribe = true
+	return p
+}
 
 // Source is a track source a permission may name, as LiveKit's room API
 // writes it.
@@ -480,6 +512,9 @@ func SourcePermission(canSubscribe, canPublish bool, sources ...Source) Permissi
 // check refuses a per-source permission that would mean more than it says.
 func (p Permission) check() error {
 	if !p.explicit {
+		if p.CanPublish && len(p.sources()) == 0 {
+			return errors.New("livekit: a permission without the microphone that may publish must name another source: none means every source")
+		}
 		return nil
 	}
 	if p.CanPublish && len(p.listed) == 0 {
@@ -503,7 +538,10 @@ func (p Permission) sources() []string {
 		}
 		return out
 	}
-	out := []string{sourceMicrophone}
+	out := []string{}
+	if !p.NoMicrophone {
+		out = append(out, sourceMicrophone)
+	}
 	if p.ScreenShare {
 		out = append(out, sourceScreenShare, sourceScreenShareAudio)
 	}
@@ -575,6 +613,24 @@ func (pp *participantPermission) grantsCamera() bool {
 	return false
 }
 
+// grantsMicrophone reports whether the permission lets its holder publish a
+// microphone, read as grantsCamera reads it.
+func (pp *participantPermission) grantsMicrophone() bool {
+	if pp == nil || (!pp.CanPublish && !pp.SnakeCanPublish) {
+		return false
+	}
+	sources := append(append([]flexEnum(nil), pp.Sources...), pp.SnakeSources...)
+	if len(sources) == 0 {
+		return true
+	}
+	for _, s := range sources {
+		if s.is(sourceMicrophone, 2) {
+			return true
+		}
+	}
+	return false
+}
+
 // grantsShare reports whether the permission lets its holder publish either
 // screen-share source. A nil permission (LiveKit reported none) grants
 // nothing that can be seen; the tracks are then the only evidence.
@@ -603,6 +659,11 @@ func (pp *participantPermission) grantsShare() bool {
 // (measured on 1.13.7). It also sends the connection a fresh token of its own
 // carrying the new permission, so a client that reconnects on the token it
 // was last sent keeps exactly what it has now.
+//
+// The request carries the permission and nothing else. LiveKit's call can also
+// set the participant's metadata, name and attributes; leaving them out leaves
+// them as the join token wrote them (measured in issue #3239, KA1), and an
+// agent's name and attributes are its marks (issue #3244).
 //
 // found is false, with a nil error, when LiveKit has nobody by that identity
 // in the room: the not_found Twirp answer (measured on 1.13.7: 404,

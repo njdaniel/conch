@@ -64,7 +64,7 @@ func TestVoicePresenceShowsCamera(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doc := schema.VoicePresenceV2{Schema: schema.VoicePresenceSchemaV2, ChannelID: 1, Configured: true, Available: true, Rooms: tt.rooms}
 			var out strings.Builder
-			if err := writeVoicePresence(&out, "general", doc, nil, nil); err != nil {
+			if err := writeVoicePresence(&out, "general", doc, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if out.String() != tt.want {
@@ -84,7 +84,7 @@ func TestVoiceStatusWatchShowsCamera(t *testing.T) {
 	fake := newVoiceFake(t)
 	fake.socket = func(ctx context.Context, conn *websocket.Conn) {
 		doc := func(ps ...schema.VoiceParticipantV2) schema.VoicePresenceV2 {
-			return schema.VoicePresenceV2{Schema: schema.VoicePresenceSchemaV2, ChannelID: 1, Configured: true, Available: true,
+			return schema.VoicePresenceV2{Schema: schema.VoicePresenceSchemaV3, ChannelID: 1, Configured: true, Available: true,
 				Rooms: []schema.VoicePresenceRoomV2{{Participants: ps}}}
 		}
 		_ = wsjson.Write(ctx, conn, doc(cameraPerson(3, false, false)))

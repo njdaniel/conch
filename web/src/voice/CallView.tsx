@@ -65,13 +65,15 @@ import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
 import { fullscreenVideo } from './fullscreen';
+import { LeaveFullScreen } from './LeaveFullScreen';
 import { AgentVoiceMark } from '../Identity';
 import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, sharingLabel } from './LiveBadge';
 import { mutedByYou, mutedForYou, muteName, muteWords } from './PersonVolume';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
-import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
+import { mutedByModerator, mutedByModeratorTitle, type ServerMute, mutedByModeratorShort } from './serverMute';
+import { ServerMuted, VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import { VoiceStatus } from './VoiceStatus';
 import type { SetMuted } from './volumes';
 
@@ -95,6 +97,8 @@ export interface Tile {
   // shows them (S5).
   readonly camera: boolean;
   readonly silence?: Silence;
+  // Muted for everyone by a moderator (issue #3609).
+  readonly serverMuted?: boolean;
   readonly transmitting?: boolean;
   readonly kind?: 'person' | 'share';
   // What conchd's record says the person is, which marks an agent (#3245).
@@ -118,7 +122,7 @@ export function callTiles(roster: readonly Occupant[], viewer: number, ownCamera
   const all = ordered.map((o) => {
     const me = o.principal === viewer;
     const silence = voiceSilence(o);
-    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera, transmitting: o.transmitting, ...(silence === undefined ? {} : { silence }) };
+    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera, transmitting: o.transmitting, ...(silence === undefined ? {} : { silence }), ...(o.serverMuted === true ? { serverMuted: true } : {}) };
   });
   const eligible = hideNonVideo ? all.filter((t) => t.camera) : all;
   const limit = Math.max(0, maxTiles - streamCount);
@@ -175,9 +179,11 @@ function changed(before: Cameras, now: Cameras): string {
 // main area and strip (design §7.4, §7.7). Its
 // docked compact layout is an in-memory choice, changed only by its button;
 // neither navigation nor a camera or speaker changes it (issue #1498, O8).
-export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, onMute, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
+export function CallView({ client, state, serverMute = null, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, onMute, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
   readonly client: VoiceClient;
   readonly state: VoiceState;
+  // What the viewer is told of a moderator's mute (issue #3609).
+  readonly serverMute?: ServerMute['says'];
   readonly tiles: readonly Tile[];
   // The local principal, even if their tile is filtered out.
   readonly viewer?: number;
@@ -500,7 +506,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   const sharingNames = tiles.filter((t) => t.kind === 'share').map((t) => t.name);
   const ownSilence = state.viewer ? undefined : voiceSilence(state);
   const tileSilence = (t: Tile) => t.me && !state.viewer ? ownSilence : t.silence;
-  const silenced = new Set(tiles.filter((t) => tileSilence(t) !== undefined && !t.transmitting).map((t) => t.principal));
+  const silenced = new Set(tiles.filter((t) => t.serverMuted === true || (tileSilence(t) !== undefined && !t.transmitting)).map((t) => t.principal));
   if (ownSilence !== undefined && viewer !== undefined) silenced.add(viewer);
   const speakerNames = [...state.speaking]
     .filter((principal) => !silenced.has(principal))
@@ -567,7 +573,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
               {sharingNames.length === 0 ? null : <>{' '}<span>Sharing: {sharingNames.join(', ')}</span></>}
               {speakerNames.length === 0 ? null : <>{' '}<span>Speaking: {speakerNames.join(', ')}</span></>}
             </p>
-            {compact ? <VoiceStatus state={state} showPhase /> : null}
+            {compact ? <VoiceStatus state={state} showPhase server={serverMute} /> : null}
           </div>
           <div className="call-controls">
             {!compact && main !== null ? <button type="button" onClick={back}>Back to grid</button> : null}
@@ -675,8 +681,9 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
     return () => { client.attachCamera(principal, null); };
   }, [client, on, me, principal]);
 
-  // Leaving full screen, the browser drops focus: it comes back to Full
-  // screen, so that the next Escape is the view's, and returns to the grid.
+  // Leaving full screen, the browser drops focus, and Leave full screen goes
+  // with whatever focus it had: it comes back to Full screen, so that the next
+  // Escape is the view's, and returns to the grid.
   const fullButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!main) return;
@@ -690,7 +697,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
       if (!full) return;
       full = false;
       const at = document.activeElement;
-      if (at === null || at === document.body) fullButton.current?.focus();
+      if (at === null || at === document.body || at.closest('.leave-fullscreen') !== null) fullButton.current?.focus();
     };
     document.addEventListener('fullscreenchange', onChange);
     return () => {
@@ -721,7 +728,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
     if (frameRef !== null) frameRef.current = el;
   };
   const name = main ? enlargedWords(tile) : tile.name;
-  const states = [...(sharing ? [sharingLabel] : []), ...(muted ? [mutedByYou] : [])];
+  const states = [...(sharing ? [sharingLabel] : []), ...(tile.serverMuted === true ? [mutedByModerator] : []), ...(muted ? [mutedByYou] : [])];
   const mute = onMute === undefined || compact ? null : (
     <button type="button" className={main ? undefined : 'call-mute'} aria-label={muteName(tile.name, muted)} title={main ? undefined : muteWords(muted)} onClick={() => { onMute(principal, !muted); }}>
       <Glyph name={muted ? 'speakerOff' : 'speaker'} />
@@ -741,12 +748,18 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
           {muted ? <span className="call-muted" title="Muted by you"><Glyph name="speakerOff" /><span className="words">{mutedByYou}</span></span> : null}
         </figcaption>
         {speaking ? <span className="call-speaking">speaking</span> : null}
+        {/* A moderator's mute has the corner, as a shield with its words, the
+            short ones beside the avatar of a narrower tile, and where a tile
+            has no room for those the shield alone. Their own
+            mute or deafen is then under it. */}
+        {tile.serverMuted === true ? <span className="call-server-muted" title={mutedByModeratorTitle}><ServerMuted decorative /><span className="words" aria-hidden="true">{mutedByModerator}</span><span className="words short" aria-hidden="true">{mutedByModeratorShort}</span></span> : null}
         {silence === undefined ? null : <VoiceSilence silence={silence} />}
         {on && !main ? <button ref={buttonRef} type="button" className="call-enlarge" aria-label={enlargeName(tile)} onClick={onEnlarge} /> : null}
         {/* After the enlarge button, which covers the tile, so it is drawn
             over it and comes after it by Tab. */}
         {main ? null : popOut('call-pip', 'vh')}
         {main ? null : mute}
+        {main ? <LeaveFullScreen frame={frame} /> : null}
       </figure>
       {main ? <div className="call-tile-controls"><button ref={fullButton} type="button" onClick={fullscreen}><Glyph name="fullscreen" /><span className="label">Full screen</span></button>{popOut(undefined, 'label')}{mute}</div> : null}
       {pip.failed && on && !me ? <p role="status" className="hint">Picture-in-picture could not open. Try again when the picture is playing.</p> : null}

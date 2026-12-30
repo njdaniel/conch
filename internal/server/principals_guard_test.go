@@ -78,6 +78,10 @@ var principalReads = []principalRead{
 	// operator holding manage_channels, or a manager of the channel), and a
 	// manager's ban target, a member of the channel it manages.
 	{"store/bans.go", "Store.ListChannelBans", 1, readOperatorOrMaker},
+	// #3607: the list of voice mutes, behind the same class; besides them the
+	// manager of a temporary room's lobby, who is told the name of nobody they
+	// may not know.
+	{"store/voice_mutes.go", "Store.ListVoiceMutes", 1, readOperatorOrMaker},
 	// #2017, #2018: a DM's peer, only when the caller may know it by
 	// knownPrincipalsSQL and it is not hidden or an ended guest; any other
 	// id is the same ErrPrincipalNotFound as one never issued. For a pair
@@ -334,6 +338,11 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
+	// #3243: which of a room's holders, and of the ids LiveKit or a socket
+	// named, are agents. Ids alone, for the enforcement; nobody is served
+	// them.
+	{"store/agent_voice_holders.go", "invalidAgentHoldersTx", 1, readOwnOrInternal},
+	{"store/agent_voice_holders.go", "Store.AgentsAmong", 1, readOwnOrInternal},
 	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
 	// #3236: whether anyone but an agent joined a temporary room since it was
 	// seen empty, or is connected to it: kinds by id, never served.

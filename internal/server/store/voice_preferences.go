@@ -30,6 +30,10 @@ import (
 // themself: nobody hears themself in voice, so there is nothing to set.
 var ErrVoiceVolumeSelf = errors.New("store: a principal has no voice volume for themself")
 
+// ErrVoicePreferencesChanged is returned by ReplaceVoicePreferences when the
+// stored document is not the one the write was made from. Nothing is written.
+var ErrVoicePreferencesChanged = errors.New("store: the voice preferences changed since they were read")
+
 // VoicePreferences returns ownerID's voice preferences: one entry per
 // participant they have turned down or muted, ascending by principal id,
 // never nil. An owner who has set nothing, or an id that is nobody, gets the
@@ -96,6 +100,16 @@ func normalizeVoiceVolumes(in []schema.VoiceVolumeV1) []schema.VoiceVolumeV1 {
 // PUTs leave exactly one of the two documents, never a mix. It is not
 // audited (migration 71).
 func (s *Store) SetVoicePreferences(ctx context.Context, ownerID int64, prefs schema.VoicePreferencesV1, now time.Time) (schema.VoicePreferencesV1, error) {
+	return s.ReplaceVoicePreferences(ctx, ownerID, prefs, nil, now)
+}
+
+// ReplaceVoicePreferences is SetVoicePreferences on a condition (issue
+// #3581): current is asked about the document stored now, inside the
+// transaction that writes, and unless it says true the write fails with
+// ErrVoicePreferencesChanged and nothing is written. So of two writers that
+// read the same document, only one can replace it. A nil current asks
+// nothing. current must not use the store.
+func (s *Store) ReplaceVoicePreferences(ctx context.Context, ownerID int64, prefs schema.VoicePreferencesV1, current func(schema.VoicePreferencesV1) bool, now time.Time) (schema.VoicePreferencesV1, error) {
 	if err := prefs.Validate(); err != nil {
 		return schema.VoicePreferencesV1{}, err
 	}
@@ -109,6 +123,9 @@ func (s *Store) SetVoicePreferences(ctx context.Context, ownerID int64, prefs sc
 		have, err := voiceVolumesTx(ctx, tx, ownerID)
 		if err != nil {
 			return err
+		}
+		if current != nil && !current(schema.VoicePreferencesV1{Volumes: have}) {
+			return ErrVoicePreferencesChanged
 		}
 		stored := make(map[int64]schema.VoiceVolumeV1, len(have))
 		for _, v := range have {

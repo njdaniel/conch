@@ -13,6 +13,7 @@ import { Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
+import { LeaveFullScreen } from './LeaveFullScreen';
 import { AgentVoiceMark } from '../Identity';
 import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, LivePublisher } from './LiveBadge';
@@ -234,9 +235,9 @@ export function ShareView({
     timer.current = window.setTimeout(then, ms);
   };
   const pressDown = (e: PointerEvent) => {
-    // Pop out and Stop watching never fade with the row: their presses
-    // go straight to the button.
-    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop') !== null;
+    // Pop out, Stop watching and Leave full screen never fade with the row:
+    // their presses go straight to the button.
+    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop, .leave-fullscreen') !== null;
     // Only where the row really is faded: the row fades in the single-share
     // overlay alone (CSS says where), so what the page computes for it, not
     // the idle timer, decides; elsewhere the first press is the control's.
@@ -404,6 +405,7 @@ export function ShareView({
         {/* The tap that starts the sound is the picture's, centred on it; the
             compact row keeps it among its controls. */}
         {!compact && blocked && hasSound ? <button type="button" className="primary share-tap" onClick={tapToPlay}>Tap to play sound</button> : null}
+        <LeaveFullScreen frame={box} />
       </div>
       <audio ref={sound} autoPlay aria-label={`${name}'s stream audio`} />
       <div ref={controls} className="share-controls">

@@ -16,7 +16,7 @@ import type { CreateDeviceLinkRequestV1, CreateSignInLinkRequestV1, RedeemSignIn
 import type { RedeemRecoveryCodeRequestV1 } from '../../schema/generated';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_UPLOAD_BYTES } from '../../schema/principal';
 import { DESKTOP_UNAVAILABLE, DESKTOP_UPLOAD_MAX_BYTES } from '../../appLimit';
-import { operations, type Call, type OperationId } from '../operations';
+import { ifMatchOf, operations, type Call, type OperationId } from '../operations';
 import type { HttpTransport } from '../types';
 import type { BridgeReply, BridgeRequest, ConchDesktopBridge, NoAnswerReason, ReplaceCredentialRequest, SignInOutcome } from './bridge';
 import { bridge } from './access';
@@ -70,6 +70,7 @@ function fromReply(reply: BridgeReply): Promise<Response> {
         jsonResponse(reply.status, reply.body, {
           ...(reply.retryAfter === undefined ? {} : { 'Retry-After': String(reply.retryAfter) }),
           ...(reply.requestId === undefined ? {} : { 'X-Request-Id': reply.requestId }),
+          ...(reply.etag === undefined ? {} : { ETag: reply.etag }),
         }),
       );
   }
@@ -85,8 +86,10 @@ function refusePreview(call: Call): void {
 function requestOf(call: Call, body?: unknown, keepalive?: boolean): BridgeRequest {
   const previewable = operations[call.op].previewable === true && operations[call.op].method === 'GET';
   if (call.previewAs !== undefined && !previewable) throw new TypeError(reasons.unsupported);
+  const ifMatch = ifMatchOf(call);
   return {
     operation: call.op,
+    ...(ifMatch === undefined ? {} : { ifMatch }),
     ...(call.previewAs === undefined ? {} : { previewAs: call.previewAs }),
     ...(call.params === undefined ? {} : { params: call.params }),
     ...(call.query === undefined ? {} : { query: call.query }),

@@ -14,14 +14,21 @@
 // else at full volume. A block is never written into the document, so lifting
 // it leaves what was saved, a mute included.
 //
-// Saving. The server's document is replaced whole and has no version to compare,
-// so every save reads it first and changes only the people set here since the
-// last save: entries of people who are not in the room, and entries another
-// device wrote before the read, stay. Two devices that save within the same
-// moment can still lose one of the two changes: the later write is the document
-// (§14, "One document, replaced whole"). What a change on this page sets holds
-// here whatever the server answers, until the page reads the document again
-// with that change saved.
+// Saving. The server's document is replaced whole, so every save reads it first
+// and changes only the people set here since the last save: entries of people
+// who are not in the room, and entries another device wrote, stay. The write
+// names the document it was made from, and the server refuses it when another
+// device has written since; the save then reads again and writes again, with at
+// most conflictRetries retries, so at most four writes for one save (issue
+// #3581). A server that gives its document no tag
+// is older, and there the later of two writes at once still wins. What a change
+// on this page sets holds here whatever the server answers, until the page reads
+// the document again with that change saved.
+//
+// Another device's change is read at sign-in, at a join, at a save, and when the
+// page is shown again after a while (shownAgain). None of these moves a volume
+// that was set here and is not saved yet, so none pulls at a slider being
+// dragged.
 //
 // It holds one account's settings at a time: another account, or signing out,
 // drops them, and an answer to a request made for the last account is ignored.
@@ -43,6 +50,11 @@ const saveWindow = 600_000;
 // join to do without another.
 export const readyWait = 2_000;
 export const freshFor = 10_000;
+// How old the last read is before a page shown again reads once more.
+export const staleAfter = 60_000;
+// How many times one save is retried because another device wrote first. The
+// first write is not a retry: one save sends at most this many and one more.
+export const conflictRetries = 3;
 // The waits before a read or a save that got no answer is tried again.
 const firstRetry = 5_000;
 const lastRetry = 120_000;
@@ -73,7 +85,11 @@ export interface VolumesEnv {
   readonly clock: Clock;
   readonly now: () => number;
   readonly read: () => Promise<ApiResult<VoicePreferencesV1>>;
-  readonly write: (preferences: VoicePreferencesV1) => Promise<ApiResult<VoicePreferencesV1>>;
+  // Refused with 412 when tag, a read's, is not the stored document's any more.
+  readonly write: (preferences: VoicePreferencesV1, tag?: string) => Promise<ApiResult<VoicePreferencesV1>>;
+  // Calls back each time the page is shown again, until the returned function
+  // is called.
+  readonly onShown: (callback: () => void) => () => void;
   // Plays everyone at these volumes, 0 to 1, by principal, and whoever is not
   // among them at 1.
   readonly apply: (volumes: ReadonlyMap<number, number>) => void;
@@ -100,10 +116,14 @@ function entryOf(principal: number, setting: Setting): VoiceVolumeV1 {
 
 const same = (a: Setting, b: Setting): boolean => a.percent === b.percent && (a.percent !== 0 || a.unmute === b.unmute);
 
-// A failure worth another try by itself: no answer, a limit, or the server's
-// own fault. Any other refusal would be the same again.
+// The server's refusal of a write made from a document that has changed since.
+const outdated = 412;
+
+// A failure worth another try by itself: no answer, a limit, the server's own
+// fault, or other devices that kept writing first. Any other refusal would be
+// the same again.
 function passing(result: { readonly failure: string; readonly status?: number }): boolean {
-  return result.failure === 'network' || result.status === 429 || (result.status ?? 0) >= 500;
+  return result.failure === 'network' || result.status === 429 || result.status === outdated || (result.status ?? 0) >= 500;
 }
 
 export class PersonVolumes {
@@ -142,6 +162,7 @@ export class PersonVolumes {
   private blocksKnown: Promise<void> = Promise.resolve();
   private tellBlocks: () => void = () => undefined;
   private blocksTimer: unknown = null;
+  private stopShown: () => void = () => undefined;
   private said: string | null = null;
   private readonly listeners = new Set<() => void>();
 
@@ -182,11 +203,23 @@ export class PersonVolumes {
     this.saveTimer = null;
     this.blocksTimer = null;
     this.tellBlocks();
+    this.stopShown();
+    this.stopShown = () => undefined;
     this.publish();
     if (account === null || kept === 'guest') return;
     this.blocksKnown = new Promise((resolve) => { this.tellBlocks = resolve; });
     this.blocksTimer = this.env.clock.setTimeout(() => { this.tellBlocks(); }, readyWait);
-    if (kept === 'server') void this.load();
+    if (kept !== 'server') return;
+    this.stopShown = this.env.onShown(() => { this.shownAgain(); });
+    void this.load();
+  }
+
+  // shownAgain reads what another device may have changed while the page was
+  // out of view. Not while a save is due, which reads by itself, nor before the
+  // time a failed read waits for.
+  private shownAgain(): void {
+    if (this.kept !== 'server' || this.saving || this.saveTimer !== null || this.readTimer !== null) return;
+    if (this.env.now() - this.readAt >= staleAfter) void this.load();
   }
 
   // setBlocked is the person's block list, and whether it has been read.
@@ -392,8 +425,16 @@ export class PersonVolumes {
   }
 
   // replace reads the document, changes in it the people set here, and writes
-  // it back: null once the server holds them.
+  // it back: null once the server holds them. When another device wrote between
+  // the two it does so again, from what that device left.
   private async replace(mine: number): Promise<Failure | null> {
+    for (let again = 0; ; again++) {
+      const failure = await this.replaceOnce(mine);
+      if (failure?.status !== outdated || again === conflictRetries) return failure;
+    }
+  }
+
+  private async replaceOnce(mine: number): Promise<Failure | null> {
     const read = await this.env.read();
     if (mine !== this.epoch) return null;
     if (!read.ok) return read;
@@ -408,7 +449,7 @@ export class PersonVolumes {
     if (next.size !== this.saved.size || [...next].some(([id, setting]) => !same(this.saved.get(id) ?? untouched, setting))) {
       this.sentAt.push(this.env.now());
       this.writes++;
-      const written = await this.env.write({ volumes: [...next].map(([id, setting]) => entryOf(id, setting)) });
+      const written = await this.env.write({ volumes: [...next].map(([id, setting]) => entryOf(id, setting)) }, read.tag);
       this.writes++;
       if (mine !== this.epoch) return null;
       if (!written.ok) return written;
@@ -430,7 +471,13 @@ const clock: Clock = {
   clearTimeout: (handle) => { window.clearTimeout(handle as number); },
 };
 
+const onShown: VolumesEnv['onShown'] = (callback) => {
+  const changed = () => { if (document.visibilityState === 'visible') callback(); };
+  document.addEventListener('visibilitychange', changed);
+  return () => { document.removeEventListener('visibilitychange', changed); };
+};
+
 // personVolumes is the page's own, over the API.
 export function personVolumes(apply: VolumesEnv['apply']): PersonVolumes {
-  return new PersonVolumes({ clock, now: Date.now, read: readVoicePreferences, write: writeVoicePreferences, apply });
+  return new PersonVolumes({ clock, now: Date.now, read: readVoicePreferences, write: writeVoicePreferences, onShown, apply });
 }

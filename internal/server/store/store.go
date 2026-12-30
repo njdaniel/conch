@@ -1670,7 +1670,25 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// and nothing is backfilled. The statements are in
 	// temporary_room_lifecycle.go.
 	{name: "temporary_room_lifecycle", stmts: temporaryRoomLifecycleMigration},
-	// 96: invite_credentials (issue #3556): the credential an invite was made
+	// 96: channel_voice_mutes (issue #3607, docs/design/moderation.md §12.6,
+	// signed off 2026-12-29): whose microphone a moderator muted for everyone
+	// in a channel, on the pattern of channel_bans (migration 45): keyed by
+	// id, no name stored, created_by NULL for a write with authentication
+	// off. Unlike a removed message's row it may be deleted: a mute is
+	// lifted. Nothing is backfilled and no existing row changes.
+	{
+		name: "channel_voice_mutes",
+		stmts: []string{
+			`CREATE TABLE channel_voice_mutes (
+	channel_id   INTEGER NOT NULL REFERENCES channels (id),
+	principal_id INTEGER NOT NULL REFERENCES principals (id),
+	created_by   INTEGER REFERENCES principals (id),
+	created_at   INTEGER NOT NULL,
+	PRIMARY KEY (channel_id, principal_id)
+)`,
+		},
+	},
+	// 97: invite_credentials (issue #3556): the credential an invite was made
 	// with, where several people stand behind it and
 	// invites.credential_issuer says 0. Nothing is backfilled: it was not
 	// recorded. The statements are in invite_credentials.go.

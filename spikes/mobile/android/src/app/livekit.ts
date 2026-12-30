@@ -9,7 +9,9 @@
 //  - the microphone is muted before it is published and the publication again
 //    after (logic/mic.ts publishMicrophone, #501), and a mic unmuted by anyone
 //    else while the gate is shut is muted again;
-//  - a deafened phone plays nothing: remote audio tracks go to volume 0.
+//  - a deafened phone plays nothing: remote audio tracks go to volume 0;
+//  - the microphone's permission can go and come back during the call
+//    (logic/microphone.ts, #3610): the capture is let go of, and published anew.
 // What it does differently: the SDK's audio session is told NOT to manage audio
 // focus. The Kotlin module owns focus so that its loss reaches the lifecycle
 // (ConchVoiceModule.kt). The SDK still sets the call audio mode and routes.
@@ -18,7 +20,6 @@ import {
   ConnectionState,
   DisconnectReason,
   LocalAudioTrack,
-  type LocalTrackPublication,
   type Participant,
   type RemoteTrack,
   type RemoteTrackPublication,
@@ -30,11 +31,13 @@ import {
   createLocalAudioTrack,
 } from 'livekit-client';
 import type { DisconnectCause } from '../logic/disconnect';
-import { publishMicrophone, type Mutable } from '../logic/mic';
+import type { Mutable } from '../logic/mic';
+import { RoomMicrophone, type MicTrack } from '../logic/microphone';
 import type { TrackKind, TrackSource } from '../logic/subscribe';
 import { LiveKitCamera } from './camera/capture';
 import { noCameras, principalOf, wantTrack, type CameraWants } from './camera/policy';
 import type { RoomEvents, RoomPort } from './controller';
+import { keepRecording, sampled } from './native';
 
 const audioOptions: AndroidAudioTypeOptions = {
   // The Kotlin module owns focus (see the header).
@@ -90,6 +93,21 @@ function sourceOf(source: Track.Source): TrackSource {
   }
 }
 
+// LiveKit's own number for the microphone in a participant's permission
+// (livekit.TrackSource.MICROPHONE in its protocol), which the SDK does not
+// export.
+const protoMicrophone = 2;
+
+// A captured microphone, for logic/microphone.ts.
+class Captured implements MicTrack {
+  constructor(readonly raw: LocalAudioTrack) {}
+  mute = async (): Promise<void> => void (await this.raw.mute());
+  unmute = async (): Promise<void> => void (await this.raw.unmute());
+  stop = (): void => {
+    this.raw.stop();
+  };
+}
+
 export interface LiveKitRoomOptions {
   // The local microphone track, when there is one, for the level probe.
   readonly onMicrophone: (track: LocalAudioTrack | null) => void;
@@ -100,9 +118,7 @@ export interface LiveKitRoomOptions {
 export class LiveKitRoom implements RoomPort {
   private readonly room = new Room({ adaptiveStream: true, dynacast: true });
   private readonly options: LiveKitRoomOptions;
-  private track: LocalAudioTrack | null = null;
-  private publication: LocalTrackPublication | null = null;
-  private wantSending = false;
+  private microphone: RoomMicrophone<Captured> | null = null;
   private deafened = false;
   private closed = false;
   private events: RoomEvents | null = null;
@@ -119,11 +135,21 @@ export class LiveKitRoom implements RoomPort {
     this.events = events;
     await startAudio();
     const room = this.room;
+    const microphone = this.newMicrophone(publish, events);
+    this.microphone = microphone;
     room
       .on(RoomEvent.Reconnecting, events.onReconnecting)
       .on(RoomEvent.Reconnected, () => {
         this.subscribeAll();
         events.onReconnected();
+        this.microphonePermission();
+        microphone.reconnected();
+      })
+      .on(RoomEvent.ParticipantPermissionsChanged, (_before: unknown, participant: Participant) => {
+        if (participant === room.localParticipant) this.microphonePermission();
+      })
+      .on(RoomEvent.LocalTrackUnpublished, (pub: { track?: unknown }) => {
+        microphone.unpublished((track) => track.raw === pub.track);
       })
       .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
         events.onDisconnected(causeOf(reason));
@@ -141,63 +167,83 @@ export class LiveKitRoom implements RoomPort {
       .on(RoomEvent.TrackUnmuted, (pub: { source: Track.Source }, participant: Participant) => {
         // Unmuted by someone else (the room API) while the gate is shut: muted
         // again. An unmute of our own comes with the gate open.
-        if (participant !== room.localParticipant || pub.source !== Track.Source.Microphone || this.wantSending) return;
-        void this.publication?.mute().catch(() => undefined);
+        if (participant === room.localParticipant && pub.source === Track.Source.Microphone) microphone.hush();
       });
     // Autosubscribe is off: tracks are asked for by wanted().
     await room.connect(url, token, { autoSubscribe: false });
     if (this.closed) return;
     this.subscribeAll();
-    if (!publish) return;
-    await this.publishMic();
+    this.microphonePermission();
+    await microphone.start();
   }
 
-  private async publishMic(): Promise<void> {
-    const captured = await createLocalAudioTrack({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
-    // A track the page provides: the SDK does not restart or recapture it behind
-    // the gate's back.
-    const track = new LocalAudioTrack(captured.mediaStreamTrack, captured.constraints, true);
-    track.source = Track.Source.Microphone;
-    try {
-      if (this.closed) throw new Error('closed');
-      this.track = track;
-      track.on(TrackEvent.Ended, () => {
-        if (this.closed || track !== this.track) return;
-        this.track = null;
-        this.publication = null;
-        this.options.onMicrophone(null);
-        track.stop();
-        this.events?.onMicrophoneEnded();
-      });
-      const asMutable: Mutable = { mute: async () => void (await track.mute()) };
-      const published = await publishMicrophone(asMutable, {
-        publish: async () => {
-          const raw = await this.room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
-          return { raw, mute: async () => void (await raw.mute()) };
+  private newMicrophone(allowed: boolean, events: RoomEvents): RoomMicrophone<Captured> {
+    const room = this.room;
+    return new RoomMicrophone<Captured>(
+      {
+        capture: async () => {
+          const captured = await createLocalAudioTrack({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+          // A track the page provides: the SDK does not restart or recapture it
+          // behind the gate's back.
+          const track = new Captured(new LocalAudioTrack(captured.mediaStreamTrack, captured.constraints, true));
+          track.raw.source = Track.Source.Microphone;
+          track.raw.on(TrackEvent.Ended, () => {
+            this.microphone?.ended(track);
+          });
+          // Told by the SDK in the same call that sets the track's enabled.
+          track.raw.on(TrackEvent.Muted, () => {
+            this.microphone?.muted(track, true);
+          });
+          track.raw.on(TrackEvent.Unmuted, () => {
+            this.microphone?.muted(track, false);
+          });
+          return track;
         },
-      });
-      if (this.closed) throw new Error('closed');
-      this.publication = published.raw;
-      this.options.onMicrophone(track);
-    } catch (e) {
-      this.track = null;
-      this.publication = null;
-      track.stop();
-      throw e;
-    }
+        publish: async (track): Promise<Mutable> => {
+          const pub = await room.localParticipant.publishTrack(track.raw, { source: Track.Source.Microphone });
+          return { mute: async () => void (await pub.mute()) };
+        },
+        unpublish: (track) => room.localParticipant.unpublishTrack(track.raw, true),
+        published: (track) => [...room.localParticipant.trackPublications.values()].some((p) => p.track === track.raw),
+        connected: () => room.state === ConnectionState.Connected,
+        keep: keepRecording,
+        restate: async (track) => {
+          await track.raw.sender?.replaceTrack(track.raw.mediaStreamTrack);
+        },
+        sampled,
+      },
+      {
+        onTrack: (track) => {
+          this.options.onMicrophone(track === null ? null : track.raw);
+        },
+        onOpen: events.onMicrophoneOpen,
+        onClosed: events.onMicrophoneClosed,
+        onEnded: events.onMicrophoneEnded,
+      },
+      { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>); } },
+      allowed,
+    );
+  }
+
+  // microphonePermission passes on LiveKit's last word on this connection's
+  // permission: an empty list of sources allows them all.
+  private microphonePermission(): void {
+    const p = this.room.localParticipant.permissions;
+    if (p === undefined) return;
+    const sources: readonly number[] = p.canPublishSources;
+    this.microphone?.permission(p.canPublish && (sources.length === 0 || sources.includes(protoMicrophone)));
   }
 
   async setSending(sending: boolean): Promise<void> {
-    this.wantSending = sending;
-    const track = this.track;
-    const pub = this.publication;
-    if (track === null || pub === null) return;
-    if (sending) {
-      await track.unmute();
-      await pub.unmute();
-    } else {
-      await Promise.all([pub.mute(), track.mute()]);
-    }
+    await this.microphone?.setSending(sending);
+  }
+
+  listen(listening: boolean): void {
+    this.microphone?.listen(listening);
+  }
+
+  prepare(preparing: boolean): void {
+    this.microphone?.prepare(preparing);
   }
 
   setDeafened(deafened: boolean): void {
@@ -215,9 +261,7 @@ export class LiveKitRoom implements RoomPort {
     this.cameras.clear();
     this.options.onCameras(new Map());
     this.options.onMicrophone(null);
-    const track = this.track;
-    this.track = null;
-    this.publication = null;
+    const track = this.microphone?.close() ?? null;
     try {
       await this.room.disconnect(true);
     } finally {

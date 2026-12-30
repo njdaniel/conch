@@ -143,6 +143,23 @@ func TestRoomCalls(t *testing.T) {
 			},
 		},
 		{
+			// An agent's name and attributes, and LiveKit's own attribute; a
+			// person has neither, which LiveKit writes as nothing or as empty.
+			name: "ListParticipants name and attributes", method: "ListParticipants",
+			response: `{"participants":[
+				{"identity":"p1","name":"[agent] robo","attributes":{"conch.kind":"agent","conch.principal":"1","lk.rtc.joinRequestTime":"1791547200123"}},
+				{"identity":"p2"},
+				{"identity":"p3","name":"","attributes":{}}]}`,
+			call:      func(c *Client) (any, error) { return c.ListParticipants(context.Background(), "conch-a") },
+			wantBody:  map[string]any{"room": "conch-a"},
+			wantGrant: map[string]any{"roomAdmin": true, "room": "conch-a"},
+			want: []Participant{
+				{Identity: "p1", Name: "[agent] robo", Attributes: map[string]string{"conch.kind": "agent", "conch.principal": "1", "lk.rtc.joinRequestTime": "1791547200123"}},
+				{Identity: "p2"},
+				{Identity: "p3", Attributes: map[string]string{}},
+			},
+		},
+		{
 			name: "DeleteRoom", method: "DeleteRoom", response: `{}`,
 			call:      func(c *Client) (any, error) { return nil, c.DeleteRoom(context.Background(), "conch-a") },
 			wantBody:  map[string]any{"room": "conch-a"},
@@ -172,7 +189,7 @@ func TestRoomCalls(t *testing.T) {
 			want: []Participant{{
 				Identity: "p1", SID: "PA_b9hhqMbkD4nb", JoinedAt: time.UnixMilli(1792188148934).UTC(),
 				MicrophonePublished: true, MicrophoneMuted: true,
-				ScreenSharePublished: true, ScreenShareAudioPublished: true, ShareSourcesGranted: true, CanPublish: true, CanSubscribe: true,
+				ScreenSharePublished: true, ScreenShareAudioPublished: true, ShareSourcesGranted: true, CanPublish: true, CanSubscribe: true, PermissionKnown: true, MicrophoneGranted: true,
 			}},
 		},
 		{
@@ -189,9 +206,9 @@ func TestRoomCalls(t *testing.T) {
 			wantGrant: map[string]any{"roomAdmin": true, "room": "conch-a"},
 			want: []Participant{
 				// No list of sources is every source: the camera too.
-				{Identity: "p1.screen", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true},
-				{Identity: "p2.screen", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true, CanSubscribe: true},
-				{Identity: "p3.screen", CanSubscribe: true},
+				{Identity: "p1.screen", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true},
+				{Identity: "p2.screen", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true, CanSubscribe: true, PermissionKnown: true, MicrophoneGranted: true},
+				{Identity: "p3.screen", CanSubscribe: true, PermissionKnown: true},
 				{Identity: "p4.screen"},
 			},
 		},
@@ -215,16 +232,16 @@ func TestRoomCalls(t *testing.T) {
 			wantBody:  map[string]any{"room": "conch-a"},
 			wantGrant: map[string]any{"roomAdmin": true, "room": "conch-a"},
 			want: []Participant{
-				{Identity: "p1", CanPublish: true},
-				{Identity: "p2", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true},
-				{Identity: "p3", ShareSourcesGranted: true, CanPublish: true},
-				{Identity: "p4", ShareSourcesGranted: true, CanPublish: true},
-				{Identity: "p5"},
+				{Identity: "p1", CanPublish: true, PermissionKnown: true, MicrophoneGranted: true},
+				{Identity: "p2", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true},
+				{Identity: "p3", ShareSourcesGranted: true, CanPublish: true, PermissionKnown: true},
+				{Identity: "p4", ShareSourcesGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true},
+				{Identity: "p5", PermissionKnown: true},
 				// Video under the share's sound still counts as the share's
 				// sound, and is a mismatch besides (webcam-video §4.5).
 				// By name and by number; an absent type is AUDIO.
 				{Identity: "p6", ScreenSharePublished: true, ScreenShareAudioPublished: true},
-				{Identity: "p7", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true},
+				{Identity: "p7", ShareSourcesGranted: true, CameraGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true},
 			},
 		},
 		{
@@ -521,15 +538,19 @@ func TestParticipantKindAndSource(t *testing.T) {
 		{"two cameras, one live", `[{"sid":"A","type":"VIDEO","source":"CAMERA","muted":true},{"sid":"B","type":"VIDEO","source":"CAMERA"}]`, ``,
 			Participant{Cameras: []Track{cam("A", true), cam("B", false)}}},
 		{"camera granted by name", `[]`, `{"can_publish":true,"can_publish_sources":["MICROPHONE","CAMERA"]}`,
-			Participant{CameraGranted: true, CanPublish: true}},
+			Participant{CameraGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true}},
 		{"camera granted by number", `[]`, `{"canPublish":true,"canPublishSources":[2,1]}`,
-			Participant{CameraGranted: true, CanPublish: true}},
+			Participant{CameraGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true}},
 		{"camera granted by an empty list", `[]`, `{"can_publish":true,"can_publish_sources":[]}`,
-			Participant{CameraGranted: true, ShareSourcesGranted: true, CanPublish: true}},
+			Participant{CameraGranted: true, ShareSourcesGranted: true, CanPublish: true, PermissionKnown: true, MicrophoneGranted: true}},
 		{"camera not granted: the microphone alone", `[]`, `{"can_publish":true,"can_publish_sources":["MICROPHONE"]}`,
-			Participant{CanPublish: true}},
+			Participant{CanPublish: true, PermissionKnown: true, MicrophoneGranted: true}},
+		{"microphone not granted: the camera and the share alone", `[]`, `{"can_publish":true,"can_publish_sources":["CAMERA","SCREEN_SHARE","SCREEN_SHARE_AUDIO"]}`,
+			Participant{CameraGranted: true, ShareSourcesGranted: true, CanPublish: true, PermissionKnown: true}},
+		{"microphone not granted: not publishing", `[]`, `{"can_publish":false,"can_publish_sources":["MICROPHONE"]}`,
+			Participant{PermissionKnown: true}},
 		{"camera not granted: not publishing", `[]`, `{"can_publish":false,"can_publish_sources":["CAMERA"]}`,
-			Participant{}},
+			Participant{PermissionKnown: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1004,6 +1025,8 @@ func TestUpdateParticipantRefusesWideSourcePermissions(t *testing.T) {
 		"a lower-case camera":             SourcePermission(true, true, Source("camera")),
 		"a good source beside a bad one":  SourcePermission(true, true, SourceCamera, Source("SCREEN_SHARE_X")),
 		"a bad source, not publishing":    SourcePermission(true, false, Source("UNKNOWN")),
+		// Muted with neither a share nor a camera (issue #3607).
+		"no microphone and nothing else": {CanPublish: true, NoMicrophone: true},
 	} {
 		found, err := c.UpdateParticipant(context.Background(), "conch-a", "p7.screen", perm)
 		if found || err == nil || errors.Is(err, ErrUnavailable) {
@@ -1026,8 +1049,8 @@ func TestGetParticipantAnswers(t *testing.T) {
 		wantErr    bool
 	}{
 		{"publish-only companion", `{"identity":"p7.screen","permission":{"can_subscribe":false,"can_publish":true,"can_publish_sources":["SCREEN_SHARE"]},"tracks":[{"type":"VIDEO","source":"SCREEN_SHARE"}]}`, 200,
-			Participant{Identity: "p7.screen", ScreenSharePublished: true, ShareSourcesGranted: true, CanPublish: true}, true, false},
-		{"subscribing", `{"identity":"p7.screen","permission":{"can_subscribe":true}}`, 200, Participant{Identity: "p7.screen", CanSubscribe: true}, true, false},
+			Participant{Identity: "p7.screen", ScreenSharePublished: true, ShareSourcesGranted: true, CanPublish: true, PermissionKnown: true}, true, false},
+		{"subscribing", `{"identity":"p7.screen","permission":{"can_subscribe":true}}`, 200, Participant{Identity: "p7.screen", CanSubscribe: true, PermissionKnown: true}, true, false},
 		{"not in the room", `{"code":"not_found","msg":"participant does not exist"}`, 404, Participant{}, false, false},
 		{"another participant named", `{"identity":"p8"}`, 200, Participant{}, false, true},
 		{"an empty object", `{}`, 200, Participant{}, false, true},
@@ -1076,6 +1099,58 @@ func TestListParticipantsIfRoomExists(t *testing.T) {
 			}
 			if _, err := c.ListParticipants(t.Context(), "conch-a"); !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("channel list err = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+}
+
+// TestPermissionWithoutSubscribe: it changes receiving alone, keeps every
+// source, and never gives receiving back.
+func TestPermissionWithoutSubscribe(t *testing.T) {
+	for name, p := range map[string]Permission{
+		"a person's":        {CanPublish: true},
+		"with a share":      {CanPublish: true, ScreenShare: true},
+		"a listener's":      {},
+		"by source":         SourcePermission(true, true, SourceScreenShare, SourceScreenShareAudio),
+		"already without":   SourcePermission(false, true, SourceScreenShare),
+		"twice, one source": SourcePermission(true, true, SourceScreenShare).WithoutSubscribe(),
+	} {
+		q := p.WithoutSubscribe()
+		if q.subscribes() {
+			t.Errorf("%s: still receives", name)
+		}
+		if q.CanPublish != p.CanPublish || !reflect.DeepEqual(q.sources(), p.sources()) {
+			t.Errorf("%s: publishing went from %v %v to %v %v", name, p.CanPublish, p.sources(), q.CanPublish, q.sources())
+		}
+		if err := q.check(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestPermissionWithoutMicrophone: what is sent for somebody muted for
+// everyone (issue #3607) names exactly the share and the camera they hold, and
+// never an empty list with the right to publish.
+func TestPermissionWithoutMicrophone(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		perm Permission
+		want []any
+		can  bool
+	}{
+		{"a camera", Permission{CanPublish: true, NoMicrophone: true, Camera: true}, []any{"CAMERA"}, true},
+		{"a share", Permission{CanPublish: true, NoMicrophone: true, ScreenShare: true}, []any{"SCREEN_SHARE", "SCREEN_SHARE_AUDIO"}, true},
+		{"both", Permission{CanPublish: true, NoMicrophone: true, ScreenShare: true, Camera: true}, []any{"SCREEN_SHARE", "SCREEN_SHARE_AUDIO", "CAMERA"}, true},
+		{"nothing", Permission{NoMicrophone: true}, []any{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, rec := fakeLiveKit(t, 200, `{"identity":"p7"}`)
+			if found, err := testClient(t, srv.URL).UpdateParticipant(context.Background(), "conch-a", "p7", tt.perm); err != nil || !found {
+				t.Fatalf("UpdateParticipant = %v, %v", found, err)
+			}
+			perm, _ := rec.body["permission"].(map[string]any)
+			if perm["can_publish"] != tt.can || !reflect.DeepEqual(perm["can_publish_sources"], tt.want) || perm["can_subscribe"] != true {
+				t.Errorf("permission sent = %v, want can_publish %v with %v", perm, tt.can, tt.want)
 			}
 		})
 	}

@@ -28,6 +28,7 @@ READ_BY_TESTS=(
     docs/desktop/windows.md        # internal/server/download_test.go
     docs/design/conch-voice.md     # pkg/schema/voice_devices_test.go
     docs/design/tui-voice.md       # pkg/schema/voice_control_test.go
+    docs/manual.md                 # internal/server/agent_voice_audit_test.go
     docs/mobile/android-install.md # internal/server/download_test.go
     docs/p3-walkthrough.md         # e2e/p3-local/main_test.go
     docs/reports/                  # e2e/reviewpost/post_linux_test.go

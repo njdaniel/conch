@@ -547,12 +547,12 @@ func TestInvalidVoiceRooms(t *testing.T) {
 		{"credential not yet expired", func(t *testing.T, f holderFixture) time.Time {
 			return f.exp.Add(-time.Second)
 		}, ""},
-		{"principal no longer human", func(t *testing.T, f holderFixture) time.Time {
+		{"principal now an agent, with no manifest", func(t *testing.T, f holderFixture) time.Time {
 			if _, err := f.s.db.ExecContext(ctx, `UPDATE principals SET kind = 'agent' WHERE id = ?`, f.p.ID); err != nil {
 				t.Fatal(err)
 			}
 			return time.Now()
-		}, VoiceRotateNotHuman},
+		}, VoiceRotateAgentManifest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
