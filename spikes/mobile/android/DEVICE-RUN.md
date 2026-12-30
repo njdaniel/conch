@@ -349,6 +349,23 @@ otherwise.
   and **Open microphone: waiting for you to speak** soon after you stop. Ask
   the listener whether they hear their own voice coming back, and write down
   any speaker warning the phone shows.
+- **Pauses in the open microphone (#3653).** The emulator showed that every
+  stretch of speech is heard. A maker's echo cancelling and battery saving can
+  behave differently, so do this on the phone, once with its speaker and once
+  with a Bluetooth headset:
+  1. Tap **Use open microphone** and count aloud to five. Do it five times, with
+     pauses of 2, 10, 60 and 2 seconds and without touching the phone. Expect
+     the listener to hear all five, and silence in the pauses.
+  2. Repeat the 60-second pause with battery saver on, and once while the
+     listener talks for the whole pause. Expect your next words to be heard, and
+     the listener not to hear themself.
+  3. In a pause, tap **Mute**, then **Unmute**. Do the same with **Deafen**, the
+     lock screen, Home and **Use push to talk**. Expect Android's microphone
+     indicator to go out each time (it can take a few seconds) and the open
+     microphone to work again afterwards.
+  4. In a pause, turn off microphone access in Android's quick settings, speak,
+     then turn it on again. Write down what the app says: a phone that hands out
+     silence looks like a quiet room to the app.
 - **M-F5.** Hold **Hold to talk** and talk, then, still holding, swipe down
   the notification shade (or use a system back gesture, or let a call banner
   appear). Expect sending to stop at once with no tail, and **Hold to talk**

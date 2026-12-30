@@ -12,6 +12,21 @@
 //  - A permission written again that still allows the microphone does nothing:
 //    conchd writes the whole permission at every camera and share claim.
 //
+// It also keeps the device recording for the open microphone (issue #3653).
+// WebRTC stops the recording when the track is muted, and the level that would
+// open the gate again comes from that recording. So while the open microphone
+// listens to a muted track, the app holds the recording itself (keep). WebRTC
+// is handed none of it: the samples go to the level alone.
+//
+//  - The app never holds a recording that WebRTC has too. WebRTC stopping under
+//    the app's hold would crash the app: the recording thread goes on, and gives
+//    one more buffer to a WebRTC that has just let go of it (150.7871.04, seen
+//    on the emulator).
+//  - So it is held right after a mute and let go of right after an unmute, when
+//    WebRTC has taken it over without a gap (muted).
+//  - A track just published is recorded by WebRTC although it is muted, until
+//    the first mute after an unmute.
+//
 // Seen on livekit-client 2.22.3 with LiveKit 1.14.1: the permission's change
 // comes first and the SDK takes the track down a few ms later, or the other way
 // round; a publish under way as the permission goes is counted as made, or
@@ -40,6 +55,9 @@ export interface MicrophonePort<T extends MicTrack> {
   published: (track: T) => boolean;
   // Connected, and not reconnecting.
   connected: () => boolean;
+  // Holds the device's recording for the level, or lets go of it. It must take
+  // effect in one order with the track's mutes and unmutes.
+  keep: (on: boolean) => void;
 }
 
 export interface MicrophoneEvents<T extends MicTrack> {
@@ -66,6 +84,11 @@ export class RoomMicrophone<T extends MicTrack> {
   private closed = false;
   private lost = false;
   private sending = false;
+  // The open microphone wants the level (listen), WebRTC records the track, and
+  // the app holds the recording.
+  private listening = false;
+  private recorded = false;
+  private kept = false;
   private track: T | null = null;
   // Numbers each time the microphone was let go of: a capture or a publish
   // begun before one is never used. opening is the turn of the one under way.
@@ -115,6 +138,9 @@ export class RoomMicrophone<T extends MicTrack> {
   unpublished(is: (track: T) => boolean): void {
     const track = this.track;
     if (this.closed || track === null || !is(track)) return;
+    // Published again, it is recorded again.
+    this.recorded = true;
+    this.hold();
     this.clock.setTimeout(() => {
       if (this.closed || track !== this.track || !this.port.connected() || this.port.published(track)) return;
       this.letGo();
@@ -160,6 +186,20 @@ export class RoomMicrophone<T extends MicTrack> {
     else await track.mute();
   }
 
+  // listen says whether the open microphone wants the level of a muted track.
+  listen(listening: boolean): void {
+    this.listening = listening;
+    this.hold();
+  }
+
+  // muted is the track having been muted or unmuted, by anyone. It must come
+  // within the call that did it, before any other mute or unmute can start.
+  muted(track: T, muted: boolean): void {
+    if (track !== this.track) return;
+    this.recorded = !muted;
+    this.hold();
+  }
+
   // hush mutes the microphone again if anyone else unmuted it while the gate is
   // shut.
   hush(): void {
@@ -174,6 +214,7 @@ export class RoomMicrophone<T extends MicTrack> {
     this.turn++;
     this.clearWait();
     this.track = null;
+    this.hold();
     this.withdraw();
     if (track !== null) this.events.onTrack(null);
     return track;
@@ -221,11 +262,18 @@ export class RoomMicrophone<T extends MicTrack> {
     }
     this.track = track;
     try {
-      await publishMicrophone(track, { publish: () => this.port.publish(track) });
+      await publishMicrophone(track, {
+        publish: () => {
+          if (turn === this.turn) this.recorded = true;
+          this.hold();
+          return this.port.publish(track);
+        },
+      });
     } catch (e) {
       track.stop();
       if (turn !== this.turn) return;
       this.track = null;
+      this.hold();
       throw e;
     }
     // Counted as made although it was let go of meanwhile.
@@ -237,11 +285,20 @@ export class RoomMicrophone<T extends MicTrack> {
     this.turn++;
     this.track = null;
     this.clearWait();
+    this.hold();
     if (track !== null) {
       this.drop(track);
       this.events.onTrack(null);
     }
     this.withdraw();
+  }
+
+  // hold holds the recording if the level is wanted and WebRTC doesn't record.
+  private hold(): void {
+    const keep = this.listening && !this.closed && this.track !== null && !this.recorded;
+    if (keep === this.kept) return;
+    this.kept = keep;
+    this.port.keep(keep);
   }
 
   private drop(track: T): void {
