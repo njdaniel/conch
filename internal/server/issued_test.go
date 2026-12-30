@@ -430,8 +430,8 @@ func TestPermissionsPutIssuedToOthersFromColumns(t *testing.T) {
 // closes with what else is theirs (issue #3434). rita, another operator, uses
 // a credential quinn made for her beside a session of her own; alice and wren
 // are members, and what they have from rita, or from alice's own device link,
-// stays throughout. So does an invite rita made with quinn's credential, which
-// is not covered yet (issue #3556).
+// stays throughout. An invite rita made with quinn's credential closes too
+// (issue #3556; TestInvitesEndOverREST has every path).
 func TestDisableAndRevokeThroughSignInLinks(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -530,9 +530,7 @@ func TestDisableAndRevokeThroughSignInLinks(t *testing.T) {
 				assertErrorBody(t, f.redeemSignInLink(t, l.Code), http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid)
 			}
 			redeem(ritas)
-			if rec := f.previewV2(t, invite.Code); rec.Code != http.StatusOK {
-				t.Errorf("preview of the invite rita made = %d %s, want 200", rec.Code, rec.Body)
-			}
+			assertErrorBody(t, f.previewV2(t, invite.Code), http.StatusNotFound, schema.ErrorCodeInviteInvalid)
 
 			var closed []string
 			for _, e := range auditRows(t, f.authFixture, store.AuditSignInLinkClosed) {

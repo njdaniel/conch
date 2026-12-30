@@ -584,7 +584,7 @@ func TestRevokeIssued(t *testing.T) {
 				revokedHooks++
 			case e.Action == AuditIssuedRevokedAll:
 				summaries++
-				if e.Actor != ownerActor || e.Subject != principalActor(op1) || e.Detail != "credentials=1 hooks=1 sign_in_links=0" {
+				if e.Actor != ownerActor || e.Subject != principalActor(op1) || e.Detail != "credentials=1 hooks=1 sign_in_links=0 invites=0" {
 					t.Errorf("summary row = %+v", e)
 				}
 			}
@@ -599,7 +599,7 @@ func TestRevokeIssued(t *testing.T) {
 			t.Errorf("repeat = %+v, %v; want zeros", res, err)
 		}
 		last, err := f.s.LastAuditEvent(f.ctx, AuditIssuedRevokedAll)
-		if err != nil || last.Detail != "credentials=0 hooks=0 sign_in_links=0" {
+		if err != nil || last.Detail != "credentials=0 hooks=0 sign_in_links=0 invites=0" {
 			t.Errorf("last summary = %+v, %v", last, err)
 		}
 	})
@@ -1099,56 +1099,6 @@ func TestRedeemWhileItsMakerEnds(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// TestInvitesOutliveTheCredentialsMaker records a gap, not a rule (issue
-// #3556): an invite op2 made with op's credential stays open when op is
-// disabled and swept, for good if it never expires, and still lands its joiner
-// in a private channel. Closing that gap changes this test.
-func TestInvitesOutliveTheCredentialsMaker(t *testing.T) {
-	ctx := context.Background()
-	f := newLinkFixture(t)
-	yes := true
-	_, err := f.s.PutChannelMember(ctx, "system", f.d.ID, f.op2.ID, f.op.ID, nil, &yes)
-	mustDo(t, err)
-	invite := func(maker, acting int64) (id int64, hash string) {
-		t.Helper()
-		l, err := f.s.CreateMemberLink(f.acting(t, maker, acting), principalActor(maker), maker, schema.CreateInviteRequestV2{Kind: schema.InviteKindMember, LandingChannels: []string{"d"}, NeverExpires: true}, InviteOptions{}, f.now)
-		mustDo(t, err)
-		return l.Invite.ID, HashInviteCode(l.Code)
-	}
-	join := func(hash, name string, at time.Time) (principal, cred int64) {
-		t.Helper()
-		r, err := f.s.RedeemInviteWithPassword(ctx, hash, name, testPasswordRecord, at)
-		mustDo(t, err)
-		return r.Principal.ID, r.Credential.ID
-	}
-	ops := f.issue(t, f.op.ID, 0, f.op2.ID)
-	through, hash := invite(f.op2.ID, ops)
-	yuris, _ := invite(f.yuri.ID, 0)
-	direct, _ := invite(f.op.ID, 0)
-	_, early := join(hash, "erin", f.now)
-
-	_, err = f.s.DisablePrincipal(ctx, f.ownerA, f.op.ID)
-	mustDo(t, err)
-	list, err := f.s.IssuedToOthersBy(ctx, f.op.ID, time.Now())
-	mustDo(t, err)
-	if len(list) != 1 || list[0].ID != ops {
-		t.Errorf("listed %+v, want op2's credential %d alone", list, ops)
-	}
-	_, err = f.s.RevokeIssued(ctx, f.ownerA, f.owner.ID, f.op.ID)
-	mustDo(t, err)
-	if open := f.ids(t, "SELECT id FROM invites WHERE closed_at IS NULL ORDER BY id"); !slices.Equal(open, []int64{through, yuris}) {
-		t.Errorf("open invites = %v, want %d and %d, not op's own %d", open, through, yuris, direct)
-	}
-	frank, late := join(hash, "frank", f.now.AddDate(0, 0, 400))
-	live := f.liveCredentials(t)
-	if !slices.Contains(live, early) || !slices.Contains(live, late) || slices.Contains(live, ops) {
-		t.Errorf("live = %v, want the joiners' %d and %d and not %d", live, early, late, ops)
-	}
-	if via := f.via(t, f.d.ID, frank); via != schema.ChannelMembershipViaOperatorStanding {
-		t.Errorf("frank's landing in d: via = %s, want operator_standing", via)
 	}
 }
 
