@@ -18,7 +18,7 @@
 // that plays that track, since a volume acts after the network: the two are
 // matched by the track. Without Docker it fails when CI is set and is skipped
 // otherwise, as in 10-voice.
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, Locator, Page } from '@playwright/test';
 import { redeemInviteResponseV1, voicePreferencesV1, type VoiceVolumeV1 } from '../src/schema/generated';
 import { makeMemberLink } from './api';
 import { accountPassword, expect, expectFits, inVoiceList, occupantRow, openChannel, phones, showView, test } from './fixtures';
@@ -33,6 +33,14 @@ const tones = { alice: 450, carol: 950 } as const;
 const heardDb = -40;
 
 const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
+
+function popOutColours(button: Locator) {
+  return button.locator('svg path').first().evaluate((icon) => {
+    const square = icon.closest('button');
+    if (square === null) throw new Error('Pop out has no button');
+    return { icon: getComputedStyle(icon).stroke, square: getComputedStyle(square).backgroundColor };
+  });
+}
 
 // recordPlaying keeps, for every audio element that starts to play, whether it
 // was silent at that moment.
@@ -222,6 +230,58 @@ test.describe('Mute for me', () => {
       for (const p of open) await leave(p);
     }
   });
+
+  for (const picture of ['camera tile', 'shared stream'] as const) {
+    test(`keeps Pop out readable on hover in the light theme: ${picture}`, async ({ browser }) => {
+      const open: Someone[] = [];
+      try {
+        const alice = await come(browser, vw.alice, {});
+        open.push(alice);
+        const bob = await enter(browser, vw, vw.bob);
+        open.push(bob);
+        const { page } = bob;
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const settings = page.getByRole('dialog', { name: 'Settings' });
+        await settings.getByLabel('Theme preset').selectOption('light');
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+        await page.keyboard.press('Escape');
+        await joinVoice(bob, 'Watch only');
+
+        let frame: Locator;
+        if (picture === 'camera tile') {
+          await voice(alice.page).getByRole('button', { name: 'Camera', exact: true }).click();
+          await page.getByRole('button', { name: /^Show video/ }).click({ timeout: 30_000 });
+          frame = page.getByRole('region', { name: 'Video call' }).locator('.call-frame', {
+            has: page.getByLabel(`${vw.alice.name}'s camera`, { exact: true }),
+          });
+        } else {
+          await voice(alice.page).getByRole('button', { name: 'Share screen', exact: true }).click();
+          await page.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
+          frame = page.getByRole('region', { name: 'Shared screen' }).locator('.share-frame');
+        }
+
+        await expect.poll(() => frame.locator('video').evaluate((video: HTMLVideoElement) => video.videoWidth)).toBeGreaterThan(0);
+        const button = frame.locator('.call-pip, .share-pip');
+        await expect(button).toHaveAttribute('aria-pressed', 'false');
+        await button.hover();
+        // White on 80% black is at least 12.6:1, even on a white picture.
+        expect.soft(await popOutColours(button), 'hover keeps the dark square').toEqual({
+          icon: 'rgb(255, 255, 255)',
+          square: 'rgba(0, 0, 0, 0.8)',
+        });
+
+        await button.click();
+        await expect(button).toHaveAttribute('aria-pressed', 'true');
+        await page.mouse.move(0, 0);
+        const pressed = await popOutColours(button);
+        expect(pressed).toEqual({ icon: 'rgb(255, 255, 255)', square: 'rgb(20, 108, 58)' });
+        await button.hover();
+        expect(await popOutColours(button), 'pressed and hovered keeps the accent colours').toEqual(pressed);
+      } finally {
+        for (const p of open) await leave(p);
+      }
+    });
+  }
 
   const [, phone] = phones[1];
   for (const [size, context] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['360 px phone', phone]] as const) {
