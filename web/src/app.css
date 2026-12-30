@@ -7932,15 +7932,6 @@ button.link {
     min-height: max(44px, 2.75rem);
   }
 
-  @media (min-height: 561px) {
-    /* A wrapped channel heading and audience line can leave less than 6rem
-       for the log above the compact strip's talk-key warning. Let the log
-       give up that space so the composer still fits (issue #2774). */
-    .lobby.phone.in-voice .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
-      min-height: 4rem;
-    }
-  }
-
   /* In voice it keeps 44 px controls in one row (issue #1028): where voice is
      (a button to the Voice view), Hold to talk or the microphone level, the
      mode switch, Mute and Leave. This fits in a 64 px strip. The
@@ -11703,6 +11694,76 @@ button.reaction-chip[aria-disabled="true"] {
   }
 }
 
+/* A phone's composer that has grown (issue #3646): files, the emoji picker,
+   the whisper list or suggestions above the box, or a long draft under a
+   wrapped topic. The log gives way first, down to a line or two; then the
+   lists above the box give theirs and scroll; then the composer scrolls
+   inside itself, and is never under the view tabs. With only a line of text
+   in the box there is room, and nothing here moves anything. */
+@media (max-width: 699px) {
+  .lobby.phone .composer {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The box and the notes keep their height, so the box stays in view. */
+  .lobby.phone .composer > * {
+    flex: none;
+  }
+
+  .lobby.phone .composer > :is(.whisper-picker, .emoji-picker, ul) {
+    flex: 0 1 auto;
+    min-height: 44px;
+    overflow-y: auto;
+  }
+
+  /* A row of emoji always, and the picker scrolls to it. */
+  .lobby.phone .composer > .emoji-picker > .emoji-grid {
+    min-height: 44px;
+  }
+
+  /* The last resort. Just under the height of the box with one line, so an
+     item that keeps its own height is not made taller. */
+  .lobby.phone .composer:where(:has(> :is(.whisper-picker, .emoji-picker, ul))) {
+    min-height: 3.4rem;
+    overflow-y: auto;
+  }
+
+  /* The open toolbar floats above the box, where a scroller would cut it. */
+  .lobby.phone .composer:where(:has(.composer-formatting.open)) {
+    overflow-y: visible;
+  }
+
+  /* The option the arrow keys are on stays in view when its list scrolls:
+     focus is in the text box, so nothing else brings it there. */
+  .lobby.phone .composer > .emoji-suggestions li[aria-selected='true'] {
+    position: sticky;
+    inset-block: 0;
+  }
+
+  /* A shorter window scrolls as a document, where the log needs its own
+     height. A watched stream has its own rules for the column. */
+  @media (min-height: 561px) {
+    /* As far down as "Jump to first unread" reaches, which floats over the
+       log and would else cover the composer. */
+    .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap,
+    .lobby.phone .dm-log {
+      min-height: 3.25rem;
+    }
+
+    /* What a short log has no room for (the "Jump to latest" cue, the unread
+       notice) scrolls here, and is not drawn over the composer. */
+    .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap:has(> :is(.jump, .unread-problem)) {
+      overflow-y: auto;
+    }
+
+    /* A line of a message, before the cue. */
+    .lobby.phone .centre:has(> .stage:empty) .conversation-feed:has(> .composer > :is(.whisper-picker, .emoji-picker, ul)) > .log-wrap > .log {
+      min-height: 1.5rem;
+    }
+  }
+}
+
 /* Large text on a small phone (issue #2861). At 200% text on a 360 or 320 px
    phone the top bar and the view tabs take half of the screen, and the
    channel's name, the log's 6rem and the composer's row did not fit between
@@ -11776,13 +11837,11 @@ button.reaction-chip[aria-disabled="true"] {
       margin: 2px var(--s2);
     }
 
-    /* Above "Jump to first unread", which floats over the log and reaches
-       past a log with no room left. */
     .lobby.phone .composer {
+      /* Above "Jump to first unread", which floats over the log and reaches
+         past a short one. */
       position: relative;
       z-index: 2;
-      display: flex;
-      flex-direction: column;
       /* The box with one line of text. With less room than this (the voice
          strip can take most of it) the column scrolls, as it does at every
          size. */
@@ -11791,18 +11850,6 @@ button.reaction-chip[aria-disabled="true"] {
       padding: 2px var(--s2);
       overflow-y: auto;
       background: var(--bg);
-    }
-
-    /* The box and the notes keep their height. The lists above the box give
-       theirs up and scroll, so the box stays in view. */
-    .lobby.phone .composer > * {
-      flex: none;
-    }
-
-    .lobby.phone .composer > :is(.whisper-picker, .emoji-picker, ul) {
-      flex: 0 1 auto;
-      min-height: 44px;
-      overflow-y: auto;
     }
 
     .lobby.phone .dm-composer > .composer-label {
@@ -11894,9 +11941,11 @@ button.reaction-chip[aria-disabled="true"] {
     @container style(--large-text: 1px) {
       .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
         min-height: 0;
-        /* What it has no room for (the "Jump to latest" cue, the unread
-           notice) scrolls here, and is not drawn over the composer. */
         overflow-y: auto;
+      }
+
+      .lobby.phone .dm-log {
+        min-height: 0;
       }
 
       /* In voice the strip can take all of the column but a line or two. The
@@ -11907,7 +11956,8 @@ button.reaction-chip[aria-disabled="true"] {
 
       /* Never zero high. A log with no height counts no newer messages
          (Conversation.tsx), so the cue that took its last pixels would go,
-         give them back, and come again without end. */
+         give them back, and come again without end. At the ordinary size its
+         padding is height enough. */
       .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap > .log {
         min-height: 1.5rem;
         padding-block: 0;
