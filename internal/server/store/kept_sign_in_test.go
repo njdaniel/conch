@@ -52,16 +52,23 @@ func TestKeptOperatorSignInLifetime(t *testing.T) {
 	for _, kc := range keptClients {
 		hard, idle := kc.hard, kc.idle
 		for _, tt := range []struct {
-			name       string
-			uses       []time.Duration
+			name string
+			uses []time.Duration
+			// recorded is the use the idle deadline counts from after each
+			// of uses; nil when that is always the use itself.
+			recorded   []time.Duration
 			expireAt   time.Duration
 			wantAudits int
 		}{
-			{"unused expires at the idle bound", nil, idle, 0},
-			{"even a use under a day renews", []time.Duration{time.Hour}, idle + time.Hour, 0},
-			{"last moment before idle expiry renews", []time.Duration{idle - time.Millisecond}, 2*idle - time.Millisecond, 1},
-			{"audit once per day across frequent uses", []time.Duration{day - time.Millisecond, day, day + time.Millisecond, 2 * day}, 2*day + idle, 2},
-			{"renewals stop at original hard deadline", []time.Duration{idle - day, hard - 5*day, hard - time.Millisecond}, hard, 2},
+			{"unused expires at the idle bound", nil, nil, idle, 0},
+			{"even a use under a day renews", []time.Duration{time.Hour}, nil, idle + time.Hour, 0},
+			{"last moment before idle expiry renews", []time.Duration{idle - time.Millisecond}, nil, 2*idle - time.Millisecond, 1},
+			// The use at day + 1 ms is within a step (keptActivityStep) of the
+			// recorded one, so it writes nothing (issue #3638). The one at day
+			// is too, but its audit is due.
+			{"audit once per day across frequent uses", []time.Duration{day - time.Millisecond, day, day + time.Millisecond, 2 * day},
+				[]time.Duration{day - time.Millisecond, day, day, 2 * day}, 2*day + idle, 2},
+			{"renewals stop at original hard deadline", []time.Duration{idle - day, hard - 5*day, hard - time.Millisecond}, nil, hard, 2},
 		} {
 			t.Run(kc.client+"/"+tt.name, func(t *testing.T) {
 				ctx := context.Background()
@@ -75,14 +82,18 @@ func TestKeptOperatorSignInLifetime(t *testing.T) {
 					c.IdleExpiresAt == nil || !c.IdleExpiresAt.Time().Equal(created.Add(idle)) {
 					t.Fatalf("issued bounds = %+v", c)
 				}
-				for _, use := range tt.uses {
+				for i, use := range tt.uses {
+					recorded := use
+					if tt.recorded != nil {
+						recorded = tt.recorded[i]
+					}
 					w.now = created.Add(use)
 					p, cred, err := w.s.ResolveRequestCredential(ctx, out.Token)
 					if err != nil || p.ID != w.op.ID || !cred.Kept || !cred.Session || !cred.SelfMade || cred.RecentAuthUntil != nil {
 						t.Fatalf("resolve at %v = %+v, %v", use, cred, err)
 					}
 					subj, err := w.s.PasswordSubject(ctx, w.op.ID, c.ID, w.now)
-					want := created.Add(min(use+idle, hard))
+					want := created.Add(min(recorded+idle, hard))
 					if err != nil || subj.IdleExpiresAt == nil || !subj.IdleExpiresAt.Equal(want) ||
 						subj.ExpiresAt == nil || !subj.ExpiresAt.Equal(created.Add(hard)) {
 						t.Errorf("bounds after use at %v = hard %v idle %v (%v), want idle %v and original hard deadline",

@@ -112,7 +112,7 @@ func (h *harness) release(k ShareKey) {
 	if ks == nil || ks.holding == 0 {
 		h.t.Fatalf("release under %s, which holds nothing", k)
 	}
-	h.p.release(ks)
+	h.p.release(&waiter{k: ks})
 }
 
 func (h *harness) holding(k ShareKey) int {
@@ -850,4 +850,80 @@ func TestManyKeysBoundedMemory(t *testing.T) {
 		t.Errorf("%d keys kept past W, want 1 (the holder)", n)
 	}
 	r2()
+}
+
+// NoBorrow requests never hold a pool's last slot between them, whatever
+// their keys (issue #3420): it stays for other work, which passes a NoBorrow
+// waiter of its own key that only this holds back. A pool of one has no slot
+// to keep.
+func TestNoBorrowLeavesTheLastSlot(t *testing.T) {
+	unbounded := Request{NoBorrow: true}
+	ask := func(t *testing.T, h *harness, k int, req Request) *waiter {
+		t.Helper()
+		w, err := h.p.enqueueRequest(key(k), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	for _, tt := range []struct{ running, keys, want int }{{4, 4, 3}, {4, 1, 3}, {2, 2, 1}, {1, 1, 1}} {
+		t.Run(fmt.Sprintf("T%d, %d keys", tt.running, tt.keys), func(t *testing.T) {
+			h := newHarness(t, tt.running, 32, time.Minute)
+			var granted []*waiter
+			for i := range 2 * tt.running {
+				if w := ask(t, h, i%tt.keys, unbounded); w.granted {
+					granted = append(granted, w)
+				}
+			}
+			if len(granted) != tt.want {
+				t.Fatalf("%d NoBorrow requests run in a pool of %d, want %d", len(granted), tt.running, tt.want)
+			}
+			if tt.running == 1 {
+				return
+			}
+			bounded := ask(t, h, tt.keys-1, Request{}) // a key under its share
+			if !bounded.granted {
+				t.Fatal("a bounded request behind them did not get the last slot")
+			}
+			h.p.releaser(bounded)()
+			if h.held() != tt.want {
+				t.Errorf("%d held once the bounded request ended, want %d: the last slot went to a NoBorrow one", h.held(), tt.want)
+			}
+			h.p.releaser(granted[0])()
+			if h.held() != tt.want {
+				t.Errorf("%d held after one of them ended, want %d: a waiter takes its place", h.held(), tt.want)
+			}
+		})
+	}
+}
+
+// The slot kept from NoBorrow requests is there for the others even when
+// NoBorrow ones have filled their key's queue; and once it is taken, a full
+// queue refuses, and the slot goes to whoever waited first.
+func TestNoBorrowQueueDoesNotShutOutTheLastSlot(t *testing.T) {
+	h := newHarness(t, 16, 32, time.Minute)
+	alpha, bravo := key(0), key(1)
+	for i := range 15 + 32 {
+		if w, err := h.p.enqueueRequest(alpha, Request{NoBorrow: true}); err != nil || w.granted != (i < 15) {
+			t.Fatalf("NoBorrow request %d: %v, err %v", i, w, err)
+		}
+	}
+	if _, err := h.p.enqueueRequest(alpha, Request{NoBorrow: true}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a NoBorrow request past the queue = %v, want ErrBusy", err)
+	}
+	last, err := h.p.enqueueRequest(alpha, Request{})
+	if err != nil || !last.granted {
+		t.Fatalf("a bounded request with a slot free and the queue full: err %v, want it granted", err)
+	}
+	waits := h.mustArrive(bravo)
+	if _, err := h.p.enqueueRequest(alpha, Request{}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a bounded request past the queue with no slot free = %v, want ErrBusy", err)
+	}
+	if n := h.waiting(alpha); n != 32 {
+		t.Errorf("%d waiting after the refusal, want 32", n)
+	}
+	h.p.releaser(last)()
+	if !waits.granted {
+		t.Error("the freed slot did not go to the request that waited for it")
+	}
 }

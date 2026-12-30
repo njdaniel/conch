@@ -27,6 +27,15 @@ describe('sharers', () => {
     expect(parsePresence(JSON.stringify(presence))).toEqual(presence);
     expect(parsePresence(JSON.stringify({ ...presence, schema: 'conch.voice_presence.v1' }))).toBeNull();
   });
+
+  // server_muted (issue #3606) went onto a published v3 participant, and so
+  // may a later field. A page from before a field reads the frame whole, or
+  // one muted person would empty the roster for everybody.
+  it('reads a v3 frame whose participant has a field this page does not know', () => {
+    const v3 = { ...presence, schema: 'conch.voice_presence.v3' };
+    const later = { ...v3, rooms: v3.rooms.map((r) => ({ participants: r.participants.map((p) => ({ ...p, later_field: true })) })) };
+    expect(parsePresence(JSON.stringify(later))).toEqual(v3);
+  });
 });
 
 describe('identities (voice-control-plane.md §13)', () => {

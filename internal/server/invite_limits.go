@@ -221,6 +221,14 @@ func (s *bucketSet) bucket(l inviteLimit, key, overflow string, now time.Time) *
 	return b
 }
 
+// addressBuckets is a bucketSet with a lock of its own, for a limit per
+// address that the cells of a host count together (hostBudgets): an address
+// has one bucket, not one in each community, and the set one memory bound.
+type addressBuckets struct {
+	mu sync.Mutex
+	bucketSet
+}
+
 // inviteLimiter holds every invite limit's buckets and the thinning of their
 // audit rows. One lock: every operation is a few arithmetic steps.
 type inviteLimiter struct {

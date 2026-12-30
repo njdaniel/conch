@@ -11,6 +11,15 @@ import (
 
 const keptOperatorSignInLabel = "kept operator sign-in"
 
+// keptActivityStep is how often a kept operator sign-in's uses move its idle
+// deadline: at most once an hour, and not at every request, each of which
+// would wait for the write lock (issue #3638). The recorded use is therefore
+// at most a step older than the last one, so a sign-in ends at most an hour
+// before its 14 days (desktop) or 7 days (Android) without use are over, and
+// never after them. As for guestActivityStep, a sign-in with a short idle
+// bound moves it once a guestActivityDivisor-th of its bound instead.
+const keptActivityStep = time.Hour
+
 // KeepSignIn is an operator's opt-in to a kept sign-in (ADR-012 and its
 // phone amendment): the client that declared it, which picks the bounds
 // (schema.KeptSignInLifetimes), and the device name the sign-in is listed
@@ -95,9 +104,12 @@ func keptMintDetail(id int64, client, device string) string {
 	return fmt.Sprintf("%s client=%s device=%q", credentialDetail(id, keptOperatorSignInLabel), client, device)
 }
 
-// renewKeptOperatorSignIn moves the idle deadline on use. Once the idle
-// deadline meets the hard deadline further use cannot extend it. Each
-// day's audit and the renewal it records commit together.
+// renewKeptOperatorSignIn moves the idle deadline on use, in steps
+// (keptActivityStep): a use within a step of the recorded one writes nothing,
+// unless the day's audit is due. Once the idle deadline meets the hard
+// deadline further use cannot extend it. Each day's audit and the renewal it
+// records commit together. What is due is read from the row as the caller
+// resolved it, only to spare the write: the UPDATE has its own conditions.
 func (s *Store) renewKeptOperatorSignIn(ctx context.Context, credID, principalID, hardAt int64, idle credentialIdle, auditedAt sql.NullInt64, now time.Time) error {
 	last := idle.createdAt
 	if idle.lastUsedAt.Valid {
@@ -112,6 +124,9 @@ func (s *Store) renewKeptOperatorSignIn(ctx context.Context, credID, principalID
 		lastAudit = auditedAt.Int64
 	}
 	audit := ms-lastAudit >= credentialRenewStep.Milliseconds()
+	if !audit && ms-last < min(keptActivityStep.Milliseconds(), idle.idleMs.Int64/guestActivityDivisor) {
+		return nil
+	}
 	// Check against the latest row so racing uses only move the clock
 	// forward, and so no renewal can revive an expired or revoked sign-in.
 	const update = `UPDATE credentials SET last_used_at = ?
