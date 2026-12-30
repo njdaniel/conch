@@ -171,7 +171,7 @@ Today the Android app holds its bearer in memory only, so a relaunch is signed o
     - another session of the same operator: the desktop's kept sign-in, or a fresh sign-in with the YubiKey, revoking "Kept on \<phone\>" in **Your sign-ins** (or **Sign out everywhere**, which ends his other sign-ins too);
     - another owner (only an owner may act on an owner), revoking that sign-in or all of his;
     - on the host, restart with `CONCHD_OPERATOR_KEEP_SIGNIN=off`. This also ends every kept desktop sign-in, his included;
-    - on the host, `conchd operator recover`. This revokes every one of the operator's credentials and removes his authenticator, so he enrols again. It also ends his pending sign-ins, links and proofs, invalidates his recovery codes and prints a one-use setup token. It keeps his password, so where password-only is allowed his password alone signs him in until he enrols again.
+    - on the host, `conchd operator recover`. This revokes every one of the operator's credentials and removes his authenticator, so he enrols again. It also removes the operator's password, ends their pending sign-ins, links and proofs, invalidates their recovery codes and prints a one-use setup token, which is then the only way back in on every server mode ([#3175](https://github.com/njdaniel/conch/issues/3175)). They set a new password through it.
 
     Then close any member links made since the loss, disable the people who joined through them, and read the audit for what the credential did.
 11. **iOS stays out of scope** until the iOS app exists. Its equivalent would be the Keychain with a this-device-only accessibility class and a user-presence access control. That needs its own amendment.
@@ -352,7 +352,7 @@ This amendment is the policy part only. Today:
    - **An operator with a confirmed authenticator** is asked for the code at sign-in on every server, opted in or not (ADR-012 item 1). They keep a sign-in only as the desktop amendment says.
    - **Not requiring enrolment is not the same as disabling MFA.** `optional` and this opt-in stop *requiring* an authenticator. Neither removes one.
    - **The one path from enrolled to password-only** is the existing host command `conchd operator recover`. *(Q20)*
-     - It revokes every one of the operator's credentials, links and proofs, removes the authenticator, invalidates the recovery codes and prints a one-use setup token.
+     - It revokes every one of the operator's credentials, links and proofs, removes the password ([#3175](https://github.com/njdaniel/conch/issues/3175)) and the authenticator, invalidates the recovery codes and prints a one-use setup token.
      - On a password-only server, the setup page then offers **Skip** (ADR-012 item 5).
      - It runs on the host, so it is the host owner's decision, and it is audited. `docs/deploy.md` documents it for opted-in servers.
    - **A user-facing way to remove one's own authenticator is out of scope.** It needs its own design, review and fresh proof.
@@ -574,7 +574,7 @@ A member signs in with a password and gets a renewable credential with the lifet
 
    It is still read only from the environment at start, logged, stored in `server_mode` and audited when it changes. Switching to `required` ends every operator sign-in made under `optional` (ADR-012 item 4).
    - **On the upgrade,** a server with no line moves from `required` to `optional`. Kept sign-ins made with a second factor are not revoked (this was Q22 on the PR): the switch weakens nothing they rely on. Today `StartModeWithKeepSignIn` revokes every kept sign-in on any change of the setting, so that changes. A host who wants today's rules adds `CONCHD_OPERATOR_TOTP=required` before upgrading.
-   - **The switch is audited with a count.** Operators who have a password and are not enrolled (no confirmed TOTP and no ADR-025 passkey-enrolled mark) are locked out under `required` today: an interrupted setup, a recovery not finished, or a member made an operator. After the switch each can sign in with the password. `conchd` logs and audits how many there are, and the release notes tell hosts to check that line and to recover or demote any account they do not expect.
+   - **The switch is audited with a count.** Operators who have a password and are not enrolled (no confirmed TOTP and no ADR-025 passkey-enrolled mark) are locked out under `required` today: an interrupted setup, a recovery not finished, or a member made an operator. After the switch each can sign in with the password. `conchd` logs and audits how many there are, and the release notes tell hosts to check that line and to demote, disable or recover any account they do not expect. Recovering one removes its password, so on every server mode nothing signs it in until the setup token is used ([#3175](https://github.com/njdaniel/conch/issues/3175)). Releases before that fix left the password in place, and on a server that is not `required` it still signed in; with those, demote or disable instead.
 
 ### Security considerations
 

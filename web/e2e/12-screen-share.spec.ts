@@ -460,28 +460,38 @@ test.describe('screen share with LiveKit', () => {
     }
   });
 
+  // A raise reaches a viewer whose view needs the larger picture (issue #3656).
+  // The larger picture is the top layer, and it is sent only while a viewer
+  // asks for it: a watched stream that is not focused is held to 720p
+  // (voice-multi-share.md §8), and LiveKit has the sharer stop a layer nobody
+  // asks for after 5 s (dynacast_pause_delay). So bob watches it focused, full
+  // screen in a 1080p window. This test once left him unfocused and read the
+  // sharer's line alone: it passed only when the raise came within those 5 s,
+  // before the layer was stopped, and proved nothing of what bob saw.
   test('raising the quality during a share reaches the viewer', async ({ browser }) => {
     const a = await person(browser, 'alice');
-    const b = await person(browser, 'bob');
+    const b = await person(browser, 'bob', fullHD);
     try {
       await joinVoice(a, 'Join voice');
       await joinVoice(b, 'Watch only');
-      // Start from Source, as the default (1080p, #3127) is already no larger
-      // than the picture the raise below goes back to.
       const voice = voiceRegion(a.page);
-      await voice.getByRole('button', { name: 'Voice options' }).click();
-      await voice.getByLabel('Share resolution').selectOption('source');
-      await voice.getByRole('button', { name: 'Voice options' }).click();
       await share(a);
       await watching(b);
+      await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
+      // From the keyboard: the controls fade 3 s after the pointer last moved,
+      // and a click on a faded one waits for ever; a key press shows them.
+      await shareView(b.page).getByRole('button', { name: 'Full screen' }).press('Enter');
+      await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+      // The default is 1080p (#3127). Bob has the top layer from here on, so
+      // 720p below is that layer made smaller and not the held layer under it.
+      await expect(shareView(b.page)).toContainText(/1920×1080 · \d+ fps/, { timeout: 30_000 });
       await voice.getByRole('button', { name: 'Voice options' }).click();
       await voice.getByLabel('Share resolution').selectOption('720p');
-      await expect(shareView(b.page)).toContainText(/1280×720/, { timeout: 30_000 });
+      await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
+      await expect(shareView(b.page)).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await voice.getByLabel('Share resolution').selectOption('1080p');
       await expect(voice).toContainText('Sending: 1920×1080', { timeout: 30_000 });
-      // The viewer's layer follows the size of its pane (adaptive stream), so
-      // it need not be the top: the picture keeps flowing after the raise.
-      await expect(shareView(b.page)).toContainText(/\d+×\d+ · \d+ fps · \d+\.\d Mbps/, { timeout: 30_000 });
+      await expect(shareView(b.page)).toContainText(/1920×1080 · \d+ fps · \d+\.\d Mbps/, { timeout: 30_000 });
       expect(await picks(a.page), 'a quality change opens no new picker').toBe(1);
       await expectClean(a);
       await expectClean(b);
