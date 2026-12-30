@@ -1,8 +1,9 @@
 // The microphone's permission taken away and given back during a call (issue
-// #3565): alice speaks with her camera on, and what she may publish is written
-// to the pinned LiveKit through its server API, as conchd writes it, without
-// conchd being asked. Bob, a second person on a page of his own, measures what
-// arrives.
+// #3565): alice speaks with her camera on, and the operator mutes her for
+// everyone and lifts it again, through conchd's routes (issue #3607), which
+// write her permission in the pinned LiveKit. Bob, a second person on a page of
+// his own, measures what arrives. What a share's claim and its end write is
+// written straight to LiveKit through its server API, without conchd.
 //
 // What it asserts: with the camera allowed and the microphone not, her tone
 // ends at bob, her camera's frames go on arriving, LiveKit lists her camera
@@ -18,7 +19,7 @@
 //
 // What it does not prove: a real microphone and the browser's own indicator
 // (it reads the state of every capture and copy of one instead), another
-// browser, or conchd's own reasons to write such a permission.
+// browser, or a share claimed for real.
 import type { Page } from '@playwright/test';
 import { expect, sendingText, test } from './fixtures';
 import { answered } from './livekit-admin';
@@ -151,8 +152,10 @@ test.describe('the microphone\'s permission during a call', () => {
       expect(await said(alice.page), 'the indicator changed').toEqual([]);
       expect(await answered(vw.tracks(vw.alice, 'microphone')), 'her publication').toEqual(published);
 
-      // Taken away, the key still held.
-      await vw.allowSources(vw.alice, ['CAMERA']);
+      // Taken away, the key still held. By conchd: it would give back a
+      // microphone taken in LiveKit alone on its next pass.
+      const mute = `/v1/channels/${vw.channel}/voice/participants/${String(vw.alice.id)}/mute`;
+      expect((await vw.api(vw.operator, 'PUT', mute)).status).toBe(204);
       await expect(voice).toContainText(/listen only/i, { timeout: 5_000 });
       await expect.poll(() => heard(), { timeout: 15_000 }).toBe(false);
       expect(await heard(1500), 'her tone after it ended').toBe(false);
@@ -166,7 +169,7 @@ test.describe('the microphone\'s permission during a call', () => {
       expect((await said(alice.page)).filter((t) => sendingText.test(t)), 'said to be sending while listen only').toEqual([]);
 
       // Given back, the key still held: published, and silent.
-      await vw.allowSources(vw.alice, ['CAMERA', 'MICROPHONE']);
+      expect((await vw.api(vw.operator, 'DELETE', mute)).status).toBe(204);
       await expect(voice).not.toContainText(/listen only/i, { timeout: 15_000 });
       await expect.poll(sources).toEqual(['CAMERA', 'MICROPHONE']);
       expect(await heard(1500), 'her tone on the key held through both').toBe(false);

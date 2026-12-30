@@ -850,6 +850,9 @@ func TestVoiceShareWithdrawalKeepsAListenerListening(t *testing.T) {
 			f.lk.update(room, f.identity("ann2"), func(p *fakeParticipant) {
 				p.listenOnly, p.shareGranted, p.screen = true, true, track
 			})
+			// Stands in for a net's monitor, whom no pass gives a
+			// microphone (issue #3607).
+			f.listenersIn(room)
 			calls := f.lk.count("UpdateParticipant")
 			f.at(500)
 			f.pass(t)

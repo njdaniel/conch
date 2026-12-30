@@ -593,7 +593,7 @@ func (s *Server) guard(rt route) http.Handler {
 					return
 				}
 				// A manager of the lobby a temporary room was made from is
-				// let through on the one route whose room policy says so
+				// let through on the routes whose room policy says so
 				// (03-design.md §6.7), in the room or not; the store decides
 				// it again.
 				if rt.roomPolicy.lobbyManagers {

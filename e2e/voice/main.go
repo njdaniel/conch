@@ -22,6 +22,11 @@
 //     channel. It builds conch-voice with the pinned Rust toolchain
 //     (scripts/voice-toolchain.sh); without that toolchain the scenario alone
 //     is skipped, and the last line says so.
+//   - Within the live half, the moderator's mute (issue #3607, servermute.go):
+//     a conch-voice hears someone who has a camera on; muted for everyone she
+//     falls silent and keeps the camera, stays silent when she joins again,
+//     and is heard once the mute is lifted and she presses her key. It needs
+//     conch-voice, and is skipped with the scenario above.
 //   - Within the live half, the screen share (issue #443, share.go): a member
 //     claims the room's share and an lk participant publishes a screen and
 //     its sound on the same connection, another subscribes to them, the share
@@ -392,6 +397,7 @@ func (l *live) run(ctx context.Context) error {
 		{"credential expiring by itself", l.credentialExpires},
 		{"credential renewed without rotation", l.credentialRenewed},
 		{"conch-voice clients", l.voiceClients},
+		{"muted for everyone", l.mutedForEveryone},
 		{"screen share", l.screenShare},
 		{"several shares at once", l.multiShare},
 		{"camera", l.camera},

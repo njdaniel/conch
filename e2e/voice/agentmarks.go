@@ -739,13 +739,17 @@ func (l *live) ka4(ctx context.Context, lk *livekit.Client) (string, error) {
 		}); err != nil {
 			return "", err
 		}
-		for _, canPublish := range []bool{!g.CanPublish, g.CanPublish} {
-			before := len(c.refreshes())
+		// A pass of conchd's may write the second permission first: it gives
+		// somebody nobody muted their microphone back (issue #3607). LiveKit
+		// then sends the token for conchd's write and none for the one here,
+		// so the tokens are counted from before the first.
+		before := len(c.refreshes())
+		for i, canPublish := range []bool{!g.CanPublish, g.CanPublish} {
 			if err := updatePermission(ctx, lk, g.Room, identity(p.id), canPublish); err != nil {
 				return "", fmt.Errorf("%s: %w", p.name, err)
 			}
 			if err := waitFor(p.name+": LiveKit's token after UpdateParticipant", 30*time.Second, func() (bool, string) {
-				return len(c.refreshes()) > before, fmt.Sprintf("%d tokens", len(c.refreshes()))
+				return len(c.refreshes()) > before+i, fmt.Sprintf("%d tokens", len(c.refreshes()))
 			}); err != nil {
 				return "", err
 			}
