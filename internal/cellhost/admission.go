@@ -52,6 +52,9 @@ const (
 	// activeWindow is W: a cell that released a slot this recently still
 	// counts as active (§10.4.1).
 	activeWindow = 10 * time.Second
+	// webClientPerSlot sizes the web client's own limit: this many /app/
+	// responses under way for each slot of B, so 32 on a 2-vCPU host.
+	webClientPerSlot = 2
 	// busyTick and busyHalfLife are the EWMA of busy time (§10.3.4).
 	busyTick     = 250 * time.Millisecond
 	busyHalfLife = 2 * time.Second
@@ -121,6 +124,12 @@ type admission struct {
 
 	// pool holds the slots, the queues and the activity of every cell.
 	pool *fairshare.Pool
+	// web is the web client's own limit (issue #3420): the /app/ responses
+	// under way across the host, each cell under its own key. A request
+	// takes a place here before it queues for a slot, and gives the slot
+	// back as its response begins (slotWriter.Write), so a client that does
+	// not read holds a place of this limit and never a slot.
+	web *fairshare.Pool
 	// byID is each cell's share, by cell id; fixed after New.
 	byID map[CellID]*cellShare
 	// byKey is each cell's share, by its pool key; fixed after New.
@@ -149,9 +158,11 @@ type cellShare struct {
 	t          time.Time // when acc was last brought up to date
 	acc        float64   // slot-nanoseconds since the last tick
 	busy       float64   // the EWMA of slots held on average
-	// releases give back the pool slots the cell holds; any one gives back
-	// one slot of the cell.
-	releases []func()
+	// releases give back the pool slots the cell holds for bounded work, and
+	// unboundedReleases those it holds for unbounded work, which the pool
+	// counts apart (fairshare.Request.NoBorrow); any one gives back one slot
+	// of its kind.
+	releases, unboundedReleases []func()
 	// fan is the cell's fan-out tokens (§10.3.6).
 	fan chan struct{}
 }
@@ -192,6 +203,13 @@ func newAdmission(ids []CellID, opts AdmissionOptions, clk clock) *admission {
 		MaxWait:      maxWait,
 		ActiveWindow: activeWindow,
 		Policy:       policy{a},
+		Clock:        clk,
+	})
+	a.web = fairshare.New("web client", fairshare.Options{
+		Running:      webClientPerSlot * running,
+		Queued:       queued,
+		MaxWait:      maxWait,
+		ActiveWindow: activeWindow,
 		Clock:        clk,
 	})
 	now := clk.Now()
@@ -324,31 +342,60 @@ func (p policy) Changed(key fairshare.ShareKey, delta int, now time.Time) {
 // longest wait passes, and ctx's error when ctx ends first. Either way the
 // request's work has not run. Any other refusal of the pool is
 // errAdmissionBusy too: fail closed.
+//
+// Unbounded work never holds the host's last slot (issue #3420): the pool
+// leaves one of its slots to bounded work, whichever cells hold the rest.
 func (a *admission) acquire(ctx context.Context, c *cellShare, bounded bool) error {
 	rel, err := a.pool.AcquireRequest(ctx, c.key, fairshare.Request{NoBorrow: !bounded})
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		return errAdmissionBusy
+		return refusal(err)
 	}
 	a.mu.Lock()
-	c.releases = append(c.releases, rel)
+	held := c.releasesOf(bounded)
+	*held = append(*held, rel)
 	a.mu.Unlock()
 	return nil
 }
 
-// release gives back a slot of c and hands it on.
-func (a *admission) release(c *cellShare) {
+// refusal is a pool's error as acquire reports it.
+func refusal(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errAdmissionBusy
+}
+
+// webPlace waits for one of the web client's places under c, as acquire
+// does for a slot; release gives it back.
+func (a *admission) webPlace(ctx context.Context, c *cellShare) (release func(), err error) {
+	release, err = a.web.Acquire(ctx, c.key)
+	if err != nil {
+		return nil, refusal(err)
+	}
+	return release, nil
+}
+
+// releasesOf is the release functions of c's slots of one time class.
+func (c *cellShare) releasesOf(bounded bool) *[]func() {
+	if bounded {
+		return &c.releases
+	}
+	return &c.unboundedReleases
+}
+
+// release gives back a slot c holds for work of the time class, and hands
+// it on.
+func (a *admission) release(c *cellShare, bounded bool) {
 	a.mu.Lock()
-	n := len(c.releases)
+	held := c.releasesOf(bounded)
+	n := len(*held)
 	if n == 0 {
 		a.mu.Unlock()
 		return
 	}
-	rel := c.releases[n-1]
-	c.releases[n-1] = nil
-	c.releases = c.releases[:n-1]
+	rel := (*held)[n-1]
+	(*held)[n-1] = nil
+	*held = (*held)[:n-1]
 	a.mu.Unlock()
 	rel() // outside a.mu: the pool calls the policy, which takes it
 }
@@ -381,7 +428,8 @@ func (a *admission) fanOut(ctx context.Context, c *cellShare) (func(), bool) {
 // handlers find in their context. The slot is held from the grant until the
 // handler returns, except while Park waits, and is given back at once by a
 // successful Hijack (an upgraded socket holds a slot only for its
-// handshake).
+// handshake) or by the first byte of a web client response, whose slow
+// reader the web client's own limit bounds.
 type slot struct {
 	a       *admission
 	c       *cellShare
@@ -400,7 +448,7 @@ func (s *slot) give() bool {
 	s.held = false
 	s.mu.Unlock()
 	if held {
-		s.a.release(s.c)
+		s.a.release(s.c, s.bounded)
 	}
 	return held
 }

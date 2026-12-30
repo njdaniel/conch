@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server"
 	"github.com/njdaniel/conch/internal/server/store"
 )
 
@@ -39,39 +40,13 @@ import (
 // A binary from before this command answers "unknown command", and the
 // procedure stops there, with the file still in place.
 
-// restorePendingFile is the name, in the data directory, of the file that
-// says a restore into it has not been finished by conchd restore.
-const restorePendingFile = "restore-pending"
+// The file, its check and the refusal are internal/server's, which a cell host
+// uses too (server.PrepareStore, issue #3420).
+const restorePendingFile = server.RestorePendingFile
 
-// restorePending reports whether dataDir holds restorePendingFile. Anything
-// but a clear "not there" is an error, so serve fails closed on a directory
-// it cannot read.
-func restorePending(dataDir string) (bool, error) {
-	_, err := os.Lstat(filepath.Join(dataDir, restorePendingFile)) // #nosec G703 -- trusted operator path
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
-	default:
-		return false, fmt.Errorf("check for an unfinished restore: %w", err)
-	}
-}
-
-// refuseUnfinishedRestore is what a command that must not touch a restored
-// database before conchd restore has finished says when dataDir holds one:
-// serve would serve the backup's sign-ins, and a setup token made now would
-// be deleted by the restore.
+// refuseUnfinishedRestore is server.RefuseUnfinishedRestore, for command cmd.
 func refuseUnfinishedRestore(cmd, dataDir string) error {
-	pending, err := restorePending(dataDir)
-	if err != nil {
-		return fmt.Errorf("%s: %w", cmd, err)
-	}
-	if pending {
-		return fmt.Errorf("%s: %s was restored from a backup and the restore has not finished (%s is there); run: conchd restore --data %s",
-			cmd, dataDir, restorePendingFile, dataDir)
-	}
-	return nil
+	return server.RefuseUnfinishedRestore(cmd, dataDir)
 }
 
 func restoreUsage(w io.Writer) {
@@ -102,7 +77,7 @@ func runRestore(args []string, stdout, stderr io.Writer) error {
 	// directory without it is most likely a live one, where this would sign
 	// everyone out: that takes --force.
 	if !*force {
-		pending, err := restorePending(*dataDir)
+		pending, err := server.RestorePending(*dataDir)
 		if err != nil {
 			return fmt.Errorf("restore: %w", err)
 		}

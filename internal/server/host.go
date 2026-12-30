@@ -49,8 +49,9 @@ type HostServices struct {
 	// budgets is the host's other fair-share budgets (issues #3286,
 	// #3312): the avatar decoder, the large-MCP places, the server-wide
 	// redeem limit, the push wake budget, the per-server recovery cap and
-	// the setup total, each cell charged under its Config.ShareKey. Nil
-	// gives each Server its own, as today.
+	// the setup attempts, each cell charged under its Config.ShareKey, and
+	// those two routes' limits per address, which count across the cells
+	// (#3420). Nil gives each Server its own, as today.
 	budgets *hostBudgets
 	// rooms is the host's one LiveKit room listing (issue #3288,
 	// internal/cellhost/rooms.go), which feeds each cell only the rooms of
@@ -111,10 +112,15 @@ type hostBudgets struct {
 	// minute across the host, with a share per community
 	// (recovery_requests.go, issue #3312).
 	recovery *fairshare.Rate
-	// setup is the setup total, every setup try across the host, 20 a
-	// minute, with a share per community (operator_auth.go, issue #3312).
-	// Single mode has no such total.
+	// setup is the setup attempts, every setup try across the host, 200 a
+	// minute, with a share per community (operator_auth.go, issues #3312,
+	// #3420). Single mode has no such total.
 	setup *fairshare.Rate
+	// setupAddrs, recoveryAddrs and recoveryBursts are the limits per
+	// address of the two routes nobody has signed in to, counted across the
+	// host (issue #3420): an address that tries many communities has the
+	// tries of one, so a few addresses cannot use up a community's share.
+	setupAddrs, recoveryAddrs, recoveryBursts addressBuckets
 }
 
 // hostHashPools is the host's anonymous and authenticated hash pools: one
@@ -150,9 +156,9 @@ func newHostBudgets() *hostBudgets {
 		pushWakes: fairshare.NewRate("push_wakes", fairshare.RateOptions{
 			Burst: push.DefaultMaxPerMinute, Window: time.Minute}),
 		recovery: fairshare.NewRate(recoveryPerServer.name, fairshare.RateOptions{
-			Burst: recoveryPerServer.burst, Window: recoveryPerServer.window}),
+			Burst: recoveryPerServer.burst, Window: recoveryPerServer.window, Floor: recoveryFloor}),
 		setup: fairshare.NewRate(setupPerServer.name, fairshare.RateOptions{
-			Burst: setupPerServer.burst, Window: setupPerServer.window}),
+			Burst: setupPerServer.burst, Window: setupPerServer.window, Floor: setupFloor}),
 	}
 }
 
@@ -207,7 +213,7 @@ func (h *HostServices) recoveryRate() *fairshare.Rate {
 	return nil
 }
 
-// setupRate is the host's setup total, or nil for none (single mode).
+// setupRate is the host's setup attempts, or nil for none (single mode).
 func (h *HostServices) setupRate() *fairshare.Rate {
 	if b := h.hostBudgetsOf(); b != nil {
 		return b.setup

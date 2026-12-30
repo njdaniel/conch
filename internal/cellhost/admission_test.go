@@ -184,12 +184,12 @@ func (s *sched) hold(i, n int) {
 func (s *sched) touch(i int) {
 	s.t.Helper()
 	s.hold(i, 1)
-	s.a.release(s.cell(i))
+	s.a.release(s.cell(i), true)
 }
 
 func (s *sched) release(i, n int) {
 	for k := 0; k < n; k++ {
-		s.a.release(s.cell(i))
+		s.a.release(s.cell(i), true)
 	}
 }
 

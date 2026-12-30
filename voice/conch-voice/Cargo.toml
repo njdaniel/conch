@@ -88,5 +88,9 @@ x11rb = { version = "=0.14.0", default-features = false, features = ["xinput", "
 name = "room_probe"
 test = true
 
+[[example]]
+name = "speech_onset"
+test = true
+
 [lints]
 workspace = true

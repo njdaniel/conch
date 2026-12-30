@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // SQLite lets one connection write at a time, and its busy handler is not a
@@ -31,6 +34,16 @@ const writeTurnWait = 5 * time.Second
 // errWriteTurnTimeout is the cause of a write refused by the line, not by
 // SQLite (whose own refusal says "database is locked").
 var errWriteTurnTimeout = errors.New("store: write queue: no turn in time, another write of this server has not ended")
+
+// isWriteBusyErr reports whether err is a write refused only because others
+// were writing: by the line, or by SQLite after its busy timeout. Nothing was
+// written, and the same write may succeed later.
+func isWriteBusyErr(err error) bool {
+	var sqliteErr *sqlite.Error
+	return errors.Is(err, errWriteTurnTimeout) ||
+		// The low byte is the primary code; Code carries the extended one.
+		errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_BUSY
+}
 
 // newWriteTurn makes the line of a new Store.
 func newWriteTurn() chan struct{} { return make(chan struct{}, 1) }
