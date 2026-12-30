@@ -6,25 +6,33 @@ import { Text, View } from 'react-native';
 import { VideoView } from '@livekit/react-native';
 import type { RemoteVideoTrack } from 'livekit-client';
 import { cameraNote } from '../../logic/camera';
+import { mutedShort } from '../../logic/serverMute';
 import { Button, Note, colours, styles } from '../ui/common';
+import { MuteMark } from '../ui/Marks';
 import { controller } from '../services';
 import { cameraStore } from './store';
 import { cameraTiles } from './tiles';
 import { useVoiceState } from '../ui/useVoiceState';
 
-function Tile(props: { name: string; track: RemoteVideoTrack }) {
+// muted: a moderator muted the person for everyone (#3610).
+function Tile(props: { name: string; track: RemoteVideoTrack; muted: boolean }) {
   return (
-    <View accessible accessibilityLabel={props.name + ' camera'} style={{ width: '48%', aspectRatio: 16 / 9, marginTop: 8, backgroundColor: colours.ink, borderRadius: 6, overflow: 'hidden' }}>
+    <View accessible accessibilityLabel={props.name + ' camera' + (props.muted ? ', ' + mutedShort.toLowerCase() : '')} style={{ width: '48%', aspectRatio: 16 / 9, marginTop: 8, backgroundColor: colours.ink, borderRadius: 6, overflow: 'hidden' }}>
       <VideoView videoTrack={props.track} objectFit="cover" style={{ flex: 1 }} />
       <Text style={{ position: 'absolute', left: 6, bottom: 4, color: '#ffffff', fontSize: 12 }}>{props.name}</Text>
+      {props.muted ? (
+        <View style={{ position: 'absolute', right: 6, bottom: 4 }}>
+          <MuteMark mark="moderator" colour="#ffffff" on={colours.ink} />
+        </View>
+      ) : null}
     </View>
   );
 }
 
-export function CameraGrid(props: { me: number; names: ReadonlyMap<number, string> }) {
+export function CameraGrid(props: { me: number; names: ReadonlyMap<number, string>; muted: ReadonlySet<number> }) {
   const tracks = useSyncExternalStore(cameraStore.subscribe, cameraStore.get);
   const tiles = cameraTiles(tracks, props.me, props.names).map(({ id, name, track }) => (
-    <Tile key={id} name={name} track={track} />
+    <Tile key={id} name={name} track={track} muted={props.muted.has(id)} />
   ));
   if (tiles.length === 0) return null;
   return (

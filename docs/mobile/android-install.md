@@ -121,6 +121,19 @@ If something is wrong:
   optimisation (step 2). After **Force stop** on Conch, nothing arrives until
   you open Conch again. This is how Android works.
 
+## If a moderator mutes you in voice
+
+The app shows "Muted by a moderator. Others can't hear you." The talk button
+is shut and Android's microphone indicator goes out. You still hear
+everyone, and your camera stays on. When the mute is lifted you read "You can
+talk again." Press the talk button anew, or pause and then speak if you use
+the open microphone. You don't have to join again.
+
+In the list, a shield with "muted by a moderator" marks someone a moderator
+muted. A crossed microphone in a ring with "muted" is a person's own mute.
+An older server doesn't send what the marks show. You can't mute others from
+this app.
+
 ## Update
 
 Install the newer signed APK over the installed app. The release APKs

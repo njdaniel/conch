@@ -1,0 +1,176 @@
+// A LiveKit and its SDK for the microphone's permission (#3610), under the real
+// logic/microphone.ts. It does what livekit-client 2.22.3 was seen to do on
+// LiveKit 1.14.1 (web/src/voice/sdk.permission.test.ts has the same stub):
+//  - a withdrawal changes the permission and, just before or after it, the SDK
+//    takes the track down and leaves its capture open;
+//  - unmuting a track that was taken down does nothing for anyone;
+//  - a publish that the permission does not allow fails; one under way as the
+//    permission goes is counted as made, or never answered;
+//  - a full reconnect takes the track down and publishes it again, and only
+//    logs one that fails.
+import type { CameraRoom, KeptCamera } from '../src/logic/camera';
+import type { Clock } from '../src/logic/clock';
+import { RoomMicrophone, type MicTrack } from '../src/logic/microphone';
+import type { RoomEvents, RoomPort } from '../src/app/controller';
+
+export class FakeTrack implements MicTrack {
+  muted = false;
+  capturing = true;
+  mute = (): Promise<void> => ((this.muted = true), Promise.resolve());
+  unmute = (): Promise<void> => ((this.muted = false), Promise.resolve());
+  stop = (): void => {
+    this.capturing = false;
+  };
+}
+
+// What survives a connection: the device, and the camera.
+export class FakePhone {
+  readonly captures: FakeTrack[] = [];
+  readonly tracks: (FakeTrack | null)[] = [];
+  refuseCapture = false;
+  captureHold: Promise<void> | null = null;
+  publishHold: Promise<void> | null = null;
+  camera = false;
+  readonly rooms: FakeLiveKit[] = [];
+
+  // Whether anything holds the microphone, which is what Android's indicator
+  // shows.
+  get held(): boolean {
+    return this.captures.some((t) => t.capturing);
+  }
+
+  // What the others hear: a track LiveKit has, unmuted, that captures.
+  get heard(): boolean {
+    return this.rooms.some((r) => r.state === 'connected' && r.published.some((t) => !t.muted && t.capturing));
+  }
+
+  get room(): FakeLiveKit {
+    const room = this.rooms.at(-1);
+    if (room === undefined) throw new Error('no room');
+    return room;
+  }
+}
+
+export class FakeLiveKit implements RoomPort {
+  state: 'off' | 'connected' | 'reconnecting' = 'off';
+  published: FakeTrack[] = [];
+  allowed = true;
+  publishes = 0;
+  // Run inside the connect, before it resolves.
+  duringConnect: (() => void) | null = null;
+  readonly log: string[] = [];
+  private events: RoomEvents | null = null;
+  private microphone: RoomMicrophone<FakeTrack> | null = null;
+  readonly camera: CameraRoom;
+
+  constructor(
+    private readonly phone: FakePhone,
+    private readonly clock: Clock,
+  ) {
+    phone.rooms.push(this);
+    this.camera = {
+      captureCamera: () => ((phone.camera = true), Promise.resolve()),
+      awaitCameraGrant: () => Promise.resolve(),
+      publishCamera: () => Promise.resolve(),
+      stopCamera: () => ((phone.camera = false), Promise.resolve()),
+      keepCamera: (): KeptCamera | null => null,
+      adoptCamera: () => undefined,
+      cameraInUse: () => (phone.camera ? 'front' : null),
+      switchCamera: () => Promise.resolve(),
+    };
+  }
+
+  async connect(_url: string, _token: string, publish: boolean, events: RoomEvents): Promise<void> {
+    this.events = events;
+    this.allowed = publish;
+    const { phone } = this;
+    const microphone = new RoomMicrophone<FakeTrack>(
+      {
+        capture: async () => {
+          await phone.captureHold;
+          if (phone.refuseCapture) throw new Error('NotReadableError');
+          const track = new FakeTrack();
+          phone.captures.push(track);
+          return track;
+        },
+        publish: async (track) => {
+          this.publishes++;
+          if (!this.allowed) throw new Error('insufficient permissions');
+          await phone.publishHold;
+          this.published.push(track);
+          return track;
+        },
+        unpublish: (track) => {
+          this.takeDown(track);
+          return Promise.resolve();
+        },
+        published: (track) => this.published.includes(track),
+        connected: () => this.state === 'connected',
+      },
+      { onTrack: (t) => phone.tracks.push(t), onOpen: events.onMicrophoneOpen, onClosed: events.onMicrophoneClosed, onEnded: events.onMicrophoneEnded },
+      this.clock,
+      publish,
+    );
+    this.microphone = microphone;
+    this.state = 'connected';
+    this.duringConnect?.();
+    await microphone.start();
+  }
+
+  setSending(sending: boolean): Promise<void> {
+    this.log.push(sending ? 'unmute' : 'mute');
+    return this.microphone?.setSending(sending) ?? Promise.resolve();
+  }
+  setDeafened(): void {}
+  watchCameras(): void {}
+  disconnect(): Promise<void> {
+    this.state = 'off';
+    this.microphone?.close()?.stop();
+    return Promise.resolve();
+  }
+
+  // permit is LiveKit's word on this connection's permission. A microphone no
+  // longer allowed is taken down just after it, or just before.
+  permit(allowed: boolean, down: 'after' | 'before' | 'never' = 'after'): void {
+    this.allowed = allowed;
+    const close = (): void => {
+      if (!allowed) for (const t of [...this.published]) this.takeDown(t);
+    };
+    if (down === 'before') close();
+    this.microphone?.permission(allowed);
+    if (down === 'after') close();
+  }
+
+  // closeOnly is the track taken down with no change of the permission.
+  closeOnly(): void {
+    for (const t of [...this.published]) this.takeDown(t);
+  }
+
+  endCapture(): void {
+    for (const t of this.phone.captures) {
+      if (!t.capturing) continue;
+      t.capturing = false;
+      this.microphone?.ended(t);
+    }
+  }
+
+  // reconnect is a full one. failing leaves the microphone out.
+  reconnect({ during, failing = false }: { during?: () => void; failing?: boolean } = {}): void {
+    this.state = 'reconnecting';
+    this.events?.onReconnecting();
+    const before = [...this.published];
+    for (const t of before) this.takeDown(t);
+    during?.();
+    if (!failing && this.allowed) this.published.push(...before);
+    this.state = 'connected';
+    this.events?.onReconnected();
+    this.microphone?.permission(this.allowed);
+    this.microphone?.reconnected();
+  }
+
+  private takeDown(track: FakeTrack): void {
+    if (!this.published.includes(track)) return;
+    this.published = this.published.filter((t) => t !== track);
+    this.microphone?.unpublished((t) => t === track);
+  }
+}
