@@ -5457,3 +5457,151 @@ for (const [size, options] of smallPhones) test(`P3646 at ${size} a direct messa
     await expectUncovered(page, remove.last(), `${size}, ${font}, Remove, of the sixth file`);
   }
 });
+
+// At 200% text the top bar was wider than these phones: Settings and the voice
+// state were past the edge, where nothing scrolls, and so was Call in a direct
+// message. In voice the strip took so many rows that Leave voice ended under
+// the view tabs (issue #3647).
+//
+// expectWhole checks that a control is wholly on the screen as it is, with
+// nothing scrolled to it, takes a 44 px touch, and is what a tap reaches.
+async function expectWhole(page: Page, control: Locator, what: string): Promise<void> {
+  await expect(async () => {
+    const box = await boxOf(control, what);
+    const screen = page.viewportSize();
+    if (screen === null) throw new Error('the page has no window');
+    expect(box.x, `${what} starts on the screen`).toBeGreaterThanOrEqual(-0.5);
+    expect(box.x + box.width, `${what} ends on the screen`).toBeLessThanOrEqual(screen.width + 0.5);
+    expect(box.y, `${what} starts on the screen`).toBeGreaterThanOrEqual(-0.5);
+    expect(box.y + box.height, `${what} ends on the screen`).toBeLessThanOrEqual(screen.height + 0.5);
+    expect(Math.min(box.width, box.height), `${what} takes a 44 px touch`).toBeGreaterThanOrEqual(43.5);
+    const reached = await control.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return at !== null && el.contains(at);
+    });
+    expect(reached, `a tap reaches ${what}`).toBe(true);
+  }).toPass({ timeout: 10_000 });
+}
+
+// expectWords checks that a part of the bar's status line is on the screen
+// with all of its words.
+async function expectWords(page: Page, part: Locator, what: string): Promise<void> {
+  await expect(async () => {
+    const box = await boxOf(part, what);
+    expect(box.x, `${what} starts on the screen`).toBeGreaterThanOrEqual(-0.5);
+    expect(box.x + box.width, `${what} ends on the screen`).toBeLessThanOrEqual((page.viewportSize()?.width ?? 0) + 0.5);
+    expect(await part.evaluate((el) => el.scrollWidth - el.clientWidth), `${what} is not cut short`).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 10_000 });
+}
+
+for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+  test(`P3647 at ${size} and 200% text the top bar, a direct message's header and the voice strip are wholly on the screen (${font})`, async ({ meet, secrets, world }) => {
+    const tag = `p3647-a-long-name-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+    const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+    secrets.push(code);
+    const readerName = `${tag}-reader`;
+    const peerName = `${tag}-a-peer`;
+    const reader = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: readerName, password: accountPassword });
+    const peer = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: peerName, password: accountPassword });
+    secrets.push(reader.token, peer.token);
+    await ok(world, reader.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+    await post(world, reader.token, tag, 'A message to read in voice');
+    const { page } = await meet(options);
+    await servePresence(page, world, reader.token, tag, []);
+    // The connection to conchd, which the test cuts at the end.
+    const sockets: (() => Promise<void>)[] = [];
+    let cut = false;
+    await page.routeWebSocket((url) => url.pathname === '/v2/ws', (socket) => {
+      if (cut) {
+        void socket.close();
+        return;
+      }
+      socket.connectToServer();
+      sockets.push(() => socket.close());
+    });
+    // The session stays pending, so the strip shows without LiveKit (#2604).
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    try {
+      await page.goto(world.appUrl);
+      await signInWithPassword(page, readerName);
+      await expect(statusLine(page)).toContainText('Connected');
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      const at = (what: string) => `${size}, ${font}, ${what}`;
+      const bar = page.locator('.topbar');
+      const voiceState = bar.locator('.status-voice');
+      const expectBar = async (state: string) => {
+        for (const name of ['Notifications', 'Invite someone', 'Members', /^Settings/]) {
+          await expectWhole(page, bar.getByRole('button', { name }), at(`${String(name)}, ${state}`));
+        }
+        await expectWords(page, voiceState, at(`the voice state, ${state}`));
+        // It was 179 px before.
+        expect((await boxOf(bar, 'the top bar')).height, at(`the top bar is no taller than it was, ${state}`)).toBeLessThanOrEqual(130);
+      };
+
+      await openChannel(page, tag);
+      await expect(voiceState).toHaveText('Not in voice');
+      await expectBar('out of voice');
+      // Shrunk to a dot, and off the screen, but read out.
+      await expect(statusLine(page)).toContainText(new URL(world.origin).host);
+      await expect(statusLine(page)).toContainText('Connected');
+      await expect(bar.getByRole('heading', { name: 'Conch' })).toHaveCount(1);
+      expect((await boxOf(bar.locator('.conn'), 'the connection')).width, at('Connected is its dot')).toBeGreaterThan(8);
+
+      await showView(page, 'Channels');
+      await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: peerName, exact: true }).tap();
+      const header = page.locator('.dm-header');
+      for (const name of ['Back', 'Search', `Call ${peerName}`]) await expectWhole(page, header.getByRole('button', { name, exact: true }), at(`${name}, in a direct message`));
+      expect((await boxOf(header.locator('h2'), 'the name')).width, at('the name keeps some letters')).toBeGreaterThan(64);
+
+      await openChannel(page, tag);
+      await showView(page, 'Voice');
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
+      await voice.getByRole('button', { name: 'Join voice' }).click();
+      await showView(page, 'Chat');
+      await expect(voiceState).toHaveText('Voice connecting');
+      await expectBar('in voice');
+      const strip = page.locator('.dock');
+      const composer = page.getByRole('form', { name: 'Message composer' });
+      const log = page.getByRole('log', { name: 'Messages' });
+      const expectStrip = async (mode: string, names: readonly (string | RegExp)[]) => {
+        const tabs = await boxOf(mainNav(page), 'the tabs');
+        for (const name of names) {
+          const control = strip.getByRole('button', { name, exact: true });
+          await expectWhole(page, control, at(`${String(name)}, ${mode}`));
+          const box = await boxOf(control, String(name));
+          expect(box.y + box.height, at(`${String(name)} ends above the tabs, ${mode}`)).toBeLessThanOrEqual(tabs.y + 0.5);
+        }
+        await expectComposerClear(composer, page.locator('.conversation-body > .conv-head'), strip, at(`the composer, ${mode}`));
+        expect((await boxOf(log, 'the log')).height, at(`a line of the messages, ${mode}`)).toBeGreaterThanOrEqual(24);
+      };
+      const place = /^Connecting to #/;
+      await expect(strip.locator('.open-mic')).toBeVisible();
+      await expectStrip('open microphone', [place, 'Open mic', 'Mute', 'Leave voice']);
+      await strip.getByRole('button', { name: 'Open mic', exact: true }).tap();
+      await expectStrip('push to talk', [place, 'Hold to talk', 'Open mic', 'Mute', 'Leave voice']);
+      await strip.getByRole('button', { name: 'Mute', exact: true }).tap();
+      const unmute = strip.getByRole('button', { name: 'Unmute', exact: true });
+      await expectWhole(page, unmute, at('Unmute'));
+      await expectWords(page, unmute, at('Unmute'));
+
+      // Not connected, it says so in words, beside the longest voice state.
+      cut = true;
+      for (const close of sockets) await close();
+      const lost = bar.locator('.conn:not(.conn-connected)');
+      await expect(lost).toHaveText(/connecting$/i);
+      await expectWords(page, lost, at('the connection, when it is lost'));
+      expect((await boxOf(lost, 'the connection')).width, at('the lost connection is in words')).toBeGreaterThan(100);
+      await expectBar('not connected');
+    } finally {
+      release();
+    }
+  });
+}
