@@ -1,4 +1,4 @@
-import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
@@ -4109,6 +4109,20 @@ export async function listChannelBans(channel: string) {
 // every device and quiets push; it is never shown to the person blocked.
 export async function listBlocks() {
   return readSent(await authedSend(call('listBlocks')), listBlocksResponseV1);
+}
+// How loud each other person in voice plays for the signed-in person, 0 being a
+// mute (issue #3575; voice-control-plane.md §14): their own document, replaced
+// whole. A refusal carries its status, and a write's the server's Retry-After.
+export function readVoicePreferences(): Promise<ApiResult<VoicePreferencesV1>> {
+  return authed(call('getVoicePreferences'), voicePreferencesV1, true);
+}
+export async function writeVoicePreferences(preferences: VoicePreferencesV1): Promise<ApiResult<VoicePreferencesV1>> {
+  const reply = await authedSend(call('putVoicePreferences'), preferences);
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  const { status } = reply.res;
+  const result = await readSent(reply, voicePreferencesV1);
+  return result.ok ? result : { ...result, status };
 }
 // Channel notification settings (issue #1831): a level per channel and a
 // mute that ends on its own, held by the server for this sign-in, apart from
