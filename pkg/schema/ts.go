@@ -258,6 +258,9 @@ var TSTypes = []TSType{
 	// The channel's ban list (issue #849, docs/design/moderation.md §6).
 	{Value: ChannelBanV1{}, Family: "channel-ban-v1"},
 	{Value: ListChannelBansResponseV1{}, Family: "list-channel-bans-response-v1"},
+	// The channel's voice mutes (issue #3606, moderation.md §12.6).
+	{Value: ChannelVoiceMuteV1{}, Family: "channel-voice-mute-v1"},
+	{Value: ListChannelVoiceMutesResponseV1{}, Family: "list-channel-voice-mutes-response-v1"},
 
 	// Messages, and the ticket that opens the socket that streams them.
 	{Value: Payload{}},
