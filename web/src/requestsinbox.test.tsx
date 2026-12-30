@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { actionLine, actorWords, auditCategories, categoryLabel, subjectWords, whoWords } from './admin/auditWords';
 import { inboxRows } from './admin/RequestsInbox';
-import type { AgentScopeRequestV1, AuditEventV1, MemberLinkRequestV1, PermissionAuditPageV1, RecoveryRequestV1 } from './schema/generated';
+import type { AgentScopeRequestV1, AuditEventV1, KnownAgentScopeVoidReason, MemberLinkRequestV1, PermissionAuditPageV1, RecoveryRequestV1 } from './schema/generated';
 import type { Permission } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
@@ -221,16 +221,48 @@ describe('the requests inbox', () => {
     expect(calls.filter((c) => c.path === '/v1/agents/scope-requests/5/apply')).toHaveLength(1);
   });
 
-  it('says a refused apply in its own words', async () => {
-    serve(owner, {
-      'GET /v1/agents/scope-requests': () => json({ requests: [scopeRequest], requests_on: true }),
-      'POST /v1/agents/scope-requests/5/apply': () => json({ code: 'agent_scope_request_stale', message: 'the request was voided (stale)' }, 409),
-    });
-    await signedIn();
-    fireEvent.click(await within(inbox()).findByRole('button', { name: 'Apply the approved access for scout' }));
-    expect(await within(inbox()).findByText(/no longer applies/)).toBeDefined();
-    expect(screen.queryByText(/voided \(stale\)/)).toBeNull();
-  });
+  // Every reason of the schema (the Record makes the type check ask for a new
+  // one), then one a newer server might send.
+  const known: Record<KnownAgentScopeVoidReason, string> = {
+    stale: 'The agent’s access changed after the request was made. Write the access again.',
+    sponsor_changed: 'The agent was moved to another sponsor after the request was made. Write the access again.',
+    paused: 'The agent was paused or disabled. When it is enabled again, write the access again.',
+    over_ceiling: 'It asked for more than the agent may be given. Write the access again with less. Only an owner can give voice.',
+  };
+  const neutral = 'Check the agent’s access before you write it again.';
+
+  it.each([...Object.entries(known), ['a_reason_from_a_newer_server', neutral], ['constructor', neutral]])(
+    'says why an apply was voided (%s), from the list read again',
+    async (reason, sentence) => {
+      let voided = false;
+      let answer: (r: Response) => void = () => undefined;
+      serve(owner, {
+        'GET /v1/agents/scope-requests': () =>
+          voided
+            ? new Promise<Response>((resolve) => {
+                answer = resolve;
+              })
+            : json({ requests: [scopeRequest], requests_on: true }),
+        'POST /v1/agents/scope-requests/5/apply': () => {
+          voided = true;
+          // The message's reason is never read.
+          return json({ code: 'agent_scope_request_stale', message: 'the request was voided (paused)' }, 409);
+        },
+      });
+      await signedIn();
+      fireEvent.click(await within(inbox()).findByRole('button', { name: 'Apply the approved access for scout' }));
+      const line = (next: string) => `The request for scout no longer applies. ${next}`;
+      // Before the list is read again no cause is named.
+      expect(await within(inbox()).findByText(line(neutral))).toBeDefined();
+      await act(async () => {
+        answer(json({ requests: [{ ...scopeRequest, state: 'voided', voided_at: later, void_reason: reason }], requests_on: true }));
+        await Promise.resolve();
+      });
+      expect(await within(inbox()).findByText('No open requests.')).toBeDefined();
+      expect(within(inbox()).getByText(line(sentence))).toBeDefined();
+      expect(screen.queryByText(/voided \(paused\)/)).toBeNull();
+    },
+  );
 
   it('opens a recovery request in Recovery requests', async () => {
     serve(owner, { 'GET /v1/password/recovery/requests': () => json({ requests: [recoveryRequest] }) });
