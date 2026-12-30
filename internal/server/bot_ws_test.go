@@ -41,17 +41,30 @@ func readFrames(conn *websocket.Conn) <-chan schema.MessageV2 {
 	return out
 }
 
-// collect gathers frames until d passes with none, or the socket closes.
-func collect(frames <-chan schema.MessageV2, d time.Duration) []schema.MessageV2 {
+// collect gathers frames. It first waits, up to 10 s, until every id in want
+// has arrived, and then until d passes with no frame, so that nothing more, and
+// nothing twice, is seen. It also ends when the socket closes. It returns all
+// it saw, whether or not the wanted frames came.
+func collect(frames <-chan schema.MessageV2, d time.Duration, want ...int64) []schema.MessageV2 {
 	var got []schema.MessageV2
+	missing := map[int64]bool{}
+	for _, id := range want {
+		missing[id] = true
+	}
+	deadline := time.After(10 * time.Second)
 	for {
+		end := deadline
+		if len(missing) == 0 {
+			end = time.After(d)
+		}
 		select {
 		case m, ok := <-frames:
 			if !ok {
 				return got
 			}
 			got = append(got, m)
-		case <-time.After(d):
+			delete(missing, m.ID)
+		case <-end:
 			return got
 		}
 	}
@@ -76,9 +89,38 @@ func (w *botWorld) storePost(t *testing.T, body string) store.Message {
 	return m
 }
 
+// botSocket dials the helper's stream. The socket is admitted when the dial
+// returns: botStreamAdmit subscribes and starts the cursor before the upgrade.
 func (w *botWorld) botSocket(t *testing.T, base string) <-chan schema.MessageV2 {
 	t.Helper()
 	return readFrames(dialBot(t, base+"/v2/ws?channel=general&resume=1", w.helperTok))
+}
+
+// watchSweeps sets the swept hook and returns a wait for a sweep that left the
+// cursor at or past id: the server has then decided every message up to id, and
+// sends none of them again. Call it before the socket is dialled.
+func (w *botWorld) watchSweeps(t *testing.T) func(id int64) {
+	t.Helper()
+	var cursor atomic.Int64
+	w.srv.botHooks.swept = func(_, c int64) {
+		for old := cursor.Load(); c > old && !cursor.CompareAndSwap(old, c); old = cursor.Load() {
+		}
+	}
+	return func(id int64) {
+		t.Helper()
+		waitFor(t, fmt.Sprintf("a sweep past message %d", id), func() bool { return cursor.Load() >= id })
+	}
+}
+
+// waitBotSocketsGone waits until the server has no socket of the helper left,
+// so that a closed one cannot still sweep and move the cursor.
+func (w *botWorld) waitBotSocketsGone(t *testing.T) {
+	t.Helper()
+	_, credID, err := w.srv.store.ResolveCredentialDetail(context.Background(), w.helperTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitSockets(t, w.srv, credID, 0)
 }
 
 // The connection rules: resume=1 is required, after is refused with
@@ -136,9 +178,9 @@ func TestBotStreamFrameGate(t *testing.T) {
 	// The edit below is a gate input, and may discard a frame gated across
 	// it; the sweep sends that one.
 	w.srv.botSweepInterval = 30 * time.Millisecond
+	waitSwept := w.watchSweeps(t)
 	base := wsTestServer(t, w.srv)
 	frames := w.botSocket(t, base)
-	time.Sleep(50 * time.Millisecond) // the socket is admitted
 
 	mention := w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "@helper hello"})
 	inThread := w.post(t, w.carolTok, schema.PostMessageRequestV2{Body: "in the thread", ThreadRootID: mention.ID})
@@ -150,11 +192,19 @@ func TestBotStreamFrameGate(t *testing.T) {
 	if rec := w.do(t, http.MethodPut, fmt.Sprintf("/v2/channels/general/messages/%d/body", plain.ID), w.aliceTok, `{"body":"@helper now"}`); rec.Code != http.StatusOK {
 		t.Fatalf("edit = %d %s", rec.Code, rec.Body)
 	}
-	if rec := w.reply(t, mention.ID, "an answer"); rec.Code != http.StatusCreated {
+	rec := w.reply(t, mention.ID, "an answer")
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("reply = %d %s", rec.Code, rec.Body)
 	}
+	var answer schema.PostMessageResponseV2
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
 
-	got := frameIDs(collect(frames, 300*time.Millisecond))
+	// The reply is the last message: once the cursor has passed it, every
+	// message above has been gated.
+	waitSwept(answer.Message.ID)
+	got := frameIDs(collect(frames, 300*time.Millisecond, mention.ID, inThread.ID, toBot.ID))
 	for _, id := range []int64{mention.ID, inThread.ID, toBot.ID} {
 		if got[id] != 1 {
 			t.Errorf("message %d sent %d times, want once", id, got[id])
@@ -184,13 +234,13 @@ func TestBotStreamCheckpoint(t *testing.T) {
 		below = w.storePost(t, "@helper between registration and the tail")
 		w.srv.hub.BroadcastMessageV1(context.Background(), messageV1FromStore(below))
 	}
+	waitSwept := w.watchSweeps(t)
 	base := wsTestServer(t, w.srv)
 	conn := dialBot(t, base+"/v2/ws?channel=general&resume=1", w.helperTok)
 	frames := readFrames(conn)
-	time.Sleep(50 * time.Millisecond)
 	above := w.storePost(t, "@helper after B, broadcast lost")
 
-	got := frameIDs(collect(frames, 200*time.Millisecond))
+	got := frameIDs(collect(frames, 200*time.Millisecond, above.ID))
 	if got[before.ID] != 0 || got[below.ID] != 0 {
 		t.Fatalf("frames %v hold a post at or below B (%d, %d)", got, before.ID, below.ID)
 	}
@@ -199,12 +249,15 @@ func TestBotStreamCheckpoint(t *testing.T) {
 	}
 
 	// Disconnected: a post now is sent after the reconnect, once.
+	// The cursor is stored past the post first, and the old socket is gone
+	// before the next post, so it cannot take that one.
+	waitSwept(above.ID)
 	_ = conn.Close(websocket.StatusNormalClosure, "")
-	time.Sleep(50 * time.Millisecond)
+	w.waitBotSocketsGone(t)
 	missed := w.storePost(t, "@helper while the bot was away")
 	w.srv.botHooks.afterSubscribe = nil
 	frames = w.botSocket(t, base)
-	got = frameIDs(collect(frames, 200*time.Millisecond))
+	got = frameIDs(collect(frames, 200*time.Millisecond, missed.ID))
 	if got[missed.ID] != 1 || got[above.ID] != 0 {
 		t.Fatalf("after the reconnect frames %v: want %d once and not %d again", got, missed.ID, above.ID)
 	}
@@ -220,9 +273,8 @@ func TestBotStreamCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames = w.botSocket(t, base)
-	time.Sleep(50 * time.Millisecond)
 	fresh := w.storePost(t, "@helper after the re-add")
-	got = frameIDs(collect(frames, 200*time.Millisecond))
+	got = frameIDs(collect(frames, 200*time.Millisecond, fresh.ID))
 	if got[gone.ID] != 0 || got[fresh.ID] != 1 {
 		t.Fatalf("after the re-add frames %v: want %d once and not %d", got, fresh.ID, gone.ID)
 	}
@@ -235,12 +287,16 @@ func TestBotStreamSkipsStaleTriggers(t *testing.T) {
 	w.srv.botSweepInterval = 30 * time.Millisecond
 	var offset atomic.Int64
 	w.srv.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	waitSwept := w.watchSweeps(t)
 	base := wsTestServer(t, w.srv)
 	conn := dialBot(t, base+"/v2/ws?channel=general&resume=1", w.helperTok)
 	_ = conn.Close(websocket.StatusNormalClosure, "")
+	w.waitBotSocketsGone(t)
 	old := w.storePost(t, "@helper long ago")
 	offset.Store(int64(store.BotStaleTrigger + time.Minute))
 	frames := w.botSocket(t, base)
+	// The stale sweep is done before the clock is turned back.
+	waitSwept(old.ID)
 	if got := frameIDs(collect(frames, 150*time.Millisecond)); got[old.ID] != 0 {
 		t.Fatalf("the stale trigger %d was sent", old.ID)
 	}
@@ -248,7 +304,7 @@ func TestBotStreamSkipsStaleTriggers(t *testing.T) {
 	// unsent, and a fresh one is sent.
 	offset.Store(0)
 	fresh := w.storePost(t, "@helper now")
-	got := frameIDs(collect(frames, 200*time.Millisecond))
+	got := frameIDs(collect(frames, 200*time.Millisecond, fresh.ID))
 	if got[old.ID] != 0 || got[fresh.ID] != 1 {
 		t.Fatalf("frames %v: want %d once and never %d", got, fresh.ID, old.ID)
 	}
@@ -273,9 +329,8 @@ func TestBotStreamCutoffRedelivers(t *testing.T) {
 	}
 	base := wsTestServer(t, w.srv)
 	frames := w.botSocket(t, base)
-	time.Sleep(50 * time.Millisecond)
 	trigger := w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "@helper are you there?"})
-	got := frameIDs(collect(frames, 300*time.Millisecond))
+	got := frameIDs(collect(frames, 300*time.Millisecond, trigger.ID))
 	if !discarded.Load() {
 		t.Fatal("the hook never ran")
 	}
@@ -311,10 +366,9 @@ func TestBotGateOverlappingChanges(t *testing.T) {
 func TestBotStreamRootEditCutsOff(t *testing.T) {
 	w := newBotWorld(t)
 	w.srv.botSweepInterval = 40 * time.Millisecond
+	waitSwept := w.watchSweeps(t)
 	base := wsTestServer(t, w.srv)
 	root := w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "@helper a thread"})
-	frames := w.botSocket(t, base)
-	time.Sleep(50 * time.Millisecond)
 	var once sync.Once
 	w.srv.botHooks.afterGate = func(id int64) {
 		once.Do(func() {
@@ -324,7 +378,9 @@ func TestBotStreamRootEditCutsOff(t *testing.T) {
 			}
 		})
 	}
+	frames := w.botSocket(t, base)
 	reply := w.post(t, w.carolTok, schema.PostMessageRequestV2{Body: "a reply", ThreadRootID: root.ID})
+	waitSwept(reply.ID)
 	got := frameIDs(collect(frames, 300*time.Millisecond))
 	if got[reply.ID] != 0 {
 		t.Fatalf("the reply %d was sent after its root stopped mentioning the bot", reply.ID)
@@ -336,20 +392,22 @@ func TestBotStreamRootEditCutsOff(t *testing.T) {
 func TestBotStreamRemovalWritesNothing(t *testing.T) {
 	w := newBotWorld(t)
 	base := wsTestServer(t, w.srv)
-	frames := w.botSocket(t, base)
-	time.Sleep(50 * time.Millisecond)
 	var once sync.Once
+	removed := make(chan struct{})
 	w.srv.botHooks.afterGate = func(int64) {
 		once.Do(func() {
+			defer close(removed)
 			rec := w.do(t, http.MethodDelete, fmt.Sprintf("/v1/channels/general/members/%d", w.helper.ID), w.rootTok, "")
 			if rec.Code/100 != 2 {
 				t.Errorf("remove = %d %s", rec.Code, rec.Body)
 			}
 		})
 	}
+	frames := w.botSocket(t, base)
 	for i := range 3 {
 		w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: fmt.Sprintf("@helper %d", i)})
 	}
+	waitOr(t, removed, "the removal between a gate and its send")
 	if got := collect(frames, 300*time.Millisecond); len(got) != 0 {
 		t.Fatalf("%d frames written across the removal", len(got))
 	}
