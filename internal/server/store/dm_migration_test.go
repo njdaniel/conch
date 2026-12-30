@@ -44,6 +44,16 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
+	"DROP TABLE temporary_room_creations",                        // migration 94 (issue #3233)
+	"DROP TABLE temporary_room_settings",                         // migration 94
+	"ALTER TABLE channels DROP COLUMN temporary",                 // migration 94
+	"ALTER TABLE channels DROP COLUMN lobby_id",                  // migration 94
+	"ALTER TABLE channels DROP COLUMN room_owner_id",             // migration 94
+	"ALTER TABLE channels DROP COLUMN capacity",                  // migration 94
+	"ALTER TABLE channels DROP COLUMN temporary_room_lobby",      // migration 94
+	"ALTER TABLE channels DROP COLUMN room_name_pattern",         // migration 94
+	"ALTER TABLE channels DROP COLUMN room_default_capacity",     // migration 94
+	"ALTER TABLE channels DROP COLUMN room_default_access",       // migration 94
 	"ALTER TABLE credentials DROP COLUMN made_with",              // migration 93 (issue #3415)
 	"ALTER TABLE hooks DROP COLUMN made_with",                    // migration 93
 	"ALTER TABLE sign_in_links DROP COLUMN made_with",            // migration 93

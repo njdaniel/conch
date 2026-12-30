@@ -41,9 +41,8 @@ const (
 	// or being given its management, by operator standing (Permissions V2
 	// B6c, design §3.7).
 	PermissionAuditOperatorStanding PermissionAuditCategory = "operator_standing"
-	// PermissionAuditTemporaryRooms: temporary-room changes. Reserved for
-	// Permissions V2 B3 (issue #3258); until then the category holds no
-	// action and its page is always empty.
+	// PermissionAuditTemporaryRooms: changes to temporary rooms and to their
+	// settings (Permissions V2 B3).
 	PermissionAuditTemporaryRooms PermissionAuditCategory = "temporary_rooms"
 	// PermissionAuditAll: every row of every other category.
 	PermissionAuditAll PermissionAuditCategory = "all"

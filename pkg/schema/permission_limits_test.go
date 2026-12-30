@@ -63,8 +63,9 @@ func TestPermissionLimitsFixturesValidate(t *testing.T) {
 		var r PermissionsResponseV1
 		readFixture(t, "permissions-response-v1-channel-cap.json", &r)
 		checkBlock(t, r.Limits)
-		if len(r.Limits) != len(PermissionLimits) {
-			t.Fatalf("%d limits, want every limit once", len(r.Limits))
+		// A server from before the temporary-room limits (issue #3233).
+		if len(r.Limits) != len(PermissionLimits)-len(TemporaryRoomLimits) {
+			t.Fatalf("%d limits, want every limit but the temporary-room ones", len(r.Limits))
 		}
 		// No cap: absent, never 0.
 		if c := r.Limits[3]; c.Limit != LimitChannelsPerMember || c.Value != nil || c.Default != nil || c.Effective != nil || c.Ceiling != nil {

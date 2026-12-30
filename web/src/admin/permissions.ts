@@ -137,7 +137,7 @@ const limitWords: Readonly<Record<KnownPermissionLimit, string>> = {
   channels_per_member: 'Channels one member creates in all',
   temporary_rooms_owned_per_person: 'Temporary rooms one person owns at once',
   temporary_room_creations_per_hour: 'Temporary rooms one person makes per hour',
-  temporary_rooms_at_once: 'Temporary rooms on the server at once',
+  temporary_rooms_at_once: 'Temporary rooms in this community at once',
   temporary_room_max_capacity: 'Largest capacity of a temporary room',
 };
 
