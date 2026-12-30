@@ -1,0 +1,12 @@
+<resources>
+    <!-- The browser app's dark palette (web/src/app.css :root), for what is
+         drawn before React Native is: the same values as src/logic/theme.ts,
+         which a unit test compares (#3005). -->
+    <color name="conch_bg">#111416</color>
+    <color name="conch_raised">#1f2428</color>
+    <color name="conch_text">#e8ece9</color>
+    <color name="conch_muted">#a7b0ab</color>
+    <color name="conch_accent">#6fd69b</color>
+    <!-- The tile of the icon artwork (web/public/pwa-512.png). -->
+    <color name="ic_launcher_background">#0e323d</color>
+</resources>

@@ -463,42 +463,57 @@ func (s *Server) handleRedeemSetupToken(w http.ResponseWriter, r *http.Request) 
 // odds of a guess. Like the invite limits it is in memory only, and the
 // test-only relaxed limits raise it (Config.TestRelaxInviteLimits).
 //
-// Under a cell host (design 10-p2-cells.md §10.4.6, issue #3312) the
-// per-address bucket stays the cell's, so it is keyed (community, address),
-// and every try that passes it also spends one of the host's setup total,
-// setupPerServer, under the cell's Config.ShareKey: N cells never take more
-// tries than that between them, and a flood in one takes only its share.
+// Under a cell host (design 10-p2-cells.md §10.4.6, issues #3312, #3420) the
+// buckets are the host's, one per address whatever the number of communities
+// it tries, and every try that passes also spends one of the host's setup
+// attempts, setupPerServer, under the cell's Config.ShareKey: N cells never
+// take more tries than that between them, and a flood in one takes only its
+// share. What a refused token gives back is the other limit, the community's
+// share of the redemptions (inviteLimits.takeGlobal); a try is never given
+// back, so a refund buys no more guesses.
 type setupLimiter struct {
-	mu     sync.Mutex
 	limit  inviteLimit
-	byAddr bucketSet
-	// host is the host's setup total, or nil in single mode, which has
-	// none; key is the share this cell's tries are charged to.
+	byAddr *addressBuckets
+	// host is the host's setup attempts, or nil in single mode, which has
+	// no such total; key is the share this cell's tries are charged to.
 	host *fairshare.Rate
 	key  fairshare.ShareKey
 }
 
-// setupPerServer is the host's setup total: every setup try, success or
-// not, across a host's cells, at the server-wide redeem limit's figures,
-// the setup route's policy being the redeem limiter's. Single mode has no
-// such total (the setup redemption's successes spend the redeem limit).
-var setupPerServer = inviteLimit{"setup_redeem_per_server", defaultRedeemGlobal, defaultRedeemGlobalWindow}
+// setupPerServer is the host's setup attempts: every setup try, success or
+// not, across a host's cells. It bounds the work and the guesses, and is ten
+// times the redemptions that may succeed (issue #3420): one address has ten
+// tries at once on the whole host, so two have 20, which at the redemptions'
+// own 20 a minute was all of it. Single mode has no such total (the setup
+// redemption's successes spend the redeem limit).
+//
+// setupFloor is the least of them a community may have while the host is not
+// busy (fairshare.RateOptions.Floor): what three addresses can spend, so two
+// never use it up, however many communities are active.
+var (
+	setupPerServer = inviteLimit{"setup_redeem_per_server", 10 * defaultRedeemGlobal, defaultRedeemGlobalWindow}
+	setupFloor     = 3 * defaultRedeemPerAddress
+)
 
 func newSetupLimiter(cfg Config) *setupLimiter {
 	l := inviteLimit{"setup_redeem_per_address", defaultRedeemPerAddress, defaultAddressWindow}
 	if cfg.TestRelaxInviteLimits {
 		l.burst = testRelaxedBurst
 	}
-	return &setupLimiter{limit: l, host: cfg.Host.setupRate(), key: cfg.ShareKey}
+	sl := &setupLimiter{limit: l, byAddr: &addressBuckets{}, host: cfg.Host.setupRate(), key: cfg.ShareKey}
+	if b := cfg.Host.hostBudgetsOf(); b != nil {
+		sl.byAddr = &b.setupAddrs
+	}
+	return sl
 }
 
 // take spends one of addr's tries and, under a cell host, one of the host's
-// setup total. A refusal by the host, the zero key's included, is a refusal
+// setup attempts. A refusal by the host, the zero key's included, is a refusal
 // (fail closed), and gives addr's try back: the host's flood is not the
 // address's.
 func (l *setupLimiter) take(addr netip.Addr, now time.Time) (inviteLimit, bool, time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.byAddr.mu.Lock()
+	defer l.byAddr.mu.Unlock()
 	b := l.byAddr.bucket(l.limit, limitKey(addr), overflowKey(addr), now)
 	if ok, retry := b.take(l.limit, now); !ok || l.host == nil {
 		return l.limit, ok, retry

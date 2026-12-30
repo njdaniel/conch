@@ -1199,6 +1199,10 @@ pub struct VoiceParticipantV3 {
     pub muted: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub deafened: bool,
+    /// Whether a moderator muted the participant's microphone for everyone (issue #3606).
+    /// It wins over `transmitting`, which `conchd` never sets beside it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub server_muted: bool,
 }
 
 wire_object!(VoiceParticipantV3, "a voice participant object", unknown = ignored, {
@@ -1213,6 +1217,7 @@ wire_object!(VoiceParticipantV3, "a voice participant object", unknown = ignored
     camera: optional,
     muted: optional,
     deafened: optional,
+    server_muted: optional,
 });
 
 impl VoiceParticipantV3 {
@@ -1672,6 +1677,10 @@ mod tests {
             // Expanded quality (issue #1661): the helper still negotiates v2 presence.
             ("voice-presence-v3.json", presence_v3),
             ("voice-presence-v3-silence.json", presence_v3),
+            // A moderator's voice mute (issue #3606).
+            ("voice-presence-v3-server-muted.json", presence_v3),
+            ("voice-presence-v3-server-muted-camera.json", presence_v3),
+            ("voice-presence-v3-server-muted-share.json", presence_v3),
             ("voice-presence-state-v1.json", presence_state),
             ("voice-presence-state-v1-clear.json", presence_state),
             (
@@ -2881,6 +2890,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&decoded).unwrap(),
             fixture("voice-presence-v1.json")
+        );
+
+        // A published v3 participant gained server_muted (issue #3606) and may gain more.
+        let mut doc = fixture("voice-presence-v3.json");
+        doc["rooms"][0]["participants"][0]["later_field"] = json!(true);
+        let decoded: VoicePresenceV3 = serde_json::from_value(doc).unwrap();
+        decoded.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap(),
+            fixture("voice-presence-v3.json")
         );
 
         let mut doc = fixture("voice-session-response-v1-net.json");
