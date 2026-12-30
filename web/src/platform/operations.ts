@@ -255,6 +255,12 @@ export interface Operation {
   // The server refuses the header on every other route; the client refuses it
   // first (previewCall).
   readonly previewable?: true;
+  // True for a read whose answer names its document with an ETag the client
+  // keeps (documentTag); conditional is true for the write that replaces that
+  // document and may name the one it was made from, in If-Match (ifMatchOf).
+  // Every other answer's ETag stays in the transport.
+  readonly tagged?: true;
+  readonly conditional?: true;
 }
 
 // op builds an entry with the renderer allowed unless said otherwise.
@@ -644,9 +650,10 @@ export const operations = {
   voiceTransmit: op('POST', '/v1/channels/{channel}/voice/transmit', 'bearer', { request: check(voiceTransmitReportV1) }),
   // A dedicated operation sends controls for one media connection.
   voicePresenceState: op('PUT', '/v1/channels/{channel}/voice/presence-state', 'bearer', { request: check(voicePresenceStateV1) }),
-  // The signed-in person's own volumes and mutes (issue #3575).
-  getVoicePreferences: op('GET', '/v1/voice/preferences', 'bearer', { response: reply(voicePreferencesV1) }),
-  putVoicePreferences: op('PUT', '/v1/voice/preferences', 'bearer', { request: check(voicePreferencesV1), response: reply(voicePreferencesV1) }),
+  // The signed-in person's own volumes and mutes (issue #3575). A write that
+  // names the document it was made from is 412 once that has changed (#3581).
+  getVoicePreferences: op('GET', '/v1/voice/preferences', 'bearer', { response: reply(voicePreferencesV1), tagged: true }),
+  putVoicePreferences: op('PUT', '/v1/voice/preferences', 'bearer', { request: check(voicePreferencesV1), response: reply(voicePreferencesV1), conditional: true }),
   voiceOccupancy: op('GET', '/v1/voice/occupancy', 'bearer', { response: reply(voiceOccupancyV1) }),
   claimShare: op('POST', '/v1/channels/{channel}/voice/share', 'bearer', { request: check(voiceShareRequestV2), response: shareReply }),
   stopShare: op('DELETE', '/v1/channels/{channel}/voice/share', 'bearer'),
@@ -692,6 +699,10 @@ export interface Call {
   // header on a GET and refuses it on anything else. There is no ambient
   // setting: a call carries it or it does not.
   readonly previewAs?: number;
+  // The document this write was made from (documentTag), sent as If-Match. Set
+  // only by ifMatchCall, on a conditional write; a transport's send refuses it
+  // on any other operation.
+  readonly ifMatch?: string;
 }
 
 // The header that asks a previewable read to answer as another member.
@@ -706,6 +717,29 @@ export function call(id: OperationId, params?: Params, query?: string): Call {
 export function previewCall(id: OperationId, target: number, params?: Params, query?: string): Call {
   if (operations[id].previewable !== true) throw new Error(`operation ${id} cannot be previewed`);
   return { ...call(id, params, query), previewAs: target };
+}
+
+// documentTag is the ETag of a tagged read, as conchd makes it: a strong tag of
+// 64 hex digits. Anything else gives undefined: an older server sends none, and
+// one that a proxy changed on the way (weak, or marked with an encoding) would
+// match nothing at the server. The write then goes without a condition.
+export function documentTag(etag: string | null | undefined): string | undefined {
+  return etag !== null && etag !== undefined && /^"[0-9a-f]{64}"$/u.test(etag) ? etag : undefined;
+}
+
+// ifMatchCall is a call of a conditional write that names the document it was
+// made from; with no tag it is the call alone, and replaces what is there.
+export function ifMatchCall(id: OperationId, tag: string | undefined): Call {
+  if (operations[id].conditional !== true) throw new Error(`operation ${id} takes no condition`);
+  return { ...call(id), ...(tag === undefined ? {} : { ifMatch: tag }) };
+}
+
+// ifMatchOf is the condition a write carries, checked: only a conditional
+// operation has one. A condition is never dropped, which would make the write
+// one that replaces whatever is there.
+export function ifMatchOf(c: Call): string | undefined {
+  if (c.ifMatch !== undefined && (operations[c.op].conditional !== true || documentTag(c.ifMatch) === undefined)) throw new TypeError(`operation ${c.op} takes no such condition`);
+  return c.ifMatch;
 }
 
 // queryOf encodes a query as the platform's URLSearchParams does.

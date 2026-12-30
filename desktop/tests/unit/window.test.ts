@@ -1,12 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { BrowserWindow } from 'electron';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocumentGate } from '../../main/document.ts';
 import type { SettingsFiles } from '../../main/settings.ts';
 
 vi.mock('electron', () => ({ BrowserWindow: vi.fn() }));
 
-const { createWindow, webPreferences, preloadPath, PARTITION, WindowMaximized } = await import('../../main/window.ts');
+const { createWindow, hideWindow, webPreferences, preloadPath, PARTITION, WindowMaximized } = await import('../../main/window.ts');
 
 describe('webPreferences', () => {
   it('is exactly this object in the packaged build', () => {
@@ -122,4 +122,60 @@ it('coalesces 100 maximize and restore transitions while a write is in flight', 
   finishLast();
   await done;
   expect(write).toHaveBeenCalledTimes(2);
+});
+
+describe('hideWindow', () => {
+  function setup(full: boolean) {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    let destroyed = false;
+    const window = Object.assign(new EventEmitter(), {
+      isFullScreen: () => full,
+      isDestroyed: () => destroyed,
+      setFullScreen: (on: boolean) => { calls.push(`full screen ${String(on)}`); },
+      hide: () => { calls.push('hide'); },
+      webContents: { executeJavaScript: vi.fn<(code: string) => Promise<unknown>>().mockRejectedValue(new Error('the page is gone')) },
+    });
+    return { window, calls, destroy: () => { destroyed = true; }, hide: () => hideWindow(window as unknown as BrowserWindow) };
+  }
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('hides a window that is not full screen at once', async () => {
+    const t = setup(false);
+    await t.hide();
+    expect(t.calls).toEqual(['hide']);
+    expect(t.window.webContents.executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it('leaves full screen first, page and window, and hides once the size is back (#3661)', async () => {
+    const t = setup(true);
+    const hidden = t.hide();
+    expect(t.calls).toEqual(['full screen false']);
+    expect(t.window.webContents.executeJavaScript.mock.calls[0]?.[0]).toContain('document.exitFullscreen()');
+    t.window.emit('leave-full-screen');
+    await vi.advanceTimersByTimeAsync(199);
+    expect(t.calls).toEqual(['full screen false']);
+    await vi.advanceTimersByTimeAsync(1);
+    await hidden;
+    expect(t.calls).toEqual(['full screen false', 'hide']);
+  });
+
+  it('hides after a second when nothing says the window left', async () => {
+    const t = setup(true);
+    const hidden = t.hide();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(t.calls).toEqual(['full screen false']);
+    await vi.advanceTimersByTimeAsync(1);
+    await hidden;
+    expect(t.calls).toEqual(['full screen false', 'hide']);
+  });
+
+  it('touches nothing of a window destroyed meanwhile', async () => {
+    const t = setup(true);
+    const hidden = t.hide();
+    t.destroy();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await hidden;
+    expect(t.calls).toEqual(['full screen false']);
+  });
 });

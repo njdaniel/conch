@@ -240,6 +240,10 @@ export interface BridgeRequest {
   // Conch-Preview-As on the five previewable reads and refuses it on every
   // other operation, by its own table, not by anything the renderer says.
   readonly previewAs?: number;
+  // The document a conditional write was made from (issue #3581), as the read's
+  // etag named it. Main sends it as If-Match and refuses it on every other
+  // operation, by its own table.
+  readonly ifMatch?: string;
   // Lets the request outlive the page, as fetch's keepalive.
   readonly keepalive?: boolean;
 }
@@ -260,9 +264,10 @@ export type NoAnswerReason = 'certificate' | 'redirect' | 'oversize' | 'invalid'
 // validated against the operation's response validator (body is undefined for
 // an answer with no document; a refusal's body is its error document). none is
 // no answer at all; unauthorized is a 401 that signed this window out.
-// retryAfter and requestId are the two response headers the client reads.
+// retryAfter and requestId are the two response headers the client reads, and
+// etag a third, of a tagged read alone.
 export type BridgeReply =
-  | { readonly kind: 'reply'; readonly status: number; readonly body?: unknown; readonly retryAfter?: number; readonly requestId?: string }
+  | { readonly kind: 'reply'; readonly status: number; readonly body?: unknown; readonly retryAfter?: number; readonly requestId?: string; readonly etag?: string }
   | { readonly kind: 'none'; readonly reason?: NoAnswerReason }
   | { readonly kind: 'unauthorized' };
 

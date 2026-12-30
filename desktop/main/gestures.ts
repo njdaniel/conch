@@ -10,10 +10,11 @@
 // renderer-side and never reach it.
 //
 // What counts, and for how long:
-//  - for a link or a save (take): only an act that activates something, the
-//    release of a mouse button, a tap (gestureTap), or Enter or Space going
-//    down. Typing, scrolling, moving, the end of a touch (a scroll or a flick
-//    ends with one), the other half of a click and a key held down arm nothing;
+//  - for a link, a save or full screen (take): only an act that activates
+//    something, the release of a mouse button, a tap (gestureTap), or Enter or
+//    Space going down. Typing, scrolling, moving, the end of a touch (a scroll
+//    or a flick ends with one), the other half of a click and a key held down
+//    arm nothing;
 //  - one act, one action: taking it uses it up, so a second window.open, a
 //    second dialog, or a save and then a clipboard write from one click, finds
 //    nothing until the person acts again;
@@ -31,7 +32,9 @@
 //    Blink's own transient activation, not by Electron's permission handlers,
 //    so main cannot refuse it;
 //  - it ends with the document: a navigation of the contents, or the render
-//    process going, drops it.
+//    process going, drops it;
+//  - it ends with full screen: a click made in there would otherwise let a page
+//    take the screen back right after Escape (#3661).
 import type { InputEvent } from 'electron';
 
 // The keys that activate a link or a button, by the event's key and by its
@@ -88,7 +91,7 @@ export function armsCopy(input: InputLike): boolean {
 export interface Listening {
   on(event: 'input-event', listener: (event: unknown, input: InputEvent) => void): unknown;
   on(event: 'did-start-navigation', listener: (details: { readonly isSameDocument?: boolean }) => void): unknown;
-  on(event: 'render-process-gone', listener: () => void): unknown;
+  on(event: 'render-process-gone' | 'leave-html-full-screen', listener: () => void): unknown;
 }
 
 export class Gestures {
@@ -98,6 +101,9 @@ export class Gestures {
   readonly #act = new WeakMap<object, { readonly at: number; readonly kind: GestureKind }>();
   readonly #copy = new WeakMap<object, number>();
 
+  // now must never go back: an act later than now counts for nothing, and a
+  // needless refusal of full screen is one the page can't get over
+  // (FULLSCREEN_GESTURE_MS).
   constructor(now: () => number) {
     this.#now = now;
   }
@@ -116,6 +122,9 @@ export class Gestures {
       if (details.isSameDocument !== true) this.clear(contents);
     });
     contents.on('render-process-gone', () => {
+      this.clear(contents);
+    });
+    contents.on('leave-html-full-screen', () => {
       this.clear(contents);
     });
   }
@@ -158,3 +167,9 @@ export class Gestures {
 export const LINK_GESTURE_MS = 1_000;
 // The copy buttons (AddDevice, InvitePanel) write in the click handler itself.
 export const CLIPBOARD_GESTURE_MS = 1_500;
+// Full screen is asked for in the click handler as well (#3661), but the time
+// is Chromium's own for a page's input to count (its transient activation), so
+// that a page slow to run the handler is not refused: Electron doesn't tell the
+// page about a refusal, and Chromium then sends no further request from that
+// document (measured with Electron 44.10.0). The act is used up by the first.
+export const FULLSCREEN_GESTURE_MS = 5_000;

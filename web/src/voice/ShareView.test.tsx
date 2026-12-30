@@ -925,6 +925,15 @@ describe('watching', () => {
     frame.requestFullscreen = requested;
     fireEvent.click(within(view).getByRole('button', { name: 'Full screen' }));
     expect(requested).toHaveBeenCalledTimes(1);
+    // Everything outside the frame is out of reach then: the way out is in it.
+    Object.defineProperty(document, 'fullscreenElement', { value: frame, configurable: true });
+    try {
+      act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+      expect(within(frame).getByRole('button', { name: 'Leave full screen (Esc)' })).toBeTruthy();
+    } finally {
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });
+      act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+    }
   });
 
   it('focuses and returns without restarting the tile or losing its sound, volume and mute', async () => {
