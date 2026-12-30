@@ -122,62 +122,70 @@ func (s *Store) RenameChannel(ctx context.Context, actor string, id int64, from,
 	}
 	var out ChannelRenameResult
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		out = ChannelRenameResult{}
-		ch, err := channelByIDTx(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		limitedManager := false
-		if opt.CallerID != 0 {
-			standing, err := channelRenameStandingTx(ctx, tx, id, opt.CallerID)
-			if err != nil {
-				return err
-			}
-			limitedManager = standing == standingManager
-		}
-		out.Channel, out.From = ch, ch.Name
-		if ch.Name == name {
-			return nil
-		}
-		if ch.Name != from {
-			return fmt.Errorf("store: rename channel %d: %w", id, ErrChannelNameStale)
-		}
-		if limitedManager {
-			if err := channelRenameLimitTx(ctx, tx, principalActor(opt.CallerID), opt.Limits, now); err != nil {
-				return err
-			}
-		}
-		keys, err := claimChannelNameTx(ctx, tx, name, id)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE channels SET name = ?, name_key = ?, name_skel = ? WHERE id = ?",
-			name, keys.Folded, keys.Skeletal, id)
-		if isUniqueConstraintErr(err) {
-			// As on create: the exact name, under keys from other tables.
-			return fmt.Errorf("store: rename channel %d: %w", id, ErrDuplicate)
-		}
-		if err != nil {
-			return fmt.Errorf("store: rename channel %d: %w", id, err)
-		}
-		// Quoted, as a principal rename's names are, so a name with spaces
-		// or "to=" in it reads as one field and an invisible character
-		// shows as an escape. The marker keeps unlimited operator renames
-		// out of that person's later manager limits.
-		detail := fmt.Sprintf("from=%q to=%q", ch.Name, name)
-		if limitedManager {
-			detail += channelRenameLimitedDetail
-		}
-		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelRenamed, channelSubject(id), detail, now); err != nil {
-			return err
-		}
-		out.Channel.Name = name
-		out.Changed = true
-		return nil
+		var err error
+		out, err = renameChannelTx(ctx, tx, actor, id, from, name, now, opt)
+		return err
 	})
 	if err != nil {
 		return ChannelRenameResult{}, err
 	}
+	return out, nil
+}
+
+// renameChannelTx is RenameChannel inside the caller's transaction: every
+// rename of a channel, a temporary room's included (UpdateTemporaryRoom),
+// goes through it.
+func renameChannelTx(ctx context.Context, tx execer, actor string, id int64, from, name string, now time.Time, opt ChannelRenameOptions) (ChannelRenameResult, error) {
+	ch, err := channelByIDTx(ctx, tx, id)
+	if err != nil {
+		return ChannelRenameResult{}, err
+	}
+	limitedManager := false
+	if opt.CallerID != 0 {
+		standing, err := channelRenameStandingTx(ctx, tx, id, opt.CallerID)
+		if err != nil {
+			return ChannelRenameResult{}, err
+		}
+		limitedManager = standing == standingManager
+	}
+	out := ChannelRenameResult{Channel: ch, From: ch.Name}
+	if ch.Name == name {
+		return out, nil
+	}
+	if ch.Name != from {
+		return ChannelRenameResult{}, fmt.Errorf("store: rename channel %d: %w", id, ErrChannelNameStale)
+	}
+	if limitedManager {
+		if err := channelRenameLimitTx(ctx, tx, principalActor(opt.CallerID), opt.Limits, now); err != nil {
+			return ChannelRenameResult{}, err
+		}
+	}
+	keys, err := claimChannelNameTx(ctx, tx, name, id)
+	if err != nil {
+		return ChannelRenameResult{}, err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE channels SET name = ?, name_key = ?, name_skel = ? WHERE id = ?",
+		name, keys.Folded, keys.Skeletal, id)
+	if isUniqueConstraintErr(err) {
+		// As on create: the exact name, under keys from other tables.
+		return ChannelRenameResult{}, fmt.Errorf("store: rename channel %d: %w", id, ErrDuplicate)
+	}
+	if err != nil {
+		return ChannelRenameResult{}, fmt.Errorf("store: rename channel %d: %w", id, err)
+	}
+	// Quoted, as a principal rename's names are, so a name with spaces
+	// or "to=" in it reads as one field and an invisible character
+	// shows as an escape. The marker keeps unlimited operator renames
+	// out of that person's later manager limits.
+	detail := fmt.Sprintf("from=%q to=%q", ch.Name, name)
+	if limitedManager {
+		detail += channelRenameLimitedDetail
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, AuditChannelRenamed, channelSubject(id), detail, now); err != nil {
+		return ChannelRenameResult{}, err
+	}
+	out.Channel.Name = name
+	out.Changed = true
 	return out, nil
 }
 
@@ -213,7 +221,7 @@ func channelRenameStandingTx(ctx context.Context, tx execer, channelID, callerID
 		return standingOperator, nil
 	}
 	var manages int
-	switch err := tx.QueryRowContext(ctx, "SELECT manages FROM "+liveMembers+" WHERE channel_id = ? AND principal_id = ?", channelID, callerID).Scan(&manages); {
+	switch err := tx.QueryRowContext(ctx, "SELECT "+managesSQL("m")+" FROM "+liveMembers+" m WHERE m.channel_id = ? AND m.principal_id = ?", channelID, callerID).Scan(&manages); {
 	case errors.Is(err, sql.ErrNoRows):
 		return 0, ErrNotFound
 	case err != nil:

@@ -417,12 +417,14 @@ dependencies = [
  "dmn-audio",
  "futures-util",
  "livekit",
+ "livekit-net",
  "log",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "wasapi",
  "winit",
  "x11rb",
@@ -739,7 +741,7 @@ dependencies = [
 [[package]]
 name = "dmn-audio"
 version = "0.1.0"
-source = "git+https://github.com/njdaniel/dmn-audio?rev=bbb1ec700b4fcd0714d4330a756ad05acf497745#bbb1ec700b4fcd0714d4330a756ad05acf497745"
+source = "git+https://github.com/njdaniel/dmn-audio?rev=e83083e00c44140b5668fd6bd926590dada3831f#e83083e00c44140b5668fd6bd926590dada3831f"
 dependencies = [
  "hound",
  "pipewire",

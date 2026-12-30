@@ -536,11 +536,12 @@ var issuedRefusals = refusalLines{
 
 // adminPrincipalRevokeIssued revokes every live credential and hook the
 // principal issued to others, or stands behind through a credential they
-// made. Without --yes it changes nothing.
+// made, and closes the open sign-in links behind which they stand; the answer
+// has no count of those. Without --yes it changes nothing.
 func adminPrincipalRevokeIssued(ctx context.Context, r *adminRun) error {
 	if !r.opts.invite.yes {
 		return r.say("would revoke every live credential and hook principal %d issued to others. "+
-			"This also ends what other people made while using a credential principal %d gave them, including credentials and hooks of agents. Sign-ins of their own stay. Run again with --yes to do it\n", r.id, r.id)
+			"This also ends what other people made while using a credential principal %d gave them, including credentials and hooks of agents, and closes the sign-in links from any of these that nobody has used yet. Sign-ins of their own stay. Run again with --yes to do it\n", r.id, r.id)
 	}
 	resp, err := r.client.RevokeIssued(ctx, r.id)
 	if err != nil {

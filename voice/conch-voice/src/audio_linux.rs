@@ -8,9 +8,9 @@
 //! time, and says whether it is playing ([`Speakers`]). Owns: the one connection to PipeWire
 //! ([`AudioSystem`]), the capture stream from the moment the microphone is opened until it is
 //! dropped, and the playback stream from the moment the speakers are opened until they are.
-//! A connection that is lost (PipeWire restarted, or `dmn-audio` gave it up after an error) is
-//! made again when the microphone is next opened, which the session does for one that has
-//! nothing to give, and by the speakers themselves (issue #3419).
+//! A lost connection is made again when the microphone is next opened, which the session
+//! does for one that has nothing to give, and by the speakers themselves (issue #3419).
+//! The speakers also reopen a failed stream on a healthy connection (issue #3462).
 //! A switch of device inside a session opens a new stream for the new name and drops the
 //! old one, so a name that is absent, or names a device of the other kind, is treated the
 //! same for the first stream and for every later one: never replaced by another device.
@@ -116,9 +116,8 @@ fn is_lost(context: &PipeWireContext) -> bool {
 }
 
 /// What a log line says of a stream whose connection to PipeWire is lost, from `dmn-audio`'s
-/// reason: the server went away, or closed this client; or it reported an error, which
-/// `dmn-audio` takes for the same although the server is still there. Of the reason itself
-/// nothing is repeated.
+/// reason: the server went away, closed this client, or refused the first sync. The
+/// reason itself is never repeated.
 fn loss_words(why: &str) -> &'static str {
     if why.starts_with("connection error") {
         "cut off from pipewire"
@@ -189,6 +188,7 @@ impl AudioSystem {
         let ring = capture
             .start()
             .map_err(|error| audio_error("open the microphone", error))?;
+        trace_capture(&status);
         Ok(PipeWireMic {
             capture,
             ring,
@@ -235,6 +235,38 @@ impl AudioSystem {
             context,
         })
     }
+}
+
+// Sample the callback's counters independently of the transmit task. A blocked
+// track handoff can stop that task from reading while PipeWire still fills the ring.
+fn trace_capture(status: &Arc<MicStatus>) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_STREAM: AtomicUsize = AtomicUsize::new(0);
+    let stream = NEXT_STREAM.fetch_add(1, Ordering::Relaxed);
+    let status = Arc::downgrade(status);
+    runtime.spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let Some(status) = status.upgrade() else {
+                break;
+            };
+            log::debug!(
+                "audio timing capture {} {stream} {} {} {}",
+                crate::logger::audio_debug_ms(),
+                status.pushed(),
+                status.dropped(),
+                availability_of(&status) == Availability::Streaming,
+            );
+        }
+    });
 }
 
 /// Whether the microphone can be transmitted from at this moment, and if not, why.
@@ -635,9 +667,8 @@ impl PlayedReference {
     }
 }
 
-/// When speakers that are not playing are next looked at for a lost connection, and opened
-/// again if it is (issue #3419). A stream only waiting for its device is left alone: it is
-/// followed by `dmn-audio`.
+/// When to look at speakers that are not playing and reopen a failed stream. A stream
+/// waiting for its device is followed by `dmn-audio`.
 #[derive(Debug, Default)]
 struct Comeback {
     /// Not before this; `None` at once.
@@ -649,8 +680,26 @@ struct Comeback {
 }
 
 impl Comeback {
-    /// Between two log lines, for a connection that is lost again and again.
+    /// Between two log lines when a stream fails again and again.
     const LOG_EVERY: Duration = Duration::from_secs(60);
+
+    fn reopen_reason(
+        &mut self,
+        now: Instant,
+        state: CaptureState,
+        lost: impl FnOnce() -> bool,
+    ) -> Option<&'static str> {
+        if !self.due(now) {
+            return None;
+        }
+        if lost() {
+            Some("the speakers' connection to PipeWire was lost")
+        } else if state == CaptureState::Error {
+            Some("the speakers' PipeWire stream failed")
+        } else {
+            None
+        }
+    }
 
     /// Whether to look now. If so, the next look is due after a wait.
     fn due(&mut self, now: Instant) -> bool {
@@ -691,7 +740,7 @@ struct PlaybackStream {
 
 /// The speakers: PipeWire's default output, or the one named in the configuration. The
 /// stream is open from [`AudioSystem::speakers`] until it is dropped, and is opened again,
-/// for the same name, when the connection to PipeWire was lost.
+/// for the same name, when the stream fails or the connection is lost.
 pub struct PipeWireSpeakers {
     stream: PlaybackStream,
     audio: AudioSystem,
@@ -719,17 +768,20 @@ impl PipeWireSpeakers {
         status.state() == CaptureState::Streaming && status.playing_rate().is_some()
     }
 
-    /// Opens the stream again if its connection was lost, a look at a time ([`Comeback`]).
+    /// Opens a failed stream again, reusing the connection if it is healthy ([`Comeback`]).
     fn come_back(&mut self, now: Instant) {
-        if !self.comeback.due(now) || !is_lost(&self.stream.context) {
+        let Some(why) = self
+            .comeback
+            .reopen_reason(now, self.stream.status.state(), || {
+                is_lost(&self.stream.context)
+            })
+        else {
             return;
-        }
+        };
         match self.audio.playback(self.configured.as_deref()) {
             Ok(stream) => {
                 if self.comeback.opened(now) {
-                    log::warn!(
-                        "the speakers' connection to PipeWire was lost: they are opened again"
-                    );
+                    log::warn!("{why}: they are opened again");
                 }
                 self.reference = PlayedReference::default();
                 let old = std::mem::replace(&mut self.stream, stream);
@@ -920,6 +972,37 @@ mod tests {
             looks,
             [0, 1_000, 2_000, 3_000, 5_000, 9_000, 17_000, 27_000, 37_000]
         );
+    }
+
+    #[test]
+    fn speakers_reopen_on_any_error_but_leave_a_missing_device_in_place() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut comeback = Comeback::default();
+        for (offset, state) in [
+            (Duration::ZERO, CaptureState::Disconnected),
+            (second, CaptureState::Connecting),
+        ] {
+            assert_eq!(
+                comeback.reopen_reason(start + offset, state, || false),
+                None
+            );
+        }
+        let now = start + second * 2;
+        assert_eq!(
+            comeback.reopen_reason(now, CaptureState::Error, || false),
+            Some("the speakers' PipeWire stream failed")
+        );
+        assert!(comeback.opened(now));
+        assert_eq!(
+            comeback.reopen_reason(now + second / 2, CaptureState::Error, || false),
+            None
+        );
+        assert_eq!(
+            comeback.reopen_reason(now + second, CaptureState::Error, || true),
+            Some("the speakers' connection to PipeWire was lost")
+        );
+        assert!(!comeback.opened(now + second));
     }
 
     /// Issue #3419: a connection that is lost again as soon as it is made is made once a

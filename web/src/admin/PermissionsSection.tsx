@@ -54,7 +54,7 @@ import type {
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 import { ManifestReads } from './AIAdminCard';
-import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, presetLimitLines, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
+import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, presetLimitLines, profileLimitLines, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
 import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
@@ -148,16 +148,39 @@ function presetEffect(doc: PermissionsResponseV1, who: WhoAmIResponseV1, preset:
   if (cells === null) return null;
   const { changes: limits, refusals } = presetLimitLines(doc, preset);
   if (cells.on.length + cells.off.length + limits.length === 0) return null;
-  const member = new Set(doc.presets.find((p) => p.preset === preset)?.member);
-  const needsOperator = new Set(doc.rows.filter((row) => !row.operator && member.has(row.permission)).map((row) => row.permission));
+  const member = doc.presets.find((p) => p.preset === preset)?.member ?? [];
+  return { ...cells, limits, refusals: [...refusals, ...grantRefusals(doc, who, member, cells.on)] };
+}
+
+function grantRefusals(doc: PermissionsResponseV1, who: WhoAmIResponseV1, member: readonly Permission[], on: readonly string[]): string[] {
+  const refusals: string[] = [];
+  const needsOperator = new Set(doc.rows.filter((row) => !row.operator && member.includes(row.permission)).map((row) => row.permission));
   const turnOn = doc.editable.includes('operator') ? 'Turn on' : 'Ask an owner to turn on';
   for (const permission of needsOperator) refusals.push(`${turnOn} “${labelOf(permission)}” in the Operators column first.`);
-  for (const permission of cells.on) {
+  for (const permission of on) {
     if (!needsOperator.has(permission) && !canDo(who, permission)) {
       refusals.push(`You do not hold “${labelOf(permission)}” yourself, so you cannot give it to others.`);
     }
   }
-  return { ...cells, limits, refusals };
+  return refusals;
+}
+
+function profileRefusals(doc: PermissionsResponseV1, who: WhoAmIResponseV1, profile: MemberProfileV1): string[] {
+  const on = doc.rows.filter((row) => !row.member && !row.member_fixed && profile.member.includes(row.permission)).map((row) => row.permission);
+  return [...profileLimitLines(doc, profile).refusals, ...grantRefusals(doc, who, profile.member, on)];
+}
+
+function canChooseMember(doc: PermissionsResponseV1, who: WhoAmIResponseV1): boolean {
+  return doc.editable.includes('member') && canDo(who, 'change_server_settings');
+}
+
+function ChoiceRefusals({ id, title, refusals }: { readonly id: string; readonly title: string; readonly refusals: readonly string[] }) {
+  return (
+    <div id={id}>
+      <p>{title}</p>
+      {refusals.map((reason) => <p key={reason}>{reason}</p>)}
+    </div>
+  );
 }
 
 // issuedLabel is an issued item's kind in the page's words, or the value
@@ -720,7 +743,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
   const [activity, setActivity] = useState<PermissionAuditActivityV1 | null>(null);
   const [agents, setAgents] = useState<AgentsRead>('reading');
   const root = useRef<HTMLElement>(null);
-  const presetId = useId();
+  const choiceId = useId();
   // Counts the reads and answers started, so an answer to an earlier one is
   // dropped: the newest request wins.
   const reads = useRef(0);
@@ -790,19 +813,29 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         setLimitEdits(left);
         const was = choiceRef.current;
         let still = was;
+        let droppedName: string | null = null;
+        const writer = whoRef.current;
+        const canChoose = canChooseMember(next, writer);
         if (was !== null && 'preset' in was) {
-          const effect = presetEffect(next, whoRef.current, was.preset);
+          const effect = presetEffect(next, writer, was.preset);
           if (!next.presets.some((p) => p.preset === was.preset) || (effect !== null && (
-            effect.refusals.length > 0 || !next.editable.includes('member') || !canDo(whoRef.current, 'change_server_settings')
+            effect.refusals.length > 0 || !canChoose
           ))) {
-            dropped.push(`Your choice of ${presetLabel(presetNames, was.preset)} was dropped because it can no longer be applied`);
+            droppedName = presetLabel(presetNames, was.preset);
             still = null;
           } else if (effect === null) {
             still = null;
           }
-        } else if (was !== null && (!(next.profiles ?? []).some((p) => p.profile === was.profile) || next.profile === was.profile)) {
-          still = null;
+        } else if (was !== null) {
+          const table = next.profiles?.find((p) => p.profile === was.profile);
+          if (table === undefined || (next.profile !== was.profile && (!canChoose || profileRefusals(next, writer, table).length > 0))) {
+            droppedName = `the ${profileName(was.profile)} profile`;
+            still = null;
+          } else if (next.profile === was.profile) {
+            still = null;
+          }
         }
+        if (droppedName !== null) dropped.push(`your choice of ${droppedName} was dropped because it can no longer be applied`);
         setChoice(still);
         const pending = Object.keys(kept).length > 0 || Object.keys(left).length > 0 || still !== null;
         take(next);
@@ -1128,7 +1161,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
 
   const dirty = request !== null;
   const writeReason = !canWrite ? reasonFor('change_server_settings') : doc !== null && doc.editable.length === 0 ? 'You may not change any column.' : null;
-  const canPreset = canWrite && doc !== null && doc.editable.includes('member');
+  const canPreset = doc !== null && canChooseMember(doc, who);
   const table = doc === null ? null : profileTable(doc);
   const profile = table === null ? null : { name: profileName(table.profile), table };
   const heading = serverName === null || serverName === '' ? 'Permissions on this server' : `Permissions in ${serverName}`;
@@ -1198,19 +1231,26 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           {choosable.map((p) => {
             const here = doc.profile === p.profile;
             const picked = pendingProfile === p.profile;
+            const other = cellsPending || limitsPending || pendingPreset !== null;
+            const refusals = here ? [] : profileRefusals(doc, who, p);
+            const blocked = refusals.length > 0;
+            const reasonId = `${choiceId}-profile-${p.profile}`;
             return (
-              <button
-                key={p.profile}
-                type="button"
-                aria-pressed={picked}
-                disabled={busy || here || cellsPending || limitsPending || pendingPreset !== null}
-                title={here ? 'This is the stored profile.' : cellsPending || limitsPending || pendingPreset !== null ? otherFirst : undefined}
-                onClick={() => {
-                  choose(picked ? null : { profile: p.profile });
-                }}
-              >
-                Use {profileName(p.profile)} profile
-              </button>
+              <div key={p.profile}>
+                <button
+                  type="button"
+                  aria-pressed={picked}
+                  aria-describedby={blocked ? reasonId : undefined}
+                  disabled={busy || here || other || blocked}
+                  title={blocked ? undefined : here ? 'This is the stored profile.' : other ? otherFirst : undefined}
+                  onClick={() => {
+                    choose(picked ? null : { profile: p.profile });
+                  }}
+                >
+                  Use {profileName(p.profile)} profile
+                </button>
+                {blocked ? <ChoiceRefusals id={reasonId} title="Cannot use this profile." refusals={refusals} /> : null}
+              </div>
             );
           })}
         </div>
@@ -1224,7 +1264,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           const cells = effect !== null && effect.on.length + effect.off.length > 0;
           const other = cellsPending || limitsPending || pendingProfile !== null;
           const blocked = effect !== null && effect.refusals.length > 0;
-          const reasonId = `${presetId}-${p.preset}`;
+          const reasonId = `${choiceId}-preset-${p.preset}`;
           return (
             <section key={p.preset} className={`preset-card${here ? ' current' : ''}`} aria-label={`${presetLabel(presetShort, p.preset)} preset`}>
               <h5>
@@ -1234,10 +1274,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
               </h5>
               {cells || blocked ? null : <p className="hint">Changes nothing in the members’ column now.</p>}
               {blocked ? (
-                <div id={reasonId}>
-                  <p>{cells ? 'Cannot use this preset.' : 'This preset can’t be applied in full.'}</p>
-                  {effect.refusals.map((reason) => <p key={reason}>{reason}</p>)}
-                </div>
+                <ChoiceRefusals id={reasonId} title={cells ? 'Cannot use this preset.' : 'This preset can’t be applied in full.'} refusals={effect.refusals} />
               ) : effect === null ? null : (
                 <>
                   {effect.on.length === 0 ? null : <p>Would turn on: {labels(effect.on)}.</p>}

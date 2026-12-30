@@ -462,6 +462,13 @@ func (s *Server) handleVoiceShareStop(w http.ResponseWriter, r *http.Request) {
 		s.denyForbidden(w, r, caller, errForbidden.Code, "only a manager of the channel or an operator can stop someone else's share")
 		return
 	}
+	if other && channel.Temporary {
+		// A temporary room's owner stops the share of nobody who holds
+		// manage_channels or is an owner, as with their voice (issue #3234).
+		if err := s.store.CheckVoiceModerator(ctx, channel.ID, caller.ID, target); s.writeMemberError(w, r, err) {
+			return
+		}
+	}
 	if s.lk == nil {
 		writeError(w, http.StatusServiceUnavailable, schema.ErrorCodeVoiceNotConfigured, "voice is not configured on this server")
 		return

@@ -88,10 +88,31 @@ export { expect };
 // the web client registers none, and only voice leaves (people.ts leave) ask.
 export async function closeAll(context: BrowserContext, options: { runBeforeUnload?: boolean } = {}): Promise<void> {
   try {
-    for (const page of context.pages()) if (!page.isClosed()) await page.close({ runBeforeUnload: options.runBeforeUnload === true });
+    for (const page of context.pages()) {
+      if (page.isClosed()) continue;
+      if (options.runBeforeUnload === true) await closeAsAPerson(page);
+      // Waits until the page is gone; returns at once if it is already.
+      await page.close();
+    }
   } finally {
     await context.close();
   }
+}
+
+// How long a page may take to run its beforeunload handlers and close.
+const closesWithin = 10_000;
+
+// closeAsAPerson closes page with its beforeunload handlers and waits until it
+// is gone. Playwright's page.close({ runBeforeUnload: true }) does not wait: it
+// returns once the browser has been asked, with the page still open and its
+// sockets still writing to the trace that context.close then zips (issue
+// #3072). A page that crashed, is closing already or does not close in time is
+// left to the plain close that follows, so that the test's own error is the one
+// reported.
+async function closeAsAPerson(page: Page): Promise<void> {
+  const gone = page.waitForEvent('close', { timeout: closesWithin }).catch(() => undefined);
+  await page.close({ runBeforeUnload: true }).catch(() => undefined);
+  await gone;
 }
 
 // ---------------------------------------------------------------- the page
