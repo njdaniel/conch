@@ -1657,6 +1657,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// recorded, and NULL says so. The statements are in
 	// credential_chain.go.
 	{name: "made_with", stmts: madeWithMigration},
+	// 94: temporary_room_storage (Permissions V2 B3d, issue #3233): the
+	// temporary-room and lobby columns of channels, the settings row,
+	// written disabled, and the creations the hourly quota counts. No
+	// existing row changes and nothing is backfilled. The statements are in
+	// temporary_rooms.go.
+	{name: "temporary_room_storage", stmts: temporaryRoomStorageMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -283,6 +283,7 @@ store.sponsorDelegableCapabilities immutable constant lookup table or value buil
 store.standingGrantNotices immutable constant lookup table or value built at init; never written
 store.standingNoticeMigration immutable schema migration statements; read-only
 store.standingNotices immutable constant lookup table or value built at init; never written
+store.temporaryRoomStorageMigration immutable schema migration statements; read-only
 store.translationMigration immutable schema migration statements; read-only
 store.translationSweepBatch test_hook a test sets it (store/translation_test.go:357)
 store.translationSweepTx test_hook observes translation sweeps; tests only

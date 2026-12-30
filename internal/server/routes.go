@@ -468,6 +468,10 @@ func (s *Server) routeTable() []route {
 		// an owner's alone by default; a member is told "owner required",
 		// as before.
 		rt("PUT /v1/join/settings", accessPermission, hf(s.handlePutJoinSettings)).wasOwnerRoute().needs(schema.PermChangeServerSettings).policy(agentsManifest, breakGlassRefused).room(roomsInRequest),
+		// The temporary-room settings (issue #3233), read and written as the
+		// joining settings are. The AI-admin door does not offer them.
+		rt("GET /v1/temporary-rooms/settings", accessOperator, hf(s.handleGetTemporaryRoomSettings)).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("PUT /v1/temporary-rooms/settings", accessPermission, hf(s.handlePutTemporaryRoomSettings)).needs(schema.PermChangeServerSettings).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/guests", accessPermission, hf(s.handleListGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/{id}/end", accessPermission, hf(s.handleEndGuest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/end", accessPermission, hf(s.handleEndGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -647,6 +651,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
+	"PUT /v1/temporary-rooms/settings":                             reauthAlways, // lets members start rooms (issue #3233)
 	// The translation switches (issue #2836) are a server setting like the
 	// DM switches: turning translation on sends members' text to the
 	// provider.

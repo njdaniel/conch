@@ -106,6 +106,12 @@ func channelDirectoryResponse(listing []store.ChannelListing, all bool) schema.C
 			ArchivedAt: archivedAtWire(l.Channel),
 			Topic:      l.Topic,
 			Posting:    l.Posting,
+
+			Temporary:          l.Temporary,
+			LobbyID:            l.LobbyID,
+			RoomOwnerID:        l.RoomOwnerID,
+			Capacity:           l.Capacity,
+			TemporaryRoomLobby: l.TemporaryRoomLobby,
 		}
 		if all {
 			n := l.Members

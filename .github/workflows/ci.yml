@@ -332,7 +332,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # go test's -timeout 25m plus setup and build must fit, so that a hanging
+    # test is named (#3636; scripts/go-test-timeout-check.sh).
+    timeout-minutes: 40
     name: go-test-server (${{ matrix.shard }}/10)
     strategy:
       fail-fast: false
@@ -385,7 +387,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # As go-test-server: room for go's own -timeout report (#3636).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -1349,6 +1352,13 @@ jobs:
           set -euo pipefail
           ./scripts/ci-image-workflow-check.sh
           ./scripts/jq-compat-test.sh --ci
+
+      # A hanging Go test is named before the job is stopped (#3636), as in
+      # `make go-test-timeout`.
+      - name: go test timeouts fit their jobs
+        run: |
+          ./scripts/go-test-timeout-check-test.sh
+          ./scripts/go-test-timeout-check.sh
 
       - name: droplet credentials check
         run: make ci-no-droplet-creds

@@ -36,6 +36,7 @@
 //! runs behind `docs/design/conch-voice.md` §13.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use conch_voice_api::{Secret, VoiceSessionResponseV1};
@@ -46,8 +47,9 @@ use futures_util::StreamExt;
 use livekit::DisconnectReason as LkReason;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::{
-    LocalAudioTrack, LocalTrack, LocalTrackPublication, Participant, RemoteAudioTrack, RemoteTrack,
-    RemoteTrackPublication, Room, RoomEvent, RoomOptions, TrackKind, TrackSource,
+    LocalAudioTrack, LocalTrack, LocalTrackPublication, Participant, RemoteAudioTrack,
+    RemoteParticipant, RemoteTrack, RemoteTrackPublication, Room, RoomEvent, RoomOptions,
+    TrackKind, TrackSource,
 };
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -405,6 +407,95 @@ impl Transport for LiveKit {
     }
 }
 
+/// How many removed tracks [`Readers`] remembers. Forgetting one matters only if the SDK is
+/// later still in reporting it than this many removals.
+const GONE_KEPT: usize = 256;
+
+/// A track that is being read.
+struct Reader {
+    /// The participant's session (`PA_...`): not the identity, which a person keeps when they
+    /// leave and come back.
+    participant: String,
+    /// The SDK's receiver, which goes on to carry another track when this one is removed.
+    receiver: String,
+}
+
+/// Which remote tracks are read, whatever order the SDK reports them in (issue #3630).
+///
+/// The SDK (livekit 0.9.4) reports publications and departures from one task, in order, and
+/// a subscription from a task of its own (`add_subscribed_media_track`). A subscription can
+/// therefore be reported after its track was removed, and then no removal ever follows. A
+/// reader opened for it would stay for good, and play whoever's track is given the same
+/// receiver next. This client subscribes only once it has seen a publication ([`offer`]),
+/// so a subscription that is still good always comes after the publication it belongs to.
+#[derive(Default)]
+struct Readers {
+    /// By track id, microphones and share audio alike.
+    open: BTreeMap<String, Reader>,
+    /// Tracks removed and not published again since, the oldest first: at most [`GONE_KEPT`].
+    gone: VecDeque<String>,
+}
+
+impl Readers {
+    /// The track is published, perhaps again: after a full reconnect it keeps its id.
+    fn published(&mut self, track: &str) {
+        self.gone.retain(|gone| gone != track);
+    }
+
+    /// Whether to open a reader for a track reported as subscribed. `held` says that the room
+    /// has this track now, on this receiver; it is false for one reported late from before a
+    /// reconnect, which must not take the place of the one that is heard.
+    fn subscribed(&mut self, track: &str, reader: Reader, held: bool) -> bool {
+        let open = held && !self.gone.iter().any(|gone| gone == track);
+        if open {
+            self.open.insert(track.to_owned(), reader);
+        }
+        open
+    }
+
+    /// The subscription on `receiver` ended. Whether that closes the track's reader.
+    fn unsubscribed(&mut self, track: &str, receiver: &str) -> bool {
+        let closes = self
+            .open
+            .get(track)
+            .is_some_and(|open| open.receiver == receiver);
+        if closes {
+            self.open.remove(track);
+        }
+        closes
+    }
+
+    /// The track is no longer published. Whether it was still being read.
+    fn unpublished(&mut self, track: &str) -> bool {
+        self.published(track);
+        self.gone.push_back(track.to_owned());
+        if self.gone.len() > GONE_KEPT {
+            self.gone.pop_front();
+        }
+        self.open.remove(track).is_some()
+    }
+
+    /// The participant's session is over: the tracks of it still being read, which are closed.
+    fn left(&mut self, participant: &str) -> Vec<String> {
+        self.open
+            .extract_if(.., |_, open| open.participant == participant)
+            .map(|(track, _)| track)
+            .collect()
+    }
+}
+
+/// Whether the room has `track` now, as this participant's and on this receiver.
+fn holds(room: &Room, participant: &RemoteParticipant, track: &RemoteAudioTrack) -> bool {
+    room.remote_participants()
+        .get(&participant.identity())
+        .filter(|now| now.sid() == participant.sid())
+        .and_then(|now| now.track_publications().get(&track.sid())?.track())
+        .is_some_and(|now| match now {
+            RemoteTrack::Audio(now) => now.rtc_track().id() == track.rtc_track().id(),
+            RemoteTrack::Video(_) => false,
+        })
+}
+
 /// Translates the SDK's events until the room has no more to say, or nobody listens. The
 /// pump holds the room only to list its publications after a restart, so it lets go as soon
 /// as the receiver of `forward` is gone.
@@ -415,6 +506,7 @@ async fn pump(
     published: Published,
     rule: Subscription,
 ) {
+    let mut readers = Readers::default();
     loop {
         let event = tokio::select! {
             event = events.recv() => event,
@@ -442,6 +534,7 @@ async fn pump(
                 publication,
                 participant,
             } => {
+                readers.published(publication.sid().as_str());
                 let identity = participant.identity().to_string();
                 let published = SdkOffer {
                     identity,
@@ -455,6 +548,15 @@ async fn pump(
                 publication,
                 participant,
             } => {
+                let reader = Reader {
+                    participant: participant.sid().to_string(),
+                    receiver: audio.rtc_track().id(),
+                };
+                let held = holds(&room, &participant, &audio);
+                if !readers.subscribed(publication.sid().as_str(), reader, held) {
+                    log::debug!("a track was reported after it was removed: it is not read");
+                    continue;
+                }
                 let (frames, received) = mpsc::channel(RECEIVE_QUEUE_FRAMES);
                 tokio::spawn(receive(audio, frames));
                 SdkEvent::TrackSubscribed {
@@ -464,9 +566,35 @@ async fn pump(
                     frames: received,
                 }
             }
-            RoomEvent::TrackUnsubscribed { publication, .. } => SdkEvent::TrackUnsubscribed {
-                track: publication.sid().to_string(),
-            },
+            RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Audio(audio),
+                publication,
+                ..
+            } => {
+                let track = publication.sid().to_string();
+                if !readers.unsubscribed(&track, &audio.rtc_track().id()) {
+                    continue;
+                }
+                SdkEvent::TrackUnsubscribed { track }
+            }
+            // Always reported when the SDK clears a track, even one whose subscription it has
+            // not reported yet.
+            RoomEvent::TrackUnpublished { publication, .. } => {
+                let track = publication.sid().to_string();
+                if !readers.unpublished(&track) {
+                    continue;
+                }
+                SdkEvent::TrackUnsubscribed { track }
+            }
+            // By now nothing of theirs should be read; should something be, it ends here.
+            RoomEvent::ParticipantDisconnected(participant) => {
+                for track in readers.left(participant.sid().as_str()) {
+                    if forward.send(SdkEvent::TrackUnsubscribed { track }).is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
             RoomEvent::Reconnecting => SdkEvent::Reconnecting,
             RoomEvent::Reconnected => {
                 subscribe_on(&rule, Seen::Reconnected, || current_publications(&room));
@@ -961,6 +1089,255 @@ impl ShareAudioFeed for LiveKitShareFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One report of the SDK's, in the order the pump gets it. `On` is a subscription and the
+    /// receiver it is on, `Late` one the room no longer has when it is reported.
+    #[derive(Debug, Clone, Copy)]
+    enum Told {
+        Published(&'static str),
+        On(&'static str, &'static str, &'static str),
+        Late(&'static str, &'static str, &'static str),
+        Unsubscribed(&'static str, &'static str),
+        Unpublished(&'static str),
+        Left(&'static str),
+    }
+
+    /// What is read after `told`, as (track, participant session, receiver).
+    fn read_after(readers: &mut Readers, told: &[Told]) -> Vec<(String, String, String)> {
+        for one in told {
+            let mut subscribed = |track: &str, participant: &str, receiver: &str, held| {
+                let reader = Reader {
+                    participant: participant.to_owned(),
+                    receiver: receiver.to_owned(),
+                };
+                readers.subscribed(track, reader, held);
+            };
+            match *one {
+                Told::On(track, participant, receiver) => {
+                    subscribed(track, participant, receiver, true);
+                }
+                Told::Late(track, participant, receiver) => {
+                    subscribed(track, participant, receiver, false);
+                }
+                Told::Published(track) => readers.published(track),
+                Told::Unsubscribed(track, receiver) => {
+                    readers.unsubscribed(track, receiver);
+                }
+                Told::Unpublished(track) => {
+                    readers.unpublished(track);
+                }
+                Told::Left(participant) => {
+                    readers.left(participant);
+                }
+            }
+        }
+        readers
+            .open
+            .iter()
+            .map(|(track, open)| {
+                (
+                    track.clone(),
+                    open.participant.clone(),
+                    open.receiver.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Issue #3630: whatever the order, nobody who is gone is read, and everybody who is
+    /// there is.
+    #[test]
+    fn a_track_is_read_exactly_while_it_is_there_whatever_order_the_sdk_reports() {
+        use Told::{Late, Left, On, Published, Unpublished, Unsubscribed};
+        type Read = &'static [(&'static str, &'static str, &'static str)];
+        let cases: &[(&str, &[Told], Read)] = &[
+            (
+                "in order: joined, then left",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                ],
+                &[],
+            ),
+            (
+                "the subscription is reported after they left",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Late("mic", "s1", "r1"),
+                ],
+                &[],
+            ),
+            (
+                "the SDK put the removed track back, so the room seems to have it",
+                &[Published("mic"), Unpublished("mic"), On("mic", "s1", "r1")],
+                &[],
+            ),
+            (
+                "between the removal of the subscription and that of the publication",
+                &[
+                    Published("mic"),
+                    Unsubscribed("mic", "r1"),
+                    On("mic", "s1", "r1"),
+                    Unpublished("mic"),
+                ],
+                &[],
+            ),
+            (
+                "only the departure is reported after it",
+                &[Published("mic"), On("mic", "s1", "r1"), Left("s1")],
+                &[],
+            ),
+            (
+                "left and back at once, the first session's track reported last",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic2"),
+                    On("mic2", "s2", "r1"),
+                    Late("mic", "s1", "r1"),
+                ],
+                &[("mic2", "s2", "r1")],
+            ),
+            (
+                "back before the old session's departure is reported",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Published("mic2"),
+                    On("mic2", "s2", "r2"),
+                    Left("s1"),
+                ],
+                &[("mic2", "s2", "r2")],
+            ),
+            (
+                "stopped and published anew",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    Unpublished("mic"),
+                    Published("mic2"),
+                    On("mic2", "s1", "r1"),
+                ],
+                &[("mic2", "s1", "r1")],
+            ),
+            (
+                "added, unpublished, published and added under one id",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unpublished("mic"),
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                ],
+                &[("mic", "s1", "r1")],
+            ),
+            (
+                "subscribed again without being published again",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    On("mic", "s1", "r2"),
+                ],
+                &[("mic", "s1", "r2")],
+            ),
+            (
+                "a full reconnect gives back the same session and track",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic"),
+                    On("mic", "s1", "n1"),
+                ],
+                &[("mic", "s1", "n1")],
+            ),
+            (
+                "a reconnect, the old connection's reports before the new one's",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic"),
+                    Late("mic", "s1", "r1"),
+                    On("mic", "s1", "n1"),
+                ],
+                &[("mic", "s1", "n1")],
+            ),
+            (
+                "a reconnect, the old connection's reports after the new one's",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic"),
+                    On("mic", "s1", "n1"),
+                    Unsubscribed("mic", "r1"),
+                    Late("mic", "s1", "r1"),
+                ],
+                &[("mic", "s1", "n1")],
+            ),
+            (
+                "a share's sound that ended before it was reported; the microphone stays",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Published("share"),
+                    Unpublished("share"),
+                    On("share", "s1", "r2"),
+                ],
+                &[("mic", "s1", "r1")],
+            ),
+            (
+                "leaving ends the microphone and the share, and nobody else's",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Published("share"),
+                    On("share", "s1", "r2"),
+                    Published("other"),
+                    On("other", "s3", "r3"),
+                    Left("s1"),
+                ],
+                &[("other", "s3", "r3")],
+            ),
+        ];
+        for (what, told, want) in cases {
+            let read = read_after(&mut Readers::default(), told);
+            let read: Vec<_> = read
+                .iter()
+                .map(|(t, p, r)| (t.as_str(), p.as_str(), r.as_str()))
+                .collect();
+            assert_eq!(read, *want, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_memory_of_removed_tracks_is_bounded_and_keeps_the_newest() {
+        let mut readers = Readers::default();
+        for n in 0..GONE_KEPT * 3 {
+            readers.unpublished(&format!("t{n}"));
+            // Told twice, it is remembered once.
+            readers.unpublished(&format!("t{n}"));
+        }
+        assert_eq!(readers.gone.len(), GONE_KEPT);
+        let last = format!("t{}", GONE_KEPT * 3 - 1);
+        assert_eq!(readers.gone.back(), Some(&last));
+        let reader = Reader {
+            participant: "s1".to_owned(),
+            receiver: "r1".to_owned(),
+        };
+        assert!(!readers.subscribed(&last, reader, true));
+    }
 
     /// The share's source is the SDK's own, in stereo: native code, with no room.
     #[test]

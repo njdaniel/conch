@@ -444,7 +444,7 @@ func TestChannelsCreateAtTheCap(t *testing.T) {
 		t.Fatalf("set the cap: %q, %v", out, err)
 	}
 	out, _, err = e.admin(t, e.operatorToken, "", "permissions", "show")
-	if err != nil || !strings.Contains(out, "channels_per_member    1    10       1          -\n") {
+	if err != nil || !strings.Contains(out, "channels_per_member                1    10       1          -\n") {
 		t.Fatalf("show: %q, %v; want the cap's row", out, err)
 	}
 	if _, _, err := e.cli(t, e.memberToken, "channels", "create", "first"); err != nil {
