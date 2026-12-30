@@ -19,11 +19,11 @@
 //  - the answer is dropped when the identity that asked has ended.
 import { errorV0 } from '../../../web/src/schema/error.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
-import { fileNameHeader, fileNameHeaderValue, previewHeader } from '../../../web/src/platform/operations.ts';
+import { documentTag, fileNameHeader, fileNameHeaderValue, previewHeader } from '../../../web/src/platform/operations.ts';
 import type { NoAnswerReason } from '../../../web/src/platform/desktop/bridge.ts';
 import { operationOf, type SendableOperationId } from './main-operations.ts';
 import type { Capture, Session } from './session.ts';
-import { previewable, targetOf } from './target.ts';
+import { conditional, previewable, targetOf } from './target.ts';
 import { isCertificateFailure } from './trust.ts';
 
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -44,7 +44,8 @@ export type Exchange =
       readonly body?: unknown;
       // A download's bytes (Send.download), on a 2xx answer only.
       readonly bytes?: Uint8Array;
-      // A strong SHA-256 ETag on an avatar download.
+      // A strong SHA-256 ETag on an avatar download, or the tag of a tagged
+      // read's document.
       readonly etag?: string;
       readonly retryAfter?: number;
       readonly requestId?: string;
@@ -68,6 +69,9 @@ export interface Send {
   // The principal whose view this read asks for. Sent as Conch-Preview-As on
   // a previewable read; any other operation is refused before the wire.
   readonly previewAs?: number;
+  // The document a conditional write was made from, sent as If-Match. On any
+  // other operation it is refused before the wire.
+  readonly ifMatch?: string;
   // The request body is these bytes with this declared media type, not JSON
   // (an upload). The type is untrusted data the caller has already shaped.
   // filename, when given, is sent in the X-Conch-Filename header, as a URI
@@ -157,7 +161,9 @@ export class Client {
     if (target === null) return none('unsupported');
 
     if (request.previewAs !== undefined && !previewable(request.op)) return none('unsupported');
+    if (request.ifMatch !== undefined && !conditional(request.op)) return none('unsupported');
     const headers = new Headers({ Accept: 'application/json' });
+    if (request.ifMatch !== undefined) headers.set('If-Match', request.ifMatch);
     if (request.previewAs !== undefined) headers.set(previewHeader, String(request.previewAs));
     if (op.auth === 'bearer') {
       const token = resendToken ?? request.token ?? capture.token;
@@ -263,7 +269,8 @@ export class Client {
     if (ok) {
       if (op.response === undefined) return { kind: 'answer', status: response.status, ok, ...extras };
       if (!parsed.ok || op.response(parsed.value).length > 0) return countOptional ? withoutBody : none('invalid');
-      return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
+      const etag = op.tagged === true ? documentTag(response.headers.get('ETag')) : undefined;
+      return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras, ...(etag === undefined ? {} : { etag }) };
     }
     // An operation's typed conflict can give the caller the current state.
     if (response.status === 409 && parsed.ok && op.conflict?.(parsed.value).length === 0) {

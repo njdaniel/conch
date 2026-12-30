@@ -211,6 +211,7 @@ server.Server.translation per_cell state of this Server (one cell)
 server.Server.uploadSweepInterval per_cell state of this Server (one cell)
 server.Server.voice per_cell the poller must see only its own community prefixed rooms
 server.Server.voicePreferenceLimits per_cell state of this Server (one cell)
+server.Server.voicePreferencesTagKey per_cell required: keys the ETag of a voice preferences document by per-store principal id, which repeats across stores, so a shared key would give two cells one tag for the same id and document; random, set in New
 server.Server.whySelfAudits per_cell state of this Server (one cell)
 server.setupFloor immutable the least setup share under a host that is not busy (#3420), a literal; never written
 server.setupPerServer immutable the host setup total's figures (#3312), a literal; never written

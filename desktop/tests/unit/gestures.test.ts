@@ -209,6 +209,18 @@ describe('Gestures in general', () => {
     expect(gestures.recent(c, 100)).toBe(false);
   });
 
+  it('ends with full screen, for a link and for the clipboard; the next act counts again (#3661)', () => {
+    const gestures = new Gestures(() => 5);
+    const c = contents();
+    gestures.attach(c);
+    press(c, MOUSE_UP);
+    c.emit('leave-html-full-screen');
+    expect(gestures.recent(c, 100)).toBe(false);
+    expect(gestures.take(c, 100)).toBeNull();
+    press(c, ENTER);
+    expect(gestures.take(c, 100)).toBe('key');
+  });
+
   it('survives a same-document navigation (the page\u2019s own route change), and ends at a new document', () => {
     const gestures = new Gestures(() => 5);
     const c = contents();

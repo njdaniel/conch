@@ -69,6 +69,32 @@ describe('the request executor', () => {
     expect(fake.seen[1]?.headers['conch-preview-as']).toBeUndefined();
   });
 
+  it('sends If-Match on a conditional write only, and gives the tag of a tagged read only (issue #3581)', async () => {
+    const tag = `"${'a'.repeat(64)}"`;
+    const policy = { policy: 'all', muted: [], preview: true, quiet_when_unreachable: false };
+    let etag = tag;
+    const fake = await serve((r, res) => {
+      res.setHeader('ETag', etag);
+      if (r.method === 'PUT') sendJson(res, 412, { code: 'conflict', message: 'changed' });
+      else sendJson(res, 200, r.url === '/v1/voice/preferences' ? { volumes: [] } : policy);
+    });
+    const { session, client } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt('t');
+    const body = { volumes: [] };
+    expect(await client.send({ op: 'getVoicePreferences' })).toMatchObject({ kind: 'answer', status: 200, etag: tag });
+    expect(await client.send({ op: 'putVoicePreferences', body, ifMatch: tag })).toMatchObject({ kind: 'answer', status: 412, ok: false, body: { code: 'conflict' } });
+    await client.send({ op: 'putVoicePreferences', body });
+    const other = await client.send({ op: 'getNotificationPreferences' });
+    expect(other).toMatchObject({ kind: 'answer', status: 200 });
+    expect(other).not.toHaveProperty('etag');
+    etag = `W/${tag}`;
+    expect(await client.send({ op: 'getVoicePreferences' })).not.toHaveProperty('etag');
+    expect(fake.seen.map((r) => r.headers['if-match'])).toEqual([undefined, tag, undefined, undefined, undefined]);
+    expect(await client.send({ op: 'putNotificationPreferences', body: policy, ifMatch: tag })).toEqual({ kind: 'none', reason: 'unsupported' });
+    expect(fake.seen).toHaveLength(5);
+  });
+
   it('builds the URL from the operation and encodes a value into one path segment', async () => {
     const fake = await serve((_r, res) => {
       sendJson(res, 200, { messages: [] });

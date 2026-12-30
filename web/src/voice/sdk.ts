@@ -1269,8 +1269,8 @@ export function releasePicture(track: RemoteTrack): void {
 // not in picture-in-picture) or the page is in the background, through the
 // track's stand-in (PictureStand). changed is called whenever what the
 // picture should ask may have changed: the element resized, the screen's
-// density changed, or the picture went into or out of picture-in-picture,
-// or that window resized.
+// density changed, the picture went into or out of picture-in-picture, or
+// that window resized, or it went into or out of full screen (issue #3658).
 export function ownPicture(track: RemoteTrack, el: HTMLVideoElement, changed: () => void): () => void {
   el.muted = true;
   el.autoplay = true;
@@ -1328,7 +1328,27 @@ export function ownPicture(track: RemoteTrack, el: HTMLVideoElement, changed: ()
   el.addEventListener('enterpictureinpicture', enter);
   el.addEventListener('leavepictureinpicture', leave);
   pip?.addEventListener('resize', pipResized);
+  // Any element's change is this one's to look at: whether the picture is full
+  // screen is read where it is asked (inFullScreen), so leaving by Escape, by
+  // the button and by the frame going are all one.
+  const fullScreened = () => { changed(); };
+  const appleEnter = () => {
+    appleFullScreen.add(el);
+    changed();
+  };
+  const appleLeave = () => {
+    appleFullScreen.delete(el);
+    changed();
+  };
+  // Left while no picture was played here (between two rooms), untold.
+  if ((el as { webkitDisplayingFullscreen?: boolean }).webkitDisplayingFullscreen === false) appleFullScreen.delete(el);
+  document.addEventListener('fullscreenchange', fullScreened);
+  el.addEventListener('webkitbeginfullscreen', appleEnter);
+  el.addEventListener('webkitendfullscreen', appleLeave);
   return () => {
+    document.removeEventListener('fullscreenchange', fullScreened);
+    el.removeEventListener('webkitbeginfullscreen', appleEnter);
+    el.removeEventListener('webkitendfullscreen', appleLeave);
     stand?.hide(el);
     intersection?.disconnect();
     resize?.disconnect();
@@ -1379,11 +1399,31 @@ export function floorAsked(layers: readonly Layer[] | undefined): Track.Dimensio
   return { width: floor.width, height: Math.max(floor.height, clear) };
 }
 
+// The pictures Safari on iPhone shows full screen in its own player
+// (webkitEnterFullscreen, fullscreen.ts). It sets no
+// document.fullscreenElement there, and tells only the video element.
+const appleFullScreen = new WeakSet<HTMLVideoElement>();
+
+// inFullScreen says whether a stream's picture is what is full screen now
+// (issue #3658): the video itself, or the frame straight around it, which is
+// what Full screen opens (fullscreenVideo). Not a larger part of the page,
+// which can hold several streams.
+function inFullScreen(el: HTMLVideoElement): boolean {
+  if (appleFullScreen.has(el)) return true;
+  const full = document.fullscreenElement;
+  return full != null && (full === el || full === el.parentElement);
+}
+
 // shownSize is the size a watched picture is shown at, in CSS pixels: its
 // picture-in-picture window's while it is in one, else its element's; null
-// for none.
+// for none. In the iPhone's own player the element keeps its size in the
+// page, so it is the screen's, lying down, as the phone may be turned.
 export function shownSize(el: HTMLVideoElement | undefined): Track.Dimensions | null {
   if (el === undefined) return null;
+  if (appleFullScreen.has(el)) {
+    const { width, height } = window.screen;
+    if (width > 0 && height > 0) return { width: Math.max(width, height), height: Math.min(width, height) };
+  }
   const pip = document.pictureInPictureElement === el ? pipWindows.get(el) : undefined;
   const width = pip?.width ?? el.clientWidth;
   const height = pip?.height ?? el.clientHeight;
@@ -1402,11 +1442,12 @@ export interface PictureAsk {
 // pictureAsk is what a share's picture asks (voice-multi-share.md §7.1,
 // §7.6): a preview, the preview layer (LOW, as a quality: no size, so the
 // server's choice by height never applies); a watched stream held (not
-// focused, not in picture-in-picture), the layer above the preview layer
-// (MEDIUM), or the lowest of a share without one; a watched stream sized
-// (focused, or in picture-in-picture), the size it is shown at in device
-// pixels at the screen's density now, raised to its floor (floorAsked) in
-// both width and height, so that it is never sent the preview layer.
+// focused, not in picture-in-picture, not full screen), the layer above the
+// preview layer (MEDIUM), or the lowest of a share without one; a watched
+// stream sized (focused, in picture-in-picture, or full screen for as long as
+// it is; issue #3658), the size it is shown at in device pixels at the
+// screen's density now, raised to its floor (floorAsked) in both width and
+// height, so that it is never sent the preview layer.
 export function pictureAsk(role: 'preview' | 'held' | 'sized', layers: readonly Layer[] | undefined, shown: Track.Dimensions | null, density: number = pixelDensity()): PictureAsk {
   if (role === 'preview') return { quality: VideoQuality.LOW, size: null };
   const held = offersPreview(layers) ? VideoQuality.MEDIUM : VideoQuality.LOW;
@@ -1589,13 +1630,25 @@ class LiveKitAdapter implements Room {
     return this.room.localParticipant.sid || undefined;
   }
 
-  // LiveKit's joined_at for this connection, in whole seconds: the SDK gives
-  // no finer one. Before the join is answered there is no participant info,
+  // LiveKit's joined_at for this connection, in whole seconds, as the SDK's
+  // getter gives it. Before the join is answered there is no participant info,
   // and the SDK's getter would make up the current time, so the sid gates it.
   joinedAt(): number | undefined {
     const local = this.room.localParticipant;
     const at = local.sid ? local.joinedAt : undefined;
     return at === undefined ? undefined : Math.floor(at.getTime() / 1000);
+  }
+
+  // The same in milliseconds (issue #2762), from LiveKit's answer to the join:
+  // the SDK's participant has no getter for it. A full reconnect is another
+  // join with another answer; the sid says whose the answer is meanwhile. A
+  // LiveKit from before joined_at_ms leaves it 0. The engine is the SDK's own,
+  // not its API: without it there is only the second above.
+  joinedAtMs(): number | undefined {
+    const { engine } = this.room as { readonly engine?: LiveKitRoom['engine'] };
+    const joined = engine?.latestJoinResponse?.participant;
+    if (joined === undefined || joined.sid === '' || joined.sid !== this.room.localParticipant.sid) return undefined;
+    return Number(joined.joinedAtMs) || undefined;
   }
 
   hasRemoteParticipant(identity: string): boolean {
@@ -2990,20 +3043,23 @@ class LiveKitAdapter implements Room {
     if (pub.isDesired !== want) pub.setSubscribed(want);
     // The focused stream asks for the size its tile is shown at: the top
     // layer on a full stage, less on a phone, never below the layer above the
-    // preview layer. Every other watched stream is held to that layer where
-    // its publication has one (720p), else to its lowest (voice-multi-share.md
-    // §8). A preview is held to the lowest, the preview layer (place).
+    // preview layer. So does one that is full screen (#3658). Every other
+    // watched stream is held to that layer where its publication has one
+    // (720p), else to its lowest (voice-multi-share.md §8). A preview is held
+    // to the lowest, the preview layer (place).
     if (want && screen) this.place(pub, principal, fresh);
   }
 
   // place asks for a share's layer (pictureAsk): a preview's; a watched
-  // stream's held, or, focused or in picture-in-picture, sized from where it
-  // is shown, never below its floor. Just subscribed, the ask is sent with
-  // the subscription whatever the publication held before (askAfresh).
+  // stream's held, or, focused, in picture-in-picture or full screen (#3658),
+  // sized from where it is shown, never below its floor. Just subscribed, the
+  // ask is sent with the subscription whatever the publication held before
+  // (askAfresh).
   private place(pub: RemoteTrackPublication, principal: number, fresh = false): void {
     const el = this.streamSinks.get(principal)?.video;
     const pip = el !== undefined && document.pictureInPictureElement != null && document.pictureInPictureElement === el;
-    const role = !this.watching.has(principal) ? 'preview' : this.focused === principal || pip ? 'sized' : 'held';
+    const full = el !== undefined && inFullScreen(el);
+    const role = !this.watching.has(principal) ? 'preview' : this.focused === principal || pip || full ? 'sized' : 'held';
     const ask = pictureAsk(role, layersOf(pub), shownSize(el));
     if (fresh) askAfresh(pub, ask);
     else askPicture(pub, ask);
@@ -3071,8 +3127,9 @@ class LiveKitAdapter implements Room {
 
   // playWatched plays a watched stream's picture into its tile, and asks for
   // its layer now and whenever where it is shown changes (issue #2556). Into
-  // or out of picture-in-picture, every stream is placed again: the one
-  // popped out is sized, the one back in its tile held again.
+  // or out of picture-in-picture or full screen, every stream is placed
+  // again: the one popped out or full screen is sized, the one back in its
+  // tile held again.
   private playWatched(principal: number, el: HTMLVideoElement, track: RemoteTrack): void {
     this.stopWatched(principal);
     this.watchedPlaying.set(principal, ownPicture(track, el, () => {

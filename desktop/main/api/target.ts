@@ -69,3 +69,9 @@ export function previewable(id: SendableOperationId): boolean {
   const op = operationOf(id);
   return op.previewable === true && op.method === 'GET';
 }
+
+// conditional says whether an operation may carry If-Match (issue #3581), by
+// main's own table as well.
+export function conditional(id: SendableOperationId): boolean {
+  return operationOf(id).conditional === true;
+}

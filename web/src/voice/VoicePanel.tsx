@@ -357,27 +357,39 @@ export function VoicePanel({
     setLingers(false);
   }
   // The connection this page left, by Leave voice (issue #2681): while the
-  // channel's presence on screen still shows exactly that listing, it is
-  // this page's old place, left out of the roster. The client names one only
-  // when this page was the person's one connection, so nothing live is dropped.
+  // channel's presence on screen still shows that listing, or one from before
+  // it, it is this page's old place, left out of the roster. The client names
+  // one only when this page was the person's one connection, so nothing live
+  // is dropped.
   // The channel list can still show the old occupancy after presence drops
   // the listing. Correct that document until occupancy updates or presence
-  // lists a new connection. Both corrections expire after departureBound.
+  // lists a new connection. Both corrections expire departureBound after the
+  // leave (issue #2762). The timer ends them; a hidden page's timers run late,
+  // so the time is also checked as each document comes, before it is painted,
+  // and as the page is shown again. A clock set back stops only the checks.
   const departure = inVoice ? null : state.departed;
   const [departing, setDeparting] = useState<{ readonly departure: Departure; readonly occupancy: InVoice; readonly expired: boolean } | null>(null);
   if (departure !== (departing?.departure ?? null)) setDeparting(departure === null ? null : { departure, occupancy, expired: false });
+  const expire = useCallback(() => {
+    setDeparting((current) => current === departing && current !== null ? { ...current, expired: true } : current);
+  }, [departing]);
+  const expireIfDue = useCallback(() => {
+    if (departing !== null && !departing.expired && Date.now() >= departing.departure.leftAt + departureBound) expire();
+  }, [departing, expire]);
   useEffect(() => {
     if (departing === null || departing.expired) return;
-    const timer = window.setTimeout(() => {
-      setDeparting((current) => current === departing ? { ...departing, expired: true } : current);
-    }, departureBound);
+    const remaining = departing.departure.leftAt + departureBound - Date.now();
+    const timer = window.setTimeout(expire, Math.min(remaining, departureBound));
+    document.addEventListener('visibilitychange', expireIfDue);
     return () => {
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', expireIfDue);
     };
-  }, [departing]);
+  }, [departing, expire, expireIfDue]);
+  useLayoutEffect(expireIfDue, [expireIfDue, presence, occupancy]);
   const live = departing !== null && !departing.expired && departing.departure === departure;
   const departedRoom = live && presence?.available === true && presence.channel_id === departing.departure.channel;
-  const ownLeft = departedRoom && own?.joinedAt === departing.departure.joinedAt;
+  const ownLeft = departedRoom && own !== undefined && Date.parse(own.joinedAt) <= Date.parse(departing.departure.joinedAt);
   useDepartedOccupancy(departedRoom && (ownLeft || !listed) ? departing.departure.channel : null, viewer, departing?.occupancy ?? occupancy);
   const elsewhere = !inVoice && listed && !ownLeft && (departure !== null || state.besideOnLeave || !lingers);
   // The viewer's own chip, tile and row say what their state line says, not

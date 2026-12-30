@@ -13,7 +13,7 @@ import { departureBound } from './departure';
 import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import type { Occupant } from './presence';
 import type { InVoice } from './useOccupancy';
-import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState } from './connection';
+import { initialVoice, VoiceClient, type Departure, type Phase, type Processing, type VoiceState } from './connection';
 import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
 import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu';
@@ -2481,7 +2481,10 @@ describe('what the strip says is true', () => {
 
     // The connection this page left, as the client names it: one(7)'s
     // listing, exactly as presence showed it while this page was in voice.
-    const left: VoiceState = { ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z' } };
+    // leftAt is when it left, so each test has its own.
+    const leftNow = (over: Partial<Departure> = {}): VoiceState => ({ ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z', leftAt: Date.now(), ...over } });
+    let left: VoiceState;
+    beforeEach(() => { left = leftNow(); });
 
     // Issue #3365: where the channel list is beside the section, the section
     // has no roster, only how many are in voice, and the list's rows say who
@@ -2626,6 +2629,7 @@ describe('what the strip says is true', () => {
     it(`brings everything back ${String(departureBound)} ms after the leave, whatever the feeds still say`, () => {
       vi.useFakeTimers();
       try {
+        left = leftNow();
         const { strip, sidebar, redraw } = withSidebar(joined());
         redraw(left, stale);
         expect(strip.getByRole('list', { name: '2 in voice' })).toBeTruthy();
@@ -2643,6 +2647,73 @@ describe('what the strip says is true', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    // Issue #2762: the bound runs from the leave, whenever the page gets to
+    // it and however late the browser runs its timers.
+    describe('the bound is measured from the leave', () => {
+      beforeEach(() => { vi.useFakeTimers(); });
+      afterEach(() => { vi.useRealTimers(); });
+      const hidden = () => { expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy(); };
+      const back = () => { expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy(); };
+
+      it('not from when the page drew it', () => {
+        const { redraw } = withSidebar(joined());
+        redraw(leftNow({ leftAt: Date.now() - 1000 }), stale);
+        act(() => { vi.advanceTimersByTime(departureBound - 1001); });
+        hidden();
+        act(() => { vi.advanceTimersByTime(1); });
+        back();
+      });
+
+      it('corrects nothing for a section drawn afresh after it', () => {
+        withSidebar(leftNow({ leftAt: Date.now() - departureBound }));
+        back();
+      });
+
+      // The clock moves on and no timer runs, as in a throttled tab.
+      it.each([
+        ['presence', (redraw: ReturnType<typeof withSidebar>['redraw'], state: VoiceState) => { redraw(state, room(one(3), one(4), one(7))); }],
+        ['the page is shown again', () => { fireEvent(document, new Event('visibilitychange')); }],
+      ] as const)('and ends as %s comes after it, with the timer still to run', (_what, comes) => {
+        const { redraw } = withSidebar(joined());
+        const state = leftNow();
+        const start = Date.now();
+        redraw(state, stale);
+        vi.setSystemTime(start + departureBound - 1);
+        comes(redraw, state);
+        hidden();
+        vi.setSystemTime(start + departureBound);
+        comes(redraw, state);
+        back();
+      });
+
+      it('and no later when the clock is set back meanwhile', () => {
+        const { redraw } = withSidebar(joined());
+        const state = leftNow();
+        redraw(state, stale);
+        vi.setSystemTime(Date.now() - 3_600_000);
+        act(() => { vi.advanceTimersByTime(departureBound - 1); });
+        redraw(state, room(one(3), one(4), one(7)));
+        hidden();
+        act(() => { vi.advanceTimersByTime(1); });
+        back();
+      });
+    });
+
+    // Issue #2762: with nobody of theirs beside this page as it left, every
+    // connection up to its own join has ended: one it reconnected from, or a
+    // tab it displaced. A later one is another device.
+    it.each([
+      ['a connection from before this one, which has ended', '2026-10-18T00:00:00.400Z', 2],
+      ['this connection', '2026-10-18T00:00:00.900Z', 2],
+      ['a later connection in the same second', '2026-10-18T00:00:00.901Z', 3],
+    ] as const)('in the second of its join, tells %s by the millisecond', (_what, joinedAt, count) => {
+      const { strip, redraw } = withSidebar(joined());
+      redraw(leftNow({ joinedAt: '2026-10-18T00:00:00.900Z' }), room(one(3), one(4), { ...one(7), joined_at: joinedAt }));
+      expect(screen.getByRole('img', { name: `${String(count)} in voice` })).toBeTruthy();
+      expect(strip.queryByText('alice (on another device)') !== null).toBe(count === 3);
+      expect(strip.queryByText(elsewhere) !== null).toBe(count === 3);
     });
 
     it('trusts the first occupancy document after the leave: a rejoin and another leave in one pass', () => {
