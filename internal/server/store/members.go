@@ -585,7 +585,8 @@ const (
 //  3. an owner: owner standing;
 //  4. an operator holding manage_channels: operator standing;
 //  5. otherwise an operator or member: manager standing if its membership of
-//     channelID holds manages = 1, else refused.
+//     channelID holds manages = 1, else refused. In a temporary room only
+//     the room's owner's counts (managesSQL).
 //
 // So an operator the owner has restricted gets exactly a member-manager's
 // standing in a channel it manages: no can_decide, no manages, no agents.
@@ -628,7 +629,7 @@ func memberActorStandingTx(ctx context.Context, tx execer, channelID, actorID in
 	}
 	var manages int
 	switch err := tx.QueryRowContext(ctx,
-		"SELECT manages FROM "+liveMembers+" WHERE channel_id = ? AND principal_id = ?",
+		"SELECT "+managesSQL("m")+" FROM "+liveMembers+" m WHERE m.channel_id = ? AND m.principal_id = ?",
 		channelID, actorID).Scan(&manages); {
 	case errors.Is(err, sql.ErrNoRows):
 		return 0, ErrManagerRefused
@@ -802,6 +803,11 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		if standing == standingOperator && target.IsOwner() && canDecide != nil {
 			return ErrOwnerProtected
 		}
+		// Nobody is given either right in a temporary room (issue #3234).
+		inRoom, err := refuseRoomRightsTx(ctx, tx, channelID, canDecide, manages)
+		if err != nil {
+			return err
+		}
 		// A banned principal is not added, nor its row touched (issue #851).
 		if err := refuseBannedTx(ctx, tx, channelID, principalID); err != nil {
 			return err
@@ -850,6 +856,11 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 				return err
 			}
 			decide = !agent
+		}
+		if inRoom {
+			// The default of an operator's add decides approvals; in a
+			// temporary room nobody does.
+			decide = false
 		}
 		mgr := manages != nil && *manages
 		res, err := tx.ExecContext(ctx,
@@ -993,6 +1004,10 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 		if err := channelNotArchivedTx(ctx, tx, channelID); err != nil {
 			return err
 		}
+		// Nobody decides approvals in a temporary room (issue #3234).
+		if _, err := refuseRoomRightsTx(ctx, tx, channelID, canDecide, nil); err != nil {
+			return err
+		}
 		if (target.Name == "") == (target.ID == 0) {
 			return fmt.Errorf("store: add channel member: give exactly one of a name and an id")
 		}
@@ -1111,6 +1126,9 @@ func (s *Store) SetChannelMemberCanDecide(ctx context.Context, actor string, cha
 		if standing == standingOperator && target.IsOwner() {
 			return ErrOwnerProtected
 		}
+		if _, err := refuseRoomRightsTx(ctx, tx, channelID, &canDecide, nil); err != nil {
+			return err
+		}
 		changed, err = setCanDecideTx(ctx, tx, actor, channelID, principalID, canDecide, now)
 		return err
 	})
@@ -1156,6 +1174,9 @@ func (s *Store) SetChannelMemberManages(ctx context.Context, actor string, chann
 		}
 		if !found {
 			return ErrPrincipalNotFound
+		}
+		if _, err := refuseRoomRightsTx(ctx, tx, channelID, nil, &manages); err != nil {
+			return err
 		}
 		// A grant is ordinary only from an ordinary manager of the channel
 		// (issue #3147); one made on standing stays standing.
@@ -1246,11 +1267,11 @@ func setManagesTx(ctx context.Context, tx execer, actor string, channelID int64,
 
 // ManagesChannel reports whether principalID is an enabled, non-hidden,
 // non-guest human member of channelID holding manages = 1 (issue #789,
-// ADR-010 §3.2).
+// ADR-010 §3.2), who in a temporary room is its owner (managesSQL).
 func (s *Store) ManagesChannel(ctx context.Context, channelID, principalID int64) (bool, error) {
 	var manages int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT m.manages AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL AND NOT `+activeGuestSQL+`
+		`SELECT `+managesSQL("m")+` AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL AND NOT `+activeGuestSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 WHERE m.channel_id = ? AND m.principal_id = ?`, channelID, principalID).Scan(&manages)
@@ -1357,6 +1378,9 @@ func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID
 			}
 			if !selfJoinedAgent && (PrincipalKind(kind) != PrincipalHuman || Role(role) == RoleOperator || owner == 1 || canDecide == 1) {
 				return ErrManagerRefused
+			}
+			if err := roomProtectedTargetTx(ctx, tx, channelID, principalID); err != nil {
+				return err
 			}
 			removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now)
 			return err
@@ -1516,7 +1540,7 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 
 func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int64) (ChannelMember, error) {
 	row := tx.QueryRowContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1553,11 +1577,11 @@ func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]Chan
 // that does not show it.
 func (s *Store) ListChannelMembersBare(ctx context.Context, channelID int64) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
-		 WHERE m.channel_id = ? ORDER BY m.principal_id ASC`, channelID)
+		 WHERE m.channel_id = ? ORDER BY m.principal_id ASC`, channelID) // #nosec G202 -- fixed fragments only; every value is an argument
 	if err != nil {
 		return nil, fmt.Errorf("store: list members of channel %d: %w", channelID, err)
 	}
@@ -1625,9 +1649,9 @@ func (s *Store) scanChannelCreator(ctx context.Context, channelID int64) (int64,
 // slice when there are none.
 func (s *Store) ListChannelsForPrincipal(ctx context.Context, principalID int64) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting, m.manages FROM channels c
+		`SELECT `+channelColumnsOfC+`, `+managesSQL("m")+` FROM channels c
 		 JOIN `+liveMembers+` m ON m.channel_id = c.id
-		 WHERE m.principal_id = ? ORDER BY c.id ASC`, principalID)
+		 WHERE m.principal_id = ? ORDER BY c.id ASC`, principalID) // #nosec G202 -- fixed fragments only; every value is an argument
 	if err != nil {
 		return nil, fmt.Errorf("store: list channels of principal %d: %w", principalID, err)
 	}
@@ -1648,20 +1672,32 @@ func (s *Store) ListChannelsForPrincipal(ctx context.Context, principalID int64)
 	return channels, nil
 }
 
-// CheckChannelModerator re-reads the acting principal's moderation standing in
+// CheckVoiceModerator re-reads the acting principal's moderation standing in
 // channelID under the write lock and returns ErrManagerRefused (or
 // ErrNotFound for an unknown channel) when it has none: an owner, an operator
-// holding manage_channels, or a member holding manages passes. A zero actor
-// (authentication off) passes. It changes nothing; it is for a moderation that
-// does its work outside the store, so that a grant revoked after the route
-// guard is met before the work starts (docs/design/moderation.md §3.1).
-func (s *Store) CheckChannelModerator(ctx context.Context, channelID, actorID int64) error {
+// holding manage_channels, or a member holding manages passes, and in a
+// temporary room a manager of its lobby too (roomVoiceStandingTx). A zero
+// actor (authentication off) passes. In a room, a caller with no more than a
+// manager's standing is refused a member who holds manage_channels or is an
+// owner (roomProtectedTargetTx, issue #3234); a targetID that is not in the
+// room is not asked about, so the answer tells nobody who holds what. It
+// changes nothing; it is for a moderation that does its work outside the
+// store, so that a grant revoked after the route guard is met before the work
+// starts (docs/design/moderation.md §3.1).
+func (s *Store) CheckVoiceModerator(ctx context.Context, channelID, actorID, targetID int64) error {
 	return s.withImmediateTx(ctx, func(tx execer) error {
 		if err := checkChannelExistsTx(ctx, tx, channelID); err != nil {
 			return err
 		}
-		_, err := memberActorStandingTx(ctx, tx, channelID, actorID)
-		return err
+		standing, err := roomVoiceStandingTx(ctx, tx, channelID, actorID)
+		if err != nil || standing != standingManager {
+			return err
+		}
+		member, err := isChannelMemberTx(ctx, tx, channelID, targetID)
+		if err != nil || !member {
+			return err
+		}
+		return roomProtectedTargetTx(ctx, tx, channelID, targetID)
 	})
 }
 

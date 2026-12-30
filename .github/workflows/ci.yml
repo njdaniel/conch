@@ -8,6 +8,13 @@ on:
   # before merge (#1652) or build a fresh Android spike APK (#2007). It adds
   # no trigger for pull requests or pushes.
   workflow_dispatch:
+  # Main in full once a day (#3571): most pushes to main reuse their pull
+  # request's run (the changes job), so this is what still shows a flaky test
+  # or a change from outside (an advisory, a runner image) on main itself. It
+  # runs every code job; the jobs only a push runs (desktop-deb, dogfood-check)
+  # run on each push as it is. Main is pushed to least around this hour.
+  schedule:
+    - cron: "37 12 * * *"
 
 permissions:
   contents: read
@@ -21,25 +28,37 @@ permissions:
 # merge. GitHub normally keeps the newest but does not guarantee the order:
 # the merge queue's main check skips cancelled runs and re-runs main's latest
 # run when it was cancelled and nothing is pending, so the tip is checked.
+# The daily run has a group of its own, so that it neither delays main's pushes
+# nor cancels a pending one.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'schedule' && 'daily' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Which kind of change this is (issue #1300). A pull request whose every
   # changed path is documentation (scripts/ci-docs-only.sh) gets the text
   # checks of the check job and nothing else; every other code job is skipped,
-  # which satisfies branch protection. A push to main runs the full code checks.
+  # which satisfies branch protection. A push to main runs the full code checks,
+  # unless scripts/ci-same-tree.sh proves that its pull request's run has just
+  # passed them on exactly the same files (#3571): then the code jobs are
+  # skipped, the summary links that run, and check accepts a skip only of a
+  # job that passed there. Any doubt means the full run.
   # The mobile spikes have their own path checks for both events.
-  # The classifier is taken from main's side of the merge, never from the
+  # Both scripts are taken from main's side of the merge, never from the
   # pull request, so a pull request cannot rewrite it to skip its own
-  # checks; one that adds or changes the script runs everything. If this job
+  # checks; one that adds or changes a script runs everything. If this job
   # fails, the run shows it red (so the merge queue waits for a person) and
   # every other job runs in full.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read # the pull request's run and its jobs
+      contents: read
+      pull-requests: read # the merge's pull request and its history
     outputs:
-      code: ${{ steps.classify.outputs.code }}
+      code: ${{ steps.same-tree.outputs.run && 'false' || steps.classify.outputs.code }}
+      reused-run: ${{ steps.same-tree.outputs.run }}
+      reused-jobs: ${{ steps.same-tree.outputs.jobs }}
       ios: ${{ steps.spikes.outputs.ios }}
       android: ${{ steps.spikes.outputs.android }}
       ci-image-build: ${{ steps.image.outputs.changed }}
@@ -75,6 +94,11 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then
             echo "ios=false" >> "$GITHUB_OUTPUT"
             echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = schedule ]; then # nothing to compare with
+            echo "ios=false" >> "$GITHUB_OUTPUT"
+            echo "android=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -129,6 +153,23 @@ jobs:
             if [ -n "$paths" ]; then changed=true; fi
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      # Last, so that no later step can fail with this answer already given.
+      # A failure or a timeout here leaves the outputs unset: everything runs.
+      - name: were these files just tested by the pull request
+        id: same-tree
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git show HEAD^1:scripts/ci-same-tree.sh > "$RUNNER_TEMP/ci-same-tree.sh"; then
+            echo "main had no scripts/ci-same-tree.sh before this push: full run"
+            exit 0
+          fi
+          bash "$RUNNER_TEMP/ci-same-tree.sh" "$GITHUB_SHA" "$BEFORE" || echo "ci-same-tree.sh failed: full run"
 
   ci-image-build:
     needs: changes
@@ -291,7 +332,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # go test's -timeout 25m plus setup and build must fit, so that a hanging
+    # test is named (#3636; scripts/go-test-timeout-check.sh).
+    timeout-minutes: 40
     name: go-test-server (${{ matrix.shard }}/10)
     strategy:
       fail-fast: false
@@ -344,7 +387,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # As go-test-server: room for go's own -timeout report (#3636).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -1193,7 +1237,9 @@ jobs:
   #
   # What each job may do other than succeed is in scripts/ci-gate-verdict.sh,
   # a table keyed by job name (tested by scripts/ci-gate-verdict-test.sh):
-  #   a  every code change (if: code != 'false'): skipped only when docs-only.
+  #   a  every code change (if: code != 'false'): skipped only when docs-only,
+  #      or on a push to main that reuses its pull request's run (#3571), and
+  #      then only the jobs that passed in that run.
   #   b  ios-spike, android-spike: skipped only when changes succeeded and its
   #      output (ios, android) is not 'true'. If changes failed their outputs
   #      are unset and they skip, so the verdict fails: changes itself is not
@@ -1257,7 +1303,8 @@ jobs:
       # separator, or a control character other than tab, LF and CR (#244).
       # The script's own test runs first. The CI apt helper's stub test
       # (#2342) runs here too, as in `make invisible-check`.
-      # The desktop .deb comparison-base test uses a stubbed gh too (#2392).
+      # The desktop .deb comparison-base test uses a stubbed gh too (#2392),
+      # and so does the test of when main reuses a pull request's run (#3571).
       # The mobile spike retry test feeds canned tool output (#2455).
       - name: invisible characters
         run: |
@@ -1265,6 +1312,7 @@ jobs:
           ./scripts/invisible-chars.sh
           ./scripts/ci-docs-only-test.sh
           ./scripts/ci-deb-touched-test.sh
+          ./scripts/ci-same-tree-test.sh
           ./scripts/ci-gate-verdict-test.sh
           ./scripts/ci-apt-test.sh
           ./scripts/ci-mobile-retry-test.sh
@@ -1304,6 +1352,13 @@ jobs:
           set -euo pipefail
           ./scripts/ci-image-workflow-check.sh
           ./scripts/jq-compat-test.sh --ci
+
+      # A hanging Go test is named before the job is stopped (#3636), as in
+      # `make go-test-timeout`.
+      - name: go test timeouts fit their jobs
+        run: |
+          ./scripts/go-test-timeout-check-test.sh
+          ./scripts/go-test-timeout-check.sh
 
       - name: droplet credentials check
         run: make ci-no-droplet-creds

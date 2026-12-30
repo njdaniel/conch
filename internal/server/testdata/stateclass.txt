@@ -106,9 +106,20 @@ server.recoveryPerServer immutable constant lookup table or value built at init;
 server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
 server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
 server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
+server.refuseAgentsTemporaryRooms immutable error value or refusal built once at init; read-only
 server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
 server.refuseAgentsScope immutable error value or refusal built once at init; read-only
 server.refuseAgentsSponsor immutable error value or refusal built once at init; read-only
+server.roomsAllowed immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsByOversight immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsByPath immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsByPathOrLobby immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsInRequest immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsRefused immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsRefusedJoin immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsRefusedNets immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsRefusedQuery immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsRefusedQueryID immutable a temporary-room policy of the route table, built once at init; read-only
 server.selfMadeCredentialRoutes test_hook a test writes the map (provenance_test.go:90)
 server.Server.addressMAC per_cell HMACs a pending login held in this cell store, which completes in the same cell
 server.Server.afterAgentGate per_cell test hook on the Server; set per instance in tests, nil in production
@@ -120,6 +131,8 @@ server.Server.avatarSlotWait per_cell state of this Server (one cell)
 server.Server.awaitPolled per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeAuthorityWrite per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.gzWorkers per_cell the Server's own static-file compression pool of 2, unless Config.Host shares one (host.go)
+server.Server.isTemporaryRoom per_cell injectable seam on the Server; per cell
+server.Server.makesRooms immutable a compiled constant (temporaryRoomCreationReady) that only this package's tests turn on; holds no community data
 server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
@@ -277,6 +290,7 @@ store.sponsorDelegableCapabilities immutable constant lookup table or value buil
 store.standingGrantNotices immutable constant lookup table or value built at init; never written
 store.standingNoticeMigration immutable schema migration statements; read-only
 store.standingNotices immutable constant lookup table or value built at init; never written
+store.temporaryRoomStorageMigration immutable schema migration statements; read-only
 store.translationMigration immutable schema migration statements; read-only
 store.translationSweepBatch test_hook a test sets it (store/translation_test.go:357)
 store.translationSweepTx test_hook observes translation sweeps; tests only

@@ -382,6 +382,17 @@ func coreMatrixRows() []row {
 		byChannel("PUT /v1/channels/{id}/name", "renames A's channel", func(_ *world, s subject) probe {
 			return put("/v1/channels/"+id(s.id)+"/name", schema.RenameChannelRequestV1{Name: "renamed", From: s.name})
 		}),
+		// Temporary rooms (issue #3234). The server makes none yet, whatever
+		// the channel; a room is changed by its id, and A's channel is none
+		// B's member can see (temporaryrooms.go has the rooms' own rows).
+		{route: "POST /v1/channels/{lobby}/temporary-rooms", what: "starts a temporary room from A's channel", pick: aChannel,
+			want: answer{http.StatusConflict, schema.ErrorCodeTemporaryRoomsOff},
+			probe: func(_ *world, s subject) probe {
+				return post(ch(s)+"/temporary-rooms", schema.CreateTemporaryRoomRequestV1{})
+			}},
+		byChannel("PUT /v1/temporary-rooms/{id}", "changes A's channel as if it were a room", func(_ *world, s subject) probe {
+			return put("/v1/temporary-rooms/"+id(s.id), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))})
+		}),
 		// Setting a channel's topic (issue #1503) hides A's channel from B's
 		// members, a manager of a different channel included: the class
 		// answers channel_not_found before the body is read.
@@ -880,6 +891,10 @@ func coreMatrixRows() []row {
 		operator("PUT /v1/join/settings", "opens the bare address to accounts in A's channel", aChannel, func(_ *world, s subject) probe {
 			mode := schema.OpenJoiningAccount
 			return put("/v1/join/settings", schema.PutJoinSettingsRequestV1{OpenJoining: &mode, OpenChannels: &[]string{s.name}})
+		}),
+		operator("GET /v1/temporary-rooms/settings", "reads the temporary-room settings", nil, func(*world, subject) probe { return get("/v1/temporary-rooms/settings") }),
+		operator("PUT /v1/temporary-rooms/settings", "turns temporary rooms on", nil, func(*world, subject) probe {
+			return put("/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true)})
 		}),
 		operator("GET /v1/guests", "lists the guest visits", nil, func(*world, subject) probe { return get("/v1/guests") }),
 		operator("POST /v1/guests/{id}/end", "ends an A member's visit", aMember, func(_ *world, s subject) probe {

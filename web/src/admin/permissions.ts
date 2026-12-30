@@ -137,7 +137,7 @@ const limitWords: Readonly<Record<KnownPermissionLimit, string>> = {
   channels_per_member: 'Channels one member creates in all',
   temporary_rooms_owned_per_person: 'Temporary rooms one person owns at once',
   temporary_room_creations_per_hour: 'Temporary rooms one person makes per hour',
-  temporary_rooms_at_once: 'Temporary rooms on the server at once',
+  temporary_rooms_at_once: 'Temporary rooms in this community at once',
   temporary_room_max_capacity: 'Largest capacity of a temporary room',
 };
 
@@ -251,13 +251,17 @@ export function profileTable(doc: Pick<PermissionsResponseV1, 'profile' | 'profi
 const presetProfiles: Readonly<Record<KnownPermissionPreset, KnownMemberProfile>> = { personal: 'private', group: 'community' };
 const presetProfilesByName: ReadonlyMap<string, string> = new Map(Object.entries(presetProfiles));
 
-// presetLimitLines explains changes and ceiling refusals for limits the
-// server describes. Older servers may send neither the limits nor profiles.
 export function presetLimitLines(doc: Pick<PermissionsResponseV1, 'limits' | 'profiles'>, preset: string): { readonly changes: string[]; readonly refusals: string[] } {
   const profile = presetProfilesByName.get(preset);
+  return profileLimitLines(doc, doc.profiles?.find((p) => p.profile === profile));
+}
+
+// profileLimitLines explains changes and ceiling refusals for limits the
+// server describes. Older servers may send neither the limits nor profiles.
+export function profileLimitLines(doc: Pick<PermissionsResponseV1, 'limits'>, profile: MemberProfileV1 | undefined): { readonly changes: string[]; readonly refusals: string[] } {
   const changes: string[] = [];
   const refusals: string[] = [];
-  for (const set of doc.profiles?.find((p) => p.profile === profile)?.limits ?? []) {
+  for (const set of profile?.limits ?? []) {
     const now = doc.limits?.find((l) => l.limit === set.limit);
     if (now === undefined || set.value === undefined) continue;
     const name = limitName(set.limit);

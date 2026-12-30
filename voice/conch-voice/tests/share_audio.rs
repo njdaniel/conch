@@ -14,6 +14,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(target_os = "linux")]
+#[path = "support/pipewire.rs"]
+mod private_pipewire;
 mod support;
 
 use std::collections::VecDeque;
@@ -445,10 +448,15 @@ fn matches_step(event: &Value, want: &Value) -> bool {
                 // This binary's version is its own.
                 fields.remove("helper_version");
                 // These transcripts negotiate v3 or earlier. The current
-                // hello's full version list is checked against the v5 golden.
+                // hello's full version list is checked against the v6 golden.
                 if let Some(Value::Array(versions)) = fields.get_mut("versions") {
                     versions.retain(|version| {
-                        version != "conch.voice_control.v4" && version != "conch.voice_control.v5"
+                        ![
+                            "conch.voice_control.v4",
+                            "conch.voice_control.v5",
+                            "conch.voice_control.v6",
+                        ]
+                        .contains(&version.as_str().unwrap_or_default())
                     });
                 }
             }
@@ -721,7 +729,8 @@ fn check_rules_v3(log: &[Step], exit: i32) {
                             "conch.voice_control.v2",
                             "conch.voice_control.v3",
                             "conch.voice_control.v4",
-                            "conch.voice_control.v5"
+                            "conch.voice_control.v5",
+                            "conch.voice_control.v6"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -995,15 +1004,15 @@ fn every_v3_transcript_is_driven_here() {
     }
 }
 
-/// The v5 hello still offers v3 and v4 to share-audio owners.
+/// The v6 hello still offers v3 and v4 to share-audio owners.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_matches_the_v5_golden() {
+async fn the_hello_matches_the_v6_golden() {
     let world = ShareWorld::default();
     let mut rig = share_rig(&world, true).await;
     rig.until("the hello", |rig| !rig.lines().is_empty()).await;
     let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
     let mut golden: Value = serde_json::from_str(include_str!(
-        "../../../pkg/schema/testdata/voice-control-v5/event-hello-v1-to-v5.json"
+        "../../../pkg/schema/testdata/voice-control-v6/event-hello-v1-to-v6.json"
     ))
     .unwrap();
     golden["helper_version"] = hello["helper_version"].clone();
@@ -1227,6 +1236,190 @@ async fn the_share_mute_and_the_microphones_mute_and_deafen_are_independent() {
     rig.send(&v3("leave", 8, json!({})));
     assert_eq!(rig.exit_code().await, 0);
     assert_eq!(world.open(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a container with private PipeWire, WirePlumber, pw-loopback, pw-play, pw-dump and pw-cli"]
+async fn container_share_reopens_a_removed_capture_and_keeps_mute_deafen_and_the_talk_gate() {
+    use std::io::Write as _;
+    use std::process::{Child, Command};
+
+    use conch_voice::audio::AudioSystem;
+    use private_pipewire::{own_node, require_private_pipewire};
+
+    struct Process(Child);
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    require_private_pipewire();
+    let audio = AudioSystem::connect().unwrap();
+    let name = format!("conch-removed-share-{}", std::process::id());
+    let sink = format!("{name}-sink");
+    let _device = Process(
+        Command::new("pw-loopback")
+            .args(["-n", &name, "-m", "[ FL FR ]"])
+            .arg(format!(
+                "--capture-props=media.class=Audio/Sink node.name={sink}"
+            ))
+            .arg(format!(
+                "--playback-props=media.class=Audio/Source node.name={name}"
+            ))
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("the virtual sink", || {
+        audio.nodes(Duration::ZERO).sinks().any(|n| n.name == sink)
+    })
+    .await;
+    let app = format!("{name}-player");
+    let mut wave = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    // A 48 kHz stereo PCM test signal, readable by older versions of pw-play.
+    let block: Vec<_> = (0..48)
+        .flat_map(|i| {
+            let value = (8_000.0 * (std::f32::consts::TAU * i as f32 / 48.0).sin()) as i16;
+            [value.to_le_bytes(); 2].into_iter().flatten()
+        })
+        .collect();
+    let samples = block.repeat(30_000);
+    let bytes = u32::try_from(samples.len()).unwrap();
+    wave.write_all(b"RIFF").unwrap();
+    wave.write_all(&(36 + bytes).to_le_bytes()).unwrap();
+    wave.write_all(b"WAVEfmt ").unwrap();
+    wave.write_all(&16_u32.to_le_bytes()).unwrap(); // Format chunk size.
+    wave.write_all(&[1, 2].map(u16::to_le_bytes).concat())
+        .unwrap(); // PCM, stereo.
+    wave.write_all(&[48_000, 192_000].map(u32::to_le_bytes).concat())
+        .unwrap(); // Rates.
+    wave.write_all(&[4, 16].map(u16::to_le_bytes).concat())
+        .unwrap(); // Frame bytes, sample bits.
+    wave.write_all(b"data").unwrap();
+    wave.write_all(&bytes.to_le_bytes()).unwrap();
+    wave.write_all(&samples).unwrap();
+    let player = Process(
+        Command::new("pw-play")
+            .args(["--target", &sink, "-P"])
+            .arg(format!("{{ node.name = {app} application.name = {app} }}"))
+            .arg(wave.path())
+            .spawn()
+            .unwrap(),
+    );
+    let app_serial = || {
+        audio
+            .nodes(Duration::ZERO)
+            .streams()
+            .find(|stream| stream.node_name == app)
+            .and_then(|stream| stream.serial.clone())
+    };
+    wait_for("the player's stream", || app_serial().is_some()).await;
+    let serial = app_serial().unwrap();
+
+    let ShareSource::Captures(mut captures) = audio.share_source() else {
+        panic!("expected PipeWire captures");
+    };
+    // The player is a child of this test, but stands for a separate application.
+    captures.tree = Arc::new(|| ProcessTree::build(Some(OWN), PARENT, &[(OWN, PARENT)]));
+    let stub = Stub::start().await;
+    stub.companion_identity(Some(COMPANION));
+    let setup = ManagedSetup {
+        share: Some(ShareSource::Captures(captures)),
+        ..ManagedSetup::default()
+    };
+    let mut rig = ManagedRig::start_with(stub, setup, |_| {}).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    wait_for("audible share frames", || rig.sdk.share_loud_frames() > 0).await;
+    let original = own_node("dmn.stream-capture", &serial).unwrap();
+    rig.press_talk();
+    until_v3(&rig, "the talk gate open", |s| s.transmitting).await;
+    wait_for("sent microphone frames", || rig.sdk.frames() > 0).await;
+    for (kind, id, fields) in [
+        ("set_mute", 3, json!({"muted": true})),
+        ("set_deafen", 4, json!({"deafened": true})),
+        ("set_share_audio_mute", 5, json!({"muted": true})),
+    ] {
+        rig.send(&v3(kind, id, fields));
+        ack_v3(&rig, id).await;
+    }
+    let mic_frames = rig.sdk.frames();
+    let share_frames = rig.sdk.share_frames();
+    let removed_at = Instant::now();
+    original.destroy();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if own_node("dmn.stream-capture", &serial).is_some_and(|node| {
+                assert_eq!(node.client, original.client, "same PipeWire connection");
+                node.serial != original.serial
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the share capture to reopen");
+    println!(
+        "share capture reopened in {} ms",
+        removed_at.elapsed().as_millis()
+    );
+    assert_eq!(app_serial().as_deref(), Some(serial.as_str()));
+    assert_eq!(audio.nodes(Duration::ZERO).disconnected, None);
+    until_v3(&rig, "one recovered share capture", |s| {
+        share_is(s, "on", None, 1)
+    })
+    .await;
+    let state = state_v3(&rig).unwrap();
+    assert!(state.muted && state.deafened && state.share_audio_muted && !state.transmitting);
+    assert!(rig.sdk.is_muted() && rig.sdk.share_muted());
+    assert_eq!(rig.sdk.frames(), mic_frames);
+    assert_eq!(rig.sdk.share_frames(), share_frames);
+    assert_eq!(
+        rig.sdk.share_published(),
+        1,
+        "the same track stayed published"
+    );
+
+    let loud = rig.sdk.share_loud_frames();
+    for (kind, id, fields) in [
+        ("set_share_audio_mute", 6, json!({"muted": false})),
+        ("set_deafen", 7, json!({"deafened": false})),
+        ("set_mute", 8, json!({"muted": false})),
+    ] {
+        rig.send(&v3(kind, id, fields));
+        ack_v3(&rig, id).await;
+    }
+    wait_for("audible frames from the new capture", || {
+        rig.sdk.share_loud_frames() >= loud + 10
+    })
+    .await;
+    assert_eq!(
+        rig.sdk.frames(),
+        mic_frames,
+        "the held key did not open the gate"
+    );
+    rig.release_talk();
+    rig.press_talk();
+    wait_for("microphone frames after a fresh press", || {
+        rig.sdk.frames() > mic_frames
+    })
+    .await;
+    rig.release_talk();
+
+    drop(player);
+    until_v3(&rig, "no share sources after the player exits", |s| {
+        share_is(s, "on", Some("no_sources"), 0)
+    })
+    .await;
+    tokio::time::sleep(conch_voice::share_capture::REEVALUATE_EVERY).await;
+    assert!(own_node("dmn.stream-capture", &serial).is_none());
+    rig.send(&v3("leave", 9, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
 }
 
 /// While the share's publish is under way the session goes on: a mute is carried out and its
@@ -1588,6 +1781,39 @@ async fn a_reconnect_closes_the_captures_and_the_same_room_opens_them_again() {
         "the first and the one asked after the stop"
     );
     rig.send(&v3("leave", 7, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+/// The microphone's permission taken away does not end the share's sound, whose own
+/// permission stands: its track stays published and its captures go on (#3391).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_the_microphones_permission_leaves_the_share_sound_on() {
+    let world = ShareWorld::default();
+    world.play(2);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    let track = rig.sdk.share_track();
+    assert!(track.is_some());
+    rig.sdk.permit(false, true);
+    until_v3(&rig, "listening only", |state| {
+        state
+            .blocked
+            .iter()
+            .any(|b| b.as_str() == "no_publish_grant")
+    })
+    .await;
+    let frames = rig.sdk.share_frames();
+    wait_for("the share's sound going on", || {
+        rig.sdk.share_frames() > frames + 3
+    })
+    .await;
+    assert_eq!(rig.sdk.share_track(), track);
+    assert_eq!(world.open(), 2);
+    assert!(!rig.sdk.calls().contains(&Call::ShareUnpublish));
+    rig.send(&v3("leave", 3, json!({})));
     assert_eq!(rig.exit_code().await, 0);
 }
 

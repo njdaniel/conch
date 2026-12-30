@@ -1314,6 +1314,24 @@ func TestRecordRecentAuth(t *testing.T) {
 	}
 }
 
+// A new password proof drops the passkey that made the one before it: the
+// proof now standing was not made with that passkey (issue #3084).
+func TestRecordRecentAuthDropsThePasskey(t *testing.T) {
+	w := newRecoveryWorld(t)
+	w.exec("UPDATE credentials SET recent_auth_until = ?, recent_auth_passkey_id = 7 WHERE id = ?", w.now.Add(time.Minute).UnixMilli(), w.aliceA)
+	issue := LoginIssue{PrincipalID: w.alice.ID, AuthGeneration: 0, Record: testRecord("alice")}
+	if _, err := w.s.RecordRecentAuth(w.ctx, issue, w.aliceA, w.now); err != nil {
+		t.Fatal(err)
+	}
+	var passkey *int64
+	if err := w.s.db.QueryRow("SELECT recent_auth_passkey_id FROM credentials WHERE id = ?", w.aliceA).Scan(&passkey); err != nil {
+		t.Fatal(err)
+	}
+	if passkey != nil {
+		t.Errorf("the new password proof names passkey %d, want none", *passkey)
+	}
+}
+
 // A setup credential is an operator's: it keeps no authority to set or
 // replace a password once its principal is demoted (issue #2440). The
 // refusal is ErrSetupOnHost, audited, and writes nothing else; an operator

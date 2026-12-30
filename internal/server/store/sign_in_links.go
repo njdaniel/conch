@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -66,7 +67,7 @@ const (
 
 // Why a sign-in link was closed, the reason= of its sign_in_link_closed row:
 // an operator closed it by hand (a link that leaked), the person it is for
-// was disabled, or the operator who made it was.
+// was disabled, or the operator who made it, or whose credential made it, was.
 const (
 	SignInLinkCloseOperator          = "operator"
 	SignInLinkClosePrincipalDisabled = "principal_disabled"
@@ -86,6 +87,10 @@ const (
 	// SignInLinkCloseConverted: the guest a conversion permit was for
 	// created an account, so its other permits have nothing left to permit.
 	SignInLinkCloseConverted = "converted"
+	// SignInLinkCloseIssuedRevoked: an owner ended everything the link's
+	// maker, or somebody behind the maker's credential, issued to others
+	// (RevokeIssued).
+	SignInLinkCloseIssuedRevoked = "issued_revoked"
 )
 
 // Errors returned by the sign-in link store, in addition to
@@ -596,58 +601,132 @@ func (s *Store) CloseSignInLink(ctx context.Context, actor string, id int64, now
 }
 
 // closeSignInLinksTx closes every sign-in link that could still be used and
-// is for principalID or was made by them, writing one sign_in_link_closed row
-// each. It runs when the principal is disabled (disablePrincipalTx), so a
-// link outstanding then stays dead after the principal is enabled again, as
-// their credentials do. The caller holds the write lock.
+// is for principalID or was made by them, or with a credential they stand
+// behind, writing one sign_in_link_closed row each. It runs when the principal
+// is disabled (disablePrincipalTx), so a link outstanding then stays dead
+// after the principal is enabled again, as their credentials do. Redemption
+// asks only about the link's own maker (usableSignInLinkTx), so one made with
+// somebody else's credential would otherwise still sign the disabled person in
+// to another's account, after the answer that lists what they issued was
+// written (issue #3434). The caller holds the write lock.
 func closeSignInLinksTx(ctx context.Context, tx execer, actor string, principalID int64, now time.Time) error {
 	return closeOpenSignInLinksTx(ctx, tx, actor, principalID, true, SignInLinkClosePrincipalDisabled, now)
 }
 
 // closeOpenSignInLinksTx closes every link that could still be used and is
-// for principalID and, when madeBy is set, every one they made, writing one
-// sign_in_link_closed row each: with reason for a link for them, and
-// creator_disabled for one they made for somebody else. The caller holds the
-// write lock.
+// for principalID and, when madeBy is set, every one they made or stand
+// behind (openSignInLinksTx), writing one sign_in_link_closed row each: with
+// reason for a link for them, and creator_disabled for one for somebody else.
+// The caller holds the write lock.
 func closeOpenSignInLinksTx(ctx context.Context, tx execer, actor string, principalID int64, madeBy bool, reason string, now time.Time) error {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, principal_id FROM sign_in_links
-		 WHERE (principal_id = ? OR (? AND created_by = ?)) AND used_at IS NULL AND closed_at IS NULL AND expires_at > ?
-		 ORDER BY id`, principalID, madeBy, principalID, now.UnixMilli())
+	found, err := openSignInLinksTx(ctx, tx, principalID, madeBy, now)
 	if err != nil {
-		return fmt.Errorf("store: list open sign-in links: %w", err)
-	}
-	type open struct{ id, principalID int64 }
-	var found []open
-	for rows.Next() {
-		var o open
-		if err := rows.Scan(&o.id, &o.principalID); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("store: list open sign-in links: scan: %w", err)
-		}
-		found = append(found, o)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("store: list open sign-in links: %w", err)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("store: list open sign-in links: %w", err)
+		return err
 	}
 	for _, o := range found {
-		if _, err := tx.ExecContext(ctx,
-			"UPDATE sign_in_links SET closed_at = ? WHERE id = ? AND closed_at IS NULL", now.UnixMilli(), o.id); err != nil {
-			return fmt.Errorf("store: close sign-in link %d: %w", o.id, err)
-		}
 		why := reason
 		if o.principalID != principalID {
 			why = SignInLinkCloseCreatorDisabled
 		}
-		if err := appendAuditEventTx(ctx, tx, actor, AuditSignInLinkClosed, principalActor(o.principalID),
-			fmt.Sprintf("sign_in_link=%d reason=%s", o.id, why), now); err != nil {
+		if err := closeOpenLinkTx(ctx, tx, actor, o, why, now); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// closeIssuedSignInLinksTx closes every link for somebody else that could
+// still be used and that issuerID made or stands behind, for the owner's
+// sweep (RevokeIssued), and returns how many. These are the links whose use
+// would issue a credential the sweep ends. The caller holds the write lock.
+func closeIssuedSignInLinksTx(ctx context.Context, tx execer, actor string, issuerID int64, now time.Time) (int, error) {
+	found, err := openSignInLinksTx(ctx, tx, issuerID, true, now)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, o := range found {
+		if o.principalID == issuerID {
+			continue
+		}
+		if err := closeOpenLinkTx(ctx, tx, actor, o, SignInLinkCloseIssuedRevoked, now); err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// openSignInLink is a link that could still be used.
+type openSignInLink struct {
+	id, principalID, createdBy int64
+	madeWith                   sql.NullInt64
+}
+
+// openSignInLinksTx reads the links that could still be used and are for
+// principalID and, when madeBy is set, those they made or stand behind, by the
+// rule the credentials they would issue are listed by (issuedRowsTx, issue
+// #3434): made with a credential of theirs, at any number of steps and whoever
+// made the last one. As there, an owner counts only for what they made
+// directly. Whatever a link is for: a reset link opens an account as a sign-in
+// link does.
+func openSignInLinksTx(ctx context.Context, tx execer, principalID int64, madeBy bool, now time.Time) ([]openSignInLink, error) {
+	chained := false
+	if madeBy {
+		owner, err := ownerMarkTx(ctx, tx, principalID)
+		if err != nil {
+			return nil, err
+		}
+		chained = !owner
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, principal_id, created_by, made_with FROM sign_in_links
+		 WHERE (principal_id = ? OR (? AND created_by = ?) OR (? AND made_with > 0))
+		   AND used_at IS NULL AND closed_at IS NULL AND expires_at > ?
+		 ORDER BY id`, principalID, madeBy, principalID, chained, now.UnixMilli())
+	if err != nil {
+		return nil, fmt.Errorf("store: list open sign-in links: %w", err)
+	}
+	var read []openSignInLink
+	for rows.Next() {
+		var o openSignInLink
+		if err := rows.Scan(&o.id, &o.principalID, &o.createdBy, &o.madeWith); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("store: list open sign-in links: scan: %w", err)
+		}
+		read = append(read, o)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("store: list open sign-in links: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list open sign-in links: %w", err)
+	}
+	seen := chainSteps{}
+	out := read[:0]
+	for _, o := range read {
+		if o.principalID != principalID && (!madeBy || o.createdBy != principalID) {
+			makers, err := rowMakersTx(ctx, tx, seen, o.madeWith, o.createdBy, o.principalID)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Contains(makers.ids, principalID) {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// closeOpenLinkTx closes o and audits it with reason.
+func closeOpenLinkTx(ctx context.Context, tx execer, actor string, o openSignInLink, reason string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE sign_in_links SET closed_at = ? WHERE id = ? AND closed_at IS NULL", now.UnixMilli(), o.id); err != nil {
+		return fmt.Errorf("store: close sign-in link %d: %w", o.id, err)
+	}
+	return appendAuditEventTx(ctx, tx, actor, AuditSignInLinkClosed, principalActor(o.principalID),
+		fmt.Sprintf("sign_in_link=%d reason=%s", o.id, reason), now)
 }
 
 // openDeviceLinkSQL is the condition, over sign_in_links l, that l is a

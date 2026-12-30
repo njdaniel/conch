@@ -2,7 +2,7 @@
 // edges of the viewport and the dock that holds it, even on a short screen.
 import type { BrowserContextOptions } from '@playwright/test';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
-import { drawDesktopStrip, expect, phones, test } from './fixtures';
+import { drawDesktopStrip, expect, expectFits, phones, phoneSizes, test } from './fixtures';
 import { enter, joinVoice } from './people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 import { loadWorld } from './world';
@@ -85,6 +85,49 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
       }
     });
   }
+
+  // #3614: on a phone each choice in Voice options has a line of its own. The
+  // label "Share frame rate" broke over two lines around the select before it.
+  test('P3614 the share choices in Voice options keep their labels whole on a phone', async ({ browser }) => {
+    if (vw === undefined) throw new Error('no voice world');
+    const person = await enter(browser, vw, vw.alice, { context: phoneSizes[2][1] });
+    try {
+      const { page } = person;
+      await joinVoice(person, 'Join voice');
+      await page.getByRole('button', { name: 'Voice options', exact: true }).click();
+      const section = page.getByRole('region', { name: 'Sharing your screen', exact: true });
+      await expect(section).toBeVisible();
+      for (const text of ['100%', '200%'] as const) {
+        await page.evaluate((t) => { document.documentElement.style.fontSize = t; }, text);
+        for (const [size, { viewport }] of phoneSizes.slice(0, 3)) {
+          await page.setViewportSize(viewport);
+          for (const name of ['Share resolution', 'Share frame rate'] as const) {
+            const where = `${name} at ${size} and ${text} text`;
+            const select = section.getByRole('combobox', { name, exact: true });
+            await select.scrollIntoViewIfNeeded();
+            const got = await select.evaluate((el) => {
+              const label = el.closest('label');
+              const words = label?.firstChild;
+              if (label === null || !(words instanceof Text)) throw new Error('the select has no label text');
+              const range = document.createRange();
+              range.selectNodeContents(words);
+              const lines = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top)));
+              const text = range.getBoundingClientRect();
+              const box = el.getBoundingClientRect();
+              const panel = el.closest('.voice-options')?.getBoundingClientRect();
+              return { lines: lines.size, left: text.left, start: label.parentElement?.getBoundingClientRect().left ?? Number.NaN, right: box.right, edge: panel?.right ?? Number.NaN };
+            });
+            expect(got.lines, `${where}: the label is on one line`).toBe(1);
+            expect(Math.abs(got.left - got.start), `${where}: the label starts its line`).toBeLessThanOrEqual(1);
+            expect(got.right, `${where}: the select is inside the panel`).toBeLessThanOrEqual(got.edge + 0.5);
+          }
+          await expectFits(page, `Voice options at ${size} and ${text} text`);
+        }
+      }
+    } finally {
+      await person.close();
+    }
+  });
 
   // #2194: choosing an option never moves the options under the pointer. Opening
   // upward (1440×900) pins the menu's bottom edge, so any change of its height

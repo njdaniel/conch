@@ -169,9 +169,7 @@ func TestStartFailsBeforeReady(t *testing.T) {
 	if s := h.state(t, bad.ID); s.State != StateQuarantined || s.Reason != ReasonStart {
 		t.Fatalf("alpha = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonStart)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=start_failed", "metrics"); len(lines) != 1 {
-		t.Errorf("quarantine log lines = %q, want one naming the metrics address", lines)
-	}
+	h.checkStartupQuarantineLog(t, bad.ID, "reason=start_failed", "metrics")
 	if got := h.call(t, "GET", "/c/bravo/healthz", "", nil); got.status != http.StatusOK {
 		t.Errorf("bravo /healthz = %d, want 200", got.status)
 	}

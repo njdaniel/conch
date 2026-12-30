@@ -40,8 +40,10 @@ export const world = {
   observer: need('CONCH_E2E_OBSERVER'),
   observerToken: need('CONCH_E2E_OBSERVER_TOKEN'),
   channel: need('CONCH_E2E_CHANNEL'),
+  operatorToken: need('CONCH_E2E_OPERATOR_TOKEN'),
   a: { id: Number(need('CONCH_E2E_A_ID')), token: need('CONCH_E2E_A_TOKEN'), tone: Number(need('CONCH_E2E_TONE_A')) },
   c: { id: Number(need('CONCH_E2E_C_ID')), token: need('CONCH_E2E_C_TOKEN'), tone: Number(need('CONCH_E2E_TONE_C')) },
+  d: { id: Number(need('CONCH_E2E_D_ID')), token: need('CONCH_E2E_D_TOKEN'), tone: Number(need('CONCH_E2E_TONE_D')) },
 };
 export type Who = typeof world.a;
 
@@ -133,8 +135,8 @@ export interface OwnerOptions {
   readonly who: Who;
   // Replaces the 30 s ceiling through the same extraArgs path.
   readonly ceilingSecs?: number;
-  // Ask the synthetic sink to report this test tone on stdout.
-  readonly countTone?: number;
+  // Ask the synthetic sink to report these test tones on stdout.
+  readonly countTone?: number | readonly number[];
 }
 
 // Owner is one desktop instance: its own scratch directories (runtime,
@@ -146,13 +148,17 @@ export class Owner {
   readonly children: ReturnType<typeof defaultSpawn>[] = [];
   readonly sockets: Socket[] = [];
   readonly views: NativeVoiceView[] = [];
+  // What arrived from each speaker, before this helper's own volumes.
   readonly heard: (HeardLine & { speaker: string })[] = [];
+  // What this helper played: the mix handed to its sink, volumes applied.
+  readonly played: (HeardLine & { rms: number })[] = [];
   readonly service: VoiceService;
   readonly sup: Supervisor;
   readonly profileId: string;
   readonly fifo: string;
   fd: number | null = null;
   private repeater: NodeJS.Timeout | null = null;
+  killed = false;
 
   constructor(readonly o: OwnerOptions) {
     this.s = scratch();
@@ -174,8 +180,10 @@ export class Owner {
           createInterface({ input: child.stdout }).on('line', (line) => {
             // Native libraries can also write to the helper's stdout.
             if (!line.startsWith('{')) return;
-            const stat = JSON.parse(line) as { event?: string; speakers?: { speaker: string; frames: number; audible_frames: number; dominant_hz: number }[] };
+            const stat = JSON.parse(line) as { event?: string; mix?: { frames: number; audible_frames: number; rms: number; dominant_hz: number }; speakers?: { speaker: string; frames: number; audible_frames: number; dominant_hz: number }[] };
             if (stat.event !== 'stats') return;
+            const { mix } = stat;
+            if (mix !== undefined) this.played.push({ at: Date.now(), frames: mix.frames, audible: mix.audible_frames, hz: mix.dominant_hz, rms: mix.rms });
             for (const s of stat.speakers ?? []) {
               this.heard.push({ at: Date.now(), speaker: s.speaker, frames: s.frames, audible: s.audible_frames, hz: s.dominant_hz });
             }
@@ -211,7 +219,7 @@ export class Owner {
         kept.push(arg);
       }
       const ceiling = o.ceilingSecs === undefined ? [] : [CEILING_ARGS[0] ?? '', String(o.ceilingSecs)];
-      const sink = o.countTone === undefined ? 'count' : `count:${String(o.countTone)}`;
+      const sink = o.countTone === undefined ? 'count' : `count:${[o.countTone].flat().join(',')}`;
       return start({ ...req, extraArgs: [...kept, ...ceiling, '--mic', `tone:${String(o.who.tone)}`, '--sink', sink, '--test-key-device', this.fifo] });
     };
     this.service = new VoiceService({
@@ -320,6 +328,13 @@ export class Owner {
     return child.pid;
   }
 
+  // kill ends the helper with SIGKILL. It sends LiveKit no leave, so
+  // closeOwners removes the person from the room afterwards.
+  kill(): void {
+    process.kill(this.pid(), 'SIGKILL');
+    this.killed = true;
+  }
+
   async close(): Promise<void> {
     this.stopRepeat();
     try {
@@ -368,11 +383,44 @@ export async function absent(who: Who): Promise<boolean> {
 
 const owners: Owner[] = [];
 
-// closeOwners ends every owner a test made and the second session of A: the
-// afterEach of each test file.
+// removeFromRoom has conchd remove who, after their helper was killed: LiveKit
+// would otherwise list them until its own timeout (up to 21.3 s, #3472), into
+// the next test (#3538). It is for cleanup only, never for a check on what a
+// helper or a person's own Leave does.
+async function removeFromRoom(who: Who): Promise<void> {
+  const identity = `p${String(who.id)}`;
+  const path = `/v1/channels/${world.channel}/voice/participants/${String(who.id)}`;
+  const res = await fetch(world.origin + path, { method: 'DELETE', headers: { authorization: `Bearer ${world.operatorToken}` } });
+  expect(res.status, `the operator removal of ${identity}`).toBe(204);
+  const end = Date.now() + 30_000;
+  for (;;) {
+    // The person and their companion or viewer identities (p<id>.screen).
+    const still = (await inRoom()).participants.map((p) => p.identity).filter((x) => x === identity || x.startsWith(`${identity}.`));
+    if (still.length === 0) return;
+    if (Date.now() > end) throw new Error(`LiveKit still lists ${still.join(', ')} after the operator removal`);
+    await sleep(250);
+  }
+}
+
+// stopSecondSession stops A's second session, if one runs. Stopping it kills
+// it, so A is then removed from the room.
+export async function stopSecondSession(): Promise<void> {
+  const { running } = await ask<{ running: boolean }>('GET', '/second-session');
+  if (!running) return;
+  await ask('DELETE', '/second-session');
+  await removeFromRoom(world.a);
+}
+
+// closeOwners ends every owner a test made and the second session of A, and
+// removes from the room whoever's helper was killed: the afterEach of each
+// test file.
 export async function closeOwners(): Promise<void> {
-  for (const o of owners.splice(0)) await o.close();
-  await ask('DELETE', '/second-session').catch(() => undefined);
+  const closed = owners.splice(0);
+  for (const o of closed) await o.close();
+  await stopSecondSession();
+  for (const o of closed) {
+    if (o.killed) await removeFromRoom(o.o.who);
+  }
 }
 export function owner(o: OwnerOptions): Owner {
   const made = new Owner(o);

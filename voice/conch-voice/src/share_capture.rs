@@ -22,6 +22,8 @@
 //!   every [`REEVALUATE_EVERY`] besides: a stream that appears is captured if the target
 //!   takes it (`share_match.rs`: only the matched or chosen application's streams, unless
 //!   everything but the call was asked for), one that goes is closed, and the count follows.
+//!   The full look also closes failed captures. It opens them again if their applications
+//!   are still playing and selected.
 //!   The call's playback and Conch's own are left out before the target is looked at. The tree is read again with it, from `/proc`; when it
 //!   cannot be, every capture is closed.
 //! - **Fail closed, whole.** A tree that cannot be read is [`Report::NoProcessTree`]; an audio
@@ -30,6 +32,12 @@
 //!   some applications silently. The mix goes on, silent, and the engine tries again every
 //!   [`RETRY_EVERY`] while it runs; when the audio system is back it is reached afresh,
 //!   since a connection that saw it go may never hear from it again.
+//! - **Sound comes back whole (issue #3603).** After a failure a try opens nothing while a
+//!   stream it began with still waits for its application pid: that is at most
+//!   [`APP_PID_GRACE`] and a look. Then it opens all it wants at once, between two mixes,
+//!   and the count is said before the next frame. A stream that comes while the try waits
+//!   is not waited for, so streams that keep coming never keep the share silent; one still
+//!   without its pid then is taken later, as any new stream is.
 //! - **Never in the microphone's way.** The engine is a thread of its own. It hands each mix
 //!   to a bounded queue ([`FRAME_QUEUE`]) and drops a frame, counted, when the queue is full;
 //!   a capture whose ring has more than [`BACKLOG_FRAMES`] waiting, beyond the frames a late
@@ -274,7 +282,8 @@ pub enum Report {
     NoPipewire,
     /// What to leave out cannot be worked out: nothing is captured, and the mix is silence.
     NoProcessTree,
-    /// Every capture is closed and the engine has ended.
+    /// The engine has ended and every capture was told to close. A close that outlasts
+    /// [`STOP_BUDGET`] ends after this report ([`ShareCounters::open`] says when).
     Closed,
 }
 
@@ -354,6 +363,35 @@ pub struct ShareCounters {
 enum Command {
     Rename(String),
     Retarget(Target, KeptDecision),
+}
+
+/// The state after a failure, until a try has opened everything it wants.
+struct Recovering {
+    /// Why nothing is captured.
+    problem: Report,
+    /// While a try waits: the streams that had no application pid when it began, all of
+    /// which it waits for. `None` between tries.
+    awaited: Option<BTreeSet<u64>>,
+}
+
+/// When the engine next mixes, looks at the registry and evaluates it in full.
+struct Schedule {
+    next_tick: Instant,
+    next_look: Instant,
+    next_full: Instant,
+    /// The next look evaluates the rule even if the registry has not changed.
+    force: bool,
+}
+
+impl Schedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            next_tick: now,
+            next_look: now,
+            next_full: now + REEVALUATE_EVERY,
+            force: true,
+        }
+    }
 }
 
 /// The captures of one share's sound and their mix, on a thread of its own.
@@ -539,8 +577,10 @@ struct Worker {
     /// Eligible streams with no application pid yet, captured or not, with when each was
     /// first seen so: for the lone application's decision (`Selector::select_settling`).
     unpidded: BTreeMap<u64, Instant>,
-    /// Why nothing is captured, while that is so.
-    problem: Option<Report>,
+    /// Set from a failure until everything wanted is open again: nothing is captured.
+    recovering: Option<Recovering>,
+    /// The time, as the schedule and the waits see it: [`Instant::now`] but in tests.
+    clock: Box<dyn Fn() -> Instant + Send>,
     /// The report last sent.
     sent: Option<Reported>,
     generation: u64,
@@ -591,7 +631,8 @@ impl Worker {
             candidates: Vec::new(),
             pending: BTreeMap::new(),
             held_since: None,
-            problem: None,
+            recovering: None,
+            clock: Box::new(Instant::now),
             sent: None,
             generation,
             frames,
@@ -604,51 +645,13 @@ impl Worker {
     }
 
     fn run(mut self, commands: &std_mpsc::Receiver<Command>, stop: &AtomicBool) {
-        let frame = Duration::from_millis(u64::from(FRAME_MS));
-        let mut next_tick = Instant::now();
-        let mut next_look = Instant::now();
-        let mut next_full = Instant::now() + REEVALUATE_EVERY;
-        let mut force = true;
+        let mut at = Schedule::new((self.clock)());
         while !stop.load(Ordering::SeqCst) {
             while let Ok(command) = commands.try_recv() {
-                match command {
-                    Command::Rename(name) => {
-                        self.selector.rename(&name);
-                        self.name = name;
-                    }
-                    Command::Retarget(target, kept) => {
-                        self.selector = Selector::kept(target, &self.name, kept);
-                    }
-                }
-                force = true;
-                next_look = Instant::now();
+                self.obey(command, &mut at);
             }
-            if Instant::now() >= next_full {
-                force = true;
-                next_full = Instant::now() + REEVALUATE_EVERY;
-            }
-            if Instant::now() >= next_look {
-                self.look(force, stop);
-                // A stream waiting for its application pid is looked at again on the next
-                // look, whether or not the registry changes.
-                force = self.problem.is_some()
-                    || !self.pending.is_empty()
-                    || self
-                        .unpidded
-                        .values()
-                        .any(|since| since.elapsed() < APP_PID_GRACE);
-                next_look = Instant::now()
-                    + if self.problem.is_some() {
-                        RETRY_EVERY
-                    } else {
-                        LOOK_EVERY
-                    };
-                self.report();
-            }
-            next_tick = self.mix_due(next_tick, Instant::now(), frame);
-            self.report();
-            let wake = next_tick.min(next_look);
-            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+            let wake = self.turn(&mut at, stop);
+            std::thread::sleep(wake.saturating_duration_since((self.clock)()));
         }
         self.close_all();
         log::info!(
@@ -662,6 +665,68 @@ impl Worker {
             streams: None,
             selection: None,
         });
+    }
+
+    /// Takes the owner's command: the rule is evaluated again at once.
+    fn obey(&mut self, command: Command, at: &mut Schedule) {
+        match command {
+            Command::Rename(name) => {
+                self.selector.rename(&name);
+                self.name = name;
+            }
+            Command::Retarget(target, kept) => {
+                self.selector = Selector::kept(target, &self.name, kept);
+            }
+        }
+        // What is wanted may be other streams now: a try that waits begins again.
+        if let Some(recovering) = &mut self.recovering {
+            recovering.awaited = None;
+        }
+        at.force = true;
+        at.next_look = (self.clock)();
+    }
+
+    /// One turn of the engine: whatever is due is done, and it says when to wake next.
+    fn turn(&mut self, at: &mut Schedule, stop: &AtomicBool) -> Instant {
+        let frame = Duration::from_millis(u64::from(FRAME_MS));
+        if (self.clock)() >= at.next_full {
+            let ended = self
+                .captures
+                .extract_if(.., |_, capture| capture.health() == Health::Ended)
+                .map(|(_, capture)| capture)
+                .collect();
+            stop_group(ended, STOP_BUDGET, &self.counters);
+            at.force = true;
+            at.next_full = (self.clock)() + REEVALUATE_EVERY;
+        }
+        if (self.clock)() >= at.next_look {
+            self.look(at.force, stop);
+            // A stream waiting for its application pid is looked at again on the next
+            // look, whether or not the registry changes.
+            let now = (self.clock)();
+            at.force = self.recovering.is_some()
+                || !self.pending.is_empty()
+                || self
+                    .unpidded
+                    .values()
+                    .any(|since| now.duration_since(*since) < APP_PID_GRACE);
+            // Between tries the next look is the retry. A try that waits looks as often
+            // as usual, to open as soon as its wait is over.
+            let between_tries = self
+                .recovering
+                .as_ref()
+                .is_some_and(|recovering| recovering.awaited.is_none());
+            at.next_look = now
+                + if between_tries {
+                    RETRY_EVERY
+                } else {
+                    LOOK_EVERY
+                };
+            self.report();
+        }
+        at.next_tick = self.mix_due(at.next_tick, (self.clock)(), frame);
+        self.report();
+        at.next_tick.min(at.next_look)
     }
 
     /// Looks at the registry, and when it changed (or `force`), evaluates the rule again.
@@ -731,7 +796,7 @@ impl Worker {
         }
         // The eligible streams still in their wait for an application pid: no lone
         // application is taken on their account until it is over.
-        let now = Instant::now();
+        let now = (self.clock)();
         let unpidded = std::mem::take(&mut self.unpidded);
         for (serial, stream) in &eligible {
             if stream.application_process_id.is_none() {
@@ -771,7 +836,7 @@ impl Worker {
         stop_group(closing, STOP_BUDGET, &self.counters);
         // A stream with no application pid yet may still turn out to be Conch's own when it
         // comes: it waits, from when it was first seen so, for at most `APP_PID_GRACE`.
-        let now = Instant::now();
+        let now = (self.clock)();
         let waited = std::mem::take(&mut self.pending);
         let mut opening = Vec::with_capacity(wanted.len());
         for serial in wanted {
@@ -783,12 +848,28 @@ impl Worker {
             });
             let since = waited.get(&serial).copied().unwrap_or(now);
             if pid_known || now.duration_since(since) >= APP_PID_GRACE {
-                opening.push(serial);
+                opening.push((serial, since));
             } else {
                 self.pending.insert(serial, since);
             }
         }
-        for serial in opening {
+        if let Some(recovering) = &mut self.recovering {
+            let awaited = recovering
+                .awaited
+                .get_or_insert_with(|| self.pending.keys().copied().collect());
+            if awaited
+                .iter()
+                .any(|serial| self.pending.contains_key(serial))
+            {
+                // Nothing is opened yet. Those that are ready keep the time their wait
+                // began, so that they are not made to wait again.
+                self.pending.extend(opening);
+                self.candidates.clear();
+                self.selection = None;
+                return;
+            }
+        }
+        for (serial, _) in opening {
             if stop.load(Ordering::SeqCst) {
                 return;
             }
@@ -807,17 +888,20 @@ impl Worker {
                 }
             }
         }
-        if self.problem.take().is_some() {
+        if self.recovering.take().is_some() {
             log::info!("share audio: capturing again");
         }
     }
 
     /// Nothing can be captured: every capture is closed, and the mix is silence.
     fn fail(&mut self, problem: Report, why: &str) {
-        if self.problem != Some(problem) {
+        if self.recovering.as_ref().map(|r| r.problem) != Some(problem) {
             log::warn!("share audio: nothing is captured: {why}");
         }
-        self.problem = Some(problem);
+        self.recovering = Some(Recovering {
+            problem,
+            awaited: None,
+        });
         self.pending.clear();
         self.candidates.clear();
         self.selection = None;
@@ -872,10 +956,16 @@ impl Worker {
         // While a stream waits for its application pid the count is not final: it is said
         // once that wait is over, within `APP_PID_GRACE` and a look, and at the latest after
         // `MAX_COUNT_HOLD` however many keep coming. A failure clears the wait (`fail`), so
-        // it is never held back.
-        if self.pending.is_empty() {
+        // it is never held back. Nor is the count that ends one: its sound starts with the
+        // next frame.
+        let now = (self.clock)();
+        let after_failure = self
+            .sent
+            .as_ref()
+            .is_some_and(|sent| !matches!(sent.report, Report::Sources(_)));
+        if self.pending.is_empty() || after_failure {
             self.held_since = None;
-        } else if self.held_since.get_or_insert_with(Instant::now).elapsed() < MAX_COUNT_HOLD {
+        } else if now.duration_since(*self.held_since.get_or_insert(now)) < MAX_COUNT_HOLD {
             return;
         }
         self.capture_reasons.clear();
@@ -884,7 +974,8 @@ impl Worker {
                 .iter()
                 .map(|(&serial, capture)| (serial, capture.health().reason())),
         );
-        let report = self.problem.unwrap_or_else(|| {
+        let problem = self.recovering.as_ref().map(|r| r.problem);
+        let report = problem.unwrap_or_else(|| {
             Report::Sources(
                 self.capture_reasons
                     .iter()
@@ -1355,6 +1446,23 @@ mod tests {
         }
     }
 
+    /// What is mixed from now on is silence.
+    fn assert_mixes_only_silence(frames: &mut mpsc::Receiver<StereoFrame>) {
+        // What was mixed before may still be waiting.
+        while frames.try_recv().is_ok() {}
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut silent = 0;
+        while silent < 5 {
+            assert!(Instant::now() < deadline, "no frame was mixed");
+            if let Ok(frame) = frames.try_recv() {
+                assert_eq!(frame, STEREO_SILENCE);
+                silent += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_rejected_format_has_its_own_reason_and_is_not_counted() {
@@ -1408,6 +1516,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_share_capture_is_reopened_only_if_its_application_is_still_playing() {
+        let app = |serial| StreamFacts {
+            application_process_id: Some(9000 + serial as u32),
+            ..other(serial)
+        };
+        let graph = Scripted::default();
+        graph.set(vec![app(2), app(3)]);
+        graph.0.lock().unwrap().capture_health = Some(Health::Ended);
+        let mut run = running_with_graph(graph.clone());
+        let initial = next_reported(&mut run.reports);
+        assert_eq!(initial.report, Report::Sources(0));
+        assert_eq!(initial.streams.unwrap().len(), 2);
+
+        graph.0.lock().unwrap().capture_health = None;
+        graph.set(vec![app(2)]);
+        let after_exit = next_reported(&mut run.reports);
+        assert_eq!(after_exit.report, Report::Sources(0));
+        assert_eq!(
+            after_exit.streams.unwrap()[0].reason,
+            StreamReason::StreamEnded
+        );
+
+        // The next full look retries the remaining capture without another registry change.
+        until_report(&mut run.reports, Report::Sources(1));
+        let state = graph.0.lock().unwrap();
+        assert_eq!(state.graphs, 1);
+        assert_eq!(state.opened, [2, 3, 2].map(CaptureSpec::of_stream));
+        assert_eq!(run.counters.open.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn streams_are_captured_as_they_come_and_go_and_never_the_helpers_own() {
         let own = StreamFacts {
             application_binary: None,
@@ -1441,7 +1580,7 @@ mod tests {
         // Nothing is playing.
         run.graph.set(vec![own]);
         until_report(&mut run.reports, Report::Sources(0));
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
 
         let opened: Vec<u64> = run
             .graph
@@ -1954,12 +2093,12 @@ mod tests {
         // The next registry change reads the tree again.
         run.graph.set(vec![other(2), other(3)]);
         until_report(&mut run.reports, Report::NoProcessTree);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
         run.tree_ok.store(true, Ordering::SeqCst);
         until_report(&mut run.reports, Report::Sources(2));
         run.engine.stop();
         until_report(&mut run.reports, Report::Closed);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
     }
 
     #[test]
@@ -1971,19 +2110,242 @@ mod tests {
         run.graph.0.lock().unwrap().refuse.push(4);
         run.graph.set(vec![other(2), other(3), other(4)]);
         until_report(&mut run.reports, Report::NoPipewire);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
+        assert_mixes_only_silence(&mut run.frames);
         run.graph.0.lock().unwrap().refuse.clear();
         until_report(&mut run.reports, Report::Sources(3));
 
         // The audio system goes, and comes back.
         run.graph.0.lock().unwrap().lost = true;
         until_report(&mut run.reports, Report::NoPipewire);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
+        assert_mixes_only_silence(&mut run.frames);
         run.graph.0.lock().unwrap().lost = false;
         until_report(&mut run.reports, Report::Sources(3));
         assert!(run.graph.0.lock().unwrap().graphs >= 2, "reached afresh");
         run.engine.stop();
         until_report(&mut run.reports, Report::Closed);
+    }
+
+    /// What a driven engine said and mixed, in order.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Out {
+        Said(Report),
+        Sound,
+        Silence,
+    }
+
+    /// An engine with no thread, on a clock that moves to when it asks to be woken.
+    struct Driven {
+        worker: Worker,
+        schedule: Schedule,
+        graph: Scripted,
+        now: Arc<Mutex<Instant>>,
+        start: Instant,
+        frames: mpsc::Receiver<StereoFrame>,
+        reports: mpsc::UnboundedReceiver<Reported>,
+        /// With the milliseconds since the start. A report of a turn comes before its
+        /// frames, as the engine sends it.
+        log: Vec<(u128, Out)>,
+    }
+
+    impl Driven {
+        fn new(target: Target, streams: Vec<StreamFacts>, refuse: &[u64]) -> Self {
+            let graph = Scripted::default();
+            graph.set(streams);
+            graph.0.lock().unwrap().refuse = refuse.to_vec();
+            let opened = graph.clone();
+            let captures = Captures {
+                graph: Arc::new(move |_| Some(Box::new(opened.clone()) as Box<dyn Graph>)),
+                tree: Arc::new(tree),
+                own_pid: Some(OWN),
+            };
+            let (frames_tx, frames) = mpsc::channel(FRAME_QUEUE);
+            let (reports_tx, reports) = mpsc::unbounded_channel();
+            let mut worker = Worker::new(
+                &captures,
+                "Conch".to_owned(),
+                Selector::new(target, "Conch"),
+                7,
+                frames_tx,
+                reports_tx,
+                Arc::default(),
+            );
+            let start = Instant::now();
+            let now = Arc::new(Mutex::new(start));
+            let read = Arc::clone(&now);
+            worker.clock = Box::new(move || *read.lock().unwrap());
+            Self {
+                worker,
+                schedule: Schedule::new(start),
+                graph,
+                now,
+                start,
+                frames,
+                reports,
+                log: Vec::new(),
+            }
+        }
+
+        fn at(&self) -> u128 {
+            self.now
+                .lock()
+                .unwrap()
+                .duration_since(self.start)
+                .as_millis()
+        }
+
+        fn turn(&mut self) {
+            let wake = self
+                .worker
+                .turn(&mut self.schedule, &AtomicBool::new(false));
+            let at = self.at();
+            while let Ok(reported) = self.reports.try_recv() {
+                self.log.push((at, Out::Said(reported.report)));
+            }
+            while let Ok(frame) = self.frames.try_recv() {
+                let out = if frame == STEREO_SILENCE {
+                    Out::Silence
+                } else {
+                    Out::Sound
+                };
+                self.log.push((at, out));
+            }
+            let mut now = self.now.lock().unwrap();
+            *now = wake.max(*now + Duration::from_millis(1));
+        }
+
+        fn run_for(&mut self, time: Duration) {
+            let until = self.at() + time.as_millis();
+            while self.at() < until {
+                self.turn();
+            }
+        }
+
+        /// Runs until the failure has been said, and gives where the log then ends.
+        fn until_failed(&mut self) -> usize {
+            while !self
+                .log
+                .iter()
+                .any(|(_, out)| *out == Out::Said(Report::NoPipewire))
+            {
+                assert!(self.at() < 10_000, "no failure: {:?}", self.log);
+                self.turn();
+            }
+            self.log.len()
+        }
+
+        fn tries(&self, serial: u64) -> usize {
+            let state = self.graph.0.lock().unwrap();
+            state.opened.iter().filter(|s| s.serial == serial).count()
+        }
+
+        /// Sound is back within a retry, a wait and a look of `began`; `count` is said no
+        /// later than the first of it, and nothing else is said.
+        fn assert_sound_returns(&self, from: usize, began: u128, count: usize) {
+            let log = &self.log[from..];
+            let sound = log
+                .iter()
+                .position(|(_, out)| *out == Out::Sound)
+                .unwrap_or_else(|| panic!("no sound came back: {log:?}"));
+            let said: Vec<Out> = log[..sound]
+                .iter()
+                .map(|&(_, out)| out)
+                .filter(|out| matches!(out, Out::Said(_)))
+                .collect();
+            assert_eq!(said, [Out::Said(Report::Sources(count))], "{log:?}");
+            let bound = (RETRY_EVERY + APP_PID_GRACE + LOOK_EVERY).as_millis();
+            let took = log[sound].0 - began;
+            assert!(took <= bound, "sound took {took} ms, more than {bound}");
+        }
+    }
+
+    /// One stream with its pid and one without, which is refused.
+    fn known_and_refused() -> Driven {
+        Driven::new(Target::System, vec![app(2, "mpv", 5000), other(4)], &[4])
+    }
+
+    /// Issue #3603: a try after a failure opened the streams that had a pid while others
+    /// still waited, and they were heard until one of those was refused.
+    #[test]
+    fn a_try_that_fails_lets_no_sound_through_and_says_nothing_new() {
+        let mut run = known_and_refused();
+        let failed = run.until_failed();
+        run.run_for(RETRY_EVERY * 5);
+        assert!(run.tries(4) >= 4, "tried {} times", run.tries(4));
+        for &(at, out) in &run.log[failed..] {
+            assert_eq!(out, Out::Silence, "at {at} ms");
+        }
+    }
+
+    #[test]
+    fn when_a_refusal_ends_the_count_is_said_before_any_sound() {
+        let mut run = known_and_refused();
+        let failed = run.until_failed();
+        run.run_for(RETRY_EVERY * 2);
+        run.graph.0.lock().unwrap().refuse.clear();
+        let cleared = run.at();
+        run.run_for(RETRY_EVERY * 2);
+        run.assert_sound_returns(failed, cleared, 2);
+    }
+
+    #[test]
+    fn with_no_failure_a_stream_that_waits_does_not_silence_the_others() {
+        let playing = vec![app(2, "mpv", 5000), app(3, "vlc", 5100)];
+        let mut run = Driven::new(Target::System, playing.clone(), &[]);
+        run.run_for(RETRY_EVERY);
+        run.graph.set([playing, vec![other(4)]].concat());
+        let added = run.log.len();
+        run.run_for(APP_PID_GRACE * 3);
+        assert_eq!(run.tries(4), 1);
+        let after: Vec<Out> = run.log[added..].iter().map(|&(_, out)| out).collect();
+        assert!(!after.contains(&Out::Silence), "{after:?}");
+        assert!(after.contains(&Out::Said(Report::Sources(3))), "{after:?}");
+    }
+
+    #[test]
+    fn streams_that_keep_coming_without_a_pid_do_not_keep_a_recovery_silent() {
+        let mut run = known_and_refused();
+        let failed = run.until_failed();
+        run.graph.0.lock().unwrap().refuse.clear();
+        let cleared = run.at();
+        // A new stream with no pid every 40 ms, each gone before its own wait ends.
+        for serial in 100..160 {
+            run.graph
+                .set(vec![app(2, "mpv", 5000), other(4), other(serial)]);
+            run.run_for(Duration::from_millis(40));
+        }
+        run.assert_sound_returns(failed, cleared, 2);
+    }
+
+    /// A change of target in a try's wait brings other streams: all are waited for, and
+    /// no stream is made to wait again for being ready before another.
+    #[test]
+    fn a_change_of_target_while_a_try_waits_begins_the_wait_again() {
+        let pidless = StreamFacts {
+            application_process_id: None,
+            ..app(2, "mpv", 5000)
+        };
+        let streams = vec![pidless, app(3, "vlc", 5100), other(4)];
+        let mut run = Driven::new(Target::App("mpv".into()), streams, &[2]);
+        let failed = run.until_failed();
+        run.graph.0.lock().unwrap().refuse = vec![4];
+        // Into the retry's wait.
+        run.run_for(RETRY_EVERY + LOOK_EVERY);
+        assert_eq!(run.tries(2), 1, "the try is still waiting");
+        run.worker.obey(
+            Command::Retarget(Target::System, KeptDecision::default()),
+            &mut run.schedule,
+        );
+        run.run_for(RETRY_EVERY * 2);
+        assert!(run.tries(4) >= 1, "the new target was never tried");
+        for &(at, out) in &run.log[failed..] {
+            assert_eq!(out, Out::Silence, "at {at} ms");
+        }
+        run.graph.0.lock().unwrap().refuse.clear();
+        let cleared = run.at();
+        run.run_for(RETRY_EVERY * 2);
+        run.assert_sound_returns(failed, cleared, 3);
     }
 
     #[test]
@@ -1994,7 +2356,7 @@ mod tests {
         until_report(&mut run.reports, Report::Sources(1));
         drop(run.engine);
         until_report(&mut run.reports, Report::Closed);
-        assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
+        wait_for_captures_to_close(&run.counters);
     }
 
     const CLOSE_WATCHDOG: Duration = Duration::from_secs(5);
@@ -2029,13 +2391,12 @@ mod tests {
     }
 
     fn wait_for_captures_to_close(counters: &ShareCounters) {
-        // Closing::drop updates `open` after stop() returns, so wait for it (#1942).
+        // Closing::drop updates `open` after stop() returns, so wait for it (#1942). A
+        // report does not mean that it has: a close that outlasts STOP_BUDGET ends after
+        // it, and a retry that fails opens and closes captures again (#3602).
         let deadline = Instant::now() + CLOSE_WATCHDOG;
         while counters.open.load(Ordering::SeqCst) != 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the released captures should close"
-            );
+            assert!(Instant::now() < deadline, "every capture should close");
             std::thread::sleep(Duration::from_millis(5));
         }
     }

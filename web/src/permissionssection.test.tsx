@@ -1371,7 +1371,7 @@ describe('the permissions page', () => {
       const socket = await events();
       live = answer(2, defaults, cap({ default: 10, effective: 5, ceiling: 5 }));
       socket.send(changed);
-      expect(await within(region).findByText(/Your choice of Group server was dropped/)).toBeDefined();
+      expect(await within(region).findByText(/your choice of Group server was dropped/)).toBeDefined();
       expect(button(region, 'Group').getAttribute('aria-pressed')).toBe('false');
       expect(puts(calls)).toHaveLength(0);
     });
@@ -1393,7 +1393,7 @@ describe('the permissions page', () => {
         if (step === 'save') await save(region);
         expect(await within(region).findByText('The permissions changed since this page read them. Nothing was saved. They have been read again.')).toBeDefined();
         expect(region.textContent).not.toContain('save again');
-        expect(within(region).getByText(/Your choice of Group server was dropped/)).toBeDefined();
+        expect(within(region).getByText(/your choice of Group server was dropped/)).toBeDefined();
         expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
         expect(dryRuns(calls)).toHaveLength(1);
         expect(puts(calls)).toHaveLength(step === 'save' ? 1 : 0);
@@ -1697,6 +1697,81 @@ describe('the permissions page', () => {
     expect(within(allowance).getByText('Enter a whole number, 0 or more.')).toBeDefined();
     await settledHere();
     expect(dryRuns(calls)).toHaveLength(0);
+  });
+
+  describe('member profile choices', () => {
+    const button = (region: HTMLElement, name: string) => within(region).getByRole<HTMLButtonElement>('button', { name: `Use ${name} profile` });
+    const description = (control: HTMLButtonElement) => document.getElementById(control.getAttribute('aria-describedby') ?? '');
+    const capped = (ceiling: number): PermissionLimitV1[] => [{ limit: 'channels_per_member', default: 10, effective: ceiling, ceiling }];
+
+    it.each([['Community', 10, 5], ['Workplace', 25, 10]] as const)('explains the host ceiling on the %s button before a dry run', async (name, value, ceiling) => {
+      const calls = serve(owner, { 'GET /v1/permissions': () => json(community(2, { profile: 'custom', limits: capped(ceiling) })) });
+      const region = await open(ownerToken);
+      const control = button(region, name);
+      expect(control.disabled).toBe(true);
+      expect(description(control)?.textContent).toContain(`Channels one member creates in all would be set to ${String(value)}, but the host allows at most ${String(ceiling)}. Ask the host to raise the ceiling to at least ${String(value)} first.`);
+      expect(button(region, 'Private').disabled).toBe(false);
+      fireEvent.click(control);
+      await settledHere();
+      expect(dryRuns(calls)).toHaveLength(0);
+    });
+
+    it('uses the preset wording for a required operator cell and a new grant the writer lacks', async () => {
+      const doc = community(2, { profile: 'custom', editable: ['member'] });
+      const rows = doc.rows.map((row) => row.permission === 'use_camera' ? { ...row, member: false, operator: false } : row);
+      const who = { ...settingsOperator, permissions: settingsOperator.permissions?.filter((p) => p !== 'create_private_channels') ?? [] };
+      serve(who, { 'GET /v1/permissions': () => json({ ...doc, rows }) });
+      const region = await open(operatorToken);
+      const workplace = button(region, 'Workplace');
+      expect(workplace.disabled).toBe(true);
+      expect(description(workplace)?.textContent).toContain('Ask an owner to turn on “Use a camera” in the Operators column first.');
+      expect(description(workplace)?.textContent).toContain('You do not hold “Create private channels” yourself, so you cannot give it to others.');
+      expect(description(button(region, 'Community'))?.textContent).not.toContain('Create private channels');
+    });
+
+    it.each([
+      ['disappears', { profiles: profiles.filter((p) => p.profile !== 'workplace') }],
+      ['exceeds the new ceiling', { limits: capped(10) }],
+    ] as const)('announces a choice that %s after a stale dry run', async (_state, fresh) => {
+      let live = community(2);
+      const calls = serve(owner, {
+        'GET /v1/permissions': () => json(live),
+        'PUT /v1/permissions?dry_run=1': () => {
+          live = community(3, fresh);
+          return refusal(409, 'permissions_stale');
+        },
+      });
+      const region = await open(ownerToken);
+      fireEvent.click(button(region, 'Workplace'));
+      expect(await within(region).findByText('Since you read them: your choice of the Workplace profile was dropped because it can no longer be applied.')).toBeDefined();
+      expect(within(region).getByText('The permissions changed since this page read them. Nothing was saved. They have been read again.')).toBeDefined();
+      expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+      expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Discard changes' }).disabled).toBe(true);
+      expect(dryRuns(calls)).toHaveLength(1);
+      expect(puts(calls)).toHaveLength(0);
+    });
+
+    it('drops the profile when the document takes away member edits before whoami refreshes', async () => {
+      let live = community(2, { editable: ['member'] });
+      const calls = serve({ ...settingsOperator, permissions: [...(settingsOperator.permissions ?? []), 'use_camera'] }, {
+        'GET /v1/permissions': () => json(live),
+        'PUT /v1/permissions?dry_run=1': () => dryAnswer(live),
+        'PUT /v1/permissions': () => {
+          live = community(3, { editable: [] });
+          return refusal(409, 'permissions_stale');
+        },
+      });
+      const region = await open(operatorToken);
+      fireEvent.click(button(region, 'Workplace'));
+      await save(region);
+      expect(await within(region).findByText(/your choice of the Workplace profile was dropped/)).toBeDefined();
+      expect(within(region).getByText('The permissions changed since this page read them. Nothing was saved. They have been read again.')).toBeDefined();
+      expect(within(region).queryByRole('group', { name: 'Member profiles' })).toBeNull();
+      expect(within(region).queryByRole('region', { name: 'What this changes' })).toBeNull();
+      expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Discard changes' }).disabled).toBe(true);
+      expect(dryRuns(calls)).toHaveLength(1);
+      expect(puts(calls)).toHaveLength(1);
+    });
   });
 
   it('chooses a profile through the dry run and says what it changes', async () => {

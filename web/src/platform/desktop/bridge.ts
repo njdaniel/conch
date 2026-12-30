@@ -506,7 +506,7 @@ export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' 
 // The helper's confirmed state, from its negotiated voice control version: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
-  readonly version: 1 | 2 | 3 | 4 | 5;
+  readonly version: 1 | 2 | 3 | 4 | 5 | 6;
   readonly phase: VoiceControlPhase;
   readonly participantSid?: string;
   readonly reason?: VoiceControlReason;
@@ -535,7 +535,7 @@ export interface NativeShareAudio {
   readonly sources: number;
   // Display labels and decisions for the current Linux share with sound.
   readonly streams?: readonly VoiceControlShareAudioStreamV3[];
-  // A v5 helper's word on what the sound is while it is on (issue #2557):
+  // A v5 or later helper's word on what the sound is while it is on (issue #2557):
   // one application ('app', named by app), everything but the call
   // ('system'), or nothing because the picked window matched no application
   // ('no_match') or more than one ('ambiguous'). apps lists the applications
@@ -574,6 +574,8 @@ export interface ShareSoundView {
   readonly unavailable?: ShareSoundReason;
 }
 
+export type VoiceKeyAction = 'talk' | 'mute';
+
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
@@ -593,6 +595,10 @@ export interface NativeVoiceView {
   readonly detail?: string;
   readonly retryable: boolean;
   readonly helper?: NativeVoiceHelper;
+  // Linux channel voice. Bindings saved in the app since the session's snapshot.
+  readonly keyBindings?: {
+    readonly pending: readonly VoiceKeyAction[];
+  };
   // Set while main's mute at a screen lock (issue #1588) is still in force:
   // the strip says "You were muted when your screen locked".
   readonly mutedByLock?: true;
@@ -720,16 +726,28 @@ export type PrivateCallIntent = { readonly permit: string } & (
 
 export type PrivateCallResult = { readonly ok: boolean };
 
+// How loud this person hears another in voice: percent is 0 (silence) to 100
+// (as sent), a whole number (issue #3576).
+export interface VoicePersonVolume {
+  readonly principal: number;
+  readonly percent: number;
+}
+
 export interface DesktopVoiceBridge {
   privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;
   voiceState(): Promise<NativeVoiceView>;
   voiceJoin(request: { readonly channel: ChannelName; readonly muted: boolean; readonly deafened: boolean }): Promise<NativeVoiceView>;
   voiceLeave(): Promise<NativeVoiceView>;
   voiceRetry(): Promise<NativeVoiceView>;
+  voiceRejoin?(generation: number): Promise<NativeVoiceView>;
   voiceSetMute(muted: boolean): Promise<VoiceCommandResult>;
   voiceSetDeafen(deafened: boolean): Promise<VoiceCommandResult>;
   voiceSetDevices(devices: { readonly input?: string; readonly output?: string }): Promise<VoiceCommandResult>;
   voiceSetTalkMode(mode: VoiceControlTalkMode, save?: true): Promise<VoiceTalkModeResult>;
+  // How loud every person is played, all of them at once: whoever is not named
+  // is played as sent. Main holds it for the running helper and for the next
+  // start, retry or rejoin, and answers once it has it. Not in an older app.
+  voiceSetVolumes?(volumes: readonly VoicePersonVolume[]): Promise<void>;
   voiceDevices(): Promise<NativeVoiceDevicesResult>;
   // A fixed diagnostic from the renderer's voice or share code.
   reportVoiceDiagnostic(diagnostic: VoiceDiagnostic): Promise<void>;
