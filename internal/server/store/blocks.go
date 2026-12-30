@@ -152,7 +152,7 @@ func (s *Store) PutBlock(ctx context.Context, ownerID, blockedID int64, seeAll b
 // was there. Removing a block that does not exist, of anyone or of no one, is
 // not an error: the answer is the same either way.
 func (s *Store) DeleteBlock(ctx context.Context, ownerID, blockedID int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM blocks WHERE owner_id = ? AND blocked_id = ?`, ownerID, blockedID)
+	res, err := s.execWrite(ctx, `DELETE FROM blocks WHERE owner_id = ? AND blocked_id = ?`, ownerID, blockedID)
 	if err != nil {
 		return false, fmt.Errorf("store: delete block: %w", err)
 	}

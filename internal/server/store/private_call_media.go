@@ -204,7 +204,7 @@ func (s *Store) PrivateCallMediaHolders(ctx context.Context, id string) (map[int
 }
 
 func (s *Store) MarkPrivateCallMediaDeleted(ctx context.Context, name string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE call_rooms SET delete_pending = 0 WHERE name = ? AND retired = 1`, name)
+	_, err := s.execWrite(ctx, `UPDATE call_rooms SET delete_pending = 0 WHERE name = ? AND retired = 1`, name)
 	return err
 }
 
