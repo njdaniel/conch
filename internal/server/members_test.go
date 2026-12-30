@@ -749,6 +749,14 @@ func TestRemovalRacesBroadcast(t *testing.T) {
 		postRemoval := map[int64]bool{}
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
+		// The posters end before the round does, also when the removal fails
+		// and Fatalf leaves the test: a poster still running then meets the
+		// store as it closes, and its 500 reads like a second fault (#3629).
+		halt := sync.OnceFunc(func() {
+			close(stop)
+			wg.Wait()
+		})
+		defer halt()
 		for i := 0; i < 3; i++ {
 			wg.Add(1)
 			go func() {
@@ -780,8 +788,7 @@ func TestRemovalRacesBroadcast(t *testing.T) {
 		}
 		removed.Store(true)
 		time.Sleep(30 * time.Millisecond)
-		close(stop)
-		wg.Wait()
+		halt()
 
 		if err := reader.waitClosed(t); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 			t.Errorf("close = %v, want policy violation", err)

@@ -70,7 +70,7 @@ func storeAtVersion(t *testing.T, path string, v int) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1), writeTurn: newWriteTurn(), writeTurnWait: writeTurnWait}
 	advanceStore(t, s, v)
 	return s
 }
