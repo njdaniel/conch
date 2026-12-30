@@ -709,8 +709,9 @@ func checkManageTarget(target Principal) error {
 // AddChannelMember makes principalID a member of channelID, with the right
 // to decide the channel's approvals. addedBy is recorded in added_by (0 when
 // unknown). It is idempotent: adding an existing member returns added=false
-// and writes nothing, including no audit event. It returns ErrNotFound for an
-// unknown channel and ErrPrincipalNotFound for an unknown principal.
+// and writes nothing, including no audit event, except that an agent which
+// joined a temporary room itself, invite-only since, is added by it
+// (addSelfJoinedAgentTx). It returns ErrNotFound for an unknown channel and ErrPrincipalNotFound for an unknown principal.
 func (s *Store) AddChannelMember(ctx context.Context, actor string, channelID, principalID, addedBy int64) (added bool, err error) {
 	return s.putChannelMember(ctx, actor, 0, channelID, principalID, addedBy, nil, nil, false)
 }
@@ -899,7 +900,14 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		if err != nil {
 			return fmt.Errorf("store: add member %d to channel %d: %w", principalID, channelID, err)
 		}
-		if n == 0 {
+		// An agent that joined the room itself is added now all the same.
+		taken := false
+		if n == 0 && inRoom {
+			if taken, err = addSelfJoinedAgentTx(ctx, tx, channelID, principalID, addedBy, via); err != nil {
+				return err
+			}
+		}
+		if n == 0 && !taken {
 			if canDecide != nil {
 				if _, err := setCanDecideTx(ctx, tx, actor, channelID, principalID, *canDecide, now); err != nil {
 					return err

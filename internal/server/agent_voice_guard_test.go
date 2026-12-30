@@ -20,7 +20,7 @@ var agentVoiceWrites = regexp.MustCompile(`(?is)` + strings.Join([]string{
 	`UPDATE\s+principals\s+SET\b.*\b(voice_allowed|role|owner|disabled_at|hidden_at|auth_generation|kind)\s*=`,
 	`(UPDATE|INTO|FROM)\s+role_permissions\s*(SET|\(|WHERE\s+role\s*=\s*\?\s*$)`,
 	`DELETE\s+FROM\s+(principals|channel_members|agent_manifests|agent_sponsors|credentials)\b`,
-	`UPDATE\s+channel_members\s+SET\b.*\bvia\s*=`,
+	`UPDATE\s+channel_members\s+SET\b.*\b(via|added_by)\s*=`,
 	`INTO\s+channel_bans\b`,
 	`INTO\s+channel_voice_mutes\b`,
 	`(UPDATE|INTO)\s+agent_manifests\b`,
@@ -66,11 +66,13 @@ var agentVoiceHooks = map[string]string{ // #nosec G101 -- names of functions, n
 
 	// Who may enter a room: an agent that joined a member-visible one itself
 	// has no voice in it once it is invite-only (issue #3249).
-	"switchRoomAccessTx":  "+roomAccessSwitched",
-	"ChannelSettings":     "- it refuses a room, and an ordinary channel's visibility says nothing of voice",
-	"setDefaultChannelTx": "- it refuses a room, and only makes a channel public",
-	"createChannel":       "- a new channel: nobody is in its voice",
-	"CreateChannelV1":     "- a new channel: nobody is in its voice",
+	"switchRoomAccessTx": "+roomAccessSwitched",
+	// Its row then names somebody else as who added it, never the agent.
+	"addSelfJoinedAgentTx": "- it makes an agent that joined a room itself an added one, which only gives voice (issue #3662)",
+	"ChannelSettings":      "- it refuses a room, and an ordinary channel's visibility says nothing of voice",
+	"setDefaultChannelTx":  "- it refuses a room, and only makes a channel public",
+	"createChannel":        "- a new channel: nobody is in its voice",
+	"CreateChannelV1":      "- a new channel: nobody is in its voice",
 
 	// The manifest, written directly or by the apply of a scope request.
 	"writeManifestTx": "+afterManifestWrite",
