@@ -544,7 +544,7 @@ CI=1 make web-e2e
 
 ## 12. Mute a person in voice for everyone (#2631)
 
-**Status:** Accepted by Nick, 2026-12-29 (§12.7). The server's part is built (#3607, §12.8); the browser's part of §12.5 is #3565. The code was read at `2cf7303c`, with the unmerged branches of #3391, #3234 and #3242.
+**Status:** Accepted by Nick, 2026-12-29 (§12.7). The server's part is built (#3607, §12.8); the browser's part of §12.5 is #3565, and the buttons, marks and words are built in the browser and the desktop app (#3609, §12.9). The code was read at `2cf7303c`, with the unmerged branches of #3391, #3234 and #3242.
 
 A moderator presses **Mute for everyone** on a person in a voice channel. LiveKit then refuses that person's microphone, so nobody hears it, whatever their app does. They stay in the room and still hear everyone. The mute is for one channel. It lasts until somebody lifts it, across leaving, reconnecting and new tokens.
 
@@ -647,3 +647,13 @@ Nick said yes to all four on 2026-12-29.
 - **After a lift** the route gives the microphone to nobody who has no right to be in the room. The passes decide about them.
 - **Agents.** Muted like people: `can_listen` is untouched and `voice_talk` gives no microphone while the mute stands. The room isn't rotated for them either, unlike after a lost right (#3243, #3573): a mute takes no right away. So an agent that keeps an old token can be heard in the same bursts as a person's modified app.
 - **Presence.** Version 3 shows `server_muted`; versions 1 and 2 show such a person as not transmitting.
+
+### 12.9 As built in the apps (#3609)
+
+`web/src/voice/serverMute.ts` has the words and the states, for the browser and the desktop app alike. What §12.5 leaves open:
+
+- **Where the state comes from.** Version 3 of the presence says who in voice is muted. Only `GET …/voice/mutes` knows somebody who isn't in voice. The app reads it, for whoever is offered the button, when the channel opens and when a person's menu opens. It never polls. A change made here and each presence frame keep it current between.
+- **An older server** answers that read with a 404 without a code. The app then offers no button and doesn't ask again. Presence without `server_muted` shows no mark.
+- **Two sources for the muted person.** LiveKit takes the microphone and presence says why, in either order. The line stays until both say it is over. "You can talk again." stands for a few seconds, or until they talk.
+- **Someone who may not be muted in a temporary room.** The app can't tell that a member is an owner or holds `manage_channels`. It offers the button and shows the server's refusal.
+- **The mark** is a filled shield. In the member list only those who may mute see it, since only they get the list.

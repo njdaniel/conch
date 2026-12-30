@@ -256,6 +256,8 @@ describe('who is in voice', () => {
     onVolume: null,
     onMute: null,
     moderate: null,
+    serverMuted: new Set(),
+    liftsOwn: false,
   }), [channel, speakers]);
 
   it('names the people under the channel, in the order the server lists them, as text outside the channel button', () => {
@@ -397,6 +399,8 @@ describe('an occupant row\'s menu', () => {
     onVolume: null,
     onMute: null,
     moderate: null,
+    serverMuted: new Set(),
+    liftsOwn: false,
     ...over,
   });
   // People null is occupancy with nothing for the channel.

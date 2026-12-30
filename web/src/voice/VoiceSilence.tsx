@@ -1,4 +1,5 @@
 import { Glyph } from '../Icons';
+import { mutedByModeratorTitle } from './serverMute';
 
 export type Silence = 'muted' | 'deafened';
 
@@ -16,6 +17,17 @@ export function VoiceSilence({ silence, decorative = false }: { readonly silence
   return (
     <span className={`voice-silence ${silence}`} {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label, title: label })}>
       <Glyph name={silence === 'deafened' ? 'headphonesOff' : 'micOff'} />
+    </span>
+  );
+}
+
+// ServerMuted is a moderator's mute for everyone (issue #3609): a shield, in a
+// square badge, where somebody's own mute is a crossed microphone in a round
+// one, so the two differ by more than colour.
+export function ServerMuted({ decorative = false }: { readonly decorative?: boolean }) {
+  return (
+    <span className="voice-silence server-muted" {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': mutedByModeratorTitle })} title={mutedByModeratorTitle}>
+      <Glyph name="shieldMic" />
     </span>
   );
 }

@@ -7,8 +7,8 @@
 //
 // What it asserts: with the camera allowed and the microphone not, her tone
 // ends at bob, her camera's frames go on arriving, LiveKit lists her camera
-// alone, her page is listen only and never says it is sending, and nothing on
-// it holds the microphone any more. Given back, LiveKit has her microphone,
+// alone, her page says a moderator muted her and never that it is sending, and
+// nothing on it holds the microphone any more. Given back, LiveKit has her microphone,
 // muted: the key she held throughout sends nothing, and a fresh press is
 // heard, with no new join. A permission that only concerns a share does not
 // break into her speech.
@@ -156,7 +156,7 @@ test.describe('the microphone\'s permission during a call', () => {
       // microphone taken in LiveKit alone on its next pass.
       const mute = `/v1/channels/${vw.channel}/voice/participants/${String(vw.alice.id)}/mute`;
       expect((await vw.api(vw.operator, 'PUT', mute)).status).toBe(204);
-      await expect(voice).toContainText(/listen only/i, { timeout: 5_000 });
+      await expect(indicator).toHaveText("Muted by a moderator. Others can't hear you.", { timeout: 5_000 });
       await expect.poll(() => heard(), { timeout: 15_000 }).toBe(false);
       expect(await heard(1500), 'her tone after it ended').toBe(false);
       await expect.poll(sources).toEqual(['CAMERA']);
@@ -165,12 +165,12 @@ test.describe('the microphone\'s permission during a call', () => {
       // A new press neither sends nor says so.
       await alice.page.keyboard.up('Backquote');
       await alice.page.keyboard.down('Backquote');
-      expect(await heard(1500), 'her tone on a press while listen only').toBe(false);
-      expect((await said(alice.page)).filter((t) => sendingText.test(t)), 'said to be sending while listen only').toEqual([]);
+      expect(await heard(1500), 'her tone on a press while muted').toBe(false);
+      expect((await said(alice.page)).filter((t) => sendingText.test(t)), 'said to be sending while muted').toEqual([]);
 
       // Given back, the key still held: published, and silent.
       expect((await vw.api(vw.operator, 'DELETE', mute)).status).toBe(204);
-      await expect(voice).not.toContainText(/listen only/i, { timeout: 15_000 });
+      await expect(indicator).toHaveText('You can talk again.', { timeout: 15_000 });
       await expect.poll(sources).toEqual(['CAMERA', 'MICROPHONE']);
       expect(await heard(1500), 'her tone on the key held through both').toBe(false);
       await expect(indicator).not.toHaveText(sendingText);

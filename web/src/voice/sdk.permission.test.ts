@@ -446,6 +446,58 @@ describe('the permission given back', () => {
     expect(t.sessions).toEqual(['general']);
   });
 
+  // Issue #3609: presence says a moderator's mute a moment after LiveKit does,
+  // or before it, and its end likewise.
+  it('opens nothing while presence still says a moderator muted them, and after it only on a fresh press', async () => {
+    const t = make();
+    await join(t);
+    t.client.setServerMuted(true);
+    await t.press();
+    expect(t.client.snapshot()).toMatchObject({ talking: false, transmitting: false });
+    expect(heard()).toBe(false);
+    await permit([camera]);
+    await permit([camera, microphone]);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    await t.release();
+    await t.press();
+    expect(t.reports).toEqual([]);
+    t.client.setServerMuted(false);
+    await settle();
+    expect(heard()).toBe(false);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+
+  it('waits, with the open microphone, for a pause once presence says the mute is over', async () => {
+    const t = make({ mode: 'open' });
+    await join(t);
+    await t.speak(0.8, 100);
+    expect(heard()).toBe(true);
+    t.client.setServerMuted(true);
+    await settle();
+    expect(heard()).toBe(false);
+    await t.speak(0.8, 1000);
+    t.client.setServerMuted(false);
+    await t.speak(0.8, 1000);
+    expect(heard()).toBe(false);
+    await t.speak(0, defaultHang + 50);
+    await t.speak(0.8, 50);
+    expect(heard()).toBe(true);
+  });
+
+  it('lets somebody a moderator muted turn a camera on, which listen only does not', async () => {
+    const t = make();
+    await join(t);
+    await permit([]);
+    await t.client.startCamera();
+    expect(t.client.snapshot().camera.kind).toBe('off');
+    t.client.setServerMuted(true);
+    await t.client.startCamera();
+    await settle();
+    expect(t.client.snapshot().camera.kind).not.toBe('off');
+  });
+
   it('waits, with the open microphone, for a pause and new speech', async () => {
     const t = make({ mode: 'open' });
     await join(t);
