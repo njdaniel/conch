@@ -55,7 +55,7 @@ func TestAdminPermissionsProfile(t *testing.T) {
 				"It turns off for members: make_member_links.\n", "chose the workplace profile (revision 2)\n"},
 			wantOutNot: []string{"see_member_directory", "Members won't see"}},
 		{name: "show the label", who: "owner", args: []string{"permissions", "show"},
-			wantOutHas: []string{"profile: workplace\n", "channels_per_member    25   10       25         -\n"}},
+			wantOutHas: []string{"profile: workplace\n", "channels_per_member                25   10       25         -\n"}},
 		{name: "workplace again", who: "owner", args: []string{"permissions", "profile", "workplace"},
 			wantOut: "the server already has the workplace profile; nothing to change\n"},
 		{name: "an edit to a member cell", who: "owner", args: []string{"permissions", "set", "--members", "off", "use_camera"},

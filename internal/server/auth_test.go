@@ -174,6 +174,7 @@ var routePermissions = map[string]schema.Permission{
 	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": schema.PermManageChannels,
 	"PUT /v1/join/settings":                                           schema.PermChangeServerSettings,
 	"PUT /v1/dms/settings":                                            schema.PermChangeServerSettings,
+	"PUT /v1/temporary-rooms/settings":                                schema.PermChangeServerSettings,
 	"PUT /v1/translation/settings":                                    schema.PermChangeServerSettings,
 	"PUT /v1/permissions":                                             schema.PermChangeServerSettings,
 	"GET /v1/audit":                                                   schema.PermReadAuditLog,
@@ -367,6 +368,7 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"GET /v1/principals/{id}/passkeys":                                {refusedByClass, "forbidden"},
 	"DELETE /v1/sign-in-links/{id}":                                   {refusedByClass, "forbidden"},
 	"GET /v1/dms/settings":                                            {refusedByClass, "forbidden"},
+	"GET /v1/temporary-rooms/settings":                                {refusedByClass, "forbidden"},
 	"GET /v1/guests":                                                  {refusedByClass, "forbidden"},
 	"GET /v1/invites/settings":                                        {refusedByClass, "forbidden"},
 	"GET /v1/invites/{id}/principals":                                 {refusedByClass, "forbidden"},
@@ -383,6 +385,7 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"POST /v1/principals/{id}/sign-in-links":                          {refusedByClass, "forbidden"},
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":    {refusedByClass, "forbidden"},
 	"PUT /v1/dms/settings":                                            {refusedByClass, "forbidden"},
+	"PUT /v1/temporary-rooms/settings":                                {refusedByClass, "forbidden"},
 	"PUT /v1/password/recovery/instructions":                          {refusedByClass, "forbidden"},
 	"PUT /v1/permissions/setup":                                       {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/dm-permission":                           {refusedByClass, "forbidden"},
@@ -683,7 +686,9 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v1/dms/preferences":                          {classAuth, "/v1/dms/preferences", "", 200},
 	"PUT /v1/dms/preferences":                          {classAuth, "/v1/dms/preferences", `{"accept":"everyone"}`, 200},
 	"GET /v1/dms/settings":                             {classOp, "/v1/dms/settings", "", 200},
+	"GET /v1/temporary-rooms/settings":                 {classOp, "/v1/temporary-rooms/settings", "", 200},
 	"PUT /v1/dms/settings":                             {classPerm, "/v1/dms/settings", `{"dms_enabled":true}`, 200},
+	"PUT /v1/temporary-rooms/settings":                 {classPerm, "/v1/temporary-rooms/settings", `{"grace_seconds":60}`, 200},
 	"GET /v1/dms/snapshot":                             {classAuth, "/v1/dms/snapshot", "", 200},
 	"GET /v1/dms/{conversation}":                       {classAuth, "/v1/dms/1", "", 404},
 	"GET /v1/dms/{conversation}/changes":               {classAuth, "/v1/dms/1/changes", "", 404},
@@ -1520,6 +1525,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				}
 				if exp.class == classPerm && strings.Contains(rt.pattern, " /v1/password/recovery/") {
 					want = http.StatusUnauthorized // recovery queue and settings require a caller
+				}
+				if strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/settings") {
+					want = http.StatusUnauthorized // like whoami: no operator to read or change them (issue #3233)
 				}
 				if isGuestPolicyRoute(rt.pattern) {
 					want = http.StatusForbidden // accounts_require_auth: no guest exists, nor anyone to admit one (design §7.4)

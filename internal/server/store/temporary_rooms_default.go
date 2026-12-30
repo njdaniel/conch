@@ -32,7 +32,7 @@ const temporaryRoomsVoiceMigration = 92
 // The permission's name is written out, not read from the schema: a
 // migration keeps the meaning it had when it shipped, and storing a cell is
 // not a check of it (TestEveryPermissionIsChecked keeps the permission in
-// notYetGated until #3233 gates its route).
+// notYetGated until #3234 gates its route).
 func pinTemporaryRoomsWithVoice(ctx context.Context, tx *sql.Tx) error {
 	const temporaryRooms = "create_temporary_rooms"
 	now := credentialNow().Truncate(time.Millisecond).UnixMilli()

@@ -40,7 +40,7 @@ func TestAdminPermissionsDryRun(t *testing.T) {
 			wantErr: "(permission: change_server_settings)"},
 		{name: "nothing was written", who: "owner", args: []string{"permissions", "show"},
 			wantOutHas: []string{"revision: 1\n", "use_camera               on       on", "profile: none stored yet\n",
-				"channels_per_day       -    10       10         10"}},
+				"channels_per_day                   -    10       10         10"}},
 		{name: "the voice brake", who: "owner", args: []string{"principal", "voice", "--dry-run", member, "off"},
 			wantOutHas: []string{"mallory would lose voice\n", "mallory would lose screen share\n", "dry run: nothing was changed\n"}},
 		{name: "voice is still on", who: "owner", args: []string{"principal", "voice", member, "on"},

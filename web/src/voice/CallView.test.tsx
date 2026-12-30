@@ -18,6 +18,7 @@ import { occupants } from './presence';
 import type { ShareFeatures } from './share';
 import type { Snapshot, VoiceControl } from './useVoice';
 import { VoicePanel } from './VoicePanel';
+import type { SetMuted } from './volumes';
 
 const chrome: ShareFeatures = { canShare: true, chromium: true, platform: 'linux' };
 
@@ -58,6 +59,9 @@ function control(state: VoiceState, snapshot: Snapshot, client: VoiceClient): Vo
     secure: true,
     features: chrome,
     client,
+    setVolume: () => undefined,
+    setMuted: () => undefined,
+    volumesNote: null,
     setTalkKey: () => undefined,
     setReleaseDelay: () => undefined,
     capture: () => undefined,
@@ -631,6 +635,61 @@ describe('the call view in a small group', () => {
 // Issue #1954: someone else's camera pops out into the browser's
 // picture-in-picture, as a watched share does (#1839), from its tile's own
 // button, in the grid, the strip or enlarged; the person's own camera never.
+// Issue #3575: the viewer's own mute of someone, on their tile.
+describe('Mute for me on a tile', () => {
+  const draw = (patch: Partial<VoiceState>, onMute?: SetMuted, tiles: readonly Tile[] = threeTiles) =>
+    <CallView client={newClient()} state={inVoice({ viewing: true, ...patch })} tiles={tiles} hidden={0} open {...(onMute === undefined ? {} : { onMute })} />;
+  const muted = { volumes: new Map([[8, 0]]) };
+
+  it('is on everyone else’s tile, saying who, and Unmute once muted', () => {
+    const onMute = vi.fn();
+    const { rerender } = render(draw({}, onMute));
+    const names = () => within(callRegion()).getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter((n) => n?.includes('ute') === true);
+    expect(names()).toEqual(['Mute member-1 for you', 'Mute member-2 for you']);
+    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Mute member-1 for you' }));
+    expect(onMute).toHaveBeenLastCalledWith(8, true);
+    rerender(draw(muted, onMute));
+    expect(names()).toEqual(['Unmute member-1', 'Mute member-2 for you']);
+    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Unmute member-1' }));
+    expect(onMute).toHaveBeenLastCalledWith(8, false);
+  });
+
+  it('says "muted by you" in the tile’s name and beside the person’s, with an icon that is not their own mute’s', () => {
+    render(draw({ ...muted, }, vi.fn(), [tile(8, 'member-1'), { ...tile(9, 'member-2', false), silence: 'muted' }, tile(7, 'You', true, true)]));
+    const item = itemOf('member-1');
+    expect(item.querySelector('figure')?.getAttribute('aria-label')).toBe('member-1, muted by you');
+    expect(item.querySelector('figcaption')?.textContent).toBe('member-1muted by you');
+    const mine = item.querySelector('.call-muted svg')?.innerHTML;
+    expect(mine).toBeTruthy();
+    expect(mine).not.toBe(itemOf('member-2').querySelector('.voice-silence svg')?.innerHTML);
+    expect(itemOf('member-2').querySelector('.call-muted')).toBeNull();
+  });
+
+  it('is in words on the enlarged tile, and nowhere in a compact view, which still says who is muted', () => {
+    const { rerender } = render(draw({}, vi.fn()));
+    fireEvent.click(within(callRegion()).getByRole('button', { name: "Enlarge member-1's video" }));
+    expect(within(callRegion()).getByRole('button', { name: 'Mute member-1 for you' }).textContent).toBe('Mute for me');
+    rerender(draw(muted, vi.fn()));
+    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Compact' }));
+    expect(within(callRegion()).queryByRole('button', { name: /^Unmute|for you$/ })).toBeNull();
+    expect(itemOf('member-1').querySelector('.call-muted')).not.toBeNull();
+  });
+
+  // The tile without a camera has no button but this one, and it is not where
+  // focus lands: a press there would mute someone.
+  it('takes no focus when the enlarged camera goes: Hide video does', () => {
+    const { rerender } = render(draw({}, vi.fn()));
+    fireEvent.click(within(callRegion()).getByRole('button', { name: "Enlarge member-1's video" }));
+    rerender(draw({}, vi.fn(), [tile(8, 'member-1', false), tile(9, 'member-2', false), tile(7, 'You', true, true)]));
+    expect(document.activeElement).toBe(within(callRegion()).getByRole('button', { name: 'Hide video' }));
+  });
+
+  it('is not offered where the page cannot do it, as in the desktop app', () => {
+    render(draw({}));
+    expect(within(callRegion()).queryByRole('button', { name: /for you$/ })).toBeNull();
+  });
+});
+
 describe('picture-in-picture for a camera', () => {
   let current: Element | null = null;
   let exit: ReturnType<typeof vi.fn>;

@@ -75,11 +75,15 @@ create_temporary_rooms   off      on         -
 act_as_members: can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told
 read_audit_log: sees every member and every private channel's name in the audit trail
 create_temporary_rooms: Start temporary voice rooms. Not available yet: turning this on changes nothing until a later release adds them. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.
-LIMIT                  SET  DEFAULT  EFFECTIVE  CEILING
-member_link_allowance  -    5        5          5
-member_links_per_hour  -    20       20         20
-channels_per_day       -    10       10         10
-channels_per_member    -    10       10         -
+LIMIT                              SET  DEFAULT  EFFECTIVE  CEILING
+member_link_allowance              -    5        5          5
+member_links_per_hour              -    20       20         20
+channels_per_day                   -    10       10         10
+channels_per_member                -    10       10         -
+temporary_rooms_owned_per_person   -    1        1          1
+temporary_room_creations_per_hour  -    6        6          6
+temporary_rooms_at_once            -    20       20         20
+temporary_room_max_capacity        -    25       25         25
 preset: none (the member column matches no preset)
 profile: none stored yet
 you may change: member, operator
@@ -171,7 +175,7 @@ func TestAdminPermissionsCommands(t *testing.T) {
 		{name: "limits: above the ceiling", who: "owner", args: []string{"permissions", "limits", "set", "member_links_per_hour", "21"},
 			wantErr: "limit_above_ceiling"},
 		{name: "limits: show", who: "owner", args: []string{"permissions", "show"},
-			wantOutHas: []string{"member_link_allowance  2    5        2          5\n", "channels_per_day       0    10       0          10\n"}},
+			wantOutHas: []string{"member_link_allowance              2    5        2          5\n", "channels_per_day                   0    10       0          10\n"}},
 		{name: "limits: clear", who: "owner", args: []string{"permissions", "limits", "clear", "channels_per_day"},
 			wantOutHas: []string{"channels_per_day: default (effective 10, ceiling 10; revision 10)\n"}},
 	}

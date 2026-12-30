@@ -113,6 +113,16 @@ type Config struct {
 	// one member without manage_channels may create on this server. Unset,
 	// the default, the host does not bound it; a set 0 means none allowed.
 	ChannelsPerMember store.Bound
+	// The host's ceilings on the temporary-room limits (issue #3233,
+	// limits.go), which an owner can lower: how many rooms one person owns
+	// at once and makes in an hour, how many are live at once, and the
+	// largest capacity of one. Unset means the compiled bound
+	// (schema.DefaultTemporaryRooms... and its three siblings); a set 0
+	// means none allowed. They change nothing while the feature is off.
+	TemporaryRoomsOwnedPerPerson  store.Bound
+	TemporaryRoomCreationsPerHour store.Bound
+	TemporaryRoomsAtOnce          store.Bound
+	TemporaryRoomMaxCapacity      store.Bound
 	// MetricsListen, when set, is the address of a second listener that
 	// serves Prometheus metrics at /metrics and nothing else (issue #562,
 	// metrics.go). Empty, the default, means no such listener. /metrics is

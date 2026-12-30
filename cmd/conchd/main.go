@@ -88,6 +88,8 @@ Usage:
                      [--livekit-url <ws-url>] [--livekit-api-url <http-url>]
                      [--web-dir <dir> | --no-web] [--allowed-origins <origin,...>]
                      [--trusted-proxies <cidr,...>] [--invite-allowance <n>] [--channels-per-member <n>]
+                     [--temporary-rooms-owned-per-person <n>] [--temporary-room-creations-per-hour <n>]
+                     [--temporary-rooms-at-once <n>] [--temporary-room-max-capacity <n>]
                      [--metrics-listen <addr> [--metrics-allow-remote]]
                      [--push-webpush [--push-webpush-allow-private] [--push-vapid-subject <uri>]
                       [--push-max-per-minute <n>] [--push-expire <duration>]]
@@ -133,8 +135,8 @@ and enrols an authenticator app, then signs in with both. "operator bootstrap"
 makes the first operator that way, with no script credential; "operator setup"
 gives an existing operator whose setup is incomplete a token and revokes
 nothing; "operator recover" revokes every credential of the operator, removes
-its authenticator and ends its pending sign-ins first. There is no network
-route that resets an operator.
+its password and authenticator and ends its pending sign-ins first. There is no
+network route that resets an operator.
 
 ai-admin works offline too: "create" makes an AI administrator (an agent that
 holds a few operator permissions and asks the approval channel's deciders
@@ -232,6 +234,24 @@ Flags for serve:
                          is 10 on a server created from this release and none on one upgraded
                          to it; 0 allows none; holders of manage_channels are not bounded
                          (env CONCHD_CHANNELS_PER_MEMBER, default unset: no ceiling)
+  --temporary-rooms-owned-per-person
+                         how many temporary rooms one person owns at once, a ceiling the owner
+                         can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOMS_OWNED_PER_PERSON, default 1)
+  --temporary-room-creations-per-hour
+                         how many temporary rooms one person makes in an hour, a ceiling the
+                         owner can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOM_CREATIONS_PER_HOUR, default 6)
+  --temporary-rooms-at-once
+                         how many temporary rooms in this community at once, a ceiling the
+                         owner can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOMS_AT_ONCE, default 20)
+  --temporary-room-max-capacity
+                         the most people a temporary room can be set to admit, a ceiling the
+                         owner can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOM_MAX_CAPACITY, default 25)
+                         A higher flag lets the owner raise the limit; the limit's default
+                         does not follow it. No conchd creates a temporary room yet.
   --passkey-rp-id        the instance's exact host name, such as chat.example.org, that
                          passkeys are bound to (env CONCHD_PASSKEY_RP_ID, default none:
                          passkeys off). Never a parent domain, an IP address or a .local
@@ -372,6 +392,7 @@ type serveOptions struct {
 	trustedProxies        []netip.Prefix
 	inviteAllowance       int
 	channelsPerMember     store.Bound
+	temporaryRooms        temporaryRoomCeilings
 	metricsListen         string
 	metricsRemote         bool
 	relaxInviteLimits     bool
@@ -443,6 +464,12 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	// has no compiled ceiling (issue #3157), so the flag is read as text and
 	// an absent one bounds nothing.
 	channelsPerMemberRaw := fs.String("channels-per-member", os.Getenv("CONCHD_CHANNELS_PER_MEMBER"), "the most channels one member may create over their lifetime: a ceiling on the owner's limit; 0 allows none; unset, no ceiling")
+	// The temporary-room ceilings (issue #3233), read as text for the same
+	// reason: unset is the compiled bound, and only a set one is the host's.
+	roomsOwnedRaw := fs.String("temporary-rooms-owned-per-person", os.Getenv("CONCHD_TEMPORARY_ROOMS_OWNED_PER_PERSON"), "how many temporary rooms one person owns at once: a ceiling the owner can lower; 0 allows none; default 1")
+	roomCreationsRaw := fs.String("temporary-room-creations-per-hour", os.Getenv("CONCHD_TEMPORARY_ROOM_CREATIONS_PER_HOUR"), "how many temporary rooms one person makes in an hour: a ceiling the owner can lower; 0 allows none; default 6")
+	roomsAtOnceRaw := fs.String("temporary-rooms-at-once", os.Getenv("CONCHD_TEMPORARY_ROOMS_AT_ONCE"), "how many temporary rooms in this community at once: a ceiling the owner can lower; 0 allows none; default 20")
+	roomCapacityRaw := fs.String("temporary-room-max-capacity", os.Getenv("CONCHD_TEMPORARY_ROOM_MAX_CAPACITY"), "the most people a temporary room can be set to admit: a ceiling the owner can lower; 0 allows none; default 25")
 	metricsListen := fs.String("metrics-listen", os.Getenv("CONCHD_METRICS_LISTEN"), "address of a second listener serving Prometheus metrics at /metrics (loopback only unless --metrics-allow-remote)")
 	// As with --no-web: a switch set to something unreadable is an error, not
 	// unset.
@@ -561,9 +588,23 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *inviteAllowance < 0 {
 		return serveOptions{}, errors.New("serve: --invite-allowance must be 0 or more")
 	}
-	channelsPerMember, err := parseChannelsPerMember(*channelsPerMemberRaw)
+	channelsPerMember, err := parseCeiling("channels-per-member", *channelsPerMemberRaw)
 	if err != nil {
 		return serveOptions{}, err
+	}
+	var rooms temporaryRoomCeilings
+	for _, c := range []struct {
+		flag, raw string
+		to        *store.Bound
+	}{
+		{"temporary-rooms-owned-per-person", *roomsOwnedRaw, &rooms.ownedPerPerson},
+		{"temporary-room-creations-per-hour", *roomCreationsRaw, &rooms.creationsPerHour},
+		{"temporary-rooms-at-once", *roomsAtOnceRaw, &rooms.atOnce},
+		{"temporary-room-max-capacity", *roomCapacityRaw, &rooms.maxCapacity},
+	} {
+		if *c.to, err = parseCeiling(c.flag, c.raw); err != nil {
+			return serveOptions{}, err
+		}
 	}
 	if *serverName != "" {
 		if err := server.ValidateServerName(*serverName); err != nil {
@@ -659,7 +700,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		livekit: lk, livekitRoomPrefix: *livekitRoomPrefix, maxUploadBytes: *maxUpload,
 		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, maxTotalUploadBytes: *totalBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
 		sessionStale: *sessionStale, sessionOffline: *sessionOffline,
-		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance, channelsPerMember: channelsPerMember,
+		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance, channelsPerMember: channelsPerMember, temporaryRooms: rooms,
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
@@ -817,6 +858,12 @@ func runServe(args []string) error {
 		TrustedProxies:        opts.trustedProxies,
 		InviteAllowance:       store.BoundOf(int64(opts.inviteAllowance)),
 		ChannelsPerMember:     opts.channelsPerMember,
+
+		TemporaryRoomsOwnedPerPerson:  opts.temporaryRooms.ownedPerPerson,
+		TemporaryRoomCreationsPerHour: opts.temporaryRooms.creationsPerHour,
+		TemporaryRoomsAtOnce:          opts.temporaryRooms.atOnce,
+		TemporaryRoomMaxCapacity:      opts.temporaryRooms.maxCapacity,
+
 		MetricsListen:         opts.metricsListen,
 		MetricsAllowRemote:    opts.metricsRemote,
 		TestRelaxInviteLimits: opts.relaxInviteLimits,
@@ -1121,18 +1168,25 @@ func parseMCPTokens(raw string) (map[string]int64, error) {
 	return mappings, nil
 }
 
-// parseChannelsPerMember reads --channels-per-member (or
-// CONCHD_CHANNELS_PER_MEMBER), the host's ceiling on the lifetime channel
-// cap (issue #3157): empty is unset, no ceiling; a whole number from 0 is
-// the ceiling, 0 allowing none. Anything else cannot be read, so conchd
-// refuses to start rather than run without the bound the host meant.
-func parseChannelsPerMember(raw string) (store.Bound, error) {
+// temporaryRoomCeilings are the host's ceilings on the temporary-room limits
+// (issue #3233), each unset where its flag is.
+type temporaryRoomCeilings struct {
+	ownedPerPerson, creationsPerHour, atOnce, maxCapacity store.Bound
+}
+
+// parseCeiling reads one of the ceiling flags that are unset by default, or
+// its environment variable: --channels-per-member (issue #3157), where unset
+// is no ceiling, and the --temporary-room* flags (issue #3233), where it is
+// the compiled bound. Empty is unset; a whole number from 0 is the ceiling,
+// 0 allowing none. Anything else cannot be read, so conchd refuses to start
+// rather than run without the bound the host meant.
+func parseCeiling(name, raw string) (store.Bound, error) {
 	if raw == "" {
 		return store.Bound{}, nil
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < 0 {
-		return store.Bound{}, fmt.Errorf("serve: --channels-per-member: %q is not a whole number from 0", raw)
+		return store.Bound{}, fmt.Errorf("serve: --%s: %q is not a whole number from 0", name, raw)
 	}
 	return store.BoundOf(n), nil
 }

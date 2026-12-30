@@ -328,6 +328,19 @@ func TestAuthorityWriteRechecksPermissionInTx(t *testing.T) {
 				return "/v1/join/settings", `{"joining_paused":true}`, paused
 			},
 		},
+		{
+			name: "temporary-room settings", method: http.MethodPut, perm: schema.PermChangeServerSettings, off: []schema.Permission{schema.PermChangeServerSettings}, grantFirst: true,
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				enabled := func() bool {
+					s, err := f.srv.store.TemporaryRoomSettings(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return s.Enabled
+				}
+				return "/v1/temporary-rooms/settings", `{"enabled":true}`, enabled
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name+"/permission removed in the gap", func(t *testing.T) {
