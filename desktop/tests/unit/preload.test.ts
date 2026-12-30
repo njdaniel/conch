@@ -114,6 +114,7 @@ const named: Record<
   voiceSetDeafen: true,
   voiceSetDevices: true,
   voiceSetTalkMode: true,
+  voiceSetVolumes: true,
   voiceDevices: true,
   voiceSaveDevice: true,
   voiceKeyDevices: true,
@@ -215,7 +216,9 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:putAvatar', 7, 'AQI=');
     await bridge.deleteAvatar(7);
     expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
-    expect(INVOKED_FUNCTIONS).toHaveLength(85);
+    await bridge.voiceSetVolumes?.([{ principal: 7, percent: 0 }]);
+    expect(invoke).toHaveBeenLastCalledWith('conch:voiceSetVolumes', [{ principal: 7, percent: 0 }]);
+    expect(INVOKED_FUNCTIONS).toHaveLength(86);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -472,13 +475,13 @@ describe('the preload’s voice family', () => {
     expect(seen).toEqual([keys]);
   });
 
-  it('delivers the v5 connected state with its LiveKit participant SID', () => {
+  it.each([5, 6])('delivers the v%i connected state with its LiveKit participant SID', (version) => {
     const { bridge, sendVoice } = wired();
     const seen: NativeVoiceView[] = [];
     bridge.onVoiceState((v) => seen.push(v));
     const helper = {
       ...running.helper,
-      version: 5,
+      version,
       shareAudio: { state: 'off', muted: false, sources: 0 },
     };
     const connecting = { ...running, helper: { ...helper, phase: 'connecting', capture: 'off', blocked: ['not_connected'] } };
@@ -490,6 +493,7 @@ describe('the preload’s voice family', () => {
       { ...connected.helper, participantSid: 42 },
       { ...connected.helper, phase: 'reconnecting' },
       { ...connected.helper, version: 4 },
+      { ...connected.helper, version: 7 },
     ]) sendVoice({ ...running, helper: invalid });
     expect(seen).toEqual([connecting, connected]);
   });

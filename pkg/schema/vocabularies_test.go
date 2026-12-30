@@ -238,6 +238,7 @@ var validators = map[string]func(string) bool{
 	// The versioned share-audio and diagnostics vocabularies.
 	"VoiceControlCommandKindV3":          validOf[VoiceControlCommandKindV3](),
 	"VoiceControlCommandKindV4":          validOf[VoiceControlCommandKindV4](),
+	"VoiceControlCommandKindV6":          validOf[VoiceControlCommandKindV6](),
 	"VoiceControlEventKindV4":            validOf[VoiceControlEventKindV4](),
 	"VoiceControlGateWhyV4":              validOf[VoiceControlGateWhyV4](),
 	"VoiceControlShareAudio":             validOf[VoiceControlShareAudio](),

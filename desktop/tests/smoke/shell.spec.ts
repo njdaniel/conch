@@ -78,7 +78,7 @@ test.describe('the packaged shell', () => {
         'onProfilesChanged',
         // The voice family (#1374): state, commands and its event, and no press,
         // release or transmit function.
-        'voiceState', 'voiceJoin', 'privateCall', 'voiceLeave', 'voiceRetry', 'voiceRejoin', 'voiceSetMute', 'voiceSetDeafen', 'voiceSetDevices', 'voiceSetTalkMode', 'onVoiceState',
+        'voiceState', 'voiceJoin', 'privateCall', 'voiceLeave', 'voiceRetry', 'voiceRejoin', 'voiceSetMute', 'voiceSetDeafen', 'voiceSetDevices', 'voiceSetTalkMode', 'voiceSetVolumes', 'onVoiceState',
         // One-shot helper runs (#1378).
         'voiceDevices', 'voiceSaveDevice',
         // Talk-key setup (#1381).

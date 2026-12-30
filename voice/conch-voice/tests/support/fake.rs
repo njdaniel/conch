@@ -418,6 +418,12 @@ impl FakeSdk {
     /// A remote speaker's track is subscribed to. Frames sent on what is returned arrive
     /// as that speaker's audio.
     pub fn speaker(&self, identity: &str) -> (String, mpsc::Sender<Frame>) {
+        self.audio_of(identity, true)
+    }
+
+    /// A remote participant's track is subscribed to: their microphone, or with `voice`
+    /// false the sound of their screen share.
+    pub fn audio_of(&self, identity: &str, voice: bool) -> (String, mpsc::Sender<Frame>) {
         let track = {
             let mut inner = self.lock();
             inner.tracks += 1;
@@ -426,6 +432,7 @@ impl FakeSdk {
         let (frames, received) = mpsc::channel(64);
         let subscribed = SdkEvent::TrackSubscribed {
             speaker: identity.to_owned(),
+            voice,
             track: track.clone(),
             frames: received,
         };
