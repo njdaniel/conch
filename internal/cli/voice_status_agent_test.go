@@ -184,7 +184,7 @@ func TestVoiceStatusMarksAgents(t *testing.T) {
 						}
 						_ = json.NewEncoder(w).Encode(schema.ListChannelMembersResponseV1{Members: tt.lists[min(n, len(tt.lists))-1]})
 					case "/v1/channels/general/voice":
-						_ = json.NewEncoder(w).Encode(tt.docs[0])
+						_ = json.NewEncoder(w).Encode(asAsked(tt.docs[0], r))
 					case "/v1/voice/ws":
 						conn, err := websocket.Accept(w, r, nil)
 						if err != nil {
@@ -193,7 +193,7 @@ func TestVoiceStatusMarksAgents(t *testing.T) {
 						defer func() { _ = conn.CloseNow() }()
 						ctx := context.WithoutCancel(r.Context())
 						for _, doc := range tt.docs {
-							_ = wsjson.Write(ctx, conn, doc)
+							_ = wsjson.Write(ctx, conn, asAsked(doc, r))
 						}
 						_ = conn.Close(websocket.StatusNormalClosure, "")
 					default:

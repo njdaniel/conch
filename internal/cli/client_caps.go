@@ -40,6 +40,8 @@ const (
 	maxChannelDirectoryBody = listRowCeiling*listRowBound + listSlack
 	maxChannelMembersBody   = listRowCeiling*listRowBound + listSlack
 	maxChannelBansBody      = listRowCeiling*listRowBound + listSlack
+	// maxChannelVoiceMutesBody is one page of a channel's voice mutes.
+	maxChannelVoiceMutesBody = schema.MaxChannelVoiceMutesPage*listRowBound + listSlack
 	// maxIssuedBody: an IssuedByOperatorV1 is a kind and four numbers.
 	maxIssuedBody      = listRowCeiling*listRowBound + listSlack
 	maxMemberLinksBody = listRowCeiling*inviteRowBound + listSlack
@@ -148,6 +150,9 @@ type (
 	channelBansDoc struct {
 		schema.ListChannelBansResponseV1
 	}
+	channelVoiceMutesDoc struct {
+		schema.ListChannelVoiceMutesResponseV1
+	}
 	memberLinksDoc        struct{ schema.ListInvitesResponseV2 }
 	memberLinkRequestsDoc struct{ schema.MemberLinkRequestListV1 }
 	agentScopeRequestsDoc struct{ schema.AgentScopeRequestListV1 }
@@ -224,6 +229,7 @@ type (
 func (channelDirectoryDoc) maxBody() int64   { return maxChannelDirectoryBody }
 func (channelMembersDoc) maxBody() int64     { return maxChannelMembersBody }
 func (channelBansDoc) maxBody() int64        { return maxChannelBansBody }
+func (channelVoiceMutesDoc) maxBody() int64  { return maxChannelVoiceMutesBody }
 func (memberLinksDoc) maxBody() int64        { return maxMemberLinksBody }
 func (memberLinkRequestsDoc) maxBody() int64 { return maxMemberLinkRequestsBody }
 func (agentScopeRequestsDoc) maxBody() int64 { return maxAgentScopeRequestsBody }
