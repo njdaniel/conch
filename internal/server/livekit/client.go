@@ -293,7 +293,9 @@ func (p wireParticipant) participant() Participant {
 }
 
 // ListParticipants returns the participants of room. A room LiveKit does not
-// have is an empty list, not an error (measured on 1.13.7).
+// have is an empty list, not an error (measured on 1.13.7 and 1.14.1;
+// e2e/isolation checks it on the pinned image). Closing an empty temporary room
+// rests on that (issue #3236).
 func (c *Client) ListParticipants(ctx context.Context, room string) ([]Participant, error) {
 	return c.listParticipants(ctx, room, false)
 }

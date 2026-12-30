@@ -627,9 +627,12 @@ func (s *Server) writeMemberError(w http.ResponseWriter, r *http.Request, err er
 	case err == nil:
 		return false
 	case errors.As(err, &room):
-		// can_decide or manages in a temporary room (issue #3234): said after
-		// the actor's standing is known.
-		writeTemporaryRoomError(w, room)
+		// can_decide or manages in a temporary room (issue #3234), or an add
+		// a room does not allow (issue #3235): said after the actor's
+		// standing is known.
+		s.refuseRoom(w, r, room)
+	case errors.Is(err, store.ErrRoomFull):
+		writeRoomFull(w)
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
 	case errors.Is(err, store.ErrOwnerProtected), errors.Is(err, store.ErrManagerRefused):

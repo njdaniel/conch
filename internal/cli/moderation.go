@@ -72,15 +72,20 @@ func adminBanList(ctx context.Context, r *adminRun) error {
 	if r.opts.asJSON {
 		return r.printJSON(result)
 	}
+	return printBans(r.say, safeLine(r.pos[0]), result)
+}
+
+// printBans says a channel's bans with say, one a line.
+func printBans(say func(format string, a ...any) error, channel string, result schema.ListChannelBansResponseV1) error {
 	if len(result.Bans) == 0 {
-		return r.say("no bans in %s\n", safeLine(r.pos[0]))
+		return say("no bans in %s\n", channel)
 	}
 	for _, ban := range result.Bans {
 		createdBy := "unknown"
 		if ban.CreatedBy > 0 {
 			createdBy = strconv.FormatInt(ban.CreatedBy, 10)
 		}
-		if err := r.say("%d %s banned-by %s at %s\n", ban.PrincipalID, safeLine(ban.Name), createdBy, ban.CreatedAt.Time().Format(time.RFC3339)); err != nil {
+		if err := say("%d %s banned-by %s at %s\n", ban.PrincipalID, safeLine(ban.Name), createdBy, ban.CreatedAt.Time().Format(time.RFC3339)); err != nil {
 			return err
 		}
 	}

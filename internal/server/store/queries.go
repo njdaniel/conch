@@ -784,7 +784,15 @@ type ChannelSettingsResult struct {
 // audited join_settings_changed with reason=last_default_unmarked. The lobby
 // mark and its template are lobbyChangeTx's, refused with a
 // TemporaryRoomError; making the channel private or archiving it clears
-// them. A request asking for what the channel is writes nothing.
+// them. A lobby with a live temporary room keeps its mark, so all three are
+// ErrTemporaryRoomsLive until its rooms are closed (issue #3236). A request
+// asking for what the channel is writes nothing.
+//
+// A temporary room's visibility is its access, which changes through
+// UpdateTemporaryRoom only: that re-checks its bans and audits the switch. So
+// a request that names a visibility for one, or marks one default, is
+// ErrTemporaryRoomNotAllowed (issue #3235). So is one that archives or
+// restores one: closeTemporaryRoomTx archives it, for good (issue #3236).
 func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, channelID int64, req ChannelSettingsChange, now time.Time) (ChannelSettingsResult, error) {
 	now = now.Truncate(time.Millisecond)
 	var res ChannelSettingsResult
@@ -816,6 +824,15 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		if err != nil {
 			return err
 		}
+		if cur.Temporary && req.Visibility != nil {
+			return roomRefusal(channelID, "a temporary room's access is changed on the room, not in the channel settings")
+		}
+		if cur.Temporary && req.Default != nil && *req.Default {
+			return roomRefusal(channelID, roomNotDefault)
+		}
+		if cur.Temporary && req.Archived != nil {
+			return &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "a temporary room is ended, not archived, and a room that has ended stays closed"}
+		}
 		vis, def := cur.Visibility, cur.IsDefault
 		if req.Visibility != nil {
 			vis = *req.Visibility
@@ -841,6 +858,12 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		lobby, tmpl, err := s.lobbyChangeTx(ctx, tx, cur, req, vis, archived)
 		if err != nil {
 			return err
+		}
+		if cur.TemporaryRoomLobby && !lobby {
+			// Unmarked, or made private or archived, each of which unmarks it.
+			if err := refuseLobbyWithRoomsTx(ctx, tx, channelID); err != nil {
+				return err
+			}
 		}
 		var changes []string
 		// Unmark before turning private, and turn public before marking: a
