@@ -723,9 +723,14 @@ func errOpenChannelNotYours() error {
 
 // checkOpenChannelsPublicTx refuses, with ErrChannelSettingsConflict, a
 // joining-settings write that names a private channel in open_channels: a
-// default channel must be public (ADR-013 O5, issue #987).
+// default channel must be public (ADR-013 O5, issue #987). A temporary room is
+// refused first, whatever its access, with the answer setDefaultChannelTx has
+// for it (issue #3235).
 func checkOpenChannelsPublicTx(ctx context.Context, tx execer, ids map[int64]bool) error {
 	for id := range ids {
+		if err := refuseRoomTx(ctx, tx, id, roomNotDefault); err != nil {
+			return err
+		}
 		var vis string
 		if err := tx.QueryRowContext(ctx, "SELECT visibility FROM channels WHERE id = ?", id).Scan(&vis); err != nil {
 			return fmt.Errorf("store: put join settings: read visibility: %w", err)

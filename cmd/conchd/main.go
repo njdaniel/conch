@@ -784,8 +784,18 @@ func runServe(args []string) error {
 		return err
 	}
 
+	// One serve per data directory: everything below may write to it (issue
+	// #3167). The lock is released last, after the store is closed.
+	unlock, err := lockDataDir(ctx, opts.dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// A backup unpacked here and not yet made safe holds every credential
 	// and visit it held when it was taken: it is not served (issue #716).
+	// PrepareStore refuses it too; here it is refused before the push key
+	// below is made in its directory. Checked under the lock, since the
+	// directory may have changed while this start waited for it.
 	if err := refuseUnfinishedRestore("serve", opts.dataDir); err != nil {
 		return err
 	}
@@ -798,44 +808,7 @@ func runServe(args []string) error {
 			return fmt.Errorf("serve: %w", err)
 		}
 	}
-	st, err := store.Open(ctx, filepath.Join(opts.dataDir, "conch.db"))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
-	pushCfg, err := startPush(ctx, st, opts, vapid, time.Now())
-	if err != nil {
-		return err
-	}
-	// The first start after conchd restore refuses the TOTP steps an
-	// operator may have used before, from this start's clock; any other
-	// start finds nothing to do.
-	floor, restored, err := st.StartRestored(ctx, time.Now())
-	if err != nil {
-		return err
-	}
-	if restored {
-		slog.Warn("restore: first start on restored data; authenticator codes are refused until this time step has passed",
-			"totp_floor_step", floor, "until", time.Unix((floor+1)*schema.TOTPPeriodSeconds, 0).UTC().Format(time.RFC3339))
-	}
-	if err := st.SetVoiceRoomPrefix(opts.livekitRoomPrefix); err != nil {
-		return err
-	}
-	// The mode is recorded before anything is served: a switch back to
-	// normal ends, in the same transaction, what temporary mode made
-	// (ADR-011 item 5).
-	started, err := st.StartModeWithKeepSignIn(ctx, opts.mode, store.PasswordOnlyAllowed(opts.mode, opts.operatorTOTP), opts.operatorKeepSignIn, time.Now())
-	if err != nil {
-		return err
-	}
-	logServerMode(opts.mode, opts.operatorTOTP, started)
-	passkeyStart, err := st.StartPasskeys(ctx, opts.passkeys.RPID, opts.passkeys.Origin, time.Now())
-	if err != nil {
-		return err
-	}
-	logPasskeys(opts.passkeys, opts.passkeyWarnings, passkeyStart)
-
-	srv := server.New(server.Config{
+	cfg := server.Config{
 		DisableOperatorKeepSignIn: !opts.operatorKeepSignIn,
 
 		DataDir:               opts.dataDir,
@@ -871,7 +844,6 @@ func runServe(args []string) error {
 		TOTPKey:               totpKey,
 		Mode:                  opts.mode,
 		OperatorTOTP:          opts.operatorTOTP,
-		Push:                  pushCfg,
 		Translation:           opts.translation,
 		Passkeys:              opts.passkeys,
 		Ntfy: approvals.NtfyConfig{
@@ -880,9 +852,28 @@ func runServe(args []string) error {
 			UrgentTopic:    opts.ntfyUrgentTopic,
 			Timeout:        2 * time.Second,
 		},
-	}, st)
+	}
+	// Everything a start does to the store before it is served, in the one
+	// order a cell host's cells share (issue #3420).
+	st, restored, err := server.PrepareStore(ctx, cfg, server.PrepareOptions{
+		Caller:          "serve",
+		VoiceRoomPrefix: opts.livekitRoomPrefix,
+		PasskeyWarnings: opts.passkeyWarnings,
+		Opened: func(ctx context.Context, st *store.Store) (err error) {
+			cfg.Push, err = startPush(ctx, st, opts, vapid, time.Now())
+			return err
+		},
+	})
+	if st != nil {
+		defer func() { _ = st.Close() }()
+	}
+	if err != nil {
+		return err
+	}
+
+	srv := server.New(cfg, st)
 	if restored {
-		clearRestoredVoice(ctx, srv)
+		srv.ClearRestoredVoice(ctx, slog.Default())
 	}
 	if err := srv.Listen(); err != nil {
 		return err
@@ -896,80 +887,6 @@ func runServe(args []string) error {
 		fmt.Println("conchd metrics: off")
 	}
 	return srv.Serve(ctx)
-}
-
-// logPasskeys says, on a line of its own, whether passkeys are on and for
-// which RP ID (design §6.1); when the RP ID changed, how many passkeys are
-// unusable until it is moved back; and names each operator left enrolled
-// with nothing usable, whom the host re-enrols with conchd operator setup.
-// It does not refuse the start.
-func logPasskeys(p server.PasskeySettings, warnings []string, started store.PasskeyStart) {
-	if p.On() {
-		slog.Info("passkeys: on", "rp_id", p.RPID, "origin", p.Origin)
-	} else {
-		slog.Info("passkeys: off: no passkey RP ID is set (CONCHD_PASSKEY_RP_ID or --passkey-rp-id)")
-	}
-	for _, w := range warnings {
-		slog.Warn(w)
-	}
-	if started.Changed {
-		slog.Warn("passkeys: the RP ID changed: passkeys registered under the old one cannot be used until it is set back; nothing was removed",
-			"previous_rp_id", started.PreviousRPID, "rp_id", p.RPID, "unusable", started.Unusable)
-	}
-	for _, name := range started.SetupUnfinished {
-		slog.Warn("passkeys: an operator has no usable second factor and cannot sign in: set them up again with conchd operator setup", "operator", name)
-	}
-}
-
-// logServerMode says which mode the server starts in (ADR-011 item 1) and,
-// in a line of its own, whether operators need an authenticator (ADR-012
-// item 1); and when password-only sign-in stopped being allowed, what that
-// ended and how many operators are left with no authenticator. It does not
-// refuse the start: the host re-enrols them with conchd operator setup.
-func logServerMode(mode store.Mode, operatorTOTP store.OperatorTOTP, started store.ModeStart) {
-	if mode == store.ModeTemporary {
-		slog.Warn("mode: temporary: the server says so to everyone; keep nothing here you need", "mode", mode)
-	} else {
-		slog.Info("mode: normal", "mode", mode)
-	}
-	if store.PasswordOnlyAllowed(mode, operatorTOTP) {
-		slog.Warn("operator totp: optional: operators sign in and stay signed in as members do; one with no authenticator signs in with a password alone, and a password alone controls the server (set CONCHD_OPERATOR_TOTP=required to require an authenticator)", "operator_totp", operatorTOTP)
-	} else {
-		slog.Info("operator totp: required", "operator_totp", operatorTOTP)
-	}
-	if started.Ended {
-		slog.Warn("operator totp: password-only sign-in is no longer allowed; operators' browser sessions, recent re-authentication, pending sign-ins and unfinished setups were ended",
-			"sessions_revoked", started.SessionsRevoked, "proofs_cleared", started.ProofsCleared,
-			"pending_logins_spent", started.PendingLoginsSpent, "setup_credentials_revoked", started.SetupCredentialsRevoked)
-	}
-	if started.Opened {
-		slog.Warn("operator totp: this start moved the server from required to optional; operators with a password and no authenticator now sign in with the password alone; kept sign-ins were left as they are",
-			"operators_password_only", started.OperatorsPasswordOnly)
-	}
-	if started.OperatorsWithoutAuthenticator > 0 {
-		slog.Warn("operator totp: operators with a password and no authenticator cannot sign in to the browser until each is set up again with conchd operator setup",
-			"operators_without_authenticator", started.OperatorsWithoutAuthenticator)
-	}
-}
-
-// clearRestoredVoice ends, before the first start on restored data accepts
-// traffic, every media session LiveKit holds for this instance: they were
-// joined under sign-ins the restore ended (issue #716). LiveKit is optional,
-// so a LiveKit that does not answer does not stop the start; it is logged
-// with what to do instead.
-func clearRestoredVoice(ctx context.Context, srv *server.Server) {
-	if !srv.VoiceConfigured() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	n, err := srv.ClearVoiceRooms(ctx)
-	if err != nil {
-		slog.Error("restore: could not end the media sessions LiveKit holds for this instance; restart LiveKit (systemctl restart livekit), which ends them all",
-			"rooms_deleted", n, "error", err)
-		return
-	}
-	slog.Info("restore: ended every media session LiveKit held for this instance", "rooms_deleted", n)
 }
 
 // runBootstrapOperator creates the instance's first operator offline. The token

@@ -1663,6 +1663,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// existing row changes and nothing is backfilled. The statements are in
 	// temporary_rooms.go.
 	{name: "temporary_room_storage", stmts: temporaryRoomStorageMigration},
+	// 95: temporary_room_lifecycle (Permissions V2 B3g, issue #3236): the
+	// triggers that keep messages, their revisions and their removals for good
+	// let go of those of a closed temporary room, a new one keeps a closed
+	// room closed, and three partial indexes serve the purge. No row changes
+	// and nothing is backfilled. The statements are in
+	// temporary_room_lifecycle.go.
+	{name: "temporary_room_lifecycle", stmts: temporaryRoomLifecycleMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1712,6 +1719,10 @@ type Store struct {
 	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
 	// before they acquire a database connection.
 	avatarAttemptSlot chan struct{}
+	// writeTurn is the line this store's writers stand in, and writeTurnWait
+	// the longest any of them waits (write_queue.go).
+	writeTurn     chan struct{}
+	writeTurnWait time.Duration
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1754,6 +1765,12 @@ type Store struct {
 	// limitCeilings is the host layer of the limits block (limits.go,
 	// SetLimitCeilings); unset, each limit's ceiling is its compiled bound.
 	limitCeilings limitCeilingsHolder
+	// reportedMessages, when set, is the messages of a closed temporary room
+	// that are under an open report, which the purge keeps
+	// (PurgeTemporaryRooms). No code sets it yet: a report on a message is
+	// issue #1841's, and a problem report (reports.go) names no message. A
+	// test sets it.
+	reportedMessages func(ctx context.Context, tx execer, channelID int64) ([]int64, error)
 }
 
 // EndedRun names a run that ended with its session: the store changed it
@@ -1868,7 +1885,7 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	// caches during quiet periods.
 	db.SetConnMaxIdleTime(time.Minute)
 
-	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1), writeTurn: newWriteTurn(), writeTurnWait: writeTurnWait}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1906,7 +1923,7 @@ func securePermissions(path string) error {
 	// Only world-writable is flagged. Group-writable is the normal result of
 	// a umask of 002 where each user has a private group, and warning about
 	// it on every start would teach operators to ignore the line.
-	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 {
+	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 { // #nosec G703 -- operator-configured data directory
 		slog.Warn("store: the data directory is writable by other users, who could replace the database; restrict it to its owner",
 			"dir", filepath.Dir(path), "mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	}
@@ -1934,7 +1951,7 @@ func securePermissions(path string) error {
 // other permission bit set, makes it 0600. It reports the previous mode and
 // whether it changed anything. A missing file is not an error.
 func restrictToOwner(p string, flags int) (was os.FileMode, changed bool, err error) {
-	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304 -- operator-configured data directory
+	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304,G703 -- operator-configured data directory
 	if os.IsNotExist(err) {
 		return 0, false, nil
 	}

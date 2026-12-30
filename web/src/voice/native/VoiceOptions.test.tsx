@@ -142,9 +142,10 @@ describe('VoiceOptions devices', () => {
     expect(fake.calls).toEqual(['save audio.input=alsa_input.pci', 'save audio.output=default']);
   });
 
-  it('while joined shows switching until the ack, applies, then saves and shows the confirmed capture', async () => {
+  // Every version from v2 on switches in the call (issue #3619).
+  it.each([2, 3, 4, 5] as const)('while joined with helper v%s shows switching until the ack, applies, then saves and shows the confirmed capture', async (version) => {
     const fake = new Fake();
-    const view = running();
+    const view = running({ version });
     const r = await open(fake, view);
     fireEvent.change(mic(), { target: { value: 'alsa_input.pci' } });
     expect(await screen.findByText('switching…')).toBeTruthy();
@@ -155,14 +156,43 @@ describe('VoiceOptions devices', () => {
     });
     await waitFor(() => { expect(fake.calls).toContain('save audio.input=alsa_input.pci'); });
     expect(screen.queryByText('switching…')).toBeNull();
-    r.rerender(<OptionsUnderTest source={fake.nv} view={running({ capture: 'on' })} open />);
+    r.rerender(<OptionsUnderTest source={fake.nv} view={running({ version, capture: 'on' })} open />);
     expect(screen.getByText('Microphone is on')).toBeTruthy();
     expect(screen.getByText('Speakers are on')).toBeTruthy();
+    expect(screen.queryByText(new RegExp(nextTime, 'u'))).toBeNull();
+    fake.deviceAck = null;
+    fireEvent.change(speakers(), { target: { value: 'alsa_output.usb' } });
+    expect(fake.calls.at(-1)).toBe('setDevices {"output":"alsa_output.usb"}');
+    await act(async () => {
+      fake.deviceAck?.({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => { expect(fake.calls.at(-1)).toBe('save audio.output=alsa_output.usb'); });
   });
 
-  it('does not save a choice the helper refused', async () => {
+  // The helper is run for one save at a time: a second choice made during the
+  // first would be heard now and not kept.
+  it('takes one choice at a time, and the next once the first is kept', async () => {
     const fake = new Fake();
-    await open(fake, running());
+    await open(fake, running({ version: 5 }));
+    fireEvent.change(mic(), { target: { value: 'alsa_input.pci' } });
+    await waitFor(() => { expect(mic().disabled).toBe(true); });
+    expect(speakers().disabled).toBe(true);
+    expect(screen.getAllByText('switching…')).toHaveLength(1);
+    await act(async () => {
+      fake.deviceAck?.({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => { expect(speakers().disabled).toBe(false); });
+    expect(mic().disabled).toBe(false);
+    expect(fake.calls).toEqual(['setDevices {"input":"alsa_input.pci"}', 'save audio.input=alsa_input.pci']);
+  });
+
+  it.each([2, 5] as const)('does not save or show a choice that helper v%s refused', async (version) => {
+    const fake = new Fake();
+    await open(fake, running({ version }));
+    const inUse = speakers().value;
+    expect(inUse).not.toBe('alsa_output.usb');
     fireEvent.change(speakers(), { target: { value: 'alsa_output.usb' } });
     await waitFor(() => { expect(fake.deviceAck).not.toBeNull(); });
     await act(async () => {
@@ -171,11 +201,12 @@ describe('VoiceOptions devices', () => {
     });
     expect(await screen.findByText('Voice could not switch; try again.')).toBeTruthy();
     expect(fake.calls.filter((c) => c.startsWith('save'))).toEqual([]);
+    expect(speakers().value).toBe(inUse);
   });
 
-  it('a microphone missing after the switch is shown as missing, with no alternative', async () => {
+  it.each([2, 5] as const)('a microphone missing after the switch is shown as missing with helper v%s, with no alternative', async (version) => {
     const fake = new Fake();
-    await open(fake, running({ capture: 'unavailable', blocked: ['no_microphone'] }));
+    await open(fake, running({ version, capture: 'unavailable', blocked: ['no_microphone'] }));
     expect(screen.getByText(micMissing)).toBeTruthy();
     expect(screen.queryByText(speakersMissing)).toBeNull();
     // Nothing was chosen on the person's behalf.

@@ -8,3 +8,7 @@ pkg/schema/testdata/error-voice-presence-state-stale.json text eol=lf
 # The desktop update fixtures are signed over their exact bytes (issue #2972):
 # never convert their line endings.
 pkg/schema/testdata/update-* -text
+
+# Speech recordings, eight bits a sample. They need not hold a zero byte, so
+# git would take them for text, and so would scripts/invisible-chars.sh.
+voice/conch-voice/tests/fixtures/returned-speech/*.mulaw binary

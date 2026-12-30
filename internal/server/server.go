@@ -279,6 +279,11 @@ type Server struct {
 	// route table's refusals (route_room_policy.go). New sets it to
 	// channelIsTemporaryRoom; tests replace it before serving.
 	isTemporaryRoom func(store.Channel) bool
+	// makesRooms is temporaryRoomCreationReady (temporary_rooms.go), which
+	// refuses every new temporary room while it is false. Unexported and set
+	// by New alone, so that tests of the creation, and nothing else, turn it
+	// on.
+	makesRooms bool
 	// bots is the server-wide bot gate generation (bot_profiles.go,
 	// server-chatbots.md §2.2(3)): every bot profile write runs inside it.
 	bots botGate
@@ -290,6 +295,10 @@ type Server struct {
 	// bytes an upload in flight is about to name (upload_quota.go).
 	uploadSweepInterval time.Duration
 	blobMu              sync.RWMutex
+	// roomPurgeInterval is how often closed temporary rooms are purged
+	// (temporary_room_close.go); zero means defaultRoomPurgeInterval. Tests
+	// set it.
+	roomPurgeInterval time.Duration
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -523,7 +532,7 @@ func New(cfg Config, st *store.Store) *Server {
 		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
-		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom}
+		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
@@ -952,6 +961,10 @@ func (s *Server) startJobs(ctx context.Context, stops *stopList, own jobsOf) {
 	// Pending uploads: the sweeper deletes those older than the TTL, with
 	// their bytes. It stops with ctx, waited for like the rest.
 	stops.push(s.startUploadSweeper(ctx))
+
+	// Closed temporary rooms: the purger deletes the messages and files of
+	// those whose retention is over. Waited for like the rest.
+	stops.push(s.startRoomPurger(ctx))
 
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.

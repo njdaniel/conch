@@ -658,11 +658,10 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 			// voice.join is (not in sponsorDelegableCapabilities): a
 			// sponsor who is not an owner may not add them, directly or
 			// by a held scope request, which is applied through this
-			// function as the sponsor. Their delegation is #3247. A
-			// write was refused already (checkVoiceGrantTx, issue
-			// #3241), and no request for one is raised any more; this
-			// holds the apply of a request stored before that to the
-			// same rule, unless the sponsor is an owner.
+			// function as the sponsor. Their delegation is #3247. Both
+			// were refused already, whoever the sponsor is: a write by
+			// checkVoiceGrantTx (issue #3241), and a request stored
+			// before that rule by ApplyAgentScopeRequest (issue #3543).
 			if !host && !owner && isVoiceChannelPermission(p) {
 				return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: p}, OwnerOnly: true}
 			}

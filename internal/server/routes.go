@@ -67,7 +67,7 @@ func (s *Server) routeTable() []route {
 		// manifest deciding.
 		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsManifest, breakGlassRefused).room(roomsRefusedJoin),
-		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused).room(roomsRefused),
+		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Channel settings (issue #981, ADR-013 O5): visibility and the
 		// default mark. manage_channels, refused before any lookup, so a
 		// caller without it learns nothing of which ids exist.
@@ -129,9 +129,9 @@ func (s *Server) routeTable() []route {
 		// Channel entry bans (issue #851, moderation.md §6): reduce-only, the
 		// same class as a membership removal. The store applies the target
 		// rules under its write lock.
-		rt("GET /v1/channels/{channel}/bans", accessChannelManager, hf(s.handleListChannelBans)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("GET /v1/channels/{channel}/bans", accessChannelManager, hf(s.handleListChannelBans)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		rt("PUT /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handlePutChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
-		rt("DELETE /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("DELETE /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// Nets (issue #115). Management is operator-only; the list is open to
 		// authenticated callers and filtered to the nets they are on.
 		rt("POST /v1/channels/{channel}/nets", accessPermission, hf(s.handleCreateNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
@@ -161,7 +161,7 @@ func (s *Server) routeTable() []route {
 		// Voice-only removal (issue #850, moderation design §4): an owner, an
 		// operator or this channel's manager removes a person from the
 		// channel's rooms; membership and chat access are unchanged.
-		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}", accessChannelManager, hf(s.handleVoiceParticipantRemove)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}", accessChannelManager, hf(s.handleVoiceParticipantRemove)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
 		rt("POST /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanion)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		rt("DELETE /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanionDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
 		// The companion's share audio (issue #898): the share's holder
@@ -235,15 +235,15 @@ func (s *Server) routeTable() []route {
 		// and reads its earlier versions; checked in the handlers
 		// (message_edit.go). body and revisions are literals no other
 		// .../messages/{message_id}/ route ends in.
-		rt("PUT /v2/channels/{channel}/messages/{message_id}/body", accessAuthenticated, hf(s.handleEditMessage)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
+		rt("PUT /v2/channels/{channel}/messages/{message_id}/body", accessAuthenticated, hf(s.handleEditMessage)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsAllowed),
 		rt("GET /v2/channels/{channel}/messages/{message_id}/revisions", accessAuthenticated, hf(s.handleListMessageRevisions)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused).room(roomsRefused),
 		// Message removal (issue #852, docs/design/moderation.md §7): an owner,
 		// an operator or this channel's manager removes a message they are a
 		// member of the channel to see, for its whole audience. Reduce-only.
 		// The handler applies the content rules (message_removal.go).
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}", accessChannelManager, hf(s.handleRemoveMessage)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}", accessChannelManager, hf(s.handleRemoveMessage)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// Author removal (#1828) grants no moderation standing.
-		rt("DELETE /v2/channels/{channel}/messages/{message_id}/own", accessAuthenticated, hf(s.handleRemoveOwnMessage)).policy(agentsRefusedByHandler(errForbidden.Code), breakGlassRefused).room(roomsRefused),
+		rt("DELETE /v2/channels/{channel}/messages/{message_id}/own", accessAuthenticated, hf(s.handleRemoveOwnMessage)).policy(agentsRefusedByHandler(errForbidden.Code), breakGlassRefused).room(roomsAllowed),
 		rt("GET /v1/read-state", accessAuthenticated, hf(s.handleListReadState)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		// Notification preferences and the pending feed (issue #1713): people
 		// with a full credential only. An agent is refused in the handler
@@ -472,6 +472,20 @@ func (s *Server) routeTable() []route {
 		// joining settings are. The AI-admin door does not offer them.
 		rt("GET /v1/temporary-rooms/settings", accessOperator, hf(s.handleGetTemporaryRoomSettings)).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("PUT /v1/temporary-rooms/settings", accessPermission, hf(s.handlePutTemporaryRoomSettings)).needs(schema.PermChangeServerSettings).policy(agentsRefusedByClass, breakGlassRefused),
+		// Making a temporary room from a lobby, and its owner's changes to it
+		// (issue #3234). The first decides everything in the store's one
+		// transaction; the second is a channel manager's route, addressed by
+		// the room's id.
+		rt("POST /v1/channels/{lobby}/temporary-rooms", accessAuthenticated, s.membersOnly(hf(s.handleCreateTemporaryRoom))).policy(refuseAgentsTemporaryRooms, breakGlassRefused).room(roomsByPath),
+		rt("PUT /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handlePutTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		// Joining a member-visible room, the only way into one but being
+		// added (issue #3235).
+		rt("POST /v1/temporary-rooms/{id}/join", accessAuthenticated, s.membersOnly(hf(s.handleJoinTemporaryRoom))).policy(refuseAgentsRoomJoin, breakGlassRefused).room(roomsByPath),
+		// Ending a room, which a manager of its lobby may do too, and reading
+		// a closed one's messages, for a holder of manage_channels or of
+		// read_audit_log: the store asks for either (issue #3236).
+		rt("DELETE /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handleEndTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
+		rt("GET /v1/temporary-rooms/{id}/messages", accessOperator, hf(s.handleReadTemporaryRoom)).policy(agentsRefusedByClass, breakGlassRefused).room(roomsByPath),
 		rt("GET /v1/guests", accessPermission, hf(s.handleListGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/{id}/end", accessPermission, hf(s.handleEndGuest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/end", accessPermission, hf(s.handleEndGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -651,7 +665,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
-	"PUT /v1/temporary-rooms/settings":                             reauthAlways, // lets members start rooms (issue #3233)
+	"PUT /v1/temporary-rooms/settings":                             reauthAlways,    // lets members start rooms (issue #3233)
+	"GET /v1/temporary-rooms/{id}/messages":                        reauthNonOwners, // a closed room's messages, for who was not in it (issue #3236)
 	// The translation switches (issue #2836) are a server setting like the
 	// DM switches: turning translation on sends members' text to the
 	// provider.

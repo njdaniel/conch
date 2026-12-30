@@ -145,8 +145,8 @@ type Channel struct {
 	// The temporary-room fields (migration 94, issue #3233). Temporary is
 	// true on a temporary room, LobbyID the lobby it was made from,
 	// RoomOwnerID its owner (0 for none) and Capacity the most people it
-	// admits; no code makes one yet (issue #3234). TemporaryRoomLobby marks
-	// a lobby, and TemporaryRoomTemplate is its room template, nil for none.
+	// admits (CreateTemporaryRoom). TemporaryRoomLobby marks a lobby, and
+	// TemporaryRoomTemplate is its room template, nil for none.
 	Temporary             bool
 	LobbyID               int64
 	RoomOwnerID           int64
@@ -643,7 +643,11 @@ func (s *Store) AppendAuditEvent(ctx context.Context, actor, action, subject, de
 // guaranteed to rise with id: id order is the order of writing, created_at is
 // when the thing happened.
 func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, detail string, at time.Time) (AuditEvent, error) {
-	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+		return err
+	})
 	return ev, err
 }
 
@@ -780,7 +784,15 @@ type ChannelSettingsResult struct {
 // audited join_settings_changed with reason=last_default_unmarked. The lobby
 // mark and its template are lobbyChangeTx's, refused with a
 // TemporaryRoomError; making the channel private or archiving it clears
-// them. A request asking for what the channel is writes nothing.
+// them. A lobby with a live temporary room keeps its mark, so all three are
+// ErrTemporaryRoomsLive until its rooms are closed (issue #3236). A request
+// asking for what the channel is writes nothing.
+//
+// A temporary room's visibility is its access, which changes through
+// UpdateTemporaryRoom only: that re-checks its bans and audits the switch. So
+// a request that names a visibility for one, or marks one default, is
+// ErrTemporaryRoomNotAllowed (issue #3235). So is one that archives or
+// restores one: closeTemporaryRoomTx archives it, for good (issue #3236).
 func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, channelID int64, req ChannelSettingsChange, now time.Time) (ChannelSettingsResult, error) {
 	now = now.Truncate(time.Millisecond)
 	var res ChannelSettingsResult
@@ -812,6 +824,15 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		if err != nil {
 			return err
 		}
+		if cur.Temporary && req.Visibility != nil {
+			return roomRefusal(channelID, "a temporary room's access is changed on the room, not in the channel settings")
+		}
+		if cur.Temporary && req.Default != nil && *req.Default {
+			return roomRefusal(channelID, roomNotDefault)
+		}
+		if cur.Temporary && req.Archived != nil {
+			return &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "a temporary room is ended, not archived, and a room that has ended stays closed"}
+		}
 		vis, def := cur.Visibility, cur.IsDefault
 		if req.Visibility != nil {
 			vis = *req.Visibility
@@ -837,6 +858,12 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		lobby, tmpl, err := s.lobbyChangeTx(ctx, tx, cur, req, vis, archived)
 		if err != nil {
 			return err
+		}
+		if cur.TemporaryRoomLobby && !lobby {
+			// Unmarked, or made private or archived, each of which unmarks it.
+			if err := refuseLobbyWithRoomsTx(ctx, tx, channelID); err != nil {
+				return err
+			}
 		}
 		var changes []string
 		// Unmark before turning private, and turn public before marking: a

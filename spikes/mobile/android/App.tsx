@@ -7,6 +7,7 @@ import { Channels } from './src/app/ui/Channels';
 import { Diagnostics } from './src/app/ui/Diagnostics';
 import { Notifications } from './src/app/ui/Notifications';
 import { SignIn } from './src/app/ui/SignIn';
+import { Starting } from './src/app/ui/Starting';
 import { Voice } from './src/app/ui/Voice';
 import { bridgeLifecycle, client, principal, signedIn, signOut, whenSignedOut } from './src/app/services';
 import { onPushEvent, push } from './src/app/push';
@@ -121,7 +122,7 @@ function App() {
 
   switch (screen.kind) {
     case 'starting':
-      return null;
+      return <Starting />;
     case 'signin':
       return <SignIn onDone={() => setScreen({ kind: 'channels' })} />;
     case 'channels':

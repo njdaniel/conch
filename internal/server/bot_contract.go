@@ -220,6 +220,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"POST /v1/calls/{call}/hangup":                                       botRefuse,
 	"POST /v1/calls/{call}/session":                                      botRefuse,
 	"POST /v1/channels":                                                  botRefuse,
+	"POST /v1/channels/{lobby}/temporary-rooms":                          botRefuse,
 	"POST /v1/channels/{channel}/join":                                   botRefuse,
 	"POST /v1/channels/{channel}/leave":                                  botRefuse,
 	"POST /v1/channels/{channel}/members":                                botRefuse,
@@ -281,6 +282,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"POST /v1/sign-in-links/mine":                                        botRefuse,
 	"POST /v1/sign-in-links/preview":                                     botRefuse,
 	"POST /v1/sign-in-links/redeem":                                      botRefuse,
+	"POST /v1/temporary-rooms/{id}/join":                                 botRefuse,
 	"POST /v1/totp/confirm":                                              botRefuse,
 	"POST /v1/totp/enroll":                                               botRefuse,
 	"POST /v1/totp/remove":                                               botRefuse,
@@ -333,6 +335,9 @@ var botRouteDispositions = map[string]botDisposition{
 	"PUT /v1/push/registrations/{id}":                                    botRefuse,
 	"PUT /v1/reports/{id}":                                               botRefuse,
 	"PUT /v1/temporary-rooms/settings":                                   botRefuse,
+	"PUT /v1/temporary-rooms/{id}":                                       botRefuse,
+	"DELETE /v1/temporary-rooms/{id}":                                    botRefuse,
+	"GET /v1/temporary-rooms/{id}/messages":                              botRefuse,
 	"PUT /v1/translation/preferences":                                    botRefuse,
 	"PUT /v1/translation/settings":                                       botRefuse,
 	"PUT /v1/voice/preferences":                                          botRefuse,
@@ -831,7 +836,11 @@ func (s *Server) handlePutChannelBotPolicy(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	res, err := s.putChannelBotPolicyGated(ctx, channel.ID, req)
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
 		return

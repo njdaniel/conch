@@ -122,7 +122,12 @@ func (s *Server) writeManifestRefusal(w http.ResponseWriter, r *http.Request, ca
 	var lacking *store.DeciderLacksManageMembersError
 	var botPolicy *store.BotManifestPolicyError
 	var exceeds *store.DelegationExceedsSponsorError
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// A temporary room as the admin approval channel (issue #3234), or
+		// in a channel grant (issue #3235).
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrAgentScopeRequestsOff):
 		// A held write with no agent-scope approval channel named (issue
 		// #3151): refused, nothing written, no request raised.

@@ -22,7 +22,8 @@ import (
 // (mustDeclareRoomPolicy), and TestRouteTable fails any route that neither
 // has one nor is listed there as naming no channel.
 //
-// No code makes a room before issue #3234, so no refusal here is reachable yet.
+// The server makes no room yet (temporaryRoomCreationReady), so no refusal
+// here is reachable outside tests.
 
 // roomPolicyKind is a route's decision for a temporary room.
 type roomPolicyKind int
@@ -37,8 +38,9 @@ const (
 	roomAllowed
 	// roomPath: the route is allowed on a room only through the room's own
 	// checks (03 §6.3 to §6.5). The table lets the request through, and the
-	// handler and the store make those checks: issues #3234 and #3235 write
-	// them. Until then it behaves as roomAllowed.
+	// handler and the store make those checks: the owner's standing and what
+	// it may do is issue #3234's; joining, adding, bans and the settings are
+	// issue #3235's (store/temporary_room_access.go).
 	roomPath
 	// roomRefused: the table refuses the route on a room, with 409
 	// temporary_room_not_allowed before the handler, audited as
@@ -49,8 +51,9 @@ const (
 	// writes one from a stored request (applying a scope request, redeeming a
 	// member link), neither of which the table reads, so the table refuses
 	// nothing. The handler or the store decides about a room (03 §6.9,
-	// "Explicit refusals"): issues #3234 and #3235 write those refusals, and
-	// issue #3249 those of the MCP tools, which call the store directly.
+	// "Explicit refusals"): issue #3234 wrote the approval channels', issue
+	// #3235 the rest, and issue #3249 writes those of the MCP tools, which
+	// call the store directly.
 	roomInRequest
 )
 
@@ -66,7 +69,8 @@ const (
 )
 
 // roomPolicy is a route's temporary-room decision. message and query are set
-// only when kind is roomRefused; oversight only when it is roomPath.
+// only when kind is roomRefused; oversight and lobbyManagers only when it is
+// roomPath.
 type roomPolicy struct {
 	kind    roomPolicyKind
 	message string
@@ -75,6 +79,10 @@ type roomPolicy struct {
 	// holder of manage_channels or a manager of its lobby, and never the
 	// room's owner (roomsByOversight).
 	oversight bool
+	// lobbyManagers: an accessChannelManager route that admits, on a room, a
+	// manager of the room's lobby besides the room's own managers
+	// (roomsByPathOrLobby). It reaches nothing but the route's own act.
+	lobbyManagers bool
 }
 
 // The temporary-room policies of the route table.
@@ -89,6 +97,10 @@ var (
 	// lobby, and that the principal named is an eligible participant of the
 	// room now. No route has it yet.
 	roomsByOversight = roomPolicy{kind: roomPath, oversight: true}
+
+	// roomsByPathOrLobby: stopping someone's voice or ending the room, which
+	// a manager of the room's lobby may do without being in it (03 §6.7).
+	roomsByPathOrLobby = roomPolicy{kind: roomPath, lobbyManagers: true}
 
 	roomsRefused = roomPolicy{kind: roomRefused, message: "this cannot be done in a temporary room"}
 	// roomsRefusedQuery and roomsRefusedQueryID: roomsRefused for a route
@@ -178,8 +190,7 @@ func mustDeclareRoomPolicy(rt route) {
 // channelIsTemporaryRoom reports whether ch is a temporary room: the
 // channels table's temporary column (issue #3233), read with the channel. A
 // row whose column cannot be read is an error of that read, which
-// refuseTemporaryRoom answers with a 500 and never with the handler. No code
-// makes a room before issue #3234.
+// refuseTemporaryRoom answers with a 500 and never with the handler.
 func channelIsTemporaryRoom(ch store.Channel) bool { return ch.Temporary }
 
 // applyRoomPolicy is rt's handler with its temporary-room decision applied.
@@ -216,8 +227,8 @@ func (s *Server) applyRoomPolicy(rt route) http.Handler {
 // of none, and repeats the id in its answer, so a substitute would show.
 //
 // The handler finds the channel again for itself. A write whose refusal must
-// hold against a room made or renamed in between needs the store's own check
-// as well, in its transaction (issue #3235).
+// hold against a room made or renamed in between has the store's own check
+// as well, in its transaction (refuseRoomTx, issue #3235).
 func (s *Server) refuseTemporaryRoom(rt route) http.Handler {
 	param, ok := refusedChannelParam(rt)
 	if !ok {

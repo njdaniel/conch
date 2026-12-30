@@ -215,6 +215,39 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "admin channel settings", ownWords: true, args: func(u, _ string) []string {
 			return []string{"admin", "channel", "settings", "--server", u, "--lobby", "on", "--room-name", "r", "general"}
 		}},
+		{key: "rooms create", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "create", "--server", u, "general"}
+		}},
+		{key: "rooms set", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "set", "--server", u, "--capacity", "4", "general"}
+		}},
+		{key: "rooms join", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "join", "--server", u, "general"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "add", "--server", u, "general", "9"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "remove", "--server", u, "general", "9"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "ban", "--server", u, "general", "9"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "unban", "--server", u, "general", "9"}
+		}},
+		{key: "rooms bans", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "bans", "--server", u, "general"}
+		}},
+		{key: "rooms access", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "access", "--server", u, "general", "invite-only"}
+		}},
+		{key: "rooms end", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "end", "--server", u, "general"}
+		}},
+		{key: "rooms messages", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "messages", "--server", u, "1"}
+		}},
 		{key: "admin temporary-rooms settings", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
 			return []string{"admin", "temporary-rooms", "settings", "--server", u}
 		}},
@@ -433,7 +466,7 @@ func usageCommands(t *testing.T) []string {
 		fields := strings.Fields(rest)
 		key := fields[0]
 		switch key {
-		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm", "avatar", "invites":
+		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "rooms", "dm", "avatar", "invites":
 			key += " " + fields[1]
 		case "admin":
 			key += " " + fields[1]
@@ -754,6 +787,17 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			write(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelPrivate,
 				TemporaryRoomLobby: true, TemporaryRoomTemplate: &schema.TemporaryRoomTemplateV1{NamePattern: hostile, DefaultAccess: schema.TemporaryRoomAccess(hostile)}},
 				OpenSignupTurnedOff: true, Warnings: []schema.PermissionsWarning{schema.PermissionsWarning(hostile)}})
+		case "POST /v1/channels/general/temporary-rooms":
+			write(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile), Capacity: 4}})
+		case "POST /v1/temporary-rooms/1/join":
+			write(w, http.StatusCreated, schema.JoinChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile)},
+				Member: schema.ChannelMemberV1{PrincipalID: 42, Name: hostile, CreatedAt: ts}})
+		case "DELETE /v1/temporary-rooms/1":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /v1/temporary-rooms/1/messages":
+			write(w, http.StatusOK, schema.ListMessagesResponseV2{Messages: []schema.MessageV2{{ID: 1, ChannelID: 1, AuthorID: 1, Body: hostile, CreatedAt: ts}}})
+		case "PUT /v1/temporary-rooms/1":
+			write(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Capacity: 4}})
 		case "GET /v1/temporary-rooms/settings", "PUT /v1/temporary-rooms/settings":
 			write(w, http.StatusOK, schema.TemporaryRoomSettingsV1{Enabled: true, GraceSeconds: 60})
 		case "PUT /v1/principals/9/voice-permission":

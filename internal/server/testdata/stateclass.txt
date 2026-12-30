@@ -19,6 +19,7 @@ cellhost.Host.running shared the host lifecycle flag (Run has begun); holds no c
 cellhost.Host.services shared the HostServices every cell's Config.Host points at; each service in it has its own row in server
 cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds no community data
 cellhost.busyBody immutable the one 503 server_busy refusal body, encoded once at init; read-only; names no community
+cellhost.longPast immutable the deadline that cuts a stopping cell's requests off (#3420), a literal; never written
 cellhost.metricsStates immutable every cell state, in lifecycle order, for the conch_cell_state series (#3287); a literal, never written
 cellhost.notFoundBody immutable the one refusal body, encoded once at init; read-only
 cellhost.routeClasses immutable the admission route-class table (10 10.3.2), a literal; never written
@@ -97,18 +98,23 @@ server.productionArgon2 immutable constant lookup table or value built at init; 
 server.productionBounds immutable constant lookup table or value built at init; never written
 server.proofDeferringRoutes immutable constant lookup table or value built at init; never written
 server.recentAuthRoutes immutable constant lookup table or value built at init; never written
+server.recoveryBurst immutable the host's second recovery limit per address (#3420), a literal; never written
+server.recoveryFloor immutable the least recovery share under a host that is not busy (#3420), a literal; never written
 server.recoveryPerAddress immutable constant lookup table or value built at init; never written
 server.recoveryPerName immutable constant lookup table or value built at init; never written
 server.recoveryPerServer immutable constant lookup table or value built at init; never written
 server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
 server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
 server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
+server.refuseAgentsRoomJoin immutable error value or refusal built once at init; read-only
+server.refuseAgentsTemporaryRooms immutable error value or refusal built once at init; read-only
 server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
 server.refuseAgentsScope immutable error value or refusal built once at init; read-only
 server.refuseAgentsSponsor immutable error value or refusal built once at init; read-only
 server.roomsAllowed immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsByOversight immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsByPath immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsByPathOrLobby immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsInRequest immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsRefused immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsRefusedJoin immutable a temporary-room policy of the route table, built once at init; read-only
@@ -127,6 +133,7 @@ server.Server.awaitPolled per_cell test hook on the Server; set per instance in 
 server.Server.beforeAuthorityWrite per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.gzWorkers per_cell the Server's own static-file compression pool of 2, unless Config.Host shares one (host.go)
 server.Server.isTemporaryRoom per_cell injectable seam on the Server; per cell
+server.Server.makesRooms immutable a compiled constant (temporaryRoomCreationReady) that only this package's tests turn on; holds no community data
 server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
@@ -184,17 +191,18 @@ server.Server.pingTimeout per_cell state of this Server (one cell)
 server.Server.pushSender instance_budget owns the push wake limiter (push/limiter.go), built per Server, so keyed (community, registration); under a host each wake also takes the host's fair-share wake rate (HostServices.budgets.pushWakes, 600/min across cells) under Config.ShareKey (S-F5, #3286)
 server.Server.reactionBeforeRead per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.reactionLimits per_cell state of this Server (one cell)
-server.Server.recoveryLimits instance_budget keyed by address and name, each the Server's own, so (community, address) and (community, name) under a host; the per-server cap guarding dummy Argon2 work is, under a host, the host's one fair-share rate (HostServices.budgets.recovery, 20/min across cells) under Config.ShareKey, so N cells never multiply it (S-F9, #3312)
+server.Server.recoveryLimits instance_budget keyed by address and name; under a host the address buckets are the host's (HostServices.budgets.recoveryAddrs and .recoveryBursts, one allowance per address across cells, #3420) and the name buckets the Server's own, so (community, name); the per-server cap guarding dummy Argon2 work is, under a host, the host's one fair-share rate (HostServices.budgets.recovery, 20/min across cells) under Config.ShareKey, so N cells never multiply it (S-F9, #3312)
 server.Server.recoveryNtfy shared stateless client with an instance topic; the prompt carries no community yet
 server.Server.renameFile per_cell injectable seam on the Server; per cell
 server.Server.renderAvatar per_cell injectable seam on the Server; per cell
 server.Server.replayHooks per_cell injectable seam on the Server; per cell
 server.Server.replayPageSize per_cell state of this Server (one cell)
 server.Server.reportLimits per_cell state of this Server (one cell)
+server.Server.roomPurgeInterval per_cell state of this Server (one cell)
 server.Server.routeByPattern per_cell state of this Server (one cell)
 server.Server.routes per_cell state of this Server (one cell)
 server.Server.sessionSweepInterval per_cell state of this Server (one cell)
-server.Server.setupLimits instance_budget per address, the Server's own, so (community, address) under a host; mirrors the redeem limiter; under a host every try also spends the host's one setup total (HostServices.budgets.setup, 20/min across cells) under Config.ShareKey (#3312)
+server.Server.setupLimits instance_budget per address; mirrors the redeem limiter; under a host the buckets are the host's (HostServices.budgets.setupAddrs, one allowance per address across cells, #3420) and every try also spends the host's setup attempts (HostServices.budgets.setup, 200/min across cells) under Config.ShareKey (#3312)
 server.Server.sockets instance_budget open-socket cap of 32 per credential; built per Server, so per (community, cell credential) under a host (I-45 P2 row, #3286); P3 rekeys it to the instance credential
 server.Server.store per_cell this cell community store
 server.Server.tickets per_cell state of this Server (one cell)
@@ -203,6 +211,7 @@ server.Server.uploadSweepInterval per_cell state of this Server (one cell)
 server.Server.voice per_cell the poller must see only its own community prefixed rooms
 server.Server.voicePreferenceLimits per_cell state of this Server (one cell)
 server.Server.whySelfAudits per_cell state of this Server (one cell)
+server.setupFloor immutable the least setup share under a host that is not busy (#3420), a literal; never written
 server.setupPerServer immutable the host setup total's figures (#3312), a literal; never written
 server.setupScopeRoutes immutable constant lookup table or value built at init; never written
 server.setupTOTPOnlyRoutes immutable constant lookup table or value built at init; never written
@@ -283,6 +292,7 @@ store.sponsorDelegableCapabilities immutable constant lookup table or value buil
 store.standingGrantNotices immutable constant lookup table or value built at init; never written
 store.standingNoticeMigration immutable schema migration statements; read-only
 store.standingNotices immutable constant lookup table or value built at init; never written
+store.temporaryRoomLifecycleMigration immutable schema migration statements; read-only
 store.temporaryRoomStorageMigration immutable schema migration statements; read-only
 store.translationMigration immutable schema migration statements; read-only
 store.translationSweepBatch test_hook a test sets it (store/translation_test.go:357)

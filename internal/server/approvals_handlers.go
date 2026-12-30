@@ -112,6 +112,11 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
 		return
 	}
+	if room := (*store.TemporaryRoomError)(nil); errors.As(err, &room) {
+		// Nobody decides approvals in a temporary room (issue #3234).
+		s.refuseRoom(w, r, room)
+		return
+	}
 	if errors.Is(err, store.ErrNotChannelMember) {
 		writeApprovalChannelNotFound(w)
 		return

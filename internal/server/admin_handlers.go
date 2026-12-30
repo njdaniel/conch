@@ -229,6 +229,12 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 		}
 		return schema.AdminActionResultV1{}, 0, refusal
 	}
+	gated := c.gated(entry, built.req.body)
+	if gated && entry.refusedOnRoom {
+		if refusal := s.refuseApprovalOnRoom(ctx, built.target, subject); refusal != nil {
+			return schema.AdminActionResultV1{}, 0, refusal
+		}
+	}
 	// The budget is spent here, after every check of the door's own, and
 	// before the approval's bounds (max_pending, the duplicate rule), which
 	// are decided in the approval's transaction: a loop that keeps hitting
@@ -236,7 +242,7 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	if refusal := s.adminSpend(ctx, c, subject); refusal != nil {
 		return schema.AdminActionResultV1{}, 0, refusal
 	}
-	if c.gated(entry, built.req.body) {
+	if gated {
 		return s.requestAdminAction(ctx, c, entry, built, req.Reason, via)
 	}
 	out, err := s.dispatch(ctx, entry, 0, built.req)
@@ -246,6 +252,26 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	}
 	s.auditRun(ctx, c, "action:"+string(entry.action), built.req.route(), out, via)
 	return schema.AdminActionResultV1{Status: schema.AdminActionRan, HTTPStatus: out.status, Result: out.body}, http.StatusOK, nil
+}
+
+// refuseApprovalOnRoom refuses to raise an approval for an action the store
+// refuses on target when it is a temporary room (issue #3235), so that nobody
+// is asked to decide something that cannot run: 409, audited as the route's own
+// refusal is. An action that runs direct gets the route's.
+func (s *Server) refuseApprovalOnRoom(ctx context.Context, target *schema.AdminTargetV1, subject string) *adminRefusal {
+	channel, err := s.store.ChannelByID(ctx, target.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return doorRefuse(http.StatusNotFound, errChannelNotFound.Code, errChannelNotFound.Message)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "admin door: read target channel failed", "channel", target.ID, "error", err)
+		return doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+	}
+	if !s.isTemporaryRoom(channel) {
+		return nil
+	}
+	s.auditRoomRefusal(ctx, subject, channel.ID)
+	return doorRefuse(http.StatusConflict, schema.ErrorCodeTemporaryRoomNotAllowed, store.RoomBansNotAtDoor)
 }
 
 // auditRun writes admin_action_ran for a route that answered 2xx or 3xx and
@@ -268,6 +294,9 @@ type builtAdminRequest struct {
 	// member is the second entity of a channel-member action, with its
 	// name, for the decider's picture.
 	member *schema.AdminTargetV1
+	// lobbyBan: the action bans the member from a channel that is a lobby, so
+	// it reaches the temporary rooms started from it too (issue #3235).
+	lobbyBan bool
 }
 
 // buildAdminRequest checks the target against the catalog, refuses what the
@@ -356,6 +385,14 @@ func (s *Server) buildAdminRequest(ctx context.Context, c adminCaller, entry adm
 // admin_actions row and admin_action_requested in the approval's
 // transaction; the approvals manager notifies as for every approval.
 func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry adminCatalogEntry, b builtAdminRequest, reason, via string) (schema.AdminActionResultV1, int, *adminRefusal) {
+	if entry.action == schema.AdminActionBanChannelMember {
+		channel, err := s.store.ChannelByID(ctx, b.target.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "admin door: read target channel failed", "channel", b.target.ID, "error", err)
+			return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		}
+		b.lobbyBan = channel.TemporaryRoomLobby
+	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	action := schema.AdminActionV1{
 		Action:      entry.action,
@@ -507,6 +544,11 @@ func adminApprovalBody(agent store.Principal, action schema.AdminAction, b built
 		}
 	}
 	fmt.Fprintf(&sb, "Parameters: %s\n", params)
+	if b.lobbyBan {
+		// True of every lobby, whether it has a room now or not: an invite-only
+		// room's existence is not the decider's to learn here.
+		sb.WriteString("Also:       this channel is a lobby, so the ban also removes the member from the temporary rooms started from it and ends their voice there.\n")
+	}
 	if reason != "" {
 		fmt.Fprintf(&sb, "The agent's stated reason: %q\n", reason)
 	}

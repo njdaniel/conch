@@ -808,6 +808,10 @@ var permissionGates = map[schema.Permission][][2]string{
 		{"voice_occupancy.go", "Server.voiceOccupancyCaller"},
 		{"voice_presence.go", "Server.voiceEntitlement"},
 		{"voice_presence.go", "Server.voiceWithheldAmong"},
+		// Coming into a temporary voice room (#3235), in the transaction
+		// that writes the membership.
+		{"store/temporary_room_access.go", "Store.JoinTemporaryRoom"},
+		{"store/temporary_room_access.go", "admitToRoomTx"},
 	},
 	schema.PermShareScreen: {
 		{"voice_share.go", "Server.handleVoiceShareStart"},
@@ -824,14 +828,16 @@ var permissionGates = map[schema.Permission][][2]string{
 		{"permissions.go", "Server.endWithheldCameras"},
 		{"permissions.go", "Server.endCameraIfWithheld"},
 	},
+	// B3e (#3234): asked in the room's creating transaction.
+	schema.PermCreateTemporaryRooms: {
+		{"store/temporary_rooms.go", "Store.CreateTemporaryRoom"},
+	},
 }
 
 // vacuousGates are the permissions enforced vacuously, each with the route
-// that will ask it: create_temporary_rooms (#3230) gates nothing until the
-// room route of D-B3-3 exists (B3d onward).
-var vacuousGates = map[schema.Permission][]string{
-	schema.PermCreateTemporaryRooms: {"POST /v1/channels/{channel}/temporary-rooms"},
-}
+// that will ask it. None is now: create_temporary_rooms (#3230) left with the
+// route that makes a room (#3234).
+var vacuousGates = map[schema.Permission][]string{}
 
 // TestEnforcedPermissionsAreHonest is the safety net's own check (SF-3):
 // every permission in enforcedPermissions is asked by each of its gates, or

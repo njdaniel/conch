@@ -7207,6 +7207,83 @@ button.link {
     display: block;
   }
 
+  /* Nothing said above the controls in the full Voice view moves them
+     (#2846), in the browser and in the desktop app. The state line is one
+     line, whatever the channel's name: "Connected" is wider than "In voice",
+     and "Reconnecting" than "Connected", so a name that fitted beside only
+     one of them wrapped as the state changed. The bar's column is held to
+     the bar, which one line would stretch otherwise. */
+  .voice:not(.strip) .voice-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .voice:not(.strip) .voice-state .voice-phase {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* What the status line under it says may matter (a refused microphone, a
+     lost connection), so it wraps, in the room of two lines held for it from
+     the first frame in voice. */
+  .voice:not(.strip, .phase-idle) .voice-state > .voice-sub {
+    min-height: 2.9em;
+  }
+
+  /* A chip (Sending video) is as tall as the words beside it, its border
+     included, so a line with one is no taller. */
+  .voice:not(.strip) .voice-state > .voice-sub > .chip {
+    line-height: calc(1.45em - 2px);
+  }
+
+  /* While the app joins, its status only repeats the channel's name, which
+     can be longer than two lines. Only the app has the two side by side: the
+     browser's state is in a line of its own (.voice-phase-line). */
+  .voice.phase-connecting:not(.strip) .voice-phase + .voice-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The name of a channel not on screen is a button, which an ellipsis on
+     the line would replace whole, and the way back with it. It shortens its
+     own text instead, in the room the words before it leave. */
+  .voice:not(.strip) .voice-state .voice-phase:has(> .voice-where) {
+    display: flex;
+    align-items: baseline;
+    white-space: pre;
+  }
+
+  .voice:not(.strip) .voice-state .voice-phase:has(> .voice-where)::before {
+    flex: none;
+    align-self: center;
+  }
+
+  .voice:not(.strip) .voice-state .voice-phase > .voice-where {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* The line clips at its box, so the button's focus ring is inside it. */
+  .voice:not(.strip) .voice-state .voice-phase > .voice-where:focus-visible {
+    outline-offset: -2px;
+  }
+
+  /* In the browser's Voice options, each share quality choice has a line of
+     its own, so its label does not break around the select before it (#3614). */
+  .voice-about > label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s1) var(--s2);
+  }
+
+  .voice-about > label + label {
+    margin-top: var(--s1);
+  }
+
   /* Each group's first tooltip opens inward from the left edge. */
   .voice:not(.strip) :is(.voice-media-controls, .voice-end-controls) > :first-child .voice-tooltip {
     left: 0;
@@ -7855,15 +7932,6 @@ button.link {
     min-height: max(44px, 2.75rem);
   }
 
-  @media (min-height: 561px) {
-    /* A wrapped channel heading and audience line can leave less than 6rem
-       for the log above the compact strip's talk-key warning. Let the log
-       give up that space so the composer still fits (issue #2774). */
-    .lobby.phone.in-voice .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
-      min-height: 4rem;
-    }
-  }
-
   /* In voice it keeps 44 px controls in one row (issue #1028): where voice is
      (a button to the Voice view), Hold to talk or the microphone level, the
      mode switch, Mute and Leave. This fits in a 64 px strip. The
@@ -8388,7 +8456,9 @@ button.link {
      row; a name that fits is whole, and one that does not ends in an
      ellipsis, which RosterName makes a control that shows the whole name.
      A moderator's roster is the same (#2832), with a hint on the count's
-     line; what they may do to a person is in the person's menu. */
+     line; what they may do to a person is in the person's menu. Where large
+     text leaves half the row too narrow for an avatar, a name and LIVE, there
+     is one column, whoever shares (#2846). */
   .lobby.phone.view-voice .voice-bar .voice-who:has(> .voice-roster) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -8416,9 +8486,14 @@ button.link {
     /* The drawn chip, and 4px above and below it that take a tap for it: the
        space between two rows, and 44 px for a finger (#2832). */
     --voice-chip-height: max(44px, calc(1.6rem + 0.3rem + 2px + 8px));
+    /* The narrowest chip that shows LIVE whole beside three letters. */
+    --voice-chip-width: 6.3rem;
     display: grid;
     grid-column: 1 / -1;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    /* Two columns where each is at least that wide, else one. The pixel less
+       than half keeps a rounded half from missing its place; it is far too
+       little for a third column. */
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, max(var(--voice-chip-width), calc((100% - var(--s2)) / 2 - 1px))), 1fr));
     grid-template-rows: repeat(2, var(--voice-chip-height));
     grid-auto-rows: var(--voice-chip-height);
     gap: 0 var(--s2);
@@ -11060,6 +11135,29 @@ button.reaction-chip[aria-disabled="true"] {
   gap: var(--s2);
 }
 
+/* On a phone-width window a quality choice is no wider than the notes
+   (#3614). Its label is one line, and the select gives way: shortened to
+   10rem, and past that on a line of its own under the label. The open list
+   shows each choice whole. */
+@media (max-width: 699px) {
+  .share-quality {
+    flex-wrap: wrap;
+    max-width: 100%;
+    row-gap: var(--s1);
+  }
+
+  .share-quality > .label {
+    white-space: nowrap;
+  }
+
+  .share-quality > select {
+    flex: 1 1 10rem;
+    min-width: 0;
+    max-width: max-content;
+    text-overflow: ellipsis;
+  }
+}
+
 /* Keep the caution outside the dock's scroll clip. ShareQualityCaution
    follows the controls as the dock scrolls and keeps the overlay in view.
    The description is available with the tooltip closed (#2604). */
@@ -11593,5 +11691,555 @@ button.reaction-chip[aria-disabled="true"] {
 @media (max-width: 699px) {
   .message > .msg-head .profile-card-name {
     margin-block: -0.75rem;
+  }
+}
+
+/* A phone's composer that has grown (issue #3646): files, the emoji picker,
+   the whisper list or suggestions above the box, or a long draft under a
+   wrapped topic. The log gives way first, down to a line or two; then the
+   lists above the box give theirs and scroll; then the composer scrolls
+   inside itself, and is never under the view tabs. With only a line of text
+   in the box there is room, and nothing here moves anything. */
+@media (max-width: 699px) {
+  .lobby.phone .composer {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The box and the notes keep their height, so the box stays in view. */
+  .lobby.phone .composer > * {
+    flex: none;
+  }
+
+  .lobby.phone .composer > :is(.whisper-picker, .emoji-picker, ul) {
+    flex: 0 1 auto;
+    min-height: 44px;
+    overflow-y: auto;
+  }
+
+  /* A row of emoji always, and the picker scrolls to it. */
+  .lobby.phone .composer > .emoji-picker > .emoji-grid {
+    min-height: 44px;
+  }
+
+  /* The last resort. Just under the height of the box with one line, so an
+     item that keeps its own height is not made taller. */
+  .lobby.phone .composer:where(:has(> :is(.whisper-picker, .emoji-picker, ul))) {
+    min-height: 3.4rem;
+    overflow-y: auto;
+  }
+
+  /* The open toolbar floats above the box, where a scroller would cut it. */
+  .lobby.phone .composer:where(:has(.composer-formatting.open)) {
+    overflow-y: visible;
+  }
+
+  /* The option the arrow keys are on stays in view when its list scrolls:
+     focus is in the text box, so nothing else brings it there. */
+  .lobby.phone .composer > .emoji-suggestions li[aria-selected='true'] {
+    position: sticky;
+    inset-block: 0;
+  }
+
+  /* A shorter window scrolls as a document, where the log needs its own
+     height. A watched stream has its own rules for the column. */
+  @media (min-height: 561px) {
+    /* As far down as "Jump to first unread" reaches, which floats over the
+       log and would else cover the composer. */
+    .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap,
+    .lobby.phone .dm-log {
+      min-height: 3.25rem;
+    }
+
+    /* What a short log has no room for (the "Jump to latest" cue, the unread
+       notice) scrolls here, and is not drawn over the composer. */
+    .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap:has(> :is(.jump, .unread-problem)) {
+      overflow-y: auto;
+    }
+
+    /* A line of a message, before the cue. */
+    .lobby.phone .centre:has(> .stage:empty) .conversation-feed:has(> .composer > :is(.whisper-picker, .emoji-picker, ul)) > .log-wrap > .log {
+      min-height: 1.5rem;
+    }
+  }
+}
+
+/* Large text on a small phone (issue #2861). At 200% text on a 360 or 320 px
+   phone the top bar and the view tabs take half of the screen, and the
+   channel's name, the log's 6rem and the composer's row did not fit between
+   them: the composer ran under the tabs, its text box squeezed to nothing.
+   Here the log gives way first, down to nothing; the header is one line each
+   for the name and the topic; the composer keeps its text on a row of its own
+   with 44 px controls under it. What still does not fit scrolls inside the
+   composer, never over the tabs.
+
+   --large-text is 1px where the window is narrower than 20 of the reader's
+   own rem, and 0px otherwise. 20rem is 320 px, the narrowest phone, at the
+   normal text size: so nothing here applies at 100% text, at any width from
+   320 px. It is a registered length, so that the style query below compares
+   its computed value. A width container could not say this: the log's menus
+   are position: fixed, and a container around them can take them over. A
+   browser without style queries keeps the layout it had. */
+@property --large-text {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+/* The same switch at 17rem: below it "Connected" has no room beside the
+   longest voice state, nor the voice strip's controls on one row. */
+@property --larger-text {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@media (max-width: 699px) {
+  /* On the root, so that the queries can style the lobby itself as well. */
+  :root {
+    --large-text: clamp(0px, (20rem - 100vw) * 1000, 1px);
+    --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
+  }
+
+  /* The top bar (issue #3647): Settings and the voice state were past the edge
+     of the screen at 200% text. It is two lines: the brand's mark and the
+     buttons, then who you are, the connection and the voice state. The
+     brand's word gives way first, then the server's name, which Settings has
+     in full, then "Connected", which leaves its dot. All of it is still read
+     out. The buttons and the voice state never go. */
+  @container style(--large-text: 1px) {
+    .lobby.phone .topbar {
+      gap: 2px 8px;
+      padding: 4px 8px;
+    }
+
+    /* As wide as the mark; the word is past it. */
+    .lobby.phone .brand {
+      flex: none;
+      width: 0.8rem;
+      padding: 0;
+      overflow: hidden;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    .lobby.phone .brand::before {
+      flex: none;
+    }
+
+    .lobby.phone .topbar-actions {
+      gap: 4px;
+      margin-left: auto;
+    }
+
+    /* A quarter each of what the mark and the gaps leave. */
+    .lobby.phone .topbar-actions .icon-button {
+      width: min(2.75rem, 25vw - 24px);
+      min-width: 44px;
+      height: min(2.75rem, 48px);
+      min-height: 44px;
+      padding: 0;
+    }
+  }
+
+  @container style(--larger-text: 1px) {
+    /* Only "Connected" is a dot alone: any other state keeps its words. With
+       those the voice state can need a line of its own. */
+    .lobby.phone .topbar .status {
+      flex-wrap: wrap;
+      gap: 2px 8px;
+      line-height: 1.2;
+    }
+
+    .lobby.phone .topbar .status-who {
+      flex: 1 1 4ch;
+    }
+
+    .lobby.phone .topbar .conn-connected {
+      width: 0.5rem;
+      text-overflow: clip;
+    }
+
+    .lobby.phone .topbar .status-server,
+    .lobby.phone .dm-header .dm-call > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+    }
+
+    /* A direct message's header: Call ended past the edge, and the name had
+       no room. Call is its glyph, and keeps its name for a screen reader. */
+    .lobby.phone .dm-header {
+      gap: 4px;
+      padding: 4px 8px;
+    }
+
+    .lobby.phone .dm-header h2 {
+      font-size: 1rem;
+    }
+
+    .lobby.phone .dm-header button {
+      flex: none;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 8px;
+    }
+
+    /* The voice strip took three or four rows, and Leave voice ended under
+       the view tabs. It is two: where voice is, on one line, then every
+       control with its word, no smaller than at the ordinary size. */
+    .lobby.phone:not(.view-voice) .dock {
+      padding: 4px 8px;
+    }
+
+    .lobby.phone .voice.strip .voice-row {
+      gap: 4px;
+    }
+
+    .lobby.phone .voice.strip .voice-open {
+      flex: 1 0 100%;
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 8px;
+      box-sizing: border-box;
+      max-width: none;
+      min-height: 44px;
+    }
+
+    .lobby.phone .voice.strip .voice-open-line {
+      flex: 1;
+      align-self: center;
+      min-width: 0;
+    }
+
+    .lobby.phone .voice.strip .voice-controls {
+      flex: 1 0 100%;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .lobby.phone .voice.strip .voice-controls > :is(.talk, .open-mic, .mode-toggle, .strip-mute, .strip-leave) {
+      box-sizing: border-box;
+      flex: 1 1 44px;
+      width: auto;
+      min-width: 44px;
+      height: auto;
+      min-height: 44px;
+      padding: 2px;
+      border-radius: var(--radius);
+      font-size: max(0.5625rem, 11px);
+    }
+
+    .lobby.phone .voice.strip .voice-controls > :is(.talk, .mode-toggle, .strip-mute, .strip-leave) > .icon {
+      width: max(0.6875rem, 14px);
+      height: max(0.6875rem, 14px);
+    }
+
+    /* The Voice view (issue #3651). Join voice shared its row with Watch only,
+       a word or two to a line, and was under the view tabs. Each has a row of
+       its own, the channel's name on one line under its words, and the icon
+       buttons are as tall as a finger needs, not twice that. */
+    .lobby.phone.view-voice .dock {
+      padding: 8px;
+      /* An unseen tooltip at the edge is not room to scroll to. */
+      overflow-x: clip;
+    }
+
+    .lobby.phone.view-voice .voice-row,
+    .lobby.phone.view-voice .voice-controls {
+      gap: 8px;
+    }
+
+    .lobby.phone.view-voice .voice-controls:has(> .voice-watch) > button,
+    .lobby.phone.view-voice .voice-watch {
+      flex: 1 1 100%;
+    }
+
+    .lobby.phone.view-voice .voice-controls:has(> .voice-watch) button {
+      min-height: 48px;
+      padding: 4px 8px;
+      line-height: 1.2;
+    }
+
+    .lobby.phone.view-voice .voice-controls .btn-text > .dest {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .lobby.phone.view-voice .voice-controls .talk {
+      min-height: 60px;
+    }
+
+    .lobby.phone.view-voice .voice-controls :is(.voice-media-controls, .voice-end-controls) {
+      gap: 4px;
+    }
+
+    .lobby.phone.view-voice .voice-controls :is(.voice-media-controls, .voice-end-controls) button {
+      min-width: 44px;
+      min-height: 48px;
+      padding: 0 4px;
+    }
+
+    /* The send phrase and the open microphone's level ran past the edge. The
+       room for two lines is held already (.voice-sub). */
+    .lobby.phone.view-voice .voice-tx-phrase {
+      white-space: normal;
+    }
+
+    .lobby.phone.view-voice .voice-controls > .open-mic {
+      flex: 1 1 100%;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .lobby.phone.view-voice .voice-controls > .open-mic meter {
+      flex: 1 1 4rem;
+      width: auto;
+      min-width: 0;
+    }
+
+    /* Two people in view and the rest a scroll away in the list, so that it
+       does not push the controls off the screen. Past two, the second is half
+       in view, to say there are more. */
+    .lobby.phone.view-voice .voice-who:not(.scroll-roster) > .voice-roster:has(> li:nth-child(3)) {
+      max-height: calc(1.6 * var(--voice-chip-height));
+      overflow-y: auto;
+    }
+
+    /* The call's head was pinned over the pictures, and Compact was past the
+       edge. The head scrolls with the pictures, and its buttons wrap. */
+    .lobby.phone.view-voice .call-view:not(.compact) > .call-head:has(> .call-controls) {
+      position: static;
+      flex-wrap: wrap;
+    }
+
+    .lobby.phone.view-voice .call-view:not(.compact) > .call-head > .call-controls {
+      flex: 0 1 auto;
+      gap: 4px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .lobby.phone.view-voice .call-view:not(.compact) > .call-head > .call-controls > button {
+      min-height: 44px;
+      padding: 0 8px;
+    }
+
+    /* Stop watching lay over whose screen it is. It goes to the next line. */
+    .lobby.phone.view-voice .call-view:not(.compact) .watched-share .share-head {
+      display: flex;
+      flex-wrap: wrap;
+    }
+
+    .lobby.phone.view-voice .call-view:not(.compact) .watched-share .share-stop {
+      width: auto;
+      min-height: 44px;
+      padding: 0 8px;
+    }
+
+    /* Twice the size, the buttons on the picture left the volume 10 px. */
+    .lobby.phone.view-voice .call-view:not(.compact) .share-controls button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
+  /* With a call on the stage 100 px were left for the controls, less than Hold
+     to talk is tall. The stage and the controls scroll together above the
+     tabs, as they do while a share is watched (issue #2696). A shorter window
+     scrolls as a document. */
+  @media (min-height: 561px) {
+    @container style(--larger-text: 1px) {
+      .lobby.phone.view-voice:has(> .areas .stage > .call-view:not(.compact)) {
+        grid-template-rows: auto minmax(min-content, auto) minmax(min-content, 1fr) auto;
+        overflow-y: auto;
+        scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+      }
+
+      .lobby.phone.view-voice:has(> .areas .stage > .call-view:not(.compact)) .phone-nav {
+        position: sticky;
+        bottom: 0;
+        z-index: 20;
+      }
+    }
+  }
+
+  @container style(--large-text: 1px) {
+    .lobby.phone .conversation-body > .conv-head {
+      flex: none;
+      align-items: center;
+      gap: var(--s1);
+      padding: 2px var(--s2);
+    }
+
+    .lobby.phone .conv-head h2 {
+      font-size: 1rem;
+    }
+
+    .lobby.phone .conv-head :is(h2, .channel-topic) {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .lobby.phone .conv-head > button {
+      min-height: 44px;
+      padding: 0 var(--s1);
+    }
+
+    /* The two cues over the log are one line each, their words cut short on
+       screen and whole to a screen reader: at two lines and 88 px either one
+       covered most of what is left of the log. */
+    .lobby.phone .conv-head > .jump-unread,
+    .lobby.phone .log-wrap > .jump {
+      /* Not the button's flex row, which has no ellipsis. */
+      display: block;
+      min-height: 44px;
+      padding: 0 var(--s2);
+      overflow: hidden;
+      font-size: var(--small);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .lobby.phone .conv-head > .jump-unread {
+      top: calc(100% + 2px);
+    }
+
+    .lobby.phone .log-wrap > .jump {
+      margin: 2px var(--s2);
+    }
+
+    .lobby.phone .composer {
+      /* Above "Jump to first unread", which floats over the log and reaches
+         past a short one. */
+      position: relative;
+      z-index: 2;
+      /* The box with one line of text. With less room than this (the voice
+         strip can take most of it) the column scrolls, as it does at every
+         size. */
+      min-height: 80px;
+      gap: 4px;
+      padding: 2px var(--s2);
+      overflow-y: auto;
+      background: var(--bg);
+    }
+
+    .lobby.phone .dm-composer > .composer-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .lobby.phone .composer .draft-attachment {
+      grid-template-columns: 44px minmax(0, 1fr);
+      padding: var(--s1);
+    }
+
+    .lobby.phone .composer .draft-attachment :is(img, .draft-image-fallback) {
+      width: 44px;
+      height: 44px;
+    }
+
+    .lobby.phone .composer .draft-attachment button,
+    .lobby.phone .dm-composer > ul button {
+      min-height: 44px;
+      padding: 0 var(--s1);
+    }
+
+    /* One scroller, not one in another. */
+    .lobby.phone .composer .emoji-grid {
+      max-height: none;
+    }
+
+    .lobby.phone .composer:not(.dm-composer) > .composer-box {
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 2px;
+    }
+
+    .lobby.phone .composer:not(.dm-composer) > .composer-box > textarea {
+      order: -1;
+      flex: 1 0 100%;
+      max-height: 15vh;
+      padding: 0 var(--s1);
+    }
+
+    .lobby.phone .composer:not(.dm-composer) > .composer-box > :is(button, .audience-chip) {
+      flex: 1 1 44px;
+      min-width: 44px;
+      max-width: none;
+      min-height: 44px;
+      padding: 0;
+    }
+
+    .lobby.phone .composer:not(.dm-composer) .audience-chip select {
+      flex: 1;
+      min-height: 44px;
+    }
+
+    /* The open toolbar takes a row above the text: floating above the box, it
+       would be cut off by the composer's own scroller. */
+    .lobby.phone .composer:not(.dm-composer) .composer-formatting.open {
+      position: static;
+      order: -2;
+      flex: 1 0 100%;
+      box-sizing: border-box;
+      overflow-x: auto;
+    }
+
+    .lobby.phone .composer:not(.dm-composer) .composer-formatting.open > button {
+      flex: none;
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
+  /* A 320×568 phone has no line for the topic, which would show about ten
+     letters: there it is only read out, as the heading is under a stream. */
+  @media (max-height: 599px) {
+    @container style(--large-text: 1px) {
+      .lobby.phone .conv-head .channel-topic {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
+      }
+    }
+  }
+
+  /* A shorter window scrolls as a document, where the log needs its own
+     height. A watched stream has its own rules for the column. */
+  @media (min-height: 561px) {
+    @container style(--large-text: 1px) {
+      .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
+        min-height: 0;
+        overflow-y: auto;
+      }
+
+      .lobby.phone .dm-log {
+        min-height: 0;
+      }
+
+      /* In voice the strip can take all of the column but a line or two. The
+         column then scrolls, and keeps a part of the log to scroll to. */
+      .lobby.phone.in-voice .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
+        min-height: 1.5rem;
+      }
+
+      /* Never zero high. A log with no height counts no newer messages
+         (Conversation.tsx), so the cue that took its last pixels would go,
+         give them back, and come again without end. At the ordinary size its
+         padding is height enough. */
+      .lobby.phone .centre:has(> .stage:empty) .conversation-feed > .log-wrap > .log {
+        min-height: 1.5rem;
+        padding-block: 0;
+      }
+    }
   }
 }

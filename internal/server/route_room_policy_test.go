@@ -33,7 +33,7 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"GET /v2/ws":                                                                           expectRoomAllowed,
 	"GET /v1/events/ws":                                                                    expectRoomAllowed,
 	"POST /v1/channels/{channel}/join":                                                     {kind: roomRefused, message: "a temporary room cannot be joined as an ordinary channel"},
-	"POST /v1/channels/{channel}/leave":                                                    expectRoomRefused,
+	"POST /v1/channels/{channel}/leave":                                                    expectRoomPath,
 	"PUT /v1/channels/{id}/settings":                                                       expectRoomPath,
 	"PUT /v1/channels/{id}/name":                                                           expectRoomPath,
 	"PUT /v1/channels/{id}/topic":                                                          expectRoomRefused,
@@ -51,9 +51,9 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"POST /v1/channels/{channel}/members":                                                  expectRoomPath,
 	"PUT /v1/channels/{channel}/members/{principal_id}":                                    expectRoomPath,
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 expectRoomPath,
-	"GET /v1/channels/{channel}/bans":                                                      expectRoomRefused,
+	"GET /v1/channels/{channel}/bans":                                                      expectRoomPath,
 	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       expectRoomPath,
-	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    expectRoomRefused,
+	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    expectRoomPath,
 	"POST /v1/channels/{channel}/nets":                                                     {kind: roomRefused, message: "a temporary room cannot have nets"},
 	"GET /v1/channels/{channel}/nets":                                                      {kind: roomRefused, message: "a temporary room cannot have nets"},
 	"DELETE /v1/channels/{channel}/nets/{net}":                                             {kind: roomRefused, message: "a temporary room cannot have nets"},
@@ -66,7 +66,7 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"DELETE /v1/channels/{channel}/voice/share":                                            expectRoomPath,
 	"POST /v1/channels/{channel}/voice/camera":                                             expectRoomPath,
 	"DELETE /v1/channels/{channel}/voice/camera":                                           expectRoomPath,
-	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      expectRoomPath,
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {kind: roomPath, lobbyManagers: true},
 	"POST /v1/channels/{channel}/voice/companion":                                          expectRoomPath,
 	"DELETE /v1/channels/{channel}/voice/companion":                                        expectRoomPath,
 	"PUT /v1/channels/{channel}/voice/companion/audio":                                     expectRoomPath,
@@ -84,10 +84,15 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"GET /v2/channels/{channel}/reactions":                                                 expectRoomAllowed,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}": expectRoomRefused,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id}":          expectRoomRefused,
-	"PUT /v2/channels/{channel}/messages/{message_id}/body":                                expectRoomRefused,
+	"PUT /v2/channels/{channel}/messages/{message_id}/body":                                expectRoomAllowed,
 	"GET /v2/channels/{channel}/messages/{message_id}/revisions":                           expectRoomRefused,
-	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  expectRoomRefused,
-	"DELETE /v2/channels/{channel}/messages/{message_id}/own":                              expectRoomRefused,
+	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  expectRoomPath,
+	"DELETE /v2/channels/{channel}/messages/{message_id}/own":                              expectRoomAllowed,
+	"POST /v1/channels/{lobby}/temporary-rooms":                                            expectRoomPath,
+	"PUT /v1/temporary-rooms/{id}":                                                         expectRoomPath,
+	"POST /v1/temporary-rooms/{id}/join":                                                   expectRoomPath,
+	"DELETE /v1/temporary-rooms/{id}":                                                      {kind: roomPath, lobbyManagers: true},
+	"GET /v1/temporary-rooms/{id}/messages":                                                expectRoomPath,
 	"GET /v1/notifications/channels/{channel_id}":                                          expectRoomRefused,
 	"PATCH /v1/notifications/channels/{channel_id}":                                        expectRoomRefused,
 	"DELETE /v1/notifications/channels/{channel_id}":                                       expectRoomRefused,
@@ -479,8 +484,8 @@ func TestTemporaryRoomRefusals(t *testing.T) {
 
 // TestTemporaryRoomNotRefused calls every other route that takes a channel
 // on one stubbed as a room: the table refuses none of them, and the answer is
-// the one an ordinary channel gets, so room_path behaves as allowed until
-// #3234 and #3235 give it meaning. The sockets need a real connection, so
+// the one an ordinary channel gets: what room_path checks beyond that is about
+// a room of the channels table, which the stub is not. The sockets need a real connection, so
 // their plain request compares the answer to one without it.
 func TestTemporaryRoomNotRefused(t *testing.T) {
 	for pattern, want := range routeRoomPolicies {
@@ -631,7 +636,7 @@ func TestTemporaryRoomRefusalOrder(t *testing.T) {
 		{"a member on a permission route", "POST", "/v1/channels/general/nets", `{"name":"x"}`, func(f *authFixture) string { return f.aliceTok }, http.StatusForbidden, "forbidden"},
 		{"a member on a manager route", "GET", "/v1/channels/general/bans", "", func(f *authFixture) string { return f.aliceTok }, http.StatusForbidden, "forbidden"},
 		{"an agent on a manager route", "GET", "/v1/channels/general/bot-policy", "", func(f *authFixture) string { return f.botTok }, http.StatusForbidden, "forbidden"},
-		{"an operator on a manager route", "GET", "/v1/channels/general/bans", "", func(f *authFixture) string { return f.rootTok }, http.StatusConflict, "temporary_room_not_allowed"},
+		{"an operator on a manager route", "GET", "/v1/channels/general/bot-policy", "", func(f *authFixture) string { return f.rootTok }, http.StatusConflict, "temporary_room_not_allowed"},
 		{"a member joining", "POST", "/v1/channels/general/join", "", func(f *authFixture) string { return f.aliceTok }, http.StatusConflict, "temporary_room_not_allowed"},
 		{"no credential", "POST", "/v1/channels/general/join", "", func(*authFixture) string { return "" }, http.StatusUnauthorized, "unauthenticated"},
 	}
@@ -715,8 +720,8 @@ func TestTemporaryRoomColumnIsRead(t *testing.T) {
 
 // storeRoom makes a channel that is a temporary room in the channels table
 // (issue #3233), started from lobby and owned by owner, who is its member and
-// manager. No code makes one before issue #3234, so the test writes the
-// columns.
+// manager. It writes the columns instead of starting a room, so that a test
+// needs no feature switch and may put the room in any state.
 func storeRoom(t *testing.T, f *channelV1Fixture, name string, lobby store.Channel, owner int64) store.Channel {
 	t.Helper()
 	ctx := context.Background()

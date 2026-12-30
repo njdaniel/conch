@@ -98,7 +98,12 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 	if errors.As(err, &pe) {
 		perm = refusedPermission(caller, pe.Permission)
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// A temporary room is no landing channel (issue #3235). Said, as the
+		// archived guard below, only to a holder of manage_channels.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrLinkNeedsProof):
 		// Nothing was made: the token goes back, so a link that prompts
 		// costs one creation, not two.
@@ -248,7 +253,12 @@ func (s *Server) handlePreviewMemberLink(w http.ResponseWriter, r *http.Request)
 	if err == nil {
 		err = s.previewGuestJoin(ctx, &preview.Join, addr)
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// The link names a temporary room (issue #3235). Said only to the
+		// holder of a good code.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrInviteInvalid):
 		writeInviteInvalid(w)
 	case errors.Is(err, store.ErrInvitesPaused):

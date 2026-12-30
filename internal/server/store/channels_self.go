@@ -127,6 +127,16 @@ func (s *Store) JoinChannelConfirmed(ctx context.Context, channelID, principalID
 		if ch.Visibility != schema.ChannelPublic {
 			return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
 		}
+		// A temporary room is joined by its own route only, which applies the
+		// lobby's bans, the capacity and use_voice (03 §6.9, issue #3235).
+		// The route table refuses it by name; this holds when a room took
+		// the name since. A closed room is no channel to who is not in it.
+		if ch.Temporary && ch.Archived() {
+			return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
+		}
+		if ch.Temporary {
+			return roomRefusal(channelID, "a temporary room cannot be joined as an ordinary channel")
+		}
 		// The archived guard of self-join (issue #844): after the private
 		// channel's uniform not-found above, so it is said only to a caller
 		// that may see the channel by name, and before any write.
@@ -153,50 +163,8 @@ func (s *Store) JoinChannelConfirmed(ctx context.Context, channelID, principalID
 		if barred {
 			return ErrChannelNotJoinable
 		}
-		// self_join only into a channel public by its own rules (issue
-		// #3147): one made public on standing admits joins on standing.
-		via, err := membershipViaTx(ctx, tx, pathSelfJoin, channelID, principalID)
-		if err != nil {
-			return err
-		}
-		// A join on someone's standing into a channel public only on
-		// standing is confirmed before anything is written, and announced
-		// after (issue #3220).
-		usedStanding := false
-		if !via.Ordinary() {
-			if usedStanding, err = selfJoinUsedStandingTx(ctx, tx, channelID, principalID); err != nil {
-				return err
-			}
-		}
-		if usedStanding {
-			if err := selfJoinConfirmationTx(ctx, tx, via, channelID, principalID, confirmStanding); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, via) VALUES (?, ?, ?, ?, 0, 0, ?)",
-			channelID, principalID, principalID, now.UnixMilli(), string(via)); err != nil {
-			return fmt.Errorf("store: join %d to channel %d: %w", principalID, channelID, err)
-		}
-		if err := appendAuditEventTx(ctx, tx, principalActor(principalID), AuditMemberAdded, channelSubject(channelID), memberDetail(principalID), now); err != nil {
-			return err
-		}
-		if usedStanding {
-			if err := noticeSelfJoinByStandingTx(ctx, tx, via, channelID, principalID, now); err != nil {
-				return err
-			}
-		}
-		// A sponsor joining may restore its agents' grants here (issue
-		// #3150).
-		if err := reconcileSponsorCeilingTx(ctx, tx, principalActor(principalID), principalID, now); err != nil {
-			return err
-		}
-		m, err := channelMemberTx(ctx, tx, channelID, principalID)
-		if err != nil {
-			return err
-		}
-		res = SelfJoin{Channel: ch, Member: m, Added: true}
-		return nil
+		res, err = selfJoinTx(ctx, tx, ch, principalID, confirmStanding, now)
+		return err
 	})
 	if err != nil {
 		return SelfJoin{}, err
@@ -204,11 +172,61 @@ func (s *Store) JoinChannelConfirmed(ctx context.Context, channelID, principalID
 	return res, nil
 }
 
+// selfJoinTx writes the membership of principalID's own join of ch, a public
+// channel they are not in and have been found free to join: the last step of
+// JoinChannelConfirmed and of JoinTemporaryRoom, inside their transaction.
+func selfJoinTx(ctx context.Context, tx execer, ch Channel, principalID int64, confirmStanding bool, now time.Time) (SelfJoin, error) {
+	// self_join only into a channel public by its own rules (issue
+	// #3147): one made public on standing admits joins on standing.
+	via, err := membershipViaTx(ctx, tx, pathSelfJoin, ch.ID, principalID)
+	if err != nil {
+		return SelfJoin{}, err
+	}
+	// A join on someone's standing into a channel public only on
+	// standing is confirmed before anything is written, and announced
+	// after (issue #3220).
+	usedStanding := false
+	if !via.Ordinary() {
+		if usedStanding, err = selfJoinUsedStandingTx(ctx, tx, ch.ID, principalID); err != nil {
+			return SelfJoin{}, err
+		}
+	}
+	if usedStanding {
+		if err := selfJoinConfirmationTx(ctx, tx, via, ch.ID, principalID, confirmStanding); err != nil {
+			return SelfJoin{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, via) VALUES (?, ?, ?, ?, 0, 0, ?)",
+		ch.ID, principalID, principalID, now.UnixMilli(), string(via)); err != nil {
+		return SelfJoin{}, fmt.Errorf("store: join %d to channel %d: %w", principalID, ch.ID, err)
+	}
+	if err := appendAuditEventTx(ctx, tx, principalActor(principalID), AuditMemberAdded, channelSubject(ch.ID), memberDetail(principalID), now); err != nil {
+		return SelfJoin{}, err
+	}
+	if usedStanding {
+		if err := noticeSelfJoinByStandingTx(ctx, tx, via, ch.ID, principalID, now); err != nil {
+			return SelfJoin{}, err
+		}
+	}
+	// A sponsor joining may restore its agents' grants here (issue
+	// #3150).
+	if err := reconcileSponsorCeilingTx(ctx, tx, principalActor(principalID), principalID, now); err != nil {
+		return SelfJoin{}, err
+	}
+	m, err := channelMemberTx(ctx, tx, ch.ID, principalID)
+	if err != nil {
+		return SelfJoin{}, err
+	}
+	return SelfJoin{Channel: ch, Member: m, Added: true}, nil
+}
+
 // LeaveChannel removes principalID from channelID at its own asking (POST
 // /v1/channels/{channel}/leave): in one IMMEDIATE transaction it answers
 // ErrNotFound when the channel does not exist or the caller is not in it,
 // refuses the last community member of a private channel, one with no other
-// member by design §1.1's predicate (ErrChannelLastMember), and
+// member by design §1.1's predicate (ErrChannelLastMember; a temporary room,
+// which ends when it is empty, may be left by its last member), and
 // otherwise removes the membership, its manager grant and its net seats as
 // a removal does, audited member_removed with the member themselves as
 // actor. The last member of a public channel may leave, and so may a
@@ -234,12 +252,9 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 				return err
 			}
 		}
-		var visibility string
-		switch err := tx.QueryRowContext(ctx, "SELECT visibility FROM channels WHERE id = ?", channelID).Scan(&visibility); {
-		case errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
-		case err != nil:
-			return fmt.Errorf("store: read channel %d: %w", channelID, err)
+		ch, err := channelByIDTx(ctx, tx, channelID)
+		if err != nil {
+			return err
 		}
 		in, err := isChannelMemberTx(ctx, tx, channelID, principalID)
 		if err != nil {
@@ -257,7 +272,7 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 				return ErrAgentNotOwnMembership
 			}
 		}
-		if schema.ChannelVisibility(visibility) != schema.ChannelPublic {
+		if ch.Visibility != schema.ChannelPublic && !ch.Temporary {
 			var others int
 			if err := tx.QueryRowContext(ctx,
 				`SELECT COUNT(*) FROM `+liveMembers+` cm JOIN principals p ON p.id = cm.principal_id
@@ -337,7 +352,7 @@ func (s *Store) ChannelDirectoryForAgent(ctx context.Context, agentID int64) ([]
 func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]ChannelListing, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT `+channelColumnsOfC+`,
-		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0)
+		        m.principal_id IS NOT NULL, COALESCE(`+managesSQL("m")+`, 0)
 		 FROM channels c
 		 LEFT JOIN `+liveMembers+` m ON m.channel_id = c.id AND m.principal_id = ?
 		 WHERE (c.visibility = 'public' AND c.archived_at IS NULL) OR m.principal_id IS NOT NULL
@@ -374,14 +389,14 @@ func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]Channe
 func (s *Store) channelDirectoryAll(ctx context.Context, viewerID int64) ([]ChannelListing, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+channelColumnsOfC+`,
-		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0),
+		        m.principal_id IS NOT NULL, COALESCE(`+managesSQL("m")+`, 0),
 		        (SELECT COUNT(*) FROM `+liveMembers+` n WHERE n.channel_id = c.id),
 		        g.principal_id, p.name, p.kind
 		 FROM channels c
 		 LEFT JOIN `+liveMembers+` m ON m.channel_id = c.id AND m.principal_id = ?
 		 LEFT JOIN (`+liveMembers+` g JOIN principals p ON p.id = g.principal_id AND `+listedManagerSQL+`)
-		        ON g.channel_id = c.id AND g.manages = 1
-		 ORDER BY c.id ASC, g.principal_id ASC`, viewerID)
+		        ON g.channel_id = c.id AND `+managesSQL("g")+`
+		 ORDER BY c.id ASC, g.principal_id ASC`, viewerID) // #nosec G202 -- fixed fragments only; every value is an argument
 	if err != nil {
 		return nil, fmt.Errorf("store: channel directory: %w", err)
 	}

@@ -25,13 +25,8 @@ func startPush(ctx context.Context, st *store.Store, opts serveOptions, key *pus
 	if !opts.pushWebPush {
 		return server.PushConfig{}, nil
 	}
-	replaced, ended, err := st.ReconcilePushVAPIDKey(ctx, key.Fingerprint(), now)
-	if err != nil {
+	if err := server.RecordPushKey(ctx, st, key, now, slog.Default()); err != nil {
 		return server.PushConfig{}, fmt.Errorf("serve: record the push key: %w", err)
-	}
-	if replaced || ended > 0 {
-		slog.Warn("push: the VAPID key is not the one the registrations were made under (it was lost or replaced); every Web Push registration was ended as stale, and each app must register again",
-			"registrations_ended", ended, "key_file", push.KeyFileName)
 	}
 	if opts.pushAllowPrivate {
 		// As --metrics-allow-remote is warned about: the operator has loosened a

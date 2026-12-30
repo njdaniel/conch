@@ -247,3 +247,54 @@ func TestRateConcurrentHostTotal(t *testing.T) {
 		t.Errorf("%d granted across 10 keys, above the host total %d", granted, burst)
 	}
 }
+
+// A key past its share may go on up to the floor while the host has half its
+// tokens (issue #3420), and has its share and no more once it has not, so a
+// flood of many keys still leaves the others theirs.
+func TestRateFloor(t *testing.T) {
+	key := func(i int) ShareKey { return Community(fmt.Sprint("k", i)) }
+	takes := func(r *Rate, k ShareKey, n int, now time.Time) (got int) {
+		for range n {
+			if ok, _ := r.Take(k, now); ok {
+				got++
+			}
+		}
+		return got
+	}
+	for _, tt := range []struct {
+		name string
+		// busy keys take one token each first; then one more key takes want.
+		floor, busy, want int
+	}{
+		{"no floor: the share of ten keys", 0, 9, 10},
+		{"a floor above the share, on an idle host", 30, 9, 30},
+		{"a floor below the share changes nothing", 5, 9, 10},
+		{"a floor on a host half spent is the share", 30, 60, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewRate("r", RateOptions{Burst: 100, Window: time.Minute, Floor: tt.floor})
+			for i := range tt.busy {
+				takes(r, key(1+i), 1, rateEpoch)
+			}
+			if got := takes(r, key(0), 100, rateEpoch); got != tt.want {
+				t.Errorf("one more key took %d, want %d", got, tt.want)
+			}
+		})
+	}
+	flooded := func(floor int) (got int) {
+		r := NewRate("r", RateOptions{Burst: 20, Window: time.Minute, Floor: floor})
+		for second := range 180 {
+			now := rateEpoch.Add(time.Duration(second) * time.Second)
+			for k := range 3 {
+				takes(r, key(k), 5, now)
+			}
+			if second >= 120 {
+				got += takes(r, key(3), 1, now)
+			}
+		}
+		return got
+	}
+	if with, without := flooded(9), flooded(0); with < without || without < 5 {
+		t.Errorf("in the third minute of three keys' flood a fourth got %d with the floor and %d without, want its share of 5 in both", with, without)
+	}
+}

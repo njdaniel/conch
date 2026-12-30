@@ -283,8 +283,10 @@ func (s *Store) IsOwnVoiceRoomName(name string) bool { return IsVoiceRoomName(s.
 // idempotent and safe under concurrency: the insert and the read run in one
 // immediate transaction, the partial unique index admits one live
 // channel-wide row per channel, and every caller gets that row. After a
-// rotation the answer is the new room; a retired room is never returned. The
-// channel must exist (a foreign key enforces it).
+// rotation the answer is the new room; a retired room is never returned. A
+// closed temporary room gets no new one (ErrChannelArchived): the request may
+// have looked before the close. The channel must exist (a foreign key enforces
+// it).
 func (s *Store) ChannelVoiceRoom(ctx context.Context, channelID int64) (VoiceRoom, error) {
 	existing := VoiceRoom{ChannelID: channelID}
 	var existingAt int64
@@ -309,9 +311,10 @@ func (s *Store) ChannelVoiceRoom(ctx context.Context, channelID int64) (VoiceRoo
 		// exists" case. A clash on room_name (2^-128) is not covered by this
 		// target and surfaces as an error rather than being swallowed.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO voice_rooms (channel_id, net_id, room_name, created_at) VALUES (?, NULL, ?, ?)
+			`INSERT INTO voice_rooms (channel_id, net_id, room_name, created_at) SELECT ?, NULL, ?, ?
+			  WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ? AND temporary = 1 AND archived_at IS NOT NULL)
 			 ON CONFLICT (channel_id) WHERE net_id IS NULL AND retired_at IS NULL DO NOTHING`,
-			channelID, name, now.UnixMilli()); err != nil {
+			channelID, name, now.UnixMilli(), channelID); err != nil {
 			return fmt.Errorf("store: create voice room for channel %d: %w", channelID, err)
 		}
 		var createdAt int64
@@ -319,7 +322,7 @@ func (s *Store) ChannelVoiceRoom(ctx context.Context, channelID int64) (VoiceRoo
 			`SELECT id, room_name, created_at FROM voice_rooms WHERE channel_id = ? AND net_id IS NULL AND retired_at IS NULL`,
 			channelID).Scan(&room.ID, &room.RoomName, &createdAt)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("store: voice room for channel %d: %w", channelID, ErrNotFound)
+			return fmt.Errorf("store: voice room for channel %d: %w", channelID, ErrChannelArchived)
 		}
 		if err != nil {
 			return fmt.Errorf("store: read voice room for channel %d: %w", channelID, err)
@@ -370,7 +373,7 @@ func (s *Store) ListRetiredVoiceRooms(ctx context.Context) ([]VoiceRoom, error) 
 // and never touches a live row.
 func (s *Store) SeenRetiredVoiceRooms(ctx context.Context, ids []int64, at time.Time) error {
 	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := s.execWrite(ctx,
 			`UPDATE voice_rooms SET retired_at = ? WHERE id = ? AND retired_at IS NOT NULL AND retired_at < ?`,
 			at.UnixMilli(), id, at.UnixMilli()); err != nil {
 			return fmt.Errorf("store: mark retired voice room seen: %w", err)
@@ -415,7 +418,7 @@ func (s *Store) PruneRetiredVoiceRooms(ctx context.Context, cutoff time.Time, ke
 	// moment it goes, not as it was when listed.
 	var pruned int64
 	for _, id := range old {
-		res, err := s.db.ExecContext(ctx,
+		res, err := s.execWrite(ctx,
 			`DELETE FROM voice_rooms
 			 WHERE id = ? AND retired_at IS NOT NULL AND retired_at < ?
 			   AND NOT EXISTS (SELECT 1 FROM voice_room_holders h WHERE h.room_id = voice_rooms.id)`,
@@ -451,9 +454,18 @@ func (s *Store) VoiceRoomsForMember(ctx context.Context, principalID int64) ([]V
 // queryVoiceRooms runs query and scans voice rooms; what names the operation
 // in errors (never a room name).
 func (s *Store) queryVoiceRooms(ctx context.Context, what, query string, args ...any) ([]VoiceRoom, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rooms, err := queryVoiceRoomsTx(ctx, s.db, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: %s: %w", what, err)
+	}
+	return rooms, nil
+}
+
+// queryVoiceRoomsTx runs a statement that selects voiceRoomColumns.
+func queryVoiceRoomsTx(ctx context.Context, q execer, query string, args ...any) ([]VoiceRoom, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	rooms := []VoiceRoom{}
@@ -462,7 +474,7 @@ func (s *Store) queryVoiceRooms(ctx context.Context, what, query string, args ..
 		var net, retired sql.NullInt64
 		var createdAt int64
 		if err := rows.Scan(&r.ID, &r.ChannelID, &net, &r.RoomName, &createdAt, &retired); err != nil {
-			return nil, fmt.Errorf("store: %s: %w", what, err)
+			return nil, err
 		}
 		r.NetID = net.Int64
 		r.CreatedAt = time.UnixMilli(createdAt)
@@ -472,7 +484,7 @@ func (s *Store) queryVoiceRooms(ctx context.Context, what, query string, args ..
 		rooms = append(rooms, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: %s: %w", what, err)
+		return nil, err
 	}
 	return rooms, nil
 }

@@ -2,9 +2,9 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -544,45 +544,153 @@ func TestVoiceGrantRaces(t *testing.T) {
 	}
 }
 
-// A held request raised before the rule (an older binary's pending row) and
-// approved by a manage_members holder is voided at apply: apply re-runs the
-// ceiling as the sponsor's own write, so the grant is refused there too.
-func TestVoiceChannelGrantsRefusedAtApply(t *testing.T) {
+// heldVoiceRequest is a scope request adding voice as v0.1.0-alpha.34 could
+// store it (issue #3543): that version had the voice grants (#3240) and not
+// the rule that refuses their write (#3241), so an owner's write on a
+// credential an operator, f.op, made was held. This version still holds that
+// write with an ordinary grant in it; the row's manifest is then set to
+// voice, encoded as every version encodes it. It returns the approval.
+func (f *scopeFixture) heldVoiceRequest(t *testing.T, voice schema.PutAgentManifestRequestV1) int64 {
+	t.Helper()
+	acting := WithActingCredential(context.Background(), f.credOf(t, f.owner.ID, f.op.ID))
+	approval := f.raise(t, acting, f.owner, grantReq(rw(f.c.ID), rw(f.d.ID)))
+	raw, err := marshalStored(voice)
+	mustDo(t, err)
+	_, err = f.s.db.Exec("UPDATE agent_scope_requests SET manifest = ? WHERE approval_id = ?", raw, approval)
+	mustDo(t, err)
+	return approval
+}
+
+// TestVoiceGrantsRefusedAtApply: applying an approved request that adds any
+// voice grant writes nothing, whoever sponsors the agent and whoever approved
+// it (issue #3543). The request is voided over_ceiling once, whole: an
+// ordinary grant beside the voice is not given either.
+func TestVoiceGrantsRefusedAtApply(t *testing.T) {
 	ctx := context.Background()
-	for _, perm := range []schema.ChannelPermission{schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk} {
-		t.Run(string(perm), func(t *testing.T) {
-			f := newScopeFixture(t)
-			approval := f.raise(t, ctx, f.op, grantReq(rw(f.c.ID)))
-			// The stored request now carries the voice grant, as one raised
-			// before the rule would.
-			withVoice := grantReq(schema.ChannelGrant{ChannelID: f.c.ID, Permissions: []schema.ChannelPermission{
-				schema.ChannelPermissionRead, schema.ChannelPermissionPost, perm,
-			}})
-			raw, err := json.Marshal(withVoice)
-			if err != nil {
-				t.Fatal(err)
+	was := func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
+		return grantReq(schema.ChannelGrant{ChannelID: f.c.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead}})
+	}
+	for _, sponsor := range []struct {
+		name string
+		id   func(f *scopeFixture) int64
+	}{
+		{"an owner sponsors", func(f *scopeFixture) int64 { return f.owner.ID }},
+		{"an operator sponsors", func(f *scopeFixture) int64 { return f.op.ID }},
+	} {
+		for _, approver := range []struct {
+			name string
+			id   func(f *scopeFixture) int64
+		}{
+			{"an operator approves", func(f *scopeFixture) int64 { return f.op2.ID }},
+			{"an owner approves", func(f *scopeFixture) int64 { return f.owner.ID }},
+		} {
+			for _, req := range []struct {
+				name string
+				// first: the agent has no manifest yet.
+				first bool
+				of    func(f *scopeFixture) schema.PutAgentManifestRequestV1
+			}{
+				{name: "voice.join", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(was(f)) }},
+				{name: "voice_listen", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
+					return voiceReq(f.c.ID, schema.ChannelPermissionVoiceListen)
+				}},
+				{name: "voice_talk", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
+					return voiceReq(f.c.ID, schema.ChannelPermissionVoiceTalk)
+				}},
+				{name: "a first manifest", first: true, of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
+					return voiceReq(f.c.ID, schema.ChannelPermissionVoiceListen)
+				}},
+				{name: "voice and an ordinary grant", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
+					r := voiceReq(f.c.ID, schema.ChannelPermissionVoiceTalk)
+					r.Channels = append(r.Channels, rw(f.d.ID))
+					return r
+				}},
+			} {
+				t.Run(sponsor.name+"/"+approver.name+"/"+req.name, func(t *testing.T) {
+					f := newScopeFixture(t)
+					if id := sponsor.id(f); id != f.op.ID {
+						_, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, f.agent.ID, id)
+						mustDo(t, err)
+					}
+					if !req.first {
+						f.hostWrites(t, was(f))
+					}
+					before, had := f.manifestOf(t)
+					approval := f.heldVoiceRequest(t, req.of(f))
+					if err := f.decide(t, approval, approver.id(f), AgentScopeApproveOption); err != nil {
+						t.Fatalf("decide: %v", err)
+					}
+					id := f.requestOf(t, approval).ID
+					// Final: whoever applies it, and however often, the
+					// answer is the same.
+					for _, caller := range []int64{f.op2.ID, f.owner.ID, 0} {
+						actor := "system"
+						if caller != 0 {
+							actor = principalActor(caller)
+						}
+						_, err := f.s.ApplyAgentScopeRequest(ctx, actor, caller, id)
+						var voided *AgentScopeRequestVoidedError
+						if !errors.As(err, &voided) || voided.Reason != schema.AgentScopeVoidOverCeiling {
+							t.Fatalf("apply by %s = %v, want voided over_ceiling", actor, err)
+						}
+					}
+					if after, has := f.manifestOf(t); has != had || !reflect.DeepEqual(after, before) {
+						t.Errorf("a voided apply wrote the manifest: %+v -> %+v", before, after)
+					}
+					if got := f.requestOf(t, approval); got.State != schema.AgentScopeRequestVoided || got.VoidReason != schema.AgentScopeVoidOverCeiling {
+						t.Errorf("request = %s %s, want voided over_ceiling", got.State, got.VoidReason)
+					}
+					want := fmt.Sprintf("request=%d approval=%d reason=over_ceiling", id, approval)
+					if rows := auditRowsOf(t, f.s, schema.AuditActionAgentScopeVoided); len(rows) != 1 || rows[0].Detail != want || rows[0].Actor != principalActor(f.op2.ID) {
+						t.Errorf("agent_scope_voided rows = %+v, want one, %q", rows, want)
+					}
+					if rows := auditRowsOf(t, f.s, schema.AuditActionAgentScopeApplied); len(rows) != 0 {
+						t.Errorf("agent_scope_applied rows = %+v, want none", rows)
+					}
+				})
 			}
-			if _, err := f.s.db.Exec("UPDATE agent_scope_requests SET manifest = ? WHERE approval_id = ?", string(raw), approval); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.decide(t, approval, f.op2.ID, AgentScopeApproveOption); err != nil {
-				t.Fatalf("op2 decides: %v", err)
-			}
-			req := f.requestOf(t, approval)
-			before, had := f.manifestOf(t)
-			_, err = f.s.ApplyAgentScopeRequest(ctx, principalActor(f.op.ID), f.op.ID, req.ID)
-			var voided *AgentScopeRequestVoidedError
-			if !errors.As(err, &voided) || voided.Reason != schema.AgentScopeVoidOverCeiling {
-				t.Fatalf("apply = %v, want voided over_ceiling", err)
-			}
-			after, has := f.manifestOf(t)
-			if has != had || (had && after.UpdatedAt != before.UpdatedAt) {
-				t.Error("a voided apply wrote the manifest")
-			}
-			if has && after.AllowsChannel(f.c.ID, perm) {
-				t.Errorf("the voided apply stored %s", perm)
-			}
-		})
+		}
+	}
+}
+
+// TestScopeRequestKeepingVoiceApplied: a request that adds no voice grant is
+// applied as before, for an agent with none and for one that already has the
+// voice grants the request repeats.
+func TestScopeRequestKeepingVoiceApplied(t *testing.T) {
+	ctx := context.Background()
+	both := []schema.ChannelPermission{schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk}
+	for _, voice := range []bool{false, true} {
+		for _, owned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("voice stored %v/owner sponsors %v", voice, owned), func(t *testing.T) {
+				f := newScopeFixture(t)
+				if owned {
+					_, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, f.agent.ID, f.owner.ID)
+					mustDo(t, err)
+				}
+				req := grantReq(schema.ChannelGrant{ChannelID: f.c.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead}})
+				if voice {
+					req = withVoiceJoin(voiceReq(f.c.ID, both...))
+				}
+				f.hostWrites(t, req)
+				req.Channels = append(req.Channels, rw(f.d.ID))
+				acting := WithActingCredential(ctx, f.credOf(t, f.owner.ID, f.op.ID))
+				approval := f.raise(t, acting, f.owner, req)
+				if err := f.decide(t, approval, f.op2.ID, AgentScopeApproveOption); err != nil {
+					t.Fatalf("decide: %v", err)
+				}
+				res, err := f.s.ApplyAgentScopeRequest(ctx, principalActor(f.op2.ID), f.op2.ID, f.requestOf(t, approval).ID)
+				if err != nil || res.Request.State != schema.AgentScopeRequestApplied {
+					t.Fatalf("apply = %+v, %v; want applied", res.Request, err)
+				}
+				m, _ := f.manifestOf(t)
+				if !m.AllowsChannel(f.d.ID, schema.ChannelPermissionPost) {
+					t.Error("the approved grant was not written")
+				}
+				if m.Allows(schema.CapabilityVoiceJoin) != voice || m.AllowsChannel(f.c.ID, both[0]) != voice || m.AllowsChannel(f.c.ID, both[1]) != voice {
+					t.Errorf("voice after the apply = %+v, want it as it was (%v)", m, voice)
+				}
+			})
+		}
 	}
 }
 

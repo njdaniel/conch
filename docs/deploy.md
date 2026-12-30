@@ -357,7 +357,8 @@ protected credential storage, an operator can select **Keep me signed in on
 this computer** at sign-in. The operator's checkbox starts unchecked. The
 operator must have an enrolled authenticator to keep a sign-in. The
 saved sign-in expires after 14 days without use or 30 days after issuance,
-whichever comes first. Reopening the app restores the session. Sensitive
+whichever comes first. Its use is noted at most once an hour, so it can
+expire up to an hour before the 14 days are over. Reopening the app restores the session. Sensitive
 actions still require a recent password and, when enrolled, authenticator
 code. To end a saved session, go to **Settings → Your sign-ins** and end the
 entry labelled **Kept on** followed by the device name.
@@ -367,7 +368,8 @@ environment file and restart `conchd`. It revokes any kept operator sign-ins
 at startup. Moving from `optional` to `required` also revokes them; moving
 from `required` to `optional` does not. The same
 switch covers a sign-in kept by the Android app, which expires after 7 days
-without use or 14 days after issuance.
+without use (up to an hour earlier, for the same reason) or 14 days after
+issuance.
 
 ### An AI administrator, from the host
 
@@ -488,6 +490,8 @@ systemctl restart caddy
 systemctl enable --now conchd@alpha
 curl -fsS https://alpha.your.domain/healthz     # {"status":"ok","version":"v0.1.0","db":"ok"}
 ```
+
+Only one `conchd serve` may use a data directory. A second one waits 20 seconds for the first to stop, then exits with `another conchd is using the data directory`: stop the other one, or give this one its own `--data`. The `conchd.lock` file it leaves there is harmless; don't delete it while a server runs.
 
 Also put a **DigitalOcean Cloud Firewall** on the droplet with the same inbound rules, and SSH only from the addresses you administer from. It filters before traffic reaches the droplet, and it still holds if `ufw` is disabled or flushed by mistake.
 
@@ -1198,7 +1202,7 @@ Three of them need a sentence:
 
 - **`act_as_members`** "can sign in as, and post as, any member who isn't an owner": it covers making a credential, a sign-in link or a hook for someone else. It needs `manage_members`. It does not reach a member's direct messages or calls directly: every credential records whether its person made it themselves (a password sign-in, their own invite, or a device link they made) or someone else did, and the DM and call routes refuse one made by someone else with `403 own_sign_in_required`, telling the member to sign in themselves. Credentials from before this check are treated as made by someone else, so after the upgrade each member signs in once more before their DMs and calls open; nothing else changes. This is not end-to-end secrecy. A password set or reset through an enrolment or reset link someone else made is recorded in the audit log (`password_set`, `password_reset`), and the member is told on their next sign-in of their own, in the web client and in `conch notices`, until they dismiss it. An operator with `act_as_members` who makes such a link can still choose a member's password and then sign in as them; the audit entry and the notice are what make that visible. And on a self-hosted server without end-to-end encryption, the server's operator can still reach messages through the database.
 - **`read_audit_log`** "sees every member and every private channel's name in the audit trail".
-- **`create_temporary_rooms`** is for starting a temporary voice room. Nothing uses it yet.
+- **`create_temporary_rooms`** is for starting a temporary voice room. This version of the server still refuses to start a room, so turning it on grants nothing for now.
 
 A member's cell can't be on while the operators' is off, `share_screen`, `use_camera` and `create_temporary_rooms` need `use_voice`, and the "fixed" cells can't be changed. The server refuses a change that breaks one of these and says which. So to turn `use_voice` off for a role, turn off the three that need it as well: together with it in one **Save changes**, or one by one before it with `conch admin permissions set`.
 
@@ -1377,7 +1381,7 @@ The change tells you what it left. In the browser the list "Still working after 
   hook 3 (principal 4, issued by 2): conch admin hook revoke 3
 ```
 
-Revoke what you don't want. The list is only in the answer to that change; it isn't kept, so revoke from it before you leave the page or the terminal. A credential or hook issued before Conch recorded who issued it (before 2026-10-08) isn't on it, and neither are an owner's own, since owners keep `act_as_members`. One from before v0.1.0-alpha.34 that was made with somebody else's credential is listed only for the person who made it directly ([Upgrading an existing instance](manual.md#upgrading-an-existing-instance)). The same happens when you **demote or disable an operator**: what they issued to others stays live, and the answer lists it. Some sign-ins of members that came from a sign-in link are not listed yet ([#3434](https://github.com/njdaniel/conch/issues/3434)). An owner ends everything on that list with `conch admin principal revoke-issued <id> --yes`. The audit trail also names who made each credential and hook (`credential_created`, `credential_rotated`, `hook_created`), and `conch audit export` prints it.
+Revoke what you don't want. The list is only in the answer to that change; it isn't kept, so revoke from it before you leave the page or the terminal. A credential or hook issued before Conch recorded who issued it (before 2026-10-08) isn't on it, and neither are an owner's own, since owners keep `act_as_members`. One from before v0.1.0-alpha.34 that was made with somebody else's credential is listed only for the person who made it directly ([Upgrading an existing instance](manual.md#upgrading-an-existing-instance)). The same happens when you **demote or disable an operator**: what they issued to others stays live, and the answer lists it, with the sign-ins that came from their sign-in links. Their links nobody has used yet close at once. An owner ends everything on that list with `conch admin principal revoke-issued <id> --yes`. The audit trail also names who made each credential and hook (`credential_created`, `credential_rotated`, `hook_created`), and `conch audit export` prints it.
 
 ### Camera video and bandwidth
 

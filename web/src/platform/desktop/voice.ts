@@ -256,6 +256,16 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
     setDeafen: (deafened: boolean) => command((b) => b.voiceSetDeafen(deafened)),
     setDevices: (devices) => command((b) => b.voiceSetDevices(devices)),
     setTalkMode: (mode: VoiceControlTalkMode, save?: true) => command((b) => save === true ? b.voiceSetTalkMode(mode, save) : b.voiceSetTalkMode(mode)),
+    setVolumes: async (volumes) => {
+      const b = get();
+      if (typeof b?.voiceSetVolumes !== 'function') return false;
+      try {
+        await b.voiceSetVolumes(volumes);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     devices: () => oneShot((b) => b.voiceDevices(), { ok: false, error: 'unsupported' }),
     saveDevice: (request) => oneShot((b) => b.voiceSaveDevice(request), { ok: false, error: 'failed' }),
     keyDevices: async () => {
