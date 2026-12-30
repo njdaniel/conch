@@ -1630,13 +1630,25 @@ class LiveKitAdapter implements Room {
     return this.room.localParticipant.sid || undefined;
   }
 
-  // LiveKit's joined_at for this connection, in whole seconds: the SDK gives
-  // no finer one. Before the join is answered there is no participant info,
+  // LiveKit's joined_at for this connection, in whole seconds, as the SDK's
+  // getter gives it. Before the join is answered there is no participant info,
   // and the SDK's getter would make up the current time, so the sid gates it.
   joinedAt(): number | undefined {
     const local = this.room.localParticipant;
     const at = local.sid ? local.joinedAt : undefined;
     return at === undefined ? undefined : Math.floor(at.getTime() / 1000);
+  }
+
+  // The same in milliseconds (issue #2762), from LiveKit's answer to the join:
+  // the SDK's participant has no getter for it. A full reconnect is another
+  // join with another answer; the sid says whose the answer is meanwhile. A
+  // LiveKit from before joined_at_ms leaves it 0. The engine is the SDK's own,
+  // not its API: without it there is only the second above.
+  joinedAtMs(): number | undefined {
+    const { engine } = this.room as { readonly engine?: LiveKitRoom['engine'] };
+    const joined = engine?.latestJoinResponse?.participant;
+    if (joined === undefined || joined.sid === '' || joined.sid !== this.room.localParticipant.sid) return undefined;
+    return Number(joined.joinedAtMs) || undefined;
   }
 
   hasRemoteParticipant(identity: string): boolean {
