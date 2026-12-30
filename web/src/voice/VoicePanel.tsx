@@ -2327,6 +2327,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
     // Whether the panel was anchored when last placed: null until it is first.
     let anchored: boolean | null = null;
     let phone = false;
+    let madeRoom = false;
     const place = () => {
       const r = section.getBoundingClientRect();
       const view = document.documentElement.clientHeight;
@@ -2357,6 +2358,19 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       // their toggle together. Use the sheet if the compact dock leaves less.
       const sheetThreshold = watchingShare && narrow ? Math.max(320, view * 0.4) : view * 0.4;
       const sheet = (opensBelow ? below : bottom) < sheetThreshold && (row === undefined || narrow);
+      // A short window's page can be scrolled so far that the desktop's row has
+      // too little room above it only for that (#2846). Opening the panel then
+      // brings the row down to the navigation, once, and measures again. The
+      // panel is anchored if that made room, and the controls stay in use.
+      if (sheet && narrow && row !== undefined && anchored === null && !madeRoom) {
+        madeRoom = true;
+        const down = navTop - row.bottom;
+        if (down > 0 && above + down >= sheetThreshold) {
+          window.scrollBy({ top: -down, behavior: 'instant' });
+          place();
+          return;
+        }
+      }
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.

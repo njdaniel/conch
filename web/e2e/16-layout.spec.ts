@@ -2191,6 +2191,88 @@ for (const [size, options, others] of [
   });
 }
 
+// The state line names the channel, and "Connected" is a wider word than "In
+// voice", so at some name lengths only the first of them fitted on one line
+// and the controls went down a line on connecting (#2846). Which lengths
+// depends on the font, so this tries them all, up to a name that fits in none.
+for (const [size, options] of phoneSizes.slice(0, 3)) {
+  test(`P2846 at ${size} connecting in the desktop app moves no voice control, however long the channel's name`, async ({ meet, world }) => {
+    const { page } = await meet({ viewport: options.viewport });
+    const helper = await fakeNativeVoice(page);
+    await useDesktopLayout(page, world.appUrl, () => signIn(page, world, world.tokens.nick, 'nick'));
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    const leave = voice.getByRole('button', { name: 'Leave voice', exact: true });
+    const state = voice.locator('.voice-phase');
+    const connected: NativeVoiceHelper = { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready' };
+    const moved: string[] = [];
+    for (let length = 1; length <= 48; length++) {
+      const channel = 'a'.repeat(length);
+      await helper.show({ status: 'starting', generation: 1, channel, retryable: false });
+      await expect(state).toHaveText(`In voice · #${channel}`);
+      const before = await boxOf(leave, 'Leave voice while joining');
+      await helper.show({ status: 'running', generation: 1, channel, retryable: false, helper: connected });
+      await expect(state).toHaveText(`Connected · #${channel}`);
+      const after = await boxOf(leave, 'Leave voice when connected');
+      for (const edge of ['x', 'y', 'width', 'height'] as const) {
+        const by = after[edge] - before[edge];
+        if (Math.abs(by) > 0.5) moved.push(`${String(length)} letters: ${edge} by ${String(by)} px`);
+      }
+    }
+    expect(moved, 'the name lengths at which connecting moves Leave voice').toEqual([]);
+    // The name is the way back to its channel: shortened, never gone.
+    const back = voice.getByRole('button', { name: `#${'a'.repeat(48)}`, exact: true });
+    expect((await boxOf(back, 'the way back')).width, 'the shortened name is still there to read and press').toBeGreaterThan(100);
+    await expectUncovered(page, back, 'the way back to the channel');
+    await expectFits(page, `a long channel name in the desktop app at ${size}`);
+  });
+}
+
+// The app's smallest window, 360 by 480 (#2846): the page scrolls there, and at
+// the end of its scroll the controls had too little room above or below them
+// for Voice options, so it opened as a squeezed modal over the page with the
+// controls out of use. Opening it makes room above them instead.
+test('P2846 at 360×480 Voice options in the desktop app leaves the voice controls in reach from the end of the page', async ({ meet, secrets, world }) => {
+  const tag = `p2846-${String(Date.now())}`;
+  const channel = `${tag}-voice`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${tag}-me`);
+  secrets.push(me.token);
+  const { page } = await meet({ viewport: { width: 360, height: 480 } });
+  await servePresence(page, world, me.token, channel, [me.id]);
+  const helper = await fakeNativeVoice(page);
+  await useDesktopLayout(page, world.appUrl, () => signIn(page, world, me.token, me.name));
+  await openChannel(page, channel);
+  await showView(page, 'Voice');
+  const voice = page.getByRole('region', { name: 'Voice', exact: true });
+  await voice.getByRole('button', { name: /^Join voice/ }).click();
+  // Muted by the screen lock: its note under the controls makes the page longer.
+  const connected: NativeVoiceHelper = { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: true, deafened: false, blocked: [], ptt: 'ready' };
+  await helper.show({ status: 'running', generation: 1, channel, retryable: false, helper: connected, mutedByLock: true });
+  await expect(voice.getByRole('listitem')).toHaveCount(1);
+  const controls = voice.locator('.voice-controls');
+  const toggle = controls.getByRole('button', { name: 'Voice options', exact: true });
+  await expect(toggle).toBeVisible();
+  await expect(voice.getByRole('combobox', { name: 'Resolution', exact: true })).toBeVisible();
+  await page.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); });
+  await toggle.click();
+
+  const panel = page.locator('#voice-options');
+  await expect(panel).toBeVisible();
+  await expect(panel).not.toHaveAttribute('role', 'dialog');
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  const [box, row, nav] = [await boxOf(panel, 'Voice options'), await boxOf(controls, 'the controls'), await boxOf(mainNav(page), 'the navigation')];
+  expect(box.y + box.height, 'the panel ends above the controls').toBeLessThanOrEqual(row.y);
+  expect(row.y + row.height, 'the controls are above the navigation').toBeLessThanOrEqual(nav.y + 0.5);
+  expect(box.height, 'the panel has more than 40% of the window').toBeGreaterThan(192);
+  for (const name of ['Unmute', 'Deafen', 'Voice options', 'Leave voice']) {
+    await expectUncovered(page, controls.getByRole('button', { name, exact: true }), name);
+  }
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(toggle).toBeFocused();
+});
+
 // The app's share quality choices in a window as narrow as a phone (#3614):
 // the long Resolution option took the whole line, and its label ran down the
 // side one letter to a line. Each label is on one line beside its select, or

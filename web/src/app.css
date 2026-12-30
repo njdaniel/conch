@@ -7207,6 +7207,50 @@ button.link {
     display: block;
   }
 
+  /* The desktop app's state line in the full Voice view: one line, whatever
+     the channel's name. "Connected" is wider than "In voice", so a name that
+     fitted beside only one of them moved the controls below as voice
+     connected (#2846). While joining, the line under it only repeats the
+     name, so it keeps to one line too; once connected its words may matter
+     (a refused microphone) and wrap. The bar's column is held to the bar,
+     which one line would stretch otherwise. */
+  .voice:not(.strip) .voice-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .voice:not(.strip) .voice-state > .voice-phase,
+  .voice.phase-connecting:not(.strip) .voice-state > .voice-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The name of a channel not on screen is a button, which an ellipsis on
+     the line would replace whole, and the way back with it. It shortens its
+     own text instead, in the room the words before it leave. */
+  .voice:not(.strip) .voice-state > .voice-phase:has(> .voice-where) {
+    display: flex;
+    align-items: baseline;
+    white-space: pre;
+  }
+
+  .voice:not(.strip) .voice-state > .voice-phase:has(> .voice-where)::before {
+    flex: none;
+    align-self: center;
+  }
+
+  .voice:not(.strip) .voice-state > .voice-phase > .voice-where {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* The line clips at its box, so the button's focus ring is inside it. */
+  .voice:not(.strip) .voice-state > .voice-phase > .voice-where:focus-visible {
+    outline-offset: -2px;
+  }
+
   /* In the browser's Voice options, each share quality choice has a line of
      its own, so its label does not break around the select before it (#3614). */
   .voice-about > label {
