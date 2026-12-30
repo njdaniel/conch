@@ -41,6 +41,18 @@ describe('createNativeVoice', () => {
     expect(await nv.setMute(true)).toEqual({ ok: false, error: 'unsupported' });
   });
 
+  // Issue #3576: false tells the page that main does not have them.
+  it('hands main the volumes, and says when main did not take them', async () => {
+    const volumes = [{ principal: 7, percent: 0 }];
+    const voiceSetVolumes = vi.fn(() => Promise.resolve());
+    expect(await createNativeVoice(() => ({ ...fake().b, voiceSetVolumes })).setVolumes?.(volumes)).toBe(true);
+    expect(voiceSetVolumes).toHaveBeenCalledExactlyOnceWith(volumes);
+    voiceSetVolumes.mockRejectedValueOnce(new Error('refused'));
+    expect(await createNativeVoice(() => ({ ...fake().b, voiceSetVolumes })).setVolumes?.(volumes)).toBe(false);
+    expect(await createNativeVoice(() => fake().b).setVolumes?.(volumes)).toBe(false);
+    expect(await createNativeVoice(() => undefined).setVolumes?.(volumes)).toBe(false);
+  });
+
   it('starts idle, follows onVoiceState, and keeps the snapshot stable', async () => {
     const f = fake();
     const nv = createNativeVoice(() => f.b);

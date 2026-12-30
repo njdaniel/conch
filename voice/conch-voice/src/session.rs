@@ -106,8 +106,8 @@ use std::time::Duration;
 
 use conch_voice_api::Destination;
 use conch_voice_api::{
-    Client, Error as ApiError, Secret, ServerAddress, VoiceControlErrorCode, VoiceControlPhase,
-    VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
+    Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6, VoiceControlErrorCode,
+    VoiceControlPhase, VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
 };
 use conch_voice_audio::{LevelConfig, MicState, MicWatch};
 use conch_voice_control::{
@@ -1204,7 +1204,11 @@ pub async fn serve<T: Transport>(
         talk_key,
         switch,
         share_muted,
+        volumes,
     } = handoff;
+    // How loud each person is played, before the first connection attempt: the mix task takes
+    // its commands in order, so no track can be mixed before it has them.
+    let _ = session.receiver.commands.send(MixCommand::Volumes(volumes));
     session.owner = Some(owner);
     session.key_state = key_state;
     session.talk_key = talk_key;
@@ -1235,6 +1239,16 @@ pub async fn serve<T: Transport>(
     session.settle(false);
     session.run().await;
     session.leave_managed().await
+}
+
+/// The principal an identity names: `p` and the id as `conchd` writes it. Anything else (a
+/// companion's `p7.screen`) is no person whose volume could be set.
+fn principal_of(identity: &str) -> Option<i64> {
+    let digits = identity.strip_prefix('p')?;
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Mutes and disables without holding the session loop or waiting past Leave's capture bound.
@@ -2026,6 +2040,7 @@ impl<T: Transport> Session<T> {
             }
             Some(SdkEvent::TrackSubscribed {
                 speaker,
+                voice,
                 track,
                 frames,
             }) => {
@@ -2036,6 +2051,8 @@ impl<T: Transport> Session<T> {
                     // This client's own audio is never in its own mix.
                     return;
                 }
+                // From the identity as it came: a label is for showing.
+                let voice = voice.then(|| principal_of(&speaker)).flatten();
                 let speaker = speaker_label(&speaker);
                 let of_speaker = live.tracks.values().filter(|s| **s == speaker).count();
                 if live.tracks.len() >= MAX_TRACKS || of_speaker >= MAX_TRACKS_PER_SPEAKER {
@@ -2057,6 +2074,7 @@ impl<T: Transport> Session<T> {
                 });
                 let _ = self.receiver.commands.send(MixCommand::Add {
                     speaker,
+                    voice,
                     track,
                     frames,
                 });
@@ -2339,6 +2357,16 @@ impl<T: Transport> Session<T> {
                 // fresh press, or a fresh onset, sends after it.
                 self.tell(PttInput::TalkMode(talk_mode));
                 self.settle(false);
+                self.ack(id, None);
+            }
+            // How loud people are played, connected or not. No state says it.
+            Control::SetVolumes(set) => {
+                if self.stopping() {
+                    self.ack(set.id, Some(VoiceControlErrorCode::Stopping));
+                    return;
+                }
+                let id = set.id;
+                let _ = self.receiver.commands.send(MixCommand::SetVolumes(set));
                 self.ack(id, None);
             }
             Control::Refused { id, code } => self.ack(id, Some(code)),
@@ -3124,7 +3152,8 @@ fn answer_while_stopping(
         | Control::SetDevices { id, .. }
         | Control::SetTalkMode { id, .. }
         | Control::SetShareAudio { id, .. }
-        | Control::SetShareAudioMute { id, .. } => {
+        | Control::SetShareAudioMute { id, .. }
+        | Control::SetVolumes(SetVolumesV6 { id, .. }) => {
             owner.ack(id, Some(VoiceControlErrorCode::Stopping));
         }
         Control::GetState { id } => {
@@ -3864,6 +3893,7 @@ mod tests {
             .commands
             .send(MixCommand::Add {
                 speaker: "p3".to_owned(),
+                voice: None,
                 track: "TR_a".to_owned(),
                 frames: received,
             })

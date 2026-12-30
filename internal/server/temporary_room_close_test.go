@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"runtime/debug"
 	"slices"
@@ -476,30 +477,55 @@ func TestTemporaryRoomJoinVersusClose(t *testing.T) {
 			t.Fatalf("open %t, session %d, trail %q; want the session to win", f.open(t, ch), code, f.closings(t, ch))
 		}
 	})
-	t.Run("a session asked during the commit is refused", func(t *testing.T) {
-		f, ch, room := ready(t)
-		asked := make(chan int, 1)
-		// Under the store's write lock, after the poller agreed to the close.
-		f.p.roomCloseSeam = func() {
-			go func() {
-				_, code := f.session(t, "ann2", ch)
-				asked <- code
-			}()
-			// Let the request reach the poller; it cannot be answered
-			// before the commit.
-			select {
-			case code := <-asked:
-				t.Errorf("the session was answered %d during the close", code)
-				asked <- code
-			case <-time.After(150 * time.Millisecond):
+	// Asked under the store's write lock, after the poller agreed to the
+	// close. ann asked for a session before, so she has a holder row and no
+	// write of hers waits for the commit: only awaitRoomClose keeps a token
+	// from her. A share and a camera carry no token and wait on their audit
+	// row, after which the store is read again (roomRotatedUnder); LiveKit
+	// lists her for those, as when her client comes back just then.
+	for _, tt := range []struct {
+		name, who, path, body string
+		back                  bool // LiveKit lists ann again
+		code                  int
+		error                 string
+	}{
+		{name: "a first session", who: "ann2", path: "session", code: http.StatusNotFound, error: "channel_not_found"},
+		{name: "another session", who: "ann", path: "session", code: http.StatusNotFound, error: "channel_not_found"},
+		{name: "a companion", who: "ann", path: "companion", body: `{"publish":"none","subscribe":true}`, code: http.StatusNotFound, error: "channel_not_found"},
+		{name: "a share", who: "ann", path: "share", back: true, code: http.StatusConflict, error: schema.ErrorCodeVoiceNoSession},
+		{name: "a camera", who: "ann", path: "camera", back: true, code: http.StatusConflict, error: schema.ErrorCodeVoiceNoSession},
+	} {
+		t.Run(tt.name+" asked during the commit is refused", func(t *testing.T) {
+			f, ch, room := ready(t)
+			asked := make(chan *httptest.ResponseRecorder, 1)
+			f.p.roomCloseSeam = func() {
+				if tt.back {
+					f.lk.setRoom(room, fakeParticipant{identity: f.identity("ann"), joinedMs: 1_000})
+				}
+				go func() {
+					asked <- f.do(t, http.MethodPost, "/v1/channels/"+ch.Name+"/voice/"+tt.path, f.tokens[tt.who], tt.body)
+				}()
+				// Let the request reach the poller; it cannot be answered
+				// before the commit.
+				select {
+				case rec := <-asked:
+					t.Errorf("answered %d during the close", rec.Code)
+					asked <- rec
+				case <-time.After(150 * time.Millisecond):
+				}
 			}
-		}
-		f.p.closeEmptyRooms(context.Background())
-		if code := <-asked; code < 400 {
-			t.Errorf("a session in a closed room = %d", code)
-		}
-		f.wantClosed(t, ch, schema.TemporaryRoomCloseEmpty, room)
-	})
+			f.p.closeEmptyRooms(context.Background())
+			rec := <-asked
+			// The body is not printed: a wrong answer carries a token.
+			if strings.Contains(rec.Body.String(), `"token"`) {
+				t.Error("a token for a closed room was handed out")
+			}
+			if rec.Code != tt.code || errCodeIfAny(t, rec.Body.String()) != tt.error {
+				t.Errorf("in a closing room = %d, want %d %s", rec.Code, tt.code, tt.error)
+			}
+			f.wantClosed(t, ch, schema.TemporaryRoomCloseEmpty, room)
+		})
+	}
 	t.Run("at once", func(t *testing.T) {
 		won := map[bool]int{}
 		for i := range 12 {

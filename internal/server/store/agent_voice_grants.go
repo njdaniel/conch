@@ -19,7 +19,9 @@ import (
 //
 //   - only an owner, by their own act, or the host adds one
 //     (checkVoiceGrantTx). Anyone else is refused before the write could be
-//     held, so a voice grant never becomes an agent scope request;
+//     held, so a voice grant never becomes an agent scope request, and one
+//     stored before that rule is voided when it is applied
+//     (ApplyAgentScopeRequest, issue #3543);
 //   - anyone who may narrow the manifest removes one, at once: that is the
 //     ordinary narrowing write;
 //   - a write that adds one ends, in its own transaction, the agent's
