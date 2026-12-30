@@ -28,7 +28,25 @@ import (
 // "What a person issued" is more than the rows whose issued_by names them: a
 // credential or hook made with a credential of theirs is theirs too, at any
 // number of steps (credential_chain.go, issue #3415), or a colleague's
-// credential they made and then rotated with itself would outlive them.
+// credential they made and then rotated with itself would outlive them. A
+// credential redeemed from a sign-in link has no issued_by; its issuer is the
+// link's maker, read from the link's row (issue #3434). So a device link's,
+// which its person made, is their own, unless somebody else's credential
+// stands behind it.
+//
+// Sign-in links nobody has used yet are not listed (IssuedKind has no value
+// for them), but are never left open: a disable, a demotion and the sweep
+// each close those the person made or stands behind (openSignInLinksTx).
+//
+// Invites are not covered (issue #3556). One made through somebody else's
+// credential (invites.credential_issuer) stays open when that somebody is
+// disabled or swept, and so does the account of whoever joins through it. It
+// signs nobody in to an account that exists, but a member link may never
+// expire and may land its joiner in a private channel, and the invite list
+// shows it as its maker's alone, so an owner has to look there for the
+// invites of everyone the person gave credentials to. The column can't carry
+// a sweep as it is: it holds one id, and 0 where several people stand behind
+// the credential.
 
 // issuedByMigration is the schema version that adds the two columns.
 const issuedByMigration = 42
@@ -127,17 +145,18 @@ func backfillIssuedBy(ctx context.Context, tx *sql.Tx) error {
 // away ends none of them.
 //
 // Issued covers the whole chain (issue #3415): the row's issued_by
-// (migration 42), and everyone who stands behind the credential it was made
-// with (made_with, migration 93). An item for which neither is on record is
-// absent, and so is one whose chain does not add up, unless a maker it does
-// record counts. What only owners stand behind is left out: owners keep
+// (migration 42), or the maker of the sign-in link the credential was
+// redeemed from (issue #3434), and everyone who stands behind the credential
+// it was made with (made_with, migration 93). An item for which neither is on
+// record is absent, and so is one whose chain does not add up, unless a maker
+// it does record counts. What only owners stand behind is left out: owners keep
 // act_as_members. An item is live while it is not revoked and, for a
 // credential, not expired at now. Oldest first, a credential before a hook
 // issued in the same millisecond, then by id.
 //
 // IssuedBy names the operator an item is listed for: the one issued_by
-// records where that is one, else the nearest behind it. So an item is never
-// said to be issued by its own holder.
+// (or the link) records where that is one, else the nearest behind it. So an
+// item is never said to be issued by its own holder.
 func (s *Store) IssuedToOthers(ctx context.Context, now time.Time) ([]schema.IssuedByOperatorV1, error) {
 	return s.issuedToOthers(ctx, 0, now)
 }
@@ -192,7 +211,8 @@ type issuedRow struct {
 	by        int64
 	channelID int64 // a hook's channel; 0 for a credential
 	label     string
-	// issuedBy and madeWith are the row's own columns.
+	// issuedBy is the row's issued_by or, for a credential redeemed from a
+	// sign-in link, the link's maker; madeWith is the row's column.
 	issuedBy, madeWith sql.NullInt64
 }
 
@@ -219,12 +239,22 @@ func issuedRowsTx(ctx context.Context, tx execer, issuer int64, liveAt sql.NullI
 		return !owner, nil
 	}
 	// A row somebody else's credential stands behind is read whoever issued
-	// it, and its chain walked below; the others are matched here.
+	// it, and its chain walked below; the others are matched here. A
+	// credential from a sign-in link stores no issued_by: the link's maker is
+	// its issuer, as in the walk (credentialStepSQL). A link gives at most one
+	// credential, and a credential comes from at most one link. The + keeps
+	// SQLite from finding each link by its person, which costs the square of
+	// one person's sign-ins; it indexes the used links by credential for this
+	// query instead.
 	const issued = `(x.made_with > 0 OR (x.issued_by <> x.principal_id AND (? = 0 OR x.issued_by = ?)))`
 	rows, err := tx.QueryContext(ctx,
 		`SELECT 'credential' AS kind, x.id AS id, x.principal_id, x.issued_by, x.made_with, x.created_at AS created_at, 0, x.label
-		   FROM credentials x JOIN principals p ON p.id = x.principal_id
-		  WHERE x.revoked_at IS NULL AND (? IS NULL OR x.expires_at IS NULL OR x.expires_at > ?)
+		   FROM (SELECT c.id, c.principal_id, COALESCE(c.issued_by, l.created_by) AS issued_by,
+		                c.made_with, c.created_at, c.expires_at, c.label
+		           FROM credentials c
+		           LEFT JOIN sign_in_links l ON l.credential_id = c.id AND +l.principal_id = c.principal_id
+		          WHERE c.revoked_at IS NULL) x JOIN principals p ON p.id = x.principal_id
+		  WHERE (? IS NULL OR x.expires_at IS NULL OR x.expires_at > ?)
 		    AND `+holderNotOwnerSQL+` AND `+issued+`
 		 UNION ALL
 		 SELECT 'hook', x.id, x.principal_id, x.issued_by, x.made_with, x.created_at, x.channel_id, x.label
@@ -298,11 +328,13 @@ func issuerInRowTx(ctx context.Context, tx execer, seen chainSteps, r issuedRow,
 }
 
 // RevokedIssued is what RevokeIssued did: the counts the wire answer
-// carries, and the revoked credentials' ids, for the server to close their
-// sockets after the commit.
+// carries, the sign-in links closed, which only the audit rows say, and the
+// revoked credentials' ids, for the server to close their sockets after the
+// commit.
 type RevokedIssued struct {
 	CredentialsRevoked int
 	HooksRevoked       int
+	SignInLinksClosed  int
 	Credentials        []int64
 }
 
@@ -329,8 +361,14 @@ type RevokedIssued struct {
 //     ended. No owner's credential is among them, so the last-owner guard
 //     has nothing to ask.
 //   - Each hook is revoked and audited hook_revoked with the same reason.
+//   - Each open sign-in link for somebody else that issuerID made, or stands
+//     behind, is closed and audited sign_in_link_closed
+//     (reason=issued_revoked; issue #3434): its use would issue a credential
+//     that belongs on the list. A redemption serializes with this on the
+//     write lock: one that came first left a credential, which is revoked
+//     here, and one that comes after finds the link closed.
 //   - One issued_revoked_all row records the call and the counts, even when
-//     both are zero.
+//     all are zero.
 func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerID int64) (RevokedIssued, error) {
 	var out RevokedIssued
 	var runs []EndedRun
@@ -421,8 +459,13 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 			}
 			out.HooksRevoked++
 		}
+		// After the credentials, whose revocation closes their holders'
+		// device links: those are closed once, for that reason.
+		if out.SignInLinksClosed, err = closeIssuedSignInLinksTx(ctx, tx, actor, issuerID, now); err != nil {
+			return err
+		}
 		return appendAuditEventTx(ctx, tx, actor, AuditIssuedRevokedAll, principalActor(issuerID),
-			fmt.Sprintf("credentials=%d hooks=%d", out.CredentialsRevoked, out.HooksRevoked), now)
+			fmt.Sprintf("credentials=%d hooks=%d sign_in_links=%d", out.CredentialsRevoked, out.HooksRevoked, out.SignInLinksClosed), now)
 	})
 	if err != nil {
 		return RevokedIssued{}, err
