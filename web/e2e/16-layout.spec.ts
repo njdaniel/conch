@@ -4043,7 +4043,11 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         const got = await readingAt(scroller);
         return got !== null && got.id === want.id && (!exact || Math.abs(got.offset - want.offset) <= 1);
       };
-      await thread.evaluate((el) => { el.scrollTop = 400; });
+      // A page hears of a scroll in the next frame; no reader scrolls and
+      // turns the phone within one.
+      const frames = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+      await thread.evaluate((el) => { el.scrollTop = 140; });
+      await frames();
       const reading = await readingAt(thread);
       if (reading === null) throw new Error('no reply in the phone thread view');
       await page.setViewportSize({ width: 900, height: 844 });
@@ -4075,12 +4079,13 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         if (head === null || row === null || row === undefined) throw new Error('no long reply in the phone thread view');
         el.scrollTop += row.getBoundingClientRect().top - head.getBoundingClientRect().bottom + 300;
       });
+      await frames();
       const deep = await lineAt(thread);
       if (deep === null) throw new Error('no line of the long reply at the top of the phone view');
       expect(deep.rowTop, 'the reader is deep in the reply').toBeLessThan(-250);
       const sameLine = async (scroller: Locator) => {
         const got = await lineAt(scroller);
-        return got !== null && Math.abs(got.line - deep.line) <= 2 && got.rowTop < -200;
+        return got !== null && Math.abs(got.line - deep.line) <= 1 && got.rowTop < -200;
       };
       await page.setViewportSize({ width: 900, height: 844 });
       await expect(inline).toBeVisible();
@@ -4108,7 +4113,7 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         });
         if (placed === null) throw new Error('no third row in the inline thread');
         top = placed;
-        await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+        await frames();
         expect(await sameReading(log, top, true), 'the reply stays at the top of the wide log').toBe(true);
       }).toPass();
       await page.setViewportSize(options.viewport);
@@ -4123,6 +4128,162 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
     await expect(opener).toBeFocused();
     if (layout === 'phone') await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
   }
+});
+
+// Issue #3134: at any place in a thread, switching between the phone view and
+// the inline one keeps the same reply and line at the top, and going back ends
+// within a line of the start. The places are the exact edges of replies, a
+// pixel either side, a cut and a just hidden name line, and lines deep in
+// replies that wrap differently at the two widths.
+for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a layout switch keeps the reader's line in a thread${font === undefined ? '' : ` in ${font}`}`, { tag: '@cross' }, async ({ meet, secrets, world, browserName }) => {
+  test.skip(browserName === 'webkit', 'tried on Chromium and Firefox only: WebKit does not start on the machine this was written on');
+  const tag = `p2685-line-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const me = await member(world, tag, `${tag}-reader`);
+  secrets.push(me.token);
+  const lines = Array.from({ length: 48 }, (_, i) => `Line ${String(i + 1)} of the transcript`).join('\n');
+  const paragraph = Array.from({ length: 60 }, (_, i) => `Sentence ${String(i + 1)} wraps with the window.`).join(' ');
+  const root = await post(world, me.token, tag, 'The release notes are ready for review.');
+  const replies: number[] = [];
+  for (const body of ['I checked the screenshots.', paragraph, lines, 'A short one.', paragraph, 'Another short one.', lines]) {
+    replies.push((await reply(world, me.token, tag, root.id, body)).id);
+  }
+
+  const phone = { width: 390, height: 844 };
+  const wide = { width: 900, height: 844 };
+  const { page } = await meet({ viewport: phone });
+  if (font !== undefined) await useLayoutFont(page, world.appUrl, font);
+  await signIn(page, world, me.token, me.name);
+  await openChannel(page, tag);
+  const log = page.locator('.log');
+  await log.locator(`:scope > .messages > [data-message-id="${String(root.id)}"]`).getByRole('button', { name: `${String(replies.length)} replies` }).click();
+  const thread = page.getByRole('region', { name: /^Thread around / });
+  await expect(thread.locator(`[data-message-id="${String(replies.at(-1))}"]`)).toBeAttached();
+  await expect(log).toBeHidden();
+  const frames = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+
+  // The reply at the top of the view, and how far below it a character of
+  // that reply is: the one named, or else the first of its top line. A last
+  // few pixels of a reply hold none of its text and do not count as reading it.
+  type Reading = { readonly id: string; readonly char: number; readonly at: number; readonly line: number };
+  const readingAt = (scroller: Locator, want: Reading | null = null) => scroller.evaluate((el, held): Reading => {
+    const head = el.matches('.thread-page .thread-view') ? el.querySelector(':scope > .thread-head') : null;
+    const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
+    const row = Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li[data-message-id]')).find((r) => r.getBoundingClientRect().bottom - top > 4);
+    const from = held === null ? row : el.querySelector<HTMLElement>(`.thread-view > .messages > li[data-message-id="${held.id}"]`);
+    const body = from?.querySelector('.body');
+    if (row === undefined || body === null || body === undefined) throw new Error('no reply at the top of the thread');
+    const texts: Text[] = [];
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode() !== null) texts.push(walk.currentNode as Text);
+    const range = document.createRange();
+    let before = 0;
+    for (const text of texts) {
+      for (let i = 0; i < text.length; i++) {
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        const box = range.getBoundingClientRect();
+        if (held === null ? box.width > 0 && box.bottom - top >= 1 : before + i === held.char) {
+          return { id: row.dataset.messageId ?? '?', char: before + i, at: Math.round((box.top - top) * 10) / 10, line: Number.parseFloat(getComputedStyle(body).lineHeight) };
+        }
+      }
+      before += text.length;
+    }
+    throw new Error('no line at the top of the thread');
+  }, want);
+
+  // Each place is a distance below the start of a reply; the name line's
+  // height stands for the first line after it.
+  const places: { readonly reply: number; readonly by: number | 'name' }[] = [];
+  for (const id of replies.slice(1)) for (const by of [-1, 0, 1, 8, 'name'] as const) places.push({ reply: id, by });
+  for (const id of [replies[1], replies[2], replies[4]]) for (const by of [140, 300, 555]) places.push({ reply: id ?? 0, by });
+  const moved: string[] = [];
+  for (const place of places) {
+    const label = `reply ${String(replies.indexOf(place.reply) + 1)} ${place.by === 'name' ? 'after its name' : `at ${String(place.by)} px`}`;
+    await thread.evaluate((el, { reply: id, by }) => {
+      const row = el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${String(id)}"]`);
+      const name = row?.querySelector('.msg-head');
+      const head = el.querySelector(':scope > .thread-head');
+      if (row === null || head === null || name === null || name === undefined) throw new Error('no such reply');
+      const start = by === 'name' ? name.getBoundingClientRect().bottom : row.getBoundingClientRect().top + by;
+      el.scrollTop += start - head.getBoundingClientRect().bottom;
+    }, place);
+    await frames();
+    const before = await readingAt(thread);
+    const check = async (where: string, scroller: Locator) => {
+      await frames();
+      const now = await readingAt(scroller, before);
+      if (now.id !== before.id || Math.abs(now.at - before.at) > before.line) {
+        moved.push(`${label}, ${where}: reply ${String(replies.indexOf(Number(before.id)) + 1)} to ${String(replies.indexOf(Number(now.id)) + 1)}, line from ${String(before.at)} to ${String(now.at)} px`);
+      }
+    };
+    await page.setViewportSize(wide);
+    await expect(log).toBeVisible();
+    await check('inline', log);
+    // Deep in a reply, drag the window narrower instead: each step wraps the
+    // lines above anew. A reply arriving meanwhile moves nothing either.
+    if (typeof place.by === 'number' && place.by > 100) {
+      for (const width of [820, 760, 705]) {
+        await page.setViewportSize({ ...wide, width });
+        await frames();
+      }
+      const late = await reply(world, me.token, tag, root.id, 'One more.');
+      await expect(thread.locator(`[data-message-id="${String(late.id)}"]`)).toBeAttached();
+      await frames();
+    }
+    await page.setViewportSize(phone);
+    await expect(log).toBeHidden();
+    await check('back on the phone', thread);
+  }
+  // The line is also kept once a picture has loaded late above it: the last
+  // place left the reader in reply 5, and reply 1 grows.
+  await thread.evaluate((el, id) => {
+    const body = el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${String(id)}"] .body`);
+    if (body !== null) body.style.paddingBottom = '300px';
+  }, replies[0]);
+  await frames();
+  const reading = await readingAt(thread);
+  await page.setViewportSize(wide);
+  await expect(log).toBeVisible();
+  await frames();
+  const under = await readingAt(log, reading);
+  if (under.id !== reading.id || Math.abs(under.at - reading.at) > reading.line) moved.push(`under a late picture: line from ${String(reading.at)} to ${String(under.at)} px`);
+  await page.setViewportSize(phone);
+  await expect(log).toBeHidden();
+  await frames();
+  // A phone's address bar goes as the reader scrolls: the view grows in the
+  // same frame, and the scroll still counts.
+  await thread.evaluate((el) => {
+    el.style.bottom = '40px';
+    el.scrollTop -= 1500;
+  });
+  await frames();
+  const scrolledTo = await readingAt(thread);
+  await page.setViewportSize(wide);
+  await expect(log).toBeVisible();
+  await frames();
+  const after = await readingAt(log, scrolledTo);
+  if (after.id !== scrolledTo.id || Math.abs(after.at - scrolledTo.at) > scrolledTo.line) moved.push(`scrolled as the view changed height: line from ${String(scrolledTo.at)} to ${String(after.at)} px`);
+  await page.setViewportSize(phone);
+  await expect(log).toBeHidden();
+  await thread.evaluate((el) => { el.style.bottom = ''; });
+  await frames();
+  expect(moved, 'places where the reader was moved by more than a line').toEqual([]);
+
+  // At the newest reply, with the reply box in view, it stays there.
+  await thread.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await frames();
+  const { end, line } = await thread.evaluate((el) => ({ end: el.scrollTop, line: Number.parseFloat(getComputedStyle(el).lineHeight) }));
+  const box = thread.getByRole('textbox');
+  await expect(box).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize(wide);
+  await expect(log).toBeVisible();
+  await expect(box, 'the reply box inline').toBeInViewport({ ratio: 1 });
+  await page.setViewportSize(phone);
+  await expect(log).toBeHidden();
+  await frames();
+  await expect(box, 'the reply box back on the phone').toBeInViewport({ ratio: 1 });
+  expect(Math.abs(await thread.evaluate((el) => el.scrollTop) - end), 'within a line of the end').toBeLessThanOrEqual(line);
 });
 
 test('P2685 a hidden channel thread leaves the DM column scrollable on a short phone', async ({ meet, secrets, world }) => {

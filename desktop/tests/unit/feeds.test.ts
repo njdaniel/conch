@@ -345,6 +345,14 @@ describe('frames', () => {
     expect(validFrame('voice', PRESENCE_V3)).toBe(false);
   });
 
+  // server_muted (issue #3606) went onto a published v3 participant, and so
+  // may a later field: main passes the frame on, for the page to read.
+  it.each(['server_muted', 'later_field'])('passes on a v3 frame whose participant has %s', (field) => {
+    const frame = PRESENCE_V3.replaceAll('"principal_id"', `"${field}":true,"principal_id"`);
+    expect(frame).toContain(field);
+    expect(validFrame('voice', frame, 'conch.voice_presence.v3')).toBe(true);
+  });
+
   it.each<[FeedRequest['kind'], string, boolean]>([
     ['messages', MESSAGE, true],
     ['messages', HEARTBEAT, true],

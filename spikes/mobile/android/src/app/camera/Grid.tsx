@@ -14,7 +14,7 @@ import { useVoiceState } from '../ui/useVoiceState';
 
 function Tile(props: { name: string; track: RemoteVideoTrack }) {
   return (
-    <View accessible accessibilityLabel={props.name + ' camera'} style={{ width: '48%', aspectRatio: 16 / 9, marginTop: 8, backgroundColor: colours.ink, borderRadius: 6, overflow: 'hidden' }}>
+    <View accessible accessibilityLabel={props.name + ' camera'} style={{ width: '48%', aspectRatio: 16 / 9, marginTop: 8, backgroundColor: colours.raised, borderRadius: 6, overflow: 'hidden' }}>
       <VideoView videoTrack={props.track} objectFit="cover" style={{ flex: 1 }} />
       <Text style={{ position: 'absolute', left: 6, bottom: 4, color: '#ffffff', fontSize: 12 }}>{props.name}</Text>
     </View>
