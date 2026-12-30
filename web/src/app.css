@@ -11786,9 +11786,156 @@ button.reaction-chip[aria-disabled="true"] {
   initial-value: 0px;
 }
 
+/* The same switch at 17rem: below it "Connected" has no room beside the
+   longest voice state, nor the voice strip's controls on one row. */
+@property --larger-text {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
 @media (max-width: 699px) {
   .lobby.phone {
     --large-text: clamp(0px, (20rem - 100vw) * 1000, 1px);
+    --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
+  }
+
+  /* The top bar (issue #3647): Settings and the voice state were past the edge
+     of the screen at 200% text. It is two lines: the brand's mark and the
+     buttons, then who you are, the connection and the voice state. The
+     brand's word gives way first, then the server's name, which Settings has
+     in full, then "Connected", which leaves its dot. All of it is still read
+     out. The buttons and the voice state never go. */
+  @container style(--large-text: 1px) {
+    .lobby.phone .topbar {
+      gap: 2px 8px;
+      padding: 4px 8px;
+    }
+
+    /* As wide as the mark; the word is past it. */
+    .lobby.phone .brand {
+      flex: none;
+      width: 0.8rem;
+      padding: 0;
+      overflow: hidden;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    .lobby.phone .brand::before {
+      flex: none;
+    }
+
+    .lobby.phone .topbar-actions {
+      gap: 4px;
+      margin-left: auto;
+    }
+
+    /* A quarter each of what the mark and the gaps leave. */
+    .lobby.phone .topbar-actions .icon-button {
+      width: min(2.75rem, 25vw - 24px);
+      min-width: 44px;
+      height: min(2.75rem, 48px);
+      min-height: 44px;
+      padding: 0;
+    }
+  }
+
+  @container style(--larger-text: 1px) {
+    /* Only "Connected" is a dot alone: any other state keeps its words. With
+       those the voice state can need a line of its own. */
+    .lobby.phone .topbar .status {
+      flex-wrap: wrap;
+      gap: 2px 8px;
+      line-height: 1.2;
+    }
+
+    .lobby.phone .topbar .status-who {
+      flex: 1 1 4ch;
+    }
+
+    .lobby.phone .topbar .conn-connected {
+      width: 0.5rem;
+      text-overflow: clip;
+    }
+
+    .lobby.phone .topbar .status-server,
+    .lobby.phone .dm-header .dm-call > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+    }
+
+    /* A direct message's header: Call ended past the edge, and the name had
+       no room. Call is its glyph, and keeps its name for a screen reader. */
+    .lobby.phone .dm-header {
+      gap: 4px;
+      padding: 4px 8px;
+    }
+
+    .lobby.phone .dm-header h2 {
+      font-size: 1rem;
+    }
+
+    .lobby.phone .dm-header button {
+      flex: none;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 8px;
+    }
+
+    /* The voice strip took three or four rows, and Leave voice ended under
+       the view tabs. It is two: where voice is, on one line, then every
+       control with its word, no smaller than at the ordinary size. */
+    .lobby.phone:not(.view-voice) .dock {
+      padding: 4px 8px;
+    }
+
+    .lobby.phone .voice.strip .voice-row {
+      gap: 4px;
+    }
+
+    .lobby.phone .voice.strip .voice-open {
+      flex: 1 0 100%;
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 8px;
+      box-sizing: border-box;
+      max-width: none;
+      min-height: 44px;
+    }
+
+    .lobby.phone .voice.strip .voice-open-line {
+      flex: 1;
+      align-self: center;
+      min-width: 0;
+    }
+
+    .lobby.phone .voice.strip .voice-controls {
+      flex: 1 0 100%;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .lobby.phone .voice.strip .voice-controls > :is(.talk, .open-mic, .mode-toggle, .strip-mute, .strip-leave) {
+      box-sizing: border-box;
+      flex: 1 1 44px;
+      width: auto;
+      min-width: 44px;
+      height: auto;
+      min-height: 44px;
+      padding: 2px;
+      border-radius: var(--radius);
+      font-size: max(0.5625rem, 11px);
+    }
+
+    .lobby.phone .voice.strip .voice-controls > :is(.talk, .mode-toggle, .strip-mute, .strip-leave) > .icon {
+      width: max(0.6875rem, 14px);
+      height: max(0.6875rem, 14px);
+    }
   }
 
   @container style(--large-text: 1px) {
