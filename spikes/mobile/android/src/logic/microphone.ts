@@ -1,0 +1,261 @@
+// The microphone of one connection, from its first capture to its last, without
+// the SDK (issue #3610). It does what web/src/voice/sdk.ts does since #3565:
+// LiveKit can take away the permission to publish the microphone while the
+// connection stays, and give it back.
+//
+//  - Taken away: the capture is let go of at once, so Android's microphone
+//    indicator goes out, and the client is told (onClosed). That track is never
+//    used again: LiveKit closed it, and unmuting it would do nothing.
+//  - Given back: the microphone is captured anew and published muted, and only
+//    then is the client told (onOpen). Opening the gate is the client's: it
+//    takes a fresh press, or a pause and new speech.
+//  - A permission written again that still allows the microphone does nothing:
+//    conchd writes the whole permission at every camera and share claim.
+//
+// Seen on livekit-client 2.22.3 with LiveKit 1.14.1: the permission's change
+// comes first and the SDK takes the track down a few ms later, or the other way
+// round; a publish under way as the permission goes is counted as made, or
+// never answered; and a full reconnect publishes the track again and only logs
+// a publish that failed.
+import type { Clock } from './clock';
+import { publishMicrophone, type Mutable } from './mic';
+
+// How long a microphone LiveKit closed waits for the change of permission that
+// explains it.
+export const permissionWait = 2000;
+
+export interface MicTrack extends Mutable {
+  unmute: () => Promise<void>;
+  // Stops the capture.
+  stop: () => void;
+}
+
+export interface MicrophonePort<T extends MicTrack> {
+  // Opens the device.
+  capture: () => Promise<T>;
+  publish: (track: T) => Promise<Mutable>;
+  // Takes the track off the connection; nothing if it is not on it.
+  unpublish: (track: T) => Promise<unknown>;
+  // Whether the connection holds a publication of the track.
+  published: (track: T) => boolean;
+  // Connected, and not reconnecting.
+  connected: () => boolean;
+}
+
+export interface MicrophoneEvents<T extends MicTrack> {
+  // The track published, for the level probe, or null once it is let go of.
+  onTrack: (track: T | null) => void;
+  // The microphone is published, muted. Also told at a join.
+  onOpen: () => void;
+  // It may not be published any more, and nothing is captured.
+  onClosed: () => void;
+  // It is gone though it may be published: the device ended it, or it could
+  // not be opened again. Nothing is tried until the permission or the
+  // connection comes anew.
+  onEnded: () => void;
+}
+
+export class RoomMicrophone<T extends MicTrack> {
+  private readonly port: MicrophonePort<T>;
+  private readonly events: MicrophoneEvents<T>;
+  private readonly clock: Clock;
+  // Whether the microphone may be published, as LiveKit last said.
+  private allowed: boolean;
+  // The connection is up, so a capture may be published.
+  private ready = false;
+  private closed = false;
+  private lost = false;
+  private sending = false;
+  private track: T | null = null;
+  // Numbers each time the microphone was let go of: a capture or a publish
+  // begun before one is never used. opening is the turn of the one under way.
+  private turn = 0;
+  private opening: number | null = null;
+  // Numbers the connections, the SDK's own reconnects included.
+  private link = 0;
+  private withdraw: () => void = () => undefined;
+  private wait: unknown = null;
+
+  // allowed is what the session's grant says.
+  constructor(port: MicrophonePort<T>, events: MicrophoneEvents<T>, clock: Clock, allowed: boolean) {
+    this.port = port;
+    this.events = events;
+    this.clock = clock;
+    this.allowed = allowed;
+  }
+
+  // start is the connection being up. It publishes the microphone, if that is
+  // allowed, and rejects if it can't. One taken away meanwhile is no failure:
+  // the connection is good without it.
+  async start(): Promise<void> {
+    this.ready = true;
+    if (this.allowed) await this.open();
+  }
+
+  // permission is LiveKit's word on this connection. Only a change of the
+  // microphone's does anything.
+  permission(allowed: boolean): void {
+    if (this.closed || allowed === this.allowed) return;
+    this.allowed = allowed;
+    this.clearWait();
+    if (allowed) {
+      this.lost = false;
+      void this.reopen();
+      return;
+    }
+    this.letGo();
+    this.events.onClosed();
+  }
+
+  // unpublished is the SDK having taken the track down. Mostly the permission
+  // went first and the track is let go of by now. Otherwise nothing is sent
+  // from here on and the change is waited for: without one the microphone is
+  // gone. The connection may be ending, or publishing it again (reconnected),
+  // and the SDK says so just after this. is says whether a track is the one.
+  unpublished(is: (track: T) => boolean): void {
+    const track = this.track;
+    if (this.closed || track === null || !is(track)) return;
+    this.clock.setTimeout(() => {
+      if (this.closed || track !== this.track || !this.port.connected() || this.port.published(track)) return;
+      this.letGo();
+      this.events.onClosed();
+      this.wait = this.clock.setTimeout(() => {
+        this.wait = null;
+        this.end();
+      }, permissionWait);
+    }, 0);
+  }
+
+  // reconnected is the connection being back, the SDK's own reconnect. A track
+  // it could not publish again is let go of and captured anew; one it could is
+  // muted again, unless the gate is open.
+  reconnected(): void {
+    if (this.closed) return;
+    this.link++;
+    const track = this.track;
+    if (track !== null && this.opening === null) {
+      if (this.port.published(track)) {
+        this.hush();
+        return;
+      }
+      this.letGo();
+      this.events.onClosed();
+    }
+    void this.reopen();
+  }
+
+  // ended is the capture having ended on its own (the device lost, the app's
+  // permission revoked).
+  ended(track: T): void {
+    if (this.closed || track !== this.track) return;
+    this.letGo();
+    this.end();
+  }
+
+  async setSending(sending: boolean): Promise<void> {
+    this.sending = sending;
+    const track = this.track;
+    if (track === null) return;
+    if (sending) await track.unmute();
+    else await track.mute();
+  }
+
+  // hush mutes the microphone again if anyone else unmuted it while the gate is
+  // shut.
+  hush(): void {
+    if (!this.sending) void this.track?.mute().catch(() => undefined);
+  }
+
+  // close ends it with the connection and gives back the track, whose capture
+  // the caller stops once the room is gone.
+  close(): T | null {
+    const track = this.track;
+    this.closed = true;
+    this.turn++;
+    this.clearWait();
+    this.track = null;
+    this.withdraw();
+    if (track !== null) this.events.onTrack(null);
+    return track;
+  }
+
+  private async reopen(): Promise<void> {
+    if (this.closed || !this.ready || !this.allowed || this.lost || this.track !== null || this.opening === this.turn || !this.port.connected()) return;
+    this.clearWait();
+    const { turn, link } = this;
+    try {
+      await this.open();
+    } catch {
+      if (this.closed || turn !== this.turn) return;
+      // Failed across a reconnect: begun again if the connection is already
+      // back, else once it is (reconnected).
+      if (link !== this.link) void this.reopen();
+      else if (this.port.connected()) this.end();
+    }
+  }
+
+  // open captures and publishes the microphone, muted. It resolves as soon as
+  // the microphone is let go of, whatever step it was at.
+  private async open(): Promise<void> {
+    const turn = this.turn;
+    this.opening = turn;
+    const withdrawn = new Promise<void>((resolve) => {
+      this.withdraw = resolve;
+    });
+    try {
+      await Promise.race([this.capturePublish(turn), withdrawn]);
+    } finally {
+      if (this.opening === turn) this.opening = null;
+    }
+    if (this.closed) throw new Error('closed');
+    if (turn !== this.turn || this.track === null) return;
+    this.events.onTrack(this.track);
+    this.events.onOpen();
+  }
+
+  private async capturePublish(turn: number): Promise<void> {
+    const track = await this.port.capture();
+    if (turn !== this.turn) {
+      track.stop();
+      return;
+    }
+    this.track = track;
+    try {
+      await publishMicrophone(track, { publish: () => this.port.publish(track) });
+    } catch (e) {
+      track.stop();
+      if (turn !== this.turn) return;
+      this.track = null;
+      throw e;
+    }
+    // Counted as made although it was let go of meanwhile.
+    if (turn !== this.turn) this.drop(track);
+  }
+
+  private letGo(): void {
+    const track = this.track;
+    this.turn++;
+    this.track = null;
+    this.clearWait();
+    if (track !== null) {
+      this.drop(track);
+      this.events.onTrack(null);
+    }
+    this.withdraw();
+  }
+
+  private drop(track: T): void {
+    track.stop();
+    void this.port.unpublish(track).catch(() => undefined);
+  }
+
+  private end(): void {
+    this.lost = true;
+    this.events.onEnded();
+  }
+
+  private clearWait(): void {
+    if (this.wait !== null) this.clock.clearTimeout(this.wait);
+    this.wait = null;
+  }
+}

@@ -599,7 +599,7 @@ The mute route saves the row, then calls that function under the room's lock, so
 The mute holds without any help from an app. **Coming back** needs help. This was read in the code, not run.
 
 - **Browser, on a computer or a phone: not ready.** After the mute the page still says it is sending. After the lift **the person stays silent until they rejoin**: the page (`web/src/voice/sdk.ts`) keeps the removed track, and `setSending` only unmutes that one. This is the largest open piece, and it must ship with the button.
-- **Android preview app** (`spikes/mobile/android`): the same gap. Until it is fixed, the person rejoins.
+- **Android preview app** (`spikes/mobile/android`): had the same gap; built in #3610, without buttons for moderators. `logic/microphone.ts` follows LiveKit's permission: it lets go of the microphone and captures it anew. `logic/serverMute.ts` has the words. The app asks for version 3 of the presence. A server that refuses that version is asked for version 1 instead, and only for that from then on. A permission withheld while presence names no mute reads "Your microphone is closed. Others can't hear you." When LiveKit gives the microphone back before presence knows of the lift, LiveKit counts.
 - **Desktop and terminal:** #3391 fixes it in the shared helper.
 
 All follow the rule of #3391: after a lift nothing is sent until a fresh press, or a pause and new speech with an open microphone.
