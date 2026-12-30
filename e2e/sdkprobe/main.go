@@ -31,12 +31,15 @@
 //	                                       deletion (about 20 minutes)
 //	go run ./e2e/sdkprobe -only return     whether old tokens and requests to reconnect bring somebody back
 //	                                       into a deleted room (about 40 minutes)
-//	go run ./e2e/sdkprobe -only race       joining a room at the moment when it is deleted (about 30 minutes)
-//	                                       None of these four is part of "everything" either.
+//	go run ./e2e/sdkprobe -only race       joining a room at the moment when it is deleted, and up to 100 ms
+//	                                       after the answer to that (about 45 minutes)
+//	go run ./e2e/sdkprobe -only whip       whether a token for a deleted room makes it again over WHIP, LiveKit's
+//	                                       way to publish with one HTTP request (10 seconds)
+//	                                       None of these five is part of "everything" either.
 //	go run ./e2e/sdkprobe -trials 6        fewer utterances for each row of marker and isolation, or fewer
 //	                                       trials for each row of cutoff (default 60)
 //	go run ./e2e/sdkprobe -return-for 1m   a shorter time of trying in return (default 30m)
-//	go run ./e2e/sdkprobe -attempts 20     fewer attempts in race (default 300)
+//	go run ./e2e/sdkprobe -attempts 20     fewer attempts in each row of race (default 300)
 //	go run ./e2e/sdkprobe -reps 2          fewer repetitions (default 5)
 //	go run ./e2e/sdkprobe -raw DIR         also keep every probe's lines in DIR, and what this program itself saw
 //	                                       in each trial of cutoff, return and race
@@ -45,8 +48,8 @@
 // it exits 0 when it ran, also when a number missed its target. It exits 1
 // when isolation saw anything cross from one room to another, when somebody
 // came back into a deleted room or was sent anything of it in return, when
-// somebody stayed in a deleted room or got into it with an old token in race,
-// or when somebody stayed in a deleted room or was sent a packet more than 2
+// somebody stayed in a deleted room or got into it with an old token in race
+// or whip, or when somebody stayed in a deleted room or was sent a packet more than 2
 // s after the request to delete it in cutoff, even if a signal ended the run
 // later; when a row that has to find something on purpose did not; when it
 // could not run; when a measurement that -only names could not be made; when
@@ -73,7 +76,7 @@
 // steady state, with a few rooms and clients and nobody joining or leaving
 // while sound flows (isolation.go).
 //
-// autocreate, cutoff, return and race use the relay too. This program deletes the
+// autocreate, cutoff, return, race and whip use the relay's settings too. This program deletes the
 // rooms and says when it asked and when LiveKit answered, and the relay says when
 // the last packet came. They begin with what production has: no automatic creation
 // of rooms, and LiveKit's own times for clearing away empty ones (server.go); where
@@ -143,7 +146,7 @@ type run struct {
 	nextCode   int               // which speaker of the coded signal the next client is
 	nextNumber [codeSpeakers]int // the number of each one's next utterance
 	label      string            // the value of labelKey on every container of this run
-	crossed    []string          // what must never happen and did: a row of isolation, cutoff, return or race
+	crossed    []string          // what must never happen and did: a row of isolation, cutoff, return, race or whip
 	clkTck     float64           // clock ticks per second, for /proc/self/stat
 
 	srv *server
@@ -166,11 +169,11 @@ func main() {
 }
 
 func realMain() int {
-	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms, marker, isolation, autocreate, cutoff, return, race")
+	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms, marker, isolation, autocreate, cutoff, return, race, whip")
 	reps := flag.Int("reps", 5, "repetitions of each measurement")
 	trials := flag.Int("trials", defaultTrials, "utterances for each row of marker and isolation, and trials for each row of cutoff")
 	returnFor := flag.Duration("return-for", 30*time.Minute, "how long somebody tries to come back into deleted rooms, in return")
-	attempts := flag.Int("attempts", 300, "attempts to join in race")
+	attempts := flag.Int("attempts", 300, "attempts to join in each row of race")
 	raw := flag.String("raw", "", "directory to also write each probe's lines to (they hold no token, secret or room name)")
 	flag.Parse()
 	if *reps < 1 || *trials < 1 || *attempts < 1 || *returnFor < time.Second {
@@ -267,7 +270,7 @@ func exitCode(interrupted bool, err error, crossed, unclean bool) int {
 var measurements = []string{"mute", "sent", "reasons", "resume", "cost", "logs"}
 
 // byNameOnly are the measurements that run only when -only names them.
-var byNameOnly = []string{"rooms", "marker", "isolation", "autocreate", "cutoff", "return", "race"}
+var byNameOnly = []string{"rooms", "marker", "isolation", "autocreate", "cutoff", "return", "race", "whip"}
 
 func selection(only string) (map[string]bool, error) {
 	want := map[string]bool{}
@@ -369,6 +372,7 @@ func (r *run) all(want map[string]bool) error {
 		{"cutoff", production, r.measureCutoff},
 		{"return", production, r.measureReturn},
 		{"race", production, r.measureRace},
+		{"whip", production, r.measureWhip},
 	}
 	for _, step := range steps {
 		if !want[step.name] {

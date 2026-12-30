@@ -130,7 +130,7 @@ export type UpgradeApi = Pick<UpdateNotice, 'view' | 'open' | 'openServer' | 'di
 const NO_UPGRADE: UpgradeApi = { view: () => ({ status: 'off' }), open: () => Promise.resolve(), openServer: () => Promise.resolve(), dismiss: () => undefined };
 export type InvitesApi = Pick<Invites, 'check' | 'accept' | 'cancel' | 'take' | 'arrived'>;
 
-export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
+export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'rejoin' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
 export type NotificationsApi = Pick<Notifications, 'show' | 'close' | 'supported'>;
 
 export type SettingsApi = Pick<SettingsService, 'view' | 'set'>;
@@ -952,6 +952,14 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     },
   },
   voiceRetry: { limit: 20, maxBytes: 0, parse: none, run: ({ voice }) => voice.retry(), gesture: true },
+  voiceRejoin: {
+    limit: 20,
+    maxBytes: 32,
+    parse: (args) => args.length === 1 && typeof args[0] === 'number' && Number.isSafeInteger(args[0]) && args[0] > 0 ? args : null,
+    run: ({ voice, companion, currentDocument }, [generation]) =>
+      voice.rejoin(generation as number, currentDocument, () => companion.end('leave')),
+    gesture: true,
+  },
   voiceSetMute: { limit: 120, maxBytes: 16, parse: oneBoolean, run: ({ voice }, [muted]) => voice.setMute(muted as boolean) },
   voiceSetDeafen: { limit: 120, maxBytes: 16, parse: oneBoolean, run: ({ voice }, [deafened]) => voice.setDeafen(deafened as boolean) },
   voiceSetDevices: {

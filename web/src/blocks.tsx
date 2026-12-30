@@ -5,11 +5,11 @@
 //
 // A block is a preference, not a security boundary. It collapses the blocked
 // person's messages in this person's log, search and threads, keeps them out
-// of this person's alerts, and mutes them locally in voice. It hides nothing
-// from anyone else and is never shown to the person blocked. Approval and
-// admin-action cards are decisions and are never collapsed or silenced
-// (isBlockExempt); moderation notices and tombstones never come from the
-// author and are never collapsed either.
+// of this person's alerts, and mutes them locally in voice
+// (voice/volumes.ts). It hides nothing from anyone else and is never shown to
+// the person blocked. Approval and admin-action cards are decisions and are
+// never collapsed or silenced (isBlockExempt); moderation notices and
+// tombstones never come from the author and are never collapsed either.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { blockPrincipal, listBlocks, unblockPrincipal } from './api';
 import { adminActionV1PayloadSchema, approvalV1PayloadSchema, type BlockV1, type MessageV2 } from './schema/generated';
@@ -242,31 +242,4 @@ export function BlockedPeople() {
       {failed === null ? null : <p role="alert">{failed}</p>}
     </div>
   );
-}
-
-// useBlockedVoiceMute turns each blocked person in the room to volume 0 on
-// this page, once per person per page: the default, not a lock. Moving their
-// slider (or Unmute) is the person's own choice and is kept, and nothing is
-// sent anywhere: it changes how loud this page plays them, for no one else.
-// Unblocking someone this muted, while they are still at 0, plays them again.
-export function useBlockedVoiceMute(
-  blocked: ReadonlySet<number>,
-  others: readonly { readonly principal: number }[],
-  volumes: ReadonlyMap<number, number>,
-  setVolume: (principal: number, volume: number) => void,
-): void {
-  const muted = useRef(new Set<number>());
-  useEffect(() => {
-    for (const o of others) {
-      if (blocked.has(o.principal) && !muted.current.has(o.principal)) {
-        muted.current.add(o.principal);
-        setVolume(o.principal, 0);
-      }
-    }
-    for (const id of [...muted.current]) {
-      if (blocked.has(id)) continue;
-      muted.current.delete(id);
-      if ((volumes.get(id) ?? 1) === 0) setVolume(id, 1);
-    }
-  }, [blocked, others, volumes, setVolume]);
 }

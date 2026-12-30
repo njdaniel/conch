@@ -504,6 +504,18 @@ describe('the others’ streams', () => {
     phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false }, ...over,
   });
 
+  // Issue #3245: the desktop's stream tiles mark an agent as the browser's do.
+  it.each([
+    { tile: 'not watched', watched: [], kind: 'agent' as const, marks: 1 },
+    { tile: 'watched', watched: [2], kind: 'agent' as const, marks: 1 },
+    { tile: 'not watched', watched: [], kind: 'human' as const, marks: 0 },
+    { tile: 'watched', watched: [2], kind: 'human' as const, marks: 0 },
+  ])('marks a $kind sharer\u2019s stream, $tile: $marks', ({ watched, kind, marks }) => {
+    const t = connected({ watched: new Set(watched) });
+    render(<NativeStreams companion={t.companion} presence={presenceWith(2)} viewer={1} people={new Map([[2, { name: 'Ada', kind }]])} joined="general" live />);
+    expect(document.querySelectorAll('.identity-agent')).toHaveLength(marks);
+  });
+
   // The sharer's own preview (#2864): the companion's capture, this page's
   // own track, in a muted thumbnail; the strip's Share button is its Stop.
   describe('the sharer\'s own preview', () => {

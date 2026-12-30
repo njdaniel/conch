@@ -845,11 +845,15 @@ type PasswordUpdate struct {
 // request's own session is rotated, so a copy of its token stops working.
 //
 // On a setup-scoped credential the host-made setup token was the proof: the
-// password is set, replacing any the principal had (that is how an operator
-// recovers, design §5.3), and the credential stays as it is. Replacing one
-// moves the generation on and revokes every other credential, as a change
-// does; the setup credential moves to the new generation with its
-// principal, so the setup it is for can finish. When the operator already
+// password is set, replacing any the principal had, and the credential stays
+// as it is. Replacing one moves the generation on and revokes every other
+// credential, as a change does; the setup credential moves to the new
+// generation with its principal, so the setup it is for can finish. The
+// password that finishes a recovery (recoveryUnfinishedTx) does the same:
+// what was made for the account while it had none ends with it. Any other
+// first password ends only the principal's other setup credentials and
+// unredeemed setup tokens: one that somebody else holds must not replace the
+// password just set, and script credentials stay. When the operator already
 // has a confirmed second factor, the password completes the setup and the
 // setup credential is revoked (PasswordUpdate.SetupEnded). Where password-only
 // is allowed (ADR-011 item 2.1, ADR-012) the password alone completes it: in the same
@@ -955,23 +959,47 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			out.Credential, out.Rotated = c, in.CredentialID
 			return nil
 		}
-		if replaced {
+		cause, ended := "password_replaced", "password replaced"
+		replaces := replaced
+		if !replaced {
+			if replaces, err = recoveryUnfinishedTx(ctx, tx, in.PrincipalID); err != nil {
+				return err
+			}
+			cause, ended = "recovery_finished", "operator recovery finished"
+		}
+		if replaces {
 			// A host-issued setup credential can replace an existing password
 			// without proving it when an operator has yet to enroll TOTP.
 			if err := invalidateRecoveryCodesTx(ctx, tx, in.PrincipalID); err != nil {
 				return err
 			}
-			generation, err := bumpAuthGenerationTx(ctx, tx, actor, in.PrincipalID, "password_replaced", now)
+			generation, err := bumpAuthGenerationTx(ctx, tx, actor, in.PrincipalID, cause, now)
 			if err != nil {
 				return err
 			}
 			out.Bumped = true
 			if out.Revoked, err = revokeCredentialsExceptTx(ctx, tx, actor, in.PrincipalID, in.CredentialID,
-				"password replaced", SessionEndedByRevocation, now, &runs); err != nil {
+				ended, SessionEndedByRevocation, now, &runs); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE credentials SET auth_generation = ? WHERE id = ?", generation, in.CredentialID); err != nil {
 				return fmt.Errorf("store: enroll password: %w", err)
+			}
+		} else {
+			// An operator's first password: only what could set another
+			// one ends.
+			others, err := revokeCredentialsWhereTx(ctx, tx, actor, in.PrincipalID, in.CredentialID, "scope = 'setup'",
+				"password set", SessionEndedByRevocation, now, &runs)
+			if err != nil {
+				return err
+			}
+			out.Revoked = len(others)
+			// Replacing a password ends unredeemed setup tokens by moving
+			// the generation on; a first one moves nothing, so spend them.
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE setup_tokens SET spent_at = ? WHERE principal_id = ? AND spent_at IS NULL",
+				now.UnixMilli(), in.PrincipalID); err != nil {
+				return fmt.Errorf("store: enroll password: spend setup tokens: %w", err)
 			}
 		}
 		// With a confirmed second factor already, the password completes the
@@ -1014,6 +1042,30 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 		out.Token = token
 	}
 	return out, nil
+}
+
+// recoveryUnfinishedTx reports, for a principal that has no password, whether
+// conchd operator recover took it (issue #3175). An operator_recovered row
+// is enough to tell: RecoverOperator is the only thing that deletes a
+// password (TestOnlyRecoveryDeletesAPassword), so an operator recovered at
+// any time and without one now has not finished setup since, and the row
+// cannot have gone, since audit_events refuses deletes. The generation is no
+// substitute: a restore, a revoke-all and a disable move it on too, and the
+// script credentials made after one of those outlive a first password.
+//
+// audit_events has no index for this, so it is read only for an operator
+// whose generation has moved, as every recovery moves it. The scan of
+// a trail of a million rows takes about 0.1 s, once per setup.
+func recoveryUnfinishedTx(ctx context.Context, tx execer, principalID int64) (bool, error) {
+	var recovered bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT CASE WHEN p.auth_generation = 0 THEN 0
+		        ELSE EXISTS (SELECT 1 FROM audit_events WHERE action = ? AND subject = ?) END
+		 FROM principals p WHERE p.id = ?`,
+		AuditOperatorRecovered, principalActor(principalID), principalID).Scan(&recovered); err != nil {
+		return false, fmt.Errorf("store: unfinished recovery: %w", err)
+	}
+	return recovered, nil
 }
 
 // CheckEnrollmentProof says, without using it or writing anything, whether

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiResult, VoicePresenceStateAnswer } from '../api';
 import type { ChannelV0 } from '../schema/channel';
 import { voicePresenceV3Schema, type VoicePresenceStateV1, type VoicePresenceV2, type VoicePresenceV3 } from '../schema/voice';
+import type { VoicePreferencesV1 } from '../schema/generated';
 import { firstDelay, type FeedSocket, type SocketEvents } from '../state/feed';
 
 // One presence socket the page asked for: its channel, the events it was
@@ -33,9 +34,21 @@ const fake = vi.hoisted(() => ({
   // Issue #1244: the microphone mode kept in the browser, and what was kept.
   mode: null as 'ptt' | 'open' | null,
   kept: [] as string[],
+  // Issue #3575: the saved volumes the server answers, and what was written.
+  volumes: (): ApiResult<VoicePreferencesV1> => ({ ok: true, value: { volumes: [] } }),
+  volumeReads: 0,
+  volumeWrites: [] as VoicePreferencesV1[],
 }));
 
 vi.mock('../api', () => ({
+  readVoicePreferences: () => {
+    fake.volumeReads++;
+    return Promise.resolve(fake.volumes());
+  },
+  writeVoicePreferences: (preferences: VoicePreferencesV1) => {
+    fake.volumeWrites.push(preferences);
+    return Promise.resolve({ ok: true, value: preferences });
+  },
   createVoiceSession: () => fake.session(),
   reportVoiceTransmit: () => fake.report(),
   reportVoicePresenceState: fake.reportPresence,
@@ -74,6 +87,7 @@ vi.mock('./sdk', () => ({ newLiveKitRoom: () => fake.room(), canChooseOutput: ()
 
 import { defaultTalkKey } from './keys';
 import { useVoice } from './useVoice';
+import type { VolumesKept } from './volumes';
 
 const presence = (people: number[]): VoicePresenceV2 => ({
   schema: 'conch.voice_presence.v2',
@@ -89,6 +103,8 @@ interface Props {
   readonly voiceAllowed: boolean;
   readonly reachable: boolean;
   readonly channels?: readonly ChannelV0[];
+  readonly viewer?: number | null;
+  readonly volumesKept?: VolumesKept;
 }
 
 function hook(initial: Partial<Props> = {}) {
@@ -148,6 +164,9 @@ beforeEach(() => {
   fake.read = () => new Promise(() => undefined);
   fake.mode = null;
   fake.kept = [];
+  fake.volumes = () => ({ ok: true, value: { volumes: [] } });
+  fake.volumeReads = 0;
+  fake.volumeWrites = [];
   fake.reportPresence.mockReset().mockResolvedValue('done');
 });
 afterEach(() => {
@@ -1587,5 +1606,58 @@ describe('the microphone mode', () => {
     second.unmount();
     expect(hook().result.current.state.mode).toBe('open');
     expect(fake.kept).toEqual(['ptt', 'open']);
+  });
+});
+
+// Issue #3575: the saved volumes are the signed-in person's.
+describe('the saved volumes', () => {
+  const saved = (...volumes: VoicePreferencesV1['volumes']): (() => ApiResult<VoicePreferencesV1>) => () => ({ ok: true, value: { volumes } });
+  const plays = (view: ReturnType<typeof hook>) => [...view.result.current.state.volumes];
+
+  it('are read at sign-in and played, and a change is saved', async () => {
+    fake.volumes = saved({ principal_id: 3, volume_percent: 0, unmute_percent: 60 });
+    const view = hook({ viewer: 7 });
+    await flush();
+    expect(plays(view)).toEqual([[3, 0]]);
+    act(() => { view.result.current.setMuted(3, false); });
+    expect(plays(view)).toEqual([[3, 0.6]]);
+    await flush();
+    expect(fake.volumeWrites).toEqual([{ volumes: [{ principal_id: 3, volume_percent: 60 }] }]);
+    expect(view.result.current.volumesNote).toBeNull();
+  });
+
+  it('of one account are not another’s, signed in on the same page', async () => {
+    fake.volumes = saved({ principal_id: 3, volume_percent: 0 });
+    const view = hook({ viewer: 7 });
+    await flush();
+    view.rerender({ channel: 'c', voiceAllowed: true, reachable: true, signedIn: false, viewer: null });
+    fake.volumes = saved({ principal_id: 5, volume_percent: 25 });
+    view.rerender({ channel: 'c', voiceAllowed: true, reachable: true, viewer: 11 });
+    expect(plays(view)).toEqual([]);
+    await flush();
+    expect(plays(view)).toEqual([[5, 0.25]]);
+    expect(fake.volumeWrites).toEqual([]);
+  });
+
+  it('are not asked for again once the page has let go of voice', async () => {
+    fake.volumes = () => ({ ok: false, failure: 'network' });
+    const view = hook({ viewer: 7 });
+    await flush();
+    expect(fake.volumeReads).toBe(1);
+    view.unmount();
+    await pass(60_000);
+    expect(fake.volumeReads).toBe(1);
+  });
+
+  it.each<[string, Partial<Props>]>([
+    ['a guest', { volumesKept: 'guest' }],
+    ['a sign-in made by another', { volumesKept: 'own_sign_in' }],
+    ['someone without voice', { voiceAllowed: false }],
+    ['nobody signed in', { viewer: null }],
+  ])('are not asked for by %s', async (_who, props) => {
+    hook({ viewer: 7, ...props });
+    await flush();
+    await pass(60_000);
+    expect(fake.volumeReads).toBe(0);
   });
 });

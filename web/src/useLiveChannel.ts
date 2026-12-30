@@ -49,6 +49,9 @@ const realClock = {
   },
 };
 
+// The pause before a failed read is asked again: 1, 2, 4 … 15 s.
+const retryDelay = (tries: number) => Math.min(1000 * 2 ** tries, 15000);
+
 export function useLiveChannel({
   channel,
   channelId,
@@ -124,16 +127,41 @@ export function useLiveChannel({
     setMonitored(new Set());
     setNetsFor(null);
 
-    void api.listNets(name()).then((result) => {
-      if (!live) return;
-      if (!result.ok) {
-        if (result.code === api.channelNotFound) onMissing(id);
-        return;
-      }
-      setNets(new Map(result.value.map((n) => [n.id, n.name])));
-      setNetsFor(id);
-      setMonitored(new Set(result.value.filter((n) => n.members.some((m) => m.principal_id === meId && m.role === 'monitor')).map((n) => n.id)));
-    });
+    // The channel's nets, read when it opens and again after a reconnect, since
+    // a net may have changed meanwhile. A failed read is tried again, and what
+    // is already held stays until an answer comes. Only the latest sequence of
+    // reads counts: a reconnect starts a new one.
+    let netsRead = 0;
+    let retryNets: unknown = null;
+    function readNets() {
+      if (retryNets !== null) realClock.clearTimeout(retryNets);
+      retryNets = null;
+      const asked = ++netsRead;
+      const attempt = (tries: number) => {
+        void api.listNets(name()).then((result) => {
+          if (!live || asked !== netsRead) return;
+          if (result.ok) {
+            const names = new Map(result.value.map((n) => [n.id, n.name]));
+            const watched = new Set(result.value.filter((n) => n.members.some((m) => m.principal_id === meId && m.role === 'monitor')).map((n) => n.id));
+            // Unchanged nets keep the Map and Set held, so nothing redraws.
+            setNets((held) => (held.size === names.size && [...names].every(([net, is]) => held.get(net) === is) ? held : names));
+            setMonitored((held) => (held.size === watched.size && [...watched].every((net) => held.has(net)) ? held : watched));
+            setNetsFor(id);
+            return;
+          }
+          if (result.failure === 'unauthorized') {
+            onUnauthorized();
+            return;
+          }
+          if (result.code === api.channelNotFound) onMissing(id);
+          retryNets = realClock.setTimeout(() => {
+            attempt(tries + 1);
+          }, retryDelay(tries));
+        });
+      };
+      attempt(0);
+    }
+    readNets();
 
     // The channel's notices (issue #3189), read with its history and again
     // after a reconnect, since a frame may have been missed meanwhile. They are
@@ -167,7 +195,7 @@ export function useLiveChannel({
         if (result.code === api.channelNotFound) onMissing(id);
         retryRefresh = realClock.setTimeout(() => {
           refresh(tries + 1, asked);
-        }, Math.min(1000 * 2 ** tries, 15000));
+        }, retryDelay(tries));
       });
     }
 
@@ -189,6 +217,7 @@ export function useLiveChannel({
             // failed read is tried again.
             setStatus('reconnecting');
             refresh(0);
+            readNets();
             dispatchConnection({ type: 'reached' });
             break;
           }
@@ -271,6 +300,7 @@ export function useLiveChannel({
       generation.current++;
       live = false;
       if (retryRefresh !== null) realClock.clearTimeout(retryRefresh);
+      if (retryNets !== null) realClock.clearTimeout(retryNets);
       feed?.stop();
     };
   }, [open, channelId, nameOf, attempt, meId, getAfter, dispatchChat, dispatchConnection, onUnauthorized, onLost, onRenamed, onMissing]);

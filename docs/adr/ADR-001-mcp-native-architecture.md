@@ -40,6 +40,8 @@ Consequence for review: a PR adding a CLI/TUI capability without its REST/WS equ
 >
 > Any further MCP-only or offline-only capability needs its own amendment to this ADR.
 
+> **Amended 2026-12-28 (#3153, PR #3209).** `conchd agent fixture` is also an offline host command. It bundles agent creation, channel membership, manifest setup and credential issuance for tests. REST offers those steps separately.
+
 ### Two front-ends, one core
 
 ```

@@ -12,7 +12,7 @@ import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void } = {}) {
+async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void; callInForce?: () => { readonly name: string } | null } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -35,6 +35,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
     ...(options.onNoticeChange === undefined ? {} : { onNoticeChange: options.onNoticeChange }),
     ...(options.onCompatChange === undefined ? {} : { onCompatChange: options.onCompatChange }),
     ...(options.onProfilesChange === undefined ? {} : { onProfilesChange: options.onProfilesChange }),
+    ...(options.callInForce === undefined ? {} : { callInForce: options.callInForce }),
     // By default the server says the stored credential is the member the
     // profile is bound to.
     // By default the server says it is a release on the list.
@@ -371,6 +372,28 @@ describe('credentials and storage', () => {
     const s = await setup({ vault: fakeVault({ kind: 'sessionOnly', reason: 'unsafe-root' }) });
     expect(s.service.view().storage).toEqual({ kind: 'session-only', reason: 'unsafe-root' });
     expect(s.service.view().active).toBeNull();
+  });
+});
+
+// Agreeing to leave a call (issue #2726) is not agreeing to end an operator's
+// window-only sign-in (issue #2724): each is asked for by itself.
+describe('leaving a call for another server from an operator’s window', () => {
+  it('is refused as operator-window-only until ending the sign-in is confirmed too', async () => {
+    let live: { name: string } | null = null;
+    const s = await setup({ callInForce: () => live });
+    await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    await s.service.signedIn({ id: 1, name: 'op', lasting: false, guest: false });
+    expect(s.service.windowOnlyOperator()).toBe(true);
+    const other = await s.service.add(ORIGIN_B);
+    if (!other.ok) throw new Error('add failed');
+    const window = s.active();
+    live = { name: '#lounge' };
+    expect(await s.service.switchTo(other.id, { leaveCall: true })).toBe('operator-window-only');
+    expect(s.active()).toBe(window);
+    expect(window.held).toBe('tok-op');
+    expect(s.revoked).toEqual([]);
+    expect(await s.service.switchTo(other.id, { leaveCall: true, endOperatorSignIn: true })).toBe(true);
   });
 });
 

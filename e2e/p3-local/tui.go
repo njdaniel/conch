@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"slices"
@@ -41,6 +42,38 @@ type tui struct {
 
 	mu  sync.Mutex
 	scr *screen
+	// drawn, when set, is shown the screen after every step of drawing it.
+	drawn func(rows []string)
+}
+
+// draw applies what the client wrote to the screen. While onDraw has a
+// function it stops at every control sequence to show it the screen, so that
+// a frame another one replaced in the same write is seen too.
+func (t *tui) draw(p []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for t.drawn != nil && len(p) > 0 {
+		n := len(p)
+		if i := bytes.IndexByte(p[1:], keyEsc[0]); i >= 0 {
+			n = i + 1
+		}
+		t.scr.write(p[:n])
+		t.drawn(t.scr.lines())
+		p = p[n:]
+	}
+	t.scr.write(p)
+}
+
+// onDraw has fn called with the screen as it is now and after every change to
+// it, until onDraw(nil). It is for what a screen shows only for a while, which
+// looking at it now and then can miss. fn must not use t.
+func (t *tui) onDraw(fn func(rows []string)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.drawn = fn
+	if fn != nil {
+		fn(t.scr.lines())
+	}
 }
 
 // rows is the screen as it is now, one string per row.
