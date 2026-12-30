@@ -18,7 +18,9 @@ import (
 // the write, read by the inserting statement itself, so it is in the act's
 // own transaction whenever the row is, and a later reassignment rewrites no
 // history. A row whose actor is not an agent never carries one, nor does a
-// row written before migration 83.
+// row written before migration 83. The one row that brings its sponsor along is
+// one that could not be written when it happened (AppendAuditEventLate): the
+// sponsor is then the one of that moment.
 //
 // insertAuditEvent is the only code that writes audit_events
 // (TestAuditInsertsGoThroughOneHelper fails on any other INSERT).
@@ -52,6 +54,10 @@ const (
 	SELECT ?1, ?2, ?3, ?4, ?5, ` + auditSponsorSQL + `
 	WHERE NOT EXISTS (SELECT 1 FROM audit_events WHERE action = ?2 AND actor = ?1 AND subject = ?3 AND detail = ?4)
 	RETURNING id, sponsor`
+	// insertAuditLateSQL names principal ?7 as the sponsor, if ?6 is an agent.
+	insertAuditLateSQL = `INSERT INTO audit_events (actor, action, subject, detail, created_at, sponsor)
+	SELECT ?1, ?2, ?3, ?4, ?5, (SELECT 'principal:' || CAST(?7 AS INTEGER) FROM principals WHERE id = ?6 AND kind = 'agent')
+	RETURNING id, sponsor`
 )
 
 // legacyInsertAuditSQL is the row as audit_events held it before migration
@@ -76,10 +82,14 @@ func beforeAuditSponsor(ctx context.Context) bool {
 }
 
 // auditRow is one audit row to write. once asks for insertAuditOnceSQL.
+// lateSponsor is the principal who was the agent's sponsor when the act
+// happened, for a row written later; 0 is a row whose sponsor is read as it is
+// written, as every other's is.
 type auditRow struct {
 	actor, action, subject, detail string
 	at                             time.Time
 	once                           bool
+	lateSponsor                    int64
 }
 
 // insertAuditEvent writes row through q, a transaction or the database, and
@@ -97,6 +107,8 @@ func insertAuditEvent(ctx context.Context, q execer, row auditRow) (ev AuditEven
 		stmt = legacyInsertAuditSQL
 	case row.once:
 		stmt = insertAuditOnceSQL
+	case row.lateSponsor != 0:
+		stmt = insertAuditLateSQL
 	}
 	args := []any{row.actor, row.action, row.subject, row.detail, row.at.UnixMilli()}
 	if stmt != legacyInsertAuditSQL {
@@ -105,6 +117,9 @@ func insertAuditEvent(ctx context.Context, q execer, row auditRow) (ev AuditEven
 			agent = id
 		}
 		args = append(args, agent)
+	}
+	if stmt == insertAuditLateSQL {
+		args = append(args, row.lateSponsor)
 	}
 	var id int64
 	var sponsor sql.NullString
