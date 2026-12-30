@@ -27,6 +27,10 @@ export function useMayModerateIn(channel: string | null, viewed: string | null, 
   if (channel === viewed) return standing.here;
   return standing.human && (standing.operator || channels.find((c) => c.name === channel)?.manages === true);
 }
+// useLiftsOwnMute is whether the viewer could lift a moderator's mute of
+// themselves (issue #3609): an operator with manage_channels. A manager can't,
+// or a muted manager would free themselves (design §12.2).
+export const useLiftsOwnMute = () => useContext(Standing).operator;
 export type ModerationOperation = 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage';
 const moderationActionLabels: Readonly<Record<ModerationOperation, string>> = {
   kickVoice: 'Remove from voice',

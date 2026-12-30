@@ -6,6 +6,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { platform } from '../../platform';
 import type { NativeVoiceView } from '../../platform/desktop/bridge';
 import type { NativeVoice } from '../../platform/types';
+import type { ServerMute } from '../serverMute';
 import { words, type VoiceWords } from './words';
 
 const ABSENT: NativeVoiceView = { status: 'unavailable', generation: 0, channel: null, retryable: false, problem: 'unsupported' };
@@ -24,4 +25,11 @@ export function useNativeVoice(source: NativeVoice | undefined = platform.native
   const view = useSyncExternalStore(store.subscribe, store.snapshot);
   const w = useMemo(() => words(view, binding), [view, binding]);
   return { present: source !== undefined, view, words: w, actions: source };
+}
+
+// useServerWords is the same words once a moderator muted the person for
+// everyone, or no longer does (issue #3609): only presence says so, and which
+// presence to read follows from the view.
+export function useServerWords(w: VoiceWords, view: NativeVoiceView, binding: string | undefined, server: ServerMute['says']): VoiceWords {
+  return useMemo(() => (server === null ? w : words(view, binding, server)), [w, view, binding, server]);
 }

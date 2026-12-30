@@ -13,6 +13,7 @@ import {
   editDMMessageResponseV1,
   invitePrivateCallRequestV1,
   listChannelBansResponseV1,
+  listChannelVoiceMutesResponseV1,
   listDMChangesResponseV1,
   listDMConversationsResponseV1,
   listDMMessagesResponseV1,
@@ -522,6 +523,11 @@ export const operations = {
   banMember: op('PUT', '/v1/channels/{channel}/bans/{principal}', 'bearer'),
   unbanMember: op('DELETE', '/v1/channels/{channel}/bans/{principal}', 'bearer'),
   kickVoice: op('DELETE', '/v1/channels/{channel}/voice/participants/{principal}', 'bearer'),
+  // A moderator's mute for everyone in one channel's voice (issue #3609), and
+  // who is muted there, paged by after/next_after.
+  muteVoice: op('PUT', '/v1/channels/{channel}/voice/participants/{principal}/mute', 'bearer'),
+  unmuteVoice: op('DELETE', '/v1/channels/{channel}/voice/participants/{principal}/mute', 'bearer'),
+  listVoiceMutes: op('GET', '/v1/channels/{channel}/voice/mutes', 'bearer', { response: reply(listChannelVoiceMutesResponseV1) }),
   removeOwnMessage: op('DELETE', '/v2/channels/{channel}/messages/{id}/own', 'bearer'),
   removeMessage: op('DELETE', '/v2/channels/{channel}/messages/{id}', 'bearer'),
   removeMember: op('DELETE', '/v1/channels/{channel}/members/{principal}', 'bearer'),
