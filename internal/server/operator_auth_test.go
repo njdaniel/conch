@@ -33,8 +33,19 @@ func newOperatorFixture(t *testing.T) *operatorFixture {
 // otherAddress is a client address other than the fixture's default one.
 const otherAddress = "198.51.100.7:4321"
 
+// code is secret's code at the fixture's clock. The server records the latest
+// step in its window that a code is of, so while a later step has the same
+// code, spending it would use that step up too and the code after nextStep
+// would be a replay (issue #2994): code moves the clock past such a step.
 func (f *operatorFixture) code(secret []byte) string {
-	return totpCodeAt(secret, totpStep(f.srv.now()))
+	for {
+		now := f.srv.now()
+		code := totpCodeAt(secret, totpStep(now))
+		if _, later := matchTOTP(secret, code, now, totpStep(now)); !later {
+			return code
+		}
+		f.nextStep()
+	}
 }
 
 func (f *operatorFixture) nextStep() { f.advance(schema.TOTPPeriodSeconds * time.Second) }
@@ -835,8 +846,9 @@ func TestRecentAuthGate(t *testing.T) {
 func (f *operatorFixture) signInWithCode(t *testing.T, secret []byte) (string, time.Time) {
 	t.Helper()
 	ch := f.rootChallenge(t, rootPassword, "")
+	code := f.code(secret) // may move the clock, so before at
 	at := f.srv.now()
-	rec := f.completeLogin(t, ch, f.code(secret), "")
+	rec := f.completeLogin(t, ch, code, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login/totp = %d %s", rec.Code, rec.Body)
 	}
