@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -34,6 +33,9 @@ type cell struct {
 	// have not returned. idle, when not nil, is closed when it falls to 0.
 	inflight int
 	idle     chan struct{}
+	// writers are the ResponseWriters of the requests in flight, for a stop
+	// to cut off those still running past StopTimeout.
+	writers map[*slotWriter]struct{}
 	// st, cancelRun and runDone are the open cell's store, the cancel of
 	// its Run's context and the close of its Run's return; set from active
 	// until stopped.
@@ -117,22 +119,40 @@ func (h *Host) load(ctx context.Context, c *cell) error {
 	return nil
 }
 
-// open is the open sequence of §10.2.3, in its one order: the store (which
-// migrates and runs the approval gate check), server.New, then Run, whose
-// ready makes the cell active. A step that fails closes whatever had opened
-// and returns its reason; nothing reaches the cell's handler before it is
-// active. A test kill (errKilled) leaves the store open, as a dead process
+// open is the open sequence of §10.2.3, in its one order: the store, prepared
+// for serving as conchd prepares its own (server.PrepareStore), server.New,
+// then Run, whose ready makes the cell active. A step that fails closes
+// whatever had opened and returns its reason; nothing reaches the cell's
+// handler before it is active. A test kill (errKilled) leaves the store open, as a dead process
 // leaves its files, and the test reopens them with a fresh host.
 func (c *cell) open(ctx context.Context) (Reason, error) {
 	h := c.h
 	if err := checkDir(c.spec.Dir); err != nil {
 		return ReasonStoreOpen, err
 	}
-	// Steps 1 to 3: open, migrate, gate check (store.Open runs all three).
-	st, err := store.OpenWithOptions(ctx, filepath.Join(c.spec.Dir, "conch.db"), store.DefaultCellOpenOptions)
-	if err != nil {
-		return ReasonStoreOpen, fmt.Errorf("cellhost: open the store: %w", err)
+	cfg := c.spec.Config
+	cfg.DataDir = c.spec.Dir
+	// Every room the cell names from here on is under its own prefix, from
+	// its opaque id (rooms.go, issue #3288).
+	prefix, ok := h.roomPrefix(c.spec.ID)
+	if !ok {
+		prefix = store.DefaultVoiceRoomPrefix
 	}
+	log := h.log.With("cell", string(c.spec.ID))
+	// Steps 1 to 3: open, migrate, gate check, and all else that conchd does
+	// to a store before it serves it, by the same function (issue #3420).
+	st, restored, err := server.PrepareStore(ctx, cfg, server.PrepareOptions{
+		Caller:          "cell " + string(c.spec.ID),
+		Open:            store.DefaultCellOpenOptions,
+		VoiceRoomPrefix: prefix,
+		Opened: func(ctx context.Context, st *store.Store) error {
+			if !cfg.Push.WebPush || cfg.Push.VAPID == nil {
+				return nil
+			}
+			return server.RecordPushKey(ctx, st, cfg.Push.VAPID, time.Now(), log)
+		},
+		Log: log,
+	})
 	closeStore := func(err error) {
 		if errors.Is(err, errKilled) {
 			return
@@ -142,13 +162,11 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 			h.log.Error("cellhost: close the store of a cell that failed to open", "cell", string(c.spec.ID), "error", cerr)
 		}
 	}
-	// Every room the cell names from here on is under its own prefix, from
-	// its opaque id (rooms.go, issue #3288).
-	if prefix, ok := h.roomPrefix(c.spec.ID); ok {
-		if err := st.SetVoiceRoomPrefix(prefix); err != nil {
+	if err != nil {
+		if st != nil {
 			closeStore(err)
-			return ReasonStoreOpen, err
 		}
+		return ReasonStoreOpen, fmt.Errorf("cellhost: open the store: %w", err)
 	}
 	if err := h.hooks.point(pointStoreOpened, c.spec.ID, st); err != nil {
 		closeStore(err)
@@ -156,16 +174,17 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 	}
 
 	// Step 4: the server, over this cell's store and directory alone.
-	cfg := c.spec.Config
 	// Its series carry its opaque id (metrics.go); the host serves the one
 	// metrics endpoint, so a cell's own MetricsListen is left to refuse.
 	cfg.Host = h.services.ForCell(string(c.spec.ID))
 	cfg.ShareKey = h.shareKey(c.spec.ID)
-	cfg.DataDir = c.spec.Dir
 	srv, err := newServer(cfg, st)
 	if err != nil {
 		closeStore(err)
 		return ReasonStart, err
+	}
+	if restored {
+		srv.ClearRestoredVoice(ctx, log)
 	}
 	if err := h.hooks.point(pointServerBuilt, c.spec.ID, st); err != nil {
 		closeStore(err)
@@ -314,8 +333,11 @@ func (c *cell) beginStopLocked() chan struct{} {
 
 // drain is the stopping state: new requests are already refused; those in
 // flight get StopTimeout to return; then Run is cancelled, which closes the
-// cell's sockets and stops its jobs; then the cell waits for its last
-// request to return (decision Q17: never stopped while one is in flight, so
+// cell's sockets and stops its jobs; then the connections of the requests
+// still in flight are cut off, so a client that trickles its body or never
+// reads its answer cannot hold the stop open, whatever admission's deadlines
+// are and with no admission at all (issue #3420); then the cell waits for its
+// last request to return (decision Q17: never stopped while one is in flight, so
 // a next Start never runs beside it), closes its store, and is stopped, or
 // quarantined if Run had failed.
 func (c *cell) drain() {
@@ -330,6 +352,7 @@ func (c *cell) drain() {
 	c.mu.Unlock()
 	cancel()
 	<-runDone
+	c.cutInFlight()
 	<-c.idleCh()
 	c.h.services.ReleaseCell(string(c.spec.ID))
 	// A test kill here is a process that died mid-stop, its Run (and so its
@@ -374,22 +397,37 @@ func (c *cell) idleCh() <-chan struct{} {
 	return c.idle
 }
 
+// cutInFlight cuts off every request in flight. A request is in writers
+// only until its handler returns, so its connection is never touched after.
+func (c *cell) cutInFlight() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for sw := range c.writers {
+		sw.cutOff()
+	}
+}
+
 // acquire hands dispatch the cell's handler and counts the request in
-// flight, if and only if the cell is active.
-func (c *cell) acquire() (http.Handler, bool) {
+// flight, answered through sw, if and only if the cell is active.
+func (c *cell) acquire(sw *slotWriter) (http.Handler, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state != StateActive {
 		return nil, false
 	}
 	c.inflight++
+	if c.writers == nil {
+		c.writers = make(map[*slotWriter]struct{})
+	}
+	c.writers[sw] = struct{}{}
 	return c.handler, true
 }
 
 // release ends a request acquire counted.
-func (c *cell) release() {
+func (c *cell) release(sw *slotWriter) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.writers, sw)
 	c.inflight--
 	if c.inflight == 0 && c.idle != nil {
 		close(c.idle)

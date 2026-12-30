@@ -207,7 +207,7 @@ func (s *Store) PatchChannelNotifications(ctx context.Context, credentialID, cha
 // credentialID. It is idempotent: a channel with no settings, or one the
 // credential's principal cannot see, is not an error and changes nothing.
 func (s *Store) DeleteChannelNotifications(ctx context.Context, credentialID, channelID int64) error {
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.execWrite(ctx,
 		`DELETE FROM channel_notification_settings WHERE credential_id = ? AND channel_id = ?`, credentialID, channelID); err != nil {
 		return fmt.Errorf("store: delete channel notification settings of credential %d: %w", credentialID, err)
 	}

@@ -571,6 +571,9 @@ func (s *Server) requestApprovalMCP(ctx context.Context, scope *agentScope, in m
 	if errors.Is(err, errArchivedRefused) {
 		return schema.RequestApprovalOutput{}, errChannelArchived
 	}
+	if errors.Is(err, errRoomApprovalRefused) {
+		return schema.RequestApprovalOutput{}, &schema.Error{Code: schema.ErrorCodeTemporaryRoomNotAllowed, Message: "a temporary room cannot be an approval channel"}
+	}
 	if errors.Is(err, errMembershipRefused) {
 		return schema.RequestApprovalOutput{}, errChannelNotFound
 	}

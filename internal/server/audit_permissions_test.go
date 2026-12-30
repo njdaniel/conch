@@ -303,8 +303,11 @@ func TestPermissionAuditCategoryTable(t *testing.T) {
 			}
 		}
 	}
-	if def := permissionAuditCategories[schema.PermissionAuditTemporaryRooms]; len(def.actions)+len(def.memberLinkActions) != 0 {
-		t.Error("temporary_rooms is reserved for #3258 and holds nothing yet")
+	rooms := slices.Clone(permissionAuditCategories[schema.PermissionAuditTemporaryRooms].actions)
+	slices.Sort(rooms)
+	if want := []string{"temporary_room_access_changed", "temporary_room_closed", "temporary_room_created", "temporary_room_owner_changed",
+		"temporary_room_purged", "temporary_room_read", "temporary_room_settings_changed"}; !slices.Equal(rooms, want) {
+		t.Errorf("temporary_rooms holds %q, want %q", rooms, want)
 	}
 }
 
@@ -730,7 +733,7 @@ func TestPermissionAuditPaging(t *testing.T) {
 		})
 	}
 
-	empty := f.do(t, "GET", "/v1/audit/permissions?category=temporary_rooms", f.rootTok, "")
+	empty := f.do(t, "GET", "/v1/audit/permissions?category=temporary_rooms&before="+strconv.FormatInt(firstSeeded, 10), f.rootTok, "")
 	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"events":[]`) || strings.Contains(empty.Body.String(), "next_before") {
 		t.Errorf("the empty category = %d %s, want events [] and no next_before", empty.Code, empty.Body)
 	}

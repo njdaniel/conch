@@ -98,6 +98,9 @@ export interface VoiceSupervisor {
   // them (a test's) has no share-sound route: every call is unsupported.
   setShareAudio?(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult>;
   setShareAudioMute?(muted: boolean): Promise<CommandResult>;
+  // How loud each person is played, in percent, for this helper and every
+  // later one (issue #3576).
+  setVolumes?(volumes: ReadonlyMap<number, number>): void;
 }
 
 // What the voice view takes from main's share sound (issue #1854;
@@ -267,6 +270,8 @@ export class VoiceService {
   private inflight: Promise<NativeVoiceView> | null = null;
   // Counts leaves and teardowns: a join begun before one is overtaken by it.
   private epoch = 0;
+  // Whether the supervisor holds volumes of the person's (issue #3576).
+  private volumesSet = false;
   // Counts teardowns alone: a one-shot begun before one is overtaken by it
   // (a leave of the channel does not touch the person's device list).
   private teardowns = 0;
@@ -703,6 +708,15 @@ export class VoiceService {
     return this.state();
   }
 
+  // setVolumes is how loud the person hears everyone, as their page has it
+  // (issue #3576): all of them at once, held for a retry and for the next
+  // join. The page sends it before it asks for a join, so a helper is never
+  // started without it. Nothing of it is logged.
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    this.volumesSet = volumes.size > 0;
+    this.deps.supervisor.setVolumes?.(volumes);
+  }
+
   // teardown is the media hook of a switch, sign-out or quit: leave and
   // stop, resolving within the contract's kill bound.
   teardown(): Promise<void> {
@@ -711,7 +725,13 @@ export class VoiceService {
     // overtaken (issue #1378).
     this.teardowns++;
     this.listing = new Map();
-    return Promise.all([this.leave(), this.deps.oneShot.cancel()]).then(() => undefined);
+    const teardowns = this.teardowns;
+    return Promise.all([this.leave(), this.deps.oneShot.cancel()]).then(() => {
+      // The volumes are the person's who is leaving: dropped once nothing
+      // plays, so nobody muted is heard at the end. A page that came meanwhile
+      // sends its own.
+      if (this.volumesSet && teardowns === this.teardowns) this.setVolumes(new Map());
+    });
   }
 
   // devices lists the microphones and speakers (`conch-voice devices --json`),

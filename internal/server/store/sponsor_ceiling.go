@@ -92,11 +92,19 @@ var (
 // 409). Grant names the element as the writer gave it; its Reason is always
 // empty, so the answer never says why (the schema's rule: not whether the
 // sponsor is outside the channel, in it on standing, or lacks a permission).
+//
+// OwnerOnly says the element is one only an owner may add, whoever the
+// sponsor is: a voice grant (checkVoiceGrantTx, issue #3241). It goes to any
+// writer who may not add it, and says nothing of the sponsor.
 type DelegationExceedsSponsorError struct {
-	Grant schema.SuspendedGrantV1
+	Grant     schema.SuspendedGrantV1
+	OwnerOnly bool
 }
 
 func (e *DelegationExceedsSponsorError) Error() string {
+	if e.OwnerOnly {
+		return "store: only an owner may give an agent " + e.Element()
+	}
 	return "store: the agent's sponsor may not delegate " + e.Element()
 }
 
@@ -650,9 +658,12 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 			// voice.join is (not in sponsorDelegableCapabilities): a
 			// sponsor who is not an owner may not add them, directly or
 			// by a held scope request, which is applied through this
-			// function as the sponsor. Their delegation is #3247.
-			if !host && !owner && (p == schema.ChannelPermissionVoiceListen || p == schema.ChannelPermissionVoiceTalk) {
-				return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: p}}
+			// function as the sponsor. Their delegation is #3247. Both
+			// were refused already, whoever the sponsor is: a write by
+			// checkVoiceGrantTx (issue #3241), and a request stored
+			// before that rule by ApplyAgentScopeRequest (issue #3543).
+			if !host && !owner && isVoiceChannelPermission(p) {
+				return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: p}, OwnerOnly: true}
 			}
 			ok, _, err := channelGrantWithinCeilingTx(ctx, tx, sp, g.ChannelID, p)
 			if err != nil {

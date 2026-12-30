@@ -160,6 +160,126 @@ describe('a session', () => {
   });
 });
 
+// Each person's volume (issue #3576): the helper plays nobody until the first
+// set_volumes without more, so what the owner must be certain of is the order.
+describe('the volumes', () => {
+  const session = { hello: fixture('voice-control-v6/event-hello-v1-to-v6.json'), state: fixture('voice-control-v5/event-state-share-audio-off.json') };
+  const sets = (): Record<string, unknown>[] => stdin().filter((l) => l['kind'] === 'set_volumes');
+  // What the helper has once it read every line of them.
+  const held = (): Record<string, number> => {
+    const at: Record<string, number> = {};
+    for (const l of sets()) for (const v of l['volumes'] as { principal_id: number; volume_percent: number }[]) at[String(v.principal_id)] = v.volume_percent;
+    return at;
+  };
+
+  it('are written right after the start and before the session is shown, whatever comes later', async () => {
+    s.helper({ session });
+    const v = supervisor();
+    v.setVolumes(new Map([[7, 0], [8, 40], [9, 100]]));
+    const before = states.length;
+    const started = await v.start(request);
+    expect(started.status === 'running' && started.helper.version).toBe(6);
+    expect(stdin().map((l) => l['kind'])).toEqual(['start', 'set_volumes']);
+    // Someone at full volume is as anyone unnamed: not named.
+    expect(sets()[0]).toMatchObject({ schema: 'conch.voice_control.v6', volumes: [{ principal_id: 7, volume_percent: 0 }, { principal_id: 8, volume_percent: 40 }], more: false });
+    expect(states.slice(before).map((st) => st.status)).toEqual(['starting', 'running']);
+  });
+
+  it('are written with nobody to name too: the helper waits for them', async () => {
+    s.helper({ session });
+    const v = supervisor();
+    expect((await v.start(request)).status).toBe('running');
+    expect(sets()).toMatchObject([{ volumes: [], more: false }]);
+  });
+
+  it('go in lines of the bound, only the last of which lets the helper play', async () => {
+    s.helper({ session });
+    const v = supervisor();
+    v.setVolumes(new Map(Array.from({ length: 1500 }, (_, i) => [i + 1, i % 100])));
+    expect((await v.start(request)).status).toBe('running');
+    const lines = sets();
+    expect(lines).toHaveLength(Math.ceil(1500 / 64));
+    expect(lines.every((l) => (l['volumes'] as unknown[]).length <= 64)).toBe(true);
+    expect(lines.map((l) => l['more'])).toEqual([...Array<boolean>(lines.length - 1).fill(true), false]);
+    expect(Object.keys(held())).toHaveLength(1500);
+  });
+
+  it('say only what changed afterwards, and full volume for whoever is no longer turned down', async () => {
+    s.helper({ session });
+    const v = supervisor();
+    v.setVolumes(new Map([[7, 0], [8, 40]]));
+    await v.start(request);
+    v.setVolumes(new Map([[8, 40], [9, 5]]));
+    await until(() => sets().length === 2, 5000, 'the change');
+    expect(sets()[1]).toMatchObject({ volumes: [{ principal_id: 9, volume_percent: 5 }, { principal_id: 7, volume_percent: 100 }], more: false });
+    // The same again is nothing to say; a refresh shows that nothing is on its way.
+    v.setVolumes(new Map([[9, 5], [8, 40]]));
+    expect(await v.refresh()).toEqual({ ok: true });
+    expect(sets()).toHaveLength(2);
+  });
+
+  it('a slider that moves faster than the helper answers ends at its last place', async () => {
+    s.helper({ session: { ...session, ackDelayMs: 20 } });
+    const v = supervisor();
+    await v.start(request);
+    for (let percent = 95; percent >= 0; percent -= 5) v.setVolumes(new Map([[7, percent]]));
+    await until(() => held()['7'] === 0, 5000, 'the last place');
+    expect(sets().length).toBeLessThan(5);
+  });
+
+  it('a change made while the first ones are written follows them', async () => {
+    s.helper({ session: { ...session, ackDelayMs: 50 } });
+    const v = supervisor();
+    v.setVolumes(new Map([[7, 40]]));
+    const starting = v.start(request);
+    await until(() => sets().length === 1, 5000, 'the first of them');
+    v.setVolumes(new Map([[7, 0]]));
+    expect((await starting).status).toBe('running');
+    await until(() => held()['7'] === 0, 5000, 'the change');
+  });
+
+  it('hold for the next helper', async () => {
+    s.helper({ session });
+    const v = supervisor();
+    v.setVolumes(new Map([[7, 0]]));
+    await v.start(request);
+    await v.stop();
+    expect((await v.start(request)).status).toBe('running');
+    expect(sets().map((l) => l['volumes'])).toEqual([[{ principal_id: 7, volume_percent: 0 }], [{ principal_id: 7, volume_percent: 0 }]]);
+  });
+
+  it('a helper that refuses them at the start is not let play: the start fails', async () => {
+    s.helper({ session: { ...session, refuse: 'set_volumes' } });
+    const v = supervisor();
+    v.setVolumes(new Map([[424242, 0]]));
+    expect(await v.start(request)).toMatchObject({ status: 'failed', reason: 'start-refused' });
+    // Neither who nor how loud is in a log, though the refusal is.
+    expect(logs.some((l) => l.line.includes('refused set_volumes'))).toBe(true);
+    expect(logs.some((l) => l.line.includes('424242'))).toBe(false);
+  });
+
+  it('a helper of v5 is told nothing of them and runs as it did', async () => {
+    s.helper({ session: { ...session, hello: fixture('voice-control-v5/event-hello-v1-to-v5.json') } });
+    const v = supervisor();
+    v.setVolumes(new Map([[7, 0]]));
+    const started = await v.start(request);
+    expect(started.status === 'running' && started.helper.version).toBe(5);
+    v.setVolumes(new Map([[7, 50]]));
+    expect(await v.setMute(true)).toEqual({ ok: true });
+    expect(stdin().map((l) => l['kind'])).toEqual(['start', 'set_mute']);
+  });
+
+  it('a private call is told nothing of them', async () => {
+    s.helper({ session });
+    const v = supervisor();
+    v.setVolumes(new Map([[7, 0]]));
+    const { profileId, configDir, token, server, principalId } = request;
+    const started = await v.start({ profileId, configDir, token, server, principalId, call: 'k3Jx9dQ0mT7vB2nYw5LcRg' });
+    expect(started.status === 'running' && started.helper.version).toBe(4);
+    expect(stdin().map((l) => l['kind'])).toEqual(['start']);
+  });
+});
+
 describe('the spawn', () => {
   it('the environment is exactly the allowlist, and the token is never in argv', async () => {
     s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6 });

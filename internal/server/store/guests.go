@@ -884,16 +884,24 @@ func (s *Store) NextGuestDeadline(ctx context.Context) (time.Time, bool, error) 
 // REST requests call it: never a socket, a ping, a ticket or the voice
 // poller. A failed write is logged, not returned: the request has already
 // authenticated, and the next one tries again.
+//
+// An UPDATE that changes nothing still waits for the write lock, so a read
+// asks first whether anything is due (issue #3638). It is only a shortcut:
+// the UPDATE has the whole condition itself and decides. A read that fails
+// decides nothing, and the UPDATE is tried.
 func (s *Store) NoteGuestUse(ctx context.Context, credID int64) {
-	ms := credentialNow().UnixMilli()
-	ctx = context.WithoutCancel(ctx)
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE credentials SET last_used_at = ?
-		 WHERE id = ? AND idle_ms IS NOT NULL AND revoked_at IS NULL
+	const due = `id = ? AND idle_ms IS NOT NULL AND revoked_at IS NULL
 		   AND (expires_at IS NULL OR expires_at > ?)
 		   AND COALESCE(last_used_at, created_at) + idle_ms > ?
-		   AND COALESCE(last_used_at, created_at) <= ? - MIN(?, idle_ms / ?)`,
-		ms, credID, ms, ms, ms, guestActivityStep.Milliseconds(), guestActivityDivisor); err != nil {
+		   AND COALESCE(last_used_at, created_at) <= ? - MIN(?, idle_ms / ?)`
+	ms := credentialNow().UnixMilli()
+	args := []any{credID, ms, ms, ms, guestActivityStep.Milliseconds(), guestActivityDivisor}
+	ctx = context.WithoutCancel(ctx)
+	var one int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM credentials WHERE `+due, args...).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if _, err := s.execWrite(ctx, `UPDATE credentials SET last_used_at = ? WHERE `+due, append([]any{ms}, args...)...); err != nil {
 		slog.WarnContext(ctx, "store: record guest activity failed; the next request tries again", "credential", credID, "error", err)
 	}
 }

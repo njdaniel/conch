@@ -142,6 +142,17 @@ type Channel struct {
 	// when it has none.
 	Topic   string
 	Posting schema.ChannelPosting
+	// The temporary-room fields (migration 94, issue #3233). Temporary is
+	// true on a temporary room, LobbyID the lobby it was made from,
+	// RoomOwnerID its owner (0 for none) and Capacity the most people it
+	// admits (CreateTemporaryRoom). TemporaryRoomLobby marks a lobby, and
+	// TemporaryRoomTemplate is its room template, nil for none.
+	Temporary             bool
+	LobbyID               int64
+	RoomOwnerID           int64
+	Capacity              int64
+	TemporaryRoomLobby    bool
+	TemporaryRoomTemplate *schema.TemporaryRoomTemplateV1
 }
 
 // Archived reports whether the channel is archived.
@@ -179,7 +190,12 @@ func channelNotArchivedTx(ctx context.Context, tx execer, channelID int64) error
 
 // channelColumns are the channel columns every Channel reader selects, in
 // scanChannel's order.
-const channelColumns = "id, name, created_at, visibility, is_default, archived_at, topic, posting"
+const channelColumns = "id, name, created_at, visibility, is_default, archived_at, topic, posting, " +
+	"temporary, lobby_id, room_owner_id, capacity, temporary_room_lobby, room_name_pattern, room_default_capacity, room_default_access"
+
+// channelColumnsOfC are channelColumns for a query that joins channels as c.
+const channelColumnsOfC = "c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting, " +
+	"c.temporary, c.lobby_id, c.room_owner_id, c.capacity, c.temporary_room_lobby, c.room_name_pattern, c.room_default_capacity, c.room_default_access"
 
 // scanChannel reads one row of channelColumns.
 func scanChannel(scan func(dest ...any) error) (Channel, error) {
@@ -187,9 +203,11 @@ func scanChannel(scan func(dest ...any) error) (Channel, error) {
 	var created int64
 	var vis string
 	var archived sql.NullInt64
-	if err := scan(&c.ID, &c.Name, &created, &vis, &c.IsDefault, &archived, &c.Topic, &c.Posting); err != nil {
+	var rooms lobbyColumns
+	if err := scan(append([]any{&c.ID, &c.Name, &created, &vis, &c.IsDefault, &archived, &c.Topic, &c.Posting}, rooms.dest()...)...); err != nil {
 		return Channel{}, err
 	}
+	rooms.fill(&c)
 	c.CreatedAt = time.UnixMilli(created)
 	if archived.Valid {
 		c.ArchivedAt = time.Unix(archived.Int64, 0)
@@ -625,7 +643,11 @@ func (s *Store) AppendAuditEvent(ctx context.Context, actor, action, subject, de
 // guaranteed to rise with id: id order is the order of writing, created_at is
 // when the thing happened.
 func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, detail string, at time.Time) (AuditEvent, error) {
-	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+		return err
+	})
 	return ev, err
 }
 
@@ -734,6 +756,11 @@ type ChannelSettingsChange struct {
 	// Archived archives (true) or restores (false) the channel (issue #844).
 	Archived *bool
 	Posting  *schema.ChannelPosting
+	// TemporaryRoomLobby marks the channel as a lobby or unmarks it, and
+	// TemporaryRoomTemplate sets the lobby's room template, an empty one
+	// clearing it (issue #3233, lobbyChangeTx).
+	TemporaryRoomLobby    *bool
+	TemporaryRoomTemplate *schema.TemporaryRoomTemplateV1
 }
 
 // ChannelSettingsResult is what a channel-settings change did.
@@ -754,8 +781,10 @@ type ChannelSettingsResult struct {
 // no member and unmarking removes none; turning private keeps every member.
 // The change is audited channel_settings_changed. Unmarking the last default
 // channel while open sign-up is on turns it off in the same transaction,
-// audited join_settings_changed with reason=last_default_unmarked. A request
-// asking for what the channel is writes nothing.
+// audited join_settings_changed with reason=last_default_unmarked. The lobby
+// mark and its template are lobbyChangeTx's, refused with a
+// TemporaryRoomError; making the channel private or archiving it clears
+// them. A request asking for what the channel is writes nothing.
 func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, channelID int64, req ChannelSettingsChange, now time.Time) (ChannelSettingsResult, error) {
 	now = now.Truncate(time.Millisecond)
 	var res ChannelSettingsResult
@@ -809,6 +838,10 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		if archived && (def || cur.IsDefault) {
 			return ErrChannelArchiveDefault
 		}
+		lobby, tmpl, err := s.lobbyChangeTx(ctx, tx, cur, req, vis, archived)
+		if err != nil {
+			return err
+		}
 		var changes []string
 		// Unmark before turning private, and turn public before marking: a
 		// trigger keeps every default channel public at each step.
@@ -854,6 +887,11 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 			}
 			changes = append(changes, fmt.Sprintf("posting=%s->%s", cur.Posting, *req.Posting))
 		}
+		lobbyChanges, err := writeLobbyTx(ctx, tx, cur, lobby, tmpl)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, lobbyChanges...)
 		if len(changes) == 0 {
 			res.Channel = cur
 			return nil

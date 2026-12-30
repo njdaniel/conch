@@ -66,7 +66,7 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"DELETE /v1/channels/{channel}/voice/share":                                            expectRoomPath,
 	"POST /v1/channels/{channel}/voice/camera":                                             expectRoomPath,
 	"DELETE /v1/channels/{channel}/voice/camera":                                           expectRoomPath,
-	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      expectRoomPath,
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {kind: roomPath, lobbyManagers: true},
 	"POST /v1/channels/{channel}/voice/companion":                                          expectRoomPath,
 	"DELETE /v1/channels/{channel}/voice/companion":                                        expectRoomPath,
 	"PUT /v1/channels/{channel}/voice/companion/audio":                                     expectRoomPath,
@@ -84,10 +84,12 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"GET /v2/channels/{channel}/reactions":                                                 expectRoomAllowed,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}": expectRoomRefused,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id}":          expectRoomRefused,
-	"PUT /v2/channels/{channel}/messages/{message_id}/body":                                expectRoomRefused,
+	"PUT /v2/channels/{channel}/messages/{message_id}/body":                                expectRoomAllowed,
 	"GET /v2/channels/{channel}/messages/{message_id}/revisions":                           expectRoomRefused,
-	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  expectRoomRefused,
-	"DELETE /v2/channels/{channel}/messages/{message_id}/own":                              expectRoomRefused,
+	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  expectRoomPath,
+	"DELETE /v2/channels/{channel}/messages/{message_id}/own":                              expectRoomAllowed,
+	"POST /v1/channels/{lobby}/temporary-rooms":                                            expectRoomPath,
+	"PUT /v1/temporary-rooms/{id}":                                                         expectRoomPath,
 	"GET /v1/notifications/channels/{channel_id}":                                          expectRoomRefused,
 	"PATCH /v1/notifications/channels/{channel_id}":                                        expectRoomRefused,
 	"DELETE /v1/notifications/channels/{channel_id}":                                       expectRoomRefused,
@@ -294,6 +296,8 @@ var routeNoChannel = map[string]bool{
 	"POST /v1/totp/confirm":                            true,
 	"POST /v1/totp/enroll":                             true,
 	"POST /v1/totp/remove":                             true,
+	"GET /v1/temporary-rooms/settings":                 true,
+	"PUT /v1/temporary-rooms/settings":                 true,
 	"GET /v1/translation/preferences":                  true,
 	"PUT /v1/translation/preferences":                  true,
 	"GET /v1/translation/settings":                     true,
@@ -384,8 +388,10 @@ func TestMustDeclareRoomPolicy(t *testing.T) {
 	}
 }
 
-// makeRoom has the server take the channel for a temporary room: no real one
-// exists before issue #3234.
+// makeRoom has the server take the channel for a temporary room, so that a
+// test can put any fixture's channel through the table's refusals. The tests
+// of a stored room are TestTemporaryRoomStoredRow and
+// TestTemporaryRoomColumnIsRead.
 func makeRoom(f *authFixture, id int64) {
 	f.srv.isTemporaryRoom = func(ch store.Channel) bool { return ch.ID == id }
 }
@@ -475,8 +481,8 @@ func TestTemporaryRoomRefusals(t *testing.T) {
 
 // TestTemporaryRoomNotRefused calls every other route that takes a channel
 // on one stubbed as a room: the table refuses none of them, and the answer is
-// the one an ordinary channel gets, so room_path behaves as allowed until
-// #3234 and #3235 give it meaning. The sockets need a real connection, so
+// the one an ordinary channel gets: what room_path checks beyond that is about
+// a room of the channels table, which the stub is not. The sockets need a real connection, so
 // their plain request compares the answer to one without it.
 func TestTemporaryRoomNotRefused(t *testing.T) {
 	for pattern, want := range routeRoomPolicies {
@@ -677,10 +683,9 @@ func TestTemporaryRoomRefusalFailsClosed(t *testing.T) {
 	}
 }
 
-// TestTemporaryRoomColumnIsRead is the reminder that makes the refusals real:
-// while the channels table has no temporary column, no channel is a room.
-// Once it has one (issue #3233), a channel marked in it must be a room to
-// channelIsTemporaryRoom, or every refusal of the route table stays
+// TestTemporaryRoomColumnIsRead is what makes the refusals real: a channel
+// marked in the channels table's temporary column (issue #3233) must be a room
+// to channelIsTemporaryRoom, or every refusal of the route table stays
 // unreachable while rooms exist.
 func TestTemporaryRoomColumnIsRead(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
@@ -707,5 +712,118 @@ func TestTemporaryRoomColumnIsRead(t *testing.T) {
 	}
 	if !read() {
 		t.Error("channels.temporary exists and channelIsTemporaryRoom (route_room_policy.go) does not read it: load it into store.Channel and return it there")
+	}
+}
+
+// storeRoom makes a channel that is a temporary room in the channels table
+// (issue #3233), started from lobby and owned by owner, who is its member and
+// manager. It writes the columns instead of starting a room, so that a test
+// needs no feature switch and may put the room in any state.
+func storeRoom(t *testing.T, f *channelV1Fixture, name string, lobby store.Channel, owner int64) store.Channel {
+	t.Helper()
+	ctx := context.Background()
+	ch, err := f.srv.store.CreateChannel(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	if _, err := f.srv.store.PutChannelMember(ctx, "principal:"+itoa(f.root.ID), ch.ID, owner, f.root.ID, nil, &yes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openTestDB(t, f.srv).Exec(`UPDATE channels SET temporary = 1, lobby_id = ?, room_owner_id = ?, capacity = 8 WHERE id = ?`, lobby.ID, owner, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ch, err = f.srv.store.ChannelByID(ctx, ch.ID); err != nil || !ch.Temporary || ch.Visibility != schema.ChannelPrivate {
+		t.Fatalf("stored room = %+v, %v; want an invite-only temporary room", ch, err)
+	}
+	return ch
+}
+
+// TestTemporaryRoomStoredRow asks one route of each kind of policy about a
+// room that is a real row of the channels table, not the stub of makeRoom:
+// an invite-only one, by its owner, by an operator holding manage_channels,
+// and by an outsider, whose answer is byte for byte the one for a channel
+// that does not exist.
+func TestTemporaryRoomStoredRow(t *testing.T) {
+	const roomName, noName = "stored-room", "no-such-room"
+	owner := func(f *channelV1Fixture) string { return f.member2Tok }
+	operator := func(f *channelV1Fixture) string { return f.opTok }
+	outsider := func(f *channelV1Fixture) string { return f.memberTok }
+	for _, tt := range []struct {
+		name, pattern string
+		kind          roomPolicyKind
+		// The answers of the room's owner and of the operator, who is not in
+		// it: a refused route gives both the refusal, the others what a
+		// private channel gives.
+		owner, operator int
+	}{
+		{"refused", "POST /v1/channels/{channel}/join", roomRefused, http.StatusConflict, http.StatusConflict},
+		{"room path", "GET /v1/channels/{channel}/voice", roomPath, http.StatusOK, http.StatusNotFound},
+		{"allowed", "GET /v1/channels/{channel}/members", roomAllowed, http.StatusOK, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := routeRoomPolicies[tt.pattern].kind; got != tt.kind {
+				t.Fatalf("%s is of kind %d, want %d", tt.pattern, got, tt.kind)
+			}
+			ask := func(t *testing.T, f *channelV1Fixture, token, name string) *httptest.ResponseRecorder {
+				method, path, _ := strings.Cut(tt.pattern, " ")
+				return f.do(t, method, strings.Replace(path, "{channel}", name, 1), token, "")
+			}
+			for _, c := range []struct {
+				name   string
+				token  func(*channelV1Fixture) string
+				status int
+			}{{"owner", owner, tt.owner}, {"operator", operator, tt.operator}} {
+				t.Run(c.name, func(t *testing.T) {
+					f := newChannelV1Fixture(t)
+					room := storeRoom(t, f, roomName, f.pubJoined, f.member2.ID)
+					rec := ask(t, f, c.token(f), roomName)
+					if tt.kind == roomRefused {
+						assertErrorBody(t, rec, c.status, schema.ErrorCodeTemporaryRoomNotAllowed)
+						if rows := roomDenials(t, f.authFixture); len(rows) != 1 || !strings.Contains(rows[0], "target=channel:"+itoa(room.ID)+" ") {
+							t.Errorf("audited %q, want one refusal on the room", rows)
+						}
+					} else if rec.Code != c.status {
+						t.Errorf("answer = %d %s, want %d", rec.Code, rec.Body, c.status)
+					}
+				})
+			}
+			t.Run("outsider", func(t *testing.T) {
+				f := newChannelV1Fixture(t)
+				storeRoom(t, f, roomName, f.pubJoined, f.member2.ID)
+				got, none := ask(t, f, outsider(f), roomName), ask(t, f, outsider(f), noName)
+				assertErrorBody(t, none, http.StatusNotFound, "channel_not_found")
+				if got.Code != none.Code || got.Body.String() != none.Body.String() {
+					t.Errorf("on a room the caller is not in = %d %s\non no channel = %d %s", got.Code, got.Body, none.Code, none.Body)
+				}
+				if rows := roomDenials(t, f.authFixture); len(rows) != 0 {
+					t.Errorf("audited %q, want no temporary-room refusal", rows)
+				}
+			})
+		})
+	}
+}
+
+// TestTemporaryRoomUnreadableColumn: a channel whose temporary column holds
+// neither 0 nor 1 is not taken for an ordinary one. The read fails, and a
+// refused route answers 500 and never reaches its handler.
+func TestTemporaryRoomUnreadableColumn(t *testing.T) {
+	f := newChannelV1Fixture(t)
+	db := openTestDB(t, f.srv)
+	db.SetMaxOpenConns(1) // the pragma is the connection's
+	for _, stmt := range []string{`PRAGMA ignore_check_constraints = ON`, `UPDATE channels SET temporary = 7 WHERE name = 'back-porch'`} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertErrorBody(t, f.do(t, http.MethodPost, "/v1/channels/back-porch/join", f.memberTok, ""), http.StatusInternalServerError, "internal_error")
+	members, err := f.srv.store.ListChannelMembers(context.Background(), f.pubOther.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		if m.PrincipalID == f.member.ID {
+			t.Error("the join was written")
+		}
 	}
 }

@@ -133,8 +133,9 @@ func TestRouteClassTable(t *testing.T) {
 	want := map[routeClass][]string{
 		classUpgrade: {"GET /v0/ws", "GET /v1/events/person/ws", "GET /v1/events/ws", "GET /v1/voice/occupancy/ws",
 			"GET /v1/voice/ws", "GET /v1/ws", "GET /v2/ws"},
-		classLongWait: {"/mcp"},
-		classUpload:   {"POST /v1/dms/{conversation}/files", "POST /v2/channels/{channel}/files", "PUT /v1/principals/{id}/avatar"},
+		classLongWait:  {"/mcp"},
+		classWebClient: {"GET /app/"},
+		classUpload:    {"POST /v1/dms/{conversation}/files", "POST /v2/channels/{channel}/files", "PUT /v1/principals/{id}/avatar"},
 	}
 	for class, pats := range want {
 		var got []string
@@ -154,7 +155,7 @@ func TestRouteClassTable(t *testing.T) {
 			t.Errorf("%s is %s, want a long read", p, routeClasses[p])
 		}
 	}
-	for c := classBounded; c <= classLongWait; c++ {
+	for c := classBounded; c <= classWebClient; c++ {
 		if c.bounded() != (c == classBounded) {
 			t.Errorf("%s bounded = %v", c, c.bounded())
 		}
@@ -174,6 +175,7 @@ func TestRouteClassTable(t *testing.T) {
 		{"POST", "/v2/channels/general/files", classUpload},
 		{"GET", "/v2/files/7", classLongRead},
 		{"HEAD", "/v2/files/7", classLongRead},
+		{"GET", "/app/assets/index.js", classWebClient},
 		{"POST", "/v1/channels/general/messages", classBounded},
 		{"GET", "/v1/whoami", classBounded},
 		{"GET", "/no/such/route", classBounded},

@@ -102,15 +102,17 @@ func (s *Store) MarkRead(ctx context.Context, channelID int64, reader Reader, la
 		mark.UpdatedAt = time.UnixMilli(at)
 		return mark, nil
 	}
-	err = s.db.QueryRowContext(ctx,
-		`INSERT INTO read_marks (principal_id, channel_id, last_read_id, updated_at)
+	err = s.writeInTurn(ctx, func(db execer) error {
+		return db.QueryRowContext(ctx,
+			`INSERT INTO read_marks (principal_id, channel_id, last_read_id, updated_at)
 		 VALUES (?, ?, ?, ?)
 		 ON CONFLICT (principal_id, channel_id) DO UPDATE SET
 		     updated_at   = CASE WHEN excluded.last_read_id > read_marks.last_read_id
 		                         THEN excluded.updated_at ELSE read_marks.updated_at END,
 		     last_read_id = MAX(read_marks.last_read_id, excluded.last_read_id)
 		 RETURNING channel_id, last_read_id, updated_at`,
-		reader.PrincipalID, channelID, lastReadID, now.UnixMilli()).Scan(&mark.ChannelID, &mark.LastReadID, &at)
+			reader.PrincipalID, channelID, lastReadID, now.UnixMilli()).Scan(&mark.ChannelID, &mark.LastReadID, &at)
+	})
 	if err != nil {
 		return ReadMark{}, fmt.Errorf("store: mark channel %d read for principal %d: %w", channelID, reader.PrincipalID, err)
 	}

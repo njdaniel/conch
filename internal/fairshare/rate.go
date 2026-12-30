@@ -31,6 +31,7 @@ type Rate struct {
 	burst  int
 	window time.Duration
 	active time.Duration
+	floor  int
 
 	mu   sync.Mutex
 	host rateBucket
@@ -46,6 +47,13 @@ type RateOptions struct {
 	// ActiveWindow is how long after its last take a key counts toward A.
 	// Zero means Window.
 	ActiveWindow time.Duration
+	// Floor, when more than a key's share, is what the key may have instead
+	// while at least half of the host's tokens are left (issue #3420): with
+	// many keys active a share is so small that a few callers use it up,
+	// though the host is idle. Once the host is busier than that, a key has
+	// its share and no more, so the rest is there for the others' shares.
+	// Zero is no floor.
+	Floor int
 }
 
 // rateKey is one key's part of a Rate. Guarded by Rate.mu.
@@ -69,6 +77,7 @@ func NewRate(name string, opts RateOptions) *Rate {
 		burst:  max(1, opts.Burst),
 		window: max(time.Second, opts.Window),
 		active: opts.ActiveWindow,
+		floor:  min(opts.Floor, max(1, opts.Burst)),
 		keys:   make(map[ShareKey]*rateKey),
 	}
 	if r.active <= 0 {
@@ -105,8 +114,8 @@ func (r *Rate) Take(key ShareKey, now time.Time) (ok bool, retry time.Duration) 
 	if now.After(k.last) {
 		k.last = now
 	}
-	share := r.shareLocked(now)
 	hostSpent := r.host.settle(r.burst, r.window, now)
+	share := r.allowanceLocked(now)
 	keySpent := k.b.settle(share, r.window, now)
 	hostWait := tokenWait(hostSpent, r.burst, r.window)
 	keyWait := tokenWait(keySpent, share, r.window)
@@ -129,7 +138,7 @@ func (r *Rate) Refund(key ShareKey, now time.Time) {
 	defer r.mu.Unlock()
 	r.host.spent = math.Max(0, r.host.settle(r.burst, r.window, now)-1)
 	if k := r.keys[key]; k != nil {
-		share := r.shareLocked(now)
+		share := r.allowanceLocked(now)
 		k.b.spent = math.Max(0, k.b.settle(share, r.window, now)-1)
 	}
 }
@@ -144,6 +153,16 @@ func (r *Rate) Share(key ShareKey, now time.Time) int {
 		a++
 	}
 	return ceilDiv(r.burst, max(1, a))
+}
+
+// allowanceLocked is what a key may have now: its share, or the floor while
+// the host has at least half its tokens. The caller holds r.mu.
+func (r *Rate) allowanceLocked(now time.Time) int {
+	share := r.shareLocked(now)
+	if share < r.floor && 2*r.host.level(r.burst, r.window, now) <= float64(r.burst) {
+		return r.floor
+	}
+	return share
 }
 
 // shareLocked is the share at now, every active key counted (the asking

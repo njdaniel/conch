@@ -165,37 +165,41 @@ func TestRecoverySetupLimitsFairShare(t *testing.T) {
 	for _, tt := range []struct {
 		label string
 		take  func(s *Server, n int, now time.Time) limitTake
-		host  string
+		// limit is the host's total: its burst, and as many a minute.
+		limit inviteLimit
 	}{
 		{"recovery per server", func(s *Server, n int, now time.Time) limitTake {
 			return recoveryTake(s, fmt.Sprint("name-", n), now)
-		}, "recovery_per_server"},
-		{"setup total", func(s *Server, n int, now time.Time) limitTake {
+		}, recoveryPerServer},
+		{"setup attempts", func(s *Server, n int, now time.Time) limitTake {
 			return setupTake(s, addrN(n), now)
-		}, "setup_redeem_per_server"},
+		}, setupPerServer},
 	} {
 		t.Run(tt.label, func(t *testing.T) {
+			burst := tt.limit.burst
+			share := burst / 2
 			_, cells := hostCells(t, 2)
 			alpha, bravo := cells[0], cells[1]
 			start := time.Now()
 			n := 0
 			next := func() int { n++; return n }
-			// Alpha floods first: alone, it may take the host's 20.
+			// Alpha floods first: alone, it may take the host's burst.
 			flood := 0
-			for range 100 {
+			for range 5 * burst {
 				if tt.take(alpha, next(), start).ok {
 					flood++
 				}
 			}
-			if flood != 20 {
-				t.Fatalf("alpha alone took %d at once, want the host's 20", flood)
+			if flood != burst {
+				t.Fatalf("alpha alone took %d at once, want the host's %d", flood, burst)
 			}
-			if g := tt.take(bravo, next(), start); g.ok || g.name != tt.host || g.retry != 3*time.Second {
-				t.Errorf("bravo during the drained burst = %v, want %s refused, 3s", g, tt.host)
+			wait := max(tt.limit.window/time.Duration(burst), time.Second)
+			if g := tt.take(bravo, next(), start); g.ok || g.name != tt.limit.name || g.retry != wait {
+				t.Errorf("bravo during the drained burst = %v, want %s refused, %v", g, tt.limit.name, wait)
 			}
-			// For a minute alpha keeps flooding and bravo asks once a
-			// second. Alpha has overdrawn its share of ceil(20 / 2) = 10,
-			// so the refill is bravo's.
+			// For a minute both ask as often, more than the refill. Alpha
+			// has overdrawn its share of half the burst, so the refill is
+			// bravo's.
 			alphaGot, bravoGot := 0, 0
 			for s := 1; s <= 60; s++ {
 				at := start.Add(time.Duration(s) * time.Second)
@@ -204,15 +208,17 @@ func TestRecoverySetupLimitsFairShare(t *testing.T) {
 						alphaGot++
 					}
 				}
-				if tt.take(bravo, next(), at).ok {
-					bravoGot++
+				for range 1 + burst/60 {
+					if tt.take(bravo, next(), at).ok {
+						bravoGot++
+					}
 				}
 			}
-			if bravoGot < 10 {
-				t.Errorf("bravo got %d in the minute of alpha's flood, want at least its share of 10", bravoGot)
+			if bravoGot < share {
+				t.Errorf("bravo got %d in the minute of alpha's flood, want at least its share of %d", bravoGot, share)
 			}
-			if total := flood + alphaGot + bravoGot; total > 40 {
-				t.Errorf("%d granted across the host in a minute and its burst, want at most 20 + 20", total)
+			if total := flood + alphaGot + bravoGot; total > 2*burst {
+				t.Errorf("%d granted across the host in a minute and its burst, want at most %d + %d", total, burst, burst)
 			}
 		})
 	}
@@ -253,6 +259,8 @@ func TestRecoverySetupLimitsRefusalRevealsNothing(t *testing.T) {
 		if g := recoveryTake(alpha.srv, fmt.Sprint("flood-", i), now); !g.ok {
 			t.Fatalf("alpha's take %d = %v", i, g)
 		}
+	}
+	for i := range setupPerServer.burst {
 		if g := setupTake(alpha.srv, addrN(i), now); !g.ok {
 			t.Fatalf("alpha's setup %d = %v", i, g)
 		}
@@ -282,29 +290,205 @@ func TestRecoverySetupLimitsRefusalRevealsNothing(t *testing.T) {
 	// refusal.
 	good := inviteJSON(t, schema.RedeemSetupTokenRequestV1{Token: (&operatorFixture{bravo}).hostSetupToken(t, bravo.root.ID)})
 	bad := inviteJSON(t, schema.RedeemSetupTokenRequestV1{Token: schema.SetupTokenPrefix + "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"})
+	const wantSetup = `{"code":"rate_limited","message":"rate limit exceeded; retry in 1 seconds","retry_after_seconds":1}` + "\n"
 	for _, body := range []string{good, bad} {
 		rec := bravo.send(t, http.MethodPost, "/v1/setup/redeem", "", body, "192.0.2.9:1000")
-		if rec.Code != http.StatusTooManyRequests || rec.Body.String() != want || rec.Header().Get("Retry-After") != "3" {
-			t.Errorf("bravo's setup during alpha's flood = %d %q, Retry-After %q; want 429 %q, 3",
-				rec.Code, rec.Body, rec.Header().Get("Retry-After"), want)
+		if rec.Code != http.StatusTooManyRequests || rec.Body.String() != wantSetup || rec.Header().Get("Retry-After") != "1" {
+			t.Errorf("bravo's setup during alpha's flood = %d %q, Retry-After %q; want 429 %q, 1",
+				rec.Code, rec.Body, rec.Header().Get("Retry-After"), wantSetup)
 		}
 	}
 }
 
-// A flood of addresses and names under a host keeps each cell's buckets
-// within today's bounds: the host rate holds a bucket per community only.
+// A flood of addresses and names under a host keeps the buckets within
+// today's bounds, the host's own for all its cells together: the host rate
+// holds a bucket per community only.
 func TestRecoverySetupLimitsMemoryBounded(t *testing.T) {
 	_, cells := hostCells(t, 2)
 	now := time.Now()
 	limit := maxInviteLimitKeys + maxInviteOverflowKeys
 	for i := range limit + 500 {
-		setupTake(cells[0], addrN(i), now)
+		setupTake(cells[i%2], addrN(i), now)
+		cells[i%2].recoveryLimits.takeAddress(addrN(i), now)
 		recoveryTake(cells[0], fmt.Sprint("name-", i), now)
 	}
 	if n := len(cells[0].setupLimits.byAddr.buckets); n > limit {
 		t.Errorf("%d setup address buckets, want at most %d", n, limit)
 	}
+	for name, set := range map[string]*addressBuckets{
+		"address": cells[0].recoveryLimits.hostAddresses, "address burst": cells[0].recoveryLimits.hostBursts} {
+		if n := len(set.buckets); n == 0 || n > limit {
+			t.Errorf("%d recovery %s buckets, want at most %d", n, name, limit)
+		}
+	}
 	if n := len(cells[0].recoveryLimits.names.buckets); n > limit {
 		t.Errorf("%d recovery name buckets, want at most %d", n, limit)
+	}
+}
+
+// recoveryAsk is the whole of a recovery request's limits: the address's,
+// then the name's and the server's.
+func recoveryAsk(s *Server, addr netip.Addr, name string, now time.Time) limitTake {
+	if ok, retry := s.recoveryLimits.takeAddress(addr, now); !ok {
+		return limitTake{recoveryPerAddress.name, false, retry}
+	}
+	return recoveryTake(s, name, now)
+}
+
+// Two addresses cannot use up any community's operator setup or recovery
+// (issue #3420): however many communities the host has, and whichever of
+// them the two try, over ten minutes, a third address gets through in
+// the one they attack, all the while. The clock is the test's.
+func TestTwoAddressesCannotUseUpSetupOrRecovery(t *testing.T) {
+	routes := []struct {
+		label string
+		// others is how many honest requests other communities make in ten
+		// seconds: they keep communities active, so the shares small.
+		others int
+		ask    func(s *Server, addr netip.Addr, n int, now time.Time) limitTake
+	}{
+		{"setup", 10, func(s *Server, addr netip.Addr, _ int, now time.Time) limitTake { return setupTake(s, addr, now) }},
+		{"recovery", 1, func(s *Server, addr netip.Addr, n int, now time.Time) limitTake {
+			return recoveryAsk(s, addr, fmt.Sprint("name-", n), now)
+		}},
+	}
+	for _, rt := range routes {
+		for _, communities := range []int{1, 2, 3, 4, 5, 6, 10, 20, 50} {
+			// aim is where the two spend their tries: spread touches every
+			// community first, which makes each share its smallest, and then
+			// all go to the first; one goes for the first alone.
+			for _, spread := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %d communities, spread %v", rt.label, communities, spread), func(t *testing.T) {
+					host := NewHostServices()
+					cells := make([]*Server, communities)
+					for i := range cells {
+						cfg := Config{Host: host, ShareKey: fairshare.Community(fmt.Sprint("c", i))}
+						s := &Server{setupLimits: newSetupLimiter(cfg)}
+						s.recoveryLimits.useHost(host, cfg.ShareKey)
+						cells[i] = s
+					}
+					start, n, other := time.Now(), 0, 0
+					for second := 0; second <= 600; second += 10 {
+						now := start.Add(time.Duration(second) * time.Second)
+						for range rt.others {
+							n++
+							other++
+							rt.ask(cells[min(1, communities-1)+other%max(1, communities-1)], addrN(1000+n), n, now)
+						}
+						for try := range 100 {
+							target := cells[0]
+							if spread && try < 2*communities {
+								target = cells[communities-1-try/2%communities]
+							}
+							n++
+							rt.ask(target, addrN(1+try%2), n, now)
+						}
+						// Those who need the attacked community, two a minute,
+						// each from an address of their own.
+						if second%30 != 0 {
+							continue
+						}
+						n++
+						if g := rt.ask(cells[0], addrN(1000+n), n, now); !g.ok {
+							t.Fatalf("%d s in, a third address is refused: %v", second, g)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// Under a host an address has one allowance for setup and one for recovery,
+// whichever communities it tries, and an IPv6 /64 is one address.
+func TestAddressLimitsCountAcrossTheHost(t *testing.T) {
+	v6 := func(i int) netip.Addr { return netip.MustParseAddr(fmt.Sprintf("2001:db8:0:1::%x", i+1)) }
+	for _, tt := range []struct {
+		label string
+		addr  func(i int) netip.Addr
+	}{
+		{"one IPv4 address", func(int) netip.Addr { return addrN(1) }},
+		{"one IPv6 /64", v6},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			_, cells := hostCells(t, 3)
+			now := time.Now()
+			setups, bursts := 0, 0
+			for i := range 30 {
+				if setupTake(cells[i%3], tt.addr(i), now).ok {
+					setups++
+				}
+				if ok, _ := cells[i%3].recoveryLimits.takeAddress(tt.addr(i), now); ok {
+					bursts++
+				}
+			}
+			if setups != 10 || bursts != 3 {
+				t.Errorf("across three communities at once: %d setups and %d recoveries, want 10 and 3", setups, bursts)
+			}
+			// Spread out, the ten in ten minutes are the host's too; the
+			// burst a refusal by the ten took is given back.
+			total := bursts
+			for minute := 1; minute < 10; minute++ {
+				for i := range 9 {
+					if ok, _ := cells[i%3].recoveryLimits.takeAddress(tt.addr(i), now.Add(time.Duration(minute)*time.Minute)); ok {
+						total++
+					}
+				}
+			}
+			if total > 19 { // ten, and what refills in nine minutes
+				t.Errorf("%d recoveries in ten minutes from one address, want at most 19", total)
+			}
+			if g := setupTake(cells[0], netip.MustParseAddr("2001:db8:0:2::1"), now); !g.ok {
+				t.Errorf("the next /64's setup = %v, want granted", g)
+			}
+		})
+	}
+}
+
+// A refused setup token gives the community's share of the redemptions back,
+// and never the try: the address's and the community's attempts stay spent,
+// so refunds buy no guesses. The address is the client's behind a trusted
+// proxy.
+func TestRefusedSetupTokenGivesItsShareBack(t *testing.T) {
+	host := NewHostServices()
+	proxies := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	alpha := newLoginFixture(t, Config{Host: host, ShareKey: fairshare.Community("alpha"), TrustedProxies: proxies})
+	bravo := newLoginFixture(t, Config{Host: host, ShareKey: fairshare.Community("bravo"), TrustedProxies: proxies})
+	now := time.Now()
+	alpha.srv.now = func() time.Time { return now }
+	bravo.srv.now = alpha.srv.now
+	guess := func(f *loginFixture, client string) int {
+		body := inviteJSON(t, schema.RedeemSetupTokenRequestV1{Token: schema.SetupTokenPrefix + "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"})
+		return f.send(t, http.MethodPost, "/v1/setup/redeem", "", body, "127.0.0.1:1000", client).Code
+	}
+	// 40 guesses, twice the redemptions' burst, from four clients.
+	for i := range 40 {
+		f := alpha
+		if i%2 == 1 {
+			f = bravo
+		}
+		if code := guess(f, fmt.Sprintf("198.51.100.%d", 1+i/10)); code != http.StatusNotFound {
+			t.Fatalf("guess %d = %d, want 404", i, code)
+		}
+	}
+	for _, f := range []*loginFixture{alpha, bravo} {
+		if code := guess(f, "198.51.100.1"); code != http.StatusTooManyRequests {
+			t.Errorf("a client's 11th guess on the host = %d, want 429", code)
+		}
+	}
+	// The operator's own token works at once, from their own address.
+	good := inviteJSON(t, schema.RedeemSetupTokenRequestV1{Token: (&operatorFixture{bravo}).hostSetupToken(t, bravo.root.ID)})
+	if rec := bravo.send(t, http.MethodPost, "/v1/setup/redeem", "", good, "192.0.2.9:1000"); rec.Code != http.StatusCreated {
+		t.Errorf("the operator's own token = %d %s, want 201", rec.Code, rec.Body)
+	}
+	// The tries stay spent: alpha's 20 are gone from its share of 100.
+	left := 0
+	for i := range 2 * setupPerServer.burst {
+		if setupTake(alpha.srv, addrN(i), now).ok {
+			left++
+		}
+	}
+	if left != 80 {
+		t.Errorf("%d attempts left to a community after 20 guesses, want 80", left)
 	}
 }
