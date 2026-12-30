@@ -1456,7 +1456,8 @@ on this computer** when signing in as an operator. The operator checkbox is
 unchecked by default. The server switch `CONCHD_OPERATOR_KEEP_SIGNIN`
 defaults to `on`. Setting it to `off` and restarting `conchd` revokes kept
 operator sign-ins. A kept session expires after 14 days without use or 30
-days after issuance. On relaunch, sensitive actions still ask for a recent
+days after issuance. Its use is noted at most once an hour, so it can expire
+up to an hour before the 14 days are over. On relaunch, sensitive actions still ask for a recent
 sign-in proof, and so does deciding any approval: the client asks for the
 password and code, and the proof lasts 10 minutes. To revoke a kept session yourself, find **Kept on** followed
 by the device name under **Settings → Your sign-ins**, and choose **End
@@ -1465,7 +1466,7 @@ this sign-in**. [Deployment settings](deploy.md#keeping-an-operator-signed-in-on
 The server also keeps an operator sign-in for the Android app, under the
 same rules with shorter lifetimes (ADR-012, the phone amendment): it
 expires after **7 days without use or 14 days after issuance**, whichever
-comes first. The app's **Keep me signed in on this phone** is unchecked by
+comes first; its use, too, is noted at most once an hour. The app's **Keep me signed in on this phone** is unchecked by
 default; until the app offers it, its operator sign-ins last as ordinary
 ones do. The same `CONCHD_OPERATOR_KEEP_SIGNIN` switch covers it, and
 turning it off, or changing the operator TOTP policy, revokes kept phone

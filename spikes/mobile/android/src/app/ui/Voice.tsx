@@ -77,10 +77,10 @@ function HoldToTalk(props: { enabled: boolean; open: boolean }) {
         marginTop: 16,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: !props.enabled ? colours.line : props.open ? colours.hot : colours.accent,
+        backgroundColor: !props.enabled ? colours.raised : props.open ? colours.danger : colours.accent,
       }}
     >
-      <Text style={{ color: '#ffffff', fontSize: 20, fontWeight: '600' }}>{props.open ? 'Talking' : 'Hold to talk'}</Text>
+      <Text style={{ color: props.enabled ? colours.onAccent : colours.muted, fontSize: 20, fontWeight: '600' }}>{props.open ? 'Talking' : 'Hold to talk'}</Text>
     </View>
   );
 }
@@ -126,7 +126,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
 
   return (
     <Screen title={'# ' + props.channel} right={<Button label="Back" onPress={props.onBack} />}>
-      <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.ink }}>
+      <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.text }}>
         {status}
       </Text>
       {mine && v.phase === 'confirm' ? (
@@ -178,7 +178,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
         const name = names.get(p.principal_id);
         const label = p.principal_id === me.id ? `${name ?? me.name} (you)` : name ?? 'Unknown person';
         return (
-          <Text key={p.principal_id} style={{ fontSize: 16, color: colours.ink }}>
+          <Text key={p.principal_id} style={{ fontSize: 16, color: colours.text }}>
             {label + (p.transmitting ? ' (transmitting)' : '') + (p.can_publish ? '' : ' (listening)')}
           </Text>
         );
