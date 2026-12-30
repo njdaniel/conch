@@ -472,3 +472,192 @@ func TestChannelDirectoryForAgentRooms(t *testing.T) {
 		})
 	}
 }
+
+// TestAgentLeavesAChannel: an agent leaves the temporary room it is in whatever
+// its grants are and whoever put it there, as long as it may act at all. An
+// ordinary channel it leaves on channels.join_public, and only one it joined.
+// A room it is not in is no channel to it, with the grant and without.
+func TestAgentLeavesAChannel(t *testing.T) {
+	inDen := func(f *agentRoomFixture) int64 { f.must(f.join()); return f.den.ID }
+	addedToDen := func(f *agentRoomFixture) int64 {
+		f.mustAccess(f.den, invitedRoom)
+		f.must(nil, f.add(f.opr))
+		return f.den.ID
+	}
+	ordinary := func(addedBy func(f *agentRoomFixture) int64) func(f *agentRoomFixture) int64 {
+		return func(f *agentRoomFixture) int64 {
+			f.exec("INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, via) VALUES (?, ?, ?, 1, 'added')", f.general.ID, f.bot.ID, addedBy(f))
+			return f.general.ID
+		}
+	}
+	then := func(in, after func(f *agentRoomFixture) int64) func(f *agentRoomFixture) int64 {
+		return func(f *agentRoomFixture) int64 { id := in(f); after(f); return id }
+	}
+	bot := func(f *agentRoomFixture) int64 { return f.bot.ID }
+	for _, tt := range []struct {
+		name string
+		at   func(f *agentRoomFixture) int64 // the channel it leaves
+		// with and without channels.join_public; nil is that it left
+		with, without error
+	}{
+		{"a room it joined", inDen, nil, nil},
+		{"a room it was added to", addedToDen, nil, nil},
+		{"a room it joined, invite-only since", then(inDen, func(f *agentRoomFixture) int64 { f.mustAccess(f.den, invitedRoom); return 0 }), nil, nil},
+		{"a room, out of the lobby", then(inDen, func(f *agentRoomFixture) int64 {
+			f.must(f.s.RemoveChannelMember(f.ctx, "system", f.lobby.ID, f.bot.ID))
+			return 0
+		}), nil, nil},
+		{"a room it is not in", func(f *agentRoomFixture) int64 { return f.den.ID }, ErrNotFound, ErrAgentGrantMissing},
+		{"an invite-only room it is not in", func(f *agentRoomFixture) int64 { f.mustAccess(f.den, invitedRoom); return f.den.ID }, ErrNotFound, ErrAgentGrantMissing},
+		{"no channel", func(*agentRoomFixture) int64 { return 9999 }, ErrNotFound, ErrAgentGrantMissing},
+		{"a channel it joined", ordinary(bot), nil, ErrAgentGrantMissing},
+		{"a channel it was added to", ordinary(func(f *agentRoomFixture) int64 { return f.opr.ID }), ErrAgentNotOwnMembership, ErrAgentGrantMissing},
+		{"a room, disabled", then(inDen, func(f *agentRoomFixture) int64 {
+			f.exec("UPDATE principals SET disabled_at = 1 WHERE id = ?", f.bot.ID)
+			return 0
+		}), ErrAgentDisabled, ErrAgentDisabled},
+		{"a room, its sponsor lost", then(inDen, func(f *agentRoomFixture) int64 {
+			f.exec("UPDATE principals SET disabled_at = 1 WHERE id = (SELECT sponsor_id FROM agent_sponsors WHERE agent_id = ?)", f.bot.ID)
+			return 0
+		}), ErrAgentSponsorIneligible, ErrAgentSponsorIneligible},
+		{"a room, with no manifest", then(inDen, func(f *agentRoomFixture) int64 {
+			f.exec("DELETE FROM agent_manifests WHERE principal_id = ?", f.bot.ID)
+			return 0
+		}), ErrAgentGrantMissing, ErrAgentGrantMissing},
+	} {
+		for _, granted := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/join_public %v", tt.name, granted), func(t *testing.T) {
+				f := newAgentRoomFixture(t)
+				want := tt.without
+				if granted {
+					want = tt.with
+					req := withVoiceJoin(voiceReq(f.lobby.ID, bothVoice...))
+					req.Capabilities = append(req.Capabilities, schema.CapabilityChannelsJoinPublic)
+					if _, _, err := f.s.PutAgentManifest(f.ctx, "system", f.bot.ID, req); err != nil {
+						t.Fatal(err)
+					}
+				}
+				id := tt.at(f)
+				before, state := countRows(t, f.s, "audit_events"), f.written()
+				err := f.s.LeaveChannel(f.ctx, id, f.bot.ID, f.now)
+				if want != nil {
+					if !errors.Is(err, want) {
+						t.Errorf("leave = %v, want %v", err, want)
+					}
+					if after := f.written(); after != state {
+						t.Errorf("a refused leave wrote: %s, before %s", after, state)
+					}
+					return
+				}
+				if err != nil || f.in(id, f.bot) {
+					t.Fatalf("leave = %v, still in it: %v", err, f.in(id, f.bot))
+				}
+				self := principalActor(f.bot.ID)
+				if got := f.auditOf(id, before); !slices.Equal(got, []string{self + " member_removed " + memberDetail(f.bot.ID)}) {
+					t.Errorf("audit = %q, want the agent's own leave", got)
+				}
+			})
+		}
+	}
+}
+
+// TestAgentLeavesAFullRoom: the place it held is free again.
+func TestAgentLeavesAFullRoom(t *testing.T) {
+	f := newAgentRoomFixture(t)
+	f.exec("UPDATE channels SET capacity = 2 WHERE id = ?", f.den.ID)
+	f.must(f.join())
+	if _, err := f.s.JoinTemporaryRoom(f.ctx, f.den.ID, f.bob.ID, false, f.now); !errors.Is(err, ErrRoomFull) {
+		t.Fatalf("a third in a room for two = %v, want ErrRoomFull", err)
+	}
+	f.must(nil, f.s.LeaveChannel(f.ctx, f.den.ID, f.bot.ID, f.now))
+	f.must(f.s.JoinTemporaryRoom(f.ctx, f.den.ID, f.bob.ID, false, f.now))
+}
+
+// TestAddASelfJoinedAgent: an agent that joined a room itself and is added
+// after the room became invite-only is an added one, with voice there by the
+// lobby's grants; only a holder of manage_channels makes it one.
+func TestAddASelfJoinedAgent(t *testing.T) {
+	invite := func(f *agentRoomFixture) { f.mustAccess(f.den, invitedRoom) }
+	alice := func(f *agentRoomFixture) Principal { return f.alice }
+	opr := func(f *agentRoomFixture) Principal { return f.opr }
+	mgr := func(f *agentRoomFixture) Principal { return f.mgr }
+	for _, tt := range []struct {
+		name    string
+		setup   func(f *agentRoomFixture)
+		by      func(f *agentRoomFixture) Principal
+		refused bool
+		added   bool
+		voice   bool
+	}{
+		{"by a holder of manage_channels", invite, opr, false, true, true},
+		{"without the lobby's grant", func(f *agentRoomFixture) { invite(f); f.grant(f.lobby.ID) }, opr, false, true, false},
+		{"in a member-visible room", func(*agentRoomFixture) {}, opr, false, false, true},
+		{"added already", func(f *agentRoomFixture) { invite(f); f.must(nil, f.add(f.opr)) }, func(f *agentRoomFixture) Principal { return f.op }, false, false, true},
+		{"by the room's owner", invite, alice, true, false, false},
+		{"by the lobby's manager", invite, mgr, true, false, false},
+		{"by the room's owner, member-visible", func(*agentRoomFixture) {}, alice, true, false, true},
+		{"banned from the lobby since", func(f *agentRoomFixture) { invite(f); f.ban(f.lobby.ID, f.bot.ID) }, opr, true, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			f.must(f.join())
+			tt.setup(f)
+			by := tt.by(f)
+			row := func(p Principal) string { return f.membership(f.den.ID, p) }
+			before, state, was := countRows(t, f.s, "audit_events"), f.written(), row(f.bot)
+			var canDecide *bool
+			if !tt.refused {
+				canDecide = new(bool)
+			}
+			added, err := f.s.PutChannelMember(f.ctx, principalActor(by.ID), f.den.ID, f.bot.ID, by.ID, canDecide)
+			if (err != nil) != tt.refused || added != tt.added {
+				t.Fatalf("add = %v, %v; want added %v, refused %v", added, err, tt.added, tt.refused)
+			}
+			if v := f.voice(); v.Any() != tt.voice {
+				t.Errorf("voice afterwards = %+v, want any: %v", v, tt.voice)
+			}
+			if !tt.added {
+				if after := f.written(); after != state || row(f.bot) != was {
+					t.Errorf("no add, and it wrote: %s and %s, before %s and %s", after, row(f.bot), state, was)
+				}
+				return
+			}
+			if got, want := row(f.bot), fmt.Sprintf("added_by=%d can_decide=0 manages=0 via=operator_standing", by.ID); got != want {
+				t.Errorf("its row: %s, want %s", got, want)
+			}
+			got := f.auditOf(f.den.ID, before)
+			if len(got) == 0 || got[0] != principalActor(by.ID)+" member_added "+memberDetail(f.bot.ID)+" can_decide=0" {
+				t.Errorf("audit = %q, want the add first", got)
+			}
+			// As one that was added: not the room owner's to take out.
+			if _, err := f.s.RemoveChannelMember(f.ctx, principalActor(f.alice.ID), f.den.ID, f.bot.ID, f.alice.ID); err == nil {
+				t.Error("the room's owner took out an agent that was added")
+			}
+		})
+	}
+	t.Run("a person who joined stays one who joined", func(t *testing.T) {
+		f := newAgentRoomFixture(t)
+		f.must(f.s.JoinTemporaryRoom(f.ctx, f.den.ID, f.bob.ID, false, f.now))
+		invite(f)
+		state := f.written() + f.membership(f.den.ID, f.bob)
+		added, err := f.s.PutChannelMember(f.ctx, principalActor(f.opr.ID), f.den.ID, f.bob.ID, f.opr.ID, new(bool))
+		if after := f.written() + f.membership(f.den.ID, f.bob); err != nil || added || after != state {
+			t.Errorf("add = %v, %v; wrote %s, before %s", added, err, after, state)
+		}
+	})
+}
+
+// membership is p's row in channel channelID, or "none".
+func (f *agentRoomFixture) membership(channelID int64, p Principal) string {
+	f.t.Helper()
+	var addedBy, decides, manages int64
+	var via string
+	switch err := f.s.db.QueryRow("SELECT COALESCE(added_by, 0), can_decide, manages, via FROM channel_members WHERE channel_id = ? AND principal_id = ?", channelID, p.ID).
+		Scan(&addedBy, &decides, &manages, &via); {
+	case errors.Is(err, sql.ErrNoRows):
+		return "none"
+	case err != nil:
+		f.t.Fatal(err)
+	}
+	return fmt.Sprintf("added_by=%d can_decide=%d manages=%d via=%s", addedBy, decides, manages, via)
+}

@@ -283,7 +283,7 @@ func joinRoomTx(ctx context.Context, tx execer, roomID, principalID int64, confi
 
 // admitToRoomTx is the room's own checks of an add (03 §6.4), for an actor
 // whose standing is decided and a target who exists and whom that standing may
-// add. It passes every channel that is no temporary room, and a person already
+// add. It passes every channel that is no temporary room, and whoever is already
 // in the room. In a room it refuses, whoever asks:
 //
 //   - someone banned from the lobby or the room (ErrNotAddable);
@@ -334,6 +334,34 @@ func admitToRoomTx(ctx context.Context, tx execer, standing memberActorStanding,
 		}
 	}
 	return roomHasPlaceTx(ctx, tx, room)
+}
+
+// addSelfJoinedAgentTx makes the membership of an agent that joined invite-only
+// temporary room roomID itself, while the room was member-visible, one that
+// addedBy gave it (0 for no principal), and reports whether there was such a
+// row (issue #3662). It has voice there by the lobby's grants from then on
+// (agentVoiceInTx), and only a holder of manage_channels may take it out. When
+// it joined stays as it was. It changes no row in a member-visible room, nor a
+// person's, nor an agent's that somebody added.
+//
+// It is for the add of a holder of manage_channels alone (putChannelMember,
+// past its branch for managers): a room's owner adds no agent, one already in
+// the room included (checkManagerAddTargetTx).
+func addSelfJoinedAgentTx(ctx context.Context, tx execer, roomID, principalID, addedBy int64, via schema.ChannelMembershipVia) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE channel_members SET added_by = ?, via = ?
+		 WHERE channel_id = ? AND principal_id = ? AND added_by = principal_id
+		   AND EXISTS (SELECT 1 FROM channels WHERE id = ? AND temporary = 1 AND visibility != ?)
+		   AND EXISTS (SELECT 1 FROM principals WHERE id = ? AND kind = ?)`,
+		nullableID(addedBy), string(via), roomID, principalID, roomID, string(schema.ChannelPublic), principalID, string(PrincipalAgent))
+	if err != nil {
+		return false, fmt.Errorf("store: add agent %d, already in temporary room %d: %w", principalID, roomID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: add agent %d, already in temporary room %d: %w", principalID, roomID, err)
+	}
+	return n > 0, nil
 }
 
 // switchRoomAccessTx makes room member-visible or invite-only, for actor

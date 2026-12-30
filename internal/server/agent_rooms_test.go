@@ -660,3 +660,188 @@ func (f *agentRoomFixture) listing(t *testing.T, channelID int64, perms ...schem
 	req.Channels[0].ChannelID = channelID
 	f.putManifest(t, req)
 }
+
+// leave is robo's POST .../leave of the channel named name.
+func (f *agentRoomFixture) leave(t *testing.T, name string) wireResult {
+	t.Helper()
+	return f.callREST(t, http.MethodPost, "/v1/channels/"+name+"/leave", f.tokens["robo"], "")
+}
+
+// TestAgentLeavesARoomRoute: an agent leaves the room it is in without
+// channels.join_public, whoever put it there. Its voice there has ended when
+// it is answered, and the trail says that it left by itself (issue #3662).
+func TestAgentLeavesARoomRoute(t *testing.T) {
+	joinPublic := func(limits ...schema.RateLimit) func(t *testing.T, f *agentRoomFixture) {
+		return func(t *testing.T, f *agentRoomFixture) {
+			req := f.voiceManifest(vListen, vTalk)
+			req.Channels[0].ChannelID = f.ops2.ID
+			req.Capabilities = append(req.Capabilities, schema.CapabilityChannelsJoinPublic)
+			req.RateLimits = limits
+			f.putManifest(t, req)
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		grant func(t *testing.T, f *agentRoomFixture)
+		added bool // by oper, to an invite-only room
+		then  func(t *testing.T, f *agentRoomFixture)
+	}{
+		{name: "joined, without the grant"},
+		{name: "joined, with the grant", grant: joinPublic()},
+		{name: "added, without the grant", added: true},
+		{name: "added, with the grant", added: true, grant: joinPublic()},
+		{name: "the grant's rate limit spent", grant: joinPublic(schema.RateLimit{Capability: schema.CapabilityChannelsJoinPublic, Max: 1, WindowSeconds: 60}), then: func(t *testing.T, f *agentRoomFixture) {
+			for _, want := range []int{404, 429} {
+				if res := f.leave(t, "never-made"); res.status != want {
+					t.Fatalf("leave of no channel = %d %s, want %d", res.status, res.body, want)
+				}
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			if tt.grant != nil {
+				tt.grant(t, f)
+			}
+			den := f.start(t, "ann", "den")
+			if tt.added {
+				f.invite(t, den)
+				f.addRobo(t, den, "oper", http.StatusNoContent)
+			} else {
+				f.mustJoin(t, den)
+			}
+			room := f.connect(t, "robo", den)
+			f.look(t)
+			if tt.then != nil {
+				tt.then(t, f)
+			}
+			from := len(f.audit(t))
+			if res := f.leave(t, den.Name); res.status != http.StatusNoContent {
+				t.Fatalf("leave = %d %s", res.status, res.body)
+			}
+			// Nothing has run since the answer: no sweep, no pass.
+			if f.lk.in(room, f.identity("robo")) {
+				t.Error("robo is still in the voice of the room it left")
+			}
+			if f.inside(t, den) {
+				t.Error("robo is still in the room")
+			}
+			var left []string
+			for _, e := range f.audit(t)[from:] {
+				if e.Action == store.AuditMemberRemoved {
+					left = append(left, e.Actor+" "+e.Subject+" "+e.Detail)
+				}
+			}
+			if want := fmt.Sprintf("%s channel:%d principal=%d", f.actor("robo"), den.ID, f.ids["robo"]); !slices.Equal(left, []string{want}) {
+				t.Errorf("rows = %q, want %q", left, want)
+			}
+			if _, code := f.session(t, "robo", den); code/100 == 2 {
+				t.Errorf("robo got a session after it left: %d", code)
+			}
+		})
+	}
+}
+
+// TestAgentLeavesNothingItIsNotIn: to an agent outside it a room is no channel,
+// in the answer and in the trail, with channels.join_public and without. An
+// agent with no manifest does not leave the room it is in either.
+func TestAgentLeavesNothingItIsNotIn(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		caps   []schema.Capability
+		status int
+	}{
+		{"with the grant", []schema.Capability{schema.CapabilityChannelsJoinPublic}, http.StatusNotFound},
+		{"without", nil, http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			req := f.voiceManifest(vListen, vTalk)
+			req.Channels[0].ChannelID = f.ops2.ID
+			req.Capabilities = append(req.Capabilities, tt.caps...)
+			f.putManifest(t, req)
+			open := f.start(t, "ann", "den")
+			closed := f.start(t, "oper", "loft")
+			if res := f.callREST(t, http.MethodPut, putRoomPath(closed.ID), f.tokens["oper"], `{"access":"invite_only"}`); res.status != http.StatusOK {
+				t.Fatalf("switch = %d %s", res.status, res.body)
+			}
+			none := f.leave(t, "never-made")
+			if none.status != tt.status {
+				t.Fatalf("leave of no channel = %d %s, want %d", none.status, none.body, tt.status)
+			}
+			rows := f.denials(t)
+			for _, room := range []store.Channel{open, closed} {
+				if got := f.leave(t, room.Name); got != none {
+					t.Errorf("leave of %s = %+v, want the answer of no channel, %+v", room.Name, got, none)
+				}
+			}
+			if got := slices.Compact(f.denials(t)); !slices.Equal(got, rows) {
+				t.Errorf("the trail tells them apart: %q, then %q", rows, got)
+			}
+		})
+	}
+	t.Run("no manifest", func(t *testing.T) {
+		f := newAgentRoomFixture(t)
+		den := f.start(t, "ann", "den")
+		f.mustJoin(t, den)
+		legacyExec(t, f.srv, "DELETE FROM agent_manifests WHERE principal_id = ?", f.ids["robo"])
+		if res := f.leave(t, den.Name); res.status != http.StatusForbidden || !f.inside(t, den) {
+			t.Errorf("leave = %d %s, in the room %v; want 403 and nothing written", res.status, res.body, f.inside(t, den))
+		}
+		if got, want := f.denials(t), []string{fmt.Sprintf("capability=n/a target=channel:%d reason=%s", den.ID, denyNoManifest)}; !slices.Equal(got, want) {
+			t.Errorf("denials = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestAddingASelfJoinedAgentGivesItVoice: an agent that joined a room itself
+// has no voice there once it is invite-only, until a holder of manage_channels
+// adds it. The room's owner does not get it there.
+func TestAddingASelfJoinedAgentGivesItVoice(t *testing.T) {
+	f := newAgentRoomFixture(t)
+	den := f.start(t, "ann", "den")
+	f.mustJoin(t, den)
+	f.invite(t, den)
+	voice := func(when string, want int) {
+		t.Helper()
+		if _, code := f.session(t, "robo", den); code != want {
+			t.Errorf("robo's session %s = %d, want %d", when, code, want)
+		}
+	}
+	voice("after the switch", http.StatusForbidden)
+	f.addRobo(t, den, "ann", http.StatusConflict)
+	voice("after the room's owner tried", http.StatusForbidden)
+	from := len(f.audit(t))
+	f.addRobo(t, den, "oper", http.StatusNoContent)
+	voice("after the add", http.StatusOK)
+	f.addRobo(t, den, "oper", http.StatusNoContent) // a second one changes nothing
+	added := 0
+	for _, e := range f.audit(t)[from:] {
+		if e.Action == store.AuditMemberAdded && e.Actor == f.actor("oper") && e.Subject == fmt.Sprintf("channel:%d", den.ID) {
+			added++
+		}
+	}
+	if added != 1 {
+		t.Errorf("%d member_added rows of oper's, want 1", added)
+	}
+}
+
+// invite makes ann's room invite-only.
+func (f *agentRoomFixture) invite(t *testing.T, room store.Channel) {
+	t.Helper()
+	if res := f.callREST(t, http.MethodPut, putRoomPath(room.ID), f.tokens["ann"], `{"access":"invite_only"}`); res.status != http.StatusOK {
+		t.Fatalf("switch = %d %s", res.status, res.body)
+	}
+}
+
+// addRobo has by add robo to room, answered want.
+func (f *agentRoomFixture) addRobo(t *testing.T, room store.Channel, by string, want int) {
+	t.Helper()
+	body := `{"can_decide":false}`
+	if by == "ann" {
+		body = "" // not a room owner's to say
+	}
+	if res := f.callREST(t, http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", room.Name, f.ids["robo"]), f.tokens[by], body); res.status != want {
+		t.Fatalf("%s adds robo = %d %s, want %d", by, res.status, res.body, want)
+	}
+}

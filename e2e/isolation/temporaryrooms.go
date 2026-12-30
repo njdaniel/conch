@@ -464,6 +464,7 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 		outside("asks for a room's voice", http.MethodPost, func(room string, _ int64) string { return "/v1/channels/" + room + "/voice/session" }, empty, 404),
 		outside("reads a room", http.MethodGet, func(room string, _ int64) string { return "/v2/channels/" + room + "/messages" }, empty, 404),
 		outside("starts a run in a room", http.MethodPost, runs, run, 404),
+		outside("leaves a room", http.MethodPost, func(room string, _ int64) string { return "/v1/channels/" + room + "/leave" }, empty, 403),
 	} {
 		if err != nil {
 			return n, err
@@ -517,6 +518,9 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 		{"reads the voice of the room it is in", http.MethodGet, den + "/voice", nil, 403, "forbidden"},
 		{"starts a run in the room it is in", http.MethodPost, runs("", 0), run(rw.den.Name), 404, "channel_not_found"},
 		{"reads the room it is in", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.den.Name) + "/messages", nil, 403, "forbidden"},
+		// It has no grant for a leave, and always may leave a room it is in.
+		{"leaves the room it is in", http.MethodPost, den + "/leave", nil, 204, ""},
+		{"leaves the room it has left", http.MethodPost, den + "/leave", nil, 403, "forbidden"},
 	} {
 		if _, err := want(agent, r); err != nil {
 			return n, err

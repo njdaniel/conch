@@ -248,7 +248,8 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 //
 // An agent leaves on channels.join_public (issue #3152), and only a channel
 // it joined or made (403 forbidden for one a person put it in, which is that
-// person's to change).
+// person's to change). A temporary room it is in it always may leave (issue
+// #3662), without that grant and its rate limit: agentLeaveAllowed.
 //
 // None of the admin door's catalog dispatches this route. The gate passes a
 // dispatched agent (ownAgentCall), but the store still decides any agent
@@ -258,7 +259,7 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
-	if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic) {
+	if !s.agentLeaveAllowed(w, r) {
 		return
 	}
 	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))

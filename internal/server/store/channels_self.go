@@ -240,7 +240,10 @@ func selfJoinTx(ctx context.Context, tx execer, ch Channel, principalID int64, c
 // An agent leaves on channels.join_public (issue #3152), and only a
 // membership it made itself: one it joined, or the channel it created
 // (ErrAgentNotOwnMembership for any other, after the uniform not-found). A
-// membership a person gave it is theirs to end.
+// membership a person gave it is theirs to end. A temporary room it is in it
+// always may leave (issue #3662), whatever its grants are and whoever put it
+// there, since it holds a place there; only an agent that may not act at all is
+// refused (agentMayLeaveTx). A room it is not in is answered as no channel is.
 func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, now time.Time) error {
 	now = now.Truncate(time.Millisecond)
 	return s.withImmediateTx(ctx, func(tx execer) error {
@@ -248,23 +251,29 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 		if err != nil {
 			return err
 		}
-		if agent {
-			if _, err := agentMemberGrantTx(ctx, tx, principalID, schema.CapabilityChannelsJoinPublic); err != nil {
-				return err
-			}
-		}
-		ch, err := channelByIDTx(ctx, tx, channelID)
+		in, err := isChannelMemberTx(ctx, tx, channelID, principalID)
 		if err != nil {
 			return err
 		}
-		in, err := isChannelMemberTx(ctx, tx, channelID, principalID)
+		ch, err := channelByIDTx(ctx, tx, channelID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		inRoom := err == nil && in && ch.Temporary
+		// Before a channel that is not there is told, so that an agent
+		// without the grant gets one answer for it and for a room.
+		if agent {
+			if err := agentMayLeaveTx(ctx, tx, principalID, inRoom); err != nil {
+				return err
+			}
+		}
 		if err != nil {
 			return err
 		}
 		if !in {
 			return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
 		}
-		if agent {
+		if agent && !inRoom {
 			made, _, err := agentMadeMembershipTx(ctx, tx, channelID, principalID)
 			if err != nil {
 				return err
@@ -288,6 +297,25 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 		_, err = removeChannelMemberTx(ctx, tx, principalActor(principalID), channelID, principalID, now)
 		return err
 	})
+}
+
+// agentMayLeaveTx is whether agentID may leave a channel now. A temporary room
+// it is in (inRoom) asks no grant, only that it may act: enabled, with an
+// eligible sponsor and a manifest that can be read. Anything else asks
+// channels.join_public (agentMemberGrantTx).
+func agentMayLeaveTx(ctx context.Context, tx execer, agentID int64, inRoom bool) error {
+	if !inRoom {
+		_, err := agentMemberGrantTx(ctx, tx, agentID, schema.CapabilityChannelsJoinPublic)
+		return err
+	}
+	if err := agentMayActTx(ctx, tx, agentID); err != nil {
+		return err
+	}
+	_, err := agentManifestTx(ctx, tx, agentID)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidManifest) {
+		return ErrAgentGrantMissing
+	}
+	return err
 }
 
 // ChannelListing is one row of the channel directory (GET
