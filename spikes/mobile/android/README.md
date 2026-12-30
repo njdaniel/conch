@@ -26,7 +26,7 @@ Set `CONCH_ACCEPT_ANDROID_LICENCES=1` once you accept the [Android SDK License A
 
 ## Application ID, versions and signing (#2348)
 
-The application ID is `com.gankbears.conch`, chosen permanently: the M14 client (#1119) installs over this app, so it keeps the ID and the release key. The Kotlin package stays `com.conchspike`. Three build types:
+The application ID is `com.gankbears.conch`, chosen permanently: the M14 client (#1119) installs over this app, so it keeps the ID and the release key. The Kotlin package stays `com.conchspike`, and the React component name `ConchSpike`. On the phone the release build is called "Conch"; the debug and spike builds are "Conch (dev)" and "Conch (test)" (`app_name` in `android/app/src/{main,debug,spike}/res/values/strings.xml`; `test/name.test.ts` keeps them apart). Three build types:
 
 - `release`: the signed preview APK in releases that publish `conch-android-<tag>.apk` ([install guide](../../../docs/mobile/android-install.md)). It needs `CONCH_RELEASE_VERSION` set to the tag. release.yml builds it unsigned (`-PconchReleaseUnsigned=true`, refused if a `CONCH_ANDROID_*` signing variable is set) and signs it afterwards with apksigner, outside Gradle; only that step has the key. A local signed build reads the key from the environment only: `CONCH_ANDROID_KEYSTORE` (the keystore's path), `CONCH_ANDROID_KEYSTORE_PASSWORD`, `CONCH_ANDROID_KEY_ALIAS` and `CONCH_ANDROID_KEY_PASSWORD`. Without any of them the build fails (`checkReleaseInputs`), and a keystore holding the debug certificate is refused; it never falls back to the debug key.
 - `spike`: the release build signed with the committed debug keystore (`android/app/debug.keystore`), as `com.gankbears.conch.spike`. For CI's artifact and local device runs; never published.
@@ -69,6 +69,14 @@ Alerts while the app is closed, with no Google services, under [mobile-notificat
 - **Limits**: each request has a 15 s overall deadline (`ConchHttp`), and wakes cost at most one sweep per 5 s: a burst defers one more sweep and folds the rest (`SweepGate`). At open, notifications of channels no longer in the fresh list are withdrawn.
 
 The core (`push/core`) is pure Kotlin. `check.sh` fails if it imports a platform class. Its JVM tests run with `./gradlew pushCoreTest` and in every `assembleSpike` (CI's build), with no test framework: JUnit would be a new dependency. The JavaScript side's tests are `test/push.test.ts`.
+
+## Look (#3005)
+
+The app is dark whatever the phone's own setting, as the browser app is by default, and has no theme setting. `src/logic/theme.ts` holds the browser app's dark palette (`web/src/app.css`, `:root`), and `res/values/colors.xml` the few colours Android draws before React Native does (the launch screen, the window behind it, the bars). `test/theme.test.ts` fails when either differs from `app.css`. The window is drawn edge to edge, so `MainActivity` pads it by the bars, the cutout and the keyboard.
+
+The icons are cut from the browser app's `web/public/pwa-512.png` by `./gen-icons.sh` (ImageMagick): the adaptive icon's shell, which is also its monochrome layer and the launch screen's picture, the older square and round sizes, and the tile on the sign-in screen. Run it only when the artwork changes, and commit what it writes.
+
+The sign-in screen's words are in `src/logic/signin.ts`, taken from the browser app's page. An account that needs a code from an authenticator app (an operator's) cannot sign in here yet: the app says so and names the browser.
 
 ## Checks
 

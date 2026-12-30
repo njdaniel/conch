@@ -49,9 +49,9 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
             onPress={() => {
               props.onOpen(item.name);
             }}
-            style={{ minHeight: 48, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colours.line }}
+            style={{ minHeight: 48, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colours.border }}
           >
-            <Text style={{ fontSize: 17, color: colours.ink }}>{'# ' + item.name}</Text>
+            <Text style={{ fontSize: 17, color: colours.text }}>{'# ' + item.name}</Text>
           </Pressable>
         )}
         ListEmptyComponent={<Text style={styles.small}>No channels.</Text>}
