@@ -1573,7 +1573,6 @@ bin/conch rooms set Den --capacity 4                           # its owner's cha
 bin/conch rooms join Den                                       # joins a room anyone may join; 'conch channels leave Den' leaves it
 bin/conch rooms add Den 7                                      # its owner lets a person in; remove, ban and unban take the same; bans lists the bans
 bin/conch rooms access Den member-visible                      # or invite-only
-bin/conch admin principal voice 5 off               # a person's or an agent's voice switch; asks for your password when the server does
 bin/conch rooms end Den                                        # ends it now; a lobby manager who isn't in it gives its id
 bin/conch rooms messages 42 --after 0 --limit 100              # an operator reads a closed room, by id, for seven days; audited
 bin/conch admin principal voice 5 off               # a person's or an agent's voice switch; asks for your password when the server does
