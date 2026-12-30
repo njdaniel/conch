@@ -559,6 +559,10 @@ func (g *grantedChannel) attachRefusal(ctx context.Context, payload *schema.Payl
 // write to an archived channel (issues #844 and #1296). Nothing was stored.
 var errArchivedRefused = errors.New("server: channel is archived")
 
+// errRoomApprovalRefused is the error createApproval gives for a temporary
+// room (issue #3234). Nothing was stored.
+var errRoomApprovalRefused = errors.New("server: a temporary room is no approval channel")
+
 // errReservedPayloadRefused is insertMessage's error for a payload schema only
 // the server may author (issue #1345). Nothing was stored.
 var errReservedPayloadRefused = errors.New("server: reserved payload schema")
@@ -631,6 +635,9 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 		// The channel was archived (issue #1296): nothing was written and
 		// nobody was told.
 		return store.Approval{}, errArchivedRefused
+	}
+	if errors.Is(err, store.ErrTemporaryRoomNotAllowed) {
+		return store.Approval{}, errRoomApprovalRefused
 	}
 	if errors.Is(err, store.ErrNotChannelMember) {
 		return store.Approval{}, errMembershipRefused

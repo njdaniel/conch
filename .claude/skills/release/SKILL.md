@@ -13,7 +13,20 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 ## Preconditions — all nine, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
-   dogfood-check and p2-hardening-check jobs.
+   dogfood-check and p2-hardening-check jobs, **in a full run of the commit to
+   tag**. Most pushes to `main` skip the code jobs, because their pull
+   request's run has just passed them on exactly the same files (#3571,
+   `scripts/ci-same-tree.sh`). Such a run is green and its summary says
+   "Reused run", with a link to the pull request's run. That is enough for
+   daily work, but not for a tag: `release.yml`'s `evidence-gates` job wants
+   the jobs themselves in `main`'s push run and refuses a run that skipped
+   them. The release PR's merge gets a full run by itself, because it changes
+   `CHANGELOG.md`. For any other commit, choose **Re-run all jobs** on its
+   push run (`gh run rerun <run>`, without `--failed`): a re-run is always
+   full. A manual run (`gh workflow run ci.yml --ref main`) is full too, but
+   `evidence-gates` doesn't take it for a commit on `main`. Whether a release
+   could count the reused run instead is Nick's to decide (#3571); until he
+   does, a release needs its own full run.
 2. `go run ./e2e/p2-hardening` passes locally against the release commit. It
    is the P2 exit gate (issue #81) and runs the P1 canary, `e2e/dogfood`, as
    its last step, so this one command is both. A release **does not ship**
@@ -203,9 +216,12 @@ must not ship yet, release the fix from a branch cut from the deployed tag
 3. **Every change arrives by PR**: cherry-pick on a branch from the release
    branch (`git cherry-pick -x <main commit>`), open a PR into
    `release/conchd/<version>`, have it reviewed, and **Nick merges it**. In the same PR, as for any release, add
-   the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`
-   so `voice/Cargo.toml` and `desktop/build/compat.json` say the hotfix
-   version.
+   the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`,
+   so `voice/Cargo.toml` says the hotfix version.
+   `desktop/build/compat.json` lists the base release (`v0.1.0-alpha.N`), and
+   any earlier hotfix that has its own CHANGELOG section, as
+   `scripts/release-version-check.sh` requires. Don't add the tag you are
+   releasing: it hasn't shipped.
 4. **Run CI by hand on the release branch before tagging** (#3388). A hotfix
    commit is not on `main`, so main's push run can't be its evidence. After
    the PR merges, run `gh workflow run ci.yml --ref release/conchd/<version>`.

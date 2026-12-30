@@ -20,6 +20,16 @@ var (
 	recoveryPerAddress = inviteLimit{"recovery_per_address", 10, 10 * time.Minute}
 	recoveryPerName    = inviteLimit{"recovery_per_name", 3, time.Hour}
 	recoveryPerServer  = inviteLimit{"recovery_per_server", 20, time.Minute}
+	// recoveryBurst is a cell host's second limit per address (issue #3420),
+	// under the same name: a request spends its community's share of
+	// recoveryPerServer whether or not the name exists (giving it back would
+	// tell which), so two addresses must not have enough of them to use up
+	// what a community may have. recoveryFloor is the least that is while
+	// the host is not busy (fairshare.RateOptions.Floor): what three
+	// addresses can spend, at once and by the minute, so two leave the
+	// community three a minute.
+	recoveryBurst = inviteLimit{recoveryPerAddress.name, 3, time.Minute}
+	recoveryFloor = 3 * recoveryBurst.burst
 )
 
 // The same dummy Argon2id check runs for every admitted submission. The
@@ -37,23 +47,52 @@ type recoveryRequestLimiter struct {
 	// every cell with a fair share each (design 10-p2-cells.md §10.4.6,
 	// issue #3312), and key the share this cell's requests are charged to.
 	// server is then unused: the host's total is recoveryPerServer's 20 a
-	// minute, whatever the number of cells. The address and name buckets
-	// stay the cell's, so they are keyed (community, address) and
-	// (community, name).
+	// minute, whatever the number of cells. The name buckets stay the
+	// cell's, so they are keyed (community, name).
 	host *fairshare.Rate
 	key  fairshare.ShareKey
+	// hostAddresses and hostBursts, when set, are the host's buckets per
+	// address, in place of addresses: one address has one allowance on the
+	// whole host, whatever the number of communities it tries (#3420).
+	hostAddresses, hostBursts *addressBuckets
 }
 
-// useHost charges l's per-server cap to host's recovery rate (nil in
-// single mode: l keeps its own bucket) under key.
+// useHost charges l's per-server cap to host's recovery rate under key, and
+// its limit per address to the host's buckets (nil in single mode: l keeps
+// its own of both).
 func (l *recoveryRequestLimiter) useHost(host *HostServices, key fairshare.ShareKey) {
 	l.host, l.key = host.recoveryRate(), key
+	if b := host.hostBudgetsOf(); b != nil {
+		l.hostAddresses, l.hostBursts = &b.recoveryAddrs, &b.recoveryBursts
+	}
 }
 
 func (l *recoveryRequestLimiter) takeAddress(addr netip.Addr, now time.Time) (bool, time.Duration) {
+	if l.hostAddresses != nil {
+		return l.takeHostAddress(addr, now)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.addresses.bucket(recoveryPerAddress, limitKey(addr), overflowKey(addr), now).take(recoveryPerAddress, now)
+}
+
+// takeHostAddress is takeAddress under a host: one of addr's burst and one of
+// its ten, or neither.
+func (l *recoveryRequestLimiter) takeHostAddress(addr netip.Addr, now time.Time) (bool, time.Duration) {
+	key, overflow := limitKey(addr), overflowKey(addr)
+	l.hostBursts.mu.Lock()
+	defer l.hostBursts.mu.Unlock()
+	burst := l.hostBursts.bucket(recoveryBurst, key, overflow, now)
+	if ok, retry := burst.take(recoveryBurst, now); !ok {
+		return false, retry
+	}
+	l.hostAddresses.mu.Lock()
+	defer l.hostAddresses.mu.Unlock()
+	ok, retry := l.hostAddresses.bucket(recoveryPerAddress, key, overflow, now).take(recoveryPerAddress, now)
+	if !ok {
+		burst.refund(recoveryBurst, now)
+	}
+	return ok, retry
 }
 
 func (l *recoveryRequestLimiter) takeNameAndServer(name string, now time.Time) (inviteLimit, bool, time.Duration) {

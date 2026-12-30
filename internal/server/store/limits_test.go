@@ -1,8 +1,10 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,8 +93,98 @@ func (f *inviteFixture) enforced(l schema.PermissionLimit, most int) (int, error
 				return n, err
 			}
 		}
+	default:
+		// The temporary-room limits: what the store answers a write that asks
+		// (CreateTemporaryRoom's tests are where they bound a room).
+		read, ok := f.roomLimits()[l]
+		if !ok {
+			f.t.Fatalf("no enforcement of %s", l)
+		}
+		n := 0
+		return n, f.s.withImmediateTx(f.ctx, func(tx execer) (err error) {
+			n, err = read(f.ctx, tx)
+			return err
+		})
 	}
 	return most + 1, nil
+}
+
+// roomLimits is each temporary-room limit's one read function.
+func (f *inviteFixture) roomLimits() map[schema.PermissionLimit]func(context.Context, execer) (int, error) {
+	return map[schema.PermissionLimit]func(context.Context, execer) (int, error){
+		schema.LimitTemporaryRoomsOwnedPerPerson:  f.s.temporaryRoomsOwnedPerPersonTx,
+		schema.LimitTemporaryRoomCreationsPerHour: f.s.temporaryRoomCreationsPerHourTx,
+		schema.LimitTemporaryRoomsAtOnce:          f.s.temporaryRoomsAtOnceTx,
+		schema.LimitTemporaryRoomMaxCapacity:      f.s.temporaryRoomMaxCapacityTx,
+	}
+}
+
+// roomDefaults are the temporary-room limits' own defaults (D-B3-2), spelled
+// out: neither the host's flag nor an upgrade moves them.
+var roomDefaults = map[schema.PermissionLimit]int64{
+	schema.LimitTemporaryRoomsOwnedPerPerson:  1,
+	schema.LimitTemporaryRoomCreationsPerHour: 6,
+	schema.LimitTemporaryRoomsAtOnce:          20,
+	schema.LimitTemporaryRoomMaxCapacity:      25,
+}
+
+// TestTemporaryRoomLimits is each temporary-room limit under a host flag
+// above its default, and with none: absent reads the default and not the
+// flag, 0 is none allowed at either layer, the smaller of the stored value
+// and the ceiling binds, and the owner's write stops at the ceiling.
+func TestTemporaryRoomLimits(t *testing.T) {
+	if len(roomDefaults) != len(schema.TemporaryRoomLimits) {
+		t.Fatalf("defaults for %d limits, want %d", len(roomDefaults), len(schema.TemporaryRoomLimits))
+	}
+	for l, def := range roomDefaults {
+		raised := BoundOf(def + 10)
+		for _, tt := range []struct {
+			name    string
+			host    Bound
+			set     *int64 // the owner's write; nil for none
+			refused bool
+			want    int64
+			ceiling int64
+		}{
+			{"absent, no flag", Bound{}, nil, false, def, def},
+			{"absent, a higher flag", raised, nil, false, def, def + 10},
+			{"absent, a lower flag", BoundOf(def - 1), nil, false, def - 1, def - 1},
+			{"absent, a flag of 0", BoundOf(0), nil, false, 0, 0},
+			{"0", raised, ptr64(0), false, 0, def + 10},
+			{"the ceiling", raised, ptr64(def + 10), false, def + 10, def + 10},
+			{"the ceiling + 1", raised, ptr64(def + 11), true, def, def + 10},
+			{"the default + 1, no flag", Bound{}, ptr64(def + 1), true, def, def},
+		} {
+			t.Run(string(l)+"/"+tt.name, func(t *testing.T) {
+				f := newInviteFixture(t)
+				f.s.SetLimitCeilings(LimitCeilings{l: tt.host})
+				if tt.set != nil {
+					if _, err := f.putLimits(setLimit(l, *tt.set)); errors.Is(err, ErrLimitAboveCeiling) != tt.refused || (err != nil && !tt.refused) {
+						t.Fatalf("set %d: %v, want refused %v", *tt.set, err, tt.refused)
+					}
+				}
+				if got, err := f.enforced(l, 0); err != nil || int64(got) != tt.want {
+					t.Errorf("reads %d (%v), want %d", got, err, tt.want)
+				}
+				block, err := f.s.PermissionLimits(f.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i := slices.IndexFunc(block, func(v schema.PermissionLimitV1) bool { return v.Limit == l })
+				if i < 0 || !isN(block[i].Default, def) || !isN(block[i].Effective, tt.want) || !isN(block[i].Ceiling, tt.ceiling) {
+					t.Errorf("block %+v, want default %d, effective %d, ceiling %d", block, def, tt.want, tt.ceiling)
+				}
+			})
+		}
+	}
+	// The shared read refuses a limit that is not one of the four.
+	f := newInviteFixture(t)
+	if err := f.s.withImmediateTx(f.ctx, func(tx execer) error {
+		_, err := f.s.temporaryRoomCeilingTx(f.ctx, tx, schema.LimitChannelsPerDay)
+		return err
+	}); !errors.Is(err, ErrLimitUnreadable) {
+		t.Errorf("temporaryRoomCeilingTx(channels_per_day) = %v, want ErrLimitUnreadable", err)
+	}
 }
 
 // TestLimitZeroAndAbsent is finding 9's table for every limit: absent reads
@@ -102,12 +194,21 @@ func (f *inviteFixture) enforced(l schema.PermissionLimit, most int) (int, error
 func TestLimitZeroAndAbsent(t *testing.T) {
 	const ceiling = 4
 	for _, l := range schema.PermissionLimits {
+		// A limit's default is its ceiling, but for the lifetime channel cap
+		// (#3157) and the temporary-room limits (#3233), whose defaults are
+		// their own. The ceiling binds a default above it.
+		wantDefault := int64(ceiling)
+		if l == schema.LimitChannelsPerMember {
+			wantDefault = DefaultChannelsPerMember
+		} else if d, ok := roomDefaults[l]; ok {
+			wantDefault = d
+		}
 		for _, tt := range []struct {
 			name   string
 			stored any // nil: no row
 			want   int
 		}{
-			{"absent", nil, ceiling},
+			{"absent", nil, int(min(wantDefault, ceiling))},
 			{"0 is none allowed", int64(0), 0},
 			{"1", int64(1), 1},
 			{"the default", int64(ceiling), ceiling},
@@ -131,12 +232,6 @@ func TestLimitZeroAndAbsent(t *testing.T) {
 				for _, v := range block {
 					if v.Limit != l {
 						continue
-					}
-					// A limit's default is its ceiling, but for the lifetime
-					// channel cap, whose default is its own (#3157).
-					wantDefault := int64(ceiling)
-					if l == schema.LimitChannelsPerMember {
-						wantDefault = DefaultChannelsPerMember
 					}
 					if !isN(v.Effective, int64(tt.want)) || !isN(v.Default, wantDefault) || !isN(v.Ceiling, ceiling) {
 						t.Errorf("block entry %+v, want effective %d, default %d and ceiling %d", v, tt.want, wantDefault, ceiling)
@@ -322,6 +417,9 @@ func TestLimitsMigrationStoresNothing(t *testing.T) {
 	want := map[schema.PermissionLimit]int64{
 		schema.LimitMemberLinkAllowance: 5, schema.LimitMemberLinksPerHour: 20, schema.LimitChannelsPerDay: 10,
 		schema.LimitChannelsPerMember: 10,
+	}
+	for l, def := range roomDefaults {
+		want[l] = def
 	}
 	if len(block) != len(want) {
 		t.Fatalf("block = %+v", block)

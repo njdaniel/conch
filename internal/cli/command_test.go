@@ -1361,8 +1361,8 @@ func TestVoiceStatusSnapshot(t *testing.T) {
 			if asked != tt.wantWhoami {
 				t.Errorf("whoami requested = %v, want %v (requests %v)", asked, tt.wantWhoami, fake.seen())
 			}
-			if n := len(fake.seen()); n > 2 {
-				t.Errorf("%d requests, want at most the snapshot and one name lookup: %v", n, fake.seen())
+			if n := len(fake.seen()); n > 3 {
+				t.Errorf("%d requests, want at most the snapshot, one name lookup and one member list: %v", n, fake.seen())
 			}
 			if strings.ContainsRune(stdout, 0x1b) {
 				t.Error("stdout contains an escape code")
@@ -1626,7 +1626,7 @@ func TestVoicePresenceScopedRoomAddsAField(t *testing.T) {
 		{Audience: &schema.Audience{Kind: "future kind"}, Participants: []schema.VoiceParticipantV2{person(8, false)}},
 	}}
 	var out strings.Builder
-	if err := writeVoicePresence(&out, "general", doc, map[int64]string{3: "nick"}); err != nil {
+	if err := writeVoicePresence(&out, "general", doc, map[int64]string{3: "nick"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := "3 nick talking 2026-10-09T08:30:00Z\n" +

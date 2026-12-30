@@ -81,6 +81,9 @@ class FakeSupervisor implements VoiceSupervisor {
     this.calls.push(`talk:${mode}`);
     return Promise.resolve(this.ack);
   }
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    this.calls.push(`volumes:${JSON.stringify([...volumes])}`);
+  }
 }
 
 function helper(over: Partial<Extract<VoiceState, { status: 'running' }>['helper']> = {}): Extract<VoiceState, { status: 'running' }>['helper'] {
@@ -796,6 +799,18 @@ describe('retry', () => {
 });
 
 describe('teardown and the generation fence', () => {
+  it('drops the volumes of the person who goes only once nothing plays (issue #3576)', async () => {
+    const volumes = new Map([[7, 0]]);
+    svc.setVolumes(volumes);
+    await join();
+    await svc.leave();
+    // A leave is not a change of person: the next join has them.
+    expect(fake.calls).toEqual(['volumes:[[7,0]]', 'stop']);
+    await svc.teardown();
+    expect(fake.calls).toEqual(['volumes:[[7,0]]', 'stop', 'stop', 'volumes:[]']);
+    expect(logs.join('\n')).not.toMatch(/volume/);
+  });
+
   it('leaves and stops, and resolves within the kill bound with a hung supervisor', async () => {
     vi.useFakeTimers();
     await join();

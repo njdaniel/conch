@@ -45,6 +45,7 @@ export const VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES = 512;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES = 64;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_APPS = 16;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES = 24;
+export const VOICE_CONTROL_MAX_VOLUMES_PER_LINE = 64;
 export const VOICE_CONTROL_MAX_RETRY_IN_MS = 600000;
 export const VOICE_CONTROL_V4_MIN_LEVEL_DB = -96;
 export const VOICE_CONTROL_V4_MAX_LOSS_BASIS_POINTS = 10000;
@@ -637,6 +638,32 @@ export interface ListChannelBansResponseV1 {
 
 export const listChannelBansResponseV1 = object<ListChannelBansResponseV1>({
   bans: array(channelBanV1),
+});
+
+// schema.ChannelVoiceMuteV1
+export interface ChannelVoiceMuteV1 {
+  principal_id: number;
+  name: string;
+  created_by?: number;
+  created_at: string;
+}
+
+export const channelVoiceMuteV1 = object<ChannelVoiceMuteV1>({
+  principal_id: int,
+  name: str,
+  created_by: optional(int),
+  created_at: timestamp,
+});
+
+// schema.ListChannelVoiceMutesResponseV1
+export interface ListChannelVoiceMutesResponseV1 {
+  mutes: ChannelVoiceMuteV1[];
+  next_after?: number;
+}
+
+export const listChannelVoiceMutesResponseV1 = object<ListChannelVoiceMutesResponseV1>({
+  mutes: array(channelVoiceMuteV1),
+  next_after: optional(int),
 });
 
 // schema.Payload
@@ -1721,6 +1748,7 @@ export interface VoiceParticipantV3 {
   camera?: boolean;
   muted?: boolean;
   deafened?: boolean;
+  server_muted?: boolean;
 }
 
 export const voiceParticipantV3 = object<VoiceParticipantV3>({
@@ -1735,6 +1763,7 @@ export const voiceParticipantV3 = object<VoiceParticipantV3>({
   camera: optional(bool),
   muted: optional(bool),
   deafened: optional(bool),
+  server_muted: optional(bool),
 });
 
 // schema.VoicePresenceRoomV3
@@ -3494,6 +3523,41 @@ export const voiceControlStateV5 = object<VoiceControlStateV5>({
   share_audio_selection: optional(voiceControlShareAudioSelectionV5),
   share_audio_app: optional(str),
   share_audio_apps: optional(array(str)),
+});
+
+// schema.VoiceControlVolumeV6
+export interface VoiceControlVolumeV6 {
+  principal_id: number;
+  volume_percent: number;
+}
+
+export const voiceControlVolumeV6 = object<VoiceControlVolumeV6>({
+  principal_id: int,
+  volume_percent: int,
+});
+
+// schema.VoiceControlCommandKindV6
+export type VoiceControlCommandKindV6 = 'set_volumes';
+
+export const voiceControlCommandKindV6 = vocab<VoiceControlCommandKindV6>({ set_volumes: true });
+
+// schema.VoiceControlSetVolumesV6
+export const voiceControlSetVolumesV6Schema = 'conch.voice_control.v6';
+
+export interface VoiceControlSetVolumesV6 {
+  schema: typeof voiceControlSetVolumesV6Schema;
+  kind: VoiceControlCommandKindV6;
+  id: number;
+  volumes: VoiceControlVolumeV6[];
+  more: boolean;
+}
+
+export const voiceControlSetVolumesV6 = object<VoiceControlSetVolumesV6>({
+  schema: vocab<typeof voiceControlSetVolumesV6Schema>({ [voiceControlSetVolumesV6Schema]: true }),
+  kind: voiceControlCommandKindV6,
+  id: int,
+  volumes: array(voiceControlVolumeV6),
+  more: bool,
 });
 
 // schema.VoiceControlPipeKind

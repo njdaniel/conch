@@ -1,0 +1,497 @@
+{
+  "description": "Conformance cases for conch.voice_control.v6 (issue #3576): set_volumes. TestVoiceControlV6IsV5 also runs every v5 case through the v6 readers.",
+  "cases": [
+    {
+      "name": "set_volumes silences one person",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes of several people",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0},{\"principal_id\":8,\"volume_percent\":1},{\"principal_id\":9,\"volume_percent\":99},{\"principal_id\":10,\"volume_percent\":100}],\"more\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes of nobody",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[],\"more\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes with more to come",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":true}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes of nobody with more to come",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[],\"more\":true}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes of the longest list",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":9007199254740991,\"volume_percent\":100},{\"principal_id\":9007199254740990,\"volume_percent\":100},{\"principal_id\":9007199254740989,\"volume_percent\":100},{\"principal_id\":9007199254740988,\"volume_percent\":100},{\"principal_id\":9007199254740987,\"volume_percent\":100},{\"principal_id\":9007199254740986,\"volume_percent\":100},{\"principal_id\":9007199254740985,\"volume_percent\":100},{\"principal_id\":9007199254740984,\"volume_percent\":100},{\"principal_id\":9007199254740983,\"volume_percent\":100},{\"principal_id\":9007199254740982,\"volume_percent\":100},{\"principal_id\":9007199254740981,\"volume_percent\":100},{\"principal_id\":9007199254740980,\"volume_percent\":100},{\"principal_id\":9007199254740979,\"volume_percent\":100},{\"principal_id\":9007199254740978,\"volume_percent\":100},{\"principal_id\":9007199254740977,\"volume_percent\":100},{\"principal_id\":9007199254740976,\"volume_percent\":100},{\"principal_id\":9007199254740975,\"volume_percent\":100},{\"principal_id\":9007199254740974,\"volume_percent\":100},{\"principal_id\":9007199254740973,\"volume_percent\":100},{\"principal_id\":9007199254740972,\"volume_percent\":100},{\"principal_id\":9007199254740971,\"volume_percent\":100},{\"principal_id\":9007199254740970,\"volume_percent\":100},{\"principal_id\":9007199254740969,\"volume_percent\":100},{\"principal_id\":9007199254740968,\"volume_percent\":100},{\"principal_id\":9007199254740967,\"volume_percent\":100},{\"principal_id\":9007199254740966,\"volume_percent\":100},{\"principal_id\":9007199254740965,\"volume_percent\":100},{\"principal_id\":9007199254740964,\"volume_percent\":100},{\"principal_id\":9007199254740963,\"volume_percent\":100},{\"principal_id\":9007199254740962,\"volume_percent\":100},{\"principal_id\":9007199254740961,\"volume_percent\":100},{\"principal_id\":9007199254740960,\"volume_percent\":100},{\"principal_id\":9007199254740959,\"volume_percent\":100},{\"principal_id\":9007199254740958,\"volume_percent\":100},{\"principal_id\":9007199254740957,\"volume_percent\":100},{\"principal_id\":9007199254740956,\"volume_percent\":100},{\"principal_id\":9007199254740955,\"volume_percent\":100},{\"principal_id\":9007199254740954,\"volume_percent\":100},{\"principal_id\":9007199254740953,\"volume_percent\":100},{\"principal_id\":9007199254740952,\"volume_percent\":100},{\"principal_id\":9007199254740951,\"volume_percent\":100},{\"principal_id\":9007199254740950,\"volume_percent\":100},{\"principal_id\":9007199254740949,\"volume_percent\":100},{\"principal_id\":9007199254740948,\"volume_percent\":100},{\"principal_id\":9007199254740947,\"volume_percent\":100},{\"principal_id\":9007199254740946,\"volume_percent\":100},{\"principal_id\":9007199254740945,\"volume_percent\":100},{\"principal_id\":9007199254740944,\"volume_percent\":100},{\"principal_id\":9007199254740943,\"volume_percent\":100},{\"principal_id\":9007199254740942,\"volume_percent\":100},{\"principal_id\":9007199254740941,\"volume_percent\":100},{\"principal_id\":9007199254740940,\"volume_percent\":100},{\"principal_id\":9007199254740939,\"volume_percent\":100},{\"principal_id\":9007199254740938,\"volume_percent\":100},{\"principal_id\":9007199254740937,\"volume_percent\":100},{\"principal_id\":9007199254740936,\"volume_percent\":100},{\"principal_id\":9007199254740935,\"volume_percent\":100},{\"principal_id\":9007199254740934,\"volume_percent\":100},{\"principal_id\":9007199254740933,\"volume_percent\":100},{\"principal_id\":9007199254740932,\"volume_percent\":100},{\"principal_id\":9007199254740931,\"volume_percent\":100},{\"principal_id\":9007199254740930,\"volume_percent\":100},{\"principal_id\":9007199254740929,\"volume_percent\":100},{\"principal_id\":9007199254740928,\"volume_percent\":100}],\"more\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes of one person too many",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":1,\"volume_percent\":100},{\"principal_id\":2,\"volume_percent\":100},{\"principal_id\":3,\"volume_percent\":100},{\"principal_id\":4,\"volume_percent\":100},{\"principal_id\":5,\"volume_percent\":100},{\"principal_id\":6,\"volume_percent\":100},{\"principal_id\":7,\"volume_percent\":100},{\"principal_id\":8,\"volume_percent\":100},{\"principal_id\":9,\"volume_percent\":100},{\"principal_id\":10,\"volume_percent\":100},{\"principal_id\":11,\"volume_percent\":100},{\"principal_id\":12,\"volume_percent\":100},{\"principal_id\":13,\"volume_percent\":100},{\"principal_id\":14,\"volume_percent\":100},{\"principal_id\":15,\"volume_percent\":100},{\"principal_id\":16,\"volume_percent\":100},{\"principal_id\":17,\"volume_percent\":100},{\"principal_id\":18,\"volume_percent\":100},{\"principal_id\":19,\"volume_percent\":100},{\"principal_id\":20,\"volume_percent\":100},{\"principal_id\":21,\"volume_percent\":100},{\"principal_id\":22,\"volume_percent\":100},{\"principal_id\":23,\"volume_percent\":100},{\"principal_id\":24,\"volume_percent\":100},{\"principal_id\":25,\"volume_percent\":100},{\"principal_id\":26,\"volume_percent\":100},{\"principal_id\":27,\"volume_percent\":100},{\"principal_id\":28,\"volume_percent\":100},{\"principal_id\":29,\"volume_percent\":100},{\"principal_id\":30,\"volume_percent\":100},{\"principal_id\":31,\"volume_percent\":100},{\"principal_id\":32,\"volume_percent\":100},{\"principal_id\":33,\"volume_percent\":100},{\"principal_id\":34,\"volume_percent\":100},{\"principal_id\":35,\"volume_percent\":100},{\"principal_id\":36,\"volume_percent\":100},{\"principal_id\":37,\"volume_percent\":100},{\"principal_id\":38,\"volume_percent\":100},{\"principal_id\":39,\"volume_percent\":100},{\"principal_id\":40,\"volume_percent\":100},{\"principal_id\":41,\"volume_percent\":100},{\"principal_id\":42,\"volume_percent\":100},{\"principal_id\":43,\"volume_percent\":100},{\"principal_id\":44,\"volume_percent\":100},{\"principal_id\":45,\"volume_percent\":100},{\"principal_id\":46,\"volume_percent\":100},{\"principal_id\":47,\"volume_percent\":100},{\"principal_id\":48,\"volume_percent\":100},{\"principal_id\":49,\"volume_percent\":100},{\"principal_id\":50,\"volume_percent\":100},{\"principal_id\":51,\"volume_percent\":100},{\"principal_id\":52,\"volume_percent\":100},{\"principal_id\":53,\"volume_percent\":100},{\"principal_id\":54,\"volume_percent\":100},{\"principal_id\":55,\"volume_percent\":100},{\"principal_id\":56,\"volume_percent\":100},{\"principal_id\":57,\"volume_percent\":100},{\"principal_id\":58,\"volume_percent\":100},{\"principal_id\":59,\"volume_percent\":100},{\"principal_id\":60,\"volume_percent\":100},{\"principal_id\":61,\"volume_percent\":100},{\"principal_id\":62,\"volume_percent\":100},{\"principal_id\":63,\"volume_percent\":100},{\"principal_id\":64,\"volume_percent\":100},{\"principal_id\":65,\"volume_percent\":100}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of the last principal id",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":9007199254740991,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes past the last principal id",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":9007199254740992,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of principal 0",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":0,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of a negative principal",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":-7,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of a principal in words",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":\"7\",\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of a principal as the room names it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":\"p7\",\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of half a principal",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7.5,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of a principal with an exponent",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7e0,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of a principal too large for any integer",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":99999999999999999999,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of a null principal",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":null,\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes of no principal",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"volume_percent\":50}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes under 0",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":-1}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes over 100",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":101}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes to a fraction",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0.5}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes to a whole number written with a point",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":50.0}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes to minus zero",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":-0}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes to a word",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":\"50\"}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes to true",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":true}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes to null",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":null}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with no volume",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes naming a person twice",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0},{\"principal_id\":7,\"volume_percent\":100}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with one good entry and one bad",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0},{\"principal_id\":8,\"volume_percent\":101}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with a field given twice in an entry",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0,\"volume_percent\":100}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with a field not declared in an entry",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0,\"later\":[1]}],\"more\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes with a field not declared",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":false,\"later\":{\"a\":1}}",
+      "want": {
+        "result": "accept",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "set_volumes entries that are numbers",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[7],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes entries that are lists",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[[7,0]],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes entries that are null",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[null],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes as an object",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":{\"7\":0},\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with null volumes",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":null,\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with no volumes",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with no more",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with a null more",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":null}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with more as a number",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":0}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 2
+      }
+    },
+    {
+      "name": "set_volumes with no id",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "set_volumes with id 0",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":0,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "set_volumes with a field given twice",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":false,\"more\":true}",
+      "want": {
+        "result": "refuse",
+        "code": "malformed"
+      }
+    },
+    {
+      "name": "set_volumes in v5",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_volumes\",\"id\":2,\"volumes\":[{\"principal_id\":7,\"volume_percent\":0}],\"more\":false}",
+      "want": {
+        "result": "refuse",
+        "code": "unknown_schema"
+      }
+    },
+    {
+      "name": "a carried command",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_mute\",\"id\":3,\"muted\":true}",
+      "want": {
+        "result": "accept",
+        "kind": "set_mute"
+      }
+    },
+    {
+      "name": "a carried v5 command",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"scope\":\"application\",\"application_name\":\"Conch\",\"app\":\"Firefox\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "an unknown command",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volume\",\"id\":4}",
+      "want": {
+        "result": "refuse",
+        "code": "unknown_kind",
+        "id": 4
+      }
+    },
+    {
+      "name": "set_volumes is no event",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"set_volumes\",\"seq\":4,\"volumes\":[],\"more\":false}",
+      "want": {
+        "result": "skip",
+        "kind": "set_volumes"
+      }
+    },
+    {
+      "name": "a carried ack",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"ack\",\"seq\":3,\"id\":2,\"ok\":true}",
+      "want": {
+        "result": "accept",
+        "kind": "ack"
+      }
+    },
+    {
+      "name": "a hello in v6",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v6\",\"kind\":\"hello\",\"seq\":1,\"versions\":[\"conch.voice_control.v6\"],\"helper_version\":\"0.6.0\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    }
+  ]
+}

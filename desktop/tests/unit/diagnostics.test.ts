@@ -279,6 +279,7 @@ const fixedVocabulary = [
   'voice: helper 3 speaks conch.voice_control.v3',
   'voice: helper 3 speaks conch.voice_control.v4',
   'voice: helper 1 speaks conch.voice_control.v5',
+  'voice: helper 1 speaks conch.voice_control.v6',
   'voice: unavailable: runtime-dir-not-absolute',
   'voice: unavailable: socket-path-too-long',
   'voice: unavailable: profile-id-invalid',

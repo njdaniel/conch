@@ -769,9 +769,9 @@ describe('v3 commands', () => {
 describe('v3 negotiation', () => {
   const hello = readFixture<VoiceControlHelloV1>('voice-control-v3/event-hello-v1-v2-and-v3.json');
 
-  it('offers v5 and v3 first with the share-sound switch on', () => {
+  it('offers v6, v5 and v3 first with the share-sound switch on', () => {
     expect(OWNER_VERSIONS).toEqual([SCHEMA_V2, SCHEMA_V1]);
-    expect(OWNER_VERSIONS_SHARE_AUDIO).toEqual(['conch.voice_control.v5', SCHEMA_V3, SCHEMA_V2, SCHEMA_V1]);
+    expect(OWNER_VERSIONS_SHARE_AUDIO).toEqual(['conch.voice_control.v6', 'conch.voice_control.v5', SCHEMA_V3, SCHEMA_V2, SCHEMA_V1]);
   });
 
   it('a v3 helper is spoken to in v3 with the switch on, and in v2 (silent) with it off', () => {

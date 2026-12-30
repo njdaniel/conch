@@ -42,10 +42,9 @@ import (
 //     POST /v1/channels/{channel}/voice/camera, whose route asks it. Until
 //     then an owner may turn the cell on, and it grants nothing.
 //   - Row 13 (create_temporary_rooms) joined with Permissions V2 B3a
-//     (#3230), enforced vacuously in the same way: nothing reads it until
-//     POST /v1/channels/{channel}/temporary-rooms (D-B3-3) exists, whose
-//     route asks it. Until then the cell can be turned on and grants
-//     nothing.
+//     (#3230). POST /v1/channels/{lobby}/temporary-rooms (#3234) asks it in
+//     its transaction (store.CreateTemporaryRoom), while the server makes no
+//     room for anyone yet (temporaryRoomCreationReady).
 //
 // TestEnforcedPermissionsAreHonest fails when a permission is listed here
 // while one of its gates still reads only the role or the brake.
@@ -265,19 +264,6 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, schema.ErrorCodePermissionsConflict,
 			fmt.Sprintf("this server does not enforce %s yet", perm))
 		return
-	}
-
-	// The temporary-room limits are named and valid in the schema (B3b,
-	// #3231) but the store reads only schema.PermissionLimits, so a write of
-	// one would answer 200 and change nothing. Refuse it, before the dry run
-	// and the write, so a mixed request writes nothing either. B3c
-	// (#3232/#3233) appends the limits to PermissionLimits and removes this.
-	for _, c := range req.Limits {
-		if !slices.Contains(schema.PermissionLimits, c.Limit) {
-			writeError(w, http.StatusConflict, schema.ErrorCodePermissionsConflict,
-				fmt.Sprintf("this server does not enforce %s yet", c.Limit))
-			return
-		}
 	}
 
 	if dry {

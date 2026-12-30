@@ -622,9 +622,14 @@ func (s *Server) handleDeleteChannelMember(w http.ResponseWriter, r *http.Reques
 // writeMemberError maps a store error from a membership write to a response.
 // It reports whether it wrote one.
 func (s *Server) writeMemberError(w http.ResponseWriter, r *http.Request, err error) bool {
+	var room *store.TemporaryRoomError
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &room):
+		// can_decide or manages in a temporary room (issue #3234): said after
+		// the actor's standing is known.
+		writeTemporaryRoomError(w, room)
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
 	case errors.Is(err, store.ErrOwnerProtected), errors.Is(err, store.ErrManagerRefused):

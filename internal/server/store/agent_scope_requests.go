@@ -293,6 +293,9 @@ func setAgentScopeChannelTx(ctx context.Context, tx execer, actor string, actorI
 		if archived.Valid {
 			return conflict("the agent-scope approval channel cannot be an archived channel")
 		}
+		if err := refuseRoomApprovalChannelTx(ctx, tx, next); err != nil {
+			return err
+		}
 		if err := decidersHoldManageMembersTx(ctx, tx, next); err != nil {
 			return err
 		}
@@ -823,10 +826,10 @@ type AgentScopeApplyResult struct {
 //     option, still holds manage_members (ErrAgentScopeAuthorityLost);
 //   - the agent is enabled, its sponsor is the one the request was raised
 //     under and may sponsor now, the manifest is the one the request was
-//     computed against, and every element it adds is within the sponsor's
-//     ceiling now. If any of these fails the request is voided, with its
-//     reason, and committed so; nothing applies and the answer is
-//     *AgentScopeRequestVoidedError.
+//     computed against, the request adds no voice grant (issue #3543), and
+//     every element it adds is within the sponsor's ceiling now. If any of
+//     these fails the request is voided, with its reason, and committed so;
+//     nothing applies and the answer is *AgentScopeRequestVoidedError.
 //
 // Then it writes the stored manifest, never client input, as the writer's
 // (the trail's manifest_replaced names the writer), marks the row applied
@@ -925,6 +928,13 @@ func (s *Store) ApplyAgentScopeRequest(ctx context.Context, actor string, caller
 		}
 		if base != r.base {
 			return void(schema.AgentScopeVoidStale)
+		}
+		// A voice grant is never given through a request, whoever sponsors
+		// the agent, approved it or applies it (issue #3543): the write's
+		// rule (checkVoiceGrantTx) refuses one before it could be held. A
+		// request stored by a version without that rule ends here, whole.
+		if len(addedVoiceGrants(prev, req)) > 0 {
+			return void(schema.AgentScopeVoidOverCeiling)
 		}
 		sp, err := agentCeilingSponsorTx(ctx, tx, r.agentID)
 		if err != nil {

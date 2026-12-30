@@ -704,6 +704,12 @@ func TestRenameChannelKeepsEverythingByID(t *testing.T) {
 		if !strings.Contains(exp.path, "/channels/general/") && !strings.Contains(exp.path, "channel=general") {
 			continue
 		}
+		if pattern == "POST /v1/channels/{lobby}/temporary-rooms" {
+			// It makes no room in this version, whatever the channel: it is
+			// refused before the lookup (TestCreateTemporaryRoomRoute covers
+			// the lookup, by name).
+			continue
+		}
 		if pattern == "GET /v2/channels/{channel}/messages/{message_id}/context" {
 			// A server bot's only: any other caller is refused before the
 			// channel is looked up (TestBotContextRoute covers a bot's).
