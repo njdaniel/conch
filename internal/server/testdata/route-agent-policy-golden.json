@@ -2319,6 +2319,32 @@
       "status": 200
     }
   },
+  "GET /v1/temporary-rooms/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    }
+  },
   "GET /v1/translation/preferences": {
     "agent_no_manifest": {
       "status": 404,
@@ -5489,6 +5515,32 @@
       "message": "operator role required",
       "denied": [
         "PUT /v1/reports/{id} forbidden"
+      ]
+    }
+  },
+  "PUT /v1/temporary-rooms/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/temporary-rooms/settings forbidden"
       ]
     }
   },

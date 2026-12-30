@@ -208,4 +208,18 @@ describe("useOccupantNames", () => {
     expect(fake.reads).toEqual([]);
     expect(result.current.get(9)).toBe("the operator");
   });
+
+  // Issue #3245: the list marks agents, from the record's kind.
+  it("says who is an agent, from a read and from the page's people", async () => {
+    const { result } = hook({
+      occupancy: voices({ 2: [2, 3, 8] }),
+      people: new Map([[8, { name: "helper", kind: "agent" }]]),
+    });
+    await flush();
+    await answer(0, {
+      ok: true,
+      value: [member(2, "bob"), { ...member(3, "bot"), kind: "agent" }],
+    });
+    expect([...(result.current.agents ?? [])].sort()).toEqual([3, 8]);
+  });
 });

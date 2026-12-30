@@ -1437,6 +1437,12 @@ func (e *eventsStream) sendRef(ctx context.Context, ref eventRef) bool {
 			ArchivedAt: archivedAtWire(ch),
 			Topic:      ch.Topic,
 			Posting:    ch.Posting,
+
+			Temporary:          ch.Temporary,
+			LobbyID:            ch.LobbyID,
+			RoomOwnerID:        ch.RoomOwnerID,
+			Capacity:           ch.Capacity,
+			TemporaryRoomLobby: ch.TemporaryRoomLobby,
 		})
 	}
 	return true

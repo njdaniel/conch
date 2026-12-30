@@ -236,12 +236,24 @@ func TestChannelCapInTheBlock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			v := block[len(block)-1]
+			v := channelCapEntry(t, block)
 			if v.Limit != schema.LimitChannelsPerMember || v.Value != nil || !samePtr(v.Default, tt.def) || !samePtr(v.Effective, tt.eff) || !samePtr(v.Ceiling, tt.ceil) {
 				t.Errorf("entry %s, want default %s, effective %s, ceiling %s", fmtLimit(v), fmtPtr(tt.def), fmtPtr(tt.eff), fmtPtr(tt.ceil))
 			}
 		})
 	}
+}
+
+// channelCapEntry is the block's entry for the lifetime channel cap.
+func channelCapEntry(t *testing.T, block []schema.PermissionLimitV1) schema.PermissionLimitV1 {
+	t.Helper()
+	for _, v := range block {
+		if v.Limit == schema.LimitChannelsPerMember {
+			return v
+		}
+	}
+	t.Fatalf("the block has no channels_per_member: %+v", block)
+	return schema.PermissionLimitV1{}
 }
 
 // A "no cap" record that cannot be read refuses the creation, and the block
@@ -258,7 +270,7 @@ func TestChannelCapRecordUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := block[len(block)-1]; !isN(v.Effective, 0) || !isN(v.Default, DefaultChannelsPerMember) {
+	if v := channelCapEntry(t, block); !isN(v.Effective, 0) || !isN(v.Default, DefaultChannelsPerMember) {
 		t.Errorf("entry %s, want effective 0 and the compiled default", fmtLimit(v))
 	}
 }
@@ -306,6 +318,16 @@ func TestChannelCapMigration(t *testing.T) {
 		// record table, at its version.
 		for _, stmt := range []string{
 			`DELETE FROM permission_limits`,
+			`DROP TABLE temporary_room_creations`,                    // migration 94 (issue #3233)
+			`DROP TABLE temporary_room_settings`,                     // migration 94
+			`ALTER TABLE channels DROP COLUMN temporary`,             // migration 94
+			`ALTER TABLE channels DROP COLUMN lobby_id`,              // migration 94
+			`ALTER TABLE channels DROP COLUMN room_owner_id`,         // migration 94
+			`ALTER TABLE channels DROP COLUMN capacity`,              // migration 94
+			`ALTER TABLE channels DROP COLUMN temporary_room_lobby`,  // migration 94
+			`ALTER TABLE channels DROP COLUMN room_name_pattern`,     // migration 94
+			`ALTER TABLE channels DROP COLUMN room_default_capacity`, // migration 94
+			`ALTER TABLE channels DROP COLUMN room_default_access`,   // migration 94
 			// And migration 93 (#3415).
 			`ALTER TABLE credentials DROP COLUMN made_with`,
 			`ALTER TABLE hooks DROP COLUMN made_with`,

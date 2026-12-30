@@ -312,7 +312,7 @@ describe('the permission history', () => {
     });
     fireEvent.change(within(region).getByRole('combobox'), { target: { value: 'temporary_rooms' } });
     expect(await within(region).findByText('Nothing recorded here yet.')).toBeDefined();
-    expect(within(region).getByText('Changes to temporary rooms. This server records none yet.')).toBeDefined();
+    expect(within(region).getByText('Changes to temporary rooms and their settings.')).toBeDefined();
     expect(new Set(calls.filter((c) => isHistoryRead(c)).map((c) => c.query.get('category')))).toEqual(
       new Set(['all', 'permissions', 'brakes', 'member_links', 'agents', 'operator_standing', 'temporary_rooms']),
     );

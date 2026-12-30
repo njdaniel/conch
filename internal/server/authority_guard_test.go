@@ -79,9 +79,9 @@ func TestEveryPermissionIsChecked(t *testing.T) {
 // #981 (member channel creation), row 4 with I4 (#983), row 5 with A4
 // (#1016), rows 10 and 11 with A3b (#1015), and row 12, use_camera, with the
 // camera routes (C4, #1241). Row 13, create_temporary_rooms (B3a, #3230),
-// waits for the temporary-room route of D-B3-3 (B3d onward, #3233).
+// waits for the temporary-room route of D-B3-3 (B3e, #3234).
 var notYetGated = map[schema.Permission]string{
-	schema.PermCreateTemporaryRooms: "#3233: POST /v1/channels/{channel}/temporary-rooms (D-B3-3)",
+	schema.PermCreateTemporaryRooms: "#3234: POST /v1/channels/{channel}/temporary-rooms (D-B3-3)",
 }
 
 // permissionConsts names each schema.Permission constant, so the scan can

@@ -227,7 +227,8 @@ func TestAdminPrincipalVoice(t *testing.T) {
 		{name: "off", args: []string{"principal", "voice", "2", "off"}, wantStdout: "voice is now off for 2\n"},
 		{name: "off again", args: []string{"principal", "voice", "2", "off"}, wantStdout: "voice was already off for 2; nothing changed\n"},
 		{name: "on", args: []string{"principal", "voice", "2", "on"}, wantStdout: "voice is now on for 2\n"},
-		{name: "an agent", args: []string{"principal", "voice", "3", "on"}, wantCode: schema.ErrorCodeNotAPerson, wantLine: "agents do not use voice"},
+		{name: "an agent off", args: []string{"principal", "voice", "3", "off"}, wantStdout: "voice is now off for 3\n"},
+		{name: "an agent on", args: []string{"principal", "voice", "3", "on"}, wantStdout: "voice is now on for 3\n"},
 		{name: "nobody", args: []string{"principal", "voice", "99", "on"}, wantCode: "principal_not_found", wantLine: "no such person"},
 	}
 	for _, st := range steps {
@@ -322,6 +323,9 @@ func TestCommunityCommandsRefusals(t *testing.T) {
 		{"channel settings", []string{"admin", "channel", "settings", "general", "--private"}, operatorOnly},
 		{"channel settings --archive", []string{"admin", "channel", "settings", "general", "--archive"}, operatorOnly},
 		{"channel settings --restore", []string{"admin", "channel", "settings", "general", "--restore"}, operatorOnly},
+		{"channel settings --lobby", []string{"admin", "channel", "settings", "general", "--lobby", "on"}, operatorOnly},
+		{"temporary-rooms settings", []string{"admin", "temporary-rooms", "settings"}, operatorOnly},
+		{"temporary-rooms settings --enable", []string{"admin", "temporary-rooms", "settings", "--enable"}, operatorOnly},
 		{"principal voice", []string{"admin", "principal", "voice", "9", "off"}, voiceForbidden},
 		{"directory members", []string{"admin", "directory", "members"}, communityOnly},
 		{"invite create", []string{"admin", "invite", "create"}, neutral},
@@ -394,6 +398,8 @@ func TestCommunityCommandsNamedConflicts(t *testing.T) {
 		{"leave, last member", []string{"channels", "leave", "general"}, 409, schema.ErrorCodeChannelLastMember, "you are the last member of this private channel"},
 		{"settings conflict", []string{"admin", "channel", "settings", "general", "--private"}, 409, schema.ErrorCodeChannelSettingsConflict, "a default channel must be public"},
 		{"archive, a default channel", []string{"admin", "channel", "settings", "general", "--archive"}, 409, schema.ErrorCodeChannelArchiveDefault, "a default channel cannot be archived"},
+		{"lobby, not allowed", []string{"admin", "channel", "settings", "general", "--lobby", "on"}, 409, schema.ErrorCodeTemporaryRoomNotAllowed, "only a public channel that is not archived"},
+		{"lobby, over the capacity limit", []string{"admin", "channel", "settings", "general", "--lobby", "on", "--room-capacity", "99"}, 409, schema.ErrorCodeTemporaryRoomQuota, "over the temporary_room_max_capacity limit"},
 		{"voice for an agent", []string{"admin", "principal", "voice", "9", "on"}, 409, schema.ErrorCodeNotAPerson, "agents do not use voice"},
 		{"landing channel beyond the maker", []string{"admin", "invite", "create", "--landing-channel", "general"}, 403, schema.ErrorCodeInviteGrantExceedsInviter, "that link would give more than you have"},
 		{"retired invite", []string{"admin", "invite", "create"}, 409, schema.ErrorCodeInviteKindRetired, "per-channel invites are retired"},
