@@ -52,6 +52,7 @@ var agentVoiceHooks = map[string]string{ // #nosec G101 -- names of functions, n
 	// The channel.
 	"removeChannelMemberTx": "+handleDeleteChannelMember handleLeaveChannel serveChannelBan",
 	"BanChannelMember":      "+serveChannelBan",
+	"CreateTemporaryRoom":   "- the room is made in the same transaction: nobody is in it",
 
 	// The manifest, written directly or by the apply of a scope request.
 	"writeManifestTx": "+afterManifestWrite",
