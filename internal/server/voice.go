@@ -370,21 +370,26 @@ type voiceAudience struct {
 // within is what is left of a for a caller held to t: a itself for a person,
 // whose terms are the whole. For an agent it is its own connection with the
 // halves it was granted, labelled so, or a companion exactly as it was asked
-// for; errAgentVoiceNotGranted when t does not cover that.
+// for; errAgentVoiceNotGranted when t does not cover that, and
+// errVoiceShareNotAllowed when what is missing is share_screen, which a
+// companion's token to publish a screen needs of an agent.
 func (a voiceAudience) within(t voiceTerms) (voiceAudience, error) {
-	if t.listen && t.talk {
-		return a, nil
-	}
 	if a.companion != nil {
-		if (a.companion.CanSubscribe && !t.listen) || (a.companion.PublishScreen && !t.talk) {
+		switch {
+		case (a.companion.CanSubscribe && !t.listen) || (a.companion.PublishScreen && !t.talk):
 			return voiceAudience{}, errAgentVoiceNotGranted
+		case a.companion.PublishScreen && t.agent && !t.share:
+			return voiceAudience{}, errVoiceShareNotAllowed
 		}
 		return a, nil
 	}
+	if t.listen && t.talk {
+		return a, nil
+	}
 	a.canPublish = a.canPublish && t.talk
-	a.noSubscribe = !t.listen
+	a.noSubscribe = a.noSubscribe || !t.listen
 	switch {
-	case t.listen:
+	case !a.noSubscribe:
 		a.label = "channel:listen"
 	case a.canPublish:
 		a.label = "channel:talk_only"
@@ -392,6 +397,15 @@ func (a voiceAudience) within(t voiceTerms) (voiceAudience, error) {
 		return voiceAudience{}, errAgentVoiceNotGranted
 	}
 	return a, nil
+}
+
+// gives is what a token for a gives. A companion's names the screen from the
+// start, before any share is claimed.
+func (a voiceAudience) gives() store.VoiceGiven {
+	if a.companion != nil {
+		return store.VoiceGiven{Listen: a.companion.CanSubscribe, Talk: a.companion.PublishScreen, Share: a.companion.PublishScreen}
+	}
+	return store.VoiceGiven{Listen: !a.noSubscribe, Talk: a.canPublish}
 }
 
 // voiceIssue is what was issued, for the audit row: a label for each grant,
@@ -528,7 +542,7 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if !entitled {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, errVoiceNoLongerEntitled
 	}
-	if _, err := a.within(terms); err != nil {
+	if a, err = a.within(terms); err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
 	}
 	// The archived guard of a claim in flight (issue #844), before a holder
@@ -558,6 +572,11 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, fmt.Errorf("voice: record holder for channel %d: %w", ch.ID, err)
 	}
+	if p.Kind == store.PrincipalAgent {
+		// Before the caller is checked again below: something lost after
+		// that check finds what this token gives (issue #3243).
+		s.voice.given.add(room.ID, ch.ID, p.ID, a.gives())
+	}
 	issued := false
 	defer func() {
 		if !issued {
@@ -580,7 +599,8 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if !entitled {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, errVoiceNoLongerEntitled
 	}
-	// What is signed below is what the caller holds now.
+	// What is signed below is what the caller holds now, and held when the
+	// request began.
 	if a, err = a.within(terms); err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
 	}
@@ -600,6 +620,11 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if !live {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, true, nil
 	}
+	// What marks an agent's connection as one (issue #3244).
+	name, attributes, err := s.voiceMarks(ctx, p)
+	if err != nil {
+		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
+	}
 	// The reported expiry is taken before signing and cut to whole
 	// seconds, as the token's is, so it is never later than the token's.
 	at := time.Now()
@@ -614,6 +639,8 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 		NoSubscribe: a.noSubscribe,
 		Companion:   a.companion,
 		Metadata:    metadata,
+		Name:        name,
+		Attributes:  attributes,
 		Lifetime:    voiceTokenLifetime,
 	})
 	if err != nil {

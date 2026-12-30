@@ -113,7 +113,7 @@ func (s *Server) handleVoicePermission(w http.ResponseWriter, r *http.Request) {
 // bound by the brake (design §5) and stays; a failed read of the right fails
 // closed and removes them, and the next pass judges again.
 func (s *Server) voiceAfterVoiceOff(ctx context.Context, id int64) {
-	holds, err := s.store.Permitted(context.WithoutCancel(ctx), id, schema.PermUseVoice)
+	holds, err := s.mediaHeldBy(context.WithoutCancel(ctx), id, schema.PermUseVoice)
 	if err != nil {
 		slog.ErrorContext(ctx, "voice: read use_voice after switch-off failed; removing from voice", "principal", id, "error", err)
 	} else if holds {

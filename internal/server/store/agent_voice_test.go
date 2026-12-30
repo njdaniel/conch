@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -332,52 +331,5 @@ func TestAgentVoiceChannelsByMaker(t *testing.T) {
 		if !reflect.DeepEqual(ids, tt.want) {
 			t.Errorf("made by %d: channels = %v, want %v", tt.maker, ids, tt.want)
 		}
-	}
-}
-
-// TestInvalidHolderButAgents: an agent holding a session does not make the
-// room invalid by being one, and everything that ends a person's holding
-// ends an agent's. The rotation's own query still takes it for invalid
-// (#3243).
-func TestInvalidHolderButAgents(t *testing.T) {
-	ctx := context.Background()
-	for _, tt := range []struct {
-		name string
-		end  func(t *testing.T, f *scopeFixture, cred int64)
-		want bool
-	}{
-		{name: "an agent in good standing", end: func(*testing.T, *scopeFixture, int64) {}},
-		{name: "its credential revoked", want: true, end: func(t *testing.T, f *scopeFixture, cred int64) {
-			mustDo(t, f.s.RevokeCredential(ctx, "system", cred))
-		}},
-		{name: "removed from the channel", want: true, end: func(t *testing.T, f *scopeFixture, _ int64) {
-			_, err := f.s.RemoveChannelMember(ctx, "system", f.c.ID, f.agent.ID)
-			mustDo(t, err)
-		}},
-		{name: "disabled", want: true, end: func(t *testing.T, f *scopeFixture, _ int64) {
-			_, err := f.s.DisablePrincipal(ctx, "system", f.agent.ID)
-			mustDo(t, err)
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newScopeFixture(t)
-			cred := f.voiceAgent(t, withVoiceJoin(voiceReq(f.c.ID, schema.ChannelPermissionVoiceListen)))
-			room, err := f.s.ChannelVoiceRoom(ctx, f.c.ID)
-			mustDo(t, err)
-			mustDo(t, f.s.RecordVoiceHolder(ctx, room.ID, f.agent.ID, cred))
-			tt.end(t, f, cred)
-			got, err := f.s.VoiceRoomHasInvalidHolderButAgents(ctx, room.ID, time.Now())
-			mustDo(t, err)
-			if got != tt.want {
-				t.Errorf("invalid = %v, want %v", got, tt.want)
-			}
-			if today, err := f.s.VoiceRoomHasInvalidHolder(ctx, room.ID, time.Now()); err != nil || !today {
-				t.Errorf("the rotation's query says %v, %v: if an agent is valid there now, #3243 has landed", today, err)
-			}
-		})
-	}
-	f := newScopeFixture(t)
-	if _, err := f.s.VoiceRoomHasInvalidHolderButAgents(ctx, 0, time.Now()); err == nil {
-		t.Error("room id 0 asked about every room")
 	}
 }

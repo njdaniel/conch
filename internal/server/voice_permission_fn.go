@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/njdaniel/conch/internal/server/livekit"
+	"github.com/njdaniel/conch/internal/server/store"
 )
 
 // publishInput is what a caller of setPublishPermission knows about the
@@ -92,6 +93,9 @@ func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Per
 // replaces a permission whole, so every grant, withdrawal and rollback is one
 // call to this, and a change to one term cannot take another's away.
 //
+// It sends the permission alone, so an agent keeps the name and the attributes
+// that mark it (issue #3244).
+//
 // The caller holds the room's claims (voiceRoomState.claims), which is what
 // serializes every write of one participant's permission. The camera term is
 // read here, at the moment of writing, from the person's current claims in r
@@ -122,6 +126,14 @@ func (p *voicePoller) setPublishPermission(ctx context.Context, r *voiceRoomStat
 	perm := publishPermission(role, in, camera)
 	if !terms.listen {
 		perm = perm.WithoutSubscribe()
+	}
+	if terms.agent {
+		// Before the write, so that a loss that comes after it finds it, also
+		// when the write fails: LiveKit may have done it all the same.
+		p.given.add(r.id, r.channelID, principalID, store.VoiceGiven{
+			Listen: terms.listen && (role == voiceRolePerson || in.canSubscribe), Talk: perm.CanPublish,
+			Share: perm.CanPublish && in.share, Camera: perm.CanPublish && camera && role == voiceRolePerson,
+		})
 	}
 	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), perm)
 }

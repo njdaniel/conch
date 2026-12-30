@@ -651,6 +651,19 @@ func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, 
 	return ev, err
 }
 
+// AppendAuditEventLate is AppendAuditEventAt for a row that could not be
+// written at at: sponsorID is who was the sponsor of the agent that is its
+// actor then, which may have changed since. 0 is unknown, and the sponsor is
+// read now. The caller must have read it from this store (AgentSponsor).
+func (s *Store) AppendAuditEventLate(ctx context.Context, actor, action, subject, detail string, at time.Time, sponsorID int64) (AuditEvent, error) {
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at, lateSponsor: sponsorID})
+		return err
+	})
+	return ev, err
+}
+
 // RecordAuditExport appends the audit row of an export (AuditExported) after
 // asking, in the write's own transaction, that the actor still holds
 // read_audit_log (G04): the route guard asked it before the export began, and

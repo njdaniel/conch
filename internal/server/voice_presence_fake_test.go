@@ -64,6 +64,9 @@ type fakeParticipant struct {
 	joinedMs int64
 	sid      string
 	metadata string
+	// marks is the name and the attributes LiveKit lists. nil is what
+	// conchd's token would have given it (scriptedLiveKit.marksOf).
+	marks *fakeMarks
 	// published and muted describe the microphone track.
 	published bool
 	muted     bool
@@ -96,6 +99,12 @@ type fakeParticipant struct {
 	// mismatched kinds of webcam-video §4.5. One whose source the
 	// permission no longer allows is unpublished, as LiveKit does.
 	tracks []fakeTrack
+}
+
+// fakeMarks is a participant's name and attributes.
+type fakeMarks struct {
+	name       string
+	attributes map[string]string
 }
 
 // fakeTrack is one published track the scripted LiveKit lists as it is
@@ -166,6 +175,9 @@ type scriptedLiveKit struct {
 	// onRemove runs while RemoveParticipant is being answered, before it takes
 	// effect: the moment a snapshot taken mid-removal would catch.
 	onRemove func(room, identity string)
+	// onDelete runs while DeleteRoom is being answered, before it takes
+	// effect: the moment a second loss would fall in a rotation (issue #3243).
+	onDelete func(room string)
 	// updateStatus is the status of UpdateParticipant; 0 means 200, or 404
 	// not_found when the identity is not in the room, as LiveKit answers.
 	updateStatus int
@@ -185,6 +197,9 @@ type scriptedLiveKit struct {
 	getStatus int
 	// createStatus is the status of CreateRoom; 0 means 200 (issue #933).
 	createStatus int
+	// marksOf is the marks of a participant whose test gives it none: what
+	// its token says now (issue #3244). nil, or nil from it, is none.
+	marksOf func(identity string) *fakeMarks
 }
 
 // fakeUpdate is one UpdateParticipant request: who it was for and the
@@ -195,6 +210,8 @@ type fakeUpdate struct {
 	canPublish     bool
 	canSubscribe   bool
 	sources        []string
+	// body is the request as it came.
+	body string
 }
 
 func newScriptedLiveKit(t *testing.T) *scriptedLiveKit {
@@ -291,7 +308,7 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		parts := make([]map[string]any, 0)
 		for _, p := range f.rooms[req.Room] {
-			part := fakeParticipantJSON(p)
+			part := f.participantJSON(p)
 			parts = append(parts, part)
 		}
 		f.mu.Unlock()
@@ -314,7 +331,7 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var body map[string]any
 		if found != nil {
-			body = fakeParticipantJSON(*found)
+			body = f.participantJSON(*found)
 		}
 		f.mu.Unlock()
 		if body == nil {
@@ -351,7 +368,7 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 		share := slices.Contains(req.Permission.Sources, "SCREEN_SHARE")
 		camera := fakeAllows(req.Permission.CanPublish, req.Permission.Sources, "CAMERA")
 		status, hook, camHook := f.updateStatus, f.onUpdate, f.onUpdateCamera
-		f.updates = append(f.updates, fakeUpdate{req.Room, req.Identity, req.Permission.CanPublish, req.Permission.CanSubscribe, req.Permission.Sources})
+		f.updates = append(f.updates, fakeUpdate{req.Room, req.Identity, req.Permission.CanPublish, req.Permission.CanSubscribe, req.Permission.Sources, string(raw)})
 		if f.updateFail[req.Identity] {
 			status = http.StatusInternalServerError
 		}
@@ -398,6 +415,11 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 	case "DeleteRoom":
 		// Deleting a room disconnects everyone in it and forgets it.
 		f.record(method, req.Room, "")
+		if hook := f.onDelete; hook != nil {
+			f.mu.Unlock()
+			hook(req.Room)
+			f.mu.Lock()
+		}
 		status := f.deleteStatus
 		if f.deleteFail[req.Room] {
 			status = http.StatusInternalServerError
@@ -422,6 +444,15 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// participantJSON is fakeParticipantJSON with p's marks. The caller holds
+// f.mu.
+func (f *scriptedLiveKit) participantJSON(p fakeParticipant) map[string]any {
+	if p.marks == nil && f.marksOf != nil {
+		p.marks = f.marksOf(p.identity)
+	}
+	return fakeParticipantJSON(p)
+}
+
 // fakeParticipantJSON is a participant as the room API lists it.
 func fakeParticipantJSON(p fakeParticipant) map[string]any {
 	part := map[string]any{"identity": p.identity}
@@ -431,6 +462,9 @@ func fakeParticipantJSON(p fakeParticipant) map[string]any {
 	if p.sid != "" {
 		part["sid"] = p.sid
 		part["metadata"] = p.metadata
+	}
+	if p.marks != nil {
+		part["name"], part["attributes"] = p.marks.name, p.marks.attributes
 	}
 	// As LiveKit 1.13.7 lists it: the permission spelled out.
 	sources := []string{"MICROPHONE"}

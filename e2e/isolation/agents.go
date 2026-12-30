@@ -462,7 +462,7 @@ func (w *world) ceilingPhase() (err error) {
 // channel, with a credential the owner made. A's private channel answers it on
 // every voice route as one never made. In its own channel, and on the routes
 // without one, it is refused as every agent is, audited agents_no_voice: no
-// server lets an agent into voice before issues #3243, #3244 and #3245 land
+// server lets an agent into voice before issue #3245 lands
 // (agentVoiceReady in internal/server/agent_voice.go). The change that
 // removes that constant turns the second half into what the agent is given,
 // and what it is not told of A's voice.
@@ -546,7 +546,7 @@ func (w *world) agentVoicePhase() error {
 			return fmt.Errorf("GET %s = %v %s, want %v", w.h.redact(path), got, w.h.redact(body), refused)
 		}
 	}
-	w.h.say("ok   agent voice: B's agent, given voice.join, voice_listen and voice_talk by the owner, was answered for A's private channel exactly as for one never made on %d voice routes, and was refused voice in its own channel, audited agents_no_voice, as every agent is until #3243, #3244 and #3245", len(onChannel))
+	w.h.say("ok   agent voice: B's agent, given voice.join, voice_listen and voice_talk by the owner, was answered for A's private channel exactly as for one never made on %d voice routes, and was refused voice in its own channel, audited agents_no_voice, as every agent is until #3245", len(onChannel))
 	return nil
 }
 
