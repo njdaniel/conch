@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Gestures } from '../../main/gestures.ts';
 import { GeometricSampler, type BlockedDiagnosticKey } from '../../main/diagnostics.ts';
-import { clipboardWriteAllowed, guardContents, guardSession } from '../../main/guards.ts';
+import { clipboardWriteAllowed, fullscreenAllowed, guardContents, guardSession } from '../../main/guards.ts';
 
 type Request = (c: unknown, p: string, cb: (ok: boolean) => void, d: unknown) => void;
 type Check = (c: unknown, p: string, origin: string, d: unknown) => boolean;
@@ -88,6 +88,95 @@ describe('the clipboard permission', () => {
 
   it('grants nothing when the guard was given no gesture source', () => {
     expect(clipboardWriteAllowed({}, {}, 'clipboard-sanitized-write', { isMainFrame: true, requestingUrl: 'conch-app://ui/' })).toBe(false);
+  });
+});
+
+describe('the full screen permission (#3661)', () => {
+  const click = { type: 'mouseUp' };
+  const key = (k: string, code: string) => ({ type: 'rawKeyDown', key: k, code, isAutoRepeat: false, modifiers: [] });
+  it.each([
+    ['a click', click],
+    ['a tap', { type: 'gestureTap' }],
+    ['Enter', key('Enter', 'Enter')],
+    ['Space', key(' ', 'Space')],
+  ])('grants the request to the owned main frame right after %s, and never the check', (_name, input) => {
+    const t = setup();
+    t.win.emit('input-event', {}, input);
+    expect(t.ask(t.win, 'fullscreen')).toEqual([true, false]);
+  });
+
+  it.each([
+    ['nothing', null],
+    ['a letter', key('a', 'KeyA')],
+    ['a copy chord', { type: 'rawKeyDown', key: 'c', code: 'KeyC', isAutoRepeat: false, modifiers: ['control'] }],
+    ['a key held down', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', isAutoRepeat: true, modifiers: ['isautorepeat'] }],
+    ['the button going down', { type: 'mouseDown' }],
+    ['a move', { type: 'mouseMove' }],
+    ['a scroll', { type: 'mouseWheel' }],
+  ])('refuses it after %s', (_name, input) => {
+    const t = setup();
+    if (input !== null) t.win.emit('input-event', {}, input);
+    expect(t.ask(t.win, 'fullscreen')).toEqual([false, false]);
+  });
+
+  it('still grants it to a page that was slow to run its click handler', () => {
+    const t = setup();
+    t.click(t.win);
+    t.clock.now += 5_000;
+    expect(t.ask(t.win, 'fullscreen')[0]).toBe(true);
+  });
+
+  it('refuses it once the input is old, or belonged to the document before', () => {
+    const t = setup();
+    t.click(t.win);
+    t.clock.now += 5_001;
+    expect(t.ask(t.win, 'fullscreen')).toEqual([false, false]);
+    t.click(t.win);
+    t.win.emit('did-start-navigation', { isSameDocument: false });
+    expect(t.ask(t.win, 'fullscreen')).toEqual([false, false]);
+  });
+
+  it('gives one full screen for one act, and nothing else with it', () => {
+    const t = setup();
+    t.click(t.win);
+    expect(t.ask(t.win, 'fullscreen')[0]).toBe(true);
+    expect(t.ask(t.win, 'fullscreen')[0]).toBe(false);
+    expect(t.ask(t.win, 'clipboard-sanitized-write')).toEqual([false, false]);
+    t.click(t.win);
+    expect(t.ask(t.win, 'fullscreen')[0]).toBe(true);
+  });
+
+  it.each([
+    ['a subframe', { isMainFrame: false, requestingUrl: 'conch-app://ui/' }],
+    ['a frame it says nothing of', { requestingUrl: 'conch-app://ui/' }],
+    ['another origin', { isMainFrame: true, requestingUrl: 'https://example.com/' }],
+    ['a host that only starts like ours', { isMainFrame: true, requestingUrl: 'conch-app://ui.evil/' }],
+    ['no address', { isMainFrame: true }],
+  ])('refuses it to %s, and the input is still there for the page', (_name, details) => {
+    const t = setup();
+    t.click(t.win);
+    expect(t.ask(t.win, 'fullscreen', details)).toEqual([false, false]);
+    expect(t.ask(t.win, 'fullscreen')[0]).toBe(true);
+  });
+
+  it('refuses it to any other web contents, and to none', () => {
+    const t = setup();
+    t.click(t.win);
+    t.click(t.stranger);
+    expect(t.ask(t.stranger, 'fullscreen')).toEqual([false, false]);
+    expect(t.ask(null, 'fullscreen')).toEqual([false, false]);
+  });
+
+  it('gives nothing next to it: not full screen without input, nor a hold on Escape or the pointer', () => {
+    const t = setup();
+    for (const permission of ['automatic-fullscreen', 'keyboardLock', 'pointerLock', 'window-management', 'display-capture']) {
+      t.click(t.win);
+      expect(t.ask(t.win, permission), permission).toEqual([false, false]);
+    }
+  });
+
+  it('grants nothing when the guard was given no gesture source', () => {
+    expect(fullscreenAllowed({}, {}, 'fullscreen', { isMainFrame: true, requestingUrl: 'conch-app://ui/' })).toBe(false);
   });
 });
 

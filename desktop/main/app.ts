@@ -62,7 +62,7 @@ import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names
 import { Autostart } from './autostart.ts';
 import { lifecycleNoticeHooks, Notifications, serverNoticeHooks, serverNoticeOpener, ServerNotices } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
-import { WindowMaximized } from './window.ts';
+import { hideWindow, WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
 import { saveChosenFile } from './save-file.ts';
 import { parseManifest, SCHEME, SCHEME_PRIVILEGES } from './scheme.ts';
@@ -143,7 +143,7 @@ export async function start(): Promise<void> {
   // window of the activation in force.
   const owned = () => live.owned();
   const parent = () => (live.window === null || live.window.isDestroyed() ? null : live.window);
-  const gestures = new Gestures(Date.now);
+  const gestures = new Gestures(() => performance.now());
   const links = new Links({
     gestures,
     owned,
@@ -262,7 +262,7 @@ export async function start(): Promise<void> {
         () => false,
       ).then((working) => {
         if (working && !created.isDestroyed()) {
-          created.hide();
+          void hideWindow(created);
           return;
         }
         if (created.isDestroyed()) return;
