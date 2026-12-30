@@ -656,7 +656,11 @@ func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, 
 // actor then, which may have changed since. 0 is unknown, and the sponsor is
 // read now. The caller must have read it from this store (AgentSponsor).
 func (s *Store) AppendAuditEventLate(ctx context.Context, actor, action, subject, detail string, at time.Time, sponsorID int64) (AuditEvent, error) {
-	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at, lateSponsor: sponsorID})
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at, lateSponsor: sponsorID})
+		return err
+	})
 	return ev, err
 }
 
