@@ -606,6 +606,8 @@ var reauthDecisions = map[string]reauthDecision{
 	"GET /v1/dms/settings":                                            {reauthNone, "reads the server-wide DM switch"},
 	"GET /v1/temporary-rooms/settings":                                {reauthNone, "a settings read"},
 	"PUT /v1/dms/settings":                                            {reauthAlways, "opens or closes direct messages server-wide"},
+	"POST /v1/channels/{lobby}/temporary-rooms":                       {reauthNone, "a member makes a room: no grant beyond their own membership of it (issue #3234)"},
+	"PUT /v1/temporary-rooms/{id}":                                    {reauthNone, "a room's name and capacity grant and end nothing (issue #3234)"},
 	"PUT /v1/temporary-rooms/settings":                                {reauthAlways, "lets members start temporary rooms, or stops them (issue #3233)"},
 	"PUT /v1/translation/settings":                                    {reauthAlways, "turns chat translation on or off server-wide (issue #2836)"},
 	"POST /v2/channels/{channel}/translations":                        {reauthNone, "the caller's own translation request"},
@@ -1044,7 +1046,7 @@ func TestOperatorRecoveryEndToEnd(t *testing.T) {
 		}
 	}
 	assertErrorBody(t, f.completeLogin(t, pending, f.code(oldSecret), ""), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
-	// The password alone: no challenge, since the second factor is gone.
+	// The password is gone with the second factor (issue #3175).
 	assertErrorBody(t, f.login(t, "root", rootPassword, ""), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
 
 	setup := f.redeemSetup(t, rec.Setup.Token)

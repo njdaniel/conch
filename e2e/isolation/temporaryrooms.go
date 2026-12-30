@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+// The temporary-room rows (Permissions V2 B3e, issue #3234; design 03 §6.5):
+// what the owner of a room is refused on the lobby, on another lobby, on a
+// permanent channel, on somebody else's room, on the community, and on the
+// people in their own room who stand above them.
+//
+// The world: hall, a lobby that mara manages; annex, a second lobby; yard, a
+// permanent channel; rook, who owns den (invite-only), and wren, who owns loft
+// (anyone may join). rook is a plain member of everything but den. The server's
+// owner is in den and loft.
+//
+// The server makes no room yet: every creation over the API is refused, which
+// is the first row. So the two rooms are made beside the running server, with
+// the store's own CreateTemporaryRoom and the server's settings (seed.go says
+// why that is allowed); everything after that goes through the API. The issue
+// that turns creation on makes them over the API instead.
+
+// roomsWorld is the world above.
+type roomsWorld struct {
+	hall, annex, yard          string
+	hallID, annexID, yardID    int64
+	den, loft                  store.Channel
+	rook, wren, mara, stranger *member
+	owner                      int64
+}
+
+func (w *world) buildRoomsWorld() (*roomsWorld, error) {
+	rw := &roomsWorld{}
+	tag := newTag(w.tag, w.btag, w.ptag, w.qtag)
+	name := func(s string) string { return "room-" + tag + "-" + s }
+	var who schema.WhoAmIResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {
+		return nil, err
+	}
+	rw.owner = who.ID
+	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true)}, nil); err != nil {
+		return nil, fmt.Errorf("turn temporary rooms on: %w", err)
+	}
+	public := schema.ChannelPublic
+	for _, c := range []struct {
+		name  *string
+		id    *int64
+		label string
+		lobby bool
+	}{{&rw.hall, &rw.hallID, "hall", true}, {&rw.annex, &rw.annexID, "annex", true}, {&rw.yard, &rw.yardID, "yard", false}} {
+		var made schema.CreateChannelResponse
+		if err := w.op.call(http.MethodPost, "/v0/channels", schema.CreateChannelRequest{Name: name(c.label)}, &made); err != nil {
+			return nil, err
+		}
+		*c.name, *c.id = made.Channel.Name, made.Channel.ID
+		req := schema.ChannelSettingsRequestV1{Visibility: &public}
+		if c.lobby {
+			req.TemporaryRoomLobby = ptr(true)
+		}
+		if err := w.op.call(http.MethodPut, "/v1/channels/"+itoa(*c.id)+"/settings", req, nil); err != nil {
+			return nil, fmt.Errorf("the settings of %s: %w", *c.name, err)
+		}
+	}
+	for _, p := range []struct {
+		m     **member
+		label string
+	}{{&rw.rook, "rook"}, {&rw.wren, "wren"}, {&rw.mara, "mara"}, {&rw.stranger, "stranger"}} {
+		m, err := w.newPerson(name(p.label), rw.hall)
+		if err != nil {
+			return nil, err
+		}
+		*p.m = m
+		for _, channel := range []string{rw.annex, rw.yard} {
+			if err := w.op.call(http.MethodPut, "/v1/channels/"+channel+"/members/"+itoa(m.id), nil, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rw, w.op.call(http.MethodPut, "/v1/channels/"+rw.hall+"/members/"+itoa(rw.mara.id), schema.PutChannelMemberRequestV1{Manages: ptr(true)}, nil)
+}
+
+// seedRooms makes den and loft beside the running server.
+func (w *world) seedRooms(rw *roomsWorld) error {
+	return w.underStore(func(ctx context.Context, st *store.Store) error {
+		var err error
+		if rw.den, err = st.CreateTemporaryRoom(ctx, rw.rook.id, rw.hall, schema.CreateTemporaryRoomRequestV1{Access: schema.TemporaryRoomInviteOnly}, time.Now()); err != nil {
+			return fmt.Errorf("rook's room: %w", err)
+		}
+		if rw.loft, err = st.CreateTemporaryRoom(ctx, rw.wren.id, rw.hall, schema.CreateTemporaryRoomRequestV1{}, time.Now()); err != nil {
+			return fmt.Errorf("wren's room: %w", err)
+		}
+		for _, m := range []struct{ channel, id int64 }{{rw.den.ID, rw.owner}, {rw.den.ID, rw.wren.id}, {rw.loft.ID, rw.owner}, {rw.loft.ID, rw.rook.id}} {
+			if _, err := st.AddChannelMember(ctx, "system", m.channel, m.id, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// roomRow is one request of rook's and the refusal it gets.
+type roomRow struct {
+	what, method, path string
+	body               any
+	status             int
+	code               string
+}
+
+// temporaryRoomRows is what a room's owner is refused.
+func temporaryRoomRows(rw *roomsWorld) []roomRow {
+	const forbidden = "forbidden"
+	no, yes := false, true
+	private := schema.ChannelPrivate
+	wren, owner := itoa(rw.wren.id), itoa(rw.owner)
+	den, loft := "/v1/channels/"+itoa(rw.den.ID), "/v1/channels/"+itoa(rw.loft.ID)
+	byName := func(name string) string { return "/v1/channels/" + url.PathEscape(name) }
+	rows := []roomRow{
+		// The community.
+		{"turns the feature off", http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: &no}, 403, forbidden},
+		{"makes their room a default channel", http.MethodPut, den + "/settings", schema.ChannelSettingsRequestV1{Default: &yes}, 403, forbidden},
+		{"archives their room", http.MethodPut, den + "/settings", schema.ChannelSettingsRequestV1{Archived: &yes}, 403, forbidden},
+		// The people above them, and the rights nobody has, in their room.
+		{"removes the server's owner from their room", http.MethodDelete, byName(rw.den.Name) + "/members/" + owner, nil, 403, forbidden},
+		{"bans the server's owner from their room", http.MethodPut, byName(rw.den.Name) + "/bans/" + owner, nil, 403, forbidden},
+		{"stops the owner's voice in their room", http.MethodDelete, byName(rw.den.Name) + "/voice/participants/" + owner, nil, 403, forbidden},
+		{"lets a member of their room decide", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
+		{"makes a member of their room a manager", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{Manages: &yes}, 403, forbidden},
+		// Somebody else's room.
+		{"changes another room", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))}, 403, forbidden},
+		{"archives another room", http.MethodPut, loft + "/settings", schema.ChannelSettingsRequestV1{Archived: &yes}, 403, forbidden},
+	}
+	// Their own lobby, the other lobby, a permanent channel and the other
+	// room, each with the acts of a channel's manager.
+	for _, c := range []struct {
+		what, name string
+		id         int64
+		room       bool
+	}{{"their lobby", rw.hall, rw.hallID, false}, {"another lobby", rw.annex, rw.annexID, false}, {"a permanent channel", rw.yard, rw.yardID, false}, {"another room", rw.loft.Name, rw.loft.ID, true}} {
+		rows = append(rows,
+			roomRow{"removes a member of " + c.what, http.MethodDelete, byName(c.name) + "/members/" + wren, nil, 403, forbidden},
+			roomRow{"bans a member of " + c.what, http.MethodPut, byName(c.name) + "/bans/" + wren, nil, 403, forbidden},
+			roomRow{"reads the bans of " + c.what, http.MethodGet, byName(c.name) + "/bans", nil, 403, forbidden},
+			roomRow{"stops a voice in " + c.what, http.MethodDelete, byName(c.name) + "/voice/participants/" + wren, nil, 403, forbidden},
+			roomRow{"lets a member of " + c.what + " decide", http.MethodPut, byName(c.name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
+			roomRow{"makes " + c.what + " private", http.MethodPut, "/v1/channels/" + itoa(c.id) + "/settings", schema.ChannelSettingsRequestV1{Visibility: &private}, 403, forbidden},
+		)
+		if !c.room {
+			rows = append(rows,
+				roomRow{"renames " + c.what, http.MethodPut, "/v1/channels/" + itoa(c.id) + "/name", schema.RenameChannelRequestV1{From: c.name, Name: "rooks-now"}, 403, forbidden},
+				roomRow{"unmarks " + c.what, http.MethodPut, "/v1/channels/" + itoa(c.id) + "/settings", schema.ChannelSettingsRequestV1{TemporaryRoomLobby: &no}, 403, forbidden})
+		}
+	}
+	return rows
+}
+
+// temporaryRoomPhase runs the rows and answers how many there were.
+func (w *world) temporaryRoomPhase() (int, error) {
+	rw, err := w.buildRoomsWorld()
+	if err != nil {
+		return 0, fmt.Errorf("the rooms' world: %w", err)
+	}
+	var doc schema.PermissionsResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/permissions", nil, &doc); err != nil {
+		return 0, err
+	}
+	if err := w.setCells(schema.PermissionRoleMember, true, schema.PermCreateTemporaryRooms); err != nil {
+		return 0, fmt.Errorf("let members start rooms: %w", err)
+	}
+	n := 0
+	refused := func(m *member, r roomRow) error {
+		n++
+		status, body, err := m.api.do(r.method, r.path, r.body)
+		if err != nil {
+			return fmt.Errorf("%s: %w", r.what, err)
+		}
+		e, derr := errorOf(body)
+		if status != r.status || derr != nil || e.Code != r.code {
+			return fmt.Errorf("%s: %s %s = %d %s, want %d %s", r.what, r.method, r.path, status, body, r.status, r.code)
+		}
+		return nil
+	}
+	// No creation is served in this version, for the server's owner either.
+	create := roomRow{"starts a room", http.MethodPost, "/v1/channels/" + rw.hall + "/temporary-rooms", schema.CreateTemporaryRoomRequestV1{}, 409, schema.ErrorCodeTemporaryRoomsOff}
+	if err := refused(rw.rook, create); err != nil {
+		return n, err
+	}
+	if err := refused(&member{name: "the owner", api: w.op}, create); err != nil {
+		return n, err
+	}
+	if err := w.seedRooms(rw); err != nil {
+		return n, fmt.Errorf("make the rooms beside the server: %w", err)
+	}
+
+	// rook does own den, so what follows is refused for its target.
+	n++
+	status, body, err := rw.rook.api.do(http.MethodPut, "/v1/temporary-rooms/"+itoa(rw.den.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(5))})
+	if err != nil {
+		return n, err
+	}
+	var changed schema.ChannelSettingsResponseV1
+	if status != http.StatusOK || json.Unmarshal(body, &changed) != nil || changed.Channel.Capacity != 5 || changed.Channel.RoomOwnerID != rw.rook.id {
+		return n, fmt.Errorf("rook sets their own room's capacity = %d %s", status, body)
+	}
+	for _, r := range temporaryRoomRows(rw) {
+		if err := refused(rw.rook, r); err != nil {
+			return n, fmt.Errorf("a room's owner %w", err)
+		}
+	}
+
+	// To those who are not in den it does not exist, the manager of its lobby
+	// included, whose one act there is to stop a voice.
+	for _, m := range []*member{rw.stranger, rw.mara} {
+		for _, r := range []roomRow{
+			{what: "reads den's members", method: http.MethodGet, path: "/v1/channels/%s/members"},
+			{what: "reads den", method: http.MethodGet, path: "/v2/channels/%s/messages"},
+			{what: "removes rook from den", method: http.MethodDelete, path: "/v1/channels/%s/members/" + itoa(rw.rook.id)},
+			{what: "bans rook from den", method: http.MethodPut, path: "/v1/channels/%s/bans/" + itoa(rw.rook.id)},
+			{what: "stops a voice in den", method: http.MethodDelete, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id)},
+		} {
+			if m == rw.mara && r.what == "stops a voice in den" {
+				continue
+			}
+			n++
+			s1, b1, err := m.api.do(r.method, fmt.Sprintf(r.path, url.PathEscape(rw.den.Name)), nil)
+			if err != nil {
+				return n, err
+			}
+			s2, b2, err := m.api.do(r.method, fmt.Sprintf(r.path, w.ghost().name), nil)
+			if err != nil {
+				return n, err
+			}
+			if err := sameAnswer(m.name+" "+r.what, s1, b1, s2, b2); err != nil {
+				return n, err
+			}
+			if s1 != http.StatusNotFound {
+				return n, fmt.Errorf("%s %s = %d %s, want 404", m.name, r.what, s1, b1)
+			}
+		}
+	}
+
+	// Leave the server as it was: the rooms closed, the feature off, and the
+	// member's cell as it stood.
+	if err := w.underDB("UPDATE channels SET archived_at = ? WHERE temporary = 1", time.Now().UnixMilli()); err != nil {
+		return n, fmt.Errorf("close the rooms: %w", err)
+	}
+	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(false)}, nil); err != nil {
+		return n, err
+	}
+	for _, row := range doc.Rows {
+		if row.Permission == schema.PermCreateTemporaryRooms && !row.Member {
+			return n, w.setCells(schema.PermissionRoleMember, false, schema.PermCreateTemporaryRooms)
+		}
+	}
+	return n, nil
+}

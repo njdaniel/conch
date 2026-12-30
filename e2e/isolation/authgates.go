@@ -435,6 +435,10 @@ func (w *world) memberResetRace() (timing, error) {
 // operatorPassword is the operator's password, set through the setup token.
 const operatorPassword = "the operator's long passphrase"
 
+// operatorNewPassword is the one the operator chooses after a host
+// recovery, where the old one must be told from it.
+const operatorNewPassword = "the operator's passphrase after a recovery"
+
 // recheckBound is how soon a socket notices a credential revoked behind the
 // server's back (by a host command, in the database): the re-check
 // interval plus the re-check's own timeout, read from internal/server/ws.go.
@@ -459,14 +463,16 @@ func recheckBound(repo string) (time.Duration, error) {
 // a second factor; auth is the operator's authenticator, which keeps the
 // last step it gave a code for across enrolments.
 func (w *world) operatorSetup(a api, token string, auth *authenticator) error {
-	s, err := w.operatorSetPassword(a, token)
+	s, err := w.operatorSetPassword(a, token, operatorPassword)
 	if err != nil {
 		return err
 	}
 	return w.operatorEnroll(s, auth)
 }
 
-func (w *world) operatorSetPassword(a api, token string) (api, error) {
+// operatorSetPassword redeems a setup token from a and sets password with
+// it. The API it returns holds the setup credential.
+func (w *world) operatorSetPassword(a api, token, password string) (api, error) {
 	var setup schema.RedeemSetupTokenResponseV1
 	if err := a.call(http.MethodPost, "/v1/setup/redeem", schema.RedeemSetupTokenRequestV1{Token: token}, &setup); err != nil {
 		return api{}, err
@@ -484,7 +490,7 @@ func (w *world) operatorSetPassword(a api, token string) (api, error) {
 	if err := refusedAs(s, http.MethodGet, "/v1/guests", nil, answer{http.StatusForbidden, schema.ErrorCodeSetupIncomplete}, "the setup credential lists visits"); err != nil {
 		return api{}, err
 	}
-	return s, s.call(http.MethodPost, "/v1/password/mine", schema.SetPasswordRequestV1{Password: operatorPassword}, nil)
+	return s, s.call(http.MethodPost, "/v1/password/mine", schema.SetPasswordRequestV1{Password: password}, nil)
 }
 
 func (w *world) operatorEnroll(s api, auth *authenticator) error {
@@ -570,7 +576,7 @@ func (h *harness) keepSignInRows(setting string) error {
 	if err != nil {
 		return err
 	}
-	setup, err := w.operatorSetPassword(w.newcomer("an operator setting only a password"), token)
+	setup, err := w.operatorSetPassword(w.newcomer("an operator setting only a password"), token, operatorPassword)
 	if err != nil {
 		return err
 	}
@@ -600,11 +606,11 @@ func (h *harness) keepSignInRows(setting string) error {
 	return h.hostRecoveryRows()
 }
 
-// hostRecoveryRows checks that host recovery empties an operator's recovery
-// code set before a new setup could clear it. It needs a password-only
-// sign-in after the recovery, so it runs on its own server with
-// CONCHD_OPERATOR_TOTP=optional (issue #3093 moved the kept sign-in rows
-// before it to required).
+// hostRecoveryRows checks that host recovery ends an operator's old password
+// (issue #3175) and empties their recovery code set before a new setup could
+// clear it. It is about an operator who then signs in with a password alone,
+// so it runs on its own server with CONCHD_OPERATOR_TOTP=optional (issue
+// #3093 moved the kept sign-in rows before it to required).
 func (h *harness) hostRecoveryRows() error {
 	d, err := h.startConchd(nil, "CONCHD_OPERATOR_TOTP=optional")
 	if err != nil {
@@ -619,7 +625,7 @@ func (h *harness) hostRecoveryRows() error {
 	if err != nil {
 		return err
 	}
-	setup, err := w.operatorSetPassword(w.newcomer("an operator before host recovery"), token)
+	setup, err := w.operatorSetPassword(w.newcomer("an operator before host recovery"), token, operatorPassword)
 	if err != nil {
 		return err
 	}
@@ -911,23 +917,11 @@ func (w *world) operatorAuth() (timing, error) {
 	if err := w.checkDeadRecovery(kept); err != nil {
 		return t, err
 	}
-	// Until setup is done again, the password signs nobody in (design §9.8:
-	// an operator with a password but no confirmed second factor is
-	// auth_failed): recovery removed the second factor. Where password-only
-	// is allowed (a temporary server, or CONCHD_OPERATOR_TOTP=optional) the
-	// recovered operator is password-only, and the password alone signs them
-	// in (ADR-011 item 2.1, ADR-012 item 3); everything else here is the same.
-	if passwordOnlyAllowed() {
-		var in schema.LoginResponseV1
-		if err := w.newcomer("the operator's password, after the recovery, where password-only is allowed").call(http.MethodPost, "/v1/login",
-			schema.LoginRequestV1{Name: opName, Password: operatorPassword}, &in); err != nil {
-			return t, err
-		}
-		w.h.secret("a browser session", in.Token)
-		if in.Next != schema.LoginNextSignedIn || in.Token == "" {
-			return t, fmt.Errorf("the recovered operator's password where password-only is allowed answered %s, want signed in", in.Next)
-		}
-	} else if err := refusedAs(w.newcomer("someone with the operator's password, after the recovery"), http.MethodPost, "/v1/login",
+	// Until setup is done again, the old password signs nobody in, also
+	// where password-only is allowed (a temporary server, or
+	// CONCHD_OPERATOR_TOTP=optional): recovery removed it with the second
+	// factor (issue #3175).
+	if err := refusedAs(w.newcomer("someone with the operator's password, after the recovery"), http.MethodPost, "/v1/login",
 		schema.LoginRequestV1{Name: opName, Password: operatorPassword}, answer{http.StatusUnauthorized, schema.ErrorCodeAuthFailed},
 		"the operator's password between the recovery and the new setup"); err != nil {
 		return t, err

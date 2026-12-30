@@ -257,7 +257,7 @@ func makerHeldStandingTx(ctx context.Context, tx execer, channelID, makerID int6
 	}
 	var manages bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM `+liveMembers+` WHERE channel_id = ? AND principal_id = ? AND manages = 1 AND manages_ordinary = 0)`,
+		`SELECT EXISTS (SELECT 1 FROM `+liveMembers+` m WHERE m.channel_id = ? AND m.principal_id = ? AND `+managesSQL("m")+` AND m.manages_ordinary = 0)`,
 		channelID, makerID).Scan(&manages); err != nil {
 		return false, fmt.Errorf("store: standing notice: check maker %d manages channel %d: %w", makerID, channelID, err)
 	}
@@ -343,7 +343,7 @@ func writeStandingNoticeOnTx(ctx context.Context, tx execer, actor string, table
 func standingNoticeRecipientsTx(ctx context.Context, tx execer, channelID, memberID, actorID int64) ([]int64, error) {
 	managers, err := principalIDsTx(ctx, tx,
 		`SELECT m.principal_id FROM `+liveMembers+` m JOIN principals p ON p.id = m.principal_id
-		 WHERE m.channel_id = ? AND m.manages = 1 AND m.principal_id NOT IN (?, ?)
+		 WHERE m.channel_id = ? AND `+managesSQL("m")+` AND m.principal_id NOT IN (?, ?)
 		   AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL AND NOT `+activeGuestSQL+`
 		 ORDER BY m.principal_id`, channelID, actorID, memberID)
 	if err != nil || len(managers) > 0 {
