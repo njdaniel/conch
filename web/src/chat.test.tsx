@@ -429,14 +429,17 @@ describe('rendering', () => {
     await openChat();
     await screen.findByText('named');
     const log = screen.getByRole('log');
+    // The names of the net and the authors can arrive after the messages.
+    await waitFor(() => {
+      expect(lines()).toEqual([
+        `${clock(at)} <b>mallory</b>: named`,
+        `→ net <i>red</i> ${clock(at)} bot [agent]: to a net`,
+        `→ whisper to 2 ${clock(at)} bot [agent]: quiet`,
+        `→ net #9 ${clock(at)} bot [agent]: lost net`,
+      ]);
+    });
     expect(log.querySelector('b')).toBeNull();
     expect(log.querySelector('i')).toBeNull();
-    expect(lines()).toEqual([
-      `${clock(at)} <b>mallory</b>: named`,
-      `→ net <i>red</i> ${clock(at)} bot [agent]: to a net`,
-      `→ whisper to 2 ${clock(at)} bot [agent]: quiet`,
-      `→ net #9 ${clock(at)} bot [agent]: lost net`,
-    ]);
   });
 
   it('renders an approval message as a card with no controls', async () => {
@@ -792,6 +795,39 @@ describe('composing to a net or a whisper', () => {
     expect(optionsOf()).toEqual(['#general', 'net alpha', 'Whisper to…']);
     expect(to().value).toBe('channel');
   });
+
+  it('names a net and offers it once a failed first read succeeds, in the same channel (issue #3599)', async () => {
+    server.history.general = [message(1, 'to the net', { audience: { kind: 'net', net_id: 5 } })];
+    server.nets = netsOf({ id: 5, name: 'alpha' });
+    const real = globalThis.fetch;
+    let reads = 0;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+      if (path.includes('/nets')) {
+        reads++;
+        if (reads === 1) return Promise.reject(new TypeError('offline'));
+        if (reads === 2) return Promise.resolve(json({}, 500));
+      }
+      return real(input, init);
+    });
+    await connect(await openChat());
+    await screen.findByText('→ net #5');
+    await screen.findByRole('option', { name: 'net alpha' }, { timeout: 8000 });
+    expect(screen.getByText('→ net alpha')).toBeTruthy();
+    expect(reads).toBe(3);
+  }, heldHistoryTimeout);
+
+  it('keeps the chosen net on To: by its number when it is gone after a reconnect (issue #3599)', async () => {
+    await ready();
+    choose('net:5');
+    server.nets = netsOf({ id: 6, name: 'watch', role: 'monitor' });
+    (FakeSocket.all[0] as FakeSocket).drop(1006);
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    (FakeSocket.all[1] as FakeSocket).open();
+    await screen.findByRole('option', { name: 'net #5' });
+    expect(to().value).toBe('net:5');
+    expect(optionsOf()).toEqual(['#general', 'net #5', 'Whisper to…']);
+  }, heldHistoryTimeout);
 
   it('lists only the channel and the whisper for a channel without nets', async () => {
     server.nets = { nets: [] };

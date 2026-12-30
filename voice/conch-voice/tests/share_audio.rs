@@ -448,10 +448,15 @@ fn matches_step(event: &Value, want: &Value) -> bool {
                 // This binary's version is its own.
                 fields.remove("helper_version");
                 // These transcripts negotiate v3 or earlier. The current
-                // hello's full version list is checked against the v5 golden.
+                // hello's full version list is checked against the v6 golden.
                 if let Some(Value::Array(versions)) = fields.get_mut("versions") {
                     versions.retain(|version| {
-                        version != "conch.voice_control.v4" && version != "conch.voice_control.v5"
+                        ![
+                            "conch.voice_control.v4",
+                            "conch.voice_control.v5",
+                            "conch.voice_control.v6",
+                        ]
+                        .contains(&version.as_str().unwrap_or_default())
                     });
                 }
             }
@@ -724,7 +729,8 @@ fn check_rules_v3(log: &[Step], exit: i32) {
                             "conch.voice_control.v2",
                             "conch.voice_control.v3",
                             "conch.voice_control.v4",
-                            "conch.voice_control.v5"
+                            "conch.voice_control.v5",
+                            "conch.voice_control.v6"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -998,15 +1004,15 @@ fn every_v3_transcript_is_driven_here() {
     }
 }
 
-/// The v5 hello still offers v3 and v4 to share-audio owners.
+/// The v6 hello still offers v3 and v4 to share-audio owners.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_matches_the_v5_golden() {
+async fn the_hello_matches_the_v6_golden() {
     let world = ShareWorld::default();
     let mut rig = share_rig(&world, true).await;
     rig.until("the hello", |rig| !rig.lines().is_empty()).await;
     let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
     let mut golden: Value = serde_json::from_str(include_str!(
-        "../../../pkg/schema/testdata/voice-control-v5/event-hello-v1-to-v5.json"
+        "../../../pkg/schema/testdata/voice-control-v6/event-hello-v1-to-v6.json"
     ))
     .unwrap();
     golden["helper_version"] = hello["helper_version"].clone();
@@ -1775,6 +1781,39 @@ async fn a_reconnect_closes_the_captures_and_the_same_room_opens_them_again() {
         "the first and the one asked after the stop"
     );
     rig.send(&v3("leave", 7, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+/// The microphone's permission taken away does not end the share's sound, whose own
+/// permission stands: its track stays published and its captures go on (#3391).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_the_microphones_permission_leaves_the_share_sound_on() {
+    let world = ShareWorld::default();
+    world.play(2);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    let track = rig.sdk.share_track();
+    assert!(track.is_some());
+    rig.sdk.permit(false, true);
+    until_v3(&rig, "listening only", |state| {
+        state
+            .blocked
+            .iter()
+            .any(|b| b.as_str() == "no_publish_grant")
+    })
+    .await;
+    let frames = rig.sdk.share_frames();
+    wait_for("the share's sound going on", || {
+        rig.sdk.share_frames() > frames + 3
+    })
+    .await;
+    assert_eq!(rig.sdk.share_track(), track);
+    assert_eq!(world.open(), 2);
+    assert!(!rig.sdk.calls().contains(&Call::ShareUnpublish));
+    rig.send(&v3("leave", 3, json!({})));
     assert_eq!(rig.exit_code().await, 0);
 }
 

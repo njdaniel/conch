@@ -66,7 +66,8 @@ func (h *Host) dispatch(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	handler, ok := c.acquire()
+	sw := &slotWriter{ResponseWriter: w}
+	handler, ok := c.acquire(sw)
 	if !ok {
 		notFound(w)
 		return
@@ -75,35 +76,63 @@ func (h *Host) dispatch(w http.ResponseWriter, r *http.Request) {
 	// recovers it per request, as in single mode), so a stop's drain sees
 	// every request end. A request waiting for admission counts too, so a
 	// cell is never stopped while one of its requests could still run.
-	defer c.release()
+	//
+	// A request a stop cut off ends in an abort, not a return: its answer
+	// may have gone out whole, and net/http would then keep the connection
+	// for the next request, another community's perhaps, with its context
+	// cancelled already. The abort closes an HTTP/1 connection, and resets
+	// this stream alone on an HTTP/2 one. It is decided after release, when
+	// no stop can cut the request any more; a handler's own panic goes on
+	// as it is, and closes the connection too.
+	returned := false
+	defer func() {
+		c.release(sw)
+		if returned && sw.isCut() {
+			panic(http.ErrAbortHandler)
+		}
+	}()
 	if h.admission == nil {
-		handler.ServeHTTP(w, r2)
-		return
+		handler.ServeHTTP(sw, r2)
+	} else {
+		h.admitted(sw, r2, c, handler)
 	}
-	h.admitted(w, r2, c, handler)
+	returned = true
 }
 
 // admitted runs one request of c under admission (§10.3): it waits for a
 // slot, or is refused with the one 503 server_busy; once granted it runs
 // under the slot's deadlines, with the slot in its context for Park and the
 // fan-out bound, and gives the slot back when the handler returns, or at
-// the handshake's Hijack for a socket.
-func (h *Host) admitted(w http.ResponseWriter, r *http.Request, c *cell, handler http.Handler) {
+// the handshake's Hijack for a socket. A web client request first takes a
+// place of that class's own limit, which it keeps to its end, and gives the
+// slot back as its response begins (issue #3420).
+func (h *Host) admitted(sw *slotWriter, r *http.Request, c *cell, handler http.Handler) {
 	a := h.admission
 	share := a.byID[c.spec.ID]
 	class := a.routes.classify(r)
-	if err := a.acquire(r.Context(), share, class.bounded()); err != nil {
+	refuse := func(err error) {
 		if errors.Is(err, errAdmissionBusy) {
-			writeBusy(w)
+			writeBusy(sw)
 		}
 		// Otherwise the client went away while it waited: nothing to say.
+	}
+	if class == classWebClient {
+		release, err := a.webPlace(r.Context(), share)
+		if err != nil {
+			refuse(err)
+			return
+		}
+		defer release()
+	}
+	if err := a.acquire(r.Context(), share, class.bounded()); err != nil {
+		refuse(err)
 		return
 	}
 	s := &slot{a: a, c: share, bounded: class.bounded(), held: true}
 	defer s.give()
-	sw := &slotWriter{ResponseWriter: w, s: s}
+	sw.s, sw.giveAtWrite = s, class == classWebClient
 	r = r.WithContext(server.WithAdmission(r.Context(), s))
-	clearDeadlines := setSlotDeadlines(w, r, a.deadlines[class])
+	clearDeadlines := setSlotDeadlines(sw, r, a.deadlines[class])
 	defer func() {
 		if !sw.isHijacked() {
 			clearDeadlines()
@@ -155,15 +184,72 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 
 func (b *deadlineBody) done() { b.once.Do(b.clear) }
 
-// slotWriter is the ResponseWriter a cell's handler gets under admission.
-// Its Hijack gives the slot back: an upgraded socket holds a slot only for
-// its handshake, and an open socket never counts against the budget.
+// slotWriter is the ResponseWriter a cell's handler gets. Under admission its
+// Hijack gives the slot back: an upgraded socket holds a slot only for its
+// handshake, and an open socket never counts against the budget. With or
+// without admission it is how a stop ends a request whose client is slow
+// (cutOff), so it stands between the handler and the connection's deadlines.
 type slotWriter struct {
 	http.ResponseWriter
+	// s is the request's slot; nil without admission.
 	s *slot
+	// giveAtWrite gives s back at the response's first byte (issue #3420):
+	// what is left is the network write, at the client's pace.
+	giveAtWrite bool
 
 	mu       sync.Mutex
 	hijacked bool
+	cut      bool
+}
+
+// longPast is a deadline that has passed: it ends a read or write under way.
+var longPast = time.Unix(1, 0)
+
+// cutOff ends the reads and writes of the request's connection, now and from
+// now on, so a handler waiting on a slow client returns. It does nothing to a
+// hijacked connection: a socket is closed by its own server. dispatch aborts
+// the request once its handler has returned, so nothing uses the connection
+// again.
+func (sw *slotWriter) cutOff() {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.hijacked || sw.cut {
+		return
+	}
+	sw.cut = true
+	rc := http.NewResponseController(sw.ResponseWriter)
+	_ = rc.SetReadDeadline(longPast)
+	_ = rc.SetWriteDeadline(longPast)
+}
+
+// SetReadDeadline and SetWriteDeadline are the connection's, for the host
+// and for the cell's own handlers; once the request is cut off they change
+// nothing.
+func (sw *slotWriter) SetReadDeadline(t time.Time) error {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.cut {
+		return nil
+	}
+	return http.NewResponseController(sw.ResponseWriter).SetReadDeadline(t)
+}
+
+func (sw *slotWriter) SetWriteDeadline(t time.Time) error {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.cut {
+		return nil
+	}
+	return http.NewResponseController(sw.ResponseWriter).SetWriteDeadline(t)
+}
+
+// Write is the underlying writer's, after the slot of a web client response
+// is given back.
+func (sw *slotWriter) Write(p []byte) (int, error) {
+	if sw.giveAtWrite {
+		sw.s.give()
+	}
+	return sw.ResponseWriter.Write(p)
 }
 
 // Unwrap lets http.ResponseController reach the connection.
@@ -175,15 +261,17 @@ func (sw *slotWriter) Flush() { _ = http.NewResponseController(sw.ResponseWriter
 // Hijack takes the connection over, clears the slot's deadlines on it, and
 // gives the slot back.
 func (sw *slotWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
 	conn, brw, err := http.NewResponseController(sw.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	sw.mu.Lock()
 	sw.hijacked = true
-	sw.mu.Unlock()
-	sw.s.give()
+	if sw.s != nil {
+		sw.s.give()
+	}
 	return conn, brw, nil
 }
 
@@ -191,6 +279,12 @@ func (sw *slotWriter) isHijacked() bool {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	return sw.hijacked
+}
+
+func (sw *slotWriter) isCut() bool {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	return sw.cut
 }
 
 // splitCellPath splits an escaped path /c/<slug>/<rest> into the slug and

@@ -1,6 +1,6 @@
 // Integration (issues #1854 and #1586): main's real share-sound code, the real
 // Supervisor, VoiceService, Companion and ShareSound and main's real API
-// client, against the real conch-voice over conch.voice_control.v5 (#2557),
+// client, against the real conch-voice over conch.voice_control.v6 (share sound as v5, #2557),
 // with a stub conchd on loopback. The helper runs with `--mic none --sink count
 // --test-share-source tone:440` (the hidden test-only flag of #1586): its
 // share sound comes from synthetic applications ("synthetic-0", and with
@@ -19,7 +19,7 @@
 //
 // Two parts:
 //  - the negotiation, which needs only the helper and a refusing endpoint
-//    (the helper stays reconnecting): v5 with either switch setting;
+//    (the helper stays reconnecting): v6 with either switch setting;
 //  - the share's sound end to end, which needs a connected helper, so a real
 //    LiveKit: the pinned livekit-server image (e2e/internal/lkit) run in Docker,
 //    as voice/conch-voice/tests/live_share.rs runs it. The stub conchd hands
@@ -439,17 +439,17 @@ describe.runIf(have)('the share sound with the real conch-voice: negotiation', (
   };
 
   // On by default (issue #2554): no variable, or any value but 0.
-  it.each([{}, { [SHARE_AUDIO_FLAG]: '1' }])('with %j main negotiates v5 with the real helper, and the helper says the sound is off', async (env) => {
+  it.each([{}, { [SHARE_AUDIO_FLAG]: '1' }])('with %j main negotiates v6 with the real helper, and the helper says the sound is off', async (env) => {
     const view = await joined(env);
-    expect(view.helper?.version).toBe(5);
+    expect(view.helper?.version).toBe(6);
     await until(() => r?.plain().helper?.shareAudio !== undefined, 15_000, 'the helper to report the share sound');
     expect(r?.plain().helper?.shareAudio).toEqual({ state: 'off', muted: false, sources: 0 });
     expect(r?.voice.state().shareSound).toEqual({ choice: 'system_excluding_call' });
   });
 
-  it(`with the opt-out ${SHARE_AUDIO_FLAG}=0 main negotiates v5 for presence and refuses share-sound commands`, async () => {
+  it(`with the opt-out ${SHARE_AUDIO_FLAG}=0 main negotiates v6 for presence and refuses share-sound commands`, async () => {
     const view = await joined({ [SHARE_AUDIO_FLAG]: '0' });
-    expect(view.helper?.version).toBe(5);
+    expect(view.helper?.version).toBe(6);
     await until(() => r?.plain().helper?.shareAudio !== undefined, 15_000, 'the helper to report the share sound');
     expect(r?.plain().helper?.shareAudio).toEqual({ state: 'off', muted: false, sources: 0 });
     expect(r?.voice.state().shareSound).toBeUndefined();
@@ -460,7 +460,7 @@ describe.runIf(have)('the share sound with the real conch-voice: negotiation', (
 
   it('with the switch set to anything but 0 it is on', async () => {
     const view = await joined({ [SHARE_AUDIO_FLAG]: 'true' });
-    expect(view.helper?.version).toBe(5);
+    expect(view.helper?.version).toBe(6);
     expect(r?.voice.state().shareSound).toEqual({ choice: 'system_excluding_call' });
   });
 });
@@ -512,7 +512,7 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     expect(r.sound).not.toBeNull();
     const view = await r.voice.join({ channel: 'general', muted: false, deafened: false });
     expect(view.status, JSON.stringify({ view, logs: r.logs })).toBe('running');
-    expect(view.helper?.version).toBe(5);
+    expect(view.helper?.version).toBe(6);
     await until(() => helper()?.phase === 'connected', 30_000, 'the helper to be connected to LiveKit');
     expect(await r.companion.grant({ channel: 'general' }), JSON.stringify(r.logs)).toMatchObject({ ok: true });
     r.sound?.captureGranted(DOC);

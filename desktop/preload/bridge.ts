@@ -110,7 +110,7 @@ function isShareAudio(value: unknown, version: unknown): boolean {
     (absent(a['problem']) || isVocab(voiceControlShareAudioProblem, a['problem'])) &&
     isCount(a['sources']) &&
     a['sources'] <= 1024 &&
-    (!selected || (version === 5 && a['state'] === 'on' && isShareAudioSelection({ selection: a['selection'], ...(absent(a['app']) ? {} : { app: a['app'] }), apps: a['apps'] }, a['sources'])))
+    (!selected || ((version === 5 || version === 6) && a['state'] === 'on' && isShareAudioSelection({ selection: a['selection'], ...(absent(a['app']) ? {} : { app: a['app'] }), apps: a['apps'] }, a['sources'])))
   );
 }
 
@@ -130,10 +130,10 @@ function isHelper(value: unknown): boolean {
   const sid = h['participantSid'];
   return (
     only(h, keys) &&
-    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5) &&
+    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5 || h['version'] === 6) &&
     (h['version'] >= 3 ? isShareAudio(h['shareAudio'], h['version']) : absent(h['shareAudio'])) &&
     isVocab(voiceControlPhase, h['phase']) &&
-    (sid === undefined || (h['version'] === 5 && h['phase'] === 'connected' && typeof sid === 'string' && sid.length > 0)) &&
+    (sid === undefined || ((h['version'] === 5 || h['version'] === 6) && h['phase'] === 'connected' && typeof sid === 'string' && sid.length > 0)) &&
     (absent(h['reason']) || isVocab(voiceControlReason, h['reason'])) &&
     (absent(h['retryInMs']) || isCount(h['retryInMs'])) &&
     isVocab(voiceControlCapture, h['capture']) &&
@@ -553,6 +553,7 @@ export function createBridge(
     voiceSetDeafen: call('voiceSetDeafen'),
     voiceSetDevices: call('voiceSetDevices'),
     voiceSetTalkMode: call('voiceSetTalkMode'),
+    voiceSetVolumes: call('voiceSetVolumes'),
     voiceDevices: call('voiceDevices'),
     voiceSaveDevice: call('voiceSaveDevice'),
     voiceKeyDevices: call('voiceKeyDevices'),

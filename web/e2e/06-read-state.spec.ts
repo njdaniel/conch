@@ -93,20 +93,38 @@ test('UX-02 a non-open channel updates live, suppresses own posts and scoped mes
   const first = (await meet()).page;
   const second = (await meet()).page;
   const reads: string[] = [];
+  let answered = 0;
   let roster = false;
   second.on('request', (request) => {
     const url = new URL(request.url());
     if (url.pathname === '/v1/read-state') reads.push(request.url());
   });
-  second.on('websocket', (socket) => {
-    socket.on('framereceived', (frame) => {
-      if (String(frame.payload).includes('conch.session_roster.v1')) roster = true;
+  // The events socket is held until the first read state is answered, so that
+  // the socket going live is always a request of its own (issue #3533). A
+  // socket live before the channel list is read would ask nothing more.
+  let listed = (): void => undefined;
+  const firstAnswer = new Promise<void>((done) => { listed = done; });
+  second.on('response', (response) => {
+    if (new URL(response.url()).pathname !== '/v1/read-state') return;
+    answered++;
+    listed();
+  });
+  await second.routeWebSocket(/\/v1\/events\/ws/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((frame) => {
+      void firstAnswer.then(() => {
+        if (String(frame).includes('conch.session_roster.v1')) roster = true;
+        socket.send(frame);
+      });
     });
   });
   await signIn(first, world, world.tokens.nick, 'nick-test');
   await signIn(second, world, world.tokens.nick, 'nick-test');
   await expect.poll(() => roster).toBe(true);
-  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  // Sign-in asks three times: the channel list is read, the events socket is
+  // live, and the channel it opens is read again once markInterval has passed
+  // since the first. Counting starts when all three are answered.
+  await expect.poll(() => answered, { message: 'the read-state requests of the sign-in' }).toBe(3);
   const badge = channelButton(second, 'nets-demo').locator('xpath=..').getByRole('img', { name: / unread$/ });
   await expect(badge).toHaveCount(0);
   reads.length = 0;
@@ -133,6 +151,8 @@ test('UX-02 a non-open channel updates live, suppresses own posts and scoped mes
 
   await channelButton(first, 'nets-demo').click();
   await expect(badge).toHaveCount(0);
+  // The other client's visit cleared the count here without a read.
+  expect(reads).toHaveLength(0);
   await second.reload();
   await expect(badge).toHaveCount(0);
 });

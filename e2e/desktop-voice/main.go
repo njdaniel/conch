@@ -25,6 +25,9 @@
 // own screen companion (desktop/main/voice/companion.ts) running A's share
 // and watch. V's credential and the app's address are in its environment.
 //
+// A fifth, D, listens through the desktop's own helper (issue #3576):
+// volumes-live.test.ts mutes A for D alone and reads what D's helper mixed.
+//
 // Everything is synthetic: microphones are `--mic tone:<hz>`, the key is a
 // named pipe of hand-built input_event records (`--test-key-device`), the
 // speakers `--sink count`. No microphone, PipeWire, keyboard or compositor.
@@ -72,6 +75,7 @@ const (
 	channel = "squad"
 	toneA   = 440 // principal A's microphone
 	toneC   = 880 // principal C's microphone
+	toneD   = 660 // principal D's microphone, which is never opened
 )
 
 var stopCtx, stopCancel = context.WithCancel(context.Background())
@@ -373,7 +377,11 @@ func run(ctx context.Context, h *harness) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h.say("ok   conchd is up on %s with principals A (p%d), B (p%d, the listener), C (p%d) and V (p%d, a browser)", d.baseURL, a.id, b.id, c.id, v.id)
+	dd, err := d.newCallPrincipal("desk-d")
+	if err != nil {
+		return "", err
+	}
+	h.say("ok   conchd is up on %s with principals A (p%d), B (p%d, the listener), C (p%d), V (p%d, a browser) and D (p%d)", d.baseURL, a.id, b.id, c.id, v.id, dd.id)
 
 	ears, err := h.startListener(voiceBin, d, b)
 	if err != nil {
@@ -405,6 +413,9 @@ func run(ctx context.Context, h *harness) (string, error) {
 		"CONCH_E2E_OPERATOR_TOKEN="+d.operator,
 		"CONCH_E2E_TONE_A="+strconv.Itoa(toneA),
 		"CONCH_E2E_TONE_C="+strconv.Itoa(toneC),
+		"CONCH_E2E_D_ID="+strconv.FormatInt(dd.id, 10),
+		"CONCH_E2E_D_TOKEN="+dd.token,
+		"CONCH_E2E_TONE_D="+strconv.Itoa(toneD),
 		"CONCH_E2E_CHANNEL="+channel,
 	)
 	h.say("== the owner side: desktop/tests/e2e ==")

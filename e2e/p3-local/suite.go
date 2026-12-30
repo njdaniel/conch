@@ -25,10 +25,10 @@ import (
 //
 // The rows share one community and run in order: a later row starts from what
 // the earlier ones left, which is stated where it matters. The server runs
-// with --session-stale 2s --session-offline 5s so that P3-07 takes seconds
-// (see suiteSessionStale); that makes a TUI's session, which is refreshed
-// every ten seconds, go stale between refreshes, so no row asserts that a
-// human is online, only that the session is there. Agents beat every second.
+// with thresholds of seconds (see suiteSessionStale) so that P3-07 takes
+// seconds; that makes a TUI's session, which is refreshed every ten seconds,
+// go stale between refreshes, so no row asserts that a human is online, only
+// that the session is there. Agents beat every second.
 
 // The participants, by the name their environment file and credential have.
 const (
@@ -52,11 +52,6 @@ type suite struct {
 	worker     *agent
 	observer   *agent
 	browserSes int64
-
-	// sweep is when the server's session sweeper last ran, as the probe saw it
-	// (see calibrate); zero until it has.
-	sweep      time.Time
-	sweepReady chan struct{}
 
 	// deferred are checks a row hands over to the end of the suite because
 	// they wait on the server's clock and nothing else needs to wait with
@@ -574,77 +569,4 @@ func (r *runner) runSuite() error {
 		fmt.Printf("%s: NOT RUN: %s\n", name, strings.Join(s.notRun, ", "))
 	}
 	return nil
-}
-
-// ---------------------------------------------------------- the sweeper
-
-// sweepEvery is how often the server's session sweeper runs. It is the
-// server's own default (defaultSessionSweepInterval, 5s) and has no flag.
-const sweepEvery = 5 * time.Second
-
-// startSweepProbe opens a session that nothing keeps alive, and watches the
-// roster for the moment the sweeper first changes it. That moment is a sweep:
-// from it, every sweep is a whole number of sweepEvery later. P3-07 needs
-// this. With a stale threshold of 2s, an offline threshold of 5s and a sweep
-// every 5s, a session whose heartbeats stop is seen stale only if a sweep
-// happens to fall between 2s and 5s after its last heartbeat; at any other
-// time the first sweep that notices it marks it offline, with no stale state
-// in between. To see stale every time, the freeze is timed to the sweeps.
-func (s *suite) startSweepProbe() error {
-	var sess schema.SessionV1
-	if err := s.as(partNick).call(http.MethodPost, "/v1/sessions", schema.CreateSessionRequestV1{Client: "probe"}, &sess); err != nil {
-		return err
-	}
-	s.sweepReady = make(chan struct{})
-	stop := make(chan struct{})
-	s.cleanup(func() { close(stop) })
-	go func() {
-		defer close(s.sweepReady)
-		for runCtx.Err() == nil {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			roster, err := s.roster(partNick, chGeneral)
-			if err == nil {
-				if got, ok := sessionOf(roster, sess.ID); ok && got.State != schema.SessionStateOnline {
-					s.sweep = time.Now()
-					break
-				}
-			}
-			if pause(20*time.Millisecond) != nil {
-				return
-			}
-		}
-		_ = s.as(partNick).call(http.MethodDelete, "/v1/sessions/"+id(sess.ID), nil, nil)
-	}()
-	return nil
-}
-
-// nextFreeze is the first instant after now that falls two seconds after a
-// sweep: a freeze then is followed by a sweep three seconds later, when the
-// session's last heartbeat is between 3 and 4 seconds old, which is stale
-// and not yet offline.
-func (s *suite) nextFreeze(now time.Time) (time.Time, error) {
-	if s.sweepReady == nil { // P3-06 has not started it (rows were filtered): learn it now
-		if err := s.startSweepProbe(); err != nil {
-			return time.Time{}, err
-		}
-	}
-	select {
-	case <-s.sweepReady:
-	case <-time.After(30 * time.Second):
-		return time.Time{}, errors.New("the probe session was not swept within 30s")
-	case <-runCtx.Done():
-		return time.Time{}, runCtx.Err()
-	}
-	if s.sweep.IsZero() {
-		return time.Time{}, errors.New("the probe session was never swept")
-	}
-	at := s.sweep.Add(2 * time.Second)
-	for at.Before(now.Add(200 * time.Millisecond)) {
-		at = at.Add(sweepEvery)
-	}
-	return at, nil
 }

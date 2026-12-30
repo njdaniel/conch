@@ -13,6 +13,7 @@ import { NativeVoicePanel } from './voice/native/NativeVoicePanel';
 import { VoicePanel } from './voice/VoicePanel';
 import { useVoice } from './voice/useVoice';
 import { useVoiceNames } from './voice/useVoiceNames';
+import type { VolumesKept } from './voice/volumes';
 import type { Person } from './useLiveChannel';
 
 type Props = Parameters<typeof BrowserVoiceStatus>[0];
@@ -50,6 +51,7 @@ function NativeStatus({ native, ...props }: Props & { readonly native: NonNullab
         voiceAllowed={props.voiceAllowed}
         reachable={props.reachable}
         channels={props.channels}
+        {...(props.volumesKept === undefined ? {} : { volumesKept: props.volumesKept })}
         onUnauthorized={props.onUnauthorized}
         onOpen={props.onOpen}
       />
@@ -67,6 +69,7 @@ function BrowserVoiceStatus({
   reachable,
   channels,
   occupancy,
+  volumesKept = 'server',
   onUnauthorized,
   onOpen,
 }: {
@@ -90,11 +93,13 @@ function BrowserVoiceStatus({
   // knows a channel renamed under it (issue #728).
   readonly channels: readonly ChannelV0[];
   readonly occupancy: InVoice;
+  // Where the viewer's volumes and mutes are kept (volumes.ts).
+  readonly volumesKept?: VolumesKept;
   readonly onUnauthorized: () => void;
   // Opens a channel: the strip's way back to the channel voice is in.
   readonly onOpen: (name: string) => void;
 }) {
-  const voice = useVoice({ signedIn, channel, channels, voiceAllowed, reachable, onUnauthorized });
+  const voice = useVoice({ signedIn, channel, channels, voiceAllowed, reachable, viewer, volumesKept, onUnauthorized });
   const { state, snapshot } = voice;
   const joined = state.phase !== 'idle' && state.phase !== 'stopped' ? state.channel : null;
   const named = useVoiceNames({

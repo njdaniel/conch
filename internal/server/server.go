@@ -113,6 +113,16 @@ type Config struct {
 	// one member without manage_channels may create on this server. Unset,
 	// the default, the host does not bound it; a set 0 means none allowed.
 	ChannelsPerMember store.Bound
+	// The host's ceilings on the temporary-room limits (issue #3233,
+	// limits.go), which an owner can lower: how many rooms one person owns
+	// at once and makes in an hour, how many are live at once, and the
+	// largest capacity of one. Unset means the compiled bound
+	// (schema.DefaultTemporaryRooms... and its three siblings); a set 0
+	// means none allowed. They change nothing while the feature is off.
+	TemporaryRoomsOwnedPerPerson  store.Bound
+	TemporaryRoomCreationsPerHour store.Bound
+	TemporaryRoomsAtOnce          store.Bound
+	TemporaryRoomMaxCapacity      store.Bound
 	// MetricsListen, when set, is the address of a second listener that
 	// serves Prometheus metrics at /metrics and nothing else (issue #562,
 	// metrics.go). Empty, the default, means no such listener. /metrics is
@@ -265,6 +275,15 @@ type Server struct {
 	limits  agentRateLimiter
 	denials denialCoalescer
 	now     func() time.Time
+	// isTemporaryRoom says whether a channel is a temporary room, for the
+	// route table's refusals (route_room_policy.go). New sets it to
+	// channelIsTemporaryRoom; tests replace it before serving.
+	isTemporaryRoom func(store.Channel) bool
+	// makesRooms is temporaryRoomCreationReady (temporary_rooms.go), which
+	// refuses every new temporary room while it is false. Unexported and set
+	// by New alone, so that tests of the creation, and nothing else, turn it
+	// on.
+	makesRooms bool
 	// bots is the server-wide bot gate generation (bot_profiles.go,
 	// server-chatbots.md §2.2(3)): every bot profile write runs inside it.
 	bots botGate
@@ -509,7 +528,7 @@ func New(cfg Config, st *store.Store) *Server {
 		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
-		gzWorkers: cfg.Host.gzipWorkers()}
+		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy

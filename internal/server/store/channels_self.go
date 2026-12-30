@@ -336,8 +336,8 @@ func (s *Store) ChannelDirectoryForAgent(ctx context.Context, agentID int64) ([]
 // channelDirectoryTx is ChannelDirectory's member view read through q.
 func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]ChannelListing, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting,
-		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0)
+		`SELECT `+channelColumnsOfC+`,
+		        m.principal_id IS NOT NULL, COALESCE(`+managesSQL("m")+`, 0)
 		 FROM channels c
 		 LEFT JOIN `+liveMembers+` m ON m.channel_id = c.id AND m.principal_id = ?
 		 WHERE (c.visibility = 'public' AND c.archived_at IS NULL) OR m.principal_id IS NOT NULL
@@ -373,15 +373,15 @@ func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]Channe
 // are.
 func (s *Store) channelDirectoryAll(ctx context.Context, viewerID int64) ([]ChannelListing, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting,
-		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0),
+		`SELECT `+channelColumnsOfC+`,
+		        m.principal_id IS NOT NULL, COALESCE(`+managesSQL("m")+`, 0),
 		        (SELECT COUNT(*) FROM `+liveMembers+` n WHERE n.channel_id = c.id),
 		        g.principal_id, p.name, p.kind
 		 FROM channels c
 		 LEFT JOIN `+liveMembers+` m ON m.channel_id = c.id AND m.principal_id = ?
 		 LEFT JOIN (`+liveMembers+` g JOIN principals p ON p.id = g.principal_id AND `+listedManagerSQL+`)
-		        ON g.channel_id = c.id AND g.manages = 1
-		 ORDER BY c.id ASC, g.principal_id ASC`, viewerID)
+		        ON g.channel_id = c.id AND `+managesSQL("g")+`
+		 ORDER BY c.id ASC, g.principal_id ASC`, viewerID) // #nosec G202 -- fixed fragments only; every value is an argument
 	if err != nil {
 		return nil, fmt.Errorf("store: channel directory: %w", err)
 	}

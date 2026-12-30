@@ -95,12 +95,12 @@ func TestVoicePermissionRoute(t *testing.T) {
 		}},
 		{"non-owner operator", "op1", false, map[string]want{
 			"member": {ok, ""}, "operator": {ok, ""}, "owner": {forb, "forbidden"},
-			"agent": {http.StatusConflict, schema.ErrorCodeNotAPerson}, "hidden": {http.StatusNotFound, "principal_not_found"},
+			"agent": {ok, ""}, "hidden": {http.StatusNotFound, "principal_not_found"},
 			"unknown": {http.StatusNotFound, "principal_not_found"},
 		}},
 		{"owner", "root", false, map[string]want{
 			"member": {ok, ""}, "operator": {ok, ""}, "owner": {ok, ""},
-			"agent": {http.StatusConflict, schema.ErrorCodeNotAPerson}, "hidden": {http.StatusNotFound, "principal_not_found"},
+			"agent": {ok, ""}, "hidden": {http.StatusNotFound, "principal_not_found"},
 			"unknown": {http.StatusNotFound, "principal_not_found"},
 		}},
 	}
@@ -156,7 +156,7 @@ func TestVoicePermissionRoute(t *testing.T) {
 			}
 			// A refused request changed nothing.
 			if tt.want["member"].status != ok {
-				for _, who := range []string{"ann2", "op2", "root"} {
+				for _, who := range []string{"ann2", "op2", "root", "robo"} {
 					if !f.voiceStored(t, who) {
 						t.Errorf("%s lost voice though every request was refused", who)
 					}
@@ -239,6 +239,58 @@ func TestVoicePermissionBodyAndState(t *testing.T) {
 	// On changed nothing live: no removal row at all in this run.
 	if n := len(f.audits(t, store.AuditVoiceParticipantRemoved)); n != 0 {
 		t.Errorf("%d voice_participant_removed rows from a run with nobody in voice", n)
+	}
+}
+
+// TestVoicePermissionOnAnAgent: an agent has the switch a person has (ADR-014
+// A4, issue #3241): a dry run changes nothing, off and on are stored and
+// audited once each, and a repeat changes nothing. It gives the agent no
+// voice: the routes refuse it whatever the switch says, until #3242.
+func TestVoicePermissionOnAnAgent(t *testing.T) {
+	f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
+	robo := f.ids["robo"]
+	for i, st := range []struct {
+		allowed, dry, wantChanged, wantStored bool
+		wantRows                              int
+	}{
+		{allowed: true, wantStored: true},
+		{allowed: false, dry: true, wantChanged: true, wantStored: true},
+		{allowed: false, wantChanged: true, wantRows: 1},
+		{allowed: false, wantRows: 1},
+		{allowed: true, wantChanged: true, wantStored: true, wantRows: 2},
+	} {
+		path := voicePermissionPath(robo)
+		if st.dry {
+			path += "?dry_run=1"
+		}
+		res := f.callREST(t, http.MethodPut, path, f.rootTok, fmt.Sprintf(`{"voice_allowed":%t}`, st.allowed))
+		var got struct {
+			PrincipalID  int64 `json:"principal_id"`
+			VoiceAllowed bool  `json:"voice_allowed"`
+			Changed      bool  `json:"changed"`
+		}
+		if res.status != http.StatusOK || json.Unmarshal([]byte(res.body), &got) != nil {
+			t.Fatalf("step %d: %d %s", i, res.status, res.body)
+		}
+		if got.PrincipalID != robo || got.VoiceAllowed != st.allowed || got.Changed != st.wantChanged {
+			t.Errorf("step %d: answer %s", i, res.body)
+		}
+		if f.voiceStored(t, "robo") != st.wantStored {
+			t.Errorf("step %d: stored %t, want %t", i, !st.wantStored, st.wantStored)
+		}
+		rows := f.audits(t, store.AuditVoicePermissionChanged)
+		if len(rows) != st.wantRows {
+			t.Fatalf("step %d: %d voice_permission_changed rows, want %d", i, len(rows), st.wantRows)
+		}
+		if st.wantChanged && !st.dry {
+			last := rows[len(rows)-1]
+			if last.Actor != f.actor("root") || last.Subject != f.actor("robo") || last.Detail != fmt.Sprintf("voice_allowed=%t", st.allowed) {
+				t.Errorf("step %d: row %+v", i, last)
+			}
+		}
+		if res := f.session(t, "robo", "ops"); res.status != http.StatusForbidden {
+			t.Errorf("step %d: the agent's voice session = %d %s, want 403", i, res.status, res.body)
+		}
 	}
 }
 

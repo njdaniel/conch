@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -27,8 +28,9 @@ import (
 //
 // Every read of a limit goes through its one function here
 // (memberLinkAllowanceTx, MemberLinksPerHour, channelsPerDayTx,
-// ChannelsPerDay and channelsPerMemberTx), which takes the smaller of the
-// stored value (or the default) and the ceiling. Multi-community P2 changes
+// ChannelsPerDay, channelsPerMemberTx and the four temporary-room functions
+// built on temporaryRoomCeilingTx), which takes the smaller of the stored
+// value (or the default) and the ceiling. Multi-community P2 changes
 // these functions, not their callers. TestLimitReadsGoThroughTheirFunction
 // pins it.
 //
@@ -41,6 +43,10 @@ import (
 // (channel_cap_migration.go), and then its default is no bound. The record
 // is read here only, never inferred from a missing row, and never written
 // as 0 (ADR-014 amendment D-B6-1).
+//
+// The four temporary-room limits (issue #3233, decision D-B3-2) have a
+// compiled default that is theirs and not their ceiling: a host that raises
+// a flag lets the owner raise the limit, and raises nothing by itself.
 
 // The compiled bounds: each limit's ceiling where the host names none, and
 // so its default. They are read here only.
@@ -67,13 +73,18 @@ const (
 )
 
 // limitCompiled is each limit's compiled bound: its ceiling where the host
-// names none, and its default. channels_per_member has none: unbounded by
-// the host unless its flag is set, with its own default
-// (DefaultChannelsPerMember).
+// names none, and its default (defaultLimitTx says which default follows the
+// host's ceiling). channels_per_member has none: unbounded by the host
+// unless its flag is set, with its own default (DefaultChannelsPerMember).
 var limitCompiled = map[schema.PermissionLimit]int64{
 	schema.LimitMemberLinkAllowance: DefaultPersonalInviteAllowance,
 	schema.LimitMemberLinksPerHour:  DefaultMemberLinksPerHour,
 	schema.LimitChannelsPerDay:      DefaultChannelsPerDay,
+
+	schema.LimitTemporaryRoomsOwnedPerPerson:  schema.DefaultTemporaryRoomsOwnedPerPerson,
+	schema.LimitTemporaryRoomCreationsPerHour: schema.DefaultTemporaryRoomCreationsPerHour,
+	schema.LimitTemporaryRoomsAtOnce:          schema.DefaultTemporaryRoomsAtOnce,
+	schema.LimitTemporaryRoomMaxCapacity:      schema.DefaultTemporaryRoomMaxCapacity,
 }
 
 // Bound is a limit's value at one layer. Set false is absent: the layer
@@ -152,10 +163,14 @@ func minBound(a, b Bound) Bound {
 // defaultLimitTx is l's default, the value it reads with nothing stored.
 // In single mode the default of a limit with a compiled bound is its
 // ceiling: what the limit was before the block, so an upgrade, which stores
-// nothing, changes no answer. channels_per_member's is
+// nothing, changes no answer. A temporary-room limit's is its compiled
+// default, whatever the host's ceiling. channels_per_member's is
 // DefaultChannelsPerMember, or no bound on a database with the "no cap"
 // record (D-B6-1); a record that cannot be read refuses the act.
 func defaultLimitTx(ctx context.Context, tx execer, l schema.PermissionLimit, ceiling Bound) (Bound, error) {
+	if slices.Contains(schema.TemporaryRoomLimits, l) {
+		return BoundOf(limitCompiled[l]), nil
+	}
 	if l != schema.LimitChannelsPerMember {
 		return ceiling, nil
 	}
@@ -291,6 +306,43 @@ func (s *Store) ChannelsPerDay(ctx context.Context) (int, error) {
 // record, no stored value and no host flag. Never read as 0.
 func (s *Store) channelsPerMemberTx(ctx context.Context, tx execer) (Bound, error) {
 	return s.effectiveLimitTx(ctx, tx, schema.LimitChannelsPerMember)
+}
+
+// temporaryRoomCeilingTx is the bound of one temporary-room limit, read under
+// the write that it bounds: the one place the four functions below read
+// theirs, so multi-community P2 applies its instance quota here and nowhere
+// else (04-multi-community.md §5.1). 0 is none allowed. A limit that is not
+// a temporary-room one, or cannot be read, refuses the act.
+func (s *Store) temporaryRoomCeilingTx(ctx context.Context, tx execer, l schema.PermissionLimit) (int, error) {
+	if !slices.Contains(schema.TemporaryRoomLimits, l) {
+		return 0, fmt.Errorf("%w: %s is not a temporary-room limit", ErrLimitUnreadable, l)
+	}
+	return s.boundedLimitTx(ctx, tx, l)
+}
+
+// temporaryRoomsOwnedPerPersonTx is how many temporary rooms one person owns
+// at once: the one read of LimitTemporaryRoomsOwnedPerPerson.
+func (s *Store) temporaryRoomsOwnedPerPersonTx(ctx context.Context, tx execer) (int, error) {
+	return s.temporaryRoomCeilingTx(ctx, tx, schema.LimitTemporaryRoomsOwnedPerPerson)
+}
+
+// temporaryRoomCreationsPerHourTx is how many temporary rooms one person
+// makes in an hour: the one read of LimitTemporaryRoomCreationsPerHour.
+func (s *Store) temporaryRoomCreationsPerHourTx(ctx context.Context, tx execer) (int, error) {
+	return s.temporaryRoomCeilingTx(ctx, tx, schema.LimitTemporaryRoomCreationsPerHour)
+}
+
+// temporaryRoomsAtOnceTx is how many temporary rooms are live in the
+// community at once: the one read of LimitTemporaryRoomsAtOnce.
+func (s *Store) temporaryRoomsAtOnceTx(ctx context.Context, tx execer) (int, error) {
+	return s.temporaryRoomCeilingTx(ctx, tx, schema.LimitTemporaryRoomsAtOnce)
+}
+
+// temporaryRoomMaxCapacityTx is the largest capacity of a temporary room, and
+// of a lobby template's default: the one read of
+// LimitTemporaryRoomMaxCapacity.
+func (s *Store) temporaryRoomMaxCapacityTx(ctx context.Context, tx execer) (int, error) {
+	return s.temporaryRoomCeilingTx(ctx, tx, schema.LimitTemporaryRoomMaxCapacity)
 }
 
 // PermissionLimits is the limits block of the permissions document: every

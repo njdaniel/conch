@@ -18,11 +18,17 @@ import type { ChannelV0 } from "../schema/channel";
 import type { Person } from "../useLiveChannel";
 import type { InVoice } from "./useOccupancy";
 
+// The names, and which of those people the member list says are agents
+// (issue #3245).
+export type OccupantNames = ReadonlyMap<number, string> & { readonly agents?: ReadonlySet<number> };
+
 // What one read of a channel's members gave: the names it held, and every
 // principal it listed, named or not (a member without a name is known, and
 // is not read for again).
 interface Read {
   readonly names: ReadonlyMap<number, string>;
+  // Those listed whose record says they are agents (issue #3245).
+  readonly agents: ReadonlySet<number>;
   readonly known: ReadonlySet<number>;
 }
 
@@ -44,7 +50,7 @@ export function useOccupantNames({
   // The viewer's own name, from the signed-in identity; empty while unknown,
   // when the list shows them as "You".
   readonly viewerName?: string;
-}): ReadonlyMap<number, string> {
+}): OccupantNames {
   // What has been read, by channel id.
   const [reads, setReads] = useState<ReadonlyMap<number, Read>>(new Map());
   // The principals a read has been asked for, by channel id, and the
@@ -93,29 +99,37 @@ export function useOccupantNames({
           setReads((r) =>
             new Map(r).set(
               channelId,
-              r.get(channelId) ?? { names: new Map(), known: new Set() },
+              r.get(channelId) ?? { names: new Map(), agents: new Set(), known: new Set() },
             ),
           );
           return;
         }
         const names = new Map<number, string>();
         const listed = new Set<number>();
+        const agents = new Set<number>();
         for (const m of result.value) {
           listed.add(m.principal_id);
+          if (m.kind === "agent") agents.add(m.principal_id);
           const name = memberName(m);
           if (name !== undefined) names.set(m.principal_id, name);
         }
-        setReads((r) => new Map(r).set(channelId, { names, known: listed }));
+        setReads((r) => new Map(r).set(channelId, { names, agents, known: listed }));
       });
     }
   }, [occupancy, channels, people, viewer, reads]);
 
   return useMemo(() => {
     const out = new Map<number, string>();
-    for (const read of reads.values())
+    const agents = new Set<number>();
+    for (const read of reads.values()) {
       for (const [id, name] of read.names) out.set(id, name);
-    for (const [id, person] of people) out.set(id, person.name);
-    if (viewerName !== '') out.set(viewer, viewerName);
-    return out;
+      for (const id of read.agents) agents.add(id);
+    }
+    for (const [id, person] of people) {
+      out.set(id, person.name);
+      if (person.kind === "agent") agents.add(id);
+    }
+    if (viewerName !== "") out.set(viewer, viewerName);
+    return Object.assign(out, { agents });
   }, [reads, people, viewer, viewerName]);
 }

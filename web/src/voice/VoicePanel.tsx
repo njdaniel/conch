@@ -1,4 +1,3 @@
-import { useBlockedVoiceMute, useBlocksContext } from '../blocks';
 import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderation';
 // The voice section. Every state says what is true: not set up, not in voice,
 // connecting, connected, reconnecting, unavailable, or stopped with the reason.
@@ -30,9 +29,11 @@ import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderati
 // #3366), so the strip stays one row: where you are, Join voice, Watch only.
 // Joining voice, or closing Voice options, ends it.
 //
-// And a volume for each other person in voice (issue #661), on this page
-// only: a slider each, under Voice options, and on a person's chip in the
-// roster how loud they are played while it is not 100%.
+// And a volume and Mute for me for each other person in voice (issues #661,
+// #3575), for the viewer alone and saved to their account (volumes.ts): under
+// Voice options, and on a person's chip in the roster how loud they are played
+// while it is not 100%, or "muted by you". What is not saved is said in the
+// notes and beside the volumes.
 //
 // And the camera (ADR-015, design §7.1): a Camera button beside Mute and
 // Share, offered to someone who holds use_camera on a grant that may
@@ -56,7 +57,7 @@ import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
 import { useSidebarRoom, type SidebarRoom } from '../ChannelList';
 import { Avatar, Glyph, type IconName } from '../Icons';
-import { IdentityMarks } from '../Identity';
+import { AgentVoiceMark } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, RosterInList, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
 import { platform } from '../platform';
@@ -82,7 +83,8 @@ import { nobody, type InVoice } from './useOccupancy';
 import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
-import { PersonVolume, volumeWords } from './PersonVolume';
+import type { SetMuted, SetVolume } from './volumes';
+import { mutedForYou, PersonVolume, volumeWords, VolumeList, type Other } from './PersonVolume';
 import { microphoneCaptured, transmitLabel, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -160,7 +162,7 @@ function Tag({ text, glyph }: { readonly text: string; readonly glyph?: IconName
     );
   }
   return (
-    <span className={`tag tag-${glyph}`}>
+    <span className={`tag tag-${glyph === 'speakerOff' ? 'speaker' : glyph}`}>
       <Glyph name={glyph} />
       <span className="vh"> (</span>
       {text}
@@ -248,7 +250,7 @@ export function VoicePanel({
   // is in, from any other.
   readonly onOpen: (name: string) => void;
 }) {
-  const { state, snapshot, client } = voice;
+  const { state, snapshot, client, setVolume, setMuted } = voice;
   const stage = useContext(StageHost);
   const [hideNonVideo, setHideNonVideo] = useState(readHideNonVideo);
   const [focusShow, setFocusShow] = useState(false);
@@ -513,7 +515,6 @@ export function VoicePanel({
   const speechLive = state.phase === 'connected' && presence?.available === true && presence.channel_id === speechChannel;
   const rosterId = channels.find((channel) => channel.name === rosterChannel)?.id ?? null;
   const roomLive = presence?.available === true && presence.channel_id === rosterId;
-  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
   const listRoom = useMemo((): SidebarRoom | null => {
     if (rosterId === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
@@ -536,9 +537,10 @@ export function VoicePanel({
       elsewhere,
       volumes: inVoice ? state.volumes : noVolumes,
       onVolume: inVoice ? setVolume : null,
+      onMute: inVoice ? setMuted : null,
       moderate: mayModerateRoster && rosterChannel !== null ? rosterChannel : null,
     };
-  }, [rosterId, roomLive, shownRoster, viewer, elsewhere, ownSilence, speechLive, state.speaking, inVoice, state.volumes, setVolume, mayModerateRoster, rosterChannel]);
+  }, [rosterId, roomLive, shownRoster, viewer, elsewhere, ownSilence, speechLive, state.speaking, inVoice, state.volumes, setVolume, setMuted, mayModerateRoster, rosterChannel]);
   useSidebarRoom(listRoom);
 
   // Where else people are talking, while this page is not in voice: in voice,
@@ -647,6 +649,7 @@ export function VoicePanel({
       me,
       camera: false,
       kind: 'share',
+      principalKind: people.get(stream.principal)?.kind ?? null,
       watched,
       startedAt: stream.startedAt,
       render: (focus, compact, onToggleLayout, showCompactPublisher) => {
@@ -656,6 +659,7 @@ export function VoicePanel({
             client={client}
             principal={stream.principal}
             name={name}
+            kind={people.get(stream.principal)?.kind ?? null}
             quality={quality}
             preview={previewing.has(stream.principal)}
             still={narrow}
@@ -676,7 +680,7 @@ export function VoicePanel({
             }}
           />
         );
-        return <ShareView client={client} state={state} principal={stream.principal} name={name} audio={stream.sharingAudio} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
+        return <ShareView client={client} state={state} principal={stream.principal} name={name} kind={people.get(stream.principal)?.kind ?? null} audio={stream.sharingAudio} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
       },
     };
   });
@@ -696,9 +700,10 @@ export function VoicePanel({
       me: false,
       camera: false,
       kind: 'share',
+      principalKind: people.get(principal)?.kind ?? null,
       watched: true,
       render: (focus, compact, onToggleLayout, showCompactPublisher) => (
-        <ShareView client={client} state={state} principal={principal} name={name} audio={false} reconnecting volume={shareVolumes.current.get(principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} />
+        <ShareView client={client} state={state} principal={principal} name={name} kind={people.get(principal)?.kind ?? null} audio={false} reconnecting volume={shareVolumes.current.get(principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} />
       ),
     };
   });
@@ -714,6 +719,7 @@ export function VoicePanel({
   // keeps it as its live stream did (heldTiles).
   const callOpen = inVoice && (state.viewing || streamTiles.length > 0) && !strip;
   const call = callOpen && state.viewing ? callTiles(roster, viewer, state.cameraTrack !== 'none', (id) => nameOf(people, id, viewer), viewerName, hideNonVideo, streamTiles.length) : null;
+  const cameraTiles = call?.tiles.map((t) => ({ ...t, principalKind: people.get(t.principal)?.kind ?? null })) ?? [];
   stageTiles = streamTiles.length + (call?.tiles.length ?? 0);
   // In the phone layout under Chat and Channels (the strip) the stage holds a
   // focused watched share only: no call view and no camera tile, and no camera
@@ -724,13 +730,14 @@ export function VoicePanel({
       client={client}
       state={state}
       viewer={viewer}
-      tiles={[...(call?.tiles ?? []), ...streamTiles]}
+      tiles={[...cameraTiles, ...streamTiles]}
       liveStreams={liveStreams}
       hidden={call?.hidden ?? 0}
       open={callOpen}
       viewed={viewed}
       onOpen={onOpen}
       nameOf={(principal) => nameOf(people, principal, viewer, false, viewerName)}
+      onMute={setMuted}
       hideNonVideo={hideNonVideo}
       onHideNonVideo={() => {
         const next = !hideNonVideo;
@@ -794,7 +801,7 @@ export function VoicePanel({
   // sharing line. The focus warning still follows whether a talk key applies.
   const talkLine = state.mode === 'ptt' && !listenOnly && !state.watchOnly && !coarse;
   // Everyone else in the room joined, whose volumes Voice options sets.
-  const others = roster.filter((o) => o.principal !== viewer).map((o) => ({ principal: o.principal, name: nameOf(people, o.principal, viewer) }));
+  const others = roster.filter((o) => o.principal !== viewer).map((o) => ({ principal: o.principal, name: nameOf(people, o.principal, viewer), sharing: liveStreams.has(o.principal) }));
   const more = () => {
     setOptions(true);
     setToAbout(true);
@@ -805,7 +812,9 @@ export function VoicePanel({
   };
 
   // The browser's talk-key warning (issue #2691), until dismissed: above the
-  // controls in the phone's strip, beside the state line elsewhere.
+  // controls in the phone's strip, under them in a narrow window's Voice view,
+  // where it would move them as it comes and goes (#2846), and beside the
+  // state line elsewhere.
   const focusWarning = browser && inVoice && talkLine && !talkFocusWarningDismissed ? (
     <p className="hint talk-focus-warning">
       <span>Focus this tab to use the talk key.</span>
@@ -829,14 +838,13 @@ export function VoicePanel({
           in voice is its rows under the channel, and here only how many
           (issue #3365). The browser's talk-key warning, until dismissed, sits
           beside the state line, or above the controls in the phone's strip
-          (issue #2691). The dock sits on the window's bottom edge, so a
+          (issue #2691), or under them in a narrow Voice view (#2846). The dock sits on the window's bottom edge, so a
           roster that grows, or a longer status, moves the strip's top and
           leaves the controls where they were. The phone's strip keeps its
           controls in one row (issue #1028). */}
       <div className="voice-bar" inert={covered}>
-        {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip || inList ? null : (
-          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} scrollable={narrow && inVoice && watchingShare} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
+          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} scrollable={narrow && inVoice && watchingShare} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} onVolume={inVoice ? setVolume : undefined} onMute={inVoice ? setMuted : undefined} />
         )}
         {awayLine}
         {strip ? focusWarning : null}
@@ -855,7 +863,7 @@ export function VoicePanel({
                   {where}
                 </p>
                 {inList && inVoice && roster.length > 0 ? <p className="voice-count-line">{roster.length} in voice</p> : null}
-                {focusWarning}
+                {narrow ? null : focusWarning}
               </div>
               {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
@@ -943,6 +951,7 @@ export function VoicePanel({
             )}
           </div>
         </div>
+        {narrow && !strip ? focusWarning : null}
         {/* The compact strip announces the send state in a live region that
             stays mounted as a held press goes from waiting to sending. */}
         {strip && state.mode === 'ptt' && !listenOnly && !state.watchOnly ? (
@@ -973,6 +982,11 @@ export function VoicePanel({
             {state.outputNote === null ? null : (
               <p role="status" className="hint">
                 {state.outputNote}
+              </p>
+            )}
+            {voice.volumesNote === null ? null : (
+              <p role="status" className="hint">
+                {voice.volumesNote}
               </p>
             )}
             {/* A switch that failed says why instead (state.why). */}
@@ -1345,7 +1359,11 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // whether clipped or not, so a badge that comes or goes, narrowing or
 // widening the name, neither closes the popover nor drops focus: a focused
 // name stays a tab stop until it loses focus.
-function RosterName({ name }: { readonly name: string }) {
+//
+// Where the person has a menu (menu: a moderator's roster, #2832), the same
+// span is its button whether clipped or not: a tap on the chip, Enter or Space
+// open and close the menu, which says the whole name, so no popover does.
+function RosterName({ name, menu }: { readonly name: string; readonly menu?: { readonly open: boolean; readonly toggle: () => void } | undefined }) {
   const text = useRef<HTMLSpanElement>(null);
   const popover = useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = useState(false);
@@ -1371,28 +1389,30 @@ function RosterName({ name }: { readonly name: string }) {
     if (el === null || source === null || typeof el.showPopover !== 'function' || open(el)) return;
     el.showPopover({ source });
   };
-  const live = clipped || focused;
+  const live = menu !== undefined || clipped || focused;
+  const press = menu === undefined ? show : menu.toggle;
   return (
     <>
       <span
         className="who" ref={text}
         role={live ? 'button' : undefined}
         tabIndex={live ? 0 : undefined}
+        aria-expanded={menu?.open}
         onFocus={() => { setFocused(true); if (clipped) show(); }}
         onBlur={() => { setFocused(false); if (open(popover.current)) popover.current?.hidePopover(); }}
-        onClick={() => { if (live) show(); }}
+        onClick={() => { if (live) press(); }}
         onKeyDown={(event) => {
           if (!live || (event.key !== 'Enter' && event.key !== ' ')) return;
           // Activating the name is not talking: the talk key's window
           // listener never sees the press, even when it is Enter or Space.
           event.preventDefault();
           event.stopPropagation();
-          show();
+          if (!event.repeat) press();
         }}
       >{name}</span>
       {/* The whole name is drawn from data-name, so the chip's text and
           what is read out stay the name once. */}
-      {live ? <span ref={popover} popover="auto" className="voice-full-name" data-name={name} aria-hidden="true" /> : null}
+      {live && menu === undefined ? <span ref={popover} popover="auto" className="voice-full-name" data-name={name} aria-hidden="true" /> : null}
     </>
   );
 }
@@ -1426,7 +1446,10 @@ export function occupantState(o: Occupant, viewer: number, elsewhere: boolean, o
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
 // above the controls a row that wrapped differently would push them (issue #2202).
-export function Roster({ channel, mayModerate: standing, reserve = false, scrollable = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes }: {
+// A moderator's roster is the same list, so nothing moves whenever their
+// standing arrives (#2832): a tap on a person opens PersonSheet, their menu,
+// which has Remove from voice, and a line beside the count says so.
+export function Roster({ channel, mayModerate: standing, reserve = false, scrollable = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes, onVolume, onMute }: {
   // The channel the roster belongs to, and whether the viewer may moderate it
   // (when not said, the standing in the channel on screen).
   readonly channel?: string;
@@ -1447,24 +1470,44 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
   readonly liveStreams?: ReadonlySet<number>;
   // How loud this page plays each person not at full volume.
   readonly volumes: ReadonlyMap<number, number>;
+  // Set someone's volume and mute for the viewer, while this page is in voice.
+  readonly onVolume?: SetVolume | undefined;
+  readonly onMute?: SetMuted | undefined;
 }) {
   const here = useMayModerate();
-  const mayModerate = standing ?? here;
-  const [kick, setKick] = useState<{ readonly id: number; readonly name: string } | null>(null);
-  const kickOpener = useRef<HTMLButtonElement>(null);
+  const moderated = (standing ?? here) && channel !== undefined;
+  // Whose menu is open, in which channel's roster, and whether it asks to
+  // confirm the removal. The name it opened with is for someone who has gone
+  // and is no longer known.
+  const [menu, setMenu] = useState<{ readonly id: number; readonly name: string; readonly channel: string; readonly confirming: boolean } | null>(null);
+  const menuName = menu === null ? '' : people.has(menu.id) ? nameOf(people, menu.id, viewer, false, viewerName) : menu.name;
+  const holder = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
+  const nameButton = (id: number) => holder.current?.querySelector<HTMLElement>(`li[data-principal="${String(id)}"] .who`);
+  const closeMenu = (id: number) => {
+    setMenu(null);
+    // Someone removed is gone from the list: the next name takes the focus.
+    (nameButton(id) ?? holder.current?.querySelector<HTMLElement>('li:not(.reserved) .who'))?.focus();
+  };
+  // A menu goes with its person, the viewer's standing or the channel: a
+  // question about one room is never answered for another. A removal being
+  // confirmed stays when they leave, to say how it went. Before paint: the
+  // focused control is still there, so we can tell whose focus it was.
+  const stale = menu !== null && (!moderated || menu.channel !== channel || (!menu.confirming && !roster.some((o) => o.principal === menu.id)));
+  useLayoutEffect(() => {
+    if (!stale) return;
+    if (sheet.current?.contains(document.activeElement) === true) closeMenu(menu.id);
+    else setMenu(null);
+  });
   const [all, setAll] = useState(false);
   const more = roster.length - phoneChips;
   const capped = more > 0 && !all;
   const kept = shownOnPhone(roster, viewer);
   // The page's own chip, before presence lists it (issue #2202): the real
-  // chip's markup, name and moderation button included, unseen, inert and
-  // hidden from assistive technology, in the slot where the real one will
-  // sort (by principal, as the roster is), so the row wraps now and not a
-  // moment after the join.
+  // chip's markup, name included, unseen, inert and hidden from assistive
+  // technology, in the slot where the real one will sort (by principal, as the
+  // roster is), so the row wraps now and not a moment after the join.
   const unlisted = reserve && !roster.some((o) => o.principal === viewer);
-  // Every chip carries Remove from voice: on a phone those chips keep their
-  // own wrapping layout, not the Voice view's two columns.
-  const moderated = mayModerate && channel !== undefined;
   const holderClass = scrollable ? 'voice-who scroll-roster' : 'voice-who';
   const ownName = nameOf(people, viewer, viewer, false, viewerName);
   const placeholder = (
@@ -1472,26 +1515,26 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
       <span className="face"><Avatar id={viewer} name={ownName} /></span>
       {/* The real chip's name carries the empty flag slot (#3124): held too, so the row is as tall now as then. */}
       <span className="named"><span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span><Flag text={undefined} own /></span>
-      <IdentityMarks kind={people.get(viewer)?.kind} only={['agent']} />
-      {!mayModerate || channel === undefined ? null : <button type="button" tabIndex={-1} aria-label={`Remove ${ownName} from voice`}>Remove from voice</button>}
+      <AgentVoiceMark kind={people.get(viewer)?.kind} />
     </li>
   );
   const slot = roster.findIndex((o) => o.principal > viewer);
   const heldAt = slot < 0 ? roster.length : slot;
-  if (roster.length === 0 && kick === null) {
+  if (roster.length === 0 && menu === null) {
     return unlisted ? (
       <div className={`${holderClass} reserved`} aria-hidden="true" inert>
         <span className="voice-count">1 in voice</span>
-        <ul className={moderated ? 'voice-roster moderated' : 'voice-roster'}>{placeholder}</ul>
+        <ul className="voice-roster">{placeholder}</ul>
       </div>
     ) : null;
   }
   return (
-    <div className={holderClass}>
+    <div ref={holder} className={holderClass}>
       <h2 id="voice-count" className="voice-count">
         {roster.length} in voice
       </h2>
-      <ul id="voice-roster" aria-labelledby="voice-count" tabIndex={scrollable ? 0 : undefined} className={['voice-roster', capped ? 'capped' : '', moderated ? 'moderated' : ''].filter((c) => c !== '').join(' ')}>
+      {moderated ? <p className="voice-who-hint">Tap a person for options</p> : null}
+      <ul id="voice-roster" aria-labelledby="voice-count" tabIndex={scrollable ? 0 : undefined} className={capped ? 'voice-roster capped' : 'voice-roster'}>
         {roster.flatMap((o, i) => {
           const { silence, mark } = occupantState(o, viewer, elsewhere, ownSilence, speaking);
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
@@ -1513,16 +1556,20 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
               {silence === undefined ? null : <VoiceSilence silence={silence} decorative={o.principal !== viewer} />}
             </span>
           );
-          const who = <RosterName name={name} />;
+          const open = menu?.id === o.principal;
+          const who = <RosterName name={name} menu={!moderated ? undefined : { open, toggle: () => {
+            if (open) closeMenu(o.principal);
+            else setMenu({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName), channel, confirming: false });
+          } }} />;
           const named = <span className="named">{who}<Flag text={flag} own={own} /></span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
-          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark ?? '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}
+          <li key={o.principal} data-principal={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark ?? '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}
             onClick={(event) => {
-              // The whole chip is a touch target for the name. Its own buttons
+              // The whole chip is a touch target for the name. The agent mark
               // and the open popover keep their normal interactions.
-              if (event.target instanceof Element && event.target.closest('button, .who, .voice-full-name') === null) {
+              if (event.target instanceof Element && event.target.closest('button, .who, .voice-full-name, .agent-voice-tip') === null) {
                 event.currentTarget.querySelector<HTMLElement>('.who[role="button"]')?.click();
               }
             }}
@@ -1534,8 +1581,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
               {face}
               <span className={sharing ? 'live-name' : 'occupant-name'}>{named}{sharing ? <LiveBadge named /> : null}</span>
             </span>
-            <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
-            {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
+            <AgentVoiceMark kind={people.get(o.principal)?.kind} />
             <Said text={mark} />
             {/* Others' claims; the person's own camera is said from their
                 own track, in the strip (S5). */}
@@ -1546,7 +1592,23 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
         ];})}
         {unlisted && heldAt === roster.length ? placeholder : null}
       </ul>
-      {kick === null || channel === undefined || !mayModerate ? null : <ModerationConfirm key={kick.id} op="kickVoice" channel={channel} id={kick.id} name={kick.name} onClose={() => { setKick(null); kickOpener.current?.focus(); }} />}
+      {menu === null ? null : (
+        <PersonSheet
+          key={menu.id}
+          boxRef={sheet}
+          name={menuName}
+          onClose={() => { closeMenu(menu.id); }}
+          // A press elsewhere closes it where the press was; one on its own
+          // chip is that chip's, which closes it.
+          onOutside={(target) => { if (nameButton(menu.id)?.closest('li')?.contains(target) !== true) setMenu(null); }}
+          onRemove={() => { setMenu({ ...menu, confirming: true }); }}
+          confirm={menu.confirming ? <ModerationConfirm op="kickVoice" channel={menu.channel} id={menu.id} name={menuName} onClose={() => { closeMenu(menu.id); }} /> : null}
+        >
+          {menu.id === viewer || onVolume === undefined || onMute === undefined ? null : (
+            <PersonVolume id={`voice-person-volume-${String(menu.id)}`} principal={menu.id} name={menuName} volume={volumes.get(menu.id)} sharing={liveStreams?.has(menu.id) === true} onVolume={onVolume} onMute={onMute} />
+          )}
+        </PersonSheet>
+      )}
       {more > 0 ? (
         <button type="button" className="voice-more quiet" aria-expanded={all} aria-controls="voice-roster" onClick={() => { setAll(!all); }}>
           {all ? 'Show fewer' : `+${String(more)} more`}
@@ -1556,47 +1618,77 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
   );
 }
 
+// PersonSheet is a person's menu in a moderator's roster on a phone (#2832):
+// what the channel list's occupant menu holds on a wide window (#3365), their
+// volume and Mute for me (children) and Remove from voice, which asks the same
+// confirmation. It rests on the phone's navigation, over the page like Voice
+// options, so it moves nothing and is away from the chip that opened it. The
+// confirmation takes its place, with Cancel where Remove from voice was, so a
+// second tap there removes nobody.
+// It opens with focus on Close. Escape, Close, or a press outside closes it;
+// a press outside does not close a confirmation, which may have an answer yet
+// to show.
+function PersonSheet({ boxRef, name, confirm, onClose, onOutside, onRemove, children }: {
+  readonly boxRef: RefObject<HTMLDivElement | null>;
+  readonly name: string;
+  readonly confirm: ReactNode;
+  readonly onClose: () => void;
+  readonly onOutside: (target: Node) => void;
+  readonly onRemove: () => void;
+  readonly children: ReactNode;
+}) {
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const outsideRef = useRef(onOutside);
+  outsideRef.current = onOutside;
+  const confirming = confirm !== null;
+  useEffect(() => { closeButton.current?.focus(); }, []);
+  useEffect(() => {
+    if (confirming) return;
+    const outside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && boxRef.current?.contains(target) !== true) outsideRef.current(target);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => { document.removeEventListener('pointerdown', outside); };
+  }, [boxRef, confirming]);
+  return (
+    <div
+      ref={boxRef}
+      role="group"
+      aria-label={`${name} in voice`}
+      className="voice-person-sheet"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || confirming) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+    >
+      {confirm ?? (
+        <>
+          <div className="voice-options-head">
+            <p className="voice-person-sheet-name">{name}</p>
+            <button ref={closeButton} type="button" onClick={onClose}>Close</button>
+          </div>
+          {children === null ? null : <div className="voice-volumes">{children}</div>}
+          <button type="button" className="danger" aria-label={`Remove ${name} from voice`} onClick={onRemove}>Remove from voice</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 // Nobody turned down: the roster while this page is not in voice.
 const noVolumes: ReadonlyMap<number, number> = new Map();
 // Nobody speaking: the channel list's room while its speech is not live.
 const noSpeakers: ReadonlySet<number> = new Set();
-// BlockedVoiceMute holds the default mute of blocked people (issue #1832)
-// while this page is in voice: a component, so its hooks run in a fixed order
-// whatever the panel shows. It renders nothing.
-function BlockedVoiceMute({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly { readonly principal: number }[] }) {
-  const { blocked } = useBlocksContext();
-  const client = voice.client;
-  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
-  const ids = others.map((o) => o.principal).join(',');
-  // The room by its ids, so a new array of the same people is not a change.
-  const room = useMemo(() => (ids === '' ? [] : ids.split(',').map((id) => ({ principal: Number(id) }))), [ids]);
-  useBlockedVoiceMute(blocked, room, voice.state.volumes, setVolume);
-  return null;
-}
 
 // VolumeTag says on a chip that this page plays the person at other than
-// full volume (issue #661): why they may sound quiet.
+// full volume (issue #661), or that the viewer muted them (issue #3575).
 function VolumeTag({ volume }: { readonly volume: number | undefined }) {
   const words = volumeWords(volume);
   if (words === null) return null;
-  return <Tag text={words} glyph="speaker" />;
-}
-
-// Volumes is a slider for each other person in the room, 0 to 100% in steps
-// of 5%. It changes only how loud this page plays them. A channel list
-// occupant row's menu holds the same slider (PersonVolume, issue #3365).
-function Volumes({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly { readonly principal: number; readonly name: string }[] }) {
-  const { state, client } = voice;
-  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
-  if (others.length === 0) return null;
-  return (
-    <fieldset className="voice-volumes">
-      <legend>Volume of each person</legend>
-      {others.map((o) => (
-        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={state.volumes.get(o.principal)} onVolume={setVolume} />
-      ))}
-    </fieldset>
-  );
+  return <Tag text={words} glyph={mutedForYou(volume) ? 'speakerOff' : 'speaker'} />;
 }
 
 // The tap that lets the browser play the channel. startAudio is called inside
@@ -1876,7 +1968,9 @@ function CameraChoice({ voice }: { readonly voice: VoiceControl }) {
 function CameraOptions({ voice, open, cameraAllowed }: { readonly voice: VoiceControl; readonly open: boolean; readonly cameraAllowed: boolean }) {
   const { state, client } = voice;
   if (state.watchOnly) return <p className="hint">{watchOnlyCamera}</p>;
-  if (state.listenOnly) return <p className="hint">{listenOnlyCamera}</p>;
+  // A camera that was on when the microphone's permission went stays on, and
+  // keeps its choice (issue #3565).
+  if (state.listenOnly && !cameraOn(state.camera)) return <p className="hint">{listenOnlyCamera}</p>;
   if (!cameraAllowed) return <p className="hint">{cameraOffForYou}</p>;
   const off = !cameraOn(state.camera);
   return (
@@ -2236,6 +2330,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
     // Whether the panel was anchored when last placed: null until it is first.
     let anchored: boolean | null = null;
     let phone = false;
+    let madeRoom = false;
     const place = () => {
       const r = section.getBoundingClientRect();
       const view = document.documentElement.clientHeight;
@@ -2266,6 +2361,19 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       // their toggle together. Use the sheet if the compact dock leaves less.
       const sheetThreshold = watchingShare && narrow ? Math.max(320, view * 0.4) : view * 0.4;
       const sheet = (opensBelow ? below : bottom) < sheetThreshold && (row === undefined || narrow);
+      // A short window's page can be scrolled so far that the desktop's row has
+      // too little room above it only for that (#2846). Opening the panel then
+      // brings the row down to the navigation, once, and measures again. The
+      // panel is anchored if that made room, and the controls stay in use.
+      if (sheet && narrow && row !== undefined && anchored === null && !madeRoom) {
+        madeRoom = true;
+        const down = navTop - row.bottom;
+        if (down > 0 && above + down >= sheetThreshold) {
+          window.scrollBy({ top: -down, behavior: 'instant' });
+          place();
+          return;
+        }
+      }
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.
@@ -2337,7 +2445,7 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed, d
   readonly open: boolean;
   readonly cameraAllowed: boolean;
   // Everyone else in the room joined, by name, for their volumes.
-  readonly others: readonly { readonly principal: number; readonly name: string }[];
+  readonly others: readonly Other[];
   // Whether the full share notes and the About talking sharing line are said.
   readonly sharable: boolean;
   readonly about: RefObject<HTMLElement | null>;
@@ -2353,7 +2461,7 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed, d
       <MicrophoneChoice voice={voice} />
       <CameraOptions voice={voice} open={open} cameraAllowed={cameraAllowed} />
       <SpeakersChoice voice={voice} />
-      <Volumes voice={voice} others={others} />
+      <VolumeList others={others} volumes={state.volumes} note={voice.volumesNote} onVolume={voice.setVolume} onMute={voice.setMuted} />
       <fieldset className="voice-mode" disabled={state.listenOnly || state.watchOnly}>
         <legend>Microphone</legend>
         <label>
@@ -2496,7 +2604,9 @@ function ShareButton({ voice }: { readonly voice: VoiceControl }) {
   const cautionId = useId();
   const caution = cautionFor(state.shareQuality);
   const share = state.share;
-  if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
+  // A share that was live when the microphone's permission went goes on, and
+  // can still be stopped (issue #3565).
+  if ((state.listenOnly && share.kind === 'idle') || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
       <button type="button" className="voice-icon" aria-label="Share screen" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
@@ -2542,7 +2652,7 @@ function StoppedNote({ text, othersShare }: { readonly text: string; readonly ot
 function ShareNotes({ voice, onMore, othersShare, showLine = true }: { readonly voice: VoiceControl; readonly onMore: () => void; readonly othersShare: boolean; readonly showLine?: boolean }) {
   const { state, features, client } = voice;
   const share = state.share;
-  if (state.listenOnly) return null;
+  if (state.listenOnly && share.kind === 'idle') return null;
   const inCall = state.phase !== 'idle' && state.phase !== 'stopped';
   // The one-line sharing note is behind About talking in Voice options.
   const line = !showLine ? null : (

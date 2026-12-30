@@ -41,7 +41,7 @@ export const auditCategories: readonly CategoryWords[] = [
     label: 'Operator standing',
     help: 'An operator joining a private channel, or taking over its management, because they are an operator.',
   },
-  { value: 'temporary_rooms', label: 'Temporary rooms', help: 'Changes to temporary rooms. This server records none yet.' },
+  { value: 'temporary_rooms', label: 'Temporary rooms', help: 'Changes to temporary rooms and their settings.' },
 ];
 
 // categoryLabel is a category's name, or the value itself for one this page
