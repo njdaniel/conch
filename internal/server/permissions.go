@@ -42,10 +42,9 @@ import (
 //     POST /v1/channels/{channel}/voice/camera, whose route asks it. Until
 //     then an owner may turn the cell on, and it grants nothing.
 //   - Row 13 (create_temporary_rooms) joined with Permissions V2 B3a
-//     (#3230), enforced vacuously in the same way: nothing reads it until
-//     POST /v1/channels/{channel}/temporary-rooms (D-B3-3) exists, whose
-//     route asks it. Until then the cell can be turned on and grants
-//     nothing.
+//     (#3230). POST /v1/channels/{lobby}/temporary-rooms (#3234) asks it in
+//     its transaction (store.CreateTemporaryRoom), while the server makes no
+//     room for anyone yet (temporaryRoomCreationReady).
 //
 // TestEnforcedPermissionsAreHonest fails when a permission is listed here
 // while one of its gates still reads only the role or the brake.

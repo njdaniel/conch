@@ -207,7 +207,7 @@ func (s *Store) ClaimAdminAction(ctx context.Context, approvalID, agentID int64,
 // RecordAdminActionOutcome writes the claimed run's outcome on its row. The
 // claim is never released: a failed dispatch needs a new approval.
 func (s *Store) RecordAdminActionOutcome(ctx context.Context, approvalID int64, httpStatus int, errorCode string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.execWrite(ctx,
 		"UPDATE admin_actions SET ran_at = ?, http_status = ?, error_code = ? WHERE approval_id = ?",
 		now.UnixMilli(), httpStatus, errorCode, approvalID)
 	if err != nil {

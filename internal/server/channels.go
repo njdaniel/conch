@@ -295,11 +295,8 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		// archiving cannot turn open sign-up off as a side effect.
 		writeError(w, http.StatusConflict, schema.ErrorCodeChannelArchiveDefault, "a default channel cannot be archived: stop it being a default channel first")
 		return
-	case errors.As(err, &room) && errors.Is(err, store.ErrTemporaryRoomQuota):
-		writeError(w, http.StatusConflict, schema.ErrorCodeTemporaryRoomQuota, room.Reason)
-		return
 	case errors.As(err, &room):
-		writeError(w, http.StatusConflict, schema.ErrorCodeTemporaryRoomNotAllowed, room.Reason)
+		writeTemporaryRoomError(w, room)
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "channels: settings failed", "channel", id, "error", err)

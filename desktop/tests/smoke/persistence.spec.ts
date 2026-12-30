@@ -26,7 +26,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 
@@ -35,6 +35,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 import { listOwnCredentialsResponseV1, type ListOwnCredentialsResponseV1 } from '../../../web/src/schema/generated.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { startConchd, type Disposable } from './conchd.ts';
+import { listFiles, readEveryFile } from './files.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
 import { fillSecret, launch, livePage, openOperatorSection, type Launched } from './launch.ts';
 
@@ -74,28 +75,17 @@ function authenticator(key: string): () => Promise<string> {
   };
 }
 
-function everyFile(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...everyFile(path));
-    else if (entry.isFile()) out.push(path);
-  }
-  return out;
-}
-
 function vaultFiles(userData: string): string[] {
   const vault = join(userData, 'vault');
-  return existsSync(vault) ? everyFile(vault) : [];
+  return existsSync(vault) ? listFiles(vault) : [];
 }
 
 // No file under the data root holds the password. The test checks the v11
 // seal on the credential file without inspecting the bearer.
 function nothingReadable(userData: string, secrets: readonly string[]): void {
-  for (const file of everyFile(userData)) {
-    const bytes = readFileSync(file);
+  readEveryFile(userData, (file, bytes) => {
     for (const secret of secrets) expect(bytes.includes(secret), file).toBe(false);
-  }
+  });
 }
 
 interface Run {

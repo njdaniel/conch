@@ -887,7 +887,7 @@ func (s *Store) NextGuestDeadline(ctx context.Context) (time.Time, bool, error) 
 func (s *Store) NoteGuestUse(ctx context.Context, credID int64) {
 	ms := credentialNow().UnixMilli()
 	ctx = context.WithoutCancel(ctx)
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.execWrite(ctx,
 		`UPDATE credentials SET last_used_at = ?
 		 WHERE id = ? AND idle_ms IS NOT NULL AND revoked_at IS NULL
 		   AND (expires_at IS NULL OR expires_at > ?)

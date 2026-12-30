@@ -14,6 +14,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Glyph } from '../Icons';
 import type { VoiceClient } from './connection';
+import { AgentVoiceMark } from '../Identity';
+import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, LivePublisher } from './LiveBadge';
 import { stillEveryMs, stillForMs, usePreviewShown } from './previews';
 
@@ -41,11 +43,13 @@ function useStillBurst(on: boolean): boolean {
   return on && burst;
 }
 
-export function StreamPreview({ client, principal, name, quality, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
+export function StreamPreview({ client, principal, name, kind, quality, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
   readonly client: PreviewClient;
   // Whose stream it is, as the panel names them.
   readonly principal: number;
   readonly name: string;
+  // What conchd's record says they are, which marks an agent (#3245).
+  readonly kind?: PrincipalKind | null;
   // What the sharer declared ("1080p · 30 fps"), or null: shown before
   // watching, where nothing is received yet. Once watched, the readout says
   // what arrives (issue #3127).
@@ -95,10 +99,11 @@ export function StreamPreview({ client, principal, name, quality, audio = false,
 
   return (
     <section ref={tile} aria-label={`${name}'s stream`} className={`share-view stream-tile${preview ? ' previewing' : ''}`}>
-      {compact ? <LiveBadge /> : (
+      {compact ? <><LiveBadge /><AgentVoiceMark kind={kind} /></> : (
         <p className="share-title">
           <Glyph name="screen" />
           <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
+          <AgentVoiceMark kind={kind} />
         </p>
       )}
       {frame}

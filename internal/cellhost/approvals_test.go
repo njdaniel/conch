@@ -268,9 +268,7 @@ func TestApprovalsRehydrateFailureQuarantines(t *testing.T) {
 	if s := h.state(t, idOf("alpha")); s.State != StateQuarantined || s.Reason != ReasonRehydrate {
 		t.Fatalf("alpha = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonRehydrate)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=rehydrate_failed", "rehydrate approvals"); len(lines) != 1 {
-		t.Errorf("quarantine log lines = %q, want one", lines)
-	}
+	h.checkStartupQuarantineLog(t, idOf("alpha"), "reason=rehydrate_failed", "rehydrate approvals")
 	if got := h.call(t, "GET", "/c/alpha/healthz", "", nil); got.status != http.StatusNotFound || got.body != string(notFoundBody) {
 		t.Errorf("quarantined alpha answered %d %q", got.status, got.body)
 	}

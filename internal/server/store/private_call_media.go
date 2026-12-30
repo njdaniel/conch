@@ -36,8 +36,10 @@ var privateCallMediaWatchMigration = []string{
 
 // Watch retired rooms on the fast pass for one refresh token's 10-minute
 // lifetime plus about a minute of LiveKit expiry leeway. With room.auto_create
-// disabled, a retired room name cannot be recreated. If enabled, each rejoin
-// yields a fresh refresh token, so the orphan sweep keeps checking older rooms.
+// disabled, old tokens are refused after the deletion, but somebody who joins at
+// that very moment can make the name live again (docs/design/voice-late-join.md).
+// If enabled, any old token can. Each rejoin yields a fresh refresh token, so the
+// orphan sweep keeps checking older rooms.
 const privateCallMediaWatchWindow = 11 * time.Minute
 
 func retireCallRoom(ctx context.Context, tx execer, id string) error {
@@ -202,7 +204,7 @@ func (s *Store) PrivateCallMediaHolders(ctx context.Context, id string) (map[int
 }
 
 func (s *Store) MarkPrivateCallMediaDeleted(ctx context.Context, name string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE call_rooms SET delete_pending = 0 WHERE name = ? AND retired = 1`, name)
+	_, err := s.execWrite(ctx, `UPDATE call_rooms SET delete_pending = 0 WHERE name = ? AND retired = 1`, name)
 	return err
 }
 

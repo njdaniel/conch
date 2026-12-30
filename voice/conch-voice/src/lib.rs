@@ -75,6 +75,7 @@
 //! - [`share_audio`], [`share_capture`] and [`share_eligibility`]: the sound of a v3 owner's
 //!   screen share: its state and track, its captures and mix, and what is left out of them.
 //! - [`livekit`]: those traits over LiveKit's SDK, kept thin.
+//! - [`signalling`]: the SDK's signalling socket, kept open until Leave has arrived.
 //! - [`secrets`] and [`logger`]: what keeps tokens and room names out of the output.
 //! - [`lines`]: the queue every line passes on its way to standard output or standard
 //!   error, so that a reader who stops reading stops nothing.
@@ -119,6 +120,7 @@ pub mod share_audio;
 pub mod share_capture;
 pub mod share_eligibility;
 pub mod share_match;
+pub mod signalling;
 pub mod status;
 pub mod transmit;
 
