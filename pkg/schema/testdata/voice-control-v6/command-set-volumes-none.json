@@ -1,0 +1,7 @@
+{
+  "schema": "conch.voice_control.v6",
+  "kind": "set_volumes",
+  "id": 2,
+  "volumes": [],
+  "more": false
+}

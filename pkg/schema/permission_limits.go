@@ -82,15 +82,12 @@ const (
 // PermissionLimits is every limit, in the order the block lists them.
 var PermissionLimits = []PermissionLimit{
 	LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember,
+	LimitTemporaryRoomsOwnedPerPerson, LimitTemporaryRoomCreationsPerHour, LimitTemporaryRoomsAtOnce, LimitTemporaryRoomMaxCapacity,
 }
 
-// TemporaryRoomLimits are the four temporary-room quotas, in the order the
-// block lists them after PermissionLimits. They are named, valid and in the
-// vocabulary from B3b, but the server does not read them yet, so they are
-// not in PermissionLimits: a document that listed them would show each as
-// "no cap", which is false. B3c (issue #3232) appends them to
-// PermissionLimits in the same change that gives each its compiled bound
-// and its host-flag ceiling in store/limits.go.
+// TemporaryRoomLimits are the four temporary-room quotas, the last four of
+// PermissionLimits in the same order. A server from before issue #3233 does
+// not list them.
 var TemporaryRoomLimits = []PermissionLimit{
 	LimitTemporaryRoomsOwnedPerPerson, LimitTemporaryRoomCreationsPerHour, LimitTemporaryRoomsAtOnce, LimitTemporaryRoomMaxCapacity,
 }
@@ -138,7 +135,9 @@ const ErrorCodeChannelCapReached = "channel_cap_reached"
 //     it is the host's value (the flag, or the compiled bound where there is
 //     no flag), so that an upgrade, which stores nothing, changes no answer;
 //     channels_per_member's is 10, or none (absent) on a server upgraded
-//     with history (LimitChannelsPerMember).
+//     with history (LimitChannelsPerMember). A temporary-room limit's is its
+//     compiled default (DefaultTemporaryRoomsOwnedPerPerson and its
+//     siblings), whatever the host's flag.
 //   - Effective is the bound the server enforces now: the smaller of Value
 //     (or Default when absent) and Ceiling. Absent only where neither
 //     bounds the limit: no bound applies.

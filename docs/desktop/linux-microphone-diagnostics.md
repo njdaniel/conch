@@ -22,8 +22,8 @@ Code paths are [PipeWire capture](../../voice/conch-voice/src/audio_linux.rs),
 [native voice panel](../../web/src/voice/native/NativeVoicePanel.tsx).
 The v4 schema from [#2085](https://github.com/njdaniel/conch/issues/2085)
 defines mic levels, gate events and call quality. With Linux share sound
-enabled, Electron offers v5 first, then v3, v2 and v1. With share sound off,
-it offers v2, then v1. The managed helper does not generate the v4 mic and
+enabled, Electron offers v6 first, then v5, v3, v2 and v1. With share sound
+off, it offers v6, v5, v2 and v1. The managed helper does not generate the v4 mic and
 quality diagnostics here. Coordinate runtime diagnostics with
 [#2080](https://github.com/njdaniel/conch/issues/2080).
 

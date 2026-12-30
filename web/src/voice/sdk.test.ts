@@ -175,6 +175,8 @@ interface Stub {
   // When set, each restart of the camera waits for the next of these.
   videoRestartHolds: Deferred<undefined>[];
   permissions: { canPublish: boolean; canPublishSources: number[] } | undefined;
+  // The microphone's publication as the SDK holds it.
+  microphones: Map<string, { track: unknown }>;
 }
 interface StubSettings {
   channelCount?: number;
@@ -306,6 +308,7 @@ const state = vi.hoisted((): Stub => {
     videoHolds: [],
     videoRestartHolds: [],
     permissions: undefined,
+    microphones: new Map(),
   };
 });
 
@@ -577,6 +580,7 @@ vi.mock('livekit-client', () => {
       get permissions() {
         return state.permissions;
       },
+      trackPublications: state.microphones,
       publishTrack: (track: { source?: string }, options?: { source?: string }) => {
         if (options?.source !== undefined && options.source !== 'microphone') {
           if (!state.shareGranted) {
@@ -607,6 +611,8 @@ vi.mock('livekit-client', () => {
           return gate === null ? pend() : gate.promise.then(pend);
         }
         state.calls.push('publish');
+        // The SDK keeps the publication it made, and its track (issue #3565).
+        state.microphones.set('microphone', { track });
         if (state.publishFails) return Promise.reject(new Error('publish refused'));
         return state.publish === null ? Promise.resolve(pub()) : state.publish.promise;
       },
@@ -873,6 +879,7 @@ beforeEach(() => {
   state.videoHolds.length = 0;
   state.videoRestartHolds.length = 0;
   state.permissions = undefined;
+  state.microphones.clear();
   vi.stubGlobal(
     'AudioContext',
     class extends StubAudio {
@@ -899,6 +906,7 @@ const events = {
   onScreenEnded: () => undefined,
   onStreamTracks: () => undefined,
   onMicrophoneLost: () => undefined,
+  onMicrophonePermission: () => undefined,
   onMeter: () => undefined,
   onPlayback: () => undefined,
   onDevicesChanged: () => undefined,
@@ -3821,7 +3829,7 @@ describe('the volume of each person', () => {
     room.setDeafened(true);
     expect(played().map((el) => [el.muted, el.volume])).toEqual([[true, 0], [true, 0.4], [true, 1]]);
     room.setDeafened(false);
-    expect(played().map((el) => [el.muted, el.volume])).toEqual([[false, 0], [false, 0.4], [false, 1]]);
+    expect(played().map((el) => [el.muted, el.volume])).toEqual([[true, 0], [false, 0.4], [false, 1]]);
     await room.close();
   });
 
@@ -3868,6 +3876,29 @@ describe('the volume of each person', () => {
     el.muted = false;
     el.dispatchEvent(new Event('volumechange'));
     expect(el.muted).toBe(false);
+  });
+
+  // Issue #3575: a browser may keep an element at full volume whatever the page
+  // sets (iPhone and iPad do), so someone at 0 is muted at the element as well.
+  it('someone at 0 is muted at their element too, from the first and through a tap, and plays again above 0', async () => {
+    const room = newLiveKitRoom();
+    room.setVolume(8, 0);
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    arrive(voice('a'), 'p8');
+    arrive(voice('b'), 'p9');
+    const muted = () => played().map((el) => el.muted);
+    expect(muted()).toEqual([true, false]);
+    await room.startAudio();
+    expect(muted()).toEqual([true, false]);
+    const el = played()[0];
+    if (el === undefined) throw new Error('no element');
+    el.muted = false;
+    el.dispatchEvent(new Event('volumechange'));
+    expect(el.muted).toBe(true);
+    room.setVolume(9, 0);
+    room.setVolume(8, 0.4);
+    expect(muted()).toEqual([false, true]);
+    await room.close();
   });
 
   it('holds through a switch of the speakers', async () => {

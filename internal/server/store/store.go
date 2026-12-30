@@ -1657,6 +1657,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// recorded, and NULL says so. The statements are in
 	// credential_chain.go.
 	{name: "made_with", stmts: madeWithMigration},
+	// 94: temporary_room_storage (Permissions V2 B3d, issue #3233): the
+	// temporary-room and lobby columns of channels, the settings row,
+	// written disabled, and the creations the hourly quota counts. No
+	// existing row changes and nothing is backfilled. The statements are in
+	// temporary_rooms.go.
+	{name: "temporary_room_storage", stmts: temporaryRoomStorageMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1904,7 +1910,7 @@ func securePermissions(path string) error {
 	// Only world-writable is flagged. Group-writable is the normal result of
 	// a umask of 002 where each user has a private group, and warning about
 	// it on every start would teach operators to ignore the line.
-	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 {
+	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 { // #nosec G703 -- operator-configured data directory
 		slog.Warn("store: the data directory is writable by other users, who could replace the database; restrict it to its owner",
 			"dir", filepath.Dir(path), "mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	}
@@ -1932,7 +1938,7 @@ func securePermissions(path string) error {
 // other permission bit set, makes it 0600. It reports the previous mode and
 // whether it changed anything. A missing file is not an error.
 func restrictToOwner(p string, flags int) (was os.FileMode, changed bool, err error) {
-	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304 -- operator-configured data directory
+	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304,G703 -- operator-configured data directory
 	if os.IsNotExist(err) {
 		return 0, false, nil
 	}

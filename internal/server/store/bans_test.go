@@ -704,8 +704,8 @@ func TestBannedResidualManagerHasNoStanding(t *testing.T) {
 	if ok, err := f.s.ManagesChannel(f.ctx, f.ch.ID, f.ids["mgr"]); err != nil || ok {
 		t.Errorf("ManagesChannel = %v, %v", ok, err)
 	}
-	if err := f.s.CheckChannelModerator(f.ctx, f.ch.ID, f.ids["mgr"]); !errors.Is(err, ErrManagerRefused) {
-		t.Errorf("CheckChannelModerator = %v, want ErrManagerRefused", err)
+	if err := f.s.CheckVoiceModerator(f.ctx, f.ch.ID, f.ids["mgr"], 0); !errors.Is(err, ErrManagerRefused) {
+		t.Errorf("CheckVoiceModerator = %v, want ErrManagerRefused", err)
 	}
 }
 

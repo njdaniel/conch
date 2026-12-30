@@ -4,7 +4,8 @@
 // e2e/internal/lkit/livekit.go's Admin (an HS256 admin token and the Twirp
 // RoomService), with node:crypto and fetch alone: no dependency.
 //
-// It owns the token and the two calls. Room names and the token never leave
+// It owns the token and the calls: two that read, and one that writes what a
+// participant may publish (issue #3565). Room names and the token never leave
 // it: an error says the method and the HTTP status, nothing else, and the
 // result is identities, their tracks and a count of rooms (conchd's identities
 // are "p<id>", with ".screen" or ".view" for a companion).
@@ -141,6 +142,28 @@ export async function listTracks(base: string, key: string, secret: string, iden
     if (p.identity === identity) out.push(...p.tracks.filter((t) => keep(t.source)));
   }
   return out.sort((a, b) => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0));
+}
+
+// allowSources writes what one identity may publish, by LiveKit's names of the
+// sources (CAMERA, MICROPHONE, SCREEN_SHARE, SCREEN_SHARE_AUDIO), in every room
+// that has it, as conchd does with UpdateParticipant: the whole permission at
+// once, so what is left out is withdrawn. An empty list would allow every
+// source in LiveKit, and an identity in no room is a fault: both throw.
+export async function allowSources(base: string, key: string, secret: string, identity: string, sources: readonly string[]): Promise<void> {
+  if (sources.length === 0) throw new Error('livekit UpdateParticipant: no sources would allow every one');
+  let written = 0;
+  for (const room of await roomNames(base, key, secret)) {
+    const grant = { roomAdmin: true, room };
+    const found = (await call(base, key, secret, 'ListParticipants', grant, { room })) as { participants?: { identity?: string }[] };
+    if (!(found.participants ?? []).some((p) => p.identity === identity)) continue;
+    await call(base, key, secret, 'UpdateParticipant', grant, {
+      room,
+      identity,
+      permission: { can_subscribe: true, can_publish_data: true, can_publish: true, can_publish_sources: sources },
+    });
+    written++;
+  }
+  if (written === 0) throw new Error('livekit UpdateParticipant: the participant is in no room');
 }
 
 // What a reading returns when LiveKit gave no usable answer. A value of its own
