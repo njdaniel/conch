@@ -366,6 +366,12 @@ otherwise.
   4. In a pause, turn off microphone access in Android's quick settings, speak,
      then turn it on again. Write down what the app says: a phone that hands out
      silence looks like a quiet room to the app.
+- **Before the first press (#3654).** Join voice and don't press. Expect
+  Android's microphone indicator to go out within a few seconds and stay out. Do
+  the same after a reconnect (Airplane mode for 20 seconds). Then press and start
+  to speak at once. Expect the listener to hear the first word whole, on the
+  first press and on the second, with the phone's own microphone and with a
+  Bluetooth headset.
 - **M-F5.** Hold **Hold to talk** and talk, then, still holding, swipe down
   the notification shade (or use a system back gesture, or let a call banner
   appear). Expect sending to stop at once with no tail, and **Hold to talk**

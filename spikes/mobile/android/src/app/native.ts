@@ -13,6 +13,7 @@ interface Raw {
   requestFocus(): Promise<boolean>;
   abandonFocus(): Promise<void>;
   keepRecording(on: boolean): void;
+  sampled(ms: number): Promise<boolean>;
   routes(): Promise<string[]>;
   isLocked(): Promise<boolean>;
 }
@@ -45,6 +46,12 @@ export const nativePort: NativePort = {
 // as an open microphone without samples (logic/openMicrophone.ts).
 export function keepRecording(on: boolean): void {
   raw.keepRecording(on);
+}
+
+// sampled says whether the device gives a sample of the microphone within ms,
+// whoever records.
+export function sampled(ms: number): Promise<boolean> {
+  return raw.sampled(ms);
 }
 
 export function serviceRunning(): Promise<boolean> {

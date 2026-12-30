@@ -210,6 +210,191 @@ test('the watch on the samples: only while they are wanted', () => {
   assert.deepEqual(told, ['listen true', 'dead true', 'listen false', 'dead false']);
 });
 
+// ---- a microphone that nobody waits for (#3654)
+
+const step = async (r: Rig, ms: number): Promise<void> => {
+  for (let at = 0; at < ms; at += 10) {
+    r.clock.advance(10);
+    await settle();
+  }
+};
+
+for (const after of [0, 10, 400, 6000]) {
+  test(`hold to talk: nothing records before the first press (WebRTC begins after ${after} ms)`, async () => {
+    const r = rig();
+    r.phone.recordsAfter = after;
+    r.c.watch('general');
+    await r.c.join('general');
+    await step(r, after + 300);
+    assert.equal(r.c.state.phase, 'connected');
+    assert.equal(r.phone.recording, false);
+    assert.equal(r.phone.restates, 1);
+    assert.equal(r.phone.captures[0]?.unmutes, 0, 'never unmuted for it');
+    for (let i = 0; i < 2; i++) {
+      r.c.press();
+      await step(r, 300);
+      assert.equal(r.phone.heard, true);
+      r.c.release();
+      await step(r, 500);
+      assert.equal(r.phone.recording, false);
+    }
+    // The open microphone finds a level to listen to.
+    r.c.setMode('open');
+    await r.sound(0, 1000);
+    await r.sound(0.9, 500);
+    assert.equal(r.phone.heard, true);
+    assert.equal(r.phone.crashed, false);
+  });
+}
+
+const again: [string, (r: Rig) => Promise<void>][] = [
+  ['a full reconnect', async (r) => r.phone.room.reconnect()],
+  [
+    'a lifted mute',
+    async (r) => {
+      r.server.muted = true;
+      r.phone.room.permit(false);
+      await step(r, 500);
+      r.server.muted = false;
+      r.phone.room.permit(true);
+    },
+  ],
+];
+for (const [name, happens] of again) {
+  test(`hold to talk: nothing records after ${name}`, async () => {
+    const r = await joined('ptt');
+    assert.equal(r.phone.recording, false);
+    r.phone.recordsAfter = 50;
+    const { restates } = r.phone;
+    await happens(r);
+    await step(r, 400);
+    assert.equal(r.phone.restates, restates + 1, 'WebRTC began again, and was stopped');
+    assert.equal(r.phone.recording, false);
+    assert.equal(r.phone.heard, false);
+  });
+}
+
+const beforeSpeech: [string, (r: Rig) => void, (r: Rig) => void][] = [
+  ['push to talk', (r) => r.c.setMode('ptt'), (r) => r.c.setMode('open')],
+  ['muted', (r) => r.c.setMuted(true), (r) => r.c.setMuted(false)],
+  ['the lock screen', (r) => r.c.screenLocked(true), (r) => r.c.screenLocked(false)],
+];
+for (const [name, away, back] of beforeSpeech) {
+  test(`the open microphone before the first word: ${name} ends the recording, and it goes on after`, async () => {
+    const r = await joined('open');
+    assert.ok(r.phone.webrtc !== null, 'left alone while it listens');
+    assert.equal(r.phone.restates, 0);
+    away(r);
+    await step(r, 300);
+    assert.equal(r.phone.recording, false);
+    back(r);
+    await r.sound(0, 1000);
+    await r.sound(0.9, 500);
+    assert.equal(r.phone.heard, true);
+    assert.equal(r.phone.crashed, false);
+  });
+}
+
+test('the open microphone taken up at any moment of the ending gets a level', async () => {
+  for (let at = 0; at <= 260; at += 10) {
+    const r = rig();
+    r.c.watch('general');
+    await r.c.join('general');
+    await step(r, at);
+    r.c.setMode('open');
+    await r.sound(0, 1000);
+    await r.sound(0.9, 500);
+    assert.equal(r.phone.heard, true, `after ${at} ms`);
+    assert.equal(r.phone.crashed, false, `after ${at} ms`);
+  }
+});
+
+test('a press at any moment of the ending is heard, and the recording ends with it', async () => {
+  for (let at = 0; at <= 260; at += 10) {
+    const r = rig();
+    r.c.watch('general');
+    await r.c.join('general');
+    await step(r, at);
+    r.c.press();
+    await step(r, 300);
+    assert.equal(r.phone.heard, true, `after ${at} ms`);
+    r.c.release();
+    await step(r, 500);
+    assert.equal(r.phone.recording, false, `after ${at} ms`);
+    assert.equal(r.phone.crashed, false, `after ${at} ms`);
+  }
+});
+
+test('a full reconnect at any moment of the ending: the new recording is ended too', async () => {
+  for (let at = 0; at <= 260; at += 10) {
+    const r = rig();
+    r.c.watch('general');
+    await r.c.join('general');
+    await step(r, at);
+    r.phone.recordsAfter = 400;
+    r.phone.room.reconnect();
+    await step(r, 1000);
+    assert.equal(r.phone.recording, false, `after ${at} ms`);
+  }
+});
+
+test('a press while WebRTC still records leaves it alone, waiting for the answer and sending', async () => {
+  const r = rig();
+  r.c.watch('general');
+  await r.c.join('general');
+  let answer = (): void => undefined;
+  r.server.holdReports = new Promise((resolve) => (answer = resolve));
+  r.c.press();
+  for (let i = 0; i < 5; i++) {
+    await step(r, 100);
+    assert.ok(r.phone.webrtc !== null);
+  }
+  answer();
+  await step(r, 5000);
+  assert.equal(r.phone.heard, true);
+  assert.equal(r.phone.restates, 0);
+  assert.equal(r.phone.kept, false);
+});
+
+test('a press records at once, before the server has answered; given up, it ends', async () => {
+  const r = await joined('ptt');
+  r.server.holdReports = new Promise(() => undefined);
+  r.c.press();
+  assert.equal(r.phone.kept, true);
+  await step(r, 100);
+  assert.equal(r.phone.heard, false);
+  r.c.cancel();
+  assert.equal(r.phone.recording, false);
+  await step(r, 3000);
+  assert.equal(r.phone.recording, false);
+  assert.ok(r.seen.every((s) => !s.transmitting));
+});
+
+test('a recording that does not stop is never held by the app too, and is tried again', async () => {
+  const r = rig();
+  r.phone.refuseRestate = true;
+  r.c.watch('general');
+  await r.c.join('general');
+  await step(r, 2500);
+  assert.ok(r.phone.webrtc !== null);
+  assert.ok(r.phone.restates > 1 && r.phone.restates < 5, 'not without a pause');
+  r.c.press();
+  assert.equal(r.phone.kept, false);
+  r.c.cancel();
+  r.phone.refuseRestate = false;
+  await step(r, 1500);
+  assert.equal(r.phone.recording, false);
+  // Left while it waits for the next recording to begin.
+  r.phone.recordsAfter = 5000;
+  r.phone.room.reconnect();
+  await step(r, 100);
+  void r.c.leave();
+  r.c.watch(null);
+  await step(r, 10_000);
+  assert.equal(r.clock.pending, 0, 'nothing goes on after Leave');
+  assert.equal(r.phone.crashed, false);
+});
+
 // ---- found on the way
 
 for (const mode of ['ptt', 'open'] as const) {
