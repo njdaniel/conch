@@ -127,6 +127,9 @@ var (
 	// refuseAgentsTemporaryRooms: an agent never owns a temporary room (03
 	// §6.8, issue #3234).
 	refuseAgentsTemporaryRooms = agentsRefused(denyAgentOnHumanRoute, "agents cannot make temporary rooms")
+	// refuseAgentsRoomJoin: an agent joins a room by the lobby's grants, which
+	// no route reads yet (03 §6.4, issue #3249).
+	refuseAgentsRoomJoin = agentsRefused(denyAgentOnHumanRoute, "agents cannot join temporary rooms")
 	// Channel creation (issue #981), the channel directory, self-join and
 	// leave (issue #982) and the member directory (issue #983) refused every
 	// agent until the member-like grants of issue #3152: those routes are

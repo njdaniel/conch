@@ -97,6 +97,7 @@ export const VOICE_FUNCTIONS = [
   'voiceSetDeafen',
   'voiceSetDevices',
   'voiceSetTalkMode',
+  'voiceSetVolumes',
   'voiceDevices',
   'voiceSaveDevice',
   'voiceKeyDevices',

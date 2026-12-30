@@ -387,7 +387,7 @@ func TestManagerAddRunsTheSameStatementsInEveryClass(t *testing.T) {
 	want := -1
 	for _, tt := range tests {
 		c := &countingExecer{execer: w.s.db}
-		err := checkManagerAddTargetTx(ctx, c, w.zed.ID, tt.target)
+		err := checkManagerAddTargetTx(ctx, c, 0, w.zed.ID, tt.target)
 		if tt.name == "a member the manager may know" {
 			if err != nil {
 				t.Errorf("%s: %v", tt.name, err)

@@ -539,7 +539,23 @@ type voicePoller struct {
 	// looked (notify, notifyOccupancy): channels with nobody sharing are
 	// absent. It decides whether a presence notification wakes them too.
 	occSharing map[int64][]int64
-	closed     bool
+	// watches holds the live temporary rooms by channel id, and nothing for
+	// any other channel (temporary_room_close.go, issue #3236).
+	watches map[int64]*roomWatch
+	closed  bool
+
+	// startRooms is the temporary rooms that were live before this start and
+	// are not reconciled yet; startRead is that they were read. Only start and
+	// then a sweep touch them.
+	startRooms []int64
+	startRead  bool
+	// liveRooms is Store.LiveTemporaryRooms and heldOpen
+	// Store.HoldsTemporaryRoomOpen. Test seams like the reads above.
+	liveRooms func(ctx context.Context) ([]int64, error)
+	heldOpen  func(ctx context.Context, principalIDs []int64) (bool, error)
+	// roomCloseSeam runs inside the transaction that closes an empty room,
+	// once the poller agreed to it. Tests set it; nothing else may.
+	roomCloseSeam func()
 }
 
 func newVoicePoller(s *Server) *voicePoller {
@@ -571,6 +587,9 @@ func newVoicePoller(s *Server) *voicePoller {
 		subs:            make(map[*voiceSub]struct{}),
 		detached:        make(map[*voiceSub]struct{}),
 		occSubs:         make(map[*voiceOccupancySub]struct{}),
+		watches:         make(map[int64]*roomWatch),
+		liveRooms:       s.store.LiveTemporaryRooms,
+		heldOpen:        s.store.HoldsTemporaryRoomOpen,
 	}
 }
 
@@ -730,6 +749,7 @@ func (s *Server) voiceEntitlement(ctx context.Context, identity string, channelI
 // waits for both loops, so nothing is left running after it returns.
 func (p *voicePoller) start(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
+	p.readRoomsAtStart(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { p.loop(ctx) })
 	if p.privateCallMedia() != nil {
@@ -763,7 +783,8 @@ func (p *voicePoller) loop(ctx context.Context) {
 	}
 }
 
-// tick is one turn of the loop: a sweep when one is due, then a pass.
+// tick is one turn of the loop: a sweep when one is due, then a pass, then the
+// temporary rooms that have been empty for long enough are closed.
 func (p *voicePoller) tick(ctx context.Context) {
 	p.mu.Lock()
 	sweepDue := !p.now().Before(p.nextSweep)
@@ -773,6 +794,9 @@ func (p *voicePoller) tick(ctx context.Context) {
 	}
 	if ctx.Err() == nil {
 		p.runPass(ctx)
+	}
+	if ctx.Err() == nil {
+		p.closeEmptyRooms(ctx)
 	}
 }
 
@@ -831,8 +855,18 @@ func (p *voicePoller) anyInUse() bool {
 }
 
 // anyInUseLocked reports whether any room is in use at now: whether the loop
-// is waiting out a gap between passes rather than sleeping until a sweep.
+// is waiting out a gap between passes rather than sleeping until a sweep. A
+// live temporary room counts, occupied or not: its grace period is running.
 func (p *voicePoller) anyInUseLocked(now time.Time) bool {
+	return len(p.watches) > 0 || p.roomInUseLocked(now)
+}
+
+// roomInUseLocked reports whether any room is in use at now. It is what
+// decides whether a request may wake the loop, and leaves out a temporary room
+// that is only watched: nobody is in it or on their way in, and the passes that
+// look at it are up to voicePassGapMax apart, which the first person into an
+// ordinary channel should not have to wait for.
+func (p *voicePoller) roomInUseLocked(now time.Time) bool {
 	for _, r := range p.rooms {
 		if r.inUse(now) {
 			return true
@@ -848,7 +882,7 @@ func (p *voicePoller) anyInUseLocked(now time.Time) bool {
 // must be seen now, not then.
 //
 // It is the only way a request wakes the loop, and it must stay conditional on
-// the whole poller having been idle, not on the one room. A wake-up runs a
+// every room having been idle (roomInUseLocked), not on the one room. A wake-up runs a
 // pass over every room in use and starts a new gap. If a session or a report
 // for a room that was idle could wake the loop while another room was in use,
 // a member of two channels could run a pass over the first whenever they
@@ -876,10 +910,11 @@ func (p *voicePoller) noteSession(room store.VoiceRoom) {
 	}
 	now := p.now()
 	p.mu.Lock()
-	// Before the session is noted: whether the loop had anything to watch.
-	idle := !p.anyInUseLocked(now)
+	// Before the session is noted: whether the loop had anybody to watch.
+	idle := !p.roomInUseLocked(now)
 	r := p.roomLocked(room)
 	r.lastSession = now
+	p.roomArrivalLocked(room.ChannelID, now)
 	p.mu.Unlock()
 	// With any room in use the loop is waiting out a gap, and this room is
 	// polled when it ends. So asking for sessions, in this channel or another,
@@ -953,6 +988,7 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	if held {
 		return false
 	}
+	p.readRoomsAtStart(ctx)
 	listed, err := p.listRooms(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1008,6 +1044,8 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		}
 	}
 	p.mu.Unlock()
+
+	p.sweepTemporaryRooms(ctx, stored, inLiveKit)
 
 	// A retired room is never polled or shown, and LiveKit is told to delete
 	// it for as long as it still lists it.
@@ -1081,8 +1119,8 @@ func (p *voicePoller) maySweepOrphans() bool {
 // ---------------------------------------------------------------------------
 // Pass
 
-// runPass polls every room in use, at most voicePollConcurrency at a time,
-// and reports whether it ran. A pass is skipped, and reports false, while a
+// runPass polls every room in use, and every live temporary room's, at most
+// voicePollConcurrency at a time, and reports whether it ran. A pass is skipped, and reports false, while a
 // previous one is still running or while an outage backoff is in force.
 func (p *voicePoller) runPass(ctx context.Context) bool {
 	if p.s.lk == nil || !p.pass.CompareAndSwap(false, true) {
@@ -1102,7 +1140,7 @@ func (p *voicePoller) runPass(ctx context.Context) bool {
 	}
 	var due []*voiceRoomState
 	for _, r := range p.rooms {
-		if r.inUse(now) {
+		if p.polledLocked(r, now) {
 			due = append(due, r)
 		}
 	}
@@ -1174,7 +1212,11 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 	p.mu.Lock()
 	since := r.seq
 	p.mu.Unlock()
+	look, watched := p.roomLook(r.channelID)
 	parts, err := p.s.lk.ListParticipants(ctx, r.name)
+	if watched {
+		p.roomLooked(ctx, look, participantIdentities(parts), err)
+	}
 	if err != nil {
 		return err
 	}
@@ -1773,6 +1815,7 @@ func (p *voicePoller) fail(ctx context.Context, err error) {
 	for _, r := range p.rooms {
 		r.stale = true
 	}
+	p.roomsUnknownLocked()
 	p.mu.Unlock()
 	if first {
 		slog.WarnContext(ctx, "voice: livekit unreachable; enforcement and presence are unavailable", "error", err)

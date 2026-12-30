@@ -340,11 +340,18 @@ var principalReads = []principalRead{
 	{"store/agent_voice_holders.go", "invalidAgentHoldersTx", 1, readOwnOrInternal},
 	{"store/agent_voice_holders.go", "Store.AgentsAmong", 1, readOwnOrInternal},
 	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
+	// #3236: whether anyone but an agent joined a temporary room since it was
+	// seen empty, or is connected to it: kinds by id, never served.
+	{"store/temporary_room_lifecycle.go", "Store.CloseEmptyTemporaryRoom", 1, readOwnOrInternal},
+	{"store/temporary_room_lifecycle.go", "Store.HoldsTemporaryRoomOpen", 1, readOwnOrInternal},
 	// #3250: a permission write's dry run. The snapshot reads every
 	// person's holdings and the links' makers, by id, never served; the
 	// names it may give go through the caller's may-know view.
 	{"store/permissions_dry_run.go", "Store.dryRunSnapshotTx", 2, readOwnOrInternal},
 	{"store/permissions_dry_run.go", "dryRunViewTx", 1, readPredicate},
+	// #3235: how many members of a temporary room hold a place, which leaves
+	// the disabled ones out. A count for the capacity check, never served.
+	{"store/temporary_room_access.go", "roomHasPlaceTx", 1, readOwnOrInternal},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.
