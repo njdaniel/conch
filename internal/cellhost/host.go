@@ -86,9 +86,10 @@ type Reason string
 
 // The quarantine reasons.
 const (
-	// ReasonStoreOpen: the data directory is not usable, or store.Open
-	// failed to open, migrate or pass the approval gate check (the logged
-	// error names which).
+	// ReasonStoreOpen: the data directory is not usable, holds a restore
+	// that conchd restore has not finished, or the store could not be
+	// opened, migrated, checked for approval gates or prepared for serving
+	// (server.PrepareStore; the logged error names which).
 	ReasonStoreOpen Reason = "store_open_failed"
 	// ReasonStart: server.New or Server.Run failed before the cell was
 	// ready, or the open was cancelled before it was.
