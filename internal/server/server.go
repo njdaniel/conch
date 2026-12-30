@@ -279,6 +279,10 @@ type Server struct {
 	// route table's refusals (route_room_policy.go). New sets it to
 	// channelIsTemporaryRoom; tests replace it before serving.
 	isTemporaryRoom func(store.Channel) bool
+	// agentVoice says whether agents are let into voice (agent_voice.go).
+	// New sets it from agentVoiceReady and nothing else does; tests of the
+	// agent branch set it before serving.
+	agentVoice bool
 	// makesRooms is temporaryRoomCreationReady (temporary_rooms.go), which
 	// refuses every new temporary room while it is false. Unexported and set
 	// by New alone, so that tests of the creation, and nothing else, turn it
@@ -533,6 +537,7 @@ func New(cfg Config, st *store.Store) *Server {
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
 		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
+	s.agentVoice = agentVoiceReady
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy

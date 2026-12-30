@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/njdaniel/conch/internal/server/livekit"
 )
@@ -102,9 +103,25 @@ func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Per
 // (none: cameraHeldLocked is false once it is retired), not its successor's.
 // found is false, with a nil error, when nobody by that identity is in the
 // room.
+//
+// An agent is held here to the grants its manifest has at the moment of
+// writing (permissionTerms), whatever in says: a permission is replaced
+// whole, so granting a screen to an agent that may only talk must not hand it
+// the right to receive, and taking a share from one that may only listen must
+// not hand it a microphone. A read that fails writes nothing and is an error,
+// which every caller treats as LiveKit not having done it.
 func (p *voicePoller) setPublishPermission(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, in publishInput) (found bool, err error) {
+	terms, err := p.s.permissionTerms(ctx, r.channelID, principalID)
+	if err != nil {
+		return false, fmt.Errorf("voice: read what the participant may do: %w", err)
+	}
+	in.canPublish, in.canSubscribe, in.share = in.canPublish && terms.talk, in.canSubscribe && terms.listen, in.share && terms.talk
 	p.mu.Lock()
 	camera := p.cameraHeldLocked(r, principalID)
 	p.mu.Unlock()
-	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), publishPermission(role, in, camera))
+	perm := publishPermission(role, in, camera)
+	if !terms.listen {
+		perm = perm.WithoutSubscribe()
+	}
+	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), perm)
 }

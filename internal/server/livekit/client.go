@@ -448,8 +448,18 @@ type Permission struct {
 }
 
 // subscribes is the can_subscribe a request for p carries: always true,
-// except for a per-source permission built to leave subscribing off.
+// except for a per-source permission built to leave subscribing off, and one
+// made WithoutSubscribe.
 func (p Permission) subscribes() bool { return !p.noSubscribe }
+
+// WithoutSubscribe is p for a participant that must not receive: an agent
+// that may talk in a channel and not listen to it (issue #3242). It takes
+// away and never gives: the right to receive of a permission already without
+// it does not come back.
+func (p Permission) WithoutSubscribe() Permission {
+	p.noSubscribe = true
+	return p
+}
 
 // Source is a track source a permission may name, as LiveKit's room API
 // writes it.

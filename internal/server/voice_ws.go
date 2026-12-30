@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -155,7 +156,8 @@ func (s *Server) streamVoice(ctx context.Context, conn *websocket.Conn, sub *voi
 	}
 }
 
-// voiceStillMember re-reads the subscriber's membership. It reports true when
+// voiceStillMember re-reads the subscriber's membership, and for an agent its
+// voice in the channel. It reports true when
 // the stream may continue; otherwise it has closed conn, failing closed on a
 // store error.
 func (s *Server) voiceStillMember(ctx context.Context, conn *websocket.Conn, channelID, principalID int64) bool {
@@ -170,6 +172,19 @@ func (s *Server) voiceStillMember(ctx context.Context, conn *websocket.Conn, cha
 	case !member:
 		closeWS(ctx, conn, schema.SocketCloseRemoved, websocket.StatusPolicyViolation, "no longer a member of this channel")
 		return false
+	}
+	// An agent is asked again for what let it open the socket: its grants
+	// here, who stands behind its credential, and use_voice.
+	if agent, ok := s.agentClaiming(ctx, principalID); ok {
+		switch _, err := s.agentVoiceTerms(cctx, agent, channelID); {
+		case errors.Is(err, errAgentVoiceNotGranted), errors.Is(err, errVoiceNotAllowed):
+			closeWS(ctx, conn, schema.SocketCloseRemoved, websocket.StatusPolicyViolation, "no longer allowed in this channel's voice")
+			return false
+		case err != nil:
+			slog.ErrorContext(ctx, "voice ws: recheck an agent's voice failed", "error", err)
+			closeWS(ctx, conn, schema.SocketCloseError, websocket.StatusInternalError, "voice check failed")
+			return false
+		}
 	}
 	return true
 }

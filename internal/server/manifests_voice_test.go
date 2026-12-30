@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -81,24 +82,22 @@ func TestManifestGoldenResponseVoice(t *testing.T) {
 	}
 }
 
-// TestAgentVoiceGrantsStillRefused holds B4b to "no behaviour": an agent
-// whose manifest holds voice.join, and voice_listen and voice_talk on the
-// channel it is a member of, is still refused on every voice route with
-// agents_no_voice, as an ungranted agent is, until the routes take the
-// agent branch (#3241, #3242). The routes are exactly those the route
-// table records as refusing agents with agents_no_voice.
-func TestAgentVoiceGrantsStillRefused(t *testing.T) {
-	var patterns []string
-	for pattern, r := range routeAgentRefusedElsewhere {
-		if r.reason == denyAgentVoice {
-			patterns = append(patterns, pattern)
-		}
+// TestAgentVoiceIsStopped holds the stop of issue #3242: on a server as New
+// makes it, an agent whose manifest holds voice.join, and voice_listen and
+// voice_talk on the channel it is a member of, is refused on every voice
+// route with agents_no_voice, as an ungranted agent is. Agents get in when
+// #3243 (taking out of voice an agent that lost it), #3244 (LiveKit marks)
+// and #3245 (the clients' marks) have landed and agentVoiceReady goes, and
+// only then does this test change.
+func TestAgentVoiceIsStopped(t *testing.T) {
+	if agentVoiceReady {
+		t.Fatal("agentVoiceReady is true: #3243, #3244 and #3245 must have landed first")
 	}
-	sort.Strings(patterns)
-	if len(patterns) == 0 {
-		t.Fatal("the route table records no route refusing agents with agents_no_voice")
-	}
+	patterns := voiceRoutesForAgents(t)
 	f := newAuthFixture(t, AuthRequired)
+	if f.srv.agentVoice {
+		t.Fatal("New lets agents into voice")
+	}
 	ctx := context.Background()
 	general, err := f.srv.store.ChannelByName(ctx, "general")
 	if err != nil {
@@ -150,6 +149,32 @@ func TestAgentVoiceGrantsStillRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// voiceRoutesForAgents is every voice route an agent's manifest decides, as
+// the route table declares them, sorted: the ones agentVoiceNeeds names and
+// the four that name no channel. It fails when the two disagree.
+func voiceRoutesForAgents(t *testing.T) []string {
+	t.Helper()
+	want := []string{
+		"GET /v1/voice/occupancy", "GET /v1/voice/occupancy/ws",
+		"GET /v1/voice/preferences", "PUT /v1/voice/preferences",
+	}
+	for pattern := range agentVoiceNeeds {
+		want = append(want, pattern)
+	}
+	sort.Strings(want)
+	var got []string
+	for pattern := range routeAgentManifest {
+		if strings.Contains(pattern, "/voice/") || strings.HasSuffix(pattern, "/voice") {
+			got = append(got, pattern)
+		}
+	}
+	sort.Strings(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the voice routes an agent's manifest decides are\n%v, and those with a need are\n%v", got, want)
+	}
+	return got
 }
 
 // auditHasDenial reports whether the newest access_denied row's detail

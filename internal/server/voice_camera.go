@@ -224,7 +224,7 @@ func (s *Server) handleVoiceCameraStart(w http.ResponseWriter, r *http.Request) 
 	// (cameraEntitled). A holder who claims again after the right was taken
 	// away is refused and loses the camera they held, as the re-read would
 	// have done; anyone else holds nothing to end.
-	holds, ok := s.canOrFail(w, r, caller, schema.PermUseCamera)
+	holds, ok := s.canUseMedia(w, r, caller, schema.PermUseCamera)
 	if !ok {
 		return
 	}
@@ -729,25 +729,33 @@ func (p *voicePoller) claimCamera(ctx context.Context, room store.VoiceRoom, pri
 //     (voiceEntitlement), and the room still live with valid session holders:
 //     errVoiceCameraGone.
 //
+// For an agent let into voice the first two are agentClaimEntitled's.
+//
 // A read that fails is an error too, never a yes.
 func (p *voicePoller) cameraEntitled(ctx context.Context, room store.VoiceRoom, principalID int64) error {
-	ok, err := p.s.store.Permitted(ctx, principalID, schema.PermUseCamera)
-	if err != nil {
-		return fmt.Errorf("voice: read use_camera: %w", err)
+	if agent, ok := p.s.agentClaiming(ctx, principalID); ok {
+		if err := p.s.agentClaimEntitled(ctx, agent, room.ChannelID, schema.PermUseCamera, errVoiceCameraNotAllowed, errVoiceCameraGone); err != nil {
+			return err
+		}
+	} else {
+		ok, err := p.s.store.Permitted(ctx, principalID, schema.PermUseCamera)
+		if err != nil {
+			return fmt.Errorf("voice: read use_camera: %w", err)
+		}
+		if !ok {
+			return errVoiceCameraNotAllowed
+		}
+		_, reason, err := p.s.voiceEntitlement(ctx, voiceIdentity(principalID), room.ChannelID)
+		switch {
+		case err != nil:
+			return fmt.Errorf("voice: read the camera holder's place: %w", err)
+		case reason == voiceReasonVoiceOff:
+			return errVoiceCameraNotAllowed
+		case reason != "":
+			return errVoiceCameraGone
+		}
 	}
-	if !ok {
-		return errVoiceCameraNotAllowed
-	}
-	_, reason, err := p.s.voiceEntitlement(ctx, voiceIdentity(principalID), room.ChannelID)
-	switch {
-	case err != nil:
-		return fmt.Errorf("voice: read the camera holder's place: %w", err)
-	case reason == voiceReasonVoiceOff:
-		return errVoiceCameraNotAllowed
-	case reason != "":
-		return errVoiceCameraGone
-	}
-	invalid, err := p.s.store.VoiceRoomHasInvalidHolder(ctx, room.ID, p.now())
+	invalid, err := p.s.roomHasInvalidHolder(ctx, room.ID)
 	switch {
 	case err != nil:
 		return fmt.Errorf("voice: read the room's session holders: %w", err)
