@@ -10778,10 +10778,41 @@ button.reaction-chip[aria-disabled="true"] {
 }
 
 /* Titles and playback controls are outside the full-screen frames. Hide the
-   in-frame hints, labels and focus buttons so only the picture covers it. */
-.share-frame:fullscreen > :not(video),
-.call-frame:fullscreen > :not(video) {
+   in-frame hints, labels and focus buttons so only the picture covers it, and
+   the way out (#3661). */
+.share-frame:fullscreen > :not(video, .leave-fullscreen),
+.call-frame:fullscreen > :not(video, .leave-fullscreen) {
   display: none;
+}
+
+/* Leave full screen: on the picture's top right corner, clear of a phone's
+   notch. It goes after a few seconds without the pointer or a key
+   (LeaveFullScreen adds .idle), and keyboard focus keeps it. */
+.leave-fullscreen {
+  position: absolute;
+  inset: calc(var(--s2) + env(safe-area-inset-top)) calc(var(--s2) + env(safe-area-inset-right)) auto auto;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 2.75rem;
+  padding: var(--s1) var(--s2);
+  background: color-mix(in srgb, #000000 60%, transparent);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: #ffffff;
+}
+
+.leave-fullscreen.idle:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A phone has no Escape key to name. */
+@media (hover: none) {
+  .leave-fullscreen .key {
+    display: none;
+  }
 }
 
 /* The opening read mark stays fixed for this channel visit. */

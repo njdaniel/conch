@@ -578,6 +578,25 @@ describe('the call view in a small group', () => {
     }
   });
 
+  it('an enlarged camera has the way out inside its full screen, and focus comes back to Full screen (#3661)', () => {
+    callOf(threeTiles);
+    fireEvent.click(within(callRegion()).getByRole('button', { name: "Enlarge member-1's video" }));
+    const frame = itemOf('member-1').querySelector('figure');
+    try {
+      Object.defineProperty(document, 'fullscreenElement', { value: frame, configurable: true });
+      fireEvent(document, new Event('fullscreenchange'));
+      const leave = within(callRegion()).getByRole('button', { name: 'Leave full screen (Esc)' });
+      expect(frame?.contains(leave)).toBe(true);
+      leave.focus();
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });
+      fireEvent(document, new Event('fullscreenchange'));
+      expect(document.activeElement).toBe(within(callRegion()).getByRole('button', { name: 'Full screen' }));
+      expect(within(callRegion()).queryByRole('button', { name: 'Leave full screen (Esc)' })).toBeNull();
+    } finally {
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });
+    }
+  });
+
   it('the enlarged camera going while it is full screen: it leaves full screen, and focus goes to Hide video once it has', () => {
     const { redraw } = callOf(threeTiles);
     fireEvent.click(within(callRegion()).getByRole('button', { name: "Enlarge member-1's video" }));
