@@ -3670,7 +3670,7 @@ func (s *Store) PutTranslationDetection(ctx context.Context, key TranslationKey,
 	if key.Kind != schema.TranslationMessageChannel {
 		return false, errTranslationKind
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.execWrite(ctx,
 		`INSERT INTO translation_detections (kind, message_id, revision, provider_id, source_lang, confidence, created_at, last_read_at)
 		 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
 		 ON CONFLICT (kind, message_id, revision, provider_id) DO UPDATE SET source_lang = excluded.source_lang, confidence = excluded.confidence`,
@@ -3706,7 +3706,7 @@ func (s *Store) PutTranslationOutcome(ctx context.Context, key TranslationKey, o
 	if !o.ExpiresAt.IsZero() {
 		expires = o.ExpiresAt.UnixMilli()
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.execWrite(ctx,
 		`INSERT INTO translation_cache (kind, message_id, revision, target_lang, provider_id, state, reason, parts_json, expires_at, created_at, last_read_at)
 		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
 		 ON CONFLICT (kind, message_id, revision, target_lang, provider_id) DO UPDATE SET state = excluded.state,

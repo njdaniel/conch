@@ -145,8 +145,8 @@ type Channel struct {
 	// The temporary-room fields (migration 94, issue #3233). Temporary is
 	// true on a temporary room, LobbyID the lobby it was made from,
 	// RoomOwnerID its owner (0 for none) and Capacity the most people it
-	// admits; no code makes one yet (issue #3234). TemporaryRoomLobby marks
-	// a lobby, and TemporaryRoomTemplate is its room template, nil for none.
+	// admits (CreateTemporaryRoom). TemporaryRoomLobby marks a lobby, and
+	// TemporaryRoomTemplate is its room template, nil for none.
 	Temporary             bool
 	LobbyID               int64
 	RoomOwnerID           int64
@@ -643,7 +643,11 @@ func (s *Store) AppendAuditEvent(ctx context.Context, actor, action, subject, de
 // guaranteed to rise with id: id order is the order of writing, created_at is
 // when the thing happened.
 func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, detail string, at time.Time) (AuditEvent, error) {
-	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+		return err
+	})
 	return ev, err
 }
 

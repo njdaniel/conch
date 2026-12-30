@@ -105,6 +105,31 @@ func TestCurrentPrivateCallReadsWithoutTheWriteLock(t *testing.T) {
 			wantStored: schema.PrivateCallStateMissed,
 		},
 		{
+			// The contact rules still allow the call (a visibility change does
+			// not end it), but the reader may no longer know the other person.
+			name: "members hidden, no channel shared",
+			setup: func(f *privateCallFixture) schema.PrivateCallV1 {
+				c := f.invite(1, f.a, "invite").Call
+				(&dmFixture{s: f.s, now: f.now}).hideMembers(f.t)
+				return c
+			},
+			reader:     func(f *privateCallFixture) PrivateCallActor { return f.b },
+			wantStored: schema.PrivateCallStateRinging,
+		},
+		{
+			name: "members hidden, a channel shared",
+			setup: func(f *privateCallFixture) schema.PrivateCallV1 {
+				c := f.invite(1, f.a, "invite").Call
+				dm := &dmFixture{s: f.s, now: f.now}
+				dm.hideMembers(f.t)
+				dm.shareChannel(f.t, "lounge", Principal{ID: f.a.PrincipalID}, Principal{ID: f.b.PrincipalID})
+				return c
+			},
+			reader:     func(f *privateCallFixture) PrivateCallActor { return f.b },
+			wantCall:   true,
+			wantStored: schema.PrivateCallStateRinging,
+		},
+		{
 			name: "access lost",
 			setup: func(f *privateCallFixture) schema.PrivateCallV1 {
 				c := f.invite(1, f.a, "invite").Call

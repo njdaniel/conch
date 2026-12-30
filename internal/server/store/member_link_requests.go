@@ -228,6 +228,9 @@ func setLinkRequestChannelTx(ctx context.Context, tx execer, actor string, actor
 		if archived.Valid {
 			return conflict("the link-request channel cannot be an archived channel")
 		}
+		if err := refuseRoomApprovalChannelTx(ctx, tx, next); err != nil {
+			return err
+		}
 		if err := decidersHoldManageMembersTx(ctx, tx, next); err != nil {
 			return err
 		}

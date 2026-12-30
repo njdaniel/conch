@@ -156,20 +156,20 @@ func TestVoiceKickGhostIdentical(t *testing.T) {
 }
 
 // TestVoiceKickRevokedManager: the standing is read from the store, not from
-// the guard's earlier answer (CheckChannelModerator, which the handler calls
+// the guard's earlier answer (CheckVoiceModerator, which the handler calls
 // before any work), so a revoked grant removes nobody.
 func TestVoiceKickRevokedManager(t *testing.T) {
 	f := newVoiceKickFixture(t, presenceOpts{auth: AuthRequired})
 	room := f.inUse(t, f.ops)
 	f.lk.setRoom(room, fakeParticipant{identity: f.identity("ann"), joinedMs: 1_000})
 	f.pass(t)
-	if err := f.srv.store.CheckChannelModerator(context.Background(), f.ops.ID, f.ids["mgr"]); err != nil {
+	if err := f.srv.store.CheckVoiceModerator(context.Background(), f.ops.ID, f.ids["mgr"], 0); err != nil {
 		t.Fatalf("manager: %v", err)
 	}
 	if _, err := f.srv.store.SetChannelMemberManages(context.Background(), "system", f.ops.ID, f.ids["mgr"], false); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.srv.store.CheckChannelModerator(context.Background(), f.ops.ID, f.ids["mgr"]); err == nil {
+	if err := f.srv.store.CheckVoiceModerator(context.Background(), f.ops.ID, f.ids["mgr"], 0); err == nil {
 		t.Fatal("a manager whose grant was revoked still passes the standing check")
 	}
 	if got := f.kick(t, "mgr", "ops", f.ids["ann"]); got.status != http.StatusForbidden {
