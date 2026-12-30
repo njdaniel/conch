@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,8 @@ import (
 // each is a call of the public API, and prints what the server answered.
 func TestAdminTemporaryRooms(t *testing.T) {
 	const disclosure = "Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.\n"
+	// The real server makes no room yet, and the command says so (issue #3258).
+	const notYet = "not available on this server yet: these settings count once a later release adds temporary rooms\n"
 	e := newAdminEnv(t)
 	for _, args := range [][]string{{"channel", "create", "hall"}, {"channel", "create", "den"}, {"channel", "settings", "hall", "--public"}} {
 		if _, _, err := e.admin(t, e.operatorToken, "", args...); err != nil {
@@ -28,10 +31,10 @@ func TestAdminTemporaryRooms(t *testing.T) {
 		// code and line are a refusal's code and the command's words.
 		code, line string
 	}{
-		{name: "read", args: []string{"temporary-rooms", "settings"}, want: "temporary rooms: off\ngrace: 60 seconds\n" + disclosure},
-		{name: "enable", args: []string{"temporary-rooms", "settings", "--enable"}, want: "temporary rooms: on\ngrace: 60 seconds\n" + disclosure},
-		{name: "grace alone leaves the switch", args: []string{"temporary-rooms", "settings", "--grace", "120"}, want: "temporary rooms: on\ngrace: 120 seconds\n" + disclosure},
-		{name: "disable", args: []string{"temporary-rooms", "settings", "--disable"}, want: "temporary rooms: off\ngrace: 120 seconds\n" + disclosure},
+		{name: "read", args: []string{"temporary-rooms", "settings"}, want: "temporary rooms: off\ngrace: 60 seconds\n" + notYet + disclosure},
+		{name: "enable", args: []string{"temporary-rooms", "settings", "--enable"}, want: "temporary rooms: on\ngrace: 60 seconds\n" + notYet + disclosure},
+		{name: "grace alone leaves the switch", args: []string{"temporary-rooms", "settings", "--grace", "120"}, want: "temporary rooms: on\ngrace: 120 seconds\n" + notYet + disclosure},
+		{name: "disable", args: []string{"temporary-rooms", "settings", "--disable"}, want: "temporary rooms: off\ngrace: 120 seconds\n" + notYet + disclosure},
 		{name: "json", args: []string{"temporary-rooms", "settings", "--json"}, want: `{"enabled":false,"grace_seconds":120}`},
 		{name: "a member reads", member: true, args: []string{"temporary-rooms", "settings"}, code: "forbidden", line: operatorOnly},
 		{name: "a member writes", member: true, args: []string{"temporary-rooms", "settings", "--enable"}, code: "forbidden", line: operatorOnly},
@@ -104,6 +107,57 @@ func TestAdminTemporaryRoomsUsageErrors(t *testing.T) {
 			}
 			if requests.Load() != 0 {
 				t.Errorf("%d requests were sent, want none", requests.Load())
+			}
+		})
+	}
+}
+
+// A server that makes rooms says so, and how many are open to whoever may
+// switch them off (issue #3258): the settings and the permission audit both
+// say the number in the browser's words, and only when it is above 0.
+func TestAdminTemporaryRoomsOpen(t *testing.T) {
+	three, one, none := int64(3), int64(1), int64(0)
+	for _, tt := range []struct {
+		name string
+		open *int64
+		line string // "" for no line
+	}{
+		{"three", &three, "3 temporary rooms are open\n"},
+		{"one", &one, "1 temporary room is open\n"},
+		{"none", &none, ""},
+		{"not told", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateConfig(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body any
+				switch r.URL.Path {
+				case "/v1/temporary-rooms/settings":
+					body = schema.TemporaryRoomSettingsV1{Enabled: true, GraceSeconds: 60, Available: true, RoomsOpen: tt.open}
+				case "/v1/audit/permissions":
+					body = schema.PermissionAuditPageV1{Category: schema.PermissionAuditTemporaryRooms, Events: []schema.AuditEventV1{},
+						Activity: &schema.PermissionAuditActivityV1{TemporaryRoomsOpen: tt.open}}
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(body); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer srv.Close()
+			for args, want := range map[string]string{
+				"admin temporary-rooms settings":                     "temporary rooms: on\ngrace: 60 seconds\n" + tt.line + temporaryRoomDisclosure + "\n",
+				"admin audit permissions --category temporary_rooms": "no temporary_rooms rows\nmembers created 0 channel(s) in the last 7 days\n" + tt.line,
+			} {
+				out, _, err := runCLI(t, "", append(strings.Fields(args), "--server", srv.URL)...)
+				if err != nil {
+					t.Fatalf("%s: %v", args, err)
+				}
+				if out != want {
+					t.Errorf("%s = %q, want %q", args, out, want)
+				}
 			}
 		})
 	}

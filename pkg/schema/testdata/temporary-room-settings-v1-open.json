@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "grace_seconds": 60,
+  "available": true,
+  "rooms_open": 3
+}
