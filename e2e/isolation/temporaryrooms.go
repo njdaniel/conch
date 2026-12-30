@@ -459,12 +459,13 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 	}
 	runs := func(string, int64) string { return "/v1/sessions/" + itoa(session.ID) + "/runs" }
 	run := func(room string) any { return schema.CreateRunRequestV1{Channel: room, Task: "t"} }
+	leave := func(room string, _ int64) string { return "/v1/channels/" + room + "/leave" }
 	for _, err := range []error{
 		outside("joins a room", http.MethodPost, func(_ string, id int64) string { return "/v1/temporary-rooms/" + itoa(id) + "/join" }, empty, 403),
 		outside("asks for a room's voice", http.MethodPost, func(room string, _ int64) string { return "/v1/channels/" + room + "/voice/session" }, empty, 404),
 		outside("reads a room", http.MethodGet, func(room string, _ int64) string { return "/v2/channels/" + room + "/messages" }, empty, 404),
 		outside("starts a run in a room", http.MethodPost, runs, run, 404),
-		outside("leaves a room", http.MethodPost, func(room string, _ int64) string { return "/v1/channels/" + room + "/leave" }, empty, 403),
+		outside("leaves a room", http.MethodPost, leave, empty, 404),
 	} {
 		if err != nil {
 			return n, err
@@ -518,9 +519,6 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 		{"reads the voice of the room it is in", http.MethodGet, den + "/voice", nil, 403, "forbidden"},
 		{"starts a run in the room it is in", http.MethodPost, runs("", 0), run(rw.den.Name), 404, "channel_not_found"},
 		{"reads the room it is in", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.den.Name) + "/messages", nil, 403, "forbidden"},
-		// It has no grant for a leave, and always may leave a room it is in.
-		{"leaves the room it is in", http.MethodPost, den + "/leave", nil, 204, ""},
-		{"leaves the room it has left", http.MethodPost, den + "/leave", nil, 403, "forbidden"},
 	} {
 		if _, err := want(agent, r); err != nil {
 			return n, err
@@ -528,6 +526,19 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 	}
 	if err := listed(agent, rw.den.ID); err != nil {
 		return n, fmt.Errorf("in a room: %w", err)
+	}
+
+	// Without the grant for a leave it always may leave the room it is in, and
+	// any other room is still the same as none (issue #3662).
+	lobby.body = withoutCapability(lobby.body.(schema.PutAgentManifestRequestV1), schema.CapabilityChannelsJoinPublic)
+	if _, err := want(owner, lobby); err != nil {
+		return n, err
+	}
+	if _, err := want(agent, roomRow{"leaves the room it is in", http.MethodPost, den + "/leave", nil, 204, ""}); err != nil {
+		return n, err
+	}
+	if err := outside("leaves a room, without the grant,", http.MethodPost, leave, empty, 403); err != nil {
+		return n, err
 	}
 	return n, w.agentVoiceDenied(agent, "POST /v1/channels/{channel}/voice/session")
 }
@@ -649,4 +660,10 @@ func (w *world) roomAccessRows(rw *roomsWorld) (int, error) {
 		{rw.rook, roomRow{"reads loft after a ban on it", http.MethodGet, loft + "/members", nil, 404, "channel_not_found"}},
 		{rw.rook, roomRow{"reads the lobby after a ban on a room", http.MethodGet, hall + "/members", nil, 200, ""}},
 	})
+}
+
+// withoutCapability is m without the capability c.
+func withoutCapability(m schema.PutAgentManifestRequestV1, c schema.Capability) schema.PutAgentManifestRequestV1 {
+	m.Capabilities = slices.DeleteFunc(slices.Clone(m.Capabilities), func(have schema.Capability) bool { return have == c })
+	return m
 }
