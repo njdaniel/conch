@@ -383,7 +383,7 @@ func (s *Store) ListRetiredVoiceRooms(ctx context.Context) ([]VoiceRoom, error) 
 // and never touches a live row.
 func (s *Store) SeenRetiredVoiceRooms(ctx context.Context, ids []int64, at time.Time) error {
 	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := s.execWrite(ctx,
 			`UPDATE voice_rooms SET retired_at = ? WHERE id = ? AND retired_at IS NOT NULL AND retired_at < ?`,
 			at.UnixMilli(), id, at.UnixMilli()); err != nil {
 			return fmt.Errorf("store: mark retired voice room seen: %w", err)
@@ -428,7 +428,7 @@ func (s *Store) PruneRetiredVoiceRooms(ctx context.Context, cutoff time.Time, ke
 	// moment it goes, not as it was when listed.
 	var pruned int64
 	for _, id := range old {
-		res, err := s.db.ExecContext(ctx,
+		res, err := s.execWrite(ctx,
 			`DELETE FROM voice_rooms
 			 WHERE id = ? AND retired_at IS NOT NULL AND retired_at < ?
 			   AND NOT EXISTS (SELECT 1 FROM voice_room_holders h WHERE h.room_id = voice_rooms.id)`,

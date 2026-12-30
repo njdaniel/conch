@@ -283,6 +283,11 @@ type Server struct {
 	// New sets it from agentVoiceReady and nothing else does; tests of the
 	// agent branch set it before serving.
 	agentVoice bool
+	// makesRooms is temporaryRoomCreationReady (temporary_rooms.go), which
+	// refuses every new temporary room while it is false. Unexported and set
+	// by New alone, so that tests of the creation, and nothing else, turn it
+	// on.
+	makesRooms bool
 	// bots is the server-wide bot gate generation (bot_profiles.go,
 	// server-chatbots.md §2.2(3)): every bot profile write runs inside it.
 	bots botGate
@@ -527,7 +532,7 @@ func New(cfg Config, st *store.Store) *Server {
 		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
-		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom}
+		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
 	s.agentVoice = agentVoiceReady
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {

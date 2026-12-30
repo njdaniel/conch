@@ -143,6 +143,7 @@ it('voice retry survives a participant disappearing before the 503 response', as
   const person = { principal: 2, transmitting: false, sharing: false, sharingAudio: false, camera: false, joinedAt: at };
   const roster = (present: boolean) => <ModerationScope who={who} members={[member]} guest={false}><Roster channel="ops" roster={present ? [person] : []} people={new Map([[2, { kind: 'human', name: 'Ada' }]])} viewer={1} elsewhere={false} speaking={new Set()} volumes={new Map()} /></ModerationScope>;
   const view = render(roster(true));
+  fireEvent.click(screen.getByRole('button', { name: 'Ada' }));
   fireEvent.click(screen.getByRole('button', { name: 'Remove Ada from voice' }));
   fireEvent.click(screen.getByRole('button', { name: 'Remove from voice' }));
   view.rerender(roster(false));

@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
+import { readEveryFile } from './files.ts';
 import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
 import { delayProxy, type DelayProxy } from './proxy.ts';
 
@@ -25,16 +26,6 @@ const SESSION_ONLY = ['--password-store=basic'] as const;
 
 const bar = (page: Page) => page.getByRole('banner', { name: 'Server' });
 const messages = (page: Page) => page.getByRole('log', { name: 'Messages' });
-
-function everyFile(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...everyFile(path));
-    else if (entry.isFile()) out.push(path);
-  }
-  return out;
-}
 
 async function signIn(page: Page, name: string, password: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
@@ -299,13 +290,11 @@ test.describe('saved server profiles', () => {
   test('a restart on session-only storage asks to sign in again, says why, and leaves no token bytes under the data root', async () => {
     await browser.close();
     await app.stop();
-    const files = everyFile(userData);
-    expect(files.length).toBeGreaterThan(0);
-    for (const file of files) {
-      const bytes = readFileSync(file);
+    const files = readEveryFile(userData, (file, bytes) => {
       expect(bytes.includes(a.member.token), file).toBe(false);
       expect(bytes.includes(b.other.password), file).toBe(false);
-    }
+    });
+    expect(files.length).toBeGreaterThan(0);
     // Nothing of the vault was written either.
     expect(existsSync(join(userData, 'vault')) ? readdirSync(join(userData, 'vault')) : []).toEqual([]);
 

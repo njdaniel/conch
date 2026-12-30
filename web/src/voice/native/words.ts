@@ -10,7 +10,7 @@ import type {
   VoiceControlPTTProblem,
   VoiceControlReason,
 } from '../../schema/generated';
-import type { CompanionGrantError, CompanionShareUnavailable, NativeShareAudio, NativeVoiceStatus, NativeVoiceView, ShareSoundReason } from '../../platform/desktop/bridge';
+import type { CompanionGrantError, CompanionShareUnavailable, NativeShareAudio, NativeVoiceStatus, NativeVoiceView, ShareSoundReason, VoiceKeyAction } from '../../platform/desktop/bridge';
 import { companionRefusals } from '../connection';
 import { endedNote, type ShareCause, type ShareEnd, type ShareState } from '../share';
 
@@ -24,6 +24,13 @@ export interface VoiceWords {
 // Why a join or retry started nothing after the installed files were replaced
 // under the running app (issue #1600); main's problem kind is 'update-pending'.
 export const updatePendingWords = 'Restart Conch to finish the update.';
+
+const keyList = new Intl.ListFormat('en');
+
+export function rejoinKeyWords(keys: readonly VoiceKeyAction[]): string | null {
+  if (keys.length === 0) return null;
+  return `Rejoin voice to use your new ${keyList.format(keys)} ${keys.length === 1 ? 'key' : 'keys'}`;
+}
 
 export const statusWords: Readonly<Record<NativeVoiceStatus, string>> = {
   idle: 'voice off',
@@ -244,7 +251,7 @@ function runningWords(view: NativeVoiceView, binding: string | undefined): Voice
   if (h.talkMode === 'open') return { text: 'mic on · open mic', retry: false };
   switch (h.ptt) {
     case 'not_configured':
-      return { text: pttWords.not_configured, retry: false };
+      return { text: view.keyBindings?.pending.includes('talk') === true ? 'no talk key in this session' : pttWords.not_configured, retry: false };
     case 'unavailable':
     case 'lost': {
       const problem = h.pttProblem === undefined ? pttWords[h.ptt] : pttProblemWords[h.pttProblem];

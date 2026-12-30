@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -128,6 +129,72 @@ func TestOperatorSetupAndRecover(t *testing.T) {
 	}
 	if _, err := st.RedeemSetupToken(ctx, store.HashSetupToken(tok), time.Now()); err != nil {
 		t.Errorf("the recovery's token = %v", err)
+	}
+}
+
+// recover ends the old password on a server started in any mode, says so,
+// and can be run again, or followed by setup, for another token: nobody is
+// locked out of an instance they can run conchd on (issue #3175).
+func TestOperatorRecoverEndsThePassword(t *testing.T) {
+	t.Setenv("CONCHD_DATA", "")
+	const oldRecord = "$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0c2FsdA$x"
+	for _, tt := range []struct {
+		name         string
+		mode         store.Mode
+		passwordOnly bool
+	}{
+		{"required", store.ModeNormal, false},
+		{"optional", store.ModeNormal, true},
+		{"temporary", store.ModeTemporary, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			if _, _, err := runOp(t, "bootstrap", "--data", dir, "root"); err != nil {
+				t.Fatal(err)
+			}
+			st := openData(t, dir)
+			if _, err := st.StartMode(ctx, tt.mode, tt.passwordOnly, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			root, _, err := st.LoginCandidate(ctx, "root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := root.Principal.ID
+			if _, err := st.SetPassword(ctx, "system", id, oldRecord, "test", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+
+			var tokens []string
+			for _, cmd := range []string{"recover", "recover", "setup"} {
+				out, stderr, err := runOp(t, cmd, "--data", dir, fmt.Sprint(id))
+				if err != nil {
+					t.Fatalf("%s = %v", cmd, err)
+				}
+				tokens = append(tokens, setupTokenOf(t, out))
+				if cmd == "recover" && !strings.Contains(stderr, "The old password no longer signs in") {
+					t.Errorf("recover does not say that the password is gone: %q", stderr)
+				}
+				got, _, err := st.LoginCandidate(ctx, "root")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Record != "" {
+					t.Errorf("after %s the operator still has a password", cmd)
+				}
+				if _, err := st.IssuePasswordOnlyOperatorSession(ctx, store.LoginIssue{PrincipalID: id,
+					AuthGeneration: got.AuthGeneration, Record: oldRecord}, time.Now()); !errors.Is(err, store.ErrLoginStale) {
+					t.Errorf("a sign-in with the old password after %s = %v, want ErrLoginStale", cmd, err)
+				}
+			}
+			for i, tok := range tokens {
+				_, err := st.RedeemSetupToken(ctx, store.HashSetupToken(tok), time.Now())
+				if last := i == len(tokens)-1; (err == nil) != last {
+					t.Errorf("token %d of %d = %v; only the last one may work", i+1, len(tokens), err)
+				}
+			}
+		})
 	}
 }
 

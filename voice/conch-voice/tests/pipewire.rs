@@ -18,6 +18,9 @@
 //! **Not safe** (names start `by_hand_`): they capture the default microphone, or change
 //! the default output. Run them on a machine you are sitting at with nothing playing, and
 //! one at a time by full name.
+//!
+//! **Container only** (names start `container_`): they remove nodes from a private
+//! PipeWire server. Set `CONCH_TEST_PRIVATE_PIPEWIRE=1` only inside that container.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // Linux only: It needs PipeWire. Windows runs the unit tests in `src/`, which include the
@@ -25,12 +28,15 @@
 // (#1309).
 #![cfg(target_os = "linux")]
 
+#[path = "support/pipewire.rs"]
+mod private_pipewire;
+
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use conch_voice::audio::AudioSystem;
-use conch_voice::receive::Speakers;
+use conch_voice::receive::{self, MixCommand, Speakers};
 use conch_voice_audio::{FRAME_LEN, Frame, MicRead, MicSource, SAMPLE_RATE, SILENCE, SignalMeter};
 use conch_voice_audio::{SpeakerSink, ToneSource};
 use dmn_audio::{CaptureTarget, MicCapture, PipeWireContext, Playback, SinkTarget};
@@ -372,6 +378,132 @@ fn live_the_microphone_and_the_speakers_come_back_after_the_connection_is_lost()
     });
     assert_linked_only_to("dmn.playback", &[&sink]);
     assert_eq!(own_clients().len(), 1, "one new connection for both");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a container with private PipeWire, WirePlumber, pw-loopback, pw-link, pw-dump and pw-cli"]
+async fn container_speakers_reopen_after_node_removal_and_stay_deafened() {
+    use private_pipewire::{own_node, require_private_pipewire};
+
+    require_private_pipewire();
+    let name = format!("conch-removed-speakers-{}", std::process::id());
+    let sink = format!("{name}-sink");
+    let fallback = format!("{name}-other");
+    let device = Loopback::new(&name);
+    let _other = Loopback::new(&fallback);
+    let audio = AudioSystem::connect().unwrap();
+    wait_for("both virtual sinks", Duration::from_secs(3), || {
+        let table = audio.nodes(Duration::from_millis(100));
+        table.sinks().any(|n| n.name == sink)
+            && table.sinks().any(|n| n.name == format!("{fallback}-sink"))
+    });
+
+    let speakers = audio.speakers(Some(&sink)).unwrap();
+    let failed = speakers.status();
+    let mut monitor = audio.microphone(Some(&name)).unwrap();
+    wait_for_a_frame(&mut monitor);
+    wait_for("the named speakers to play", Duration::from_secs(3), || {
+        speakers.playing()
+    });
+    assert_linked_only_to("dmn.playback", &[&sink]);
+    let original = own_node("dmn.playback", &sink).unwrap();
+    let mut mixer = receive::spawn(&[TONE_HZ], Box::new(speakers)).unwrap();
+    let (frames, incoming) = tokio::sync::mpsc::channel(16);
+    assert!(
+        mixer
+            .commands
+            .send(MixCommand::Add {
+                speaker: "p2".into(),
+                track: "test".into(),
+                frames: incoming,
+            })
+            .is_ok()
+    );
+    let playing = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        let mut tone = Tone::new(TONE_HZ);
+        loop {
+            tick.tick().await;
+            if frames.send(tone.frame()).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    async fn check_mix(mixer: &mut receive::Receiver, deafened: bool) {
+        let first = Instant::now();
+        // Clear the previous window so the next one reflects the current setting.
+        assert!(mixer.commands.send(MixCommand::Stats).is_ok());
+        mixer.stats.recv().await.unwrap();
+        loop {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            assert!(mixer.commands.send(MixCommand::Stats).is_ok());
+            let stats = mixer.stats.recv().await.unwrap();
+            if stats.speakers.iter().any(|s| s.window.audible_frames >= 4) && stats.mix.frames >= 4
+            {
+                assert_eq!(stats.mix.audible_frames == 0, deafened);
+                return;
+            }
+            assert!(
+                first.elapsed() < Duration::from_secs(3),
+                "no incoming audio"
+            );
+        }
+    }
+
+    check_mix(&mut mixer, false).await;
+    assert!(mixer.commands.send(MixCommand::Deafen(true)).is_ok());
+    check_mix(&mut mixer, true).await;
+    let removed_at = Instant::now();
+    original.destroy();
+    wait_for(
+        "the playback stream to fail",
+        Duration::from_secs(2),
+        || failed.state() == dmn_audio::CaptureState::Error,
+    );
+    wait_for("the speakers to reopen", Duration::from_secs(3), || {
+        own_node("dmn.playback", &sink).is_some_and(|node| {
+            assert_eq!(node.client, original.client, "same PipeWire connection");
+            node.serial != original.serial && !peers_of(&pw_link(), "dmn.playback").is_empty()
+        })
+    });
+    println!(
+        "speakers reopened in {} ms",
+        removed_at.elapsed().as_millis()
+    );
+    assert_eq!(audio.nodes(Duration::ZERO).disconnected, None);
+    assert_linked_only_to("dmn.playback", &[&sink]);
+    check_mix(&mut mixer, true).await;
+    monitor.forget_waiting();
+    assert!(mixer.commands.send(MixCommand::Deafen(false)).is_ok());
+    check_mix(&mut mixer, false).await;
+    let mut heard = SILENCE;
+    wait_for(
+        "audio on the named sink after reopening",
+        Duration::from_secs(3),
+        || {
+            monitor.read(&mut heard) == MicRead::Ready
+                && heard.iter().any(|sample| sample.abs() > 0.05)
+        },
+    );
+
+    drop(device);
+    wait_for(
+        "the named sink to disappear",
+        Duration::from_secs(3),
+        || {
+            !audio.nodes(Duration::ZERO).sinks().any(|n| n.name == sink)
+                && peers_of(&pw_link(), "dmn.playback").is_empty()
+        },
+    );
+    for _ in 0..12 {
+        assert!(
+            peers_of(&pw_link(), "dmn.playback").is_empty(),
+            "never use the other sink"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    playing.abort();
 }
 
 /// Unplugging a named microphone while joined: the read says there is no microphone, nothing

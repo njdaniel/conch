@@ -293,6 +293,9 @@ func setAgentScopeChannelTx(ctx context.Context, tx execer, actor string, actorI
 		if archived.Valid {
 			return conflict("the agent-scope approval channel cannot be an archived channel")
 		}
+		if err := refuseRoomApprovalChannelTx(ctx, tx, next); err != nil {
+			return err
+		}
 		if err := decidersHoldManageMembersTx(ctx, tx, next); err != nil {
 			return err
 		}

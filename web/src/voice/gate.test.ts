@@ -171,4 +171,46 @@ describe('open microphone', () => {
     gate.level(0.9);
     expect(changes).toEqual([]);
   });
+
+  // Issue #3565: the microphone's permission is back while somebody speaks.
+  it('after awaitPause opens only on speech that follows a pause', () => {
+    const { clock, gate, changes } = setup({ hang: 400 });
+    gate.setMode('open');
+    const level = (value: number, ms: number) => {
+      for (let at = 0; at < ms; at += 10) {
+        gate.level(value);
+        clock.advance(10);
+      }
+    };
+    gate.awaitPause();
+    level(0.5, 1000);
+    // The gap between two words is no pause, and two of them are not one.
+    level(0, 300);
+    level(0.5, 50);
+    level(0, 300);
+    level(0.5, 50);
+    // Nor is quiet the gate did not hear, being blocked.
+    level(0, 300);
+    gate.setBlocked(true);
+    level(0, 1000);
+    gate.setBlocked(false);
+    level(0, 300);
+    level(0.5, 50);
+    expect(changes).toEqual([]);
+    level(0, 410);
+    expect(changes).toEqual([]);
+    level(0.5, 50);
+    expect(changes).toEqual([true]);
+    // Once: the next speech needs no pause but the usual one.
+    level(0, 410);
+    level(0.5, 10);
+    expect(changes).toEqual([true, false, true]);
+  });
+
+  it('awaitPause does not hold a press back', () => {
+    const { gate, changes } = setup();
+    gate.awaitPause();
+    gate.press();
+    expect(changes).toEqual([true]);
+  });
 });
