@@ -151,7 +151,8 @@ func (p *voicePoller) companionRemoved(roomName string, principalID int64, role 
 //     with the session route);
 //  6. the optional channel_id precondition matches, then the body is one
 //     strictly decoded request, and asks an agent for nothing its manifest
-//     does not give (agentVoiceCompanion);
+//     does not give, and for a screen only while it holds share_screen
+//     (agentVoiceCompanion);
 //  7. the request carries a credential to record the holder under;
 //  8. the channel has a live channel-wide room someone holds a session for;
 //  9. (screen) the caller's own p<id> is in it, as the last pass saw;
@@ -239,6 +240,9 @@ func (s *Server) handleVoiceCompanion(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errVoiceNotAllowed):
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodeVoiceNotAllowed, "voice is not part of your access to this server",
 			refusedPermission(caller, schema.PermUseVoice))
+		return
+	case errors.Is(err, errVoiceShareNotAllowed):
+		s.refuseAgentScreen(w, r, caller)
 		return
 	case errors.Is(err, errVoiceNoLongerEntitled):
 		writeChannelNotFound(w)

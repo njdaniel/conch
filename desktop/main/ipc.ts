@@ -29,7 +29,7 @@ import type { ShareSoundSource } from '../../web/src/platform/desktop/bridge.ts'
 import { validShareAudioApp } from '../shared/share-audio-selection.ts';
 import { validCallId } from '../shared/private-call.ts';
 import { validChannel, validDeviceName, validVolume } from './voice/protocol.ts';
-import { operations } from '../../web/src/platform/operations.ts';
+import { documentTag, operations } from '../../web/src/platform/operations.ts';
 import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type InvokedFunction } from '../shared/bridge-names.ts';
 import { isProfileId } from './profiles/ids.ts';
 import type { Invites } from './invites.ts';
@@ -37,7 +37,7 @@ import { MISMATCH, type OperatorKeep, type ProfilesService } from './profiles/se
 import { accountFromWhoami, notOwn } from './profiles/switch.ts';
 import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
-import { previewable } from './api/target.ts';
+import { conditional, previewable } from './api/target.ts';
 import { invocable, type DisplayStep, type ReplaceStep, type Service, type SignInStep } from './api/service.ts';
 import { decodeBase64, isFileId, parseFileTarget, parseUpload, MAX_UPLOAD_BYTES, type Files } from './files.ts';
 import { LINK_GESTURE_MS, type Gestures } from './gestures.ts';
@@ -408,9 +408,9 @@ async function bound(profiles: ProfilesApi, signingIn: ProfilesApi['active'], ou
 // body against the operation's request validator.
 export function parseRequest(value: unknown): BridgeRequest | null {
   if (!isRecord(value)) return null;
-  const allowed = new Set(['operation', 'params', 'query', 'body', 'keepalive', 'previewAs']);
+  const allowed = new Set(['operation', 'params', 'query', 'body', 'keepalive', 'previewAs', 'ifMatch']);
   if (!Object.keys(value).every((key) => allowed.has(key))) return null;
-  const { operation, params, query, body, keepalive, previewAs } = value;
+  const { operation, params, query, body, keepalive, previewAs, ifMatch } = value;
   if (typeof operation !== 'string' || !isOperationId(operation) || !invocable(operation)) return null;
   if (params !== undefined && (!isRecord(params) || Object.keys(params).length > 8)) return null;
   if (query !== undefined && typeof query !== 'string') return null;
@@ -418,6 +418,8 @@ export function parseRequest(value: unknown): BridgeRequest | null {
   // The preview header rides on the five previewable reads and nowhere else.
   // Whether an operation is one is main's own table, never the renderer's word.
   if (previewAs !== undefined && (!previewable(operation) || typeof previewAs !== 'number' || !Number.isSafeInteger(previewAs) || previewAs < 1)) return null;
+  // So does If-Match, on a write whose document has a tag, and only as a tag.
+  if (ifMatch !== undefined && (!conditional(operation) || typeof ifMatch !== 'string' || documentTag(ifMatch) === undefined)) return null;
   if (targetOf(operation, params, query) === null) return null;
   const check = operations[operation].request;
   if (check === undefined ? body !== undefined : check(body).length > 0) return null;
@@ -428,6 +430,7 @@ export function parseRequest(value: unknown): BridgeRequest | null {
     ...(body === undefined ? {} : { body }),
     ...(keepalive === undefined ? {} : { keepalive }),
     ...(previewAs === undefined ? {} : { previewAs }),
+    ...(ifMatch === undefined ? {} : { ifMatch }),
   };
 }
 

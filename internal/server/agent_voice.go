@@ -38,17 +38,12 @@ import (
 
 // agentVoiceReady says whether this server lets any agent into voice. The
 // passes and the hooks have judged an agent by the rules above since #3243
-// (agent_voice_passes.go), and an agent's connection is marked as one in
-// LiveKit since #3244 (agent_voice_marks.go). It is false until these two have
-// landed:
-//
-//   - #3245: the terminal client and the web client mark an agent in voice.
-//     That is the mark people see (03-design.md §5.2: a client goes by the
-//     member record and reads nothing of LiveKit's), so without it somebody
-//     hears an agent and takes it for a person;
-//   - #3573: an agent that loses share_screen or use_camera, and nothing else,
-//     has no way back to it on a token from before. Its share or camera ends
-//     now, but its room is not rotated.
+// (agent_voice_passes.go), an agent's connection is marked as one in LiveKit
+// since #3244 (agent_voice_marks.go), and the terminal client and the web
+// client mark an agent in voice since #3245, which is the mark people see
+// (03-design.md §5.2). It is false until the owner has looked at which agents
+// already hold voice grants, which begin to count when it goes
+// (docs/manual.md, "Upgrading an existing instance").
 //
 // GET /v1/preview says voice_allowed false for every agent, which is true
 // while this is false. Whoever removes it has an administrator's preview of
@@ -58,9 +53,7 @@ import (
 // While it is false every voice route answers an agent as it always has, 403
 // forbidden and agents_no_voice, whatever its manifest holds, and a stored
 // voice grant does nothing. It is a constant and not a flag, so no
-// configuration opens it. The issue of the two that lands last removes it,
-// with Server.agentVoice, after the owner has looked at which agents already
-// hold voice grants (docs/manual.md, "Upgrading an existing instance").
+// configuration opens it. Whoever removes it removes Server.agentVoice too.
 const agentVoiceReady = false
 
 // agentVoiceNeed is what a voice route needs of an agent in the channel.
@@ -217,9 +210,14 @@ func (s *Server) agentVoiceIssue(w http.ResponseWriter, r *http.Request, caller 
 
 // agentVoiceCompanion holds an agent's companion request to its grants once
 // the body says what it asks for: a companion that publishes needs
-// voice_talk, and one that receives, a viewer among them, voice_listen. The
-// grant is asked again when the token is signed (voiceAudience.within). A
-// person is not asked.
+// voice_talk and share_screen, and one that receives, a viewer among them,
+// voice_listen. The grant is asked again when the token is signed
+// (voiceAudience.within). A person is not asked.
+//
+// share_screen, because the token names the screen before anything is claimed
+// (issue #3573). An agent without the right would have the source from its
+// token, in every new room again, and the list that shows it would read as a
+// loss: an agent could have its room rotated by asking.
 func (s *Server) agentVoiceCompanion(w http.ResponseWriter, r *http.Request, caller store.Principal, channel store.Channel, req schema.VoiceCompanionRequestV1) bool {
 	if caller.Kind == store.PrincipalHuman {
 		return true
@@ -240,16 +238,30 @@ func (s *Server) agentVoiceCompanion(w http.ResponseWriter, r *http.Request, cal
 		s.refuseAgentVoice(w, r, caller, channel.ID, false)
 		return false
 	}
+	if publishes && !terms.share {
+		s.refuseAgentScreen(w, r, caller)
+		return false
+	}
 	return true
+}
+
+// refuseAgentScreen answers an agent that asked for a companion to publish a
+// screen and does not hold share_screen, as the share route does.
+func (s *Server) refuseAgentScreen(w http.ResponseWriter, r *http.Request, caller store.Principal) {
+	s.denyForbiddenFor(w, r, caller, schema.ErrorCodeVoiceNotAllowed, "voice is not part of your access to this server",
+		refusedPermission(caller, schema.PermShareScreen))
 }
 
 // voiceTerms is what a caller may do in a room: a person always both, an
 // agent what its manifest says. issuer is the nearest principal but the agent
 // who stands behind its credential, for the audit row; 0 when there is none,
-// and for a person. agent says whose terms they are.
+// and for a person. agent says whose terms they are. share is an agent's
+// share_screen as agentVoiceTerms read it, and is not set for a person or by
+// permissionTerms.
 type voiceTerms struct {
 	agent        bool
 	listen, talk bool
+	share        bool
 	issuer       int64
 }
 
@@ -271,7 +283,7 @@ func (s *Server) agentVoiceTerms(ctx context.Context, p store.Principal, channel
 	case !v.Held:
 		return voiceTerms{}, errVoiceNotAllowed
 	}
-	return voiceTerms{agent: true, listen: v.Listen, talk: v.Talk, issuer: v.Issuer}, nil
+	return voiceTerms{agent: true, listen: v.Listen, talk: v.Talk, share: v.Share, issuer: v.Issuer}, nil
 }
 
 // canUseMedia is canOrFail for the three permissions of voice, where an agent

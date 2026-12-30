@@ -22,7 +22,7 @@ import type { WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { whoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { Client, type Exchange } from './client.ts';
-import { previewable } from './target.ts';
+import { conditional, previewable } from './target.ts';
 import type { Capture, Session } from './session.ts';
 
 export const REVOKE_TIMEOUT_MS = 5_000;
@@ -139,6 +139,7 @@ export function replyOf(exchange: Exchange): BridgeReply {
         ...(exchange.body === undefined ? {} : { body: exchange.body }),
         ...(exchange.retryAfter === undefined ? {} : { retryAfter: exchange.retryAfter }),
         ...(exchange.requestId === undefined ? {} : { requestId: exchange.requestId }),
+        ...(exchange.etag === undefined ? {} : { etag: exchange.etag }),
       };
   }
 }
@@ -168,6 +169,7 @@ export class Service {
     if (!invocable(id)) return { kind: 'none', reason: 'unsupported' };
     if (NOT_JSON.has(id)) return { kind: 'none', reason: 'unsupported' };
     if (request.previewAs !== undefined && !previewable(id)) return { kind: 'none', reason: 'unsupported' };
+    if (request.ifMatch !== undefined && !conditional(id)) return { kind: 'none', reason: 'unsupported' };
     const capture = this.#deps.session.capture();
     const exchange = await this.#deps.client.send({
       op: id,
@@ -176,6 +178,7 @@ export class Service {
       ...(request.query === undefined ? {} : { query: request.query }),
       ...(request.body === undefined ? {} : { body: request.body }),
       ...(request.previewAs === undefined ? {} : { previewAs: request.previewAs }),
+      ...(request.ifMatch === undefined ? {} : { ifMatch: request.ifMatch }),
     });
     const principal = request.params?.['principal'];
     if (id === 'revokeAll' && typeof principal === 'number' && exchange.kind === 'answer' && exchange.ok && this.#deps.session.current(capture)) {

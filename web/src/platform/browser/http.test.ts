@@ -3,7 +3,7 @@
 // These are the arguments that api.ts passed to fetch then, written out.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AVATAR_MEDIA_TYPE } from '../../schema/principal';
-import { call, fileQuery, previewCall, queryOf } from '../operations';
+import { call, fileQuery, ifMatchCall, previewCall, queryOf } from '../operations';
 import { http } from './http';
 import { sockets } from './sockets';
 
@@ -60,6 +60,19 @@ describe('the browser HTTP transport', () => {
         { method: 'DELETE', headers: { Authorization: 'Bearer tok', Accept: 'application/json' }, body: undefined, cache: 'no-store', credentials: 'omit', keepalive: false },
       ],
     ]);
+  });
+
+  it('a write that names the document it was made from, and never any other operation (issue #3581)', async () => {
+    const fetchMock = stubFetch();
+    const tag = `"${'a'.repeat(64)}"`;
+    const body = { volumes: [] };
+    await http.send(ifMatchCall('putVoicePreferences', tag), 'tok', { body, keepalive: false });
+    await http.send(ifMatchCall('putVoicePreferences', undefined), 'tok', { body, keepalive: false });
+    const headers = { Authorization: 'Bearer tok', Accept: 'application/json', 'Content-Type': 'application/json' };
+    expect(fetchMock.mock.calls.map(([, init]) => init?.headers)).toEqual([{ ...headers, 'If-Match': tag }, headers]);
+    expect(() => http.send({ ...call('putNotificationPreferences'), ifMatch: tag }, 'tok', { body, keepalive: false })).toThrow(TypeError);
+    expect(() => http.send({ ...call('putVoicePreferences'), ifMatch: 'x' }, 'tok', { body, keepalive: false })).toThrow(TypeError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('a keepalive DELETE, and a write with a signal', async () => {

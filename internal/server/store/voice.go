@@ -45,6 +45,12 @@ const (
 	AuditVoiceParticipantKicked = "voice_participant_kicked"
 )
 
+// VoiceJoinedAtKey begins, in the detail of an agent's voice_joined row, the
+// time LiveKit gives for the connection (issue #3246). A person's row has no
+// such part, so it is also how the row of an agent is told from a person's:
+// by the row alone, also when the agent is no longer there to be asked about.
+const VoiceJoinedAtKey = " joined_at="
+
 // Audit actions added with transmit reports (issue #135,
 // docs/design/conch-voice.md §6). Neither carries a token or a room name.
 const (
@@ -154,7 +160,9 @@ const (
 	// lost one of the two and held a token with it.
 	VoiceRotateAgentManifest = "agent_manifest"
 	// VoiceRotateAgentBrake: members do not hold use_voice, or the agent's
-	// own voice is switched off.
+	// own voice is switched off; or members do not hold share_screen or
+	// use_camera, and the agent was given that source in this room (issue
+	// #3573).
 	VoiceRotateAgentBrake = "agent_brake"
 	// VoiceRotateAgentIssuer: somebody behind its credential may no longer
 	// stand behind an agent in this voice, or nobody knows who does.
@@ -646,7 +654,7 @@ func (s *Store) VoiceRoomHasInvalidHolder(ctx context.Context, roomID int64, now
 
 // invalidVoiceRooms is InvalidVoiceRoomsGiven for one room, or for every one
 // when roomID is 0, on db.
-func (s *Store) invalidVoiceRooms(ctx context.Context, db execer, now time.Time, roomID int64, given map[VoiceHold]VoiceHalves) ([]VoiceViolation, error) {
+func (s *Store) invalidVoiceRooms(ctx context.Context, db execer, now time.Time, roomID int64, given map[VoiceHold]VoiceGiven) ([]VoiceViolation, error) {
 	const query = `SELECT ` + voiceRoomColumns + `, MIN(CASE
 		     WHEN p.id IS NULL OR p.disabled_at IS NOT NULL THEN 1
 		     WHEN NOT EXISTS (SELECT 1 FROM ` + liveMembers + ` m

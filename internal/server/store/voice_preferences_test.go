@@ -398,6 +398,83 @@ func TestVoicePreferencesConcurrentReplace(t *testing.T) {
 	}
 }
 
+// A write on a condition is asked about what is stored when it writes: refused,
+// it changes nothing, and of two writers that began from the same document
+// exactly one replaces it (issue #3581).
+func TestReplaceVoicePreferencesOnCondition(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	owner, err := s.CreatePrincipal(ctx, PrincipalHuman, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	doc := func(ids ...int64) schema.VoicePreferencesV1 {
+		out := schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{}}
+		for _, id := range ids {
+			out.Volumes = append(out.Volumes, schema.VoiceVolumeV1{PrincipalID: owner.ID + id})
+		}
+		return out
+	}
+	from := func(read schema.VoicePreferencesV1) func(schema.VoicePreferencesV1) bool {
+		return func(stored schema.VoicePreferencesV1) bool { return reflect.DeepEqual(stored, read) }
+	}
+	steps := []struct {
+		name    string
+		current func(schema.VoicePreferencesV1) bool
+		put     schema.VoicePreferencesV1
+		wantErr error
+		want    schema.VoicePreferencesV1
+	}{
+		{"nothing stored is the default document", from(doc()), doc(1), nil, doc(1)},
+		{"from the stored document", from(doc(1)), doc(1, 2), nil, doc(1, 2)},
+		{"from an older document", from(doc(1)), doc(3), ErrVoicePreferencesChanged, doc(1, 2)},
+		{"no condition", nil, doc(4), nil, doc(4)},
+	}
+	for _, st := range steps {
+		t.Run(st.name, func(t *testing.T) {
+			if _, err := s.ReplaceVoicePreferences(ctx, owner.ID, st.put, st.current, at); !errors.Is(err, st.wantErr) {
+				t.Fatalf("error = %v, want %v", err, st.wantErr)
+			}
+			got, err := s.VoicePreferences(ctx, owner.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, st.want) {
+				t.Errorf("stored %+v, want %+v", got, st.want)
+			}
+		})
+	}
+
+	for round := range 20 {
+		read, err := s.VoicePreferences(ctx, owner.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		puts := [2]schema.VoicePreferencesV1{doc(int64(10 + 2*round)), doc(int64(11 + 2*round))}
+		var wg sync.WaitGroup
+		errs := make([]error, len(puts))
+		for i := range puts {
+			wg.Go(func() { _, errs[i] = s.ReplaceVoicePreferences(ctx, owner.ID, puts[i], from(read), at) })
+		}
+		wg.Wait()
+		won := 0
+		if errs[0] != nil {
+			won = 1
+		}
+		if errs[won] != nil || !errors.Is(errs[1-won], ErrVoicePreferencesChanged) {
+			t.Fatalf("round %d: errors = %v, want one write and one ErrVoicePreferencesChanged", round, errs)
+		}
+		got, err := s.VoicePreferences(ctx, owner.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, puts[won]) {
+			t.Fatalf("round %d: stored %+v, want the winner's %+v", round, got, puts[won])
+		}
+	}
+}
+
 // Whom a person mutes is not the operators' to see: nothing is audited.
 func TestVoicePreferencesNotAudited(t *testing.T) {
 	s := openTestStore(t)

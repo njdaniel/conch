@@ -1,6 +1,6 @@
 // The browser's HttpTransport: fetch against the page's own origin. The
 // fetch arguments are built from the operation table; http.test.ts pins them.
-import { operations, pathOf, previewHeader, withFileNameHeader, type Call } from '../operations';
+import { ifMatchOf, operations, pathOf, previewHeader, withFileNameHeader, type Call } from '../operations';
 import type { HttpTransport } from '../types';
 
 const json = 'application/json';
@@ -30,12 +30,14 @@ export const http: HttpTransport = {
   },
 
   send(call, token, { body, keepalive, signal }) {
+    const ifMatch = ifMatchOf(call);
     return fetch(pathOf(plain(call)), {
       method: operations[call.op].method,
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: json,
         ...(body === undefined ? {} : { 'Content-Type': json }),
+        ...(ifMatch === undefined ? {} : { 'If-Match': ifMatch }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: 'no-store',
