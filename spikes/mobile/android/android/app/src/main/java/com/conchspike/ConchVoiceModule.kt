@@ -20,6 +20,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.oney.WebRTCModule.KeptRecording
 
 /**
  * The spike's native bridge (#1109, design section 7.4 item 5): what
@@ -33,7 +34,8 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
  *  - audio device changes, as the "route";
  *  - the app's activity stopping and starting, as "activity" (#1758): the
  *    camera permission dialog only pauses the activity, so a stop is the
- *    person leaving (Home, Recents), which AppState never reports.
+ *    person leaving (Home, Recents), which AppState never reports;
+ *  - the recording kept through the open microphone's pauses (#3653).
  *
  * Events go to JavaScript as "ConchVoiceEvent" with a "type" and a "state".
  * Nothing here carries a credential, an address or a device identifier.
@@ -133,6 +135,7 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
     devices?.let { audio.unregisterAudioDeviceCallback(it) }
     lifecycle?.let { (context.applicationContext as Application).unregisterActivityLifecycleCallbacks(it) }
     abandon()
+    KeptRecording.keep(false)
     VoiceService.listener = null
     super.invalidate()
   }
@@ -223,6 +226,13 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
       abandon()
       promise.resolve(null)
     }
+  }
+
+  // Holds the microphone's recording for the level alone, or lets go of it
+  // (KeptRecording.kt).
+  @ReactMethod
+  fun keepRecording(on: Boolean) {
+    KeptRecording.keep(on)
   }
 
   // The kinds of the audio devices now attached, not their names or ids.

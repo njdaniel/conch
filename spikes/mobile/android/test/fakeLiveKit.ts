@@ -8,6 +8,10 @@
 //    permission goes is counted as made, or never answered;
 //  - a full reconnect takes the track down and publishes it again, and only
 //    logs one that fails.
+// And what WebRTC and its device module were seen to do with the device's
+// recording (#3653): a track published is recorded although it is muted, the
+// mute after an unmute stops the recording, the app can hold it on its own, and
+// WebRTC stopping while the app holds it crashes the app.
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { Clock } from '../src/logic/clock';
 import { RoomMicrophone, type MicTrack } from '../src/logic/microphone';
@@ -16,11 +20,21 @@ import type { RoomEvents, RoomPort } from '../src/app/controller';
 export class FakeTrack implements MicTrack {
   muted = false;
   capturing = true;
-  mute = (): Promise<void> => ((this.muted = true), Promise.resolve());
-  unmute = (): Promise<void> => ((this.muted = false), Promise.resolve());
+  onMuted: (muted: boolean) => void = () => undefined;
+  mute = (): Promise<void> => this.set(true);
+  unmute = (): Promise<void> => this.set(false);
   stop = (): void => {
     this.capturing = false;
   };
+
+  // The SDK does nothing for a track that is so already.
+  private set(muted: boolean): Promise<void> {
+    if (muted !== this.muted) {
+      this.muted = muted;
+      this.onMuted(muted);
+    }
+    return Promise.resolve();
+  }
 }
 
 // What survives a connection: the device, and the camera.
@@ -31,12 +45,29 @@ export class FakePhone {
   captureHold: Promise<void> | null = null;
   publishHold: Promise<void> | null = null;
   camera = false;
+  // The track WebRTC records; the app holds the recording itself (keep).
+  webrtc: FakeTrack | null = null;
+  kept = false;
+  crashed = false;
+  // The device gives no samples, whoever asks.
+  deviceDead = false;
   readonly rooms: FakeLiveKit[] = [];
 
   // Whether anything holds the microphone, which is what Android's indicator
   // shows.
   get held(): boolean {
     return this.captures.some((t) => t.capturing);
+  }
+
+  // Whether the device records, which is what Android's indicator shows once a
+  // track was muted.
+  get recording(): boolean {
+    return this.kept || this.webrtc !== null;
+  }
+
+  webrtcRecords(track: FakeTrack | null): void {
+    if (this.webrtc !== null && track === null && this.kept) this.crashed = true;
+    this.webrtc = track;
   }
 
   // What the others hear: a track LiveKit has, unmuted, that captures.
@@ -91,6 +122,10 @@ export class FakeLiveKit implements RoomPort {
           if (phone.refuseCapture) throw new Error('NotReadableError');
           const track = new FakeTrack();
           phone.captures.push(track);
+          track.onMuted = (muted) => {
+            if (this.published.includes(track)) phone.webrtcRecords(muted ? null : track);
+            this.microphone?.muted(track, muted);
+          };
           return track;
         },
         publish: async (track) => {
@@ -98,6 +133,7 @@ export class FakeLiveKit implements RoomPort {
           if (!this.allowed) throw new Error('insufficient permissions');
           await phone.publishHold;
           this.published.push(track);
+          phone.webrtcRecords(track);
           return track;
         },
         unpublish: (track) => {
@@ -106,6 +142,9 @@ export class FakeLiveKit implements RoomPort {
         },
         published: (track) => this.published.includes(track),
         connected: () => this.state === 'connected',
+        keep: (on) => {
+          phone.kept = on;
+        },
       },
       { onTrack: (t) => phone.tracks.push(t), onOpen: events.onMicrophoneOpen, onClosed: events.onMicrophoneClosed, onEnded: events.onMicrophoneEnded },
       this.clock,
@@ -121,11 +160,15 @@ export class FakeLiveKit implements RoomPort {
     this.log.push(sending ? 'unmute' : 'mute');
     return this.microphone?.setSending(sending) ?? Promise.resolve();
   }
+  listen(listening: boolean): void {
+    this.microphone?.listen(listening);
+  }
   setDeafened(): void {}
   watchCameras(): void {}
   disconnect(): Promise<void> {
     this.state = 'off';
     this.microphone?.close()?.stop();
+    this.phone.webrtcRecords(null);
     return Promise.resolve();
   }
 
@@ -161,7 +204,10 @@ export class FakeLiveKit implements RoomPort {
     const before = [...this.published];
     for (const t of before) this.takeDown(t);
     during?.();
-    if (!failing && this.allowed) this.published.push(...before);
+    if (!failing && this.allowed) {
+      this.published.push(...before);
+      this.phone.webrtcRecords(before[0] ?? null);
+    }
     this.state = 'connected';
     this.events?.onReconnected();
     this.microphone?.permission(this.allowed);
@@ -171,6 +217,7 @@ export class FakeLiveKit implements RoomPort {
   private takeDown(track: FakeTrack): void {
     if (!this.published.includes(track)) return;
     this.published = this.published.filter((t) => t !== track);
+    if (this.phone.webrtc === track) this.phone.webrtcRecords(null);
     this.microphone?.unpublished((t) => t === track);
   }
 }

@@ -17,6 +17,8 @@
 //    microphone, whatever presence says, and presence says why. Either may come
 //    first. Being closed shuts the gate at once; being opened opens nothing.
 //    The camera and what is heard are not touched.
+//  - The open microphone keeps the device recording through its pauses, and
+//    only while speech could open the gate (#3653, logic/openMicrophone.ts).
 //  - Leave and sign-out tear the media down: the gate shuts, the room
 //    disconnects, focus is abandoned and the service stops.
 import type { Clock } from '../logic/clock';
@@ -26,6 +28,7 @@ import { TransmitGate, phoneMax, type GateMode } from '../logic/gate';
 import { Lifecycle, type AppState } from '../logic/lifecycle';
 import { Transmitter } from '../logic/mic';
 import { ReportQueue, type ReportEvent } from '../logic/reports';
+import { OpenMicrophone } from '../logic/openMicrophone';
 import type { CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../logic/api';
 import type { VoicePresenceV1, VoicePresenceV3, VoiceTransmitState } from '../logic/schema/generated';
 import { liftedFor, nextSays, serverMuted, type MuteSays, type VoicePerson } from '../logic/serverMute';
@@ -54,6 +57,8 @@ export interface VoiceState {
   readonly transmitting: boolean;
   // A press is held, or the open microphone has the gate open.
   readonly gateOpen: boolean;
+  // The open microphone listens, and no samples come from the device.
+  readonly openDead: boolean;
   // The lifecycle reasons now holding the gate shut.
   readonly blocked: readonly string[];
   readonly participants: readonly VoicePerson[];
@@ -92,6 +97,9 @@ export interface RoomPort {
   connect(url: string, token: string, publish: boolean, events: RoomEvents): Promise<void>;
   // Unmutes (true) or mutes (false) the track and its publication.
   setSending(sending: boolean): Promise<void>;
+  // Whether the open microphone wants the level while nothing is sent: the
+  // device goes on recording for it, and only for it (logic/microphone.ts).
+  listen(listening: boolean): void;
   setDeafened(deafened: boolean): void;
   disconnect(): Promise<void>;
   // The camera of this connection (logic/camera.ts CameraRoom). Nothing is
@@ -144,6 +152,7 @@ export interface ControllerOptions {
 export const pollEvery = 3000;
 const away = 'Voice ended while the app was away. Join again when you want to talk.';
 const focusDenied = 'Another app has the audio (a call, perhaps), so the microphone stays shut. Come back to this screen when it is done.';
+const goneLine = 'The microphone stopped. Check the app’s microphone permission, then leave and join again.';
 const heldTooLong = 'The microphone shut after 30 s of one press. Release and press again.';
 
 const initial: VoiceState = {
@@ -158,6 +167,7 @@ const initial: VoiceState = {
   server: null,
   transmitting: false,
   gateOpen: false,
+  openDead: false,
   blocked: [],
   participants: [],
   note: null,
@@ -173,6 +183,7 @@ export class VoiceController {
   private s: VoiceState = initial;
   private readonly listeners = new Set<() => void>();
   readonly gate: TransmitGate;
+  private readonly openMic: OpenMicrophone;
   readonly lifecycle: Lifecycle;
   private readonly camera: CameraControls;
   // The Voice view is open; who holds a camera claim (presence).
@@ -187,6 +198,10 @@ export class VoiceController {
   private retries = 0;
   private everConnected = false;
   private held = false;
+  // Nothing but the lifecycle holds the gate shut (applyBlock).
+  private unblocked = false;
+  // The device ended this connection's microphone: there is none to send.
+  private micGone = false;
   private retryTimer: unknown = null;
   private pollTimer: unknown = null;
   private polling: string | null = null;
@@ -248,6 +263,14 @@ export class VoiceController {
       },
       { max: phoneMax },
     );
+    this.openMic = new OpenMicrophone({
+      clock: options.clock,
+      listen: (on) => this.room?.listen(on),
+      onDead: (openDead) => {
+        if (openDead) options.log('the open microphone gets no samples');
+        this.set({ openDead });
+      },
+    });
     this.camera = new CameraControls(
       {
         api: { claimCamera: (c, at) => options.api.claimCamera(c, at), releaseCamera: (c, at) => options.api.releaseCamera(c, at) },
@@ -439,9 +462,9 @@ export class VoiceController {
         if (mine !== this.attempt) return;
         // Permission revoked or the device lost (M-I3): the gate is blocked, the
         // person is told, and nothing retries.
-        this.held = false;
-        this.gate.setBlocked(true);
-        this.set({ note: 'The microphone stopped. Check the app’s microphone permission, then leave and join again.', muted: true });
+        this.micGone = true;
+        this.set({ note: goneLine, muted: true });
+        this.applyBlock();
       },
       onMicrophoneClosed: () => {
         if (mine === this.attempt && room === this.room) this.microphoneClosed();
@@ -455,6 +478,7 @@ export class VoiceController {
     this.micAway = !grant.can_publish;
     this.outdated = false;
     this.reportsExcused = false;
+    this.micGone = false;
     try {
       await room.connect(session.value.livekit_url, grant.token, grant.can_publish, events);
     } catch (e) {
@@ -509,6 +533,7 @@ export class VoiceController {
     const back = this.micAway;
     if (back) this.o.log('microphone opened by the server');
     this.micAway = false;
+    this.micGone = false;
     this.hadMic = true;
     this.outdated = this.saidMuted;
     if (!this.inRoom()) return;
@@ -523,8 +548,6 @@ export class VoiceController {
   private judgeMute(): void {
     const says = nextSays(this.s.server, { muted: this.saidMuted && !this.outdated, away: this.micAway, had: this.hadMic });
     if (says !== this.s.server) this.say(says);
-    // The gate shutting here is not the bound on one press.
-    if (says === 'muted') this.held = false;
     this.applyBlock();
   }
 
@@ -604,7 +627,7 @@ export class VoiceController {
     this.room = null;
     this.transmitter.reset();
     this.reports.reset();
-    this.gate.setBlocked(true);
+    this.applyBlock();
     if (room !== null) void room.disconnect().catch(() => undefined);
     this.claimed = new Set();
   }
@@ -617,7 +640,7 @@ export class VoiceController {
     this.clearRetry();
     this.held = false;
     this.gate.shut();
-    this.gate.setBlocked(true);
+    this.applyBlock();
     // The capture stops first, then the claim is released while the room and
     // the credential still stand.
     await this.camera.stop('left');
@@ -647,7 +670,7 @@ export class VoiceController {
     this.stopPolling();
     this.held = false;
     this.gate.shut();
-    this.gate.setBlocked(true);
+    this.applyBlock();
     // The capture stops now (synchronously, inside stop), the room is dropped,
     // and only then is the release awaited: a claim that hangs (up to 10 s)
     // must not keep the room, the focus and the service up.
@@ -695,6 +718,7 @@ export class VoiceController {
       this.held = false;
       this.gate.shutAndArm();
     }
+    this.listen();
     if (channel === null) {
       if (was !== null && joined !== null && was !== joined) return;
       this.stopPolling();
@@ -750,6 +774,10 @@ export class VoiceController {
   // ---- the controls
 
   setMuted(muted: boolean): void {
+    if (this.micGone && !muted) {
+      this.set({ note: goneLine });
+      return;
+    }
     this.set({ muted });
     this.applyBlock();
   }
@@ -763,6 +791,7 @@ export class VoiceController {
   setMode(mode: GateMode): void {
     this.set({ mode });
     this.gate.setMode(mode);
+    this.listen();
   }
 
   press(): void {
@@ -785,13 +814,28 @@ export class VoiceController {
 
   // level is the microphone level, for the open microphone.
   level(value: number): void {
+    this.openMic.sample();
     this.gate.level(value);
-    this.set({ level: value });
+    if (value !== this.s.level) this.set({ level: value });
   }
 
+  // applyBlock works out whether the gate is held shut. No connection holds it
+  // shut too, and so does Leave from its first step: the room stands a little
+  // longer then, until the last report is out.
   private applyBlock(): void {
     const s = this.s;
-    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || s.listenOnly || s.server === 'muted');
+    const blocked = this.room === null || this.live !== this.attempt || s.phase !== 'connected' || s.muted || s.deafened || s.listenOnly || s.server === 'muted';
+    // A press it ends is not the bound on one press.
+    if (blocked) this.held = false;
+    this.gate.setBlocked(blocked);
+    this.unblocked = !blocked;
+    this.listen();
+  }
+
+  // listen keeps the device recording while speech could open the gate, and not
+  // otherwise. The Voice view of this channel has the level probe.
+  private listen(): void {
+    this.openMic.want(this.unblocked && this.s.mode === 'open' && !this.lifecycle.blocked && this.viewedChannel === this.s.channel);
   }
 
   // ---- the lifecycle: the app's bridge feeds these (lifecycle.ts)
@@ -834,6 +878,7 @@ export class VoiceController {
     const now = this.lifecycle.reasons;
     for (const r of now) if (!before.includes(r)) this.camera.blockBegan(r);
     this.set({ blocked: now });
+    this.listen();
     this.updateWants();
   }
 

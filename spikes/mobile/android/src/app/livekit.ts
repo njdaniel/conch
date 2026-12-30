@@ -37,6 +37,7 @@ import type { TrackKind, TrackSource } from '../logic/subscribe';
 import { LiveKitCamera } from './camera/capture';
 import { noCameras, principalOf, wantTrack, type CameraWants } from './camera/policy';
 import type { RoomEvents, RoomPort } from './controller';
+import { keepRecording } from './native';
 
 const audioOptions: AndroidAudioTypeOptions = {
   // The Kotlin module owns focus (see the header).
@@ -189,6 +190,13 @@ export class LiveKitRoom implements RoomPort {
           track.raw.on(TrackEvent.Ended, () => {
             this.microphone?.ended(track);
           });
+          // Told by the SDK in the same call that sets the track's enabled.
+          track.raw.on(TrackEvent.Muted, () => {
+            this.microphone?.muted(track, true);
+          });
+          track.raw.on(TrackEvent.Unmuted, () => {
+            this.microphone?.muted(track, false);
+          });
           return track;
         },
         publish: async (track): Promise<Mutable> => {
@@ -198,6 +206,7 @@ export class LiveKitRoom implements RoomPort {
         unpublish: (track) => room.localParticipant.unpublishTrack(track.raw, true),
         published: (track) => [...room.localParticipant.trackPublications.values()].some((p) => p.track === track.raw),
         connected: () => room.state === ConnectionState.Connected,
+        keep: keepRecording,
       },
       {
         onTrack: (track) => {
@@ -223,6 +232,10 @@ export class LiveKitRoom implements RoomPort {
 
   async setSending(sending: boolean): Promise<void> {
     await this.microphone?.setSending(sending);
+  }
+
+  listen(listening: boolean): void {
+    this.microphone?.listen(listening);
   }
 
   setDeafened(deafened: boolean): void {

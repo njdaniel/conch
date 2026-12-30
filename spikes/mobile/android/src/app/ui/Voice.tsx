@@ -2,10 +2,11 @@
 // talk, mute, deafen, the open microphone and listen-only. The minimum the
 // matrix needs (#1109: production UI is M2's).
 import { useSyncExternalStore, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { DeviceEventEmitter, Text, View } from 'react-native';
 import { useTrackVolume } from '@livekit/react-native';
 import type { LocalAudioTrack } from 'livekit-client';
 import { developmentNotice } from '../../logic/development';
+import { noSamplesLine } from '../../logic/openMicrophone';
 import { closedShort, markOf, mutedShort, personWords, sayLine, serverMuted, type MuteSays, type VoicePerson } from '../../logic/serverMute';
 import { client, controller, micStore, principal } from '../services';
 import { useVoiceState } from './useVoiceState';
@@ -45,12 +46,19 @@ function useMemberNames(channel: string): ReadonlyMap<number, string> {
 }
 
 // Reads the microphone's level for the open microphone. Rendered only in the
-// open mode while connected.
+// open mode while connected. The hook starts the SDK's level meter, the only one
+// in the app, and renders again only when the level changes. The meter's event
+// comes with every sample, so that a silent microphone differs from a dead one.
 function LevelProbe(props: { track: LocalAudioTrack }) {
-  const volume = useTrackVolume(props.track);
+  useTrackVolume(props.track);
   useEffect(() => {
-    controller.level(volume);
-  }, [volume]);
+    const meter = DeviceEventEmitter.addListener('LK_VOLUME_PROCESSED', (e: { volume?: unknown }) => {
+      if (typeof e.volume === 'number') controller.level(e.volume);
+    });
+    return () => {
+      meter.remove();
+    };
+  }, []);
   return null;
 }
 
@@ -183,7 +191,9 @@ export function Voice(props: { channel: string; onBack: () => void }) {
           </View>
           {v.mode === 'ptt' ? (
             <HoldToTalk enabled={v.phase === 'connected' && !v.muted && !v.deafened && !v.listenOnly && shut === null && v.blocked.length === 0} open={v.gateOpen} shut={shut} />
-          ) : shut !== null ? null : (
+          ) : shut !== null ? null : v.openDead ? (
+            <Note text={noSamplesLine} kind="warn" />
+          ) : (
             <Note text={v.gateOpen ? 'Open microphone: sending' : 'Open microphone: waiting for you to speak'} />
           )}
           {v.mode === 'open' && mic !== null ? <LevelProbe track={mic} /> : null}

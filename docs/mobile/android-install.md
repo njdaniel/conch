@@ -126,6 +126,18 @@ If something is wrong:
   optimisation (step 2). After **Force stop** on Conch, nothing arrives until
   you open Conch again. This is how Android works.
 
+## Talk with the open microphone
+
+Tap **Use open microphone** and speak. The app sends while you speak and stops
+after a short pause. In a pause it goes on listening on the phone for your next
+words, so Android's microphone indicator stays on. Nothing you say below the
+opening level leaves the phone. The indicator goes out when you mute or deafen
+yourself, use push to talk, leave the voice screen or the app, lock the phone,
+take a call or leave voice.
+
+If you read "The open microphone isn't working: nothing comes from the
+microphone.", nobody hears you. Use push to talk, or leave and join again.
+
 ## If a moderator mutes you in voice
 
 The app shows "Muted by a moderator. Others can't hear you." The talk button
