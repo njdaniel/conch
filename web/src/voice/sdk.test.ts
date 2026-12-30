@@ -2017,6 +2017,10 @@ describe('the watch view', () => {
     return p;
   };
   const layers = () => state.calls.filter((c) => c.startsWith('quality') || c.startsWith('dimensions'));
+  // A picture played listens to the document (full screen, #3658) until its
+  // tile lets it go, so each test's are let go after it.
+  const played: (() => void)[] = [];
+  afterEach(() => { for (const letGo of played.splice(0)) letGo(); });
   // show plays a watched publisher's picture into a tile of a size (issue
   // #2556): the tile opened, then the picture arriving on its publication.
   const show = (room: ReturnType<typeof newLiveKitRoom>, principal: number, pub: StubRemotePub, identity = `p${String(principal)}`, width = 1280, height = 720) => {
@@ -2026,6 +2030,7 @@ describe('the watch view', () => {
     const picture = { source: 'screen_share', kind: 'video', sid: pub.trackSid, mediaStreamTrack: { kind: 'video' }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
     pub.track = picture;
     room.attachStream(principal, { video, audio: document.createElement('audio') });
+    played.push(() => { room.attachStream(principal, null); });
     state.handlers.get('ts')?.(picture, pub, { identity });
     return { video, picture };
   };
@@ -2116,6 +2121,159 @@ describe('the watch view', () => {
     // Asked again, nothing changes.
     room.setWatches(new Set([8, 9]), 9);
     expect(layers()).toHaveLength(5);
+  });
+
+  // Full screen (issue #3658): the stream shown full screen is asked for as a
+  // focused one is, for as long as it is full screen.
+  describe('full screen', () => {
+    const hd = [{ quality: 0, width: 320, height: 180 }, { quality: 1, width: 1280, height: 720 }, { quality: 2, width: 1920, height: 1080 }];
+    const held = 'quality screen_share 1';
+    let full: Element | null = null;
+    // The browser's own order: the element is set, then the document is told.
+    const goFull = (el: Element | null) => {
+      full = el;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+    // resize gives a video the size it has where it is shown now.
+    const resize = (video: HTMLVideoElement, width: number, height: number) => {
+      Object.defineProperty(video, 'clientWidth', { configurable: true, value: width });
+      Object.defineProperty(video, 'clientHeight', { configurable: true, value: height });
+    };
+    // Two streams watched at once, in tiles of 640×360, each in its frame.
+    const watchTwo = async (focused: number | null) => {
+      const room = newLiveKitRoom();
+      const pubs = [8, 9].map((id) => {
+        const pub = remotePub('screen_share');
+        pub.trackInfo = { codecs: [{ layers: hd }], layers: [] };
+        state.remote.set(`p${String(id)}`, { identity: `p${String(id)}`, trackPublications: new Map([['a', pub]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+        return pub;
+      });
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setWatches(new Set([8, 9]), focused);
+      const tiles = [8, 9].map((id, i) => {
+        const { video, picture } = show(room, id, pubs[i] as StubRemotePub, `p${String(id)}`, 640, 360);
+        const frame = document.createElement('div');
+        frame.append(video);
+        document.body.append(frame);
+        return { video, frame, picture };
+      });
+      const [pub, other] = pubs as [StubRemotePub, StubRemotePub];
+      const [tile] = tiles as [(typeof tiles)[number]];
+      state.calls.length = 0;
+      return { room, pub, other, ...tile };
+    };
+    beforeEach(() => {
+      full = null;
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => full });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+      document.body.replaceChildren();
+    });
+
+    it('asks an unfocused stream for the size of the screen while it is full screen, and holds it again after; the other stays held', async () => {
+      const { pub, other, video, frame } = await watchTwo(null);
+      expect([pub.videoQuality, other.videoQuality]).toEqual([1, 1]);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080']);
+      // Left, by Escape or the button alike: the browser tells the same.
+      resize(video, 640, 360);
+      goFull(null);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080', held]);
+      expect([pub.asked, pub.videoQuality, other.asked, other.videoQuality]).toEqual([undefined, 1, undefined, 1]);
+    });
+
+    it('does the same for the video element itself', async () => {
+      const { video } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(video);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080']);
+    });
+
+    it('raises no stream for another element of the page, one around them all included', async () => {
+      const { video } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(document.createElement('figure'));
+      goFull(document.body);
+      goFull(document.documentElement);
+      expect(layers()).toEqual([]);
+    });
+
+    it('leaves a focused stream sized before, during and after', async () => {
+      const { pub, video, frame } = await watchTwo(8);
+      // 640×360 is below the 720p layer, which is its floor.
+      expect(pub.videoQuality).toBe(1);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      resize(video, 1600, 900);
+      goFull(null);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080', 'dimensions screen_share 1600x900']);
+    });
+
+    it('asks for no full picture of a stream no longer watched while full screen', async () => {
+      const { room, pub, video, frame } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      room.setPreviews?.(new Set([8]));
+      room.setWatches(new Set([9]), null);
+      // Its tile's preview takes over: the preview layer, full screen or not.
+      expect(pub.videoQuality).toBe(0);
+      room.setPreviews?.(new Set());
+      expect(pub.isSubscribed).toBe(false);
+      room.attachStream(8, null);
+      state.calls.length = 0;
+      goFull(null);
+      expect(layers()).toEqual([]);
+      expect(pub.isSubscribed).toBe(false);
+    });
+
+    it('asks nothing for a share that ended while full screen, and holds the next one', async () => {
+      const { room, pub, video, frame, picture } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      state.remote.set('p8', { identity: 'p8', trackPublications: new Map() } as unknown as { trackPublications: Map<string, StubRemotePub> });
+      state.handlers.get('tu')?.(picture, pub, { identity: 'p8' });
+      state.calls.length = 0;
+      resize(video, 640, 360);
+      goFull(null);
+      expect(layers()).toEqual([]);
+      const next = remotePub('screen_share');
+      next.trackInfo = { codecs: [{ layers: hd }], layers: [] };
+      state.remote.set('p8', { identity: 'p8', trackPublications: new Map([['b', next]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+      room.setWatches(new Set([8, 9]), null);
+      show(room, 8, next, 'p8', 640, 360);
+      expect([next.asked, next.videoQuality]).toEqual([undefined, 1]);
+    });
+
+    it("asks the size of the iPhone's screen while Safari shows the video in its own player", async () => {
+      const { pub, other, video } = await watchTwo(null);
+      const { devicePixelRatio, screen } = window;
+      Object.defineProperty(window, 'screen', { configurable: true, value: { width: 430, height: 932 } });
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 3 });
+      try {
+        // The document is told nothing, and the element keeps its size.
+        video.dispatchEvent(new Event('webkitbeginfullscreen'));
+        expect(layers()).toEqual(['dimensions screen_share 1864x860']);
+        video.dispatchEvent(new Event('webkitendfullscreen'));
+        expect(layers()).toEqual(['dimensions screen_share 1864x860', held]);
+        expect([pub.videoQuality, other.videoQuality]).toEqual([1, 1]);
+      } finally {
+        Object.defineProperty(window, 'screen', { configurable: true, value: screen });
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: devicePixelRatio });
+      }
+    });
+
+    it("holds a stream whose iPhone player was left while no picture played in it", async () => {
+      const { room, pub, video } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      video.dispatchEvent(new Event('webkitbeginfullscreen'));
+      expect(pub.asked).toBeDefined();
+      room.attachStream(8, null);
+      Object.defineProperty(video, 'webkitDisplayingFullscreen', { configurable: true, value: false });
+      room.attachStream(8, { video, audio: document.createElement('audio') });
+      expect([pub.asked, pub.videoQuality]).toEqual([undefined, 1]);
+    });
   });
 
   // Live stream previews (issue #2556, voice-multi-share.md §7.6).

@@ -504,6 +504,46 @@ test.describe('screen share with LiveKit', () => {
     }
   });
 
+  // Issue #3658: Full screen on a stream that was never focused shows the
+  // larger picture for as long as it is full screen, and gives it up after.
+  test('a watched stream opened full screen without focusing it gets the larger picture, and gives it up afterwards', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const b = await person(browser, 'bob', fullHD);
+    try {
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      const voice = voiceRegion(a.page);
+      const view = shareView(b.page);
+      await share(a);
+      await watching(b);
+      // Bob holds the 720p layer, and LiveKit has alice stop the one above it
+      // once nobody has asked for it for 5 s. From here the larger picture
+      // comes only because it is asked for.
+      await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
+      await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
+      // From the keyboard, as the controls fade 3 s after the pointer moved.
+      await view.getByRole('button', { name: 'Full screen' }).press('Enter');
+      await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+      await expect(view).toContainText(/1920×1080 · \d+ fps/, { timeout: 30_000 });
+      await expect(voice).toContainText('Sending: 1920×1080', { timeout: 30_000 });
+      // Out of full screen, never focused: held again, and alice stops
+      // sending the larger one.
+      await b.page.evaluate(() => document.exitFullscreen());
+      await expect.poll(() => b.page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+      await expect(view.getByRole('button', { name: "Focus alice's screen" })).toHaveCount(1);
+      await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
+      await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
+      await expectClean(a);
+      await expectClean(b);
+      // End the share and wait for its row, so its stop is not logged late
+      // in the next test's window.
+      await voice.getByRole('button', { name: 'Stop sharing' }).click();
+      await expect.poll(async () => (await shareRows()).at(-1)?.action, { timeout: 15_000 }).toBe('voice_share_stopped');
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
   // Issue #1340: presence lingers a few seconds after a page closes without
   // leaving, and reads as the person's voice in another client. Watch only on
   // a new page at once is not refused as a viewer of a voice that is gone.
