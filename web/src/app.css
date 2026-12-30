@@ -5836,6 +5836,8 @@ dd > .identity-agent {
 
 /* A button under the pointer takes the theme's own background, on which a
    light theme would not show this white icon. */
+.share-frame .share-pip:hover:not(:disabled, [aria-pressed='true']),
+.call-frame .call-pip:hover:not(:disabled, [aria-pressed='true']),
 .call-frame .call-mute:hover:not(:disabled) {
   background: color-mix(in srgb, #000000 80%, transparent);
 }
