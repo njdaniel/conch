@@ -51,6 +51,7 @@ function NativeStatus({ native, ...props }: Props & { readonly native: NonNullab
         voiceAllowed={props.voiceAllowed}
         reachable={props.reachable}
         channels={props.channels}
+        {...(props.volumesKept === undefined ? {} : { volumesKept: props.volumesKept })}
         onUnauthorized={props.onUnauthorized}
         onOpen={props.onOpen}
       />

@@ -539,7 +539,7 @@ export async function start(): Promise<void> {
   // The Linux screen share's sound (issue #1854): on by default on Linux
   // (issue #2554, Nick, 2026-12-05), read here once from main's own
   // environment. CONCH_LINUX_SHARE_AUDIO=0 is the opt-out: then channel voice
-  // negotiation skips v3 and uses v5 for the microphone participant SID, and
+  // negotiation skips v3 and uses v5 or later for the microphone participant SID, and
   // share sound has no service, view or IPC handler. Neither the renderer nor
   // a profile can change the switch. On is
   // every application's sound except the call clients' and Conch's own

@@ -5,7 +5,7 @@
 //! Output: who the login is, voice sessions, presence snapshots and the presence stream,
 //! and the answers to transmit reports, as Rust copies of the wire types in `pkg/schema`;
 //! or one [`Error`] that says which refusal or failure it was. The managed helper's
-//! commands, read, and its events, written (`conch.voice_control.v1` through `v4`).
+//! commands, read, and its events, written (`conch.voice_control.v1` through `v6`).
 //! `pkg/schema` is the single source of truth; the types here are checked against its
 //! golden fixtures.
 //! Owns: nothing that outlives a call, other than the connections a [`Client`] keeps open
@@ -56,6 +56,7 @@ mod control_v2;
 mod control_v3;
 mod control_v4;
 mod control_v5;
+mod control_v6;
 mod error;
 mod login;
 mod mute_key_event;
@@ -116,6 +117,10 @@ pub use control_v5::{
     VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES, VOICE_CONTROL_SCHEMA_V5,
     VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
     valid_share_audio_label,
+};
+pub use control_v6::{
+    CommandV6, SetVolumesV6, VOICE_CONTROL_MAX_VOLUMES_PER_LINE, VOICE_CONTROL_SCHEMA_V6, VolumeV6,
+    carried_event_v6, parse_command_v6, state_line_v6,
 };
 pub use error::{Error, Refusal, code};
 pub use login::{TOKEN_ENV, credentials_path, default_config_dir, resolve_token, stored_servers};

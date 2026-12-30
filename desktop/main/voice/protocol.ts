@@ -7,7 +7,7 @@
 // connection, and the commands the supervisor wants written. Output: a typed
 // event or the refusal code the Go reader would give (ParseVoiceControlEvent,
 // ParseVoiceControlEventV2, ParseVoiceControlEventV3, the v4 call session’s
-// ack, state and error, and ParseVoiceControlPipeAttached);
+// ack, state and error, v5's and v6's events, and ParseVoiceControlPipeAttached);
 // command lines.
 // Owns: the framing rules (4096 bytes, valid UTF-8, exactly one JSON object,
 // no key twice, no lone surrogate escape, exact field names, unknown fields
@@ -19,6 +19,7 @@
 // It never repeats a line, a field's value or the nonce in what it returns:
 // a refusal is a code and a fixed phrase.
 import {
+  MAX_VOICE_VOLUME_PERCENT,
   VOICE_CONTROL_MAX_CHANNEL_BYTES,
   VOICE_CONTROL_MAX_HELPER_VERSION_BYTES,
   VOICE_CONTROL_MAX_ID,
@@ -27,6 +28,7 @@ import {
   VOICE_CONTROL_MAX_RETRY_IN_MS,
   VOICE_CONTROL_MAX_SERVER_BYTES,
   VOICE_CONTROL_MAX_VERSIONS,
+  VOICE_CONTROL_MAX_VOLUMES_PER_LINE,
   VOICE_CONTROL_PIPE_NONCE_CHARS,
   VOICE_DEVICES_MAX_NAME_BYTES,
   voiceControlAckV1,
@@ -128,6 +130,9 @@ import {
   voiceControlSetShareAudioV5,
   voiceControlSetShareAudioV5Schema,
   type VoiceControlSetShareAudioV5,
+  voiceControlSetVolumesV6,
+  voiceControlSetVolumesV6Schema,
+  type VoiceControlSetVolumesV6,
 } from '../../../web/src/schema/generated.ts';
 import type { Validator } from '../../../web/src/schema/validate.ts';
 import { validCallId } from '../../shared/private-call.ts';
@@ -139,10 +144,11 @@ export const SCHEMA_V2 = voiceControlStartV2Schema;
 export const SCHEMA_V3 = voiceControlStartV3Schema;
 export const SCHEMA_V4 = voiceControlStartV4Schema;
 export const SCHEMA_V5 = voiceControlSetShareAudioV5Schema;
+export const SCHEMA_V6 = voiceControlSetVolumesV6Schema;
 export const PIPE_SCHEMA_V1 = voiceControlPipeAttachedV1Schema;
 
 // The versions this owner implements, best first.
-export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5;
+export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5 | typeof SCHEMA_V6;
 // The fallback offer for owners that need neither share sound nor the native
 // microphone's participant SID.
 export const OWNER_VERSIONS: readonly Version[] = [SCHEMA_V2, SCHEMA_V1];
@@ -150,12 +156,14 @@ export const OWNER_VERSIONS: readonly Version[] = [SCHEMA_V2, SCHEMA_V1];
 // still need v5 to relay mute and deafen to conchd. The native helper owns
 // the microphone's participant SID, which the renderer needs to report
 // either control (#2614). Main sends no share sound commands in this mode.
-export const OWNER_VERSIONS_PRESENCE: readonly Version[] = [SCHEMA_V5, ...OWNER_VERSIONS];
-// What it offers with the switch on (the Linux default, issue #2554): v5 first (one application's sound,
-// issue #2557), then v3, whose only route is everything but the call and which
+// v6 is v5 and how loud each person is played (issue #3576).
+export const OWNER_VERSIONS_PRESENCE: readonly Version[] = [SCHEMA_V6, SCHEMA_V5, ...OWNER_VERSIONS];
+// What it offers with the switch on (the Linux default, issue #2554): v6 first
+// (v5 and each person's volume), then v5 (one application's sound, issue
+// #2557), then v3, whose only route is everything but the call and which
 // share-audio.ts therefore never asks for sound (old-helper), then the
 // fallback (v2 silent).
-export const OWNER_VERSIONS_SHARE_AUDIO: readonly Version[] = [SCHEMA_V5, SCHEMA_V3, SCHEMA_V2, SCHEMA_V1];
+export const OWNER_VERSIONS_SHARE_AUDIO: readonly Version[] = [SCHEMA_V6, SCHEMA_V5, SCHEMA_V3, SCHEMA_V2, SCHEMA_V1];
 
 // set_share_audio's application_name bound and the largest share_audio_sources
 // a state may count (linux-share-audio.md §7; pkg/schema/voice_control_v3.go).
@@ -919,8 +927,10 @@ function processingProblem(field: Json | undefined, line: Uint8Array): string | 
 // unknown_schema, and a hello in v3 is invalid (it is v1's, read before the
 // version is chosen).
 // The desktop uses the shared ack, state and error fields in v4 and v5; a v5
-// state adds what the share's sound is (ParseVoiceControlEventV5).
-export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5 = SCHEMA_V3): Parsed<{ event: EventV3 }> {
+// state adds what the share's sound is (ParseVoiceControlEventV5), and v6's
+// events are v5's.
+export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5 | typeof SCHEMA_V6 = SCHEMA_V3): Parsed<{ event: EventV3 }> {
+  const v5 = version === SCHEMA_V5 || version === SCHEMA_V6;
   const h = eventHead(line, version);
   if (!h.ok) return h;
   const { fields, seq, kind } = h.head;
@@ -950,13 +960,13 @@ export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeo
       if (problem !== undefined) state.share_audio_problem = problem as VoiceControlShareAudioProblem;
       const streams = version === SCHEMA_V3 && state.share_audio === 'on' ? shareAudioStreams(fields.get('share_audio_streams'), line) : undefined;
       if (streams !== undefined) state.share_audio_streams = streams;
-      const selection = version === SCHEMA_V5 ? readSelection(r, fields) : undefined;
-      const participantSid = version === SCHEMA_V5 ? r.optWord('participant_sid') : undefined;
+      const selection = v5 ? readSelection(r, fields) : undefined;
+      const participantSid = v5 ? r.optWord('participant_sid') : undefined;
       const why = r.missing === '' ? (
         stateProblem(state, state) ?? shareAudioProblem(state) ?? checked(voiceControlStateV3, state) ??
         (version === SCHEMA_V3 ? null : processingProblem(fields.get('processing'), line)) ??
         (participantSid !== undefined && state.phase !== 'connected' ? 'participant_sid comes only while connected' : null) ??
-        (version === SCHEMA_V5 ? selectionPresence(state, selection) : null)
+        (v5 ? selectionPresence(state, selection) : null)
       ) : null;
       // A selection is kept only once selectionPresence found it whole and valid.
       return done(r, why, { event: {
@@ -1068,7 +1078,9 @@ export type Command =
   | VoiceControlSetShareAudioMuteV4
   | VoiceControlStartV4
   | CarriedV5
-  | VoiceControlSetShareAudioV5;
+  | VoiceControlSetShareAudioV5
+  | CarriedV6
+  | VoiceControlSetVolumesV6;
 
 // A v4 command carried into v5 unchanged but for its schema.
 type WithSchemaV5<T> = T extends { readonly schema: unknown } ? Omit<T, 'schema'> & { schema: typeof SCHEMA_V5 } : never;
@@ -1082,6 +1094,16 @@ type CarriedV5 = WithSchemaV5<
   | VoiceControlSetShareAudioMuteV4
   | VoiceControlStartV4
 >;
+
+// A v5 command carried into v6 unchanged but for its schema.
+type WithSchemaV6<T> = T extends { readonly schema: unknown } ? Omit<T, 'schema'> & { schema: typeof SCHEMA_V6 } : never;
+type CarriedV6 = WithSchemaV6<CarriedV5 | VoiceControlSetShareAudioV5>;
+
+// How loud one person's voice is played, 0 (silence) to 100 (as sent).
+export interface PersonVolume {
+  readonly principalId: number;
+  readonly percent: number;
+}
 
 // The owner's wishes, before the version and the id are known.
 export type Want =
@@ -1097,7 +1119,11 @@ export type Want =
   // the helper itself listed, checked again here.
   | { readonly kind: 'set_share_audio'; readonly capturing: false }
   | { readonly kind: 'set_share_audio'; readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }
-  | { readonly kind: 'set_share_audio_mute'; readonly muted: boolean };
+  | { readonly kind: 'set_share_audio_mute'; readonly muted: boolean }
+  // v6's: how loud these people's voices are played, at most
+  // VOICE_CONTROL_MAX_VOLUMES_PER_LINE of them; more says that the next one
+  // belongs with it. The helper plays nobody until the first without more.
+  | { readonly kind: 'set_volumes'; readonly volumes: readonly PersonVolume[]; readonly more: boolean };
 
 const CONTROL = /\p{Cc}/u;
 const LONE_SURROGATE = /\p{Cs}/u;
@@ -1145,8 +1171,9 @@ export function validDeviceName(name: string): boolean {
 
 // startCommand is the start, always with credential env: the desktop owner
 // hands the token over in CONCH_TOKEN (linux-desktop.md §4.1).
-export function startCommand(version: Version, id: number, p: StartParams): VoiceControlStartV1 | VoiceControlStartV2 | VoiceControlStartV3 | CarriedV5 {
+export function startCommand(version: Version, id: number, p: StartParams): VoiceControlStartV1 | VoiceControlStartV2 | VoiceControlStartV3 | CarriedV5 | CarriedV6 {
   const body = { kind: 'start' as const, id, server: p.server, channel: p.channel, principal_id: p.principalId, credential: 'env' as const, muted: p.muted, deafened: p.deafened };
+  if (version === SCHEMA_V6) return { schema: SCHEMA_V6, ...body };
   if (version === SCHEMA_V5) return { schema: SCHEMA_V5, ...body };
   if (version === SCHEMA_V3) return { schema: SCHEMA_V3, ...body };
   return version === SCHEMA_V2 ? { schema: SCHEMA_V2, ...body } : { schema: SCHEMA_V1, ...body };
@@ -1158,16 +1185,27 @@ export function startCallCommand(id: number, p: Omit<StartParams, 'channel'> & {
 
 // command builds a later command in the session's version, or null when
 // that version has no such command (set_devices and set_talk_mode are v2's
-// and later's; share-audio commands are v3 and v4).
+// and later's; share-audio commands are v3's and later; set_volumes is v6's).
 export function command(version: Version, id: number, want: Want): Command | null {
+  if (version === SCHEMA_V6) {
+    if (want.kind === 'set_volumes') {
+      return {
+        schema: SCHEMA_V6, kind: 'set_volumes', id,
+        volumes: want.volumes.map((v) => ({ principal_id: v.principalId, volume_percent: v.percent })),
+        more: want.more,
+      };
+    }
+    const carried = command(SCHEMA_V5, id, want);
+    return carried === null ? null : { ...carried, schema: SCHEMA_V6 };
+  }
   if (version === SCHEMA_V5) {
     if (want.kind === 'set_share_audio' && want.capturing) return shareAudioV5(id, want.applicationName, want.target);
     const carried = command(SCHEMA_V3, id, want);
-    return carried === null ? null : { ...carried, schema: SCHEMA_V5 };
+    return carried === null ? null : { ...carried, schema: SCHEMA_V5 } as Command;
   }
   if (version === SCHEMA_V4) {
     const carried = command(SCHEMA_V3, id, want);
-    return carried === null ? null : { ...carried, schema: SCHEMA_V4 };
+    return carried === null ? null : { ...carried, schema: SCHEMA_V4 } as Command;
   }
   const v2 = version === SCHEMA_V2;
   const v3 = version === SCHEMA_V3;
@@ -1205,6 +1243,8 @@ export function command(version: Version, id: number, want: Want): Command | nul
         : { schema: SCHEMA_V3, kind: 'set_share_audio', id, capturing: false };
     case 'set_share_audio_mute':
       return v3 ? { schema: SCHEMA_V3, kind: 'set_share_audio_mute', id, muted: want.muted } : null;
+    case 'set_volumes':
+      return null;
   }
 }
 
@@ -1255,8 +1295,30 @@ function shareAudioCommandProblem(c: VoiceControlSetShareAudioV3): string | null
   return checked(voiceControlSetShareAudioV3, c);
 }
 
+// validVolume is the rule for one person's volume, everywhere main takes one:
+// a principal id and a whole percentage, 0 to 100. A minus zero is not one
+// (JSON would write it as 0, and Go refuses it on the wire).
+export function validVolume(principalId: unknown, percent: unknown): boolean {
+  return typeof principalId === 'number' && validId(principalId) &&
+    typeof percent === 'number' && Number.isInteger(percent) && percent >= 0 && percent <= MAX_VOICE_VOLUME_PERCENT && !Object.is(percent, -0);
+}
+
+// setVolumesProblem is VoiceControlSetVolumesV6.Validate: no words of it name
+// a person or a volume.
+function setVolumesProblem(c: VoiceControlSetVolumesV6): string | null {
+  const shape = checked(voiceControlSetVolumesV6, c);
+  if (shape !== null) return shape;
+  if (c.volumes.length > VOICE_CONTROL_MAX_VOLUMES_PER_LINE) return 'set_volumes names too many people';
+  if (!c.volumes.every((v) => validVolume(v.principal_id, v.volume_percent))) return 'set_volumes holds an entry out of range';
+  if (new Set(c.volumes.map((v) => v.principal_id)).size !== c.volumes.length) return 'set_volumes names a person twice';
+  return null;
+}
+
 function commandProblem(c: Command): string | null {
   if (!validId(c.id)) return 'id out of range';
+  if (c.schema === SCHEMA_V6) {
+    return c.kind === 'set_volumes' ? setVolumesProblem(c) : commandProblem({ ...c, schema: SCHEMA_V5 });
+  }
   if (c.schema === SCHEMA_V5) {
     if (c.kind === 'set_share_audio') return shareAudioV5Problem(c as VoiceControlSetShareAudioV5);
     if (c.kind !== 'start') return commandProblem({ ...c, schema: SCHEMA_V3 } as Command);
@@ -1433,7 +1495,7 @@ export class Tracker {
   read(line: Buffer | 'too_long'): TrackResult {
     if (line === 'too_long') return { ok: false, detail: 'too_long' };
     const started = this.hello !== null;
-    const parsed = started && (this.version === SCHEMA_V3 || this.version === SCHEMA_V4 || this.version === SCHEMA_V5) ? parseEventV3(line, this.version) : started && this.version === SCHEMA_V2 ? parseEventV2(line) : parseEventV1(line);
+    const parsed = started && this.version !== SCHEMA_V1 && this.version !== SCHEMA_V2 ? parseEventV3(line, this.version) : started && this.version === SCHEMA_V2 ? parseEventV2(line) : parseEventV1(line);
     if (!parsed.ok) return { ok: false, detail: parsed.code };
     const ev = parsed.event;
     if (this.final) return { ok: false, detail: 'an event after the final state' };

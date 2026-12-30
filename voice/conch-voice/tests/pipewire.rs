@@ -414,6 +414,7 @@ async fn container_speakers_reopen_after_node_removal_and_stay_deafened() {
             .commands
             .send(MixCommand::Add {
                 speaker: "p2".into(),
+                voice: None,
                 track: "test".into(),
                 frames: incoming,
             })
@@ -828,6 +829,7 @@ async fn live_ten_minutes_of_pacing_from_the_rings_drops_nothing_and_inserts_no_
     let (remote, remote_frames) = tokio::sync::mpsc::channel(16);
     let added = MixCommand::Add {
         speaker: "p1".to_owned(),
+        voice: None,
         track: "TR_1".to_owned(),
         frames: remote_frames,
     };

@@ -448,10 +448,15 @@ fn matches_step(event: &Value, want: &Value) -> bool {
                 // This binary's version is its own.
                 fields.remove("helper_version");
                 // These transcripts negotiate v3 or earlier. The current
-                // hello's full version list is checked against the v5 golden.
+                // hello's full version list is checked against the v6 golden.
                 if let Some(Value::Array(versions)) = fields.get_mut("versions") {
                     versions.retain(|version| {
-                        version != "conch.voice_control.v4" && version != "conch.voice_control.v5"
+                        ![
+                            "conch.voice_control.v4",
+                            "conch.voice_control.v5",
+                            "conch.voice_control.v6",
+                        ]
+                        .contains(&version.as_str().unwrap_or_default())
                     });
                 }
             }
@@ -724,7 +729,8 @@ fn check_rules_v3(log: &[Step], exit: i32) {
                             "conch.voice_control.v2",
                             "conch.voice_control.v3",
                             "conch.voice_control.v4",
-                            "conch.voice_control.v5"
+                            "conch.voice_control.v5",
+                            "conch.voice_control.v6"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -998,15 +1004,15 @@ fn every_v3_transcript_is_driven_here() {
     }
 }
 
-/// The v5 hello still offers v3 and v4 to share-audio owners.
+/// The v6 hello still offers v3 and v4 to share-audio owners.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_matches_the_v5_golden() {
+async fn the_hello_matches_the_v6_golden() {
     let world = ShareWorld::default();
     let mut rig = share_rig(&world, true).await;
     rig.until("the hello", |rig| !rig.lines().is_empty()).await;
     let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
     let mut golden: Value = serde_json::from_str(include_str!(
-        "../../../pkg/schema/testdata/voice-control-v5/event-hello-v1-to-v5.json"
+        "../../../pkg/schema/testdata/voice-control-v6/event-hello-v1-to-v6.json"
     ))
     .unwrap();
     golden["helper_version"] = hello["helper_version"].clone();
