@@ -8765,6 +8765,25 @@ button.link {
     min-height: 2.75rem;
   }
 
+  /* Keep the share tooltips inside the row, even when its buttons wrap. */
+  .lobby.phone.view-voice .voice-media-controls {
+    position: relative;
+  }
+
+  .lobby.phone.view-voice .share-split > .voice-icon,
+  .lobby.phone.view-voice .share-chooser-button {
+    position: static;
+  }
+
+  .lobby.phone.view-voice .share-split > .voice-icon .voice-tooltip,
+  .lobby.phone.view-voice .voice-controls .share-chooser-button::after {
+    bottom: auto;
+    left: auto;
+    right: 0;
+    align-self: start;
+    transform: translateY(calc(-100% - var(--s2)));
+  }
+
   .lobby.phone.view-voice .voice-controls .talk {
     flex-basis: 100%;
     min-height: 4rem;
@@ -11808,6 +11827,11 @@ button.reaction-chip[aria-disabled="true"] {
      in full, then "Connected", which leaves its dot. All of it is still read
      out. The buttons and the voice state never go. */
   @container style(--large-text: 1px) {
+    /* Leave room beside the avatar for the viewer's whole status. */
+    .lobby.phone.view-voice .voice-who > .voice-roster {
+      --voice-chip-width: 8rem;
+    }
+
     .lobby.phone .topbar {
       gap: 2px 8px;
       padding: 4px 8px;
@@ -11843,6 +11867,11 @@ button.reaction-chip[aria-disabled="true"] {
   }
 
   @container style(--larger-text: 1px) {
+    .lobby.phone .phone-nav button {
+      flex-basis: auto;
+      padding-inline: 4px;
+    }
+
     /* Only "Connected" is a dot alone: any other state keeps its words. With
        those the voice state can need a line of its own. */
     .lobby.phone .topbar .status {
@@ -11944,8 +11973,6 @@ button.reaction-chip[aria-disabled="true"] {
        buttons are as tall as a finger needs, not twice that. */
     .lobby.phone.view-voice .dock {
       padding: 8px;
-      /* An unseen tooltip at the edge is not room to scroll to. */
-      overflow-x: clip;
     }
 
     .lobby.phone.view-voice .voice-row,
