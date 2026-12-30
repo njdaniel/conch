@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -24,15 +25,24 @@ import (
 // docs/design/permissions-v2/03-design.md §5.0 "Fixture agent", §5.5;
 // 04-multi-community.md §5.3):
 //
-//	conchd agent fixture --data <dir> --channels <name,...> [--name fixture-agent]
-//	                     [--sponsor <person>] [--replace] [--credential-file <path>]
-//	                     [--community <slug>] [--server-name <name>]
+//	conchd agent fixture --data <dir> --channels <name,...> [--voice-channel <id>]
+//	                     [--name fixture-agent] [--sponsor <person>] [--replace]
+//	                     [--credential-file <path>] [--community <slug>]
+//	                     [--server-name <name>]
 //
 // It provisions, offline on the data directory, the one narrow agent that
 // automated tests drive over MCP: the manifest checked in at
 // e2e/fixtures/fixture-agent-manifest.json (messaging capabilities only, no
 // permissions, no admin block, no voice), plus one channel grant per channel
 // named with --channels, and one credential, printed once.
+//
+// With --voice-channel (issue #3248, decision D-B4-4 (b)) it is the other
+// checked-in manifest, fixture-agent-voice-manifest.json: the narrow one plus
+// voice.join. The one channel named by its id is granted voice_listen and
+// voice_talk beside read and post, and no other channel is. What those
+// grants may do is the server's to say, on every request: this command gives
+// no way into voice on a server that lets no agent in (agentVoiceReady,
+// internal/server/agent_voice.go).
 //
 // Only the host provisions one. No REST route and no MCP tool reaches this
 // code, and a server never runs it on its own. Everything it writes is
@@ -64,9 +74,10 @@ const (
 
 func agentUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage:
-  conchd agent fixture --data <dir> --channels <name,...> [--name fixture-agent]
-                     [--sponsor <person>] [--replace] [--credential-file <path>]
-                     [--community default] [--server-name <name>]
+  conchd agent fixture --data <dir> --channels <name,...> [--voice-channel <id>]
+                     [--name fixture-agent] [--sponsor <person>] [--replace]
+                     [--credential-file <path>] [--community default]
+                     [--server-name <name>]
 
 fixture provisions the fixture agent for automated tests: an agent holding
 exactly the manifest checked in at e2e/fixtures/fixture-agent-manifest.json
@@ -76,6 +87,11 @@ which must exist. Its sponsor is the lowest-id owner, or the operator or owner
 once, on stdout, or writes it to --credential-file, a new file created 0600.
 A name that exists is refused unless --replace, which rewrites the agent's
 manifest to the checked-in one and revokes its earlier credentials.
+
+--voice-channel <id> uses e2e/fixtures/fixture-agent-voice-manifest.json
+instead: the same, plus joining, hearing and talking in the voice of that one
+channel, which is granted read and post as well. --channels may then be left
+out.
 `)
 }
 
@@ -96,15 +112,18 @@ func runAgent(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
-// fixtureAgentManifest decodes the checked-in manifest and returns the PUT
+// fixtureAgentManifest decodes a checked-in manifest and returns the PUT
 // body for an agent named name granted channels: the file's tier,
 // capabilities and rate limits as they are, its display name replaced by
 // name, and one grant per channel with the channel permissions the
-// capabilities use. It refuses a file that lists channel grants, permissions
-// or an admin block, or any capability but messages.read and messages.post:
-// the fixture is narrow by construction, and a widened file is a review
-// question, not something to apply.
-func fixtureAgentManifest(raw []byte, name string, channelIDs []int64) (schema.PutAgentManifestRequestV1, error) {
+// capabilities use. voiceChannel, one of channelIDs, is the only channel
+// voice.join gives anything in: voice_listen and voice_talk. It is 0 for the
+// narrow file, which must not list voice.join; a voice file must.
+//
+// It refuses a file that lists channel grants, permissions or an admin block,
+// or any other capability: a fixture is narrow by construction, and a widened
+// file is a review question, not something to apply.
+func fixtureAgentManifest(raw []byte, name string, channelIDs []int64, voiceChannel int64) (schema.PutAgentManifestRequestV1, error) {
 	var req schema.PutAgentManifestRequestV1
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -118,12 +137,17 @@ func fixtureAgentManifest(raw []byte, name string, channelIDs []int64) (schema.P
 		return req, errors.New("the checked-in fixture manifest lists channel grants, permissions or an admin block; it may list none")
 	}
 	var perms []schema.ChannelPermission
+	voice := false
 	for _, c := range req.Capabilities {
-		switch c {
-		case schema.CapabilityMessagesRead:
+		switch {
+		case c == schema.CapabilityMessagesRead:
 			perms = append(perms, schema.ChannelPermissionRead)
-		case schema.CapabilityMessagesPost:
+		case c == schema.CapabilityMessagesPost:
 			perms = append(perms, schema.ChannelPermissionPost)
+		case c == schema.CapabilityVoiceJoin && voiceChannel != 0:
+			voice = true
+		case voiceChannel != 0:
+			return req, fmt.Errorf("the checked-in fixture voice manifest lists capability %q; only messages.read, messages.post and voice.join are allowed", c)
 		default:
 			return req, fmt.Errorf("the checked-in fixture manifest lists capability %q; only messages.read and messages.post are allowed", c)
 		}
@@ -131,9 +155,21 @@ func fixtureAgentManifest(raw []byte, name string, channelIDs []int64) (schema.P
 	if len(perms) == 0 {
 		return req, errors.New("the checked-in fixture manifest lists no capability")
 	}
+	if voiceChannel != 0 && !voice {
+		return req, errors.New("the checked-in fixture voice manifest does not list voice.join")
+	}
 	req.DisplayName = name
+	granted := false
 	for _, id := range channelIDs {
-		req.Channels = append(req.Channels, schema.ChannelGrant{ChannelID: id, Permissions: append([]schema.ChannelPermission(nil), perms...)})
+		g := schema.ChannelGrant{ChannelID: id, Permissions: append([]schema.ChannelPermission(nil), perms...)}
+		if voice && id == voiceChannel {
+			g.Permissions = append(g.Permissions, schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk)
+			granted = true
+		}
+		req.Channels = append(req.Channels, g)
+	}
+	if voice && !granted {
+		return req, fmt.Errorf("channel %d, which voice is for, is not among the channels granted", voiceChannel)
 	}
 	return req, req.Validate()
 }
@@ -147,7 +183,8 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data", os.Getenv("CONCHD_DATA"), "directory for the SQLite database")
-	channelsFlag := fs.String("channels", "", "channels to grant, comma-separated names (required; each must exist)")
+	channelsFlag := fs.String("channels", "", "channels to grant, comma-separated names (required without --voice-channel; each must exist)")
+	voiceFlag := fs.Int64("voice-channel", 0, "the `id` of the one channel to grant voice in, beside read and post (uses the voice manifest)")
 	name := fs.String("name", agentFixtureDefaultName, "the agent's name")
 	sponsorFlag := fs.String("sponsor", "", "the agent's sponsor, an enabled operator or owner, by name (default the lowest-id owner)")
 	replace := fs.Bool("replace", false, "rewrite an existing fixture agent's manifest and revoke its earlier credentials")
@@ -175,7 +212,16 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 			channelNames = append(channelNames, c)
 		}
 	}
-	if len(channelNames) == 0 {
+	withVoice := false
+	fs.Visit(func(f *flag.Flag) { withVoice = withVoice || f.Name == "voice-channel" })
+	manifest := fixtures.FixtureAgentManifest
+	if withVoice {
+		if *voiceFlag <= 0 {
+			return fmt.Errorf("%s: --voice-channel %d is no channel id; nothing changed", cmd, *voiceFlag)
+		}
+		manifest = fixtures.FixtureAgentVoiceManifest
+	}
+	if len(channelNames) == 0 && !withVoice {
 		return fmt.Errorf("%s: --channels <name,...>, the channels to grant, is required; nothing changed", cmd)
 	}
 	// The manifest is checked as the store will check it, with placeholder
@@ -184,7 +230,12 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 	for i := range placeholders {
 		placeholders[i] = int64(i + 1)
 	}
-	if _, err := fixtureAgentManifest(fixtures.FixtureAgentManifest, *name, placeholders); err != nil {
+	voicePlaceholder := int64(0)
+	if withVoice {
+		voicePlaceholder = int64(len(placeholders) + 1)
+		placeholders = append(placeholders, voicePlaceholder)
+	}
+	if _, err := fixtureAgentManifest(manifest, *name, placeholders, voicePlaceholder); err != nil {
 		return fmt.Errorf("%s: %w; nothing changed", cmd, err)
 	}
 	if *credFile == "" && tracedShell() {
@@ -222,7 +273,19 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 		}
 		channelIDs = append(channelIDs, ch.ID)
 	}
-	req, err := fixtureAgentManifest(fixtures.FixtureAgentManifest, *name, channelIDs)
+	voiceChannel := ""
+	if withVoice {
+		ch, err := agentFixtureVoiceChannel(ctx, st, *voiceFlag)
+		if err != nil {
+			return fmt.Errorf("%s: --voice-channel %d: %w", cmd, *voiceFlag, err)
+		}
+		voiceChannel = ch.Name
+		if !slices.Contains(channelIDs, ch.ID) {
+			channelIDs = append(channelIDs, ch.ID)
+			channelNames = append(channelNames, ch.Name)
+		}
+	}
+	req, err := fixtureAgentManifest(manifest, *name, channelIDs, *voiceFlag)
 	if err != nil {
 		return fmt.Errorf("%s: %w; nothing changed", cmd, err)
 	}
@@ -337,9 +400,36 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 		verb = "replaced; its earlier credentials are revoked"
 	}
 	_, _ = fmt.Fprintf(stderr, "Fixture agent %q (principal %d) %s. It may read and post in: %s.\n", *name, agentID, verb, strings.Join(channelNames, ", "))
+	if withVoice {
+		_, _ = fmt.Fprintf(stderr, "Its manifest gives it voice in: %s. No server lets an agent into voice yet. The grant starts to count by itself with the version that does: the agent then hears and sees everything in that channel's voice, including cameras and screen shares, and may keep it. Remove the agent before then if you no longer need it.\n", voiceChannel)
+	}
 	_, _ = fmt.Fprintf(stderr, "Its credential is on %s and will not be shown again; it renews on use and lasts %d days idle. A running server accepts it already.\n",
 		where, int(agentFixtureCredentialLifetime.Hours()/24))
 	return nil
+}
+
+// agentFixtureVoiceChannel is the channel --voice-channel names, read-only. A
+// temporary room is refused: an agent's voice there is decided by its lobby
+// (issue #3249), so a grant on the room itself would do nothing. A lobby is
+// refused for the other half of that rule: a grant on it reaches every
+// member-visible room made from it (03-design.md §6.4), which is more than one
+// channel. So is an archived channel, which has no voice. The returned error
+// says what is wrong with the channel.
+func agentFixtureVoiceChannel(ctx context.Context, st *store.Store, id int64) (store.Channel, error) {
+	ch, err := st.ChannelByID(ctx, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return store.Channel{}, errors.New("no channel has that id; nothing changed")
+	case err != nil:
+		return store.Channel{}, err
+	case ch.Temporary:
+		return store.Channel{}, fmt.Errorf("%q is a temporary room, where no agent is given voice; nothing changed", ch.Name)
+	case ch.TemporaryRoomLobby:
+		return store.Channel{}, fmt.Errorf("%q is a lobby for temporary rooms, and voice there would reach every open room made from it; nothing changed", ch.Name)
+	case ch.Archived():
+		return store.Channel{}, fmt.Errorf("%q is archived and has no voice; nothing changed", ch.Name)
+	}
+	return ch, nil
 }
 
 // agentFixtureExisting finds the principal named exactly name, read-only. A
