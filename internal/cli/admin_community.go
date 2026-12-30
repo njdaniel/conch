@@ -28,6 +28,9 @@ type communityOpts struct {
 	// archive and restore are the archive flags of `channel settings`
 	// (issue #844): one request field, archived, true and false.
 	archive, restore bool
+	// lobby holds the lobby flags (issue #3233), in
+	// admin_temporary_rooms.go.
+	lobby lobbyOpts
 }
 
 func bindChannelSettings(fs *flag.FlagSet, o *adminOpts) {
@@ -36,12 +39,15 @@ func bindChannelSettings(fs *flag.FlagSet, o *adminOpts) {
 	fs.StringVar(&o.community.defaultMark, "default", "", "on or off: whether new members start in the channel (a default channel is public)")
 	fs.BoolVar(&o.community.archive, "archive", false, "archive the channel: it keeps its history and members and refuses anything new until restored")
 	fs.BoolVar(&o.community.restore, "restore", false, "restore an archived channel: posting, joining and voice work again")
+	bindLobby(fs, &o.community.lobby)
 }
 
 var channelSettingsRefusals = refusalLines{
 	"forbidden":                             operatorOnly,
 	schema.ErrorCodeChannelSettingsConflict: "a private channel cannot be a default channel, and a default channel must be public: nothing was changed",
 	schema.ErrorCodeChannelArchiveDefault:   "a default channel cannot be archived: turn off its default mark first (--default off): nothing was changed",
+	schema.ErrorCodeTemporaryRoomNotAllowed: "only a public channel that is not archived and is not a temporary room can be a lobby, and only a lobby has a room template (--lobby on): nothing was changed",
+	schema.ErrorCodeTemporaryRoomQuota:      "that capacity is over the temporary_room_max_capacity limit (conch admin permissions show prints it): nothing was changed",
 }
 
 // channelSettingsRequest builds the change from the flags and checks it as the
@@ -74,8 +80,11 @@ func channelSettingsRequest(o communityOpts) (schema.ChannelSettingsRequestV1, e
 	if req.Default, err = onOff("default", o.defaultMark); err != nil {
 		return req, err
 	}
-	if req.Visibility == nil && req.Default == nil && req.Archived == nil {
-		return req, errors.New("give at least one of --public, --private, --default, --archive and --restore")
+	if err := lobbyRequest(&req, o.lobby); err != nil {
+		return req, err
+	}
+	if req.Visibility == nil && req.Default == nil && req.Archived == nil && req.TemporaryRoomLobby == nil && req.TemporaryRoomTemplate == nil {
+		return req, errors.New("give at least one of --public, --private, --default, --archive and --restore, or a lobby flag (--lobby, --room-name, --room-capacity, --room-access, --no-room-template)")
 	}
 	return req, req.Validate()
 }
@@ -142,6 +151,9 @@ func (r *adminRun) sayChannelSettings(req schema.ChannelSettingsRequestV1, resp 
 			return err
 		}
 	}
+	if err := r.sayLobby(req, resp.Channel); err != nil {
+		return err
+	}
 	if resp.OpenSignupTurnedOff {
 		if err := r.say("open sign-up is now off: no channel is a default channel\n"); err != nil {
 			return err
@@ -160,7 +172,8 @@ var principalVoiceRefusals = refusalLines{
 	schema.ErrorCodeNotAPerson: "agents do not use voice: only a person has a voice switch",
 }
 
-// adminPrincipalVoice turns one person's voice on or off. The server asks an
+// adminPrincipalVoice turns one person's or agent's voice on or off (a server
+// from before issue #3241 refuses an agent: not_a_person). The server asks an
 // operator signed in with a password for a recent proof; askToReauth gives it.
 func adminPrincipalVoice(ctx context.Context, r *adminRun) error {
 	var allowed bool

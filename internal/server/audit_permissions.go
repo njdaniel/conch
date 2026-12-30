@@ -160,8 +160,18 @@ var permissionAuditCategories = map[schema.PermissionAuditCategory]permissionAud
 		schema.AuditActionChannelJoinedByOperatorStanding,
 		schema.AuditActionChannelManagesGrantedByOperatorStanding,
 	}},
-	// Reserved for temporary rooms (B3, issue #3258), which fills it.
-	schema.PermissionAuditTemporaryRooms: {},
+	// Temporary rooms (B3): the settings, and each room's life. Only the
+	// settings have a writer yet (issue #3233); a lobby mark is a channel
+	// setting, in channel_settings_changed.
+	schema.PermissionAuditTemporaryRooms: {actions: []string{
+		schema.AuditActionTemporaryRoomSettingsChanged,
+		schema.AuditActionTemporaryRoomCreated,
+		schema.AuditActionTemporaryRoomOwnerChanged,
+		schema.AuditActionTemporaryRoomAccessChanged,
+		schema.AuditActionTemporaryRoomClosed,
+		schema.AuditActionTemporaryRoomPurged,
+		schema.AuditActionTemporaryRoomRead,
+	}},
 }
 
 // notPermissionAuditActions is every audit action that is not a permission
@@ -169,14 +179,6 @@ var permissionAuditCategories = map[schema.PermissionAuditCategory]permissionAud
 // approvals, files, moderation and the rest of the trail. The export shows
 // them all. An action belongs here only when it changes no one's authority.
 var notPermissionAuditActions = []string{
-	// The temporary-room actions of B3b (issue #3231): named in pkg/schema
-	// before any code writes them. They belong in the temporary_rooms
-	// category, which #3258 fills; it moves them there (an action is never
-	// in both, so the move is one edit).
-	schema.AuditActionTemporaryRoomCreated, schema.AuditActionTemporaryRoomOwnerChanged,
-	schema.AuditActionTemporaryRoomAccessChanged, schema.AuditActionTemporaryRoomClosed,
-	schema.AuditActionTemporaryRoomSettingsChanged, schema.AuditActionTemporaryRoomPurged,
-	schema.AuditActionTemporaryRoomRead,
 	// The trail itself, reads and refusals.
 	store.AuditExported, AuditPermissionAuditViewed, "access_denied", AuditPreviewViewed, AuditPermissionsExplained, store.AuditAgentRateLimited,
 	// The approvals manager's own rows (internal/server/approvals).

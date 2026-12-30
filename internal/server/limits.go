@@ -21,12 +21,19 @@ import (
 // create burst for links per hour (defaultCreatePerPrincipal, or the test
 // relax flag's); the compiled bound for channels per day, which has no
 // flag; and --channels-per-member for the lifetime channel cap (issue
-// #3157), which has no compiled bound: unset, nothing bounds it.
+// #3157), which has no compiled bound: unset, nothing bounds it; and the
+// four --temporary-room* flags for the temporary-room quotas (issue #3233),
+// each unset meaning its compiled bound.
 func (s *Server) limitCeilings() store.LimitCeilings {
 	return store.LimitCeilings{
 		schema.LimitMemberLinkAllowance: s.cfg.InviteAllowance,
 		schema.LimitMemberLinksPerHour:  store.BoundOf(int64(s.inviteLimits.limits.createPerPrincipal.burst)),
 		schema.LimitChannelsPerMember:   s.cfg.ChannelsPerMember,
+
+		schema.LimitTemporaryRoomsOwnedPerPerson:  s.cfg.TemporaryRoomsOwnedPerPerson,
+		schema.LimitTemporaryRoomCreationsPerHour: s.cfg.TemporaryRoomCreationsPerHour,
+		schema.LimitTemporaryRoomsAtOnce:          s.cfg.TemporaryRoomsAtOnce,
+		schema.LimitTemporaryRoomMaxCapacity:      s.cfg.TemporaryRoomMaxCapacity,
 	}
 }
 

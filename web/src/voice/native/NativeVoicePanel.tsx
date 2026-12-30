@@ -30,7 +30,7 @@ import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
 import { usePresenceState } from '../usePresenceState';
 import { useNativeVoice } from './useNativeVoice';
-import { lockMutedNote, talkKeyProblem, updatePendingWords } from './words';
+import { lockMutedNote, rejoinKeyWords, talkKeyProblem, updatePendingWords } from './words';
 import { VoiceOptions } from './VoiceOptions';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
 import type { Companion } from './useCompanion';
@@ -234,6 +234,7 @@ export function NativeVoicePanel({
 
   // A command waits for its answer: shown as "muting…" until then.
   const [pending, setPending] = useState<'mute' | 'deafen' | null>(null);
+  const [rejoining, setRejoining] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const openVoiceView = useContext(VoiceStrip);
   const outsideVoiceView = openVoiceView !== null;
@@ -269,6 +270,21 @@ export function NativeVoicePanel({
     setNote(null);
     const out = await go();
     if (!out.ok) setNote(out.error === undefined ? errorWords.lost : errorWords[out.error]);
+  };
+
+  const rejoin = actions?.rejoin;
+  const pendingKeys = view.keyBindings?.pending ?? [];
+  const rejoinNote = session && rejoin !== undefined ? rejoinKeyWords(pendingKeys) : null;
+  const rejoinVoice = async () => {
+    if (rejoin === undefined || rejoining) return;
+    setOptions(false);
+    setRejoining(true);
+    try {
+      await outcome(() => rejoin(view.generation));
+    } finally {
+      setRejoining(false);
+      if (focusMayMove(null)) optionButton.ref.current?.focus();
+    }
   };
 
   const viewed = channels.find((c) => c.name === channel);
@@ -331,7 +347,7 @@ export function NativeVoicePanel({
       else if (o.mark !== undefined) marks.set(o.principal, o.mark);
       if (o.camera) cameras.add(o.principal);
     }
-    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes: noVolumes, onVolume: null, moderate: null };
+    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes: noVolumes, onVolume: null, onMute: null, moderate: null };
   };
   const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, room: buildRoom() }));
   if (held.key !== `${String(viewer)}/${listKey}`) setHeld({ key: `${String(viewer)}/${listKey}`, room: buildRoom() });
@@ -340,7 +356,7 @@ export function NativeVoicePanel({
   // Push-to-talk that cannot work is never silent (issue #2632): from the
   // helper's report, on join and whenever it changes, whatever else the
   // status line says (muted, connecting).
-  const talkProblem = session ? talkKeyProblem(helper) : null;
+  const talkProblem = session && !(rejoinNote !== null && pendingKeys.includes('talk')) ? talkKeyProblem(helper) : null;
   const offerTalkKey = view.status !== 'unavailable' && source.keyDevices !== undefined && setup === null;
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
   const where =
@@ -489,6 +505,10 @@ export function NativeVoicePanel({
           {warning === null ? null : <span className="voice-warning-text">{warning.text}</span>}
           {warningAction === null ? null : <>{' '}<button type="button" className="more" aria-controls={warningAction.controls} onClick={() => { wantTalkKey.current = warningAction.controls === 'voice-talk-key-options'; setOptions(true); openVoiceView?.(); }}>{warningAction.label}</button></>}
         </p>
+        <div className="voice-key-changes">
+          <p role="status" className="hint">{rejoinNote}</p>
+          {rejoinNote === null ? null : <button type="button" disabled={rejoining} onClick={() => { void rejoinVoice(); }}>Rejoin</button>}
+        </div>
       </div>
       {unavailable || actions === undefined ? null : (
         <Options panel={panel} anchor={optionButton.ref} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !hideOptions}>
@@ -554,7 +574,8 @@ export function NativeVoicePanel({
                 }
                 onBound?.(label);
               }
-              setNote(savedBindingWords(setup.binding, label, hasSession(currentView)));
+              setNote(currentView.keyBindings?.pending.includes(setup.binding) === true
+                ? null : savedBindingWords(setup.binding, label, hasSession(currentView)));
               // An earlier setup can finish after another binding was opened.
               setSetup((current) => current === setup ? null : current);
             }}

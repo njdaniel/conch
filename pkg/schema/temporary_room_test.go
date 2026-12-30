@@ -116,8 +116,11 @@ func TestTemporaryRoomFixturesValidate(t *testing.T) {
 
 	var limits PermissionsResponseV1
 	readFixture(t, "permissions-response-v1-limits-temporary-rooms.json", &limits)
-	// Every limit once: the four of PermissionLimits, then the quotas.
-	every := append(append([]PermissionLimit{}, PermissionLimits...), TemporaryRoomLimits...)
+	// Every limit once, the quotas last.
+	every := PermissionLimits
+	if tail := every[len(every)-len(TemporaryRoomLimits):]; !reflect.DeepEqual(tail, TemporaryRoomLimits) {
+		t.Errorf("PermissionLimits ends with %q, want %q", tail, TemporaryRoomLimits)
+	}
 	if len(limits.Limits) != len(every) {
 		t.Fatalf("%d limits, want every limit once (%d)", len(limits.Limits), len(every))
 	}
@@ -172,7 +175,7 @@ func TestTemporaryRoomVocabularies(t *testing.T) {
 			t.Errorf("Vocabularies[%s] = %q, want %q", name, got, want)
 		}
 	}
-	for _, l := range append(append([]PermissionLimit{}, PermissionLimits...), TemporaryRoomLimits...) {
+	for _, l := range PermissionLimits {
 		if !l.Valid() {
 			t.Errorf("PermissionLimit(%q).Valid() = false", l)
 		}

@@ -813,7 +813,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     await eventually(async () => (await listed(idOf(world.a, '.screen'))) !== null, 20_000, 'p<A>.screen to be listed');
 
     const killed = Date.now();
-    process.kill(a.owner.pid(), 'SIGKILL');
+    a.owner.kill();
     await eventually(() => Promise.resolve(a.ends.length > 0), 15_000, 'main to end the companion');
     expect(a.ends).toEqual(['helper']);
     await eventually(async () => (await listed(idOf(world.a, '.screen'))) === null, COMPANION_GRACE_MS + 5_000, 'LiveKit to drop p<A>.screen');

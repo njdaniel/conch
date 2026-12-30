@@ -54,6 +54,9 @@ type adminOpts struct {
 	// principal holds the flags of `principal list` and `principal hide`
 	// (issue #445).
 	principal principalOpts
+	// rooms holds the flags of `temporary-rooms settings` (issue #3233), in
+	// admin_temporary_rooms.go.
+	rooms roomOpts
 	// join holds the flags of `join` and `guest` (issue #715), in
 	// admin_guest.go.
 	join joinOpts
@@ -73,6 +76,9 @@ type adminOpts struct {
 	permissionAudit permissionAuditOpts
 	reactionYes     bool
 	moderationYes   bool
+	// agentVoiceYes gives an agent voice without asking (`manifest put
+	// --yes`, issue #3241), in admin_agent_voice.go.
+	agentVoiceYes bool
 }
 
 // principalOpts holds the flags of the principal list, hide and sign-in-link
@@ -136,8 +142,11 @@ var adminCommands = []adminCommand{
 	{group: "why", args: []string{"member|agent", "action"}, flags: "[--channel <c>] ", bind: bindWhyChannel, run: adminWhy},
 	{group: "channel", verb: "create", args: []string{"name"}, run: adminChannelCreate},
 	// The community model (ADR-013, issue #994), in admin_community.go.
-	{group: "channel", verb: "settings", args: []string{"channel"}, flags: "[--public|--private] [--default on|off] [--archive|--restore] ",
+	{group: "channel", verb: "settings", args: []string{"channel"}, flags: "[--public|--private] [--default on|off] [--archive|--restore] [--lobby on|off] [--room-name <pattern>] [--room-capacity <n>] [--room-access member_visible|invite_only] [--no-room-template] ",
 		bind: bindChannelSettings, run: adminChannelSettings},
+	// The temporary-room settings (issue #3233), in admin_temporary_rooms.go.
+	{group: "temporary-rooms", verb: "settings", flags: "[--enable|--disable] [--grace <seconds>] ",
+		bind: bindTemporaryRoomSettings, run: adminTemporaryRoomSettings},
 	{group: "principal", verb: "create", args: []string{"name"}, flags: "--kind human|agent ", required: []string{"kind"},
 		bind: func(fs *flag.FlagSet, o *adminOpts) { fs.StringVar(&o.kind, "kind", "", "human or agent") },
 		run:  adminPrincipalCreate},
@@ -210,9 +219,10 @@ var adminCommands = []adminCommand{
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.BoolVar(&o.moderationYes, "yes", false, "remove without asking")
 		}, run: adminMessageRemove},
-	{group: "manifest", verb: "put", args: []string{"principal-id"}, idAt: 1, flags: "[--file <path>] ",
+	{group: "manifest", verb: "put", args: []string{"principal-id"}, idAt: 1, flags: "[--file <path>] [--yes] ",
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.StringVar(&o.file, "file", "", "read the manifest from this file instead of standard input")
+			fs.BoolVar(&o.agentVoiceYes, "yes", false, "give the agent voice without asking")
 		},
 		run: adminManifestPut},
 	{group: "manifest", verb: "get", args: []string{"principal-id"}, idAt: 1, run: adminManifestGet},
@@ -300,7 +310,7 @@ var adminCommands = []adminCommand{
 	{group: "reports", verb: "file", args: []string{"id", "issue-url"}, idAt: 1, run: adminReportsFile},
 }
 
-const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|audit|directory|agents|ai-admin|reaction"
+const adminGroups = "channel|temporary-rooms|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|audit|directory|agents|ai-admin|reaction"
 
 func (c adminCommand) name() string { return strings.TrimSpace(c.group + " " + c.verb) }
 
@@ -955,6 +965,10 @@ func adminManifestPut(ctx context.Context, r *adminRun) error {
 	}
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("cli: admin manifest put: invalid manifest: %w", err)
+	}
+	// Giving an agent voice is said and asked first (issue #3241).
+	if err := confirmAgentVoice(ctx, r, req, nil); err != nil {
+		return err
 	}
 	answer, err := r.client.PutManifestAnswer(ctx, r.id, req)
 	if err != nil {

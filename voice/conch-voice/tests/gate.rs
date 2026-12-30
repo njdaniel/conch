@@ -27,7 +27,7 @@ fn assert_frames_only_while_unmuted(calls: &[Call]) {
             Call::Unmute => unmuted = true,
             Call::Mute | Call::Publish | Call::Close => unmuted = false,
             Call::Frame => assert!(unmuted, "a frame at call {at} outside a press: {calls:?}"),
-            Call::Connect | Call::Disable => {}
+            Call::Connect | Call::Disable | Call::Unpublish => {}
             // The share's track is another track: nothing done to it is the microphone's.
             Call::SharePublish
             | Call::ShareMute
