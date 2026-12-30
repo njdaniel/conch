@@ -238,15 +238,37 @@ func TestAdminActionGatedFullChain(t *testing.T) {
 }
 
 // TestAdminLiftedBrakeFullChain is the rule 3 chain for a lifted brake (issue
-// #2307; ai-administrators §3.3): turning alice's voice off is the agent's
-// own direct act, but turning it back on raises an approval in the approval
-// channel, notified; nothing changes until the owner decides and the agent
-// runs it once, and the trail says so in order.
+// #2307; ai-administrators §3.3), on a person and on an agent (issue #3241):
+// turning the target's voice off is the agent's own direct act, but turning
+// it back on raises an approval in the approval channel, notified; nothing
+// changes until the owner decides and the agent runs it once, and the trail
+// says so in order.
 func TestAdminLiftedBrakeFullChain(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		target func(t *testing.T, d *doorFixture) int64
+	}{
+		{"a person", func(_ *testing.T, d *doorFixture) int64 { return d.alice.ID }},
+		{"an agent", func(t *testing.T, d *doorFixture) int64 {
+			bot, err := d.srv.store.CreatePrincipal(context.Background(), store.PrincipalAgent, "helperbot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return bot.ID
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newDoorFixture(t, schema.PermManageMembers)
+			testLiftedBrakeChain(t, d, tt.target(t, d))
+		})
+	}
+}
+
+func testLiftedBrakeChain(t *testing.T, d *doorFixture, target int64) {
+	t.Helper()
 	ctx := context.Background()
-	d := newDoorFixture(t, schema.PermManageMembers)
 	voice := func() bool {
-		p, err := d.srv.store.PrincipalByID(ctx, d.alice.ID)
+		p, err := d.srv.store.PrincipalByID(ctx, target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,7 +276,7 @@ func TestAdminLiftedBrakeFullChain(t *testing.T) {
 	}
 	// Applying the brake runs at once, with no approval.
 	rec := d.do(t, "POST", "/v1/admin/actions", d.agentTok,
-		submitBody(schema.AdminActionSetVoicePermission, principalTarget(d.alice.ID), `{"voice_allowed":false}`, "spam in voice"))
+		submitBody(schema.AdminActionSetVoicePermission, principalTarget(target), `{"voice_allowed":false}`, "spam in voice"))
 	res := decodeBody[schema.AdminActionResultV1](t, rec)
 	if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || voice() {
 		t.Fatalf("applying the brake = %d %+v, voice allowed %v; want a direct run that switched voice off", rec.Code, res, voice())
@@ -266,7 +288,7 @@ func TestAdminLiftedBrakeFullChain(t *testing.T) {
 	d.mu.Unlock()
 
 	// Lifting it raises an approval.
-	id := d.submitGated(t, submitBody(schema.AdminActionSetVoicePermission, principalTarget(d.alice.ID), `{"voice_allowed":true}`, "alice apologised"))
+	id := d.submitGated(t, submitBody(schema.AdminActionSetVoicePermission, principalTarget(target), `{"voice_allowed":true}`, "they apologised"))
 	d.waitNtfy(t, 1, "approval request")
 	a, err := d.srv.store.ApprovalByID(ctx, id)
 	if err != nil {
@@ -275,7 +297,7 @@ func TestAdminLiftedBrakeFullChain(t *testing.T) {
 	if a.ChannelID != d.approvalCh.ID || a.RequesterID != d.agent.ID || a.Payload == nil || a.Payload.Schema != schema.AdminActionV1Name {
 		t.Fatalf("approval = %+v, want the agent's in the approval channel with the door's payload", a)
 	}
-	wantRoute := fmt.Sprintf("PUT /v1/principals/%d/voice-permission", d.alice.ID)
+	wantRoute := fmt.Sprintf("PUT /v1/principals/%d/voice-permission", target)
 	for _, want := range []string{"Will run:   " + wantRoute, `{"voice_allowed":true}`} {
 		if !strings.Contains(a.Body, want) {
 			t.Errorf("body does not say %q:\n%s", want, a.Body)
@@ -304,7 +326,7 @@ func TestAdminLiftedBrakeFullChain(t *testing.T) {
 			e.Action == "notify_sent" || e.Action == store.AuditDecisionCast || e.Action == store.AuditApprovalResolved ||
 			e.Action == store.AuditAdminActionRan):
 			chain = append(chain, e.Action+" "+e.Actor)
-		case e.Action == store.AuditVoicePermissionChanged && e.Subject == fmt.Sprintf("principal:%d", d.alice.ID):
+		case e.Action == store.AuditVoicePermissionChanged && e.Subject == fmt.Sprintf("principal:%d", target):
 			chain = append(chain, e.Action+" "+e.Actor+" "+e.Detail)
 		}
 	}

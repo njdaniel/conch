@@ -192,7 +192,7 @@ func (m Model) switchVoice() (tea.Model, tea.Cmd) {
 		m.community.note = "only an operator who manages members can switch a person's voice"
 		return m, nil
 	case row.Kind == schema.PrincipalAgent:
-		m.community.note = "agents do not use voice: only a person has a voice switch"
+		m.community.note = "an agent's voice is switched with: conch admin principal voice " + strconv.FormatInt(row.ID, 10) + " on|off"
 		return m, nil
 	case row.VoiceAllowed == nil:
 		m.community.note = "the server did not say whether " + memberName(row) + " has voice"
