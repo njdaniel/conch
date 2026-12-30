@@ -351,8 +351,13 @@ func TestAgentShareLossOnce(t *testing.T) {
 		})
 		for range 3 {
 			wg.Go(func() { f.srv.voice.runPass(ctx) })
-			wg.Go(func() { f.srv.voice.runSweep(ctx) })
 		}
+		// One after another: the poller's loop is the only one that sweeps.
+		wg.Go(func() {
+			for range 3 {
+				f.srv.voice.runSweep(ctx)
+			}
+		})
 		wg.Wait()
 		f.requireRotations(t, "the loss", "agent_brake")
 	})
