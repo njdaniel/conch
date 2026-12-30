@@ -558,6 +558,16 @@ describe('NativeVoicePanel', () => {
       expect(roster()).toEqual(['nick', 'Ada']);
     });
 
+    // Issue #3575: the helper plays the voices, and this page sets none of them.
+    it('offers no Mute for me and no volume, which this page cannot set (#3576)', async () => {
+      strip(new Fake(running()), 'general', undefined, 'nick');
+      await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
+      fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+      expect(screen.queryByRole('button', { name: /for you$/ })).toBeNull();
+      expect(screen.queryByText('Mute for me')).toBeNull();
+      expect(screen.queryByRole('slider', { name: 'Volume of Ada' })).toBeNull();
+    });
+
     it('says You while the name is not known', async () => {
       strip(new Fake(running()));
       await frame(presence([1, '2026-01-01T00:00:00Z']));
@@ -1215,12 +1225,22 @@ function keySetupSource(fake: Fake, platform: 'linux' | 'win32') {
   return { source, saveTalkBinding };
 }
 
-it('keeps the active Linux Talk key label across a save and shows the new one after rejoin', async () => {
-  const fake = new Fake(running());
-  const { source } = keySetupSource(fake, 'linux');
+it('keeps the old Linux talk key label after a save and updates it after rejoin', async () => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: [] } });
+  const { source, saveTalkBinding } = keySetupSource(fake, 'linux');
+  saveTalkBinding.mockImplementationOnce(() => {
+    fake.set({ ...fake.view, keyBindings: { pending: ['talk'] } });
+    return Promise.resolve({ ok: true });
+  });
+  const rejoin = vi.fn<NonNullable<NativeVoice['rejoin']>>(() => {
+    const view = { ...running(), generation: 2, keyBindings: { pending: [] } };
+    fake.set(view);
+    return Promise.resolve({ ok: true, view });
+  });
+  const dock = { ...source, rejoin };
   function Panel() {
     const [binding, setBinding] = useState('F9');
-    return <NativeVoicePanel source={source} binding={binding} onBound={setBinding} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
+    return <NativeVoicePanel source={dock} binding={binding} onBound={setBinding} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
   }
   render(<Panel />);
   expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
@@ -1228,10 +1248,51 @@ it('keeps the active Linux Talk key label across a save and shows the new one af
   const picker = await screen.findByRole('combobox', { name: 'Or pick one' });
   fireEvent.change(picker, { target: { value: 'F12' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  expect(await screen.findByText(/next join/i)).toBeTruthy();
+  expect(await screen.findByText('Rejoin voice to use your new talk key')).toBeTruthy();
+  await waitFor(() => { expect(screen.queryByRole('region', { name: 'Talk key' })).toBeNull(); });
   expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
-  fake.set({ ...running(), generation: fake.view.generation + 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Rejoin' }));
+  expect(rejoin).toHaveBeenCalledWith(1);
   expect(await screen.findByText(/mic on · hold F12 to talk/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+});
+
+it('names the saved mute key through a reconnect and clears the notice on leave', () => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: ['mute'] } });
+  const rejoin = vi.fn<NonNullable<NativeVoice['rejoin']>>();
+  render(<NativeVoicePanel source={{ ...fake.nv, rejoin }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  expect(screen.getByText('Rejoin voice to use your new mute key').getAttribute('role')).toBe('status');
+  fake.set({ ...running({ phase: 'reconnecting' }), keyBindings: { pending: ['mute'] } });
+  expect(screen.getByRole('button', { name: 'Rejoin' })).toBeTruthy();
+  fake.set(idle);
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+  fake.set({ ...running(), generation: 2, keyBindings: { pending: [] } });
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+});
+
+it.each([true, false])('shows no Rejoin notice without a pending binding (save success: %s)', async (ok) => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: [] } });
+  const { source, saveTalkBinding } = keySetupSource(fake, 'linux');
+  saveTalkBinding.mockResolvedValueOnce(ok ? { ok: true } : { ok: false, error: 'failed' });
+  render(<NativeVoicePanel source={{ ...source, rejoin: vi.fn() }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  openTalkKey();
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Or pick one' }), { target: { value: 'F12' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText(ok ? /Saved: hold F12/ : /Nothing was saved/);
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+});
+
+it('shows the usual connection error if Rejoin fails', async () => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: ['talk'] } });
+  const rejoin: NonNullable<NativeVoice['rejoin']> = () => {
+    const view = { status: 'ended', channel: 'general', generation: 2, problem: 'connect_failed', retryable: true } as const;
+    fake.set(view);
+    return Promise.resolve({ ok: true, view });
+  };
+  render(<NativeVoicePanel source={{ ...fake.nv, rejoin }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Rejoin' }));
+  expect(await screen.findByText('voice ended: could not connect')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
 });
 
 it.each(['linux', 'win32'] as const)('keeps letters in the composer during %s discovery and capture', async (platform) => {

@@ -26,7 +26,9 @@ import (
 //   - at use, in the admin door (CredentialMayUseAgentGrant);
 //   - when the agent's Permissions widen (revokeForeignIssuedAccessTx), and
 //     once for what already exists (sweepForeignIssuedAgentAccess, a
-//     migration step).
+//     migration step). A voice grant added does the same, but keeps what
+//     somebody who could hold it made (revokeVoiceForeignAccessTx, issue
+//     #3241).
 
 // AuditAgentAccessRevoked is the audit action of the one-time sweep's summary
 // row for an agent: how many credentials and hooks it ended, never which
@@ -253,13 +255,14 @@ func decodePermissions(raw string) []schema.Permission {
 // an owner's request made with a credential an operator had made for them.
 func revokeForeignIssuedAccessTx(ctx context.Context, tx execer, actor string, agentID int64, reason string, now time.Time, ended *[]EndedRun) (credIDs []int64, hooks int, err error) {
 	seen := chainSteps{}
+	isOwner := func(id int64) (bool, error) { return ownerMarkTx(ctx, tx, id) }
 	creds, err := foreignBehindTx(ctx, tx, "SELECT id FROM credentials WHERE principal_id = ? AND revoked_at IS NULL AND made_with > 0", agentID,
-		func(id int64) (credentialMakers, error) { return credentialMakersSeenTx(ctx, tx, seen, id, agentID) })
+		func(id int64) (credentialMakers, error) { return credentialMakersSeenTx(ctx, tx, seen, id, agentID) }, isOwner)
 	if err != nil {
 		return nil, 0, err
 	}
 	hookIDs, err := foreignBehindTx(ctx, tx, "SELECT id FROM hooks WHERE principal_id = ? AND revoked_at IS NULL AND made_with > 0", agentID,
-		func(id int64) (credentialMakers, error) { return hookMakersTx(ctx, tx, seen, id) })
+		func(id int64) (credentialMakers, error) { return hookMakersTx(ctx, tx, seen, id) }, isOwner)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -280,8 +283,9 @@ func revokeAgentAccessWhereTx(ctx context.Context, tx execer, actor string, agen
 }
 
 // foreignBehindTx returns the rows of agentID that query lists behind which
-// somebody other than an owner stands, or whose makers cannot be told.
-func foreignBehindTx(ctx context.Context, tx execer, query string, agentID int64, makersOf func(id int64) (credentialMakers, error)) ([]int64, error) {
+// somebody stands for whom mayStand answers false, or whose makers cannot be
+// told.
+func foreignBehindTx(ctx context.Context, tx execer, query string, agentID int64, makersOf func(id int64) (credentialMakers, error), mayStand func(id int64) (bool, error)) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, query, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list what stands on others' credentials: %w", err)
@@ -307,11 +311,11 @@ func foreignBehindTx(ctx context.Context, tx execer, query string, agentID int64
 		if err != nil {
 			return nil, err
 		}
-		owners, err := makers.every(func(maker int64) (bool, error) { return ownerMarkTx(ctx, tx, maker) })
+		all, err := makers.every(mayStand)
 		if err != nil {
 			return nil, err
 		}
-		if !owners {
+		if !all {
 			out = append(out, id)
 		}
 	}

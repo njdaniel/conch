@@ -14,6 +14,7 @@ import type { CreateChannelRequestV1 } from '../src/schema/channel';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { errorV0 } from '../src/schema/error';
 import { permissionsResponseV1, type PermissionChangeV1, type PermissionsResponseV1, type PutPermissionsRequestV1 } from '../src/schema/permission';
+import { memberOf } from './api';
 import { credentialField, expect, expectFits, statusLine, test } from './fixtures';
 import { call, ok, type World } from './world';
 
@@ -138,6 +139,52 @@ test('A1019 at 1440×900 a fixed cell explains itself on keyboard focus', async 
   await expect(fixed).toBeFocused();
   await expect(fixed).toHaveAccessibleDescription('Fixed: members cannot hold this permission.');
   await expect(region.locator('.cell:focus-within .reason')).toBeVisible();
+});
+
+test('A3473 an operator’s unsaved member profile is dropped when the owner takes away permission to save', async ({ meet, secrets, world }) => {
+  const before = await read(world);
+  const writer = await makeOperator(world, `profile-${stamp}`);
+  secrets.push(writer.token);
+  const setWrite = async (granted: boolean) => {
+    const { revision } = await read(world);
+    const put = await call(world, world.tokens.operator, 'PUT', '/v1/permissions', {
+      revision,
+      changes: [{ permission: 'change_server_settings', role: 'operator', granted }],
+    });
+    expect(put.status).toBe(200);
+  };
+  try {
+    await setWrite(true);
+    await memberOf(world, 'general', writer.id, true);
+    const { page } = await meet(desktop);
+    let roster = false;
+    page.on('websocket', (socket) => {
+      socket.on('framereceived', (frame) => {
+        if (String(frame.payload).includes('conch.session_roster.v1')) roster = true;
+      });
+    });
+    await operatorIn(page, world, writer.token);
+    await expect.poll(() => roster).toBe(true);
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const region = page.getByRole('region', { name: 'Roles and permissions' });
+    const save = region.getByRole('button', { name: 'Save changes' });
+    const discard = region.getByRole('button', { name: 'Discard changes' });
+    const profile = before.profile === 'private' ? 'Community' : 'Private';
+    await region.getByRole('button', { name: `Use ${profile} profile` }).click();
+    await expect(save).toBeEnabled();
+
+    await setWrite(false);
+    await expect(region.getByRole('status').filter({ hasText: `your choice of the ${profile} profile was dropped` })).toBeVisible();
+    await expect(region.getByText(/save again/i)).toHaveCount(0);
+    await expect(region.getByRole('region', { name: 'What this changes' })).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await expect(discard).toBeDisabled();
+    expect((await read(world)).profile).toBe(before.profile);
+  } finally {
+    await restore(world, before);
+    const off = await call(world, world.tokens.operator, 'POST', `/v1/principals/${String(writer.id)}/disable`);
+    expect(off.status).toBeLessThan(300);
+  }
 });
 
 test('A1019 at 1440×900 the owner turns Act as members off for operators, sees what operators issued, and revokes one', async ({ meet, secrets, world }) => {

@@ -894,6 +894,43 @@ func (c *cameraA) stop() {
 	}
 }
 
+// lkPublishRefused is what lk logs when LiveKit never answers its publish
+// request, which is how LiveKit refuses a track.
+const lkPublishRefused = "timed out publishing track"
+
+// awaitVerdict waits for what became of a mismatched track once its lk has
+// ended or its publisher has left the room: refused by LiveKit (refused, read
+// from lk's log), or found by one of conchd's passes, which writes a
+// voice_camera_unclaimed row naming want (rows counts them). It answers how
+// many rows there are; 0 means LiveKit refused the track. With neither within
+// the bound it fails: a sound or a picture under a wrong name went by with no
+// record of it.
+//
+// It reads the rows again because lk's exit alone decides nothing (issues
+// #2909 and #3177). The audit export ends at the last row there was when the
+// request came in, so a pass can write its row and remove the publisher, and
+// lk can exit, while the answer to a read begun just before is on its way:
+// that read has no row, and the look at lk after it finds it gone.
+//
+// within is conchd's own bound for enforcing on a room (voiceBounds.total,
+// 5.5 s): the longest pause between two passes, 1.5 s, and the longest
+// removal, 4 s. That is enough, and normally one read is: a pass writes the
+// row before it asks LiveKit to remove the publisher, so a publisher conchd
+// removed has its row already. The rest covers a publisher that went by
+// itself while a pass was still at work on what it had listed.
+func awaitVerdict(what, want string, within time.Duration, refused bool, rows func() (int, error)) (int, error) {
+	found := 0
+	err := waitFor("conchd's verdict on "+what+", a voice_camera_unclaimed row naming "+want, within, func() (bool, string) {
+		n, err := rows()
+		if err != nil {
+			return false, "the audit trail could not be read: " + err.Error()
+		}
+		found = n
+		return n > 0 || refused, "no such row, and lk did not log that LiveKit refused the track"
+	})
+	return found, err
+}
+
 // cameraRowsA runs the mismatched kinds and the cell's cut against A's live
 // camera.
 func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
@@ -920,6 +957,10 @@ func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
 		return err
 	}
 	den := w.a.channels[1]
+	bounds, err := readVoiceBounds(w.h.repo)
+	if err != nil {
+		return err
+	}
 	// prev is the member who held a share in den on the row before.
 	var prev *member
 	isDemo := func(n string) bool { return n == "demo" }
@@ -1025,6 +1066,8 @@ func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
 		// Either LiveKit refuses the track (lk gives up and the track is never
 		// listed), or it lists it, and then a pass must remove the publisher
 		// within the bound: a pass (1.5 s) and a removal (4 s).
+		// LiveKit 1.14.1 refuses all five; 1.13.7 refused only the one on
+		// the join grant that declares the screen share.
 		// unclaimedRows counts the pass's rows for m naming the declared
 		// source and type: the proof the track was accepted, even when the
 		// pass removed m before this loop saw LiveKit list it.
@@ -1061,15 +1104,20 @@ func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
 			}
 			return hl.Exited(), "lk is still trying to publish"
 		})
+		ended := time.Now()
 		tail := hl.Tail()
 		hl.Stop()
 		if err != nil {
 			return err
 		}
-		if listedAt.IsZero() && !audited {
-			if !strings.Contains(tail, "timed out publishing track") {
-				return fmt.Errorf("%s: lk exited with no row and without the refusal: %s", k.what, tail)
-			}
+		// lk's exit is not the verdict: the rows this loop last read may be
+		// older than it (awaitVerdict). A track LiveKit listed was not
+		// refused, whatever lk says of it.
+		found, err := awaitVerdict(k.what, want, bounds.total(), listedAt.IsZero() && strings.Contains(tail, lkPublishRefused), unclaimedRows)
+		if err != nil {
+			return fmt.Errorf("%w; lk's log ends: %s", err, tail)
+		}
+		if found == 0 {
 			findings = append(findings, "K8: LiveKit refused "+k.what)
 			continue
 		}
@@ -1079,14 +1127,10 @@ func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
 		measured := !listedAt.IsZero()
 		took := time.Duration(0)
 		if measured {
-			took = time.Since(listedAt)
+			took = ended.Sub(listedAt)
 			if took > 6*time.Second {
 				return fmt.Errorf("%s was listed for %s before its publisher was removed, past the bound (a pass and a removal, 5.5 s)", k.what, took.Round(time.Millisecond))
 			}
-		}
-		found, err := unclaimedRows()
-		if err != nil {
-			return err
 		}
 		if found != 1 {
 			return fmt.Errorf("%s: %d voice_camera_unclaimed rows naming %s, want 1", k.what, found, want)

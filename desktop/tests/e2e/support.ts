@@ -40,6 +40,7 @@ export const world = {
   observer: need('CONCH_E2E_OBSERVER'),
   observerToken: need('CONCH_E2E_OBSERVER_TOKEN'),
   channel: need('CONCH_E2E_CHANNEL'),
+  operatorToken: need('CONCH_E2E_OPERATOR_TOKEN'),
   a: { id: Number(need('CONCH_E2E_A_ID')), token: need('CONCH_E2E_A_TOKEN'), tone: Number(need('CONCH_E2E_TONE_A')) },
   c: { id: Number(need('CONCH_E2E_C_ID')), token: need('CONCH_E2E_C_TOKEN'), tone: Number(need('CONCH_E2E_TONE_C')) },
 };
@@ -153,6 +154,7 @@ export class Owner {
   readonly fifo: string;
   fd: number | null = null;
   private repeater: NodeJS.Timeout | null = null;
+  killed = false;
 
   constructor(readonly o: OwnerOptions) {
     this.s = scratch();
@@ -320,6 +322,13 @@ export class Owner {
     return child.pid;
   }
 
+  // kill ends the helper with SIGKILL. It sends LiveKit no leave, so
+  // closeOwners removes the person from the room afterwards.
+  kill(): void {
+    process.kill(this.pid(), 'SIGKILL');
+    this.killed = true;
+  }
+
   async close(): Promise<void> {
     this.stopRepeat();
     try {
@@ -368,11 +377,44 @@ export async function absent(who: Who): Promise<boolean> {
 
 const owners: Owner[] = [];
 
-// closeOwners ends every owner a test made and the second session of A: the
-// afterEach of each test file.
+// removeFromRoom has conchd remove who, after their helper was killed: LiveKit
+// would otherwise list them until its own timeout (up to 21.3 s, #3472), into
+// the next test (#3538). It is for cleanup only, never for a check on what a
+// helper or a person's own Leave does.
+async function removeFromRoom(who: Who): Promise<void> {
+  const identity = `p${String(who.id)}`;
+  const path = `/v1/channels/${world.channel}/voice/participants/${String(who.id)}`;
+  const res = await fetch(world.origin + path, { method: 'DELETE', headers: { authorization: `Bearer ${world.operatorToken}` } });
+  expect(res.status, `the operator removal of ${identity}`).toBe(204);
+  const end = Date.now() + 30_000;
+  for (;;) {
+    // The person and their companion or viewer identities (p<id>.screen).
+    const still = (await inRoom()).participants.map((p) => p.identity).filter((x) => x === identity || x.startsWith(`${identity}.`));
+    if (still.length === 0) return;
+    if (Date.now() > end) throw new Error(`LiveKit still lists ${still.join(', ')} after the operator removal`);
+    await sleep(250);
+  }
+}
+
+// stopSecondSession stops A's second session, if one runs. Stopping it kills
+// it, so A is then removed from the room.
+export async function stopSecondSession(): Promise<void> {
+  const { running } = await ask<{ running: boolean }>('GET', '/second-session');
+  if (!running) return;
+  await ask('DELETE', '/second-session');
+  await removeFromRoom(world.a);
+}
+
+// closeOwners ends every owner a test made and the second session of A, and
+// removes from the room whoever's helper was killed: the afterEach of each
+// test file.
 export async function closeOwners(): Promise<void> {
-  for (const o of owners.splice(0)) await o.close();
-  await ask('DELETE', '/second-session').catch(() => undefined);
+  const closed = owners.splice(0);
+  for (const o of closed) await o.close();
+  await stopSecondSession();
+  for (const o of closed) {
+    if (o.killed) await removeFromRoom(o.o.who);
+  }
 }
 export function owner(o: OwnerOptions): Owner {
   const made = new Owner(o);

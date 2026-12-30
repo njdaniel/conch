@@ -13,6 +13,8 @@ import { Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
+import { AgentVoiceMark } from '../Identity';
+import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { ShareSurface, VoiceClient, VoiceState } from './connection';
@@ -155,6 +157,7 @@ export function ShareView({
   state,
   principal,
   name,
+  kind,
   audio,
   volume: keptVolume,
   onVolumeChange,
@@ -172,6 +175,8 @@ export function ShareView({
   // Who shares, as the panel names them, and whether presence says the share
   // has sound.
   readonly name: string;
+  // What conchd's record says they are, which marks an agent (#3245).
+  readonly kind?: PrincipalKind | null;
   readonly audio: boolean;
   // This stream's volume belongs to the panel, so moving its tile keeps it.
   readonly volume?: number;
@@ -358,8 +363,9 @@ export function ShareView({
             <span className="share-compact-identity">
               <span className="share-compact-publisher" title={name}>{name}</span>
               {reconnecting ? null : <LiveBadge />}
+              <AgentVoiceMark kind={kind} />
             </span>
-          ) : !reconnecting && <LiveBadge />
+          ) : <>{!reconnecting && <LiveBadge />}<AgentVoiceMark kind={kind} /></>
         ) : (
           <>
             <p className="share-title">
@@ -367,6 +373,7 @@ export function ShareView({
               <span className="share-words">
                 <span className="share-identity">
                   {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+                  <AgentVoiceMark kind={kind} />
                   {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
                 </span>
                 <span className="share-details">

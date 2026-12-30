@@ -82,9 +82,10 @@ share the notification limiter (reads per sign-in, writes per person).
 - **Alerts:** no browser alert (`useNotifications`), no pending-feed entry
   (`ListPendingNotifications`) and no push wake (`PushTargets`) for their
   messages or their mentions of the blocker.
-- **Voice:** muted locally by default (volume 0 on that page), once per
-  person per page; the slider and an Unmute button in Voice options undo it,
-  and that choice is kept. Unblocking someone still at 0 plays them again.
+- **Voice:** muted locally by default, whatever volume is saved for them
+  (voice-control-plane.md §14); the slider and Unmute undo it on that page
+  until it is reloaded. The block is never written into the saved volumes, so
+  unblocking brings back what was saved, a mute included.
   Nothing is sent; nobody else hears any difference.
 
 ## 5. Never hidden (D4)

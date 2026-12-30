@@ -66,9 +66,7 @@ func (t *tui) read() {
 	for {
 		n, err := t.master.Read(buf)
 		if n > 0 {
-			t.mu.Lock()
-			t.scr.write(buf[:n])
-			t.mu.Unlock()
+			t.draw(buf[:n])
 			// A query may be cut between two reads, so the end of the last read
 			// is kept; a query that lies whole in it was answered then.
 			seen := tail + string(buf[:n])

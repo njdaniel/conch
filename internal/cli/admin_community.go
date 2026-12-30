@@ -172,7 +172,8 @@ var principalVoiceRefusals = refusalLines{
 	schema.ErrorCodeNotAPerson: "agents do not use voice: only a person has a voice switch",
 }
 
-// adminPrincipalVoice turns one person's voice on or off. The server asks an
+// adminPrincipalVoice turns one person's or agent's voice on or off (a server
+// from before issue #3241 refuses an agent: not_a_person). The server asks an
 // operator signed in with a password for a recent proof; askToReauth gives it.
 func adminPrincipalVoice(ctx context.Context, r *adminRun) error {
 	var allowed bool

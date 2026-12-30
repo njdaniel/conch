@@ -5,8 +5,9 @@
 // real bridge. The app is also seen to have asked the helper to adopt a
 // profile's keys before the join, and to have started it with the data root
 // as its key directory. The helper is replaced only in a private copy, so
-// this needs neither LiveKit, audio nor a keyboard; no key is pressed.
-import { chmodSync, constants, cpSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
+// this needs neither LiveKit nor audio. The save step needs a listed key
+// device, but the stand-in helper never opens it.
+import { chmodSync, constants, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
@@ -44,7 +45,7 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
     const appDir = join(files.root, 'app');
     cpSync(dirname(APP), appDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
     // Held after the connected state (step 6 is the owner's leave).
-    files.helper({ transcript: fixture('voice-control-v2/transcript-push-to-talk-no-key.json'), stopAt: 6, devices: fixture('voice-devices/voice-devices-v1.json') });
+    files.helper({ transcript: fixture('voice-control-v2/transcript-push-to-talk-no-key.json'), stopAt: 6, devices: fixture('voice-devices/voice-devices-v1.json'), saveTalkBinding: true });
     cpSync(join(files.resources, 'conch-voice'), join(appDir, 'resources', 'conch-voice'));
     const close = (dir: string): void => {
       chmodSync(dir, 0o755);
@@ -121,6 +122,40 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
         const at = argvs[managed]?.indexOf('--keys-dir') ?? -1;
         expect(at).toBeGreaterThan(0);
         expect(argvs[managed]?.[at + 1]).toBe(join(userData, '.voice-session-keys'));
+
+        await test.step('save a talk key in the app and rejoin', async (step) => {
+          await voice.getByRole('combobox', { name: 'Or pick one' }).selectOption('Left Ctrl');
+          const keyboards = voice.getByRole('radio');
+          if (await keyboards.count() > 0) await keyboards.first().check();
+          const save = voice.getByRole('button', { name: 'Save', exact: true });
+          const noKeyboard = voice.getByText(/No keyboard was found|Conch needs access to a keyboard/);
+          await expect(save.and(page.locator(':enabled')).or(noKeyboard)).toBeVisible();
+          step.skip(await noKeyboard.isVisible(), 'The runner has no keyboard the app can select');
+
+          const snapshot = join(userData, '.voice-session-keys', 'voice.toml');
+          expect(existsSync(snapshot)).toBe(false);
+          await save.click();
+
+          const rejoin = voice.getByRole('button', { name: 'Rejoin', exact: true });
+          const sizes = [[1440, 900], [390, 844]] as const;
+          await expect(voice.getByText('Rejoin voice to use your new talk key', { exact: true })).toBeVisible();
+          await expect(voice.getByText('no talk key in this session', { exact: true })).toBeVisible();
+          expect(existsSync(snapshot)).toBe(false);
+          const saved = readFileSync(join(userData, 'voice.toml'), 'utf8');
+          expect(saved).toContain('talk = 29');
+          const shots = process.env['CONCH_TALK_KEY_SHOTS'];
+          if (shots !== undefined) await page.mouse.move(0, 0);
+          for (const [width, height] of sizes) {
+            await page.setViewportSize({ width, height });
+            await expect(rejoin).toBeInViewport({ ratio: 1 });
+            if (width === 390) expect((await rejoin.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+            if (shots !== undefined) await page.screenshot({ path: join(shots, `${String(width)}x${String(height)}.png`) });
+          }
+          await rejoin.click();
+          await expect(voice.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
+          await expect(rejoin).toHaveCount(0);
+          expect(readFileSync(snapshot, 'utf8')).toBe(saved);
+        });
       } finally {
         await browser.close();
       }

@@ -137,6 +137,18 @@ func (s *Server) writeManifestRefusal(w http.ResponseWriter, r *http.Request, ca
 		// read, so this says nothing of what the sponsor holds.
 		s.denyForbiddenFor(w, r, caller, "forbidden",
 			"only an owner or the agent's sponsor may widen its manifest; you may narrow it", "")
+	case errors.As(err, &exceeds) && exceeds.OwnerOnly:
+		// A voice grant (issue #3241), named as the writer gave it. Said to
+		// any writer who may not add one: it says nothing of the sponsor.
+		// Audited as the 403 above is, and without the element, which the
+		// caller chooses: varying it would get past the coalescer.
+		subject := r.Pattern
+		if subject == "" {
+			subject = "<unmatched>"
+		}
+		s.auditDenied(ctx, caller, subject, schema.ErrorCodeDelegationExceedsSponsor+" reason=voice_owner_only")
+		writeError(w, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor,
+			"only an owner, signed in themselves, may give an agent voice ("+exceeds.Element()+"); nothing was written")
 	case errors.As(err, &exceeds):
 		// Said only to an owner, the sponsor or the host, who may widen:
 		// the element as the writer gave it, and no reason.

@@ -3,6 +3,67 @@
 // Playwright type, so that a unit test can run it on a stand-in for parec.
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
+
+import { microphoneToneThreshold } from './mic-pacing.ts';
+
+export interface WitnessSample {
+  readonly at: number;
+  readonly frames: number;
+  readonly level: number;
+}
+
+export interface WitnessReport {
+  readonly samples: WitnessSample[];
+  readonly ticks: { readonly at: number }[];
+}
+
+export function startMicrophoneWitness(): {
+  readonly waitForTone: () => Promise<void>;
+  readonly samples: (from: number, to: number) => WitnessSample[];
+  readonly ticks: (from: number, to: number) => WitnessReport['ticks'];
+  readonly stop: () => Promise<void>;
+} {
+  const worker = new Worker(new URL('./mic-witness-worker.ts', import.meta.url));
+  const samples: WitnessSample[] = [];
+  const ticks: WitnessReport['ticks'] = [];
+  let hear: (outcome: string | null) => void = () => undefined;
+  const heard = new Promise<string | null>((resolve) => { hear = resolve; });
+  const closed = new Promise<void>((resolve) => {
+    worker.once('exit', (code) => {
+      hear(`the recorder stopped (worker exit ${String(code)})`);
+      resolve();
+    });
+  });
+  worker.on('error', (error: Error) => { hear(error.message); });
+  worker.on('message', ({ samples: batch, ticks: heartbeat }: WitnessReport) => {
+    if (batch.some(({ level }) => level >= microphoneToneThreshold)) hear(null);
+    samples.push(...batch);
+    if (samples.length > 2_000) samples.splice(0, 500);
+    ticks.push(...heartbeat);
+    if (ticks.length > 2_000) ticks.splice(0, 500);
+  });
+  return {
+    waitForTone: async () => {
+      const deadline = new AbortController();
+      try {
+        const outcome = await Promise.race([
+          heard,
+          delay(5_000, 'no tone within 5 seconds', { signal: deadline.signal }),
+        ]);
+        if (outcome !== null) throw new Error(`The PipeWire witness did not hear the 440 Hz test microphone before the first press: ${outcome}.`);
+      } finally {
+        deadline.abort();
+      }
+    },
+    samples: (from, to) => samples.filter(({ at }) => at >= from && at <= to),
+    ticks: (from, to) => ticks.filter(({ at }) => at >= from && at <= to),
+    stop: async () => {
+      worker.postMessage('stop');
+      await closed;
+    },
+  };
+}
 
 // What a recording came to. `connected` is whether its stream was made, or
 // gave anything: before that, getting nothing says nothing about the source.
