@@ -17,12 +17,12 @@ import { useVoiceState } from '../ui/useVoiceState';
 // muted: a moderator muted the person for everyone (#3610).
 function Tile(props: { name: string; track: RemoteVideoTrack; muted: boolean }) {
   return (
-    <View accessible accessibilityLabel={props.name + ' camera' + (props.muted ? ', ' + mutedShort.toLowerCase() : '')} style={{ width: '48%', aspectRatio: 16 / 9, marginTop: 8, backgroundColor: colours.ink, borderRadius: 6, overflow: 'hidden' }}>
+    <View accessible accessibilityLabel={props.name + ' camera' + (props.muted ? ', ' + mutedShort.toLowerCase() : '')} style={{ width: '48%', aspectRatio: 16 / 9, marginTop: 8, backgroundColor: colours.raised, borderRadius: 6, overflow: 'hidden' }}>
       <VideoView videoTrack={props.track} objectFit="cover" style={{ flex: 1 }} />
       <Text style={{ position: 'absolute', left: 6, bottom: 4, color: '#ffffff', fontSize: 12 }}>{props.name}</Text>
       {props.muted ? (
         <View style={{ position: 'absolute', right: 6, bottom: 4 }}>
-          <MuteMark mark="moderator" colour="#ffffff" on={colours.ink} />
+          <MuteMark mark="moderator" colour="#ffffff" on={colours.bg} />
         </View>
       ) : null}
     </View>

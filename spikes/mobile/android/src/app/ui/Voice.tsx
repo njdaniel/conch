@@ -81,10 +81,10 @@ function HoldToTalk(props: { enabled: boolean; open: boolean; shut: string | nul
         marginTop: 16,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: !props.enabled ? colours.line : props.open ? colours.hot : colours.accent,
+        backgroundColor: !props.enabled ? colours.raised : props.open ? colours.danger : colours.accent,
       }}
     >
-      <Text style={{ color: props.shut === null ? '#ffffff' : colours.ink, fontSize: 20, fontWeight: '600' }}>{props.shut ?? (props.open ? 'Talking' : 'Hold to talk')}</Text>
+      <Text style={{ color: props.enabled ? colours.onAccent : props.shut === null ? colours.muted : colours.text, fontSize: 20, fontWeight: '600' }}>{props.shut ?? (props.open ? 'Talking' : 'Hold to talk')}</Text>
     </View>
   );
 }
@@ -98,7 +98,7 @@ function Person(props: { label: string; person: VoicePerson }) {
   const words = personWords(props.person);
   return (
     <View accessible accessibilityLabel={props.label + (words === '' ? '' : ', ' + words)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 26 }}>
-      <Text style={{ fontSize: 16, color: colours.ink, flexShrink: 1 }}>{props.label}</Text>
+      <Text style={{ fontSize: 16, color: colours.text, flexShrink: 1 }}>{props.label}</Text>
       <MuteMark mark={markOf(props.person)} />
       {words === '' ? null : <Text style={{ fontSize: 14, color: colours.muted }}>{words}</Text>}
     </View>
@@ -151,7 +151,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
 
   return (
     <Screen title={'# ' + props.channel} right={<Button label="Back" onPress={props.onBack} />}>
-      <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.ink }}>
+      <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.text }}>
         {status}
       </Text>
       {mine && v.phase === 'confirm' ? (

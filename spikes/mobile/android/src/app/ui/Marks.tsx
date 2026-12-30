@@ -20,13 +20,13 @@ function Microphone(props: { colour: string }) {
 const box = { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' } as const;
 
 export function MuteMark(props: { mark: Mark; colour?: string; on?: string }) {
-  const colour = props.colour ?? colours.ink;
+  const colour = props.colour ?? colours.text;
   if (props.mark === null) return null;
   return (
     <View accessible={false} importantForAccessibility="no-hide-descendants">
       {props.mark === 'moderator' ? (
         <View style={[box, { backgroundColor: colour, borderTopLeftRadius: 3, borderTopRightRadius: 3, borderBottomLeftRadius: 12, borderBottomRightRadius: 12 }]}>
-          <Microphone colour={props.on ?? colours.paper} />
+          <Microphone colour={props.on ?? colours.bg} />
         </View>
       ) : (
         <View style={[box, { borderWidth: 1.5, borderColor: colour, borderRadius: 10 }]}>
