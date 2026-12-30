@@ -251,6 +251,7 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
     join: (r) => viewCall((b) => b.voiceJoin({ channel: r.channel, muted: r.muted ?? false, deafened: r.deafened ?? false })),
     leave: () => viewCall((b) => b.voiceLeave()),
     retry: () => viewCall((b) => b.voiceRetry()),
+    rejoin: (generation) => viewCall((b) => b.voiceRejoin?.(generation) ?? Promise.reject(new Error('Rejoin is unavailable'))),
     setMute: (muted: boolean) => command((b) => b.voiceSetMute(muted)),
     setDeafen: (deafened: boolean) => command((b) => b.voiceSetDeafen(deafened)),
     setDevices: (devices) => command((b) => b.voiceSetDevices(devices)),

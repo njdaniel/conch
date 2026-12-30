@@ -8,6 +8,7 @@ run_fixtures() {
     local -x JQ="$1"
     "$JQ" --version
     ./scripts/ci-image-workflow-check.sh --self-test
+    ./scripts/go-test-timeout-check-test.sh
     ./scripts/ci-gate-verdict-test.sh
     ./scripts/ci-no-droplet-creds.sh --self-test
     ./scripts/release-no-cache-check-test.sh

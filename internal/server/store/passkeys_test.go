@@ -731,6 +731,34 @@ func TestRegisterPasskeyOperatorProofMadeAt(t *testing.T) {
 	}
 }
 
+// An operator's proof made with a passkey registers another only when that
+// passkey counts for them: confirmed for operator use, and of this server's
+// name (design §9.4).
+func TestRegisterPasskeyOperatorPasskeyProofCounts(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change string
+		want   error
+	}{
+		{"confirmed, this server name", "", nil},
+		{"not confirmed for operator use", "UPDATE passkeys SET operator_confirmed = 0 WHERE id = ?", ErrReauthRequired},
+		{"another server name", "UPDATE passkeys SET rp_id = 'old.example.org' WHERE id = ?", ErrReauthRequired},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			k := w.setupRoot(w.operator.ID, w.operatorS)
+			if tt.change != "" {
+				w.exec(tt.change, k.ID)
+			}
+			w.prove(w.operatorS, k.ID)
+			_, err := w.s.RegisterPasskey(w.ctx, "test", w.registration(w.operator.ID, w.operatorS, randomCredentialID(t)), w.now)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("RegisterPasskey = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 // Reading another person's passkeys asks no proof where operators sign in
 // like members (ADR-012 amendment, issue #3093), but still a full sign-in
 // session; removing them, a required process's mark, the holder's own
@@ -969,6 +997,12 @@ func TestOperatorLastFactorAfterChain(t *testing.T) {
 			}
 			return w.removeOwnOperator(b.ID)
 		}, ErrPasskeyLastFactor, 1},
+		{"the other passkey is of another server name", func(w *passkeyWorld) error {
+			a := w.setupRoot(w.operator.ID, w.operatorS)
+			b := w.setupRoot(w.operator.ID, w.operatorS)
+			w.exec("UPDATE passkeys SET rp_id = 'old.example.org' WHERE id = ?", b.ID)
+			return w.removeOwnOperator(a.ID)
+		}, ErrPasskeyLastFactor, 2},
 		{"a parent whose child is the only other factor", func(w *passkeyWorld) error {
 			a := w.setupRoot(w.operator.ID, w.operatorS)
 			w.registerUnder(w.operator.ID, w.operatorS, a.ID)

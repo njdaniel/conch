@@ -66,7 +66,10 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
       // to it at join then wedges the graph for that source: the Voice panel says
       // "no microphone" for the whole test (#3193, #3197). So it is fed before the
       // join, as share-app-audio.spec.ts and push-to-talk.spec.ts do.
-      if (injectedEcho) microphone = startMicrophoneInput();
+      if (injectedEcho) {
+        microphone = startMicrophoneInput();
+        await microphone.ready;
+      }
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
         await desktop.evaluate(keepConnections, true);
         await showVoice(desktop, activateDesktopControl);

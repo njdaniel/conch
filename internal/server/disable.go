@@ -93,7 +93,9 @@ func (s *Server) handleDisablePrincipal(w http.ResponseWriter, r *http.Request) 
 // (owner only, recent authentication; ADR-014 O13, issue #1024): the one
 // confirmed step that revokes every credential and hook principal {id}
 // issued to principals other than itself, what the demotion, disable and
-// act_as_members answers listed. An owner as {id} is refused: its issues are
+// act_as_members answers listed. It also closes the open sign-in links {id}
+// made or stands behind, which no answer lists or counts; the audit log does.
+// An owner as {id} is refused: its issues are
 // never listed, and the owner mark is cleared first if they are to end.
 // Each revoked credential's sockets close after the commit, as a single
 // revoke's do.

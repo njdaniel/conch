@@ -5,6 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -681,9 +687,9 @@ func TestTOTPEnrollmentRefusals(t *testing.T) {
 	}
 }
 
-// Recovery revokes every credential, removes the second factor, ends every
-// pending login and moves the generation on, audits it all and makes a
-// setup token that works; the password stays until it is replaced.
+// Recovery revokes every credential, removes the password and the second
+// factor, ends every pending login and moves the generation on, audits it all
+// and makes a setup token that works.
 func TestRecoverOperator(t *testing.T) {
 	ctx := context.Background()
 	w := newLoginWorld(t)
@@ -709,8 +715,8 @@ func TestRecoverOperator(t *testing.T) {
 	if _, err := w.s.PendingLoginOf(ctx, pending, w.now); !errors.Is(err, ErrChallengeInvalid) {
 		t.Errorf("a pending login survived recovery: %v", err)
 	}
-	if c, _, _ := w.s.LoginCandidate(ctx, "root"); c.TOTPEnrolled || c.Record == "" {
-		t.Errorf("after recovery: second factor %v, password %q; want none and kept", c.TOTPEnrolled, c.Record)
+	if c, _, _ := w.s.LoginCandidate(ctx, "root"); c.TOTPEnrolled || c.Record != "" {
+		t.Errorf("after recovery: second factor %v, password %q; want neither", c.TOTPEnrolled, c.Record)
 	}
 	actions := map[string]bool{}
 	for _, e := range allAuditEvents(t, w.s) {
@@ -731,6 +737,304 @@ func TestRecoverOperator(t *testing.T) {
 	}
 	if _, err := w.s.RecoverOperator(ctx, w.member.ID, w.now); !errors.Is(err, ErrNotAnOperator) {
 		t.Errorf("recovering a member = %v, want ErrNotAnOperator", err)
+	}
+	if c, _, _ := w.s.LoginCandidate(ctx, "wren"); c.Record == "" {
+		t.Error("a refused recovery took the member's password")
+	}
+}
+
+// On every server mode, with or without an authenticator before, the old
+// password earns nothing after a recovery (issue #3175), whether it is
+// verified afresh or was verified just before; recovering again is safe, and
+// the last token sets a password that signs in.
+func TestRecoverOperatorEndsThePassword(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		setting
+	}{
+		{"required", setting{ModeNormal, false}},
+		{"optional", setting{ModeNormal, true}},
+		{"temporary", setting{ModeTemporary, true}},
+	} {
+		for _, enrolled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, enrolled %t", mode.name, enrolled), func(t *testing.T) {
+				ctx := context.Background()
+				w := newLoginWorld(t)
+				if !enrolled {
+					w.exec(t, "DELETE FROM totp WHERE principal_id = ?", w.op.ID)
+				}
+				if _, err := w.s.StartMode(ctx, mode.mode, mode.passwordOnly, w.now); err != nil {
+					t.Fatal(err)
+				}
+				verified := w.issue(t, w.op)
+				// earns asks for everything a password sign-in can earn.
+				earns := func(in LoginIssue) string {
+					if _, err := w.s.IssuePasswordOnlyOperatorSession(ctx, in, w.now); !errors.Is(err, ErrLoginStale) {
+						return fmt.Sprintf("a session: %v", err)
+					}
+					if _, err := w.s.CreatePendingLogin(ctx, in, "addr", w.now); !errors.Is(err, ErrLoginStale) {
+						return fmt.Sprintf("a challenge: %v", err)
+					}
+					return ""
+				}
+				first, err := w.s.RecoverOperator(ctx, w.op.ID, w.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				again, err := w.s.RecoverOperator(ctx, w.op.ID, w.now)
+				if err != nil {
+					t.Fatalf("recovering again = %v", err)
+				}
+				if !first.PasswordRemoved || again.PasswordRemoved {
+					t.Errorf("password removed %v, then %v; want true, then false", first.PasswordRemoved, again.PasswordRemoved)
+				}
+				if got := earns(verified); got != "" {
+					t.Errorf("a password verified before the recovery earned %s", got)
+				}
+				// The record as it was, under the present generation: only the
+				// missing password can refuse it.
+				fresh := w.issue(t, w.op)
+				if fresh.Record != "" {
+					t.Errorf("the operator still has the record %q", fresh.Record)
+				}
+				fresh.Record = verified.Record
+				if got := earns(fresh); got != "" {
+					t.Errorf("the old password after the recovery earned %s", got)
+				}
+
+				if _, err := w.s.RedeemSetupToken(ctx, HashSetupToken(first.Setup.Token), w.now); !errors.Is(err, ErrSetupTokenInvalid) {
+					t.Errorf("the first recovery's token = %v, want ErrSetupTokenInvalid", err)
+				}
+				setup, err := w.s.RedeemSetupToken(ctx, HashSetupToken(again.Setup.Token), w.now)
+				if err != nil || setup.PasswordSet || setup.TOTPEnrolled {
+					t.Fatalf("redeem = %+v, %v", setup, err)
+				}
+				if _, err := w.s.EnrollPassword(ctx, "system", PasswordEnrollment{PrincipalID: w.op.ID, CredentialID: setup.Credential.ID,
+					Record: testRecord("new")}, w.now); err != nil {
+					t.Fatal(err)
+				}
+				if !mode.passwordOnly {
+					enrollTOTP(t, w.s, w.op.ID)
+					w.challenge(t)
+					return
+				}
+				if _, err := w.s.IssuePasswordOnlyOperatorSession(ctx, w.issue(t, w.op), w.now); err != nil {
+					t.Errorf("sign-in with the new password = %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A sign-in that races a recovery made on the host, through a second handle
+// on the database as the command has: it is refused, or it came first and its
+// credential is dead.
+func TestRecoverOperatorRacesSignIn(t *testing.T) {
+	ctx := context.Background()
+	path := newTestDBPath(t)
+	s, host := openTestStoreAt(t, path), openTestStoreAt(t, path)
+	op, _, _, err := s.BootstrapOperator(ctx, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := s.StartMode(ctx, ModeNormal, true, now); err != nil {
+		t.Fatal(err)
+	}
+	w := &loginWorld{s: s, op: op, now: now}
+	const rounds, signIns = 8, 4
+	refused := 0
+	for round := range rounds {
+		if _, err := s.SetPassword(ctx, "system", op.ID, testRecord(fmt.Sprint(round)), "test", now); err != nil {
+			t.Fatal(err)
+		}
+		in := w.issue(t, op)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		logins, errs := make([]IssuedLogin, signIns), make([]error, signIns)
+		for i := range signIns {
+			wg.Go(func() {
+				<-start
+				logins[i], errs[i] = s.IssuePasswordOnlyOperatorSession(ctx, in, now)
+			})
+		}
+		var recoverErr error
+		wg.Go(func() {
+			<-start
+			_, recoverErr = host.RecoverOperator(ctx, op.ID, now)
+		})
+		close(start)
+		wg.Wait()
+		if recoverErr != nil {
+			t.Fatal(recoverErr)
+		}
+		for i, err := range errs {
+			switch {
+			case errors.Is(err, ErrLoginStale):
+				refused++
+			case err != nil:
+				t.Errorf("round %d: a racing sign-in = %v", round, err)
+			default:
+				if live, err := s.CredentialLive(ctx, logins[i].Credential.ID); err != nil || live {
+					t.Errorf("round %d: a sign-in that came first outlived the recovery (live %v, %v)", round, live, err)
+				}
+			}
+		}
+	}
+	t.Logf("%d of %d sign-ins refused, the rest revoked", refused, rounds*signIns)
+}
+
+// What a password set through a setup credential ends. A first one ends the
+// operator's other setup credentials, so a token somebody else redeemed
+// cannot replace it, and keeps the script credentials, whatever moved the
+// generation on before. One that finishes a recovery, or replaces a password,
+// ends every other credential, one another administrator made meanwhile
+// included.
+func TestSetupPasswordEnds(t *testing.T) {
+	ctx := context.Background()
+	recover := func(w *loginWorld, id int64) error {
+		_, err := w.s.RecoverOperator(ctx, id, w.now)
+		return err
+	}
+	for _, tt := range []struct {
+		name   string
+		before func(w *loginWorld, id int64) error
+		// keeps says the script credential made after before stays.
+		keeps bool
+		// cause is the generation's move, "" when it does not move.
+		cause string
+	}{
+		{"after a bootstrap", func(*loginWorld, int64) error { return nil }, true, ""},
+		{"after a restore", func(w *loginWorld, _ int64) error {
+			_, err := w.s.InvalidateRestored(ctx, w.now)
+			return err
+		}, true, ""},
+		{"after a revoke-all", func(w *loginWorld, id int64) error {
+			_, err := w.s.RevokeAllCredentials(ctx, "system", id)
+			return err
+		}, true, ""},
+		{"after a disable", func(w *loginWorld, id int64) error {
+			if _, err := w.s.DisablePrincipal(ctx, "system", id); err != nil {
+				return err
+			}
+			_, err := w.s.EnablePrincipal(ctx, "system", id)
+			return err
+		}, true, ""},
+		{"after another operator's recovery", func(w *loginWorld, id int64) error {
+			if _, err := w.s.RevokeAllCredentials(ctx, "system", id); err != nil {
+				return err
+			}
+			return recover(w, w.op.ID)
+		}, true, ""},
+		{"after a recovery", recover, false, "recovery_finished"},
+		{"after a recovery and a revoke-all", func(w *loginWorld, id int64) error {
+			if err := recover(w, id); err != nil {
+				return err
+			}
+			_, err := w.s.RevokeAllCredentials(ctx, "system", id)
+			return err
+		}, false, "recovery_finished"},
+		{"with a password again since a recovery", func(w *loginWorld, id int64) error {
+			if err := recover(w, id); err != nil {
+				return err
+			}
+			_, err := w.s.SetPassword(ctx, "system", id, testRecord("since"), "test", w.now)
+			return err
+		}, false, "password_replaced"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newLoginWorld(t)
+			if _, err := w.s.StartMode(ctx, ModeNormal, true, w.now); err != nil {
+				t.Fatal(err)
+			}
+			// An operator with no password, as bootstrap-operator makes one.
+			ops, err := w.s.CreatePrincipal(ctx, PrincipalHuman, "ops")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.exec(t, "UPDATE principals SET role = 'operator' WHERE id = ?", ops.ID)
+			if err := tt.before(w, ops.ID); err != nil {
+				t.Fatal(err)
+			}
+			script, _, err := w.s.CreateCredential(ctx, principalActor(w.op.ID), ops.ID, "cron", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			redeem := func() int64 {
+				t.Helper()
+				tok, err := w.s.IssueSetupToken(ctx, ops.ID, w.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := w.s.RedeemSetupToken(ctx, HashSetupToken(tok.Token), w.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got.Credential.ID
+			}
+			stranger, own := redeem(), redeem()
+			bumps := func() (causes []string) {
+				for _, e := range allAuditEvents(t, w.s) {
+					if e.Action == AuditAuthGenerationBumped && e.Subject == principalActor(ops.ID) {
+						causes = append(causes, strings.TrimPrefix(strings.Fields(e.Detail)[0], "cause="))
+					}
+				}
+				return causes
+			}
+			had := len(bumps())
+			res, err := w.s.EnrollPassword(ctx, "system", PasswordEnrollment{PrincipalID: ops.ID, CredentialID: own, Record: testRecord("mine")}, w.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Bumped != (tt.cause != "") || res.SetupRestricted != own {
+				t.Errorf("the password did %+v, want a generation moved %v", res, tt.cause != "")
+			}
+			if moved := strings.Join(bumps()[had:], ","); moved != tt.cause {
+				t.Errorf("the generation moved for %q, want %q", moved, tt.cause)
+			}
+			if live, err := w.s.CredentialLive(ctx, script.ID); err != nil || live != tt.keeps {
+				t.Errorf("the script credential: live %v, %v; want %v", live, err, tt.keeps)
+			}
+			if _, err := w.s.EnrollPassword(ctx, "system", PasswordEnrollment{PrincipalID: ops.ID, CredentialID: stranger, Record: testRecord("theirs")}, w.now); !errors.Is(err, ErrLoginStale) {
+				t.Errorf("the other setup credential replaced the password: %v", err)
+			}
+			if got := w.issue(t, ops).Record; got != testRecord("mine") {
+				t.Errorf("the password is %q, want the one set first", got)
+			}
+		})
+	}
+}
+
+// Only RecoverOperator deletes a password, once: recoveryUnfinishedTx takes
+// an operator who was recovered and has none for one whose setup is not
+// finished. Anything else that deletes a password must give that function
+// another way to tell.
+func TestOnlyRecoveryDeletesAPassword(t *testing.T) {
+	deletes := regexp.MustCompile(`(?i)(DELETE\s+FROM|DROP\s+TABLE(\s+IF\s+EXISTS)?|REPLACE\s+INTO)\s+["\x60]?passwords\b`)
+	var found []string
+	for _, dir := range []string{"../../../internal", "../../../cmd"} {
+		if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(path) // #nosec G304 G122 -- this repository's own source files
+			if err != nil {
+				return err
+			}
+			for _, at := range deletes.FindAllIndex(src, -1) {
+				fn := "no function"
+				for _, m := range regexp.MustCompile(`(?m)^func (?:\([^)]*\) )?(\w+)`).FindAllSubmatch(src[:at[0]], -1) {
+					fn = string(m[1])
+				}
+				found = append(found, filepath.Base(path)+" "+fn)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"operator_auth.go RecoverOperator"}; !slices.Equal(found, want) {
+		t.Errorf("passwords are deleted in %q, want only %q: see recoveryUnfinishedTx", found, want)
 	}
 }
 
@@ -769,5 +1073,65 @@ func TestSweepPendingLogins(t *testing.T) {
 	}
 	if _, err := w.s.PendingLoginOf(ctx, live, w.now); err != nil {
 		t.Errorf("the live challenge was swept: %v", err)
+	}
+}
+
+// The first password set through a setup credential spends the operator's
+// unredeemed setup tokens, on every mode, after a bootstrap as after a
+// recovery: a token printed meanwhile must not replace the password just set
+// (security review of issue #3175).
+func TestFirstSetupPasswordSpendsOtherTokens(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		setting
+	}{
+		{"required", setting{ModeNormal, false}},
+		{"optional", setting{ModeNormal, true}},
+		{"temporary", setting{ModeTemporary, true}},
+	} {
+		for _, recovered := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, recovered %t", mode.name, recovered), func(t *testing.T) {
+				ctx := context.Background()
+				s, now := openTestStore(t), time.Now()
+				if _, err := s.StartMode(ctx, mode.mode, mode.passwordOnly, now); err != nil {
+					t.Fatal(err)
+				}
+				boot, err := s.BootstrapOperatorWith(ctx, "root", BootstrapOptions{Setup: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				op, first := boot.Principal.ID, boot.SetupToken
+				if recovered {
+					rec, err := s.RecoverOperator(ctx, op, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					first = rec.Setup
+				}
+				setup, err := s.RedeemSetupToken(ctx, HashSetupToken(first.Token), now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unused, err := s.IssueSetupToken(ctx, op, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.EnrollPassword(ctx, "system", PasswordEnrollment{PrincipalID: op, CredentialID: setup.Credential.ID,
+					Record: testRecord("mine")}, now); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.RedeemSetupToken(ctx, HashSetupToken(unused.Token), now); !errors.Is(err, ErrSetupTokenInvalid) {
+					t.Errorf("a token left from before the password = %v, want ErrSetupTokenInvalid", err)
+				}
+				// One made afterwards, to add the authenticator, works.
+				later, err := s.IssueSetupToken(ctx, op, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.RedeemSetupToken(ctx, HashSetupToken(later.Token), now); err != nil {
+					t.Errorf("a token made after the password = %v", err)
+				}
+			})
+		}
 	}
 }

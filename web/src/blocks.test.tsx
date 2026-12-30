@@ -1,10 +1,10 @@
 // Personal blocks in the page (issue #1832): the collapsed row and its Show,
 // the decision-card and tombstone exceptions, the frame, the alert rule and
 // the voice default. No network, no browser, no conchd.
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseEventFrame } from './agents/frames';
-import { BlockConfirm, BlocksProvider, BlockToggle, isBlockExempt, isCollapsedFor, useBlockedVoiceMute, type Blocks } from './blocks';
+import { BlockConfirm, BlocksProvider, BlockToggle, isBlockExempt, isCollapsedFor, type Blocks } from './blocks';
 import { Message } from './Conversation';
 import type { MessageV2 } from './schema/message';
 
@@ -123,26 +123,5 @@ describe('the blocks_changed frame', () => {
     expect(parseEventFrame(JSON.stringify({ schema: 'conch.blocks_changed.v1' }))).toEqual({ kind: 'blocksChanged' });
     expect(parseEventFrame(JSON.stringify({ schema: 'conch.blocks_changed.v1', extra: 1 }))).toEqual({ kind: 'blocksChanged' });
     expect(parseEventFrame(JSON.stringify({ schema: 'conch.blocks_changed.v2' }))).toBeNull();
-  });
-});
-
-describe('voice', () => {
-  it('a blocked person in the room is muted on this page by default, once, and unblocking plays them again', () => {
-    const setVolume = vi.fn();
-    const room = [{ principal: blockedId }, { principal: 4 }];
-    const { rerender } = renderHook(({ blocked, volumes }) => { useBlockedVoiceMute(blocked, room, volumes, setVolume); }, {
-      initialProps: { blocked: new Set([blockedId]), volumes: new Map<number, number>() },
-    });
-    expect(setVolume).toHaveBeenCalledTimes(1);
-    expect(setVolume).toHaveBeenCalledWith(blockedId, 0);
-    // The person unmutes them: the choice is kept.
-    rerender({ blocked: new Set([blockedId]), volumes: new Map([[blockedId, 0.5]]) });
-    expect(setVolume).toHaveBeenCalledTimes(1);
-    // Unblocked while at 0: played again.
-    rerender({ blocked: new Set([blockedId]), volumes: new Map([[blockedId, 0]]) });
-    rerender({ blocked: new Set(), volumes: new Map([[blockedId, 0]]) });
-    expect(setVolume).toHaveBeenLastCalledWith(blockedId, 1);
-    // Nobody else's volume was touched.
-    expect(setVolume.mock.calls.every(([id]) => id === blockedId)).toBe(true);
   });
 });

@@ -3347,6 +3347,29 @@
       "message": "voice is not configured on this server"
     }
   },
+  "POST /v1/channels/{lobby}/temporary-rooms": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make temporary rooms",
+      "denied": [
+        "POST /v1/channels/{lobby}/temporary-rooms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make temporary rooms",
+      "denied": [
+        "POST /v1/channels/{lobby}/temporary-rooms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 409,
+      "code": "temporary_rooms_off",
+      "message": "this version of the server cannot make temporary rooms yet"
+    }
+  },
   "POST /v1/credentials/{credential_id}/renew": {
     "agent_no_manifest": {
       "status": 403,
@@ -5542,6 +5565,29 @@
       "denied": [
         "PUT /v1/temporary-rooms/settings forbidden"
       ]
+    }
+  },
+  "PUT /v1/temporary-rooms/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
     }
   },
   "PUT /v1/translation/preferences": {

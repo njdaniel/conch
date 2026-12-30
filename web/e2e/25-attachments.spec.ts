@@ -344,6 +344,8 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   await signIn(page, world, author.token, author.name);
   await openChannel(page, channel);
   const composer = page.getByLabel(`Message #${channel}`);
+  const log = messages(page);
+  const rows = log.getByRole('listitem');
   await expect(composer).toBeEnabled();
   let uploads = 0;
   await page.route(`**/v2/channels/${channel}/files`, async (route) => {
@@ -359,13 +361,21 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'uncertain.png' });
   await composer.fill(first);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  const pending = messages(page).getByRole('listitem').filter({ hasText: first });
-  await expect(pending).toContainText('Not confirmed: check the conversation before retrying');
+  const firstRow = rows.filter({ has: page.getByText(first, { exact: true }) });
+  await expect(firstRow).toContainText('Not confirmed: check the conversation before retrying');
   expect((await history(world, author.token, channel)).filter((message) => message.body === first)).toHaveLength(0);
-  for (let n = 0; n < 105; n++) await post(world, peer.token, channel, `${first}-history-${String(n)}`);
+  // More than one page of history must arrive while the send is unconfirmed.
+  const peerHistory = unique('peer-history');
+  const historyCount = 105;
+  for (let n = 1; n <= historyCount; n++) await post(world, peer.token, channel, `${peerHistory}-${String(n)}`);
+  await expect(log.getByText(`${peerHistory}-${String(historyCount)}`, { exact: true })).toBeVisible();
+
   await page.unroute(posts);
-  await pending.getByRole('button', { name: 'Retry' }).click();
-  await expect(messages(page).getByRole('listitem').filter({ hasText: first }).filter({ hasText: 'Sent' })).toHaveCount(1);
+  const retry = firstRow.getByRole('button', { name: 'Retry', exact: true });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(firstRow).toHaveCount(1);
+  await expect(firstRow.getByText('Sent', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Enlarge uncertain.png' })).toBeVisible();
   expect((await history(world, author.token, channel)).filter((message) => message.body === first)).toHaveLength(1);
   await expect.poll(() => uploads).toBe(1);
@@ -382,7 +392,9 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'uncertain-after.png' });
   await composer.fill(second);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(messages(page).getByRole('listitem').filter({ hasText: second }).filter({ hasText: 'Sent' })).toHaveCount(1);
+  const secondRow = rows.filter({ has: page.getByText(second, { exact: true }) });
+  await expect(secondRow).toHaveCount(1);
+  await expect(secondRow.getByText('Sent', { exact: true })).toBeVisible();
   await page.unroute(posts);
   expect(answered).toBe(1);
   expect((await history(world, author.token, channel)).filter((message) => message.body === second)).toHaveLength(1);

@@ -28,7 +28,7 @@ The rows are the "agent marks (KA1–KA4)" step of `go run ./e2e/voice` (`e2e/vo
 
 - §5.2's marking works as designed. conchd writes the name and attributes, and the participant can't change them. conchd's permission-only `UpdateParticipant` leaves them alone, and LiveKit's refreshed tokens carry them, so a reconnect keeps them.
 - One connection per identity holds (KA3). LiveKit closes the replaced connection itself, with `DUPLICATE_IDENTITY`.
-- The revocation window §5.2 assumed, "about ten minutes", is exactly 600 s from each refreshed token's issue. Every `UpdateParticipant` restarts that window by sending a new token. Rotation ends it: an old token names a room that no longer exists.
+- The revocation window §5.2 assumed, "about ten minutes", is exactly 600 s from each refreshed token's issue. Every `UpdateParticipant` restarts that window by sending a new token. Rotation ends it: an old token names a room that no longer exists. Measured later: a join at the very moment of the deletion can bring that room back ([voice-late-join.md](../voice-late-join.md)).
 
 ### Not measured here
 

@@ -44,10 +44,13 @@ import (
 // name (--server-name, issue #798). setup gives an existing operator
 // whose setup is incomplete (one made by bootstrap-operator, say) a setup
 // token and revokes nothing, so their script credentials keep working.
-// recover is for an operator who lost a password or an authenticator: it
-// revokes every credential of theirs, removes the second factor, ends every
-// pending sign-in, link and proof of theirs, and audits operator_recovered,
-// then makes the token. A running server notices the revocations at once on
+// recover is for an operator who lost a password or an authenticator, or
+// whose account someone else may be in: it revokes every credential of
+// theirs, removes the password and the second factor, ends every pending
+// sign-in, link and proof of theirs, and audits operator_recovered, then
+// makes the token, which is the only way back in, on every server mode
+// (issue #3175). A token that expired unused is no lock-out: recover again,
+// or setup, prints another. A running server notices the revocations at once on
 // REST and within its re-check interval on open sockets.
 
 func operatorUsage(w io.Writer) {
@@ -389,7 +392,8 @@ func runOperatorSetup(cmd string, args []string, stdout, stderr io.Writer) error
 		return fmt.Errorf("%s: %w", label, err)
 	}
 	if cmd == "recover" {
-		_, _ = fmt.Fprintf(stderr, "operator %q (principal %d) recovered: %d credential(s) revoked, the authenticator and %d passkey(s) removed, every pending sign-in and link ended\n", p.Name, id, revoked, passkeys)
+		_, _ = fmt.Fprintf(stderr, "operator %q (principal %d) recovered: %d credential(s) revoked, the password, the authenticator and %d passkey(s) removed, every pending sign-in and link ended\n", p.Name, id, revoked, passkeys)
+		_, _ = fmt.Fprint(stderr, "The old password no longer signs in, whatever CONCHD_OPERATOR_TOTP says: the setup token is the only way back in. If it expires unused, run this command again for another.\n")
 	}
 	printSetupToken(stdout, stderr, p.Name, token, origin)
 	if cmd == "setup" {

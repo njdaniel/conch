@@ -644,7 +644,11 @@ func (s *Server) handlePutJoinSettings(w http.ResponseWriter, r *http.Request) {
 	var refused *store.JoinSettingsError
 	var denied *store.PermissionError
 	var lacking *store.DeciderLacksManageMembersError
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// A temporary room is no approval channel (issue #3234).
+		writeTemporaryRoomError(w, room)
 	case errors.As(err, &lacking):
 		// The link-request channel (issue #2949) has a decider who could not
 		// make the link themselves: the #2307 check. The names are shown to

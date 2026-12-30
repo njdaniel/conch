@@ -124,6 +124,9 @@ var (
 	// refuseAgentsChannelAdmin: the channel-manager routes administer a
 	// channel, which an agent never does but through the door.
 	refuseAgentsChannelAdmin = agentsRefused(denyAgentOnHumanRoute, "agents cannot administer channels")
+	// refuseAgentsTemporaryRooms: an agent never owns a temporary room (03
+	// §6.8, issue #3234).
+	refuseAgentsTemporaryRooms = agentsRefused(denyAgentOnHumanRoute, "agents cannot make temporary rooms")
 	// Channel creation (issue #981), the channel directory, self-join and
 	// leave (issue #982) and the member directory (issue #983) refused every
 	// agent until the member-like grants of issue #3152: those routes are

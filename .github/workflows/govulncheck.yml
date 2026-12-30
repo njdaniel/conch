@@ -1,0 +1,52 @@
+name: Go vulnerability scan
+
+on:
+  pull_request:
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**.go'
+      - '.github/workflows/govulncheck.yml'
+      - 'ci/govulncheck-accepted.txt'
+      - 'scripts/govulncheck*.sh'
+      - 'scripts/testdata/govulncheck/**'
+  schedule:
+    - cron: '37 11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    # GitHub sends scheduled failure notifications to the schedule's owner.
+    if: github.event_name != 'schedule' || (github.repository == 'njdaniel/conch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test the scan and acceptance policy
+        # The merge helper also waits on non-required checks. Keep PR runs advisory.
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: bash scripts/govulncheck-test.sh
+      - name: Scan Go code
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        run: |
+          status=0
+          bash scripts/govulncheck.sh | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          if [[ $status == 2 && $GITHUB_EVENT_NAME == pull_request ]]; then
+            echo '::warning::The Go vulnerability database is unavailable. The scan did not complete.'
+            exit 0
+          fi
+          exit "$status"

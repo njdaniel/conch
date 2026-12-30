@@ -302,6 +302,9 @@ func prepareManifestWriteTx(ctx context.Context, tx execer, actor string, princi
 	// every decider there must hold manage_members (G06): refused here,
 	// under the write lock, with their names.
 	if req.Admin != nil {
+		if err := refuseRoomApprovalChannelTx(ctx, tx, req.Admin.ApprovalChannelID); err != nil {
+			return nil, err
+		}
 		if err := decidersHoldManageMembersTx(ctx, tx, req.Admin.ApprovalChannelID); err != nil {
 			return nil, err
 		}

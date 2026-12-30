@@ -354,7 +354,7 @@ func (s *Store) DeletePushRegistration(ctx context.Context, credentialID int64, 
 // each of its active registrations, in one statement. It resets the stale
 // clock (design §5.8).
 func (s *Store) TouchPushFetch(ctx context.Context, credentialID int64, now time.Time) error {
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.execWrite(ctx,
 		"UPDATE push_registrations SET last_fetch_at = ? WHERE credential_id = ? AND state = 'active'",
 		now.UnixMilli(), credentialID); err != nil {
 		return fmt.Errorf("store: record push fetch of credential %d: %w", credentialID, err)
@@ -386,7 +386,7 @@ func (s *Store) PushRegistrationLive(ctx context.Context, id string, now time.Ti
 // (last_wake_at). It writes nothing for a registration that has ended, and
 // that is not an error.
 func (s *Store) MarkPushWake(ctx context.Context, id string, now time.Time) error {
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.execWrite(ctx,
 		"UPDATE push_registrations SET last_wake_at = ? WHERE id = ? AND state = 'active'",
 		now.UnixMilli(), id); err != nil {
 		return fmt.Errorf("store: record push wake: %w", err)

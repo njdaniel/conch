@@ -64,7 +64,7 @@ func TestVoicePresenceShowsCamera(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doc := schema.VoicePresenceV2{Schema: schema.VoicePresenceSchemaV2, ChannelID: 1, Configured: true, Available: true, Rooms: tt.rooms}
 			var out strings.Builder
-			if err := writeVoicePresence(&out, "general", doc, nil); err != nil {
+			if err := writeVoicePresence(&out, "general", doc, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if out.String() != tt.want {
