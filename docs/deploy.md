@@ -357,7 +357,8 @@ protected credential storage, an operator can select **Keep me signed in on
 this computer** at sign-in. The operator's checkbox starts unchecked. The
 operator must have an enrolled authenticator to keep a sign-in. The
 saved sign-in expires after 14 days without use or 30 days after issuance,
-whichever comes first. Reopening the app restores the session. Sensitive
+whichever comes first. Its use is noted at most once an hour, so it can
+expire up to an hour before the 14 days are over. Reopening the app restores the session. Sensitive
 actions still require a recent password and, when enrolled, authenticator
 code. To end a saved session, go to **Settings → Your sign-ins** and end the
 entry labelled **Kept on** followed by the device name.
@@ -367,7 +368,8 @@ environment file and restart `conchd`. It revokes any kept operator sign-ins
 at startup. Moving from `optional` to `required` also revokes them; moving
 from `required` to `optional` does not. The same
 switch covers a sign-in kept by the Android app, which expires after 7 days
-without use or 14 days after issuance.
+without use (up to an hour earlier, for the same reason) or 14 days after
+issuance.
 
 ### An AI administrator, from the host
 
@@ -488,6 +490,8 @@ systemctl restart caddy
 systemctl enable --now conchd@alpha
 curl -fsS https://alpha.your.domain/healthz     # {"status":"ok","version":"v0.1.0","db":"ok"}
 ```
+
+Only one `conchd serve` may use a data directory. A second one waits 20 seconds for the first to stop, then exits with `another conchd is using the data directory`: stop the other one, or give this one its own `--data`. The `conchd.lock` file it leaves there is harmless; don't delete it while a server runs.
 
 Also put a **DigitalOcean Cloud Firewall** on the droplet with the same inbound rules, and SSH only from the addresses you administer from. It filters before traffic reaches the droplet, and it still holds if `ufw` is disabled or flushed by mistake.
 

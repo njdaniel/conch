@@ -107,6 +107,7 @@ cleanup() {
             echo "--- ${log##*/} ---" >&2
             tail -n 60 "$log" >&2 || true
         done
+        if [[ $stage == 'start WirePlumber and PipeWire-Pulse' ]]; then pulse_state >&2 || true; fi
     fi
     mapfile -t active < <(jobs -p)
     if ((${#active[@]})); then
@@ -120,6 +121,22 @@ cleanup() {
         if ((${#active[@]})); then kill -KILL "${active[@]}" 2>/dev/null || true; fi
     fi
     exit "$status"
+}
+# Who owns the Pulse directory, and which processes use this private runtime
+# directory. Other sessions' processes are never listed.
+pulse_state() {
+    local environment pid pids=()
+    echo '--- pulse directory ---'
+    ls -ld -- "$XDG_RUNTIME_DIR/pulse" || true
+    echo '--- session processes ---'
+    for environment in /proc/[0-9]*/environ; do
+        if grep -qzFx "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "$environment" 2>/dev/null; then
+            pid=${environment#/proc/}
+            pids+=("${pid%/environ}")
+        fi
+    done
+    local IFS=,
+    ps -o pid,ppid,user,stat,args -p "${pids[*]}" || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -162,6 +179,9 @@ export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
 # Keep the virtual graph separate from any host session, even on a local run.
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR PULSE_SERVER PULSE_RUNTIME_PATH CONCH_SMOKE_HEADLESS
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME"
+# pipewire-pulse checks for this directory and then creates it, and fails if it
+# appeared in between. pactl (libpulse) creates it too, so make it before either.
+mkdir -m 700 "$XDG_RUNTIME_DIR/pulse"
 # Chromium 146+ uses the isolated XDG data directory for a new NSS DB. If
 # there is a legacy ~/.pki/nssdb, Chromium uses it; local users can import
 # their loopback CA into that existing store separately.

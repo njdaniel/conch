@@ -640,6 +640,32 @@ export const listChannelBansResponseV1 = object<ListChannelBansResponseV1>({
   bans: array(channelBanV1),
 });
 
+// schema.ChannelVoiceMuteV1
+export interface ChannelVoiceMuteV1 {
+  principal_id: number;
+  name: string;
+  created_by?: number;
+  created_at: string;
+}
+
+export const channelVoiceMuteV1 = object<ChannelVoiceMuteV1>({
+  principal_id: int,
+  name: str,
+  created_by: optional(int),
+  created_at: timestamp,
+});
+
+// schema.ListChannelVoiceMutesResponseV1
+export interface ListChannelVoiceMutesResponseV1 {
+  mutes: ChannelVoiceMuteV1[];
+  next_after?: number;
+}
+
+export const listChannelVoiceMutesResponseV1 = object<ListChannelVoiceMutesResponseV1>({
+  mutes: array(channelVoiceMuteV1),
+  next_after: optional(int),
+});
+
 // schema.Payload
 export interface Payload {
   schema: string;
@@ -1722,6 +1748,7 @@ export interface VoiceParticipantV3 {
   camera?: boolean;
   muted?: boolean;
   deafened?: boolean;
+  server_muted?: boolean;
 }
 
 export const voiceParticipantV3 = object<VoiceParticipantV3>({
@@ -1736,6 +1763,7 @@ export const voiceParticipantV3 = object<VoiceParticipantV3>({
   camera: optional(bool),
   muted: optional(bool),
   deafened: optional(bool),
+  server_muted: optional(bool),
 });
 
 // schema.VoicePresenceRoomV3

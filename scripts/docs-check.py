@@ -16,7 +16,8 @@ from urllib.parse import unquote, urlsplit
 VERSION = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 RELEASE_HEADING = re.compile(rf"^## \[v?({VERSION})\]", re.M)
 TAG = rf"(?<![\w.-])v({VERSION})(?![\w-]|\.\w)"
-SHORT_ALPHA = r"(?<![\w.-])(alpha\.\d+)(?![\w-]|\.\w)"
+# alpha.N, or alpha.N.M for a hotfix.
+SHORT_ALPHA = r"(?<![\w.-])(alpha\.\d+(?:\.\d+)?)(?![\w-]|\.\w)"
 FRESH = (
     r"\b(?:(?:latest|current|newest|currently released)\s+"
     r"(?:(?:Conch(?:'s)?|published|available|stable|released|alpha)\s+){0,3}"
