@@ -223,8 +223,8 @@ describe('Voice options', () => {
     await reply(saved([77, 35]));
     options();
     fireEvent.click(screen.getByRole('button', { name: 'Mute Ada for you' }));
-    await reply(saved([77, 35]));
-    expect(api.writeVoicePreferences).toHaveBeenCalledWith({ volumes: [{ principal_id: 77, volume_percent: 35 }, { principal_id: 2, volume_percent: 0 }] });
+    await reply({ ok: true, value: { volumes: [{ principal_id: 77, volume_percent: 35 }] }, tag: '"read"' });
+    expect(api.writeVoicePreferences).toHaveBeenCalledWith({ volumes: [{ principal_id: 77, volume_percent: 35 }, { principal_id: 2, volume_percent: 0 }] }, '"read"');
   });
 
   it('say that a guest’s hold on this page only', async () => {

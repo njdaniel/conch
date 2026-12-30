@@ -5,11 +5,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { ApiResult } from '../api';
 import { voicePreferencesV1, type VoicePreferencesV1, type VoiceVolumeV1 } from '../schema/generated';
 import { FakeClock } from './fakes';
-import { freshFor, PersonVolumes, quickSaves, readyWait, restDelay, saveSpacing, unreadWords } from './volumes';
+import { conflictRetries, freshFor, PersonVolumes, quickSaves, readyWait, restDelay, saveSpacing, staleAfter, unreadWords } from './volumes';
 
 type Refusal = Extract<ApiResult<never>, { readonly ok: false }>;
 const offline: Refusal = { ok: false, failure: 'network' };
 const notOwn: Refusal = { ok: false, failure: 'invalid', status: 403, code: 'own_sign_in_required' };
+
+const changed: Refusal = { ok: false, failure: 'invalid', status: 412, code: 'conflict' };
 
 const alice = 3;
 const bob = 5;
@@ -17,7 +19,10 @@ const carol = 8;
 const me = 7;
 
 // The account's document on the server, which normalises what it is given and
-// answers what it holds. gate, while set, holds every answer.
+// answers what it holds, with a tag, and refuses a write that names another
+// document than the stored one. An older server (tagged false) does neither.
+// gate, while set, holds every answer; elsewhere is another device that writes
+// just before each write arrives.
 class Server {
   document: VoiceVolumeV1[] = [];
   reads = 0;
@@ -25,15 +30,25 @@ class Server {
   refuseRead: Refusal | null = null;
   refuseWrite: Refusal | null = null;
   gate: Promise<void> | null = null;
+  tagged = true;
+  tags: (string | undefined)[] = [];
+  elsewhere: (() => void) | null = null;
+  private tag = () => JSON.stringify(this.document);
   read = async (): Promise<ApiResult<VoicePreferencesV1>> => {
     this.reads++;
-    const answer: ApiResult<VoicePreferencesV1> = this.refuseRead ?? { ok: true, value: { volumes: [...this.document] } };
+    const answer: ApiResult<VoicePreferencesV1> = this.refuseRead ?? { ok: true, value: { volumes: [...this.document] }, ...(this.tagged ? { tag: this.tag() } : {}) };
     await this.gate;
     return answer;
   };
-  write = async (preferences: VoicePreferencesV1): Promise<ApiResult<VoicePreferencesV1>> => {
+  write = async (preferences: VoicePreferencesV1, tag?: string): Promise<ApiResult<VoicePreferencesV1>> => {
     expect(voicePreferencesV1(preferences)).toEqual([]);
     this.writes.push(preferences);
+    this.tags.push(tag);
+    this.elsewhere?.();
+    if (tag !== undefined && tag !== this.tag()) {
+      await this.gate;
+      return changed;
+    }
     if (this.refuseWrite === null) this.document = preferences.volumes.filter((v) => v.volume_percent !== 100).sort((a, b) => a.principal_id - b.principal_id);
     const answer: ApiResult<VoicePreferencesV1> = this.refuseWrite ?? { ok: true, value: { volumes: [...this.document] } };
     await this.gate;
@@ -51,8 +66,24 @@ let server: Server;
 // A page: what it plays is the last map it was told.
 function page(from: Server = server) {
   let plays: ReadonlyMap<number, number> = new Map();
-  const volumes = new PersonVolumes({ clock, now: () => clock.now, read: () => from.read(), write: (p) => from.write(p), apply: (all) => { plays = all; } });
-  return { volumes, of: (id: number) => plays.get(id) ?? 1, plays: () => plays };
+  const shown = new Set<() => void>();
+  const volumes = new PersonVolumes({
+    clock,
+    now: () => clock.now,
+    read: () => from.read(),
+    write: (p, tag) => from.write(p, tag),
+    onShown: (callback) => {
+      shown.add(callback);
+      return () => { shown.delete(callback); };
+    },
+    apply: (all) => { plays = all; },
+  });
+  // show is the page coming into view again.
+  const show = async () => {
+    for (const callback of [...shown]) callback();
+    await settle();
+  };
+  return { volumes, show, watching: () => shown.size, of: (id: number) => plays.get(id) ?? 1, plays: () => plays };
 }
 
 async function signedIn(from: Server = server) {
@@ -271,10 +302,89 @@ describe('two devices', () => {
     expect(a.of(bob)).toBe(0);
   });
 
-  // The documented limit: nothing tells the server which document a write
+  // Both read before either writes.
+  it('that write within the same moment keep both changes', async () => {
+    server.document = [entry(carol, 35)];
+    const a = await signedIn();
+    const b = await signedIn();
+    let open: () => void = () => undefined;
+    server.gate = new Promise((resolve) => { open = resolve; });
+    a.volumes.setMuted(alice, true);
+    b.volumes.setMuted(bob, true);
+    b.volumes.setVolume(carol, 1);
+    await settle();
+    server.gate = null;
+    open();
+    await settle();
+    // Whoever was refused read again, and changed only who was set on it.
+    expect(server.document).toEqual([entry(alice, 0), entry(bob, 0)]);
+    expect(server.writes).toHaveLength(3);
+    clock.now += freshFor;
+    await Promise.all([a.volumes.ready(), b.volumes.ready()]);
+    for (const p of [a, b]) {
+      expect([p.of(alice), p.of(bob), p.of(carol)]).toEqual([0, 0, 1]);
+      expect(p.volumes.note()).toBeNull();
+    }
+  });
+
+  it('that set the same person keep the later setting', async () => {
+    const a = await signedIn();
+    server.elsewhere = () => {
+      server.elsewhere = null;
+      server.document = [entry(alice, 20), entry(bob, 0)];
+    };
+    a.volumes.setMuted(alice, true);
+    await settle();
+    expect(server.document).toEqual([entry(alice, 0), entry(bob, 0)]);
+    expect(a.of(bob)).toBe(0);
+  });
+
+  it('a change made while a refused save starts over is saved with it', async () => {
+    const a = await signedIn();
+    server.elsewhere = () => {
+      server.elsewhere = null;
+      server.document = [entry(bob, 0)];
+      a.volumes.setMuted(carol, true);
+    };
+    a.volumes.setMuted(alice, true);
+    await settle();
+    expect(server.document).toEqual([entry(alice, 0), entry(bob, 0), entry(carol, 0)]);
+    await pass(saveSpacing);
+    expect(server.writes).toHaveLength(2);
+  });
+
+  it('a save is retried three times and no more, four writes in all, says that it is not saved, and tries again later', async () => {
+    const a = await signedIn();
+    let other = 0;
+    server.elsewhere = () => { server.document = [entry(bob, ++other)]; };
+    a.volumes.setMuted(alice, true);
+    await settle();
+    expect(server.writes).toHaveLength(1 + conflictRetries);
+    expect(a.of(alice)).toBe(0);
+    expect(a.volumes.note()).toMatch(/^Not saved yet/);
+    server.elsewhere = null;
+    await pass(5_000);
+    expect(server.document).toEqual([entry(alice, 0), entry(bob, other)]);
+    expect(a.volumes.note()).toBeNull();
+  });
+
+  it('signing out ends a save that would start over', async () => {
+    const a = await signedIn();
+    server.elsewhere = () => {
+      server.document = [entry(bob, 0)];
+      a.volumes.use(null, 'guest');
+    };
+    a.volumes.setMuted(alice, true);
+    await settle();
+    expect(server.writes).toHaveLength(1);
+    expect(server.document).toEqual([entry(bob, 0)]);
+  });
+
+  // An older server gives no tag, and nothing tells it which document a write
   // began from. What is lost is one device's one change; what a page shows is
   // still what it plays.
-  it('that write within the same moment lose the earlier write’s change, and no page shows a mute it does not play', async () => {
+  it('at an older server, that write within the same moment lose the earlier write’s change, and no page shows a mute it does not play', async () => {
+    server.tagged = false;
     const a = await signedIn();
     const b = await signedIn();
     let open: () => void = () => undefined;
@@ -287,10 +397,62 @@ describe('two devices', () => {
     await settle();
     expect(server.document).toHaveLength(1);
     expect(server.document).toEqual([entry(bob, 0)]);
+    expect(server.tags).toEqual([undefined, undefined]);
     expect(a.of(alice)).toBe(0);
     clock.now += freshFor;
     await a.volumes.ready();
     expect(a.of(alice)).toBe(1);
+  });
+});
+
+describe('a page shown again', () => {
+  it('reads what another device changed, once the last read is a minute old', async () => {
+    const p = await signedIn();
+    server.document = [entry(alice, 0)];
+    clock.now += staleAfter - 1;
+    await p.show();
+    expect(p.of(alice)).toBe(1);
+    clock.now += 1;
+    await p.show();
+    expect(p.of(alice)).toBe(0);
+    expect(server.reads).toBe(2);
+    await p.show();
+    expect(server.reads).toBe(2);
+  });
+
+  it('reads nothing by itself while a slider is dragged or its save is due, and moves nothing that was set here', async () => {
+    const p = await signedIn();
+    clock.now += staleAfter;
+    p.volumes.setVolume(alice, 0.4);
+    server.document = [entry(alice, 90), entry(bob, 0)];
+    await p.show();
+    expect(server.reads).toBe(1);
+    expect(p.of(alice)).toBe(0.4);
+    await pass(restDelay);
+    expect(server.document).toEqual([entry(alice, 40), entry(bob, 0)]);
+    expect(p.of(bob)).toBe(0);
+  });
+
+  it('does not ask sooner than a failed read waits for', async () => {
+    server.refuseRead = { ok: false, failure: 'invalid', status: 429, code: 'rate_limited', retryAfter: 90 };
+    const p = await signedIn();
+    clock.now += staleAfter;
+    await p.show();
+    expect(server.reads).toBe(1);
+  });
+
+  it('asks for nothing where nothing is kept, and not after signing out', async () => {
+    const p = page();
+    p.volumes.use(me, 'guest');
+    expect(p.watching()).toBe(0);
+    p.volumes.use(me, 'own_sign_in');
+    expect(p.watching()).toBe(0);
+    p.volumes.use(me, 'server');
+    p.volumes.use(11, 'server');
+    expect(p.watching()).toBe(1);
+    p.volumes.use(null, 'guest');
+    expect(p.watching()).toBe(0);
+    await settle();
   });
 });
 

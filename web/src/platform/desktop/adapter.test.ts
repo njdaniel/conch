@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_UNAVAILABLE, DESKTOP_UPLOAD_MAX_BYTES } from '../../appLimit';
 import { AVATAR_MEDIA_TYPE, errorV0, loginResponseV1, MAX_AVATAR_UPLOAD_BYTES, passwordUpdatedResponseV1, whoAmIResponseV1 } from '../../schema/generated';
-import { call, previewCall, queryOf } from '../operations';
+import { call, ifMatchCall, previewCall, queryOf } from '../operations';
 import type { BridgeReply, BridgeRequest, ConchDesktopBridge, ReplaceCredentialRequest, SignInOutcome } from './bridge';
 import { credentials, isSessionToken, STAND_IN } from './credentials';
 import { http } from './http';
@@ -551,6 +551,27 @@ describe('the desktop credential store', () => {
     credentials.writePreference('k', 'v');
     expect(credentials.readPreference('k')).toBe('v');
     expect(window.localStorage.getItem('k')).toBeNull();
+  });
+});
+
+describe('A document’s tag through the desktop transport (issue #3581)', () => {
+  const tag = `"${'a'.repeat(64)}"`;
+
+  it('is the answer’s ETag, and a write’s ifMatch for main', async () => {
+    const request = vi.fn<(r: BridgeRequest) => Promise<BridgeReply>>(() => Promise.resolve({ kind: 'reply', status: 200, body: { volumes: [] }, etag: tag }));
+    install(fakeBridge({ request }));
+    expect((await http.get(call('getVoicePreferences'), STAND_IN)).headers.get('ETag')).toBe(tag);
+    await http.send(ifMatchCall('putVoicePreferences', tag), STAND_IN, { body: { volumes: [] }, keepalive: false });
+    await http.send(ifMatchCall('putVoicePreferences', undefined), STAND_IN, { body: { volumes: [] }, keepalive: false });
+    expect(request.mock.calls.map(([r]) => r.ifMatch)).toEqual([undefined, tag, undefined]);
+    expect(request.mock.calls[2]?.[0]).not.toHaveProperty('ifMatch');
+  });
+
+  it('is never handed to main for another operation', async () => {
+    const request = vi.fn<(r: BridgeRequest) => Promise<BridgeReply>>(() => Promise.resolve({ kind: 'reply', status: 200, body: {} }));
+    install(fakeBridge({ request }));
+    await expect(http.send({ ...call('putNotificationPreferences'), ifMatch: tag }, STAND_IN, { body: {}, keepalive: false })).rejects.toBeInstanceOf(TypeError);
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

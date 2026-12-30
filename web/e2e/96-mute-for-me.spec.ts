@@ -10,6 +10,9 @@
 // the words are the same in the row's menu, on the tile and in Voice options,
 // and fit a phone, at twice the text size too.
 //
+// And that two pages of bob's that mute different people at the same moment
+// lose neither mute (issue #3581).
+//
 // The three made their own sign-ins (a member link), as people do: the voice
 // world's own members hold credentials the operator made, whose settings
 // conchd does not keep (own_sign_in_required). One test is of that.
@@ -203,6 +206,82 @@ test.describe('Mute for me', () => {
       await expect.poll(() => saved(bob), { timeout: 10_000 }).toEqual([{ principal_id: alice.id, volume_percent: 35 }]);
 
       for (const p of open) await expectClean(vw, p);
+    } finally {
+      for (const p of open) await leave(p);
+    }
+  });
+
+  // Both pages have read the settings before either writes: their writes are held
+  // until both are on the way, so one of them is made from an outdated document
+  // every time.
+  test('two pages of one account that mute different people at the same moment keep both mutes, on both', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const [alice, bob, carol] = await people('alice', 'bob', 'carol');
+    if (alice === undefined || bob === undefined || carol === undefined) throw new Error('three people were made');
+    const open: Someone[] = [];
+    const add = (p: Someone) => {
+      open.push(p);
+      return p;
+    };
+    // The page's clock, which later moves on without a wait.
+    const shifted: EnterOptions = {
+      before: async (page) => {
+        await page.addInitScript(() => {
+          const now = Date.now;
+          Date.now = () => now.call(Date) + ((window as { __later?: number }).__later ?? 0);
+        });
+      },
+    };
+    try {
+      add(await come(browser, alice, { mode: 'unchosen' }));
+      add(await come(browser, carol, { mode: 'unchosen' }));
+      const first = add(await come(browser, bob, shifted));
+      // The other page watches beside bob's voice, as another device of his does.
+      const second = add(await enter(browser, vw, bob, shifted));
+      await voice(second.page).getByRole('button', { name: 'Watch only' }).click({ timeout: 30_000 });
+
+      const writes: Page[] = [];
+      const answers: number[] = [];
+      let release: () => void = () => undefined;
+      const both = new Promise<void>((resolve) => { release = resolve; });
+      for (const { page } of [first, second]) {
+        await page.route('**/v1/voice/preferences', async (route) => {
+          if (route.request().method() === 'PUT' && !writes.includes(page)) {
+            writes.push(page);
+            if (writes.length === 2) release();
+            await both;
+          }
+          await route.continue();
+        });
+        page.on('response', (r) => {
+          if (r.request().method() === 'PUT' && r.url().endsWith('/v1/voice/preferences')) answers.push(r.status());
+        });
+      }
+      const row = (p: Someone, of: Member) => occupantRow(inVoiceList(p.page, vw.channel), of.name);
+      const mute = async (p: Someone, of: Member) => {
+        await row(p, of).click();
+        await p.page.getByRole('group', { name: `${of.name} in voice` }).getByRole('button', { name: `Mute ${of.name} for you`, exact: true }).click();
+        await expect(row(p, of)).toHaveAccessibleName(/muted by you$/);
+      };
+      await mute(first, alice);
+      await mute(second, carol);
+
+      await expect.poll(() => saved(bob), { message: 'both mutes are saved', timeout: 10_000 }).toEqual([
+        { principal_id: alice.id, volume_percent: 0 },
+        { principal_id: carol.id, volume_percent: 0 },
+      ]);
+      expect(answers.sort(), 'one page was refused, read again and wrote again').toEqual([200, 200, 412]);
+
+      // Each page, shown again a minute later, has the other's mute as well.
+      for (const p of [first, second]) {
+        await p.page.evaluate(() => {
+          (window as { __later?: number }).__later = 61_000;
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        for (const of of [alice, carol]) await expect(row(p, of)).toHaveAccessibleName(/muted by you$/);
+        await expect(p.page.getByText(/^Not saved/)).toHaveCount(0);
+        await expectClean(vw, p);
+      }
     } finally {
       for (const p of open) await leave(p);
     }
