@@ -147,6 +147,7 @@ import {
   putNotificationPreferencesRequestV1,
   listPendingNotificationsResponseV2,
   listBlocksResponseV1,
+  voicePreferencesV1,
   channelNotificationsV1,
   listChannelNotificationsResponseV1,
   patchChannelNotificationsRequestV1,
@@ -643,6 +644,9 @@ export const operations = {
   voiceTransmit: op('POST', '/v1/channels/{channel}/voice/transmit', 'bearer', { request: check(voiceTransmitReportV1) }),
   // A dedicated operation sends controls for one media connection.
   voicePresenceState: op('PUT', '/v1/channels/{channel}/voice/presence-state', 'bearer', { request: check(voicePresenceStateV1) }),
+  // The signed-in person's own volumes and mutes (issue #3575).
+  getVoicePreferences: op('GET', '/v1/voice/preferences', 'bearer', { response: reply(voicePreferencesV1) }),
+  putVoicePreferences: op('PUT', '/v1/voice/preferences', 'bearer', { request: check(voicePreferencesV1), response: reply(voicePreferencesV1) }),
   voiceOccupancy: op('GET', '/v1/voice/occupancy', 'bearer', { response: reply(voiceOccupancyV1) }),
   claimShare: op('POST', '/v1/channels/{channel}/voice/share', 'bearer', { request: check(voiceShareRequestV2), response: shareReply }),
   stopShare: op('DELETE', '/v1/channels/{channel}/voice/share', 'bearer'),

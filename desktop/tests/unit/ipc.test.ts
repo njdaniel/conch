@@ -1064,6 +1064,7 @@ describe('the voice family (issue #1374)', () => {
     await f.ipc.invoke(f.event(), 'voiceJoin', [join]);
     await f.ipc.invoke(f.event(), 'voiceLeave', []);
     await f.ipc.invoke(f.event(), 'voiceRetry', []);
+    await f.ipc.invoke(f.event(), 'voiceRejoin', [2]);
     await f.ipc.invoke(f.event(), 'voiceSetMute', [true]);
     await f.ipc.invoke(f.event(), 'voiceSetDeafen', [false]);
     await f.ipc.invoke(f.event(), 'voiceSetDevices', [{ output: 'Speakers' }]);
@@ -1084,6 +1085,7 @@ describe('the voice family (issue #1374)', () => {
       ['companion.end', ['leave']],
       ['voice.leave', []],
       ['voice.retry', []],
+      ['voice.rejoin', [2, expect.any(Function), expect.any(Function)]],
       ['voice.setMute', [true]],
       ['voice.setDeafen', [false]],
       ['voice.setDevices', [{ output: 'Speakers' }]],
@@ -1110,6 +1112,10 @@ describe('the voice family (issue #1374)', () => {
     ['voiceState', [1]],
     ['voiceLeave', ['x']],
     ['voiceRetry', [{}]],
+    ['voiceRejoin', []],
+    ['voiceRejoin', [-1]],
+    ['voiceRejoin', [1.5]],
+    ['voiceRejoin', ['2']],
     ['voiceJoin', []],
     ['voiceJoin', ['general']],
     ['voiceJoin', [null]],
@@ -1237,6 +1243,7 @@ describe('the voice family (issue #1374)', () => {
   it.each([
     ['voiceJoin', [{ channel: 'general', muted: false, deafened: false }]],
     ['voiceRetry', []],
+    ['voiceRejoin', [2]],
     ['voiceSetTalkMode', ['open']],
     ['voiceSetTalkMode', ['open', true]],
     ['voiceSaveDevice', [{ key: 'audio.talk_mode', value: 'open' }]],
@@ -1325,7 +1332,7 @@ describe('the voice family (issue #1374)', () => {
     f.input.recent = true;
     const event = make(f);
     const calls: [string, unknown[]][] = [
-      ['voiceState', []], ['voiceJoin', [join]], ['voiceLeave', []], ['voiceRetry', []], ['voiceSetMute', [true]],
+      ['voiceState', []], ['voiceJoin', [join]], ['voiceLeave', []], ['voiceRetry', []], ['voiceRejoin', [2]], ['voiceSetMute', [true]],
       ['voiceSetDeafen', [true]], ['voiceSetDevices', [{ input: 'Mic' }]], ['voiceSetTalkMode', ['open']],
       ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
       ['voiceKeyDevices', []], ['voiceSaveTalkBinding', [{ deviceId: 'abc', code: 275 }]],
@@ -1355,6 +1362,7 @@ describe('the voice family (issue #1374)', () => {
     ['voiceJoin', [join], 20],
     ['voiceLeave', [], 60],
     ['voiceRetry', [], 20],
+    ['voiceRejoin', [2], 20],
     ['voiceSetMute', [true], 120],
     ['voiceSetDeafen', [true], 120],
     ['voiceSetDevices', [{ input: 'Mic' }], 30],

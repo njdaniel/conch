@@ -4,6 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { sounds } from './sounds';
 
 const origin = 'http://127.0.0.1:8080';
 const secret = 'conch_secret_token_value';
@@ -145,6 +146,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('message frames and notifications', () => {
@@ -173,6 +175,38 @@ describe('message frames and notifications', () => {
     const send = await openEvents();
     send(message(2), message(3));
     expect(await screen.findByText('Notifications (2)')).toBeDefined();
+  });
+
+  it('plays a sound while Search covers a focused channel and stays quiet while its feed is shown', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const play = vi.spyOn(sounds, 'play').mockImplementation(() => undefined);
+    const send = await openEvents();
+    const log = screen.getByRole('log', { name: 'Messages' });
+    Object.defineProperties(log, { scrollHeight: { value: 1000 }, clientHeight: { value: 300 } });
+    log.scrollTop = 300;
+    fireEvent.scroll(log);
+
+    send(message(2));
+    expect(await screen.findByText('Notifications (1)')).toBeDefined();
+    expect(play.mock.calls).toEqual([]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      await Promise.resolve();
+    });
+    send(message(3), message(3));
+    expect(play.mock.calls).toEqual([['message']]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close search' }));
+      await Promise.resolve();
+    });
+    log.scrollTop = 700;
+    fireEvent.scroll(log);
+    send(message(4));
+    expect(await screen.findByText('Notifications (3)')).toBeDefined();
+    expect(play.mock.calls).toEqual([['message']]);
   });
 
   // Issue #3105: a synchronous render per frame counts as nested in the last
