@@ -86,12 +86,12 @@ func TestManifestGoldenResponseVoice(t *testing.T) {
 // makes it, an agent whose manifest holds voice.join, and voice_listen and
 // voice_talk on the channel it is a member of, is refused on every voice
 // route with agents_no_voice, as an ungranted agent is. Agents get in when
-// #3243 (taking out of voice an agent that lost it), #3244 (LiveKit marks)
-// and #3245 (the clients' marks) have landed and agentVoiceReady goes, and
-// only then does this test change.
+// #3244 (LiveKit marks), #3245 (the clients' marks) and #3573 (a lost share or
+// camera right) have landed and agentVoiceReady goes, and only then does this
+// test change.
 func TestAgentVoiceIsStopped(t *testing.T) {
 	if agentVoiceReady {
-		t.Fatal("agentVoiceReady is true: #3243, #3244 and #3245 must have landed first")
+		t.Fatal("agentVoiceReady is true: #3244, #3245 and #3573 must have landed first")
 	}
 	patterns := voiceRoutesForAgents(t)
 	f := newAuthFixture(t, AuthRequired)

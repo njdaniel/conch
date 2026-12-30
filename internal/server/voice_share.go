@@ -927,7 +927,7 @@ func (p *voicePoller) sharesWithheld(ctx context.Context, r *voiceRoomState) {
 	// Every holder is read on its own: one person's loss ends their share
 	// and no other's.
 	for _, holder := range holders {
-		ok, err := p.s.store.Permitted(ctx, holder, schema.PermShareScreen)
+		ok, err := p.s.mediaHeldBy(ctx, holder, schema.PermShareScreen)
 		switch {
 		case ctx.Err() != nil:
 			return

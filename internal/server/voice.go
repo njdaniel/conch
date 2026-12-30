@@ -382,9 +382,9 @@ func (a voiceAudience) within(t voiceTerms) (voiceAudience, error) {
 		return a, nil
 	}
 	a.canPublish = a.canPublish && t.talk
-	a.noSubscribe = !t.listen
+	a.noSubscribe = a.noSubscribe || !t.listen
 	switch {
-	case t.listen:
+	case !a.noSubscribe:
 		a.label = "channel:listen"
 	case a.canPublish:
 		a.label = "channel:talk_only"
@@ -392,6 +392,14 @@ func (a voiceAudience) within(t voiceTerms) (voiceAudience, error) {
 		return voiceAudience{}, errAgentVoiceNotGranted
 	}
 	return a, nil
+}
+
+// halves is which halves of voice a token for a gives.
+func (a voiceAudience) halves() store.VoiceHalves {
+	if a.companion != nil {
+		return store.VoiceHalves{Listen: a.companion.CanSubscribe, Talk: a.companion.PublishScreen}
+	}
+	return store.VoiceHalves{Listen: !a.noSubscribe, Talk: a.canPublish}
 }
 
 // voiceIssue is what was issued, for the audit row: a label for each grant,
@@ -528,7 +536,7 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if !entitled {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, errVoiceNoLongerEntitled
 	}
-	if _, err := a.within(terms); err != nil {
+	if a, err = a.within(terms); err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
 	}
 	// The archived guard of a claim in flight (issue #844), before a holder
@@ -558,6 +566,11 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, fmt.Errorf("voice: record holder for channel %d: %w", ch.ID, err)
 	}
+	if p.Kind == store.PrincipalAgent {
+		// Before the caller is checked again below: a half of voice lost
+		// after that check finds what this token gives (issue #3243).
+		s.voice.given.add(room.ID, ch.ID, p.ID, a.halves())
+	}
 	issued := false
 	defer func() {
 		if !issued {
@@ -580,7 +593,8 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if !entitled {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, errVoiceNoLongerEntitled
 	}
-	// What is signed below is what the caller holds now.
+	// What is signed below is what the caller holds now, and held when the
+	// request began.
 	if a, err = a.within(terms); err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
 	}

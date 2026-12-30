@@ -462,7 +462,7 @@ func (w *world) ceilingPhase() (err error) {
 // channel, with a credential the owner made. A's private channel answers it on
 // every voice route as one never made. In its own channel, and on the routes
 // without one, it is refused as every agent is, audited agents_no_voice: no
-// server lets an agent into voice before issues #3243, #3244 and #3245 land
+// server lets an agent into voice before issues #3244, #3245 and #3573 land
 // (agentVoiceReady in internal/server/agent_voice.go). The change that
 // removes that constant turns the second half into what the agent is given,
 // and what it is not told of A's voice.

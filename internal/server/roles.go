@@ -116,6 +116,9 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		s.endShareIfWithheld(ctx, id)
 		// And a camera it may no longer hold (ADR-015 decision 6).
 		s.endCameraIfWithheld(ctx, id)
+		// The agents it sponsors, or whose credentials it stands behind, may
+		// have lost voice with its role or owner mark (issue #3243).
+		s.agentVoiceMoved(ctx)
 	}
 	writeJSON(w, http.StatusOK, res.RoleChangeResponseV1)
 }

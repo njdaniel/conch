@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/njdaniel/conch/internal/server/livekit"
+	"github.com/njdaniel/conch/internal/server/store"
 )
 
 // publishInput is what a caller of setPublishPermission knows about the
@@ -122,6 +123,12 @@ func (p *voicePoller) setPublishPermission(ctx context.Context, r *voiceRoomStat
 	perm := publishPermission(role, in, camera)
 	if !terms.listen {
 		perm = perm.WithoutSubscribe()
+	}
+	if terms.agent {
+		// Before the write, so that a loss that comes after it finds it.
+		p.given.add(r.id, r.channelID, principalID, store.VoiceHalves{
+			Listen: terms.listen && (role == voiceRolePerson || in.canSubscribe), Talk: perm.CanPublish,
+		})
 	}
 	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), perm)
 }

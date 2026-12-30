@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -84,35 +83,37 @@ type AgentVoice struct {
 	// Manifest is the manifest the answer was read from, for its rate limit
 	// on voice.join. Empty when the agent has nothing here.
 	Manifest schema.AgentManifestV1
+	// Held is use_voice as AgentMediaHeld answers it: what every member
+	// holds, and the agent's own switch. It does not change Listen or Talk,
+	// because a route answers its loss with another refusal.
+	Held bool
+	// Loss is empty when all of it holds, and else why the agent may not be
+	// in the channel's voice (VoiceRotateAgent...). It is what a pass and the
+	// rotation's rule go by, where a route goes by the fields above.
+	Loss string
 }
 
 // Any reports whether the agent may be in the channel's voice at all.
 func (v AgentVoice) Any() bool { return v.Listen || v.Talk }
 
 // AgentVoiceIn reports what agent agentID may do in channelID's voice now
-// with credential credID. It is nothing unless all of these hold: the agent
-// is not disabled or hidden; it is a member of the channel, which is not a
-// temporary room (issue #3249 decides those); its manifest, within its
-// sponsor's ceiling, holds voice.join and voice_listen or voice_talk there;
-// and everyone who stands behind the credential, not only whoever made it
-// last (issue #3415), is the agent, the host, an enabled owner, or a holder of
-// use_voice now who is a member of the channel (principalCoversVoiceTx,
-// which decides what a voice grant leaves standing). No manifest, and one
-// that does not decode, is nothing. An error is never an allow.
+// with credential credID: agentVoiceRulingTx, the one rule about an agent in
+// voice, in a read of its own. Listen and Talk are false unless all of these
+// hold: the agent is not disabled or hidden; it is a member of the channel,
+// which is not a temporary room (issue #3249 decides those); its manifest,
+// within its sponsor's ceiling, holds voice.join and voice_listen or
+// voice_talk there; and everyone who stands behind the credential, not only
+// whoever made it last (issue #3415), is the agent, the host, an enabled
+// owner, or a holder of use_voice now who is a member of the channel
+// (principalCoversVoiceTx, which decides what a voice grant leaves standing).
+// No manifest, and one that does not decode, is nothing. An error is never an
+// allow.
 //
 // It does not say whether the credential is still live: the caller asks
 // CredentialLive, as it does for a person.
 func (s *Store) AgentVoiceIn(ctx context.Context, agentID, channelID, credID int64) (v AgentVoice, err error) {
 	err = s.withReadTx(ctx, func(tx execer) error {
-		m, ok, err := agentVoiceManifestTx(ctx, tx, agentID)
-		if err != nil || !ok {
-			return err
-		}
-		makers, err := voiceMakersTx(ctx, tx, credID, agentID)
-		if err != nil {
-			return err
-		}
-		v, err = agentVoiceInTx(ctx, tx, agentID, channelID, m, makers)
+		v, err = agentVoiceRulingTx(ctx, tx, agentID, channelID, credID)
 		return err
 	})
 	if err != nil {
@@ -221,33 +222,71 @@ func agentVoiceManifestTx(ctx context.Context, tx execer, agentID int64) (schema
 	return m, true, nil
 }
 
+// agentVoiceRulingTx is the one rule about an agent in a channel's voice with
+// one of its credentials (issue #3243). The routes ask it (AgentVoiceIn), and
+// so do a pass, about somebody connected (AgentVoiceHeld), and the rotation,
+// about somebody who holds a token (invalidAgentHoldersTx): an agent a route
+// lets in is therefore never one the next check turns its room over for.
+//
+// When more than one thing is wrong, Loss names the manifest first, then
+// what members hold and the agent's switch, then the makers: a cell switched
+// off for everybody is what happened, also to whoever made the credential.
+func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, credID int64) (AgentVoice, error) {
+	m, ok, err := agentVoiceManifestTx(ctx, tx, agentID)
+	if err != nil {
+		return AgentVoice{}, err
+	}
+	if !ok {
+		return AgentVoice{Loss: VoiceRotateAgentManifest}, nil
+	}
+	makers, err := voiceMakersTx(ctx, tx, credID, agentID)
+	if err != nil {
+		return AgentVoice{}, err
+	}
+	v, err := agentVoiceInTx(ctx, tx, agentID, channelID, m, makers)
+	if err != nil {
+		return AgentVoice{}, err
+	}
+	if v.Held, err = agentMediaHeldTx(ctx, tx, agentID, schema.PermUseVoice); err != nil {
+		return AgentVoice{}, err
+	}
+	if !v.Held && v.Loss != VoiceRotateAgentManifest {
+		v.Loss = VoiceRotateAgentBrake
+	}
+	return v, nil
+}
+
 // agentVoiceInTx is AgentVoiceIn once the manifest, which holds voice.join,
-// and the credential's makers are read.
+// and the credential's makers are read. It sets Loss for what it asks about.
 func agentVoiceInTx(ctx context.Context, tx execer, agentID, channelID int64, m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
 	listen := m.AllowsChannel(channelID, schema.ChannelPermissionVoiceListen)
 	talk := m.AllowsChannel(channelID, schema.ChannelPermissionVoiceTalk)
+	none := AgentVoice{Loss: VoiceRotateAgentManifest}
 	if !listen && !talk {
-		return AgentVoice{}, nil
+		return none, nil
 	}
 	var temporary bool
 	switch err := tx.QueryRowContext(ctx,
 		"SELECT COALESCE(c.temporary, 0) FROM channels c JOIN "+liveMembers+" m ON m.channel_id = c.id AND m.principal_id = ? WHERE c.id = ?",
 		agentID, channelID).Scan(&temporary); {
 	case errors.Is(err, sql.ErrNoRows):
-		return AgentVoice{}, nil
+		return none, nil
 	case err != nil:
 		return AgentVoice{}, fmt.Errorf("store: read agent %d's place in channel %d: %w", agentID, channelID, err)
 	case temporary:
-		return AgentVoice{}, nil
+		return none, nil
 	}
 	if makers.unknown {
-		return AgentVoice{MakersUnknown: true}, nil
+		return AgentVoice{MakersUnknown: true, Loss: VoiceRotateAgentIssuer}, nil
 	}
 	covered, err := makers.every(func(id int64) (bool, error) {
 		return principalCoversVoiceTx(ctx, tx, id, []int64{channelID})
 	})
-	if err != nil || !covered {
+	if err != nil {
 		return AgentVoice{}, err
+	}
+	if !covered {
+		return AgentVoice{Loss: VoiceRotateAgentIssuer}, nil
 	}
 	return AgentVoice{Listen: listen, Talk: talk, Issuer: makers.nearest(), Manifest: m}, nil
 }
@@ -266,22 +305,4 @@ func voiceMakersTx(ctx context.Context, tx execer, credID, agentID int64) (crede
 		makers.unknown = makers.unknown || !step.madeWith.Valid
 	}
 	return makers, nil
-}
-
-// VoiceRoomHasInvalidHolderButAgents is VoiceRoomHasInvalidHolder where an
-// agent is not invalid for being one: every other reason counts for it as
-// for a person. The rotation itself still goes by InvalidVoiceRooms, which
-// takes any agent for invalid until issue #3243 gives agents a rule there.
-func (s *Store) VoiceRoomHasInvalidHolderButAgents(ctx context.Context, roomID int64, now time.Time) (bool, error) {
-	if roomID <= 0 {
-		return false, fmt.Errorf("store: voice room has invalid holder: room id %d", roomID)
-	}
-	violations, err := s.invalidVoiceRooms(ctx, s.db, now, roomID)
-	if err != nil {
-		return false, err
-	}
-	// The reason is the lowest that applies to any holder, and not being a
-	// human is the highest, so it stands alone only when nothing else is
-	// wrong with anybody.
-	return slices.ContainsFunc(violations, func(v VoiceViolation) bool { return v.Reason != VoiceRotateNotHuman }), nil
 }

@@ -166,6 +166,9 @@ type scriptedLiveKit struct {
 	// onRemove runs while RemoveParticipant is being answered, before it takes
 	// effect: the moment a snapshot taken mid-removal would catch.
 	onRemove func(room, identity string)
+	// onDelete runs while DeleteRoom is being answered, before it takes
+	// effect: the moment a second loss would fall in a rotation (issue #3243).
+	onDelete func(room string)
 	// updateStatus is the status of UpdateParticipant; 0 means 200, or 404
 	// not_found when the identity is not in the room, as LiveKit answers.
 	updateStatus int
@@ -398,6 +401,11 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 	case "DeleteRoom":
 		// Deleting a room disconnects everyone in it and forgets it.
 		f.record(method, req.Room, "")
+		if hook := f.onDelete; hook != nil {
+			f.mu.Unlock()
+			hook(req.Room)
+			f.mu.Lock()
+		}
 		status := f.deleteStatus
 		if f.deleteFail[req.Room] {
 			status = http.StatusInternalServerError
