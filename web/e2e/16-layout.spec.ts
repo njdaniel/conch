@@ -4861,3 +4861,241 @@ test.describe('P3506 chat layout through voice and channel access changes', () =
     });
   }
 });
+
+// Issue #2861: at 200% text on a small phone the composer ran under the view
+// tabs, whatever was open in it, and its text box had no width left. The log
+// gives way now, and the composer stays between the channel's header and the
+// tabs, scrolling inside itself when it must. In both layout fonts, since a
+// line that wraps in one fits in the other. At 100% the composer is the one
+// row it was, with 6rem kept for the log.
+const smallPhones = [
+  ['360×640', { viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+  ['320×568', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
+
+// Playwright takes a file's bytes as a Node Buffer, which web/ has no types for.
+const nodeBuffer = (globalThis as unknown as { Buffer: { from(value: string): Uint8Array<ArrayBuffer> } }).Buffer;
+const smallNote = { name: 'a-long-file-name-for-a-note-on-a-phone.txt', mimeType: 'text/plain', buffer: nodeBuffer.from('x') };
+
+// setText sets the page's font, and its text size as a share of 16 px.
+// Through a constructed stylesheet, which style-src 'self' allows.
+async function setText(page: Page, font: string, size: '100%' | '200%'): Promise<void> {
+  const css = `html:root { --font: '${font}', sans-serif; font-size: ${size}; }`;
+  const apply = (text: string) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  };
+  await page.addInitScript(apply, css);
+  await page.evaluate(apply, css);
+}
+
+// expectComposerClear checks that the composer lies between the header above
+// it and what is below it, that a tap at its centre reaches it, that its text
+// box has room for words, and that its column has nothing to scroll.
+async function expectComposerClear(composer: Locator, header: Locator, below: Locator, where: string): Promise<void> {
+  await expect(async () => {
+    const box = await boxOf(composer, `${where}: the composer`);
+    const top = await boxOf(header, `${where}: the header`);
+    const bottom = await boxOf(below, `${where}: what is below the composer`);
+    expect(box.y, `${where}: the composer starts below the header`).toBeGreaterThanOrEqual(top.y + top.height - 0.5);
+    expect(box.y + box.height, `${where}: the composer ends above what is below it`).toBeLessThanOrEqual(bottom.y + 0.5);
+    const seen = await composer.evaluate((form) => {
+      const reaches = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return at !== null && el.contains(at);
+      };
+      const text = form.querySelector('textarea');
+      const send = form.querySelector('button[type="submit"]');
+      const column = form.closest('.centre');
+      if (text === null || send === null || column === null) throw new Error('no text box, Send or column');
+      return { composer: reaches(form), text: reaches(text), send: reaches(send), textWidth: text.clientWidth, hidden: column.scrollHeight - column.clientHeight };
+    });
+    expect(seen, `${where}: a tap reaches the composer, its text box and Send`).toMatchObject({ composer: true, text: true, send: true });
+    // It was 0 px wide at 200% before the fix.
+    expect(seen.textWidth, `${where}: the text box has room for words`).toBeGreaterThan(32);
+    expect(seen.hidden, `${where}: nothing in the column is below the tabs`).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 10_000 });
+}
+
+for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+  test(`P2861 at ${size} the composer stays above the view tabs at 100% and 200% text (${font})`, async ({ meet, secrets, world }) => {
+    test.setTimeout(150_000);
+    const tag = `p2861-a-channel-with-a-long-name-${Date.now().toString(36)}`;
+    const made = (await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' })) as { channel: { id: number } };
+    const me = await member(world, tag, `${tag}-and-a-person-with-a-longer-one`);
+    secrets.push(me.token);
+    for (let i = 0; i < 8; i++) await post(world, me.token, tag, `Message ${String(i)}, long enough to wrap over two or more lines on a phone.`);
+    const root = await post(world, me.token, tag, 'The root of a thread');
+    await reply(world, me.token, tag, root.id, 'A reply in it');
+    const { page } = await meet(options);
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, tag);
+    const composer = page.getByRole('form', { name: 'Message composer' });
+    const header = page.locator('.conversation-body > .conv-head');
+    const tabs = mainNav(page);
+    const log = page.getByRole('log', { name: 'Messages' });
+    const text = composer.getByRole('textbox', { name: `Message #${tag}` });
+    const files = composer.getByRole('list', { name: 'Files to send' });
+
+    for (const textSize of ['100%', '200%'] as const) {
+      const at = (state: string) => `${size}, ${font}, ${textSize}, ${state}`;
+      await setText(page, font, textSize);
+      await expect(page.locator('html')).toHaveCSS('font-size', textSize === '200%' ? '32px' : '16px');
+      // A topic as well, at 200% only: at 100% its lines and a file are more
+      // than a 320×568 phone holds above the log's 6rem.
+      if (textSize === '200%') {
+        const topic = 'A topic with enough words in it to wrap on a small phone';
+        await must(world, world.tokens.operator, 'PUT', `/v1/channels/${String(made.channel.id)}/topic`, { topic });
+        await expect(header.getByText(topic, { exact: true })).toBeVisible();
+      }
+      await expectComposerClear(composer, header, tabs, at('empty'));
+      const row = composer.locator('.composer-box');
+      await expect(row, at('the composer is one row at 100% only')).toHaveCSS('flex-wrap', textSize === '200%' ? 'wrap' : 'nowrap');
+      if (textSize === '100%') await expect(page.locator('.conversation-feed > .log-wrap'), at('the log keeps its least height')).toHaveCSS('min-height', '96px');
+
+      // A message's menu: the sheet ends above the composer.
+      const more = log.getByRole('button', { name: /^More actions for / }).last();
+      await more.focus();
+      await page.keyboard.press('Enter');
+      const menu = page.getByRole('menu', { name: /^More actions for / });
+      await expect(menu).toBeVisible();
+      await expectComposerClear(composer, header, tabs, at('a menu open'));
+      const sheet = await boxOf(menu, 'the menu');
+      expect(sheet.y + sheet.height, at('the menu ends above the composer')).toBeLessThanOrEqual((await boxOf(composer, 'the composer')).y + 0.5);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+
+      await text.fill(Array.from({ length: 12 }, (_, i) => `line ${String(i)}`).join('\n'));
+      await expectComposerClear(composer, header, tabs, at('a long draft'));
+      await text.fill('');
+
+      await composer.getByLabel('Choose files').setInputFiles(smallNote);
+      const remove = files.getByRole('button', { name: /^Remove/ });
+      await expect(remove).toBeVisible();
+      await expectComposerClear(composer, header, tabs, at('an attachment'));
+      await expectUncovered(page, remove, at('Remove, in the attachment'));
+      await remove.click();
+      await expect(files).toHaveCount(0);
+
+      // Up in an empty composer edits the last message, in its row.
+      await text.press('ArrowUp');
+      const editor = log.getByRole('textbox', { name: /^Edit/ });
+      await expect(editor).toBeFocused();
+      await expectComposerClear(composer, header, tabs, at('an edit open'));
+      await page.keyboard.press('Escape');
+      await expect(editor).toHaveCount(0);
+
+      // A reader who has scrolled back, so the Jump to latest cue shows, picks
+      // people to whisper to and types line after line: each takes some of the
+      // log's last pixels. A log with no height at all counted no newer
+      // messages, and the cue came and went until React stopped the page.
+      // Large text only: at 100% this is taller than these phones at their
+      // log's 6rem, and the column scrolls.
+      if (textSize === '200%') {
+        await log.evaluate((el) => { el.scrollTop = 0; });
+        await expect(page.getByRole('button', { name: /^Jump to latest/ })).toHaveCount(1);
+        const audience = composer.getByRole('combobox', { name: 'To:' });
+        await audience.selectOption({ label: 'Whisper to…' });
+        const people = composer.getByRole('group', { name: 'Whisper to' });
+        await expect(people).toBeVisible();
+        const whisper = composer.locator('textarea');
+        for (let lines = 1; lines <= 6; lines++) {
+          await whisper.fill(Array.from({ length: lines }, (_, i) => `line ${String(i)}`).join('\n'));
+          await expectComposerClear(composer, header, tabs, at(`whispering ${String(lines)} lines over a log read back`));
+        }
+        await whisper.fill('');
+        await audience.selectOption({ label: `#${tag}` });
+        await expect(people).toHaveCount(0);
+        await composer.getByRole('button', { name: 'Add emoji' }).click();
+        const picker = page.getByRole('searchbox', { name: 'Search emoji' });
+        await expect(picker).toBeVisible();
+        await expectComposerClear(composer, header, tabs, at('the emoji picker open'));
+        await picker.press('Escape');
+        await expect(picker).toHaveCount(0);
+      }
+
+      // A reply is written in the thread, which covers Chat on a phone.
+      const opener = log.getByRole('button', { name: '1 reply', exact: true });
+      await opener.focus();
+      await page.keyboard.press('Enter');
+      const thread = page.getByRole('region', { name: /^Thread around / });
+      await expect(thread).toBeVisible();
+      const pane = await boxOf(thread, 'the thread');
+      expect(pane.y + pane.height, at('the thread ends above the tabs')).toBeLessThanOrEqual((await boxOf(tabs, 'the tabs')).y + 0.5);
+      const answer = thread.getByRole('textbox', { name: /^Reply to / });
+      await answer.fill('A reply');
+      await expectUncovered(page, answer, at('the reply box'));
+      await expectUncovered(page, thread.getByRole('button', { name: 'Send reply' }), at('Send reply'));
+      await answer.fill('');
+      await thread.getByRole('button', { name: 'Close thread' }).click();
+      await expect(thread).toHaveCount(0);
+      await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await expectFits(page, at('at the end'));
+    }
+  });
+}
+
+for (const [size, options] of smallPhones) test(`P2861 at ${size} and 200% text a direct message's composer stays above the view tabs`, async ({ meet, secrets, world }) => {
+  const tag = `p2861-dm-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+  secrets.push(code);
+  const readerName = `${tag}-reader`;
+  const peerName = `${tag}-a-peer-with-a-long-name`;
+  const reader = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: readerName, password: accountPassword });
+  const peer = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: peerName, password: accountPassword });
+  secrets.push(reader.token, peer.token);
+  await ok(world, reader.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+  const { page } = await meet(options);
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, readerName);
+  await expect(statusLine(page)).toContainText('Connected');
+  await showView(page, 'Channels');
+  await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: peerName, exact: true }).tap();
+  const composer = page.locator('form.dm-composer');
+  await composer.locator('input[type="file"]').setInputFiles(smallNote);
+  await expect(composer.getByRole('button', { name: /^Remove/ })).toBeVisible();
+  for (const font of layoutFonts) {
+    await setText(page, font, '200%');
+    await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+    await expectComposerClear(composer, page.locator('.dm-header'), mainNav(page), `${size}, ${font}, a direct message with a file`);
+    await expectUncovered(page, composer.getByRole('button', { name: /^Remove/ }), `${size}, ${font}, Remove`);
+  }
+});
+
+// In voice at this size the strip takes three rows and leaves little: the log
+// gives way below the 4rem it keeps at 100%, so the composer is in view.
+test('P2861 at 390×844 and 200% text the composer stays above the voice strip', async ({ meet, secrets, world }) => {
+  const channel = `p2861-voice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  secrets.push(me.token);
+  await post(world, me.token, channel, 'A message to read in voice');
+  const { page } = await meet(phoneSizes[2][1]);
+  await servePresence(page, world, me.token, channel, []);
+  // The session stays pending, so the strip shows without LiveKit (#2604).
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    await voice.getByRole('button', { name: 'Join voice' }).click();
+    await showView(page, 'Chat');
+    await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+    for (const font of layoutFonts) {
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      await expectComposerClear(page.getByRole('form', { name: 'Message composer' }), page.locator('.conversation-body > .conv-head'), page.locator('.dock'), `390×844, ${font}, in voice`);
+    }
+  } finally {
+    release();
+  }
+});
