@@ -21,9 +21,9 @@
 //!   hands it the mix of the captures and nothing else.
 //! - **The SDK's `LocalTrackUnpublished` is always this client's own doing** (livekit 0.9.4
 //!   sends it only from its own `unpublish_track`: a stop, `close`, a full reconnect's
-//!   republish). It is not passed on. The server taking a share's grant back is seen only as
-//!   a change of this participant's permission, which is passed on as
-//!   [`SdkEvent::PermissionChanged`], with whether that permission allows the share.
+//!   republish). It is not passed on. The server taking a share's grant back, or the
+//!   microphone's, is seen only as a change of this participant's permission, which is passed
+//!   on as [`SdkEvent::PermissionChanged`], with whether that permission allows each of them.
 //! - **Every text the SDK produces is scrubbed, put on one line and cut to a length before
 //!   it leaves this file** (`secrets.rs`): an error's message may hold an address or a
 //!   header on a path nobody measured, and when a join is refused it quotes the answer,
@@ -36,6 +36,7 @@
 //! runs behind `docs/design/conch-voice.md` §13.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use conch_voice_api::{Secret, VoiceSessionResponseV1};
@@ -46,8 +47,9 @@ use futures_util::StreamExt;
 use livekit::DisconnectReason as LkReason;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::{
-    LocalAudioTrack, LocalTrack, LocalTrackPublication, Participant, RemoteAudioTrack, RemoteTrack,
-    RemoteTrackPublication, Room, RoomEvent, RoomOptions, TrackKind, TrackSource,
+    LocalAudioTrack, LocalTrack, LocalTrackPublication, Participant, RemoteAudioTrack,
+    RemoteParticipant, RemoteTrack, RemoteTrackPublication, Room, RoomEvent, RoomOptions,
+    TrackKind, TrackSource,
 };
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -327,18 +329,20 @@ struct Published {
     share: ShareCells,
 }
 
-/// The protocol's wire value of `TrackSource::SCREEN_SHARE_AUDIO` (livekit-protocol 0.8.0,
-/// which the SDK does not re-export by name).
+/// The protocol's wire value of `TrackSource::MICROPHONE` (livekit-protocol 0.8.0, which the
+/// SDK does not re-export by name).
+const MICROPHONE: i32 = 2;
+/// As [`MICROPHONE`], of `TrackSource::SCREEN_SHARE_AUDIO`.
 const SCREEN_SHARE_AUDIO: i32 = 4;
 
 /// Whether a participant with this permission (`can_publish`, `can_publish_sources`) may
-/// publish a share's sound. An empty source list with `can_publish` means every source. No
+/// publish `source`. An empty source list with `can_publish` means every source. No
 /// permission known: allowed here, and the server decides when the track is published.
-fn share_allowed(permission: Option<(bool, &[i32])>) -> bool {
+fn may_publish(permission: Option<(bool, &[i32])>, source: i32) -> bool {
     match permission {
         None => true,
         Some((can_publish, sources)) => {
-            can_publish && (sources.is_empty() || sources.contains(&SCREEN_SHARE_AUDIO))
+            can_publish && (sources.is_empty() || sources.contains(&source))
         }
     }
 }
@@ -403,6 +407,95 @@ impl Transport for LiveKit {
     }
 }
 
+/// How many removed tracks [`Readers`] remembers. Forgetting one matters only if the SDK is
+/// later still in reporting it than this many removals.
+const GONE_KEPT: usize = 256;
+
+/// A track that is being read.
+struct Reader {
+    /// The participant's session (`PA_...`): not the identity, which a person keeps when they
+    /// leave and come back.
+    participant: String,
+    /// The SDK's receiver, which goes on to carry another track when this one is removed.
+    receiver: String,
+}
+
+/// Which remote tracks are read, whatever order the SDK reports them in (issue #3630).
+///
+/// The SDK (livekit 0.9.4) reports publications and departures from one task, in order, and
+/// a subscription from a task of its own (`add_subscribed_media_track`). A subscription can
+/// therefore be reported after its track was removed, and then no removal ever follows. A
+/// reader opened for it would stay for good, and play whoever's track is given the same
+/// receiver next. This client subscribes only once it has seen a publication ([`offer`]),
+/// so a subscription that is still good always comes after the publication it belongs to.
+#[derive(Default)]
+struct Readers {
+    /// By track id, microphones and share audio alike.
+    open: BTreeMap<String, Reader>,
+    /// Tracks removed and not published again since, the oldest first: at most [`GONE_KEPT`].
+    gone: VecDeque<String>,
+}
+
+impl Readers {
+    /// The track is published, perhaps again: after a full reconnect it keeps its id.
+    fn published(&mut self, track: &str) {
+        self.gone.retain(|gone| gone != track);
+    }
+
+    /// Whether to open a reader for a track reported as subscribed. `held` says that the room
+    /// has this track now, on this receiver; it is false for one reported late from before a
+    /// reconnect, which must not take the place of the one that is heard.
+    fn subscribed(&mut self, track: &str, reader: Reader, held: bool) -> bool {
+        let open = held && !self.gone.iter().any(|gone| gone == track);
+        if open {
+            self.open.insert(track.to_owned(), reader);
+        }
+        open
+    }
+
+    /// The subscription on `receiver` ended. Whether that closes the track's reader.
+    fn unsubscribed(&mut self, track: &str, receiver: &str) -> bool {
+        let closes = self
+            .open
+            .get(track)
+            .is_some_and(|open| open.receiver == receiver);
+        if closes {
+            self.open.remove(track);
+        }
+        closes
+    }
+
+    /// The track is no longer published. Whether it was still being read.
+    fn unpublished(&mut self, track: &str) -> bool {
+        self.published(track);
+        self.gone.push_back(track.to_owned());
+        if self.gone.len() > GONE_KEPT {
+            self.gone.pop_front();
+        }
+        self.open.remove(track).is_some()
+    }
+
+    /// The participant's session is over: the tracks of it still being read, which are closed.
+    fn left(&mut self, participant: &str) -> Vec<String> {
+        self.open
+            .extract_if(.., |_, open| open.participant == participant)
+            .map(|(track, _)| track)
+            .collect()
+    }
+}
+
+/// Whether the room has `track` now, as this participant's and on this receiver.
+fn holds(room: &Room, participant: &RemoteParticipant, track: &RemoteAudioTrack) -> bool {
+    room.remote_participants()
+        .get(&participant.identity())
+        .filter(|now| now.sid() == participant.sid())
+        .and_then(|now| now.track_publications().get(&track.sid())?.track())
+        .is_some_and(|now| match now {
+            RemoteTrack::Audio(now) => now.rtc_track().id() == track.rtc_track().id(),
+            RemoteTrack::Video(_) => false,
+        })
+}
+
 /// Translates the SDK's events until the room has no more to say, or nobody listens. The
 /// pump holds the room only to list its publications after a restart, so it lets go as soon
 /// as the receiver of `forward` is gone.
@@ -413,6 +506,7 @@ async fn pump(
     published: Published,
     rule: Subscription,
 ) {
+    let mut readers = Readers::default();
     loop {
         let event = tokio::select! {
             event = events.recv() => event,
@@ -440,6 +534,7 @@ async fn pump(
                 publication,
                 participant,
             } => {
+                readers.published(publication.sid().as_str());
                 let identity = participant.identity().to_string();
                 let published = SdkOffer {
                     identity,
@@ -453,6 +548,15 @@ async fn pump(
                 publication,
                 participant,
             } => {
+                let reader = Reader {
+                    participant: participant.sid().to_string(),
+                    receiver: audio.rtc_track().id(),
+                };
+                let held = holds(&room, &participant, &audio);
+                if !readers.subscribed(publication.sid().as_str(), reader, held) {
+                    log::debug!("a track was reported after it was removed: it is not read");
+                    continue;
+                }
                 let (frames, received) = mpsc::channel(RECEIVE_QUEUE_FRAMES);
                 tokio::spawn(receive(audio, frames));
                 SdkEvent::TrackSubscribed {
@@ -461,9 +565,35 @@ async fn pump(
                     frames: received,
                 }
             }
-            RoomEvent::TrackUnsubscribed { publication, .. } => SdkEvent::TrackUnsubscribed {
-                track: publication.sid().to_string(),
-            },
+            RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Audio(audio),
+                publication,
+                ..
+            } => {
+                let track = publication.sid().to_string();
+                if !readers.unsubscribed(&track, &audio.rtc_track().id()) {
+                    continue;
+                }
+                SdkEvent::TrackUnsubscribed { track }
+            }
+            // Always reported when the SDK clears a track, even one whose subscription it has
+            // not reported yet.
+            RoomEvent::TrackUnpublished { publication, .. } => {
+                let track = publication.sid().to_string();
+                if !readers.unpublished(&track) {
+                    continue;
+                }
+                SdkEvent::TrackUnsubscribed { track }
+            }
+            // By now nothing of theirs should be read; should something be, it ends here.
+            RoomEvent::ParticipantDisconnected(participant) => {
+                for track in readers.left(participant.sid().as_str()) {
+                    if forward.send(SdkEvent::TrackUnsubscribed { track }).is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
             RoomEvent::Reconnecting => SdkEvent::Reconnecting,
             RoomEvent::Reconnected => {
                 subscribe_on(&rule, Seen::Reconnected, || current_publications(&room));
@@ -510,17 +640,20 @@ async fn pump(
                     .unwrap_or_else(PoisonError::into_inner) = Some(republished);
                 SdkEvent::Republished
             }
-            // This participant's own permission: the share's grant may have been taken back.
+            // This participant's own permission: the microphone's or the share's grant may
+            // have been taken back, or given.
             RoomEvent::ParticipantPermissionChanged {
                 participant: Participant::Local(_),
                 permission,
-            } => SdkEvent::PermissionChanged {
-                allowed: share_allowed(
-                    permission
-                        .as_ref()
-                        .map(|held| (held.can_publish, held.can_publish_sources.as_slice())),
-                ),
-            },
+            } => {
+                let held = permission
+                    .as_ref()
+                    .map(|held| (held.can_publish, held.can_publish_sources.as_slice()));
+                SdkEvent::PermissionChanged {
+                    microphone: may_publish(held, MICROPHONE),
+                    share_audio: may_publish(held, SCREEN_SHARE_AUDIO),
+                }
+            }
             RoomEvent::Disconnected { reason: why } => SdkEvent::Disconnected(reason(why)),
             // Nothing else changes what this client does. A refreshed token in particular
             // is the SDK's own business: it is not kept, used or shown here.
@@ -628,45 +761,48 @@ impl RoomHandle for LiveKitRoom {
         }
     }
 
-    async fn publish_microphone(&self) -> Result<(LiveKitTrack, LiveKitFeed), SdkError> {
-        // The SDK's audio processing is off: a frame is sent as the gate passed it.
-        let source = NativeAudioSource::new(
-            AudioSourceOptions::default(),
-            SAMPLE_RATE,
-            1,
-            SOURCE_QUEUE_MS,
-        );
-        let track = LocalAudioTrack::create_audio_track(
-            "microphone",
-            RtcAudioSource::Native(source.clone()),
-        );
-        let options = TrackPublishOptions {
-            source: TrackSource::Microphone,
-            ..Default::default()
-        };
-        let published = self
-            .room
-            .local_participant()
-            .publish_track(LocalTrack::Audio(track.clone()), options)
-            .await
-            .map_err(|error| {
-                scrubbed(&self.scrubber, "could not publish the microphone", &error)
-            })?;
-        *self
-            .publication
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(published);
-        let track = LiveKitTrack {
-            track,
-            publication: Arc::clone(&self.publication),
-        };
-        let feed = LiveKitFeed {
-            source,
-            samples: vec![0; FRAME_LEN],
-            scrubber: Arc::clone(&self.scrubber),
-            failed: false,
-        };
-        Ok((track, feed))
+    fn publish_microphone(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(LiveKitTrack, LiveKitFeed), SdkError>> + Send + 'static
+    {
+        let room = Arc::clone(&self.room);
+        let publication = Arc::clone(&self.publication);
+        let scrubber = Arc::clone(&self.scrubber);
+        async move {
+            // The SDK's audio processing is off: a frame is sent as the gate passed it.
+            let source = NativeAudioSource::new(
+                AudioSourceOptions::default(),
+                SAMPLE_RATE,
+                1,
+                SOURCE_QUEUE_MS,
+            );
+            let track = LocalAudioTrack::create_audio_track(
+                "microphone",
+                RtcAudioSource::Native(source.clone()),
+            );
+            let options = TrackPublishOptions {
+                source: TrackSource::Microphone,
+                ..Default::default()
+            };
+            let published = room
+                .local_participant()
+                .publish_track(LocalTrack::Audio(track.clone()), options)
+                .await
+                .map_err(|error| scrubbed(&scrubber, "could not publish the microphone", &error))?;
+            *publication.lock().unwrap_or_else(PoisonError::into_inner) = Some(published);
+            let track = LiveKitTrack {
+                room: Arc::downgrade(&room),
+                track,
+                publication,
+            };
+            let feed = LiveKitFeed {
+                source,
+                samples: vec![0; FRAME_LEN],
+                scrubber,
+                failed: false,
+            };
+            Ok((track, feed))
+        }
     }
 
     fn is_connected(&self) -> bool {
@@ -689,19 +825,19 @@ impl RoomHandle for LiveKitRoom {
 /// The published microphone track.
 #[derive(Clone)]
 pub struct LiveKitTrack {
+    /// The room it is published in, which the track does not keep.
+    room: Weak<Room>,
     track: LocalAudioTrack,
     publication: Publication,
 }
 
 impl LiveKitTrack {
-    fn with_publication(&self, act: impl FnOnce(&LocalTrackPublication)) {
+    fn with_publication<T>(&self, act: impl FnOnce(&LocalTrackPublication) -> T) -> Option<T> {
         let publication = self
             .publication
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(publication) = publication.as_ref() {
-            act(publication);
-        }
+        publication.as_ref().map(act)
     }
 }
 
@@ -716,6 +852,36 @@ impl MicTrack for LiveKitTrack {
 
     fn disable(&self) {
         self.track.disable();
+    }
+
+    fn is_published(&self) -> bool {
+        let Some(room) = self.room.upgrade() else {
+            return false;
+        };
+        self.with_publication(LocalTrackPublication::sid)
+            .is_some_and(|sid| {
+                room.local_participant()
+                    .track_publications()
+                    .contains_key(&sid)
+            })
+    }
+
+    fn unpublish(self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let sid = self.with_publication(LocalTrackPublication::sid);
+        let room = self.room.upgrade();
+        async move {
+            let (Some(sid), Some(room)) = (sid, room) else {
+                return;
+            };
+            // As for a share's track, below: off this client before anything can fail, and
+            // not found is a track already gone.
+            match room.local_participant().unpublish_track(&sid).await {
+                Ok(_) | Err(livekit::RoomError::Internal(_)) => {}
+                Err(_) => log::warn!(
+                    "the media server may still hold the microphone's old track; it was muted"
+                ),
+            }
+        }
     }
 }
 
@@ -811,10 +977,11 @@ impl ShareAudioTrack for LiveKitShareTrack {
 
     fn is_allowed(&self) -> bool {
         let permission = self.room.local_participant().permission();
-        share_allowed(
+        may_publish(
             permission
                 .as_ref()
                 .map(|held| (held.can_publish, held.can_publish_sources.as_slice())),
+            SCREEN_SHARE_AUDIO,
         )
     }
 
@@ -921,6 +1088,255 @@ impl ShareAudioFeed for LiveKitShareFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One report of the SDK's, in the order the pump gets it. `On` is a subscription and the
+    /// receiver it is on, `Late` one the room no longer has when it is reported.
+    #[derive(Debug, Clone, Copy)]
+    enum Told {
+        Published(&'static str),
+        On(&'static str, &'static str, &'static str),
+        Late(&'static str, &'static str, &'static str),
+        Unsubscribed(&'static str, &'static str),
+        Unpublished(&'static str),
+        Left(&'static str),
+    }
+
+    /// What is read after `told`, as (track, participant session, receiver).
+    fn read_after(readers: &mut Readers, told: &[Told]) -> Vec<(String, String, String)> {
+        for one in told {
+            let mut subscribed = |track: &str, participant: &str, receiver: &str, held| {
+                let reader = Reader {
+                    participant: participant.to_owned(),
+                    receiver: receiver.to_owned(),
+                };
+                readers.subscribed(track, reader, held);
+            };
+            match *one {
+                Told::On(track, participant, receiver) => {
+                    subscribed(track, participant, receiver, true);
+                }
+                Told::Late(track, participant, receiver) => {
+                    subscribed(track, participant, receiver, false);
+                }
+                Told::Published(track) => readers.published(track),
+                Told::Unsubscribed(track, receiver) => {
+                    readers.unsubscribed(track, receiver);
+                }
+                Told::Unpublished(track) => {
+                    readers.unpublished(track);
+                }
+                Told::Left(participant) => {
+                    readers.left(participant);
+                }
+            }
+        }
+        readers
+            .open
+            .iter()
+            .map(|(track, open)| {
+                (
+                    track.clone(),
+                    open.participant.clone(),
+                    open.receiver.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Issue #3630: whatever the order, nobody who is gone is read, and everybody who is
+    /// there is.
+    #[test]
+    fn a_track_is_read_exactly_while_it_is_there_whatever_order_the_sdk_reports() {
+        use Told::{Late, Left, On, Published, Unpublished, Unsubscribed};
+        type Read = &'static [(&'static str, &'static str, &'static str)];
+        let cases: &[(&str, &[Told], Read)] = &[
+            (
+                "in order: joined, then left",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                ],
+                &[],
+            ),
+            (
+                "the subscription is reported after they left",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Late("mic", "s1", "r1"),
+                ],
+                &[],
+            ),
+            (
+                "the SDK put the removed track back, so the room seems to have it",
+                &[Published("mic"), Unpublished("mic"), On("mic", "s1", "r1")],
+                &[],
+            ),
+            (
+                "between the removal of the subscription and that of the publication",
+                &[
+                    Published("mic"),
+                    Unsubscribed("mic", "r1"),
+                    On("mic", "s1", "r1"),
+                    Unpublished("mic"),
+                ],
+                &[],
+            ),
+            (
+                "only the departure is reported after it",
+                &[Published("mic"), On("mic", "s1", "r1"), Left("s1")],
+                &[],
+            ),
+            (
+                "left and back at once, the first session's track reported last",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic2"),
+                    On("mic2", "s2", "r1"),
+                    Late("mic", "s1", "r1"),
+                ],
+                &[("mic2", "s2", "r1")],
+            ),
+            (
+                "back before the old session's departure is reported",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Published("mic2"),
+                    On("mic2", "s2", "r2"),
+                    Left("s1"),
+                ],
+                &[("mic2", "s2", "r2")],
+            ),
+            (
+                "stopped and published anew",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    Unpublished("mic"),
+                    Published("mic2"),
+                    On("mic2", "s1", "r1"),
+                ],
+                &[("mic2", "s1", "r1")],
+            ),
+            (
+                "added, unpublished, published and added under one id",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unpublished("mic"),
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                ],
+                &[("mic", "s1", "r1")],
+            ),
+            (
+                "subscribed again without being published again",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    On("mic", "s1", "r2"),
+                ],
+                &[("mic", "s1", "r2")],
+            ),
+            (
+                "a full reconnect gives back the same session and track",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Unsubscribed("mic", "r1"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic"),
+                    On("mic", "s1", "n1"),
+                ],
+                &[("mic", "s1", "n1")],
+            ),
+            (
+                "a reconnect, the old connection's reports before the new one's",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic"),
+                    Late("mic", "s1", "r1"),
+                    On("mic", "s1", "n1"),
+                ],
+                &[("mic", "s1", "n1")],
+            ),
+            (
+                "a reconnect, the old connection's reports after the new one's",
+                &[
+                    Published("mic"),
+                    Unpublished("mic"),
+                    Left("s1"),
+                    Published("mic"),
+                    On("mic", "s1", "n1"),
+                    Unsubscribed("mic", "r1"),
+                    Late("mic", "s1", "r1"),
+                ],
+                &[("mic", "s1", "n1")],
+            ),
+            (
+                "a share's sound that ended before it was reported; the microphone stays",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Published("share"),
+                    Unpublished("share"),
+                    On("share", "s1", "r2"),
+                ],
+                &[("mic", "s1", "r1")],
+            ),
+            (
+                "leaving ends the microphone and the share, and nobody else's",
+                &[
+                    Published("mic"),
+                    On("mic", "s1", "r1"),
+                    Published("share"),
+                    On("share", "s1", "r2"),
+                    Published("other"),
+                    On("other", "s3", "r3"),
+                    Left("s1"),
+                ],
+                &[("other", "s3", "r3")],
+            ),
+        ];
+        for (what, told, want) in cases {
+            let read = read_after(&mut Readers::default(), told);
+            let read: Vec<_> = read
+                .iter()
+                .map(|(t, p, r)| (t.as_str(), p.as_str(), r.as_str()))
+                .collect();
+            assert_eq!(read, *want, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_memory_of_removed_tracks_is_bounded_and_keeps_the_newest() {
+        let mut readers = Readers::default();
+        for n in 0..GONE_KEPT * 3 {
+            readers.unpublished(&format!("t{n}"));
+            // Told twice, it is remembered once.
+            readers.unpublished(&format!("t{n}"));
+        }
+        assert_eq!(readers.gone.len(), GONE_KEPT);
+        let last = format!("t{}", GONE_KEPT * 3 - 1);
+        assert_eq!(readers.gone.back(), Some(&last));
+        let reader = Reader {
+            participant: "s1".to_owned(),
+            receiver: "r1".to_owned(),
+        };
+        assert!(!readers.subscribed(&last, reader, true));
+    }
 
     /// The share's source is the SDK's own, in stereo: native code, with no room.
     #[test]
@@ -1059,6 +1475,7 @@ mod tests {
         let track =
             LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source));
         let ours = LiveKitTrack {
+            room: Weak::new(),
             track: track.clone(),
             // Not published: there is no room. Muting therefore does nothing here, and is
             // not what this test is about.
@@ -1226,7 +1643,7 @@ mod tests {
     #[test]
     fn the_share_is_allowed_by_the_permission_to_publish_its_source() {
         let camera = 1;
-        let microphone = 2;
+        let microphone = MICROPHONE;
         let screen = 3;
         for (permission, allowed) in [
             (None, true),
@@ -1237,8 +1654,41 @@ mod tests {
             (Some((false, &[][..])), false),
             (Some((false, &[SCREEN_SHARE_AUDIO][..])), false),
         ] {
-            assert_eq!(share_allowed(permission), allowed, "{permission:?}");
+            assert_eq!(
+                may_publish(permission, SCREEN_SHARE_AUDIO),
+                allowed,
+                "{permission:?}"
+            );
         }
+    }
+
+    /// The microphone's permission is judged by the same rule, by its own source: what the
+    /// permission says of the share's sound, a screen or a camera changes nothing for it.
+    #[test]
+    fn the_microphone_is_allowed_by_the_permission_to_publish_its_source() {
+        let camera = 1;
+        let screen = 3;
+        let share = [screen, SCREEN_SHARE_AUDIO];
+        let both = [MICROPHONE, screen, SCREEN_SHARE_AUDIO];
+        for (can_publish, sources, allowed) in [
+            (true, &[][..], true),
+            (true, &[MICROPHONE][..], true),
+            (true, &share[..], false),
+            (true, &both[..], true),
+            (true, &[camera, MICROPHONE][..], true),
+            (true, &[camera][..], false),
+            (false, &[][..], false),
+            (false, &[MICROPHONE][..], false),
+            (false, &share[..], false),
+            (false, &both[..], false),
+        ] {
+            assert_eq!(
+                may_publish(Some((can_publish, sources)), MICROPHONE),
+                allowed,
+                "can_publish {can_publish}, sources {sources:?}"
+            );
+        }
+        assert!(may_publish(None, MICROPHONE), "left to the server");
     }
 
     /// A republish is followed into the cell of the track whose publication had the id

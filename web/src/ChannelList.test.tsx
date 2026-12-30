@@ -254,6 +254,7 @@ describe('who is in voice', () => {
     elsewhere: false,
     volumes: new Map(),
     onVolume: null,
+    onMute: null,
     moderate: null,
   }), [channel, speakers]);
 
@@ -394,18 +395,19 @@ describe('an occupant row\'s menu', () => {
     elsewhere: false,
     volumes: new Map(),
     onVolume: null,
+    onMute: null,
     moderate: null,
     ...over,
   });
   // People null is occupancy with nothing for the channel.
-  function Room({ value, onOpen = () => undefined, people = [7, 11, 12] }: { readonly value: SidebarRoom; readonly onOpen?: (name: string) => void; readonly people?: readonly number[] | null }) {
+  function Room({ value, onOpen = () => undefined, people = [7, 11, 12], sharing = [] }: { readonly value: SidebarRoom; readonly sharing?: readonly number[]; readonly onOpen?: (name: string) => void; readonly people?: readonly number[] | null }) {
     useSidebarRoom(value);
     return (
       <ChannelList
         channels={channels}
         selected="general"
         unread={new Map()}
-        occupancy={people === null ? new Map() : new Map([[3, { count: people.length, people }]])}
+        occupancy={people === null ? new Map() : new Map([[3, { count: people.length, people, sharing }]])}
         voiceNames={names}
         viewer={7}
         onOpen={onOpen}
@@ -428,7 +430,7 @@ describe('an occupant row\'s menu', () => {
   it('sets a person\'s volume from their row, and offers no removal to someone who may not moderate', () => {
     const onVolume = vi.fn();
     const opened: string[] = [];
-    render(<Room value={room({ onVolume })} onOpen={(n) => { opened.push(n); }} />);
+    render(<Room value={room({ onVolume, onMute: vi.fn() })} onOpen={(n) => { opened.push(n); }} />);
     const bob = people().getByRole('button', { name: 'bob' });
     expect(bob.tabIndex).toBe(0);
     expect(bob.getAttribute('aria-expanded')).toBe('false');
@@ -454,12 +456,51 @@ describe('an occupant row\'s menu', () => {
   });
 
   it('shows a volume that is not 100% on the row, in its name and as a mark', () => {
-    render(<Room value={room({ onVolume: vi.fn(), volumes: new Map([[11, 0.4], [12, 1]]) })} />);
+    render(<Room value={room({ onVolume: vi.fn(), onMute: vi.fn(), volumes: new Map([[11, 0.4], [12, 1]]) })} />);
     const bob = people().getByRole('button', { name: 'bob, volume 40%' });
     expect(bob.textContent).toBe('bob40%');
     expect(people().getByRole('button', { name: 'carol' }).textContent).toBe('carol');
     fireEvent.click(bob);
     expect(within(screen.getByRole('group', { name: 'bob in voice' })).getByRole('slider', { name: 'Volume of bob' })).toHaveProperty('value', '40');
+  });
+
+  // Issue #3575: the viewer's own mute of someone, in words on the row and by
+  // an icon that is not the one of the person's own muted microphone.
+  it('mutes someone for the viewer from their row, and says so apart from their own mute', () => {
+    const onMute = vi.fn();
+    const { rerender } = render(<Room value={room({ onVolume: vi.fn(), onMute })} />);
+    fireEvent.click(people().getByRole('button', { name: 'bob' }));
+    const button = screen.getByRole('button', { name: 'Mute bob for you' });
+    expect(button.textContent).toBe('Mute for me');
+    fireEvent.click(button);
+    expect(onMute).toHaveBeenLastCalledWith(11, true);
+    rerender(<Room value={room({ onVolume: vi.fn(), onMute, volumes: new Map([[11, 0]]), silences: new Map([[11, 'muted'], [12, 'muted']]) })} />);
+    const bob = people().getByRole('button', { name: 'bob, muted, muted by you' });
+    const own = bob.querySelector('.voice-silence svg')?.innerHTML;
+    const mine = bob.querySelector('[title="Muted by you"] svg')?.innerHTML;
+    expect(mine).toBeTruthy();
+    expect(mine).not.toBe(own);
+    expect(people().getByRole('button', { name: 'carol, muted' }).querySelector('[title="Muted by you"]')).toBeNull();
+    const unmute = screen.getByRole('button', { name: 'Unmute bob' });
+    expect(unmute.textContent).toBe('Unmute');
+    expect(screen.getByRole('slider', { name: 'Volume of bob' }).getAttribute('aria-valuetext')).toBe('muted by you');
+    fireEvent.click(unmute);
+    expect(onMute).toHaveBeenLastCalledWith(11, false);
+  });
+
+  it('says that a mute is of the voice alone while the person shares a screen', () => {
+    const muted = room({ onVolume: vi.fn(), onMute: vi.fn(), volumes: new Map([[11, 0]]) });
+    const { rerender } = render(<Room value={muted} sharing={[11]} />);
+    fireEvent.click(people().getByRole('button', { name: /^bob/ }));
+    expect(screen.getByRole('group', { name: 'bob in voice' }).textContent).toContain('Only their voice. Their stream has its own Mute share.');
+    rerender(<Room value={muted} />);
+    expect(screen.getByRole('group', { name: 'bob in voice' }).textContent).not.toContain('Mute share');
+  });
+
+  it('offers no volume and no mute where the page can set neither, as in the desktop app', () => {
+    render(<Room value={room()} />);
+    expect(people().getByRole('button', { name: 'bob' }).hasAttribute('aria-expanded')).toBe(false);
+    expect(screen.queryByRole('button', { name: /for you$/ })).toBeNull();
   });
 
   it('offers Remove from voice to a moderator, with the roster\'s confirmation and call', async () => {
@@ -490,7 +531,7 @@ describe('an occupant row\'s menu', () => {
     ['the viewer leaves voice', { onVolume: null }],
     ['moderation rights are lost', { moderate: null }],
   ] satisfies [string, Partial<SidebarRoom>][])('clears the removal when %s', (_, change) => {
-    const value = room({ moderate: 'game-night', onVolume: vi.fn() });
+    const value = room({ moderate: 'game-night', onVolume: vi.fn(), onMute: vi.fn() });
     const view = render(<Room value={value} />);
     askToRemoveBob();
     const general = screen.getByRole('button', { name: 'general' });
@@ -595,7 +636,7 @@ describe('an occupant row\'s menu', () => {
   // what the chip's camera tag did: someone else's camera, in the row's name
   // and as a glyph after it. The viewer's own camera is the voice section's.
   it('says someone else\'s camera in the row\'s name and as a glyph, never the viewer\'s own', () => {
-    render(<Room value={room({ cameras: new Set([7, 11]), onVolume: vi.fn(), volumes: new Map([[11, 0.4]]) })} />);
+    render(<Room value={room({ cameras: new Set([7, 11]), onVolume: vi.fn(), onMute: vi.fn(), volumes: new Map([[11, 0.4]]) })} />);
     const bob = people().getByRole('button', { name: 'bob, camera, volume 40%' });
     const glyph = bob.querySelector('.voice-person-camera');
     expect(glyph?.getAttribute('aria-hidden')).toBe('true');
@@ -611,7 +652,7 @@ describe('an occupant row\'s menu', () => {
   });
 
   it('shows everyone from +M more where the rows have menus', () => {
-    render(<Room value={room({ onVolume: vi.fn() })} people={[7, 11, 12, 13, 14, 15, 16]} />);
+    render(<Room value={room({ onVolume: vi.fn(), onMute: vi.fn() })} people={[7, 11, 12, 13, 14, 15, 16]} />);
     const more = people().getByRole('button', { name: '+2 more' });
     fireEvent.click(more);
     expect(people().getAllByRole('listitem')).toHaveLength(8);

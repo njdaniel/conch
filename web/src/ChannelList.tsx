@@ -15,7 +15,8 @@ import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 import { useVisibleOccupancy } from './voice/departure';
 import { AgentVoiceMark } from './Identity';
 import type { OccupantNames } from './voice/useOccupantNames';
-import { percent, PersonVolume, volumeWords } from './voice/PersonVolume';
+import { mutedForYou, percent, PersonVolume, volumeWords } from './voice/PersonVolume';
+import type { SetMuted, SetVolume } from './voice/volumes';
 import { VoiceSilence, type Silence } from './voice/VoiceSilence';
 import { ModerationConfirm } from './Moderation';
 import { usePhone } from './phone';
@@ -140,10 +141,12 @@ export interface SidebarRoom {
   readonly cameras: ReadonlySet<number>;
   // The viewer listed is in voice on another device, not on this page.
   readonly elsewhere: boolean;
-  // How loud this page plays each person not at full volume (issue #661),
-  // and the way to change it: null while this page is not in the room.
+  // How loud this page plays each person not at full volume (issue #661), 0
+  // being a mute of the viewer's (issue #3575), and the ways to change it: null
+  // while this page is not in the room.
   readonly volumes: ReadonlyMap<number, number>;
-  readonly onVolume: ((principal: number, volume: number) => void) | null;
+  readonly onVolume: SetVolume | null;
+  readonly onMute: SetMuted | null;
   // The channel's name where the viewer may remove people from its voice.
   readonly moderate: string | null;
 }
@@ -184,12 +187,13 @@ type PersonState = Silence | 'speaking' | 'sending';
 // rows say what its roster's chips did (#2692, #3365): speaking or sending,
 // a ring around the person's avatar, and muted or deafened, a badge after the
 // name, each with the word in the row's name; someone else's camera, a glyph
-// and the word "camera"; a volume that is not 100%; the
-// viewer's place on another device; and the folded rows' speakers are
+// and the word "camera"; a volume that is not 100%, or "muted by you" with a
+// crossed speaker, never the crossed microphone of their own mute; the viewer's
+// place on another device; and the folded rows' speakers are
 // counted. Every row has the person's avatar beside the name.
 // Where the list is beside the voice section (not on a phone), and the row
 // has something to offer, its row opens a small menu instead (issue #3365):
-// the person's volume while this page is in the room, and Remove from voice
+// the person's volume and Mute for me while this page is in the room, and Remove from voice
 // for a moderator, with the roster's confirmation. Those rows are in the tab
 // order, and "+M more" there shows everyone. Any other row opens the channel,
 // as the channel's own button does on a single click, and is outside the tab
@@ -262,9 +266,9 @@ function VoicePeople({
         const volume = volumeWords(level);
         const camera = id !== viewer && room?.cameras.has(id) === true;
         const label = [name, ...(live ? [sharingLabel] : []), ...(state === undefined ? [] : [state]), ...(camera ? ['camera'] : []), ...(volume === null ? [] : [volume])].join(', ');
-        const setVolume = menus && id !== viewer ? room.onVolume : null;
+        const sound = menus && id !== viewer && room.onVolume !== null && room.onMute !== null ? { value: level, sharing: live, set: room.onVolume, mute: room.onMute } : null;
         const moderate = menus ? room.moderate : null;
-        const menu = setVolume !== null || moderate !== null;
+        const menu = sound !== null || moderate !== null;
         const agent = names.agents?.has(id) === true;
         const content = (
           <>
@@ -282,7 +286,8 @@ function VoicePeople({
             )}
             {state === 'muted' || state === 'deafened' ? <VoiceSilence silence={state} decorative /> : null}
             {camera ? <span className="voice-person-camera" aria-hidden="true"><Glyph name="camera" /></span> : null}
-            {volume === null || level === undefined ? null : <span className="voice-person-volume" aria-hidden="true"><Glyph name="speaker" />{`${String(percent(level))}%`}</span>}
+            {volume === null || level === undefined ? null : mutedForYou(level) ? <span className="voice-person-volume" aria-hidden="true" title="Muted by you"><Glyph name="speakerOff" /></span>
+              : <span className="voice-person-volume" aria-hidden="true"><Glyph name="speaker" />{`${String(percent(level))}%`}</span>}
           </>
         );
         return (
@@ -294,7 +299,7 @@ function VoicePeople({
                 label={label}
                 open={menuFor === id}
                 onOpenChange={(next) => { setMenuFor(next ? id : null); }}
-                volume={setVolume === null ? null : { value: level, set: setVolume }}
+                volume={sound}
                 onRemove={moderate === null ? null : () => { setMenuFor(null); setKick({ id, name: own, channel: moderate }); }}
                 channelId={channel.id}
               >
@@ -350,7 +355,7 @@ interface VoiceKick {
 }
 
 // OccupantMenu is an occupant row that opens a small menu under it (issue
-// #3365): the person's volume, with the same slider as Voice options, and for
+// #3365): the person's volume and mute, the same as in Voice options, and for
 // a moderator Remove from voice, which asks the roster's confirmation under
 // the rows (onRemove) and makes its call.
 // Escape, or a press outside, closes it; Escape puts focus back on the row.
@@ -360,7 +365,7 @@ function OccupantMenu({ id, name, label, open, onOpenChange, volume, onRemove, c
   readonly label: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly volume: { readonly value: number | undefined; readonly set: (principal: number, volume: number) => void } | null;
+  readonly volume: { readonly value: number | undefined; readonly sharing: boolean; readonly set: SetVolume; readonly mute: SetMuted } | null;
   readonly onRemove: (() => void) | null;
   readonly channelId: number;
   readonly children: ReactNode;
@@ -405,7 +410,7 @@ function OccupantMenu({ id, name, label, open, onOpenChange, volume, onRemove, c
           }}
         >
           {volume === null ? null : (
-            <PersonVolume id={`in-voice-volume-${String(channelId)}-${String(id)}`} principal={id} name={name} volume={volume.value} onVolume={volume.set} />
+            <PersonVolume id={`in-voice-volume-${String(channelId)}-${String(id)}`} principal={id} name={name} volume={volume.value} sharing={volume.sharing} onVolume={volume.set} onMute={volume.mute} />
           )}
           {onRemove === null ? null : (
             <button type="button" className="danger" onClick={onRemove}>

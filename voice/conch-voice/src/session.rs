@@ -20,6 +20,14 @@
 //!   reconnect the SDK publishes the track again. The event is handled before any other,
 //!   and the SDK reports that it reconnected only after it.
 //!   Should a republish ever come outside a reconnect, a press in progress is ended.
+//! - **The permission to publish the microphone can go while the connection stays**
+//!   ([`SdkEvent::PermissionChanged`], issue #3391). The gate is forced shut and the track
+//!   muted at once, as for any reason ([`PttInput::PublishGrant`]), and the audio source is
+//!   let go of. The server has closed the track and the SDK does not say so, so that
+//!   publication is never sent on again: it is unpublished, and if the permission comes back
+//!   the microphone is published anew and muted. Only then does the reason end, and like
+//!   every reason it opens nothing by ending. If the publish fails the session listens only,
+//!   until the permission changes again, a reconnect, or the next session.
 //! - **`Reconnecting` is not connected.** The gate is forced shut from that moment until
 //!   `Reconnected`. If that has not come within the grace period (20 s) the loop closes the
 //!   connection itself and goes back to `conchd`.
@@ -642,6 +650,9 @@ pub fn disconnect_outcome(reason: DisconnectReason) -> (Outcome, &'static str) {
 
 type Track<T> = <<T as Transport>::Room as RoomHandle>::Track;
 type Feed<T> = <<T as Transport>::Room as RoomHandle>::Feed;
+/// The microphone's new track, published and muted, with its source; `None` when there was
+/// only an old one to unpublish; or why there is none.
+type Mended<T> = Result<Option<(Track<T>, Feed<T>)>, SdkError>;
 type Boxed<O> = Pin<Box<dyn Future<Output = O> + Send>>;
 
 /// A room that was joined, with its track published and muted if it has one.
@@ -862,8 +873,15 @@ fn share_link<T: Transport>(live: Option<&Live<T>>, connected: bool) -> Link<'_,
 struct Live<T: Transport> {
     room: T::Room,
     events: mpsc::UnboundedReceiver<SdkEvent>,
-    /// `None` when the grant does not allow publishing.
+    /// `None` when the grant does not allow publishing, and while the track is unpublished
+    /// or published again ([`Session::mend_microphone`]).
     track: Option<Track<T>>,
+    /// Whether this participant may publish the microphone: the session's grant, and then
+    /// what each change of the permission said.
+    mic_allowed: bool,
+    /// Whether `track` is a publication nothing may be sent on any more, since the
+    /// permission for it was taken back or it is gone: it is only still to be unpublished.
+    withdrawn: bool,
     /// This client's own identity in the room.
     identity: String,
     /// Whether `conchd` named a companion in this connection's session.
@@ -928,6 +946,25 @@ async fn progress<T: Transport>(phase: &mut Phase<T>) -> Progress<T> {
 async fn sdk_event<T: Transport>(live: &mut Option<Live<T>>) -> Option<SdkEvent> {
     match live {
         Some(live) => live.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The microphone's track being unpublished, published again, or both, on a task of its own
+/// ([`Session::mend_microphone`]). Dropped, that task takes back what it publishes.
+struct Mending<T: Transport> {
+    done: oneshot::Receiver<Mended<T>>,
+    /// Whether the permission was taken back or the connection interrupted since it began:
+    /// what it publishes may be closed already, and is not used.
+    overtaken: bool,
+}
+
+/// What became of the microphone's track. Never, if nothing is being done to it.
+async fn mended<T: Transport>(mending: &mut Option<Mending<T>>) -> Mended<T> {
+    match mending {
+        Some(mending) => (&mut mending.done)
+            .await
+            .unwrap_or_else(|_| Err(SdkError::scrubbed("the publish ended without an answer"))),
         None => std::future::pending().await,
     }
 }
@@ -1052,6 +1089,8 @@ struct Session<T: Transport> {
     rosters: mpsc::UnboundedReceiver<Presence>,
     phase: Phase<T>,
     live: Option<Live<T>>,
+    /// The microphone's track of `live` on its way out or back, after the permission changed.
+    mending: Option<Mending<T>>,
     shown: Option<Connection>,
     frames_sent_shown: u64,
     /// Set when the loop is to end, with what `join` then returns.
@@ -1314,6 +1353,7 @@ impl<T: Transport> Session<T> {
             rosters,
             phase: Phase::Ask(None),
             live: None,
+            mending: None,
             shown: None,
             frames_sent_shown: 0,
             exit: None,
@@ -1364,6 +1404,9 @@ impl<T: Transport> Session<T> {
                 // track is muted before anything else is done; then what the gate says.
                 biased;
                 event = sdk_event(&mut self.live) => self.on_sdk(event),
+                // After every permission change that is waiting: one that says no is never
+                // overtaken by the publish it is about.
+                published = mended(&mut self.mending) => self.on_mended(published),
                 Some(event) = self.transmitter.events.recv() => self.on_transmit(event),
                 progress = progress(&mut self.phase) => self.on_progress(progress),
                 input = self.inputs.recv(), if self.inputs_open => self.on_input(input),
@@ -1636,13 +1679,7 @@ impl<T: Transport> Session<T> {
         } = established;
         self.tell(PttInput::PublishGrant(can_publish));
         let track = mic.map(|(track, feed)| {
-            // The first time a session allows publishing, and never again: a microphone
-            // opened once stays open across reconnections, and is replaced only by a switch.
-            if self.mic == Mic::NotOpened {
-                self.open_microphone();
-            }
-            self.transmitter.track_lock.on_close(feed.leave_handle());
-            self.transmitter.send(TxCommand::Attach(feed));
+            self.attach(feed);
             track
         });
         self.policy.connected(self.now());
@@ -1650,6 +1687,8 @@ impl<T: Transport> Session<T> {
             room,
             events,
             track,
+            mic_allowed: can_publish,
+            withdrawn: false,
             identity,
             companion,
             tracks: BTreeMap::new(),
@@ -1664,6 +1703,132 @@ impl<T: Transport> Session<T> {
         // A share's sound refused while not connected is not kept: it is off now, and the
         // owner asks again.
         self.share.connected();
+    }
+
+    /// Hands the transmit task the audio source of a track that was published and muted.
+    fn attach(&mut self, feed: Feed<T>) {
+        // The first time a session allows publishing, and never again: a microphone
+        // opened once stays open across reconnections, and is replaced only by a switch.
+        if self.mic == Mic::NotOpened {
+            self.open_microphone();
+        }
+        self.transmitter.track_lock.on_close(feed.leave_handle());
+        self.transmitter.send(TxCommand::Attach(feed));
+    }
+
+    /// The server changed whether this participant may publish the microphone, or changed
+    /// something else and says so again.
+    fn microphone_permission(&mut self, allowed: bool) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        live.mic_allowed = allowed;
+        if !allowed {
+            self.withdraw_microphone();
+        }
+        self.mend_microphone();
+    }
+
+    /// Nothing may be sent on the microphone's track any more, though the connection stays:
+    /// the gate is forced shut and the track muted at once, and its audio source let go of.
+    fn withdraw_microphone(&mut self) {
+        self.tell(PttInput::PublishGrant(false));
+        self.transmitter.send(TxCommand::Detach);
+        if let Some(live) = self.live.as_mut() {
+            live.withdrawn = true;
+        }
+        if let Some(mending) = self.mending.as_mut() {
+            mending.overtaken = true;
+        }
+    }
+
+    /// Brings the microphone's track in line with the permission: a withdrawn one is
+    /// unpublished, since the SDK keeps a local track the server closed (and would publish it
+    /// again after a full reconnect), and where publishing is allowed and there is no track,
+    /// one is published and muted. One such piece of work at a time, and none while the SDK
+    /// reconnects, when it republishes tracks itself: called again when either is over.
+    fn mend_microphone(&mut self) {
+        if self.mending.is_some() || self.stopping() {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.reconnecting_since.is_some() || !live.room.is_connected() {
+            return;
+        }
+        let old = if live.withdrawn {
+            live.track.take()
+        } else {
+            None
+        };
+        let publishing =
+            (live.mic_allowed && live.track.is_none()).then(|| live.room.publish_microphone());
+        if old.is_none() && publishing.is_none() {
+            return;
+        }
+        let limit = self.timings.publish_limit;
+        let (answer, done) = oneshot::channel();
+        tokio::spawn(async move {
+            let work = async {
+                if let Some(old) = old {
+                    old.unpublish().await;
+                }
+                let Some(publishing) = publishing else {
+                    return Ok(None);
+                };
+                let (track, feed) = publishing.await?;
+                // Straight after the publish, which left the track enabled.
+                track.mute();
+                Ok(Some((track, feed)))
+            };
+            let result = tokio::time::timeout(limit, work).await.unwrap_or_else(|_| {
+                Err(SdkError::scrubbed(format!(
+                    "publishing the microphone took longer than {} s",
+                    limit.as_secs_f32()
+                )))
+            });
+            // Nobody waits any more, since the connection is over or being left.
+            if let Err(Ok(Some((track, _feed)))) = answer.send(result) {
+                let _ = tokio::time::timeout(limit, track.unpublish()).await;
+            }
+        });
+        self.mending = Some(Mending {
+            done,
+            overtaken: false,
+        });
+    }
+
+    /// The microphone's track was unpublished or published again, or could not be.
+    fn on_mended(&mut self, result: Mended<T>) {
+        let overtaken = self.mending.take().is_some_and(|mending| mending.overtaken);
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(Some((track, feed))) => {
+                live.track = Some(track);
+                live.withdrawn = overtaken;
+                if !overtaken {
+                    // Muted, and its source in place: only now may a press open the gate.
+                    self.attach(feed);
+                    self.tell(PttInput::PublishGrant(true));
+                    return;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!(
+                    "listening only: the microphone could not be published again: {}",
+                    self.shown_text(&error)
+                );
+                if !overtaken {
+                    // Not tried over and over: the next change or reconnect tries again.
+                    return;
+                }
+            }
+        }
+        self.mend_microphone();
     }
 
     /// Opens the microphone `input` names and hands it to the transmit task. One that cannot
@@ -1816,11 +1981,25 @@ impl<T: Transport> Session<T> {
                     // And the share's captures close; its track and request are kept for
                     // this room.
                     self.share.reconnecting();
+                    // A track published into the interruption may not have survived it.
+                    if let Some(mending) = self.mending.as_mut() {
+                        mending.overtaken = true;
+                    }
                 }
             }
             Some(SdkEvent::Reconnected) => {
                 if let Some(live) = self.live.as_mut() {
                     live.reconnecting_since = None;
+                    // A republish that failed leaves no track to send on, and is reported
+                    // nowhere else. While the SDK reconnects once more it proves nothing.
+                    let gone = live.room.is_connected()
+                        && live
+                            .track
+                            .as_ref()
+                            .is_some_and(|track| !track.is_published());
+                    if gone {
+                        self.withdraw_microphone();
+                    }
                     self.show(Connection::Connected);
                     // A republished track was muted and disabled before this: the SDK
                     // reports the republish first, and events are handled in order.
@@ -1828,14 +2007,22 @@ impl<T: Transport> Session<T> {
                     let connected = self.is_connected();
                     let link = share_link::<T>(self.live.as_ref(), connected);
                     self.share.reconnected(&link);
+                    // What the reconnect put off, or a publish that failed before it.
+                    self.mend_microphone();
                 }
             }
             // The share's track, never the microphone's: its own mute is applied again.
             Some(SdkEvent::ShareRepublished) => self.share.republished(),
-            // This participant's permission changed: if the share's grant was taken back,
-            // its track is unpublished here and its captures close.
-            Some(SdkEvent::PermissionChanged { allowed }) => {
-                self.share.permission_changed(allowed);
+            // This participant's permission changed: if the microphone's was taken back the
+            // gate is forced shut, and if the share's grant was, its track is unpublished here
+            // and its captures close. Each is judged by its own word and leaves the other
+            // alone: a share or a camera that comes or goes does not end a transmission.
+            Some(SdkEvent::PermissionChanged {
+                microphone,
+                share_audio,
+            }) => {
+                self.microphone_permission(microphone);
+                self.share.permission_changed(share_audio);
             }
             Some(SdkEvent::TrackSubscribed {
                 speaker,
@@ -1929,6 +2116,7 @@ impl<T: Transport> Session<T> {
         // The share's captures close, and nothing of its request is kept for the next
         // connection.
         self.share.disconnected();
+        self.mending = None;
         let Some(live) = self.live.take() else {
             return;
         };
@@ -2411,6 +2599,8 @@ impl<T: Transport> Session<T> {
         // The share's track is silenced and its captures begin to close at once; leaving
         // waits for them before it says the share's sound is off.
         self.share.leave();
+        // A microphone track being published again is let go of: its task takes it back.
+        self.mending = None;
         // Do not make a synchronous SDK mute or disable here: the send gates are already
         // closed, and such a call could consume more than the deadline taken above.
         if let Some(track) = self.live.as_ref().and_then(|live| live.track.clone()) {
@@ -2991,8 +3181,10 @@ mod tests {
         type ShareTrack = NoTrack;
         type ShareFeed = NoFeed;
 
-        async fn publish_microphone(&self) -> Result<(NoTrack, NoFeed), SdkError> {
-            std::future::pending().await
+        fn publish_microphone(
+            &self,
+        ) -> impl Future<Output = Result<(NoTrack, NoFeed), SdkError>> + Send + 'static {
+            std::future::pending()
         }
 
         fn publish_share_audio(
@@ -3055,6 +3247,12 @@ mod tests {
             }
         }
         fn disable(&self) {}
+        fn is_published(&self) -> bool {
+            true
+        }
+        fn unpublish(self) -> impl Future<Output = ()> + Send + 'static {
+            std::future::ready(())
+        }
     }
 
     struct NoFeed;
