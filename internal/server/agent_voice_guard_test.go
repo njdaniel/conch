@@ -50,7 +50,10 @@ var agentVoiceHooks = map[string]string{ // #nosec G101 -- names of functions, n
 	"enableAgentSponsorTx":       "- it ends a pause",
 
 	// The channel.
-	"removeChannelMemberTx": "+handleDeleteChannelMember handleLeaveChannel serveChannelBan",
+	// A room that closes (closeTemporaryRoomTx) goes through it too and needs
+	// no check: its voice rooms are retired and their holders deleted in the
+	// same transaction. #3249, which lets agents into rooms, looks again.
+	"removeChannelMemberTx": "+handleDeleteChannelMember handleLeaveChannel serveChannelBan handlePutTemporaryRoom memberGone",
 	"BanChannelMember":      "+serveChannelBan",
 	"CreateTemporaryRoom":   "- the room is made in the same transaction: nobody is in it",
 
@@ -87,7 +90,7 @@ var agentVoiceHooks = map[string]string{ // #nosec G101 -- names of functions, n
 // voiceHookCalls are the calls that run the holder check before a change is
 // answered.
 var voiceHookCalls = []string{
-	"agentVoiceMoved", "voiceMemberRemoved", "voicePrincipalLostAccess", "voiceCredentialRevoked", "voiceEnforceHolders",
+	"agentVoiceMoved", "voiceMemberRemoved", "voicePrincipalLostAccess", "voiceCredentialRevoked", "voiceEnforceHolders", "memberGone",
 }
 
 // TestEveryWriterOfAnAgentsVoiceHasItsHook pins the list of issue #3243: what
