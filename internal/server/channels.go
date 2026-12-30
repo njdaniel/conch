@@ -296,7 +296,7 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, schema.ErrorCodeChannelArchiveDefault, "a default channel cannot be archived: stop it being a default channel first")
 		return
 	case errors.As(err, &room):
-		writeTemporaryRoomError(w, room)
+		s.refuseRoom(w, r, room)
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "channels: settings failed", "channel", id, "error", err)

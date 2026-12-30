@@ -4527,6 +4527,29 @@
       "message": "this sign-in link is not valid"
     }
   },
+  "POST /v1/temporary-rooms/{id}/join": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot join temporary rooms",
+      "denied": [
+        "POST /v1/temporary-rooms/{id}/join capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot join temporary rooms",
+      "denied": [
+        "POST /v1/temporary-rooms/{id}/join capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
   "POST /v1/totp/confirm": {
     "agent_no_manifest": {
       "status": 403,

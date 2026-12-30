@@ -13,21 +13,21 @@ import (
 
 // The temporary-room routes (Permissions V2 B3;
 // docs/design/permissions-v2/03-design.md §6): the feature switch and the
-// grace period (issue #3233), and making a room and changing its name and
-// capacity (issue #3234). The four quotas are limits of the permissions
+// grace period (issue #3233), and making a room and changing its name,
+// capacity (issue #3234) and access (issue #3235, temporary_room_access.go). The four quotas are limits of the permissions
 // document (limits.go), and a lobby is marked through the channel settings
 // route.
 
 // temporaryRoomCreationReady says whether this server makes rooms at all.
-// It is false until a room can be joined by its own checks (issue #3235),
-// closed (issue #3236) and passed on (issue #3237). A room made before the
-// first two would never end, would keep its owner at their quota, and would
-// admit people without the lobby's bans or its capacity. Before the third, an
+// It is false until a room can be closed (issue #3236) and passed on (issue
+// #3237); it is joined by its own checks already (issue #3235). A room made
+// before the first would never end and would keep its owner at their quota.
+// Before the second, an
 // owner who loses use_voice or create_temporary_rooms, or is banned from the
 // lobby, would keep the room. While it is false, POST
 // /v1/channels/{lobby}/temporary-rooms answers 409 temporary_rooms_off,
 // whatever the settings say, and writes nothing. It is a constant and not a
-// flag, so no configuration opens it. The issue of the three that lands last
+// flag, so no configuration opens it. The issue of the two that lands last
 // removes it, with Server.makesRooms.
 const temporaryRoomCreationReady = false
 
@@ -165,11 +165,13 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 }
 
 // handlePutTemporaryRoom serves PUT /v1/temporary-rooms/{id}: the room's owner
-// or a holder of manage_channels renames a live room or sets its capacity (03
-// §6.5). The route class hides a room the caller is not in and refuses anyone
-// who does not manage it; the store decides the standing again in the write.
-// An id that is an ordinary channel is the 404 of none. The rename is that of
-// any channel, with its bounds.
+// or a holder of manage_channels renames a live room, sets its capacity or
+// switches it between member-visible and invite-only (03 §6.4, §6.5). A switch
+// to member-visible takes out whoever a ban bars, media included. The route
+// class hides a room the caller is not in and refuses anyone who does not
+// manage it; the store decides the standing again in the write. An id that is
+// an ordinary channel is the 404 of none. The rename is that of any channel,
+// with its bounds.
 func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := pathID(w, r, "id", "channel")
@@ -232,6 +234,9 @@ func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) 
 		slog.ErrorContext(ctx, "temporary rooms: change failed", "channel", id, "error", err)
 		writeInternalError(w)
 		return
+	}
+	for _, gone := range res.Removed {
+		s.memberGone(ctx, id, gone, true)
 	}
 	if res.Changed {
 		// As a rename: the room's sockets are sent the channel, and its

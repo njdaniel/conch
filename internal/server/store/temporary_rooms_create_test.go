@@ -529,7 +529,7 @@ func TestUpdateTemporaryRoom(t *testing.T) {
 		{name: "over the limit, by the community's owner", as: func(f *roomFixture) int64 { return f.op.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &over}, want: ErrTemporaryRoomQuota, quota: true},
 		{name: "a refused capacity keeps the name", req: schema.PutTemporaryRoomRequestV1{Name: &name, Capacity: &over}, want: ErrTemporaryRoomQuota, quota: true},
 		{name: "a taken name keeps the capacity", req: schema.PutTemporaryRoomRequestV1{Name: &private, Capacity: &eight}, want: ErrDuplicate},
-		{name: "another access", req: schema.PutTemporaryRoomRequestV1{Access: &invited}, want: ErrTemporaryRoomNotAllowed},
+		{name: "another access", req: schema.PutTemporaryRoomRequestV1{Access: &invited}, audit: []string{"temporary_room_access_changed from=member_visible to=invite_only actor=%alice"}},
 		{name: "a member of the room", as: func(f *roomFixture) int64 { return f.bob.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrManagerRefused},
 		{name: "a lobby manager", as: func(f *roomFixture) int64 { return f.mgr.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrManagerRefused},
 		{name: "an operator", as: func(f *roomFixture) int64 { return f.opr.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, audit: []string{"channel_settings_changed capacity=25->8"}},
@@ -571,7 +571,7 @@ func TestUpdateTemporaryRoom(t *testing.T) {
 			}
 			var want []string
 			for _, a := range tt.audit {
-				want = append(want, principalActor(caller)+" "+a)
+				want = append(want, principalActor(caller)+" "+strings.ReplaceAll(a, "%alice", principalActor(f.alice.ID)))
 			}
 			if audit := f.auditOf(room.ID, before); !slices.Equal(audit, want) {
 				t.Errorf("audit = %q, want %q", audit, want)

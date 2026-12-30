@@ -215,6 +215,11 @@ func (s *Store) PutChannelBotPolicy(ctx context.Context, actor string, channelID
 	var out ChannelBotPolicyWrite
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		out = ChannelBotPolicyWrite{}
+		// The table refuses a room by name; this holds when one took the
+		// name since (issue #3235).
+		if err := refuseRoomTx(ctx, tx, channelID, "a temporary room has no bot policy"); err != nil {
+			return err
+		}
 		prev, err := channelBotPolicyTx(ctx, tx, channelID)
 		if err != nil {
 			return err

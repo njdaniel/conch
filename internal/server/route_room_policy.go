@@ -39,8 +39,8 @@ const (
 	// roomPath: the route is allowed on a room only through the room's own
 	// checks (03 §6.3 to §6.5). The table lets the request through, and the
 	// handler and the store make those checks: the owner's standing and what
-	// it may do is issue #3234's; joining, adding and the settings are issue
-	// #3235's, and until then those behave as roomAllowed.
+	// it may do is issue #3234's; joining, adding, bans and the settings are
+	// issue #3235's (store/temporary_room_access.go).
 	roomPath
 	// roomRefused: the table refuses the route on a room, with 409
 	// temporary_room_not_allowed before the handler, audited as
@@ -52,7 +52,7 @@ const (
 	// member link), neither of which the table reads, so the table refuses
 	// nothing. The handler or the store decides about a room (03 §6.9,
 	// "Explicit refusals"): issue #3234 wrote the approval channels', issue
-	// #3235 writes the rest, and issue #3249 those of the MCP tools, which
+	// #3235 the rest, and issue #3249 writes those of the MCP tools, which
 	// call the store directly.
 	roomInRequest
 )
@@ -227,8 +227,8 @@ func (s *Server) applyRoomPolicy(rt route) http.Handler {
 // of none, and repeats the id in its answer, so a substitute would show.
 //
 // The handler finds the channel again for itself. A write whose refusal must
-// hold against a room made or renamed in between needs the store's own check
-// as well, in its transaction (issue #3235).
+// hold against a room made or renamed in between has the store's own check
+// as well, in its transaction (refuseRoomTx, issue #3235).
 func (s *Server) refuseTemporaryRoom(rt route) http.Handler {
 	param, ok := refusedChannelParam(rt)
 	if !ok {

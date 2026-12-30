@@ -13,11 +13,12 @@ import (
 )
 
 // `conch rooms create|set|end|messages` (Permissions V2 B3, issues #3234 and
-// #3236): starting a
-// temporary voice room from a lobby, and its owner's changes to its name and
-// capacity, over POST /v1/channels/{lobby}/temporary-rooms and PUT
+// #3236; the other subcommands are room_access.go's): starting a temporary
+// voice room from a lobby, and its owner's changes to its name and capacity,
+// over POST /v1/channels/{lobby}/temporary-rooms and PUT
 // /v1/temporary-rooms/{id}; ending it, over DELETE of the same; and reading a
-// closed one, over GET /v1/temporary-rooms/{id}/messages. The server decides who may; a refusal is printed in
+// closed one, over GET /v1/temporary-rooms/{id}/messages. The server decides
+// who may; a refusal is printed in
 // this file's words, by its code (refusal.go).
 
 // roomQuota is the line for every limit a room can meet: the code does not say
@@ -57,6 +58,13 @@ const closedRoomReaders = "only an operator holding manage_channels or read_audi
 var roomsUsage = map[string]string{
 	"create":   "conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>",
 	"set":      "conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>",
+	"join":     "conch rooms join [--server <url>] [--json] [--confirm] <room>",
+	"add":      "conch rooms add [--server <url>] <room> <principal-id>",
+	"remove":   "conch rooms remove [--server <url>] <room> <principal-id>",
+	"ban":      "conch rooms ban [--server <url>] <room> <principal-id>",
+	"unban":    "conch rooms unban [--server <url>] <room> <principal-id>",
+	"bans":     "conch rooms bans [--server <url>] [--json] <room>",
+	"access":   "conch rooms access [--server <url>] [--json] <room> member-visible|invite-only",
 	"end":      "conch rooms end [--server <url>] <room or id>",
 	"messages": "conch rooms messages [--server <url>] [--json] [--after <id>] [--limit <n>] <room id>",
 }
@@ -101,11 +109,14 @@ func (c *Client) ClosedRoomMessages(ctx context.Context, id, after int64, limit 
 }
 
 func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	const verbs = "create, set, end, messages"
+	const verbs = "create, set, join, add, remove, ban, unban, bans, access, end, messages"
 	if len(args) == 0 {
 		return fmt.Errorf("cli: rooms requires a subcommand (%s)", verbs)
 	}
 	verb := args[0]
+	if _, ok := roomAccessVerbs[verb]; ok {
+		return runRoomAccess(ctx, verb, args[1:], stdout, stderr)
+	}
 	lines, ok := roomRefusals[verb]
 	if !ok {
 		return fmt.Errorf("cli: unknown rooms subcommand %q (want %s)", verb, verbs)
@@ -187,18 +198,27 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	return out.say("%s\n", roomLine(resp.Channel))
 }
 
-// roomArg parses args, whose flags may follow the one argument, called what,
-// and returns that argument.
-func roomArg(fs *flag.FlagSet, verb string, args []string, what string) (string, error) {
+// roomPositionals parses args and returns what is no flag. Flags may follow
+// the positionals.
+func roomPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for rest := args; ; {
 		if err := fs.Parse(rest); err != nil {
-			return "", fmt.Errorf("cli: rooms %s: %w", verb, err)
+			return nil, err
 		}
 		if fs.NArg() == 0 {
-			break
+			return pos, nil
 		}
 		pos, rest = append(pos, fs.Arg(0)), fs.Args()[1:]
+	}
+}
+
+// roomArg parses args, whose flags may follow the one argument, called what,
+// and returns that argument.
+func roomArg(fs *flag.FlagSet, verb string, args []string, what string) (string, error) {
+	pos, err := roomPositionals(fs, args)
+	if err != nil {
+		return "", fmt.Errorf("cli: rooms %s: %w", verb, err)
 	}
 	if len(pos) != 1 || pos[0] == "" {
 		return "", fmt.Errorf("cli: rooms %s: expected <%s> (usage: %s)", verb, what, roomsUsage[verb])

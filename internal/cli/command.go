@@ -159,6 +159,10 @@ Usage:
   conch channels members [--server <url>] [--json] <channel>
   conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>
   conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>
+  conch rooms join [--server <url>] [--json] [--confirm] <room>
+  conch rooms add|remove|ban|unban [--server <url>] <room> <principal-id>
+  conch rooms bans [--server <url>] [--json] <room>
+  conch rooms access [--server <url>] [--json] <room> member-visible|invite-only
   conch rooms end [--server <url>] <room or id>
   conch rooms messages [--server <url>] [--json] [--after <id>] [--limit <n>] <room id>
   conch admin preview [--server <url>] [--json] <member>

@@ -221,6 +221,27 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "rooms set", ownWords: true, args: func(u, _ string) []string {
 			return []string{"rooms", "set", "--server", u, "--capacity", "4", "general"}
 		}},
+		{key: "rooms join", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "join", "--server", u, "general"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "add", "--server", u, "general", "9"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "remove", "--server", u, "general", "9"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "ban", "--server", u, "general", "9"}
+		}},
+		{key: "rooms add|remove|ban|unban", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "unban", "--server", u, "general", "9"}
+		}},
+		{key: "rooms bans", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "bans", "--server", u, "general"}
+		}},
+		{key: "rooms access", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "access", "--server", u, "general", "invite-only"}
+		}},
 		{key: "rooms end", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
 			return []string{"rooms", "end", "--server", u, "general"}
 		}},
@@ -768,6 +789,9 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 				OpenSignupTurnedOff: true, Warnings: []schema.PermissionsWarning{schema.PermissionsWarning(hostile)}})
 		case "POST /v1/channels/general/temporary-rooms":
 			write(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile), Capacity: 4}})
+		case "POST /v1/temporary-rooms/1/join":
+			write(w, http.StatusCreated, schema.JoinChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile)},
+				Member: schema.ChannelMemberV1{PrincipalID: 42, Name: hostile, CreatedAt: ts}})
 		case "DELETE /v1/temporary-rooms/1":
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /v1/temporary-rooms/1/messages":

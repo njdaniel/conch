@@ -515,6 +515,7 @@ func TestTemporaryRoomArchivedSetting(t *testing.T) {
 // the ids of the messages, oldest first, and the file.
 func (f *roomFixture) chat(room Channel) (ids []int64, file File) {
 	f.t.Helper()
+	file = f.roomFile(room, "a.txt")
 	reader := Reader{PrincipalID: f.alice.ID, Scoped: true}
 	post := func(body string) int64 {
 		m, err := f.s.InsertMessage(f.ctx, room.ID, f.alice.ID, body)
@@ -533,12 +534,22 @@ func (f *roomFixture) chat(room Channel) (ids []int64, file File) {
 	f.must(reply, err)
 	ids = append(ids, reply.ID)
 	f.must(f.s.SetReaction(f.ctx, room.ID, reader, root, "\U0001F44D", time.Now))
-	file, err = f.s.InsertFile(f.ctx, NewFile{ChannelID: room.ID, UploaderID: f.alice.ID, Filename: "a.txt", MediaType: "text/plain", Size: 3, SHA256: fmt.Sprintf("%064x", room.ID)})
-	f.must(file, err)
 	with, err := f.s.InsertMessageV1(f.ctx, room.ID, f.alice.ID, "pineapple file", &schema.Payload{
 		Schema: schema.FileAttachmentV1Name, Data: []byte(fmt.Sprintf(`{"file_ids":[%d]}`, file.ID))})
 	f.must(with, err)
 	return append(ids, with.ID), file
+}
+
+// roomFile puts a file in a room that has no message yet. A room takes no files
+// (issue #3235), and one that had some must still hide and purge them, so it
+// is an ordinary channel for the moment of the upload.
+func (f *roomFixture) roomFile(room Channel, name string) File {
+	f.t.Helper()
+	f.exec("UPDATE channels SET temporary = 0 WHERE id = ?", room.ID)
+	file, err := f.s.InsertFile(f.ctx, NewFile{ChannelID: room.ID, UploaderID: f.alice.ID, Filename: name, MediaType: "text/plain", Size: 3, SHA256: fmt.Sprintf("%064x", room.ID)})
+	f.must(file, err)
+	f.exec("UPDATE channels SET temporary = 1 WHERE id = ?", room.ID)
+	return file
 }
 
 // visibleIn is what p sees of the room by every read of messages the store
@@ -1057,6 +1068,7 @@ func TestPurgedTextLeavesTheFile(t *testing.T) {
 				f.exec("INSERT INTO messages_fts (messages_fts, rank) VALUES ('secure-delete', 0)")
 			}
 			den, reader := f.room(f.alice, "den"), Reader{PrincipalID: f.alice.ID, Scoped: true}
+			f.roomFile(den, "gribnatz.txt")
 			f.must(f.s.InsertMessage(f.ctx, f.lobby.ID, f.alice.ID, kept))
 			first, err := f.s.InsertMessage(f.ctx, den.ID, f.alice.ID, "the "+posted)
 			f.must(first, err)
@@ -1066,8 +1078,6 @@ func TestPurgedTextLeavesTheFile(t *testing.T) {
 			second, err := f.s.InsertMessage(f.ctx, den.ID, f.alice.ID, typed)
 			f.must(second, err)
 			f.must(f.s.EditOwnMessage(f.ctx, den.ID, reader, second.ID, edited, time.Now))
-			file, err := f.s.InsertFile(f.ctx, NewFile{ChannelID: den.ID, UploaderID: f.alice.ID, Filename: "gribnatz.txt", MediaType: "text/plain", Size: 3, SHA256: fmt.Sprintf("%064x", 7)})
-			f.must(file, err)
 			f.run(den, first.ID, "unfurlewd")
 			f.must(f.s.InsertMessage(f.ctx, den.ID, f.alice.ID, last))
 			if !tt.newest {

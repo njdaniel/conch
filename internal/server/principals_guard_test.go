@@ -344,6 +344,9 @@ var principalReads = []principalRead{
 	// names it may give go through the caller's may-know view.
 	{"store/permissions_dry_run.go", "Store.dryRunSnapshotTx", 2, readOwnOrInternal},
 	{"store/permissions_dry_run.go", "dryRunViewTx", 1, readPredicate},
+	// #3235: how many members of a temporary room hold a place, which leaves
+	// the disabled ones out. A count for the capacity check, never served.
+	{"store/temporary_room_access.go", "roomHasPlaceTx", 1, readOwnOrInternal},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.

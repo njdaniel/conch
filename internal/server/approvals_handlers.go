@@ -114,7 +114,7 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	if room := (*store.TemporaryRoomError)(nil); errors.As(err, &room) {
 		// Nobody decides approvals in a temporary room (issue #3234).
-		writeTemporaryRoomError(w, room)
+		s.refuseRoom(w, r, room)
 		return
 	}
 	if errors.Is(err, store.ErrNotChannelMember) {
