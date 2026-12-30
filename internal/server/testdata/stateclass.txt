@@ -106,6 +106,7 @@ server.recoveryPerServer immutable constant lookup table or value built at init;
 server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
 server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
 server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
+server.refuseAgentsRoomJoin immutable error value or refusal built once at init; read-only
 server.refuseAgentsTemporaryRooms immutable error value or refusal built once at init; read-only
 server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
 server.refuseAgentsScope immutable error value or refusal built once at init; read-only
@@ -132,6 +133,7 @@ server.Server.awaitPolled per_cell test hook on the Server; set per instance in 
 server.Server.beforeAuthorityWrite per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.gzWorkers per_cell the Server's own static-file compression pool of 2, unless Config.Host shares one (host.go)
 server.Server.isTemporaryRoom per_cell injectable seam on the Server; per cell
+server.Server.agentVoice per_cell whether agents are let into voice; set once in New from the constant agentVoiceReady (#3242), tests set it before serving
 server.Server.makesRooms immutable a compiled constant (temporaryRoomCreationReady) that only this package's tests turn on; holds no community data
 server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
@@ -197,6 +199,7 @@ server.Server.renderAvatar per_cell injectable seam on the Server; per cell
 server.Server.replayHooks per_cell injectable seam on the Server; per cell
 server.Server.replayPageSize per_cell state of this Server (one cell)
 server.Server.reportLimits per_cell state of this Server (one cell)
+server.Server.roomPurgeInterval per_cell state of this Server (one cell)
 server.Server.routeByPattern per_cell state of this Server (one cell)
 server.Server.routes per_cell state of this Server (one cell)
 server.Server.sessionSweepInterval per_cell state of this Server (one cell)
@@ -208,6 +211,7 @@ server.Server.translation per_cell state of this Server (one cell)
 server.Server.uploadSweepInterval per_cell state of this Server (one cell)
 server.Server.voice per_cell the poller must see only its own community prefixed rooms
 server.Server.voicePreferenceLimits per_cell state of this Server (one cell)
+server.Server.voicePreferencesTagKey per_cell required: keys the ETag of a voice preferences document by per-store principal id, which repeats across stores, so a shared key would give two cells one tag for the same id and document; random, set in New
 server.Server.whySelfAudits per_cell state of this Server (one cell)
 server.setupFloor immutable the least setup share under a host that is not busy (#3420), a literal; never written
 server.setupPerServer immutable the host setup total's figures (#3312), a literal; never written
@@ -216,6 +220,9 @@ server.setupTOTPOnlyRoutes immutable constant lookup table or value built at ini
 server.slackEntities immutable constant lookup table or value built at init; never written
 server.totpBase32 immutable constant lookup table or value built at init; never written
 server.voiceShareQualityLimit immutable constant lookup table or value built at init; never written
+server.agentMarkAttributes immutable constant lookup table or value built at init; never written
+server.agentVoiceNeeds immutable constant lookup table or value built at init; never written
+server.agentVoiceSessionLimit immutable constant lookup table or value built at init; never written
 server.wakeReadRoutes immutable constant lookup table or value built at init; never written
 store.DefaultCellOpenOptions immutable constant lookup table or value built at init; never written (#3280: the cell host passes it to store.OpenWithOptions)
 store.agentGrantSuspensionsMigration immutable schema migration statements; read-only
@@ -290,6 +297,7 @@ store.sponsorDelegableCapabilities immutable constant lookup table or value buil
 store.standingGrantNotices immutable constant lookup table or value built at init; never written
 store.standingNoticeMigration immutable schema migration statements; read-only
 store.standingNotices immutable constant lookup table or value built at init; never written
+store.temporaryRoomLifecycleMigration immutable schema migration statements; read-only
 store.temporaryRoomStorageMigration immutable schema migration statements; read-only
 store.translationMigration immutable schema migration statements; read-only
 store.translationSweepBatch test_hook a test sets it (store/translation_test.go:357)

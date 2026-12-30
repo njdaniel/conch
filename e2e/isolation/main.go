@@ -78,9 +78,10 @@
 //     revocations are; and a member's reset, a device link and the
 //     operator's sign-in, recent-auth proof and offline recovery hold
 //     against the races that matter.
-//   - Temporary rooms (issue #3234, temporaryrooms.go): a room's owner tries
-//     a manager's acts on their lobby, another lobby, a permanent channel and
-//     another room, and on the people above them in their own.
+//   - Temporary rooms (issues #3234 and #3236, temporaryrooms.go): a room's
+//     owner tries a manager's acts on their lobby, another lobby, a permanent
+//     channel and another room, and on the people above them in their own; and
+//     a closed room is gone for the one who owned it.
 //
 // The run says first which commit and conchd it tested.
 //
@@ -221,6 +222,10 @@ func run(h *harness) (summary, error) {
 			return sum, err
 		}
 		lk = &liveKit{srv: srv, adm: srv.Admin(), lkBin: lkBin}
+		if err := lk.checkMissingRoom(); err != nil {
+			return sum, err
+		}
+		h.say("ok   LiveKit %s: asked who is in a room it does not have, it answers nobody, and deleting that room is no error to conchd's client", lkit.ImageVersion())
 		dir, err := h.mkdir("ogg-")
 		if err != nil {
 			return sum, err
@@ -426,7 +431,7 @@ func run(h *harness) (summary, error) {
 	if err != nil {
 		return sum, fmt.Errorf("temporary rooms: %w", err)
 	}
-	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; an invite-only room answered the lobby's manager and a stranger as one that never existed", tn)
+	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; a room its owner ended and one the switch closed were gone for their owners; an invite-only room, made so or switched to it, answered the lobby's manager and a stranger as one that never existed, joining and adding included; a ban on the lobby reached its rooms", tn)
 
 	// B's sockets have been open through all of it: a second control, and
 	// every frame since they opened is scanned again.
@@ -448,6 +453,9 @@ func run(h *harness) (summary, error) {
 	}
 	if err := w.memberGrantPhase(); err != nil {
 		return sum, fmt.Errorf("the member-like agent grants: %w", err)
+	}
+	if err := w.agentVoicePhase(); err != nil {
+		return sum, fmt.Errorf("an agent's voice grants: %w", err)
 	}
 	for _, setting := range []string{"on", "off"} {
 		if err := h.keepSignInRows(setting); err != nil {

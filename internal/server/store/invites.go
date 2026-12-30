@@ -415,6 +415,11 @@ func inviteChannelsTx(ctx context.Context, tx execer, inviteID int64) ([]schema.
 // An archived channel is dropped as one a joiner may not enter (issue #844):
 // the redemption still succeeds for the others, and an invite left with no
 // channel fails as one whose maker lost access does.
+//
+// A live temporary room among those left fails the whole redemption, or the
+// preview, with ErrTemporaryRoomNotAllowed (03 §6.9, issue #3235): no link is
+// made with one, so a row that names one is not to be trusted, and dropping it
+// would hide that. Nothing is written and no use is spent.
 func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept []schema.InviteChannelV1, dropped []droppedChannel, err error) {
 	kept, dropped, err = permittedChannelsTx(ctx, tx, r)
 	if err != nil {
@@ -428,6 +433,9 @@ func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept []sc
 		case err != nil:
 			return nil, nil, err
 		default:
+			if err := refuseRoomTx(ctx, tx, c.ID, roomNotLanding); err != nil {
+				return nil, nil, err
+			}
 			live = append(live, c)
 		}
 	}
@@ -780,6 +788,10 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 				case reason != "":
 					return inviteRefusal(ErrInviteGrantExceedsInviter, schema.PermManageChannels, "a private channel you do not manage")
 				}
+			}
+			// A temporary room is no invite's channel (03 §6.9, issue #3235).
+			if err := refuseRoomTx(ctx, tx, id, roomNotLanding); err != nil {
+				return err
 			}
 			// The archived guard of an invite naming the channel (issue
 			// #844): after the creator's standing in it is established.

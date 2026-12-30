@@ -85,6 +85,11 @@ type Participant struct {
 	// SID identifies the media connection. Metadata is set by its join grant.
 	SID      string
 	Metadata string
+	// Name and Attributes are the join token's as well (JoinParams): an
+	// agent's marks, and empty for a person. LiveKit adds attributes of its
+	// own (lk.rtc.joinRequestTime).
+	Name       string
+	Attributes map[string]string
 	// JoinedAt is zero when LiveKit did not report it.
 	JoinedAt time.Time
 	// MicrophonePublished is true when a microphone track is published.
@@ -213,6 +218,7 @@ type wireParticipant struct {
 	Identity     string  `json:"identity"`
 	SID          string  `json:"sid"`
 	Metadata     string  `json:"metadata"`
+	Name         string  `json:"name"`
 	JoinedAt     flexInt `json:"joinedAt"`
 	SnakeJoined  flexInt `json:"joined_at"`
 	JoinedAtMs   flexInt `json:"joinedAtMs"`
@@ -224,11 +230,12 @@ type wireParticipant struct {
 		Muted  bool     `json:"muted"`
 	} `json:"tracks"`
 	Permission *participantPermission `json:"permission"`
+	Attributes map[string]string      `json:"attributes"`
 }
 
 // participant reads what conchd needs of w.
 func (p wireParticipant) participant() Participant {
-	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata}
+	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata, Name: p.Name, Attributes: p.Attributes}
 	switch ms, s := max(p.JoinedAtMs, p.SnakeJoinedM), max(p.JoinedAt, p.SnakeJoined); {
 	case ms > 0:
 		part.JoinedAt = time.UnixMilli(int64(ms)).UTC()
@@ -293,7 +300,9 @@ func (p wireParticipant) participant() Participant {
 }
 
 // ListParticipants returns the participants of room. A room LiveKit does not
-// have is an empty list, not an error (measured on 1.13.7).
+// have is an empty list, not an error (measured on 1.13.7 and 1.14.1;
+// e2e/isolation checks it on the pinned image). Closing an empty temporary room
+// rests on that (issue #3236).
 func (c *Client) ListParticipants(ctx context.Context, room string) ([]Participant, error) {
 	return c.listParticipants(ctx, room, false)
 }
@@ -446,8 +455,18 @@ type Permission struct {
 }
 
 // subscribes is the can_subscribe a request for p carries: always true,
-// except for a per-source permission built to leave subscribing off.
+// except for a per-source permission built to leave subscribing off, and one
+// made WithoutSubscribe.
 func (p Permission) subscribes() bool { return !p.noSubscribe }
+
+// WithoutSubscribe is p for a participant that must not receive: an agent
+// that may talk in a channel and not listen to it (issue #3242). It takes
+// away and never gives: the right to receive of a permission already without
+// it does not come back.
+func (p Permission) WithoutSubscribe() Permission {
+	p.noSubscribe = true
+	return p
+}
 
 // Source is a track source a permission may name, as LiveKit's room API
 // writes it.
@@ -601,6 +620,11 @@ func (pp *participantPermission) grantsShare() bool {
 // (measured on 1.13.7). It also sends the connection a fresh token of its own
 // carrying the new permission, so a client that reconnects on the token it
 // was last sent keeps exactly what it has now.
+//
+// The request carries the permission and nothing else. LiveKit's call can also
+// set the participant's metadata, name and attributes; leaving them out leaves
+// them as the join token wrote them (measured in issue #3239, KA1), and an
+// agent's name and attributes are its marks (issue #3244).
 //
 // found is false, with a nil error, when LiveKit has nobody by that identity
 // in the room: the not_found Twirp answer (measured on 1.13.7: 404,

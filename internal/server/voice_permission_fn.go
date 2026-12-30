@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/njdaniel/conch/internal/server/livekit"
+	"github.com/njdaniel/conch/internal/server/store"
 )
 
 // publishInput is what a caller of setPublishPermission knows about the
@@ -91,6 +93,9 @@ func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Per
 // replaces a permission whole, so every grant, withdrawal and rollback is one
 // call to this, and a change to one term cannot take another's away.
 //
+// It sends the permission alone, so an agent keeps the name and the attributes
+// that mark it (issue #3244).
+//
 // The caller holds the room's claims (voiceRoomState.claims), which is what
 // serializes every write of one participant's permission. The camera term is
 // read here, at the moment of writing, from the person's current claims in r
@@ -102,9 +107,33 @@ func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Per
 // (none: cameraHeldLocked is false once it is retired), not its successor's.
 // found is false, with a nil error, when nobody by that identity is in the
 // room.
+//
+// An agent is held here to the grants its manifest has at the moment of
+// writing (permissionTerms), whatever in says: a permission is replaced
+// whole, so granting a screen to an agent that may only talk must not hand it
+// the right to receive, and taking a share from one that may only listen must
+// not hand it a microphone. A read that fails writes nothing and is an error,
+// which every caller treats as LiveKit not having done it.
 func (p *voicePoller) setPublishPermission(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, in publishInput) (found bool, err error) {
+	terms, err := p.s.permissionTerms(ctx, r.channelID, principalID)
+	if err != nil {
+		return false, fmt.Errorf("voice: read what the participant may do: %w", err)
+	}
+	in.canPublish, in.canSubscribe, in.share = in.canPublish && terms.talk, in.canSubscribe && terms.listen, in.share && terms.talk
 	p.mu.Lock()
 	camera := p.cameraHeldLocked(r, principalID)
 	p.mu.Unlock()
-	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), publishPermission(role, in, camera))
+	perm := publishPermission(role, in, camera)
+	if !terms.listen {
+		perm = perm.WithoutSubscribe()
+	}
+	if terms.agent {
+		// Before the write, so that a loss that comes after it finds it, also
+		// when the write fails: LiveKit may have done it all the same.
+		p.given.add(r.id, r.channelID, principalID, store.VoiceGiven{
+			Listen: terms.listen && (role == voiceRolePerson || in.canSubscribe), Talk: perm.CanPublish,
+			Share: perm.CanPublish && in.share, Camera: perm.CanPublish && camera && role == voiceRolePerson,
+		})
+	}
+	return p.s.lk.UpdateParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role), perm)
 }

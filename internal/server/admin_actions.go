@@ -70,6 +70,9 @@ type adminCatalogEntry struct {
 	// changesTarget: the action changes the channel it targets, so it is
 	// refused on the agent's approval channel (§3.5.6).
 	changesTarget bool
+	// refusedOnRoom: the store refuses the door this action on a temporary
+	// room (issue #3235), so no approval is raised for one.
+	refusedOnRoom bool
 	// gatedWhen, when set, makes the gate per request (issue #2307, design
 	// §3.3): gate is the gate of an ordinary request, and a request whose
 	// built body makes gatedWhen true runs by approval instead (lifting a
@@ -257,10 +260,12 @@ var adminCatalog = []adminCatalogEntry{
 	// member actions do, and carry no body: a ban has no reason or expiry.
 	// The route's own rules are not relaxed for the agent: the store gives it
 	// operator standing only where it holds manage_channels, and an owner is
-	// out of an operator's reach.
-	{action: schema.AdminActionListChannelBans, pattern: "GET /v1/channels/{channel}/bans", permission: pChannels, gate: direct, target: tChannel, build: noBody},
+	// out of an operator's reach. A temporary room's bans are neither listed
+	// nor lifted here (issue #3235); banning from one and removing someone
+	// from one work as in any channel.
+	{action: schema.AdminActionListChannelBans, pattern: "GET /v1/channels/{channel}/bans", permission: pChannels, gate: direct, target: tChannel, build: noBody, refusedOnRoom: true},
 	{action: schema.AdminActionBanChannelMember, pattern: "PUT /v1/channels/{channel}/bans/{principal_id}", permission: pChannels, gate: approval, target: tChannel, build: buildMemberPath(false), changesTarget: true},
-	{action: schema.AdminActionUnbanChannelMember, pattern: "DELETE /v1/channels/{channel}/bans/{principal_id}", permission: pChannels, gate: approval, target: tChannel, build: buildMemberPath(false), changesTarget: true},
+	{action: schema.AdminActionUnbanChannelMember, pattern: "DELETE /v1/channels/{channel}/bans/{principal_id}", permission: pChannels, gate: approval, target: tChannel, build: buildMemberPath(false), changesTarget: true, refusedOnRoom: true},
 
 	// A channel's topic (issue #1523, docs/design/channel-topic.md §4.3):
 	// direct, as rename_channel is. The route's own standing check is not

@@ -797,6 +797,7 @@ func TestVoiceCompanionGrantsTheMember(t *testing.T) {
 			wantVideo := map[string]any{
 				"roomJoin": true, "room": room, "canSubscribe": tt.wantSub,
 				"canPublish": tt.canPublish, "canPublishData": false, "canPublishSources": tt.wantSources,
+				"canUpdateOwnMetadata": false,
 			}
 			if got := claims["video"]; fmt.Sprint(got) != fmt.Sprint(wantVideo) {
 				t.Errorf("video = %v, want %v", got, wantVideo)

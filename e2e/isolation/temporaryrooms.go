@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// The temporary-room rows (Permissions V2 B3e, issue #3234; design 03 §6.5):
+// The temporary-room rows (Permissions V2 B3, issues #3234 to #3236; design 03
+// §6.3 to §6.5):
 // what the owner of a room is refused on the lobby, on another lobby, on a
 // permanent channel, on somebody else's room, on the community, and on the
-// people in their own room who stand above them.
+// people in their own room who stand above them. And who gets into a room
+// (B3f, issue #3235; §6.4): what an outsider is told of an invite-only room,
+// before and after a switch, and what a ban reaches.
 //
 // The world: hall, a lobby that mara manages; annex, a second lobby; yard, a
 // permanent channel; rook, who owns den (invite-only), and wren, who owns loft
@@ -46,7 +50,7 @@ func (w *world) buildRoomsWorld() (*roomsWorld, error) {
 		return nil, err
 	}
 	rw.owner = who.ID
-	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true)}, nil); err != nil {
+	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(true), GraceSeconds: ptr(int64(schema.MaxTemporaryRoomGraceSeconds))}, nil); err != nil {
 		return nil, fmt.Errorf("turn temporary rooms on: %w", err)
 	}
 	public := schema.ChannelPublic
@@ -135,6 +139,8 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		{"makes a member of their room a manager", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{Manages: &yes}, 403, forbidden},
 		// Somebody else's room.
 		{"changes another room", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(2))}, 403, forbidden},
+		{"ends another room", http.MethodDelete, "/v1/temporary-rooms/" + itoa(rw.loft.ID), nil, 403, forbidden},
+		{"reads another room as a closed one", http.MethodGet, "/v1/temporary-rooms/" + itoa(rw.loft.ID) + "/messages", nil, 403, forbidden},
 		{"archives another room", http.MethodPut, loft + "/settings", schema.ChannelSettingsRequestV1{Archived: &yes}, 403, forbidden},
 	}
 	// Their own lobby, the other lobby, a permanent channel and the other
@@ -159,6 +165,27 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		}
 	}
 	return rows
+}
+
+// joinDen puts rook and wren in den's voice and returns LiveKit's name of it.
+func (w *world) joinDen(rw *roomsWorld) (room string, err error) {
+	for _, m := range []*member{rw.rook, rw.wren} {
+		s, err := w.session(m, url.PathEscape(rw.den.Name))
+		if err != nil {
+			return "", err
+		}
+		room = s.Rooms[0].Room
+		if _, err := w.h.kit.StartHeadless(w.lk.lkBin, w.lk.ogg, w.lk.hostPort(), s.Rooms[0].Token); err != nil {
+			return "", err
+		}
+		if err := waitFor("LiveKit to list "+m.name+" in den", 60*time.Second, func() (bool, string) {
+			ok, _, saw := w.lk.has(room, m.id)
+			return ok, saw
+		}); err != nil {
+			return "", err
+		}
+	}
+	return room, nil
 }
 
 // temporaryRoomPhase runs the rows and answers how many there were.
@@ -224,6 +251,7 @@ func (w *world) temporaryRoomPhase() (int, error) {
 			{what: "removes rook from den", method: http.MethodDelete, path: "/v1/channels/%s/members/" + itoa(rw.rook.id)},
 			{what: "bans rook from den", method: http.MethodPut, path: "/v1/channels/%s/bans/" + itoa(rw.rook.id)},
 			{what: "stops a voice in den", method: http.MethodDelete, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id)},
+			{what: "puts themselves in den", method: http.MethodPut, path: "/v1/channels/%s/members/" + itoa(m.id)},
 		} {
 			if m == rw.mara && r.what == "stops a voice in den" {
 				continue
@@ -246,13 +274,53 @@ func (w *world) temporaryRoomPhase() (int, error) {
 		}
 	}
 
-	// Leave the server as it was: the rooms closed, the feature off, and the
-	// member's cell as it stood.
-	if err := w.underDB("UPDATE channels SET archived_at = ? WHERE temporary = 1", time.Now().UnixMilli()); err != nil {
-		return n, fmt.Errorf("close the rooms: %w", err)
+	more, err := w.roomAccessRows(rw)
+	n += more
+	if err != nil {
+		return n, err
 	}
+
+	// With a LiveKit, rook and wren talk in den when he ends it.
+	voice := ""
+	if w.lk != nil {
+		if voice, err = w.joinDen(rw); err != nil {
+			return n, err
+		}
+	}
+	// rook ends den. After that it is a stranger's to him: he reads neither it
+	// nor the read that is for moderators, and he cannot open it again.
+	n++
+	if status, body, err = rw.rook.api.do(http.MethodDelete, "/v1/temporary-rooms/"+itoa(rw.den.ID), nil); err != nil {
+		return n, err
+	}
+	if status != http.StatusNoContent {
+		return n, fmt.Errorf("rook ends their own room = %d %s", status, body)
+	}
+	if voice != "" {
+		for _, m := range []*member{rw.rook, rw.wren} {
+			if err := waitFor("LiveKit to let "+m.name+" go from the room that ended", 10*time.Second, func() (bool, string) { return w.lk.gone(voice, m.id) }); err != nil {
+				return n, err
+			}
+		}
+		w.h.say("ok   a temporary room its owner ended while two people talked in it: LiveKit let both go")
+	}
+	for _, r := range []roomRow{
+		{"reads the room they ended", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.den.Name) + "/messages", nil, 404, "channel_not_found"},
+		{"reads the room they ended as a moderator", http.MethodGet, "/v1/temporary-rooms/" + itoa(rw.den.ID) + "/messages", nil, 403, "forbidden"},
+		{"opens the room they ended", http.MethodPut, "/v1/channels/" + itoa(rw.den.ID) + "/settings", schema.ChannelSettingsRequestV1{Archived: ptr(false)}, 403, "forbidden"},
+	} {
+		if err := refused(rw.rook, r); err != nil {
+			return n, fmt.Errorf("a closed room's owner %w", err)
+		}
+	}
+
+	// Leave the server as it was: the feature off, which closes the other room,
+	// and the member's cell as it stood.
 	if err := w.op.call(http.MethodPut, "/v1/temporary-rooms/settings", schema.PutTemporaryRoomSettingsRequestV1{Enabled: ptr(false)}, nil); err != nil {
 		return n, err
+	}
+	if err := refused(rw.wren, roomRow{"reads the room the switch closed", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.loft.Name) + "/messages", nil, 404, "channel_not_found"}); err != nil {
+		return n, fmt.Errorf("another closed room's owner %w", err)
 	}
 	for _, row := range doc.Rows {
 		if row.Permission == schema.PermCreateTemporaryRooms && !row.Member {
@@ -260,4 +328,123 @@ func (w *world) temporaryRoomPhase() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// roomAccessRows is who gets into loft, which anyone may join until wren, its
+// owner, switches it (issue #3235). It answers how many requests it made.
+func (w *world) roomAccessRows(rw *roomsWorld) (int, error) {
+	n := 0
+	loft, byID := "/v1/channels/"+url.PathEscape(rw.loft.Name), "/v1/temporary-rooms/"+itoa(rw.loft.ID)
+	want := func(m *member, r roomRow) error {
+		n++
+		status, body, err := m.api.do(r.method, r.path, r.body)
+		if err != nil {
+			return fmt.Errorf("%s: %w", r.what, err)
+		}
+		if status != r.status {
+			return fmt.Errorf("%s %s: %s %s = %d %s, want %d", m.name, r.what, r.method, r.path, status, body, r.status)
+		}
+		if r.code != "" {
+			if e, derr := errorOf(body); derr != nil || e.Code != r.code {
+				return fmt.Errorf("%s %s: %s %s = %d %s, want %s", m.name, r.what, r.method, r.path, status, body, r.code)
+			}
+		}
+		return nil
+	}
+	owner := &member{name: "the owner", api: w.op}
+	voice := func(on bool) roomRow {
+		return roomRow{"switches a voice", http.MethodPut, "/v1/principals/" + itoa(rw.stranger.id) + "/voice-permission", schema.VoicePermissionRequestV1{VoiceAllowed: on}, 200, ""}
+	}
+	access := func(to schema.TemporaryRoomAccess, status int, code string) roomRow {
+		return roomRow{"switches loft to " + string(to), http.MethodPut, byID, schema.PutTemporaryRoomRequestV1{Access: &to}, status, code}
+	}
+	join := func(what string, status int, code string) roomRow {
+		return roomRow{what, http.MethodPost, byID + "/join", nil, status, code}
+	}
+	stranger := itoa(rw.stranger.id)
+	type step struct {
+		as *member
+		roomRow
+	}
+	run := func(steps []step) error {
+		for _, s := range steps {
+			if err := want(s.as, s.roomRow); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := run([]step{
+		{owner, voice(false)},
+		{rw.stranger, join("a member stopped from using voice joins a room", 403, schema.ErrorCodePermissionDenied)},
+		{rw.wren, roomRow{"adds a member stopped from using voice", http.MethodPut, loft + "/members/" + stranger, nil, 404, "principal_not_found"}},
+		{owner, voice(true)},
+		{rw.stranger, roomRow{"joins loft as an ordinary channel", http.MethodPost, loft + "/join", nil, 409, schema.ErrorCodeTemporaryRoomNotAllowed}},
+		// In the room but not its owner; and the lobby's manager outside it.
+		{rw.rook, access(schema.TemporaryRoomInviteOnly, 403, "forbidden")},
+		{rw.mara, access(schema.TemporaryRoomInviteOnly, 404, "channel_not_found")},
+		{rw.mara, roomRow{"puts themselves in loft", http.MethodPut, loft + "/members/" + itoa(rw.mara.id), nil, 404, "channel_not_found"}},
+		{rw.wren, access(schema.TemporaryRoomInviteOnly, 200, "")},
+	}); err != nil {
+		return n, err
+	}
+
+	// Switched: to whoever is not in loft it is not there any more. Its
+	// existence, its members and its contents are the answers of no room.
+	ghost := w.ghost()
+	for _, m := range []*member{rw.stranger, rw.mara} {
+		for _, r := range []roomRow{
+			{what: "joins loft", method: http.MethodPost, path: byID + "/join"},
+			{what: "switches loft back", method: http.MethodPut, path: byID, body: schema.PutTemporaryRoomRequestV1{Access: ptr(schema.TemporaryRoomMemberVisible)}},
+			{what: "joins loft by name", method: http.MethodPost, path: loft + "/join"},
+			{what: "leaves loft", method: http.MethodPost, path: loft + "/leave"},
+			{what: "reads loft's members", method: http.MethodGet, path: loft + "/members"},
+			{what: "puts themselves in loft", method: http.MethodPut, path: loft + "/members/" + itoa(m.id)},
+			{what: "reads loft's bans", method: http.MethodGet, path: loft + "/bans"},
+			{what: "reads loft", method: http.MethodGet, path: "/v2/channels/" + url.PathEscape(rw.loft.Name) + "/messages"},
+			{what: "sees who is in loft's voice", method: http.MethodGet, path: loft + "/voice"},
+		} {
+			n++
+			s1, b1, err := m.api.do(r.method, r.path, r.body)
+			if err != nil {
+				return n, err
+			}
+			ghostPath := strings.Replace(strings.Replace(r.path, "/temporary-rooms/"+itoa(rw.loft.ID), "/temporary-rooms/"+itoa(ghost.id), 1), "/"+url.PathEscape(rw.loft.Name)+"/", "/"+ghost.name+"/", 1)
+			s2, b2, err := m.api.do(r.method, ghostPath, r.body)
+			if err != nil {
+				return n, err
+			}
+			if err := sameAnswer(m.name+" "+r.what, s1, b1, s2, b2); err != nil {
+				return n, err
+			}
+			if s1 != http.StatusNotFound {
+				return n, fmt.Errorf("%s %s = %d %s, want 404", m.name, r.what, s1, b1)
+			}
+		}
+		n++
+		var listed schema.ChannelDirectoryResponseV1
+		if err := m.api.call(http.MethodGet, "/v1/directory/channels", nil, &listed); err != nil {
+			return n, err
+		}
+		for _, ch := range listed.Channels {
+			if ch.ID == rw.loft.ID {
+				return n, fmt.Errorf("%s still sees loft in the channel directory", m.name)
+			}
+		}
+	}
+
+	// Open again, a ban on the lobby reaches it, and one on the room does not
+	// reach the lobby.
+	hall := "/v1/channels/" + url.PathEscape(rw.hall)
+	return n, run([]step{
+		{rw.wren, access(schema.TemporaryRoomMemberVisible, 200, "")},
+		{rw.stranger, join("joins loft", 201, "")},
+		{owner, roomRow{"bans the stranger from the lobby", http.MethodPut, hall + "/bans/" + stranger, nil, 204, ""}},
+		{rw.stranger, roomRow{"reads loft after a ban on its lobby", http.MethodGet, loft + "/members", nil, 404, "channel_not_found"}},
+		{rw.stranger, join("joins loft after a ban on its lobby", 403, schema.ErrorCodeChannelNotJoinable)},
+		{rw.wren, roomRow{"adds someone banned from the lobby", http.MethodPut, loft + "/members/" + stranger, nil, 404, "principal_not_found"}},
+		{rw.wren, roomRow{"bans rook from loft", http.MethodPut, loft + "/bans/" + itoa(rw.rook.id), nil, 204, ""}},
+		{rw.rook, roomRow{"reads loft after a ban on it", http.MethodGet, loft + "/members", nil, 404, "channel_not_found"}},
+		{rw.rook, roomRow{"reads the lobby after a ban on a room", http.MethodGet, hall + "/members", nil, 200, ""}},
+	})
 }

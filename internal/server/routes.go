@@ -67,7 +67,7 @@ func (s *Server) routeTable() []route {
 		// manifest deciding.
 		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsManifest, breakGlassRefused).room(roomsRefusedJoin),
-		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused).room(roomsRefused),
+		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Channel settings (issue #981, ADR-013 O5): visibility and the
 		// default mark. manage_channels, refused before any lookup, so a
 		// caller without it learns nothing of which ids exist.
@@ -129,9 +129,9 @@ func (s *Server) routeTable() []route {
 		// Channel entry bans (issue #851, moderation.md §6): reduce-only, the
 		// same class as a membership removal. The store applies the target
 		// rules under its write lock.
-		rt("GET /v1/channels/{channel}/bans", accessChannelManager, hf(s.handleListChannelBans)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("GET /v1/channels/{channel}/bans", accessChannelManager, hf(s.handleListChannelBans)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		rt("PUT /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handlePutChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
-		rt("DELETE /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsRefused),
+		rt("DELETE /v1/channels/{channel}/bans/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelBan)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// Nets (issue #115). Management is operator-only; the list is open to
 		// authenticated callers and filtered to the nets they are on.
 		rt("POST /v1/channels/{channel}/nets", accessPermission, hf(s.handleCreateNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
@@ -139,54 +139,57 @@ func (s *Server) routeTable() []route {
 		rt("DELETE /v1/channels/{channel}/nets/{net}", accessPermission, hf(s.handleArchiveNet)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
 		rt("PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}", accessPermission, hf(s.handlePutNetMember)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
 		rt("DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}", accessPermission, hf(s.handleDeleteNetMember)).needs(schema.PermManageChannels).policy(agentsRefusedByClass, breakGlassRefused).room(roomsRefusedNets),
-		// Voice (issue #126). Human members only; checked in the handler.
-		rt("POST /v1/channels/{channel}/voice/session", accessAuthenticated, hf(s.handleVoiceSession)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		// Voice (issue #126). Members who hold voice; checked in the handler.
+		// An agent's manifest decides for it on every voice route below but
+		// the removal of somebody else (issue #3242, agent_voice.go), and
+		// while agentVoiceReady is false none is let in.
+		rt("POST /v1/channels/{channel}/voice/session", accessAuthenticated, hf(s.handleVoiceSession)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Transmit reports (issue #135): a client reports each press and
-		// release. Human members who hold a session; checked in the handler.
-		rt("POST /v1/channels/{channel}/voice/transmit", accessAuthenticated, hf(s.handleVoiceTransmit)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
-		rt("PUT /v1/channels/{channel}/voice/presence-state", accessAuthenticated, hf(s.handleVoicePresenceState)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		// release. Members who hold a session; checked in the handler.
+		rt("POST /v1/channels/{channel}/voice/transmit", accessAuthenticated, hf(s.handleVoiceTransmit)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		rt("PUT /v1/channels/{channel}/voice/presence-state", accessAuthenticated, hf(s.handleVoicePresenceState)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Screen share (issue #443): a member who holds a session claims the
 		// room's one share; the sharer or an operator (member or not) stops
 		// it. Checked in the handlers; see voice_share.go.
-		rt("POST /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStart)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
-		rt("DELETE /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStop)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("POST /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStart)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/share", accessAuthenticated, hf(s.handleVoiceShareStop)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Camera (ADR-015, issue #1241): a member who holds a session and
 		// use_camera claims a camera; the person or a holder of manage_channels
 		// stops it. Checked in the handlers; see voice_camera.go.
-		rt("POST /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStart)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
-		rt("DELETE /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStop)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("POST /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStart)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/camera", accessAuthenticated, hf(s.handleVoiceCameraStop)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Companion and viewer participants (issue #933): the second
-		// participant of a person in voice. Human members who hold voice;
+		// participant of somebody in voice. Members who hold voice;
 		// checked in the handlers; see voice_companion.go.
 		// Voice-only removal (issue #850, moderation design §4): an owner, an
 		// operator or this channel's manager removes a person from the
 		// channel's rooms; membership and chat access are unchanged.
 		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}", accessChannelManager, hf(s.handleVoiceParticipantRemove)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
-		rt("POST /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanion)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
-		rt("DELETE /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanionDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("POST /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanion)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanionDelete)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// The companion's share audio (issue #898): the share's holder
 		// consents, by scope, to their companion publishing the share's
 		// sound, and withdraws it. Checked in the handlers; see
 		// voice_companion_audio.go.
-		rt("PUT /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudio)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
-		rt("DELETE /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudioDelete)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("PUT /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudio)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		rt("DELETE /v1/channels/{channel}/voice/companion/audio", accessAuthenticated, hf(s.handleVoiceCompanionAudioDelete)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Voice presence (issue #127): the snapshot and its socket.
-		rt("GET /v1/channels/{channel}/voice", accessAuthenticated, hf(s.handleVoicePresence)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		rt("GET /v1/channels/{channel}/voice", accessAuthenticated, hf(s.handleVoicePresence)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Takes ?ticket= (issue #442): a browser cannot set a header on a
 		// socket. The credential and membership re-checks are unchanged.
-		route{pattern: "GET /v1/voice/ws", access: accessAuthenticated, handler: hf(s.handleVoiceWS), acceptsTicket: true}.policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused).room(roomsByPath),
+		route{pattern: "GET /v1/voice/ws", access: accessAuthenticated, handler: hf(s.handleVoiceWS), acceptsTicket: true}.policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Voice occupancy (issue #596): how many are in each channel's voice,
-		// for the caller's own channels; people with voice only, checked in the
+		// for the caller's own channels; callers with voice only, checked in the
 		// handlers (voice_occupancy.go). The socket takes ?ticket= as the
 		// presence socket does, for the browser.
-		rt("GET /v1/voice/occupancy", accessAuthenticated, hf(s.handleVoiceOccupancy)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		route{pattern: "GET /v1/voice/occupancy/ws", access: accessAuthenticated, handler: hf(s.handleVoiceOccupancyWS), acceptsTicket: true}.policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("GET /v1/voice/occupancy", accessAuthenticated, hf(s.handleVoiceOccupancy)).policy(agentsManifest, breakGlassRefused),
+		route{pattern: "GET /v1/voice/occupancy/ws", access: accessAuthenticated, handler: hf(s.handleVoiceOccupancyWS), acceptsTicket: true}.policy(agentsManifest, breakGlassRefused),
 		// Personal voice preferences (issue #2630): how loud each other
 		// participant plays for the caller, zero being a mute. The caller's
 		// own document, for people with a full, self-made credential; see
 		// voice_preferences.go.
-		rt("GET /v1/voice/preferences", accessAuthenticated, s.membersOnly(hf(s.handleGetVoicePreferences))).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
-		rt("PUT /v1/voice/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutVoicePreferences))).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
+		rt("GET /v1/voice/preferences", accessAuthenticated, s.membersOnly(hf(s.handleGetVoicePreferences))).policy(agentsManifest, breakGlassRefused),
+		rt("PUT /v1/voice/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutVoicePreferences))).policy(agentsManifest, breakGlassRefused),
 		// Sessions (issue #265). Any caller with a credential; the session
 		// routes act on the caller's own sessions (by credential) and the
 		// list is a membership-gated read. Checked in the handlers.
@@ -478,6 +481,14 @@ func (s *Server) routeTable() []route {
 		// the room's id.
 		rt("POST /v1/channels/{lobby}/temporary-rooms", accessAuthenticated, s.membersOnly(hf(s.handleCreateTemporaryRoom))).policy(refuseAgentsTemporaryRooms, breakGlassRefused).room(roomsByPath),
 		rt("PUT /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handlePutTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
+		// Joining a member-visible room, the only way into one but being
+		// added (issue #3235).
+		rt("POST /v1/temporary-rooms/{id}/join", accessAuthenticated, s.membersOnly(hf(s.handleJoinTemporaryRoom))).policy(refuseAgentsRoomJoin, breakGlassRefused).room(roomsByPath),
+		// Ending a room, which a manager of its lobby may do too, and reading
+		// a closed one's messages, for a holder of manage_channels or of
+		// read_audit_log: the store asks for either (issue #3236).
+		rt("DELETE /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handleEndTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
+		rt("GET /v1/temporary-rooms/{id}/messages", accessOperator, hf(s.handleReadTemporaryRoom)).policy(agentsRefusedByClass, breakGlassRefused).room(roomsByPath),
 		rt("GET /v1/guests", accessPermission, hf(s.handleListGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/{id}/end", accessPermission, hf(s.handleEndGuest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/guests/end", accessPermission, hf(s.handleEndGuests)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -657,7 +668,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
-	"PUT /v1/temporary-rooms/settings":                             reauthAlways, // lets members start rooms (issue #3233)
+	"PUT /v1/temporary-rooms/settings":                             reauthAlways,    // lets members start rooms (issue #3233)
+	"GET /v1/temporary-rooms/{id}/messages":                        reauthNonOwners, // a closed room's messages, for who was not in it (issue #3236)
 	// The translation switches (issue #2836) are a server setting like the
 	// DM switches: turning translation on sends members' text to the
 	// provider.

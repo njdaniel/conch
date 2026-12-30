@@ -5836,6 +5836,8 @@ dd > .identity-agent {
 
 /* A button under the pointer takes the theme's own background, on which a
    light theme would not show this white icon. */
+.share-frame .share-pip:hover:not(:disabled, [aria-pressed='true']),
+.call-frame .call-pip:hover:not(:disabled, [aria-pressed='true']),
 .call-frame .call-mute:hover:not(:disabled) {
   background: color-mix(in srgb, #000000 80%, transparent);
 }
@@ -8765,6 +8767,25 @@ button.link {
     min-height: 2.75rem;
   }
 
+  /* Keep the share tooltips inside the row, even when its buttons wrap. */
+  .lobby.phone.view-voice .voice-media-controls {
+    position: relative;
+  }
+
+  .lobby.phone.view-voice .share-split > .voice-icon,
+  .lobby.phone.view-voice .share-chooser-button {
+    position: static;
+  }
+
+  .lobby.phone.view-voice .share-split > .voice-icon .voice-tooltip,
+  .lobby.phone.view-voice .voice-controls .share-chooser-button::after {
+    bottom: auto;
+    left: auto;
+    right: 0;
+    align-self: start;
+    transform: translateY(calc(-100% - var(--s2)));
+  }
+
   .lobby.phone.view-voice .voice-controls .talk {
     flex-basis: 100%;
     min-height: 4rem;
@@ -11248,10 +11269,41 @@ button.reaction-chip[aria-disabled="true"] {
 }
 
 /* Titles and playback controls are outside the full-screen frames. Hide the
-   in-frame hints, labels and focus buttons so only the picture covers it. */
-.share-frame:fullscreen > :not(video),
-.call-frame:fullscreen > :not(video) {
+   in-frame hints, labels and focus buttons so only the picture covers it, and
+   the way out (#3661). */
+.share-frame:fullscreen > :not(video, .leave-fullscreen),
+.call-frame:fullscreen > :not(video, .leave-fullscreen) {
   display: none;
+}
+
+/* Leave full screen: on the picture's top right corner, clear of a phone's
+   notch. It goes after a few seconds without the pointer or a key
+   (LeaveFullScreen adds .idle), and keyboard focus keeps it. */
+.leave-fullscreen {
+  position: absolute;
+  inset: calc(var(--s2) + env(safe-area-inset-top)) calc(var(--s2) + env(safe-area-inset-right)) auto auto;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 2.75rem;
+  padding: var(--s1) var(--s2);
+  background: color-mix(in srgb, #000000 60%, transparent);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: #ffffff;
+}
+
+.leave-fullscreen.idle:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A phone has no Escape key to name. */
+@media (hover: none) {
+  .leave-fullscreen .key {
+    display: none;
+  }
 }
 
 /* The opening read mark stays fixed for this channel visit. */
@@ -11795,7 +11847,8 @@ button.reaction-chip[aria-disabled="true"] {
 }
 
 @media (max-width: 699px) {
-  .lobby.phone {
+  /* On the root, so that the queries can style the lobby itself as well. */
+  :root {
     --large-text: clamp(0px, (20rem - 100vw) * 1000, 1px);
     --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
   }
@@ -11807,6 +11860,11 @@ button.reaction-chip[aria-disabled="true"] {
      in full, then "Connected", which leaves its dot. All of it is still read
      out. The buttons and the voice state never go. */
   @container style(--large-text: 1px) {
+    /* Leave room beside the avatar for the viewer's whole status. */
+    .lobby.phone.view-voice .voice-who > .voice-roster {
+      --voice-chip-width: 8rem;
+    }
+
     .lobby.phone .topbar {
       gap: 2px 8px;
       padding: 4px 8px;
@@ -11842,6 +11900,11 @@ button.reaction-chip[aria-disabled="true"] {
   }
 
   @container style(--larger-text: 1px) {
+    .lobby.phone .phone-nav button {
+      flex-basis: auto;
+      padding-inline: 4px;
+    }
+
     /* Only "Connected" is a dot alone: any other state keeps its words. With
        those the voice state can need a line of its own. */
     .lobby.phone .topbar .status {
@@ -11935,6 +11998,134 @@ button.reaction-chip[aria-disabled="true"] {
     .lobby.phone .voice.strip .voice-controls > :is(.talk, .mode-toggle, .strip-mute, .strip-leave) > .icon {
       width: max(0.6875rem, 14px);
       height: max(0.6875rem, 14px);
+    }
+
+    /* The Voice view (issue #3651). Join voice shared its row with Watch only,
+       a word or two to a line, and was under the view tabs. Each has a row of
+       its own, the channel's name on one line under its words, and the icon
+       buttons are as tall as a finger needs, not twice that. */
+    .lobby.phone.view-voice .dock {
+      padding: 8px;
+    }
+
+    .lobby.phone.view-voice .voice-row,
+    .lobby.phone.view-voice .voice-controls {
+      gap: 8px;
+    }
+
+    .lobby.phone.view-voice .voice-controls:has(> .voice-watch) > button,
+    .lobby.phone.view-voice .voice-watch {
+      flex: 1 1 100%;
+    }
+
+    .lobby.phone.view-voice .voice-controls:has(> .voice-watch) button {
+      min-height: 48px;
+      padding: 4px 8px;
+      line-height: 1.2;
+    }
+
+    .lobby.phone.view-voice .voice-controls .btn-text > .dest {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .lobby.phone.view-voice .voice-controls .talk {
+      min-height: 60px;
+    }
+
+    .lobby.phone.view-voice .voice-controls :is(.voice-media-controls, .voice-end-controls) {
+      gap: 4px;
+    }
+
+    .lobby.phone.view-voice .voice-controls :is(.voice-media-controls, .voice-end-controls) button {
+      min-width: 44px;
+      min-height: 48px;
+      padding: 0 4px;
+    }
+
+    /* The send phrase and the open microphone's level ran past the edge. The
+       room for two lines is held already (.voice-sub). */
+    .lobby.phone.view-voice .voice-tx-phrase {
+      white-space: normal;
+    }
+
+    .lobby.phone.view-voice .voice-controls > .open-mic {
+      flex: 1 1 100%;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .lobby.phone.view-voice .voice-controls > .open-mic meter {
+      flex: 1 1 4rem;
+      width: auto;
+      min-width: 0;
+    }
+
+    /* Two people in view and the rest a scroll away in the list, so that it
+       does not push the controls off the screen. Past two, the second is half
+       in view, to say there are more. */
+    .lobby.phone.view-voice .voice-who:not(.scroll-roster) > .voice-roster:has(> li:nth-child(3)) {
+      max-height: calc(1.6 * var(--voice-chip-height));
+      overflow-y: auto;
+    }
+
+    /* The call's head was pinned over the pictures, and Compact was past the
+       edge. The head scrolls with the pictures, and its buttons wrap. */
+    .lobby.phone.view-voice .call-view:not(.compact) > .call-head:has(> .call-controls) {
+      position: static;
+      flex-wrap: wrap;
+    }
+
+    .lobby.phone.view-voice .call-view:not(.compact) > .call-head > .call-controls {
+      flex: 0 1 auto;
+      gap: 4px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .lobby.phone.view-voice .call-view:not(.compact) > .call-head > .call-controls > button {
+      min-height: 44px;
+      padding: 0 8px;
+    }
+
+    /* Stop watching lay over whose screen it is. It goes to the next line. */
+    .lobby.phone.view-voice .call-view:not(.compact) .watched-share .share-head {
+      display: flex;
+      flex-wrap: wrap;
+    }
+
+    .lobby.phone.view-voice .call-view:not(.compact) .watched-share .share-stop {
+      width: auto;
+      min-height: 44px;
+      padding: 0 8px;
+    }
+
+    /* Twice the size, the buttons on the picture left the volume 10 px. */
+    .lobby.phone.view-voice .call-view:not(.compact) .share-controls button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
+  /* With a call on the stage 100 px were left for the controls, less than Hold
+     to talk is tall. The stage and the controls scroll together above the
+     tabs, as they do while a share is watched (issue #2696). A shorter window
+     scrolls as a document. */
+  @media (min-height: 561px) {
+    @container style(--larger-text: 1px) {
+      .lobby.phone.view-voice:has(> .areas .stage > .call-view:not(.compact)) {
+        grid-template-rows: auto minmax(min-content, auto) minmax(min-content, 1fr) auto;
+        overflow-y: auto;
+        scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+      }
+
+      .lobby.phone.view-voice:has(> .areas .stage > .call-view:not(.compact)) .phone-nav {
+        position: sticky;
+        bottom: 0;
+        z-index: 20;
+      }
     }
   }
 

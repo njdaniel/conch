@@ -244,8 +244,10 @@ var routeAgentRefusals = map[string]agentRefusal{
 	// itself before #3145; the table refuses them now, in the same place.
 	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{id}/topic":                                                          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v1/temporary-rooms/{id}":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/temporary-rooms/{id}":                                                         {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"POST /v1/channels/{lobby}/temporary-rooms":                                            {"forbidden", "agents_use_mcp", "agents cannot make temporary rooms"},
+	"POST /v1/temporary-rooms/{id}/join":                                                   {"forbidden", "agents_use_mcp", "agents cannot join temporary rooms"},
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -273,11 +275,30 @@ var routeAgentManifest = map[string]bool{
 	"POST /v1/channels/{channel}/leave":                 true,
 	"GET /v1/directory/members":                         true,
 	"PUT /v1/channels/{channel}/members/{principal_id}": true,
-	"/mcp":                                   true,
-	"DELETE /v1/credentials/{credential_id}": true,
-	"DELETE /v1/hooks/{id}":                  true,
-	"DELETE /v1/invites/{id}":                true,
-	"DELETE /v1/sessions/{id}":               true,
+	// Voice (issue #3242): the voice grants of the manifest, and nothing
+	// while agentVoiceReady is false (TestAgentVoiceIsStopped).
+	"DELETE /v1/channels/{channel}/voice/camera":                            true,
+	"DELETE /v1/channels/{channel}/voice/companion":                         true,
+	"DELETE /v1/channels/{channel}/voice/companion/audio":                   true,
+	"DELETE /v1/channels/{channel}/voice/share":                             true,
+	"GET /v1/channels/{channel}/voice":                                      true,
+	"GET /v1/voice/occupancy":                                               true,
+	"GET /v1/voice/occupancy/ws":                                            true,
+	"GET /v1/voice/preferences":                                             true,
+	"GET /v1/voice/ws":                                                      true,
+	"POST /v1/channels/{channel}/voice/camera":                              true,
+	"POST /v1/channels/{channel}/voice/companion":                           true,
+	"POST /v1/channels/{channel}/voice/session":                             true,
+	"POST /v1/channels/{channel}/voice/share":                               true,
+	"POST /v1/channels/{channel}/voice/transmit":                            true,
+	"PUT /v1/channels/{channel}/voice/companion/audio":                      true,
+	"PUT /v1/channels/{channel}/voice/presence-state":                       true,
+	"PUT /v1/voice/preferences":                                             true,
+	"/mcp":                                                                  true,
+	"DELETE /v1/credentials/{credential_id}":                                true,
+	"DELETE /v1/hooks/{id}":                                                 true,
+	"DELETE /v1/invites/{id}":                                               true,
+	"DELETE /v1/sessions/{id}":                                              true,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": true,
 	"GET /v0/channels/{channel}/messages":                                   true,
 	"GET /v0/ws":                                                            true,
@@ -309,43 +330,43 @@ var routeAgentManifest = map[string]bool{
 	"GET /v2/channels/{channel}/messages":                                   true,
 	"GET /v2/channels/{channel}/messages/search":                            true,
 	"GET /v2/channels/{channel}/messages/{message_id}/reactions":            true,
-	"GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": true,
-	"GET /v2/channels/{channel}/reactions":                               true,
-	"GET /v2/invites":                                                    true,
-	"GET /v2/invites/{id}/joiners":                                       true,
-	"GET /v2/ws":                                                         true,
-	"POST /v0/channels":                                                  true,
-	"POST /v0/channels/{channel}/messages":                               true,
-	"POST /v0/principals":                                                true,
-	"POST /v1/admin/actions":                                             true,
-	"POST /v1/admin/actions/{approval_id}/run":                           true,
-	"POST /v1/channels/{channel}/messages":                               true,
-	"POST /v1/interventions/{id}/ack":                                    true,
-	"POST /v1/invites/{id}/disable-joiners":                              true,
-	"POST /v1/password/recovery/requests/{id}/issue":                     true,
-	"POST /v1/principals/{id}/credentials/revoke-all":                    true,
-	"POST /v1/principals/{id}/disable":                                   true,
-	"POST /v1/principals/{id}/disable-invitees":                          true,
-	"POST /v1/principals/{id}/enable":                                    true,
-	"POST /v1/principals/{id}/hide":                                      true,
-	"POST /v1/runs/{id}/activity":                                        true,
-	"POST /v1/runs/{id}/state":                                           true,
-	"POST /v1/sessions":                                                  true,
-	"POST /v1/sessions/{id}/heartbeat":                                   true,
-	"POST /v1/sessions/{id}/runs":                                        true,
-	"POST /v2/channels/{channel}/files":                                  true,
-	"POST /v2/channels/{channel}/messages":                               true,
-	"POST /v2/channels/{channel}/translations":                           true,
-	"POST /v2/invites":                                                   true,
-	"PUT /v1/channels/{id}/settings":                                     true,
-	"PUT /v1/invites/settings":                                           true,
-	"PUT /v1/join/settings":                                              true,
-	"PUT /v1/permissions":                                                true,
-	"PUT /v1/principals/{id}/invite-permission":                          true,
-	"PUT /v1/principals/{id}/name":                                       true,
-	"PUT /v1/principals/{id}/voice-permission":                           true,
-	"PUT /v1/reports/{id}":                                               true,
-	"PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": true,
+	"GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}":    true,
+	"GET /v2/channels/{channel}/reactions":                                  true,
+	"GET /v2/invites":                                                       true,
+	"GET /v2/invites/{id}/joiners":                                          true,
+	"GET /v2/ws":                                                            true,
+	"POST /v0/channels":                                                     true,
+	"POST /v0/channels/{channel}/messages":                                  true,
+	"POST /v0/principals":                                                   true,
+	"POST /v1/admin/actions":                                                true,
+	"POST /v1/admin/actions/{approval_id}/run":                              true,
+	"POST /v1/channels/{channel}/messages":                                  true,
+	"POST /v1/interventions/{id}/ack":                                       true,
+	"POST /v1/invites/{id}/disable-joiners":                                 true,
+	"POST /v1/password/recovery/requests/{id}/issue":                        true,
+	"POST /v1/principals/{id}/credentials/revoke-all":                       true,
+	"POST /v1/principals/{id}/disable":                                      true,
+	"POST /v1/principals/{id}/disable-invitees":                             true,
+	"POST /v1/principals/{id}/enable":                                       true,
+	"POST /v1/principals/{id}/hide":                                         true,
+	"POST /v1/runs/{id}/activity":                                           true,
+	"POST /v1/runs/{id}/state":                                              true,
+	"POST /v1/sessions":                                                     true,
+	"POST /v1/sessions/{id}/heartbeat":                                      true,
+	"POST /v1/sessions/{id}/runs":                                           true,
+	"POST /v2/channels/{channel}/files":                                     true,
+	"POST /v2/channels/{channel}/messages":                                  true,
+	"POST /v2/channels/{channel}/translations":                              true,
+	"POST /v2/invites":                                                      true,
+	"PUT /v1/channels/{id}/settings":                                        true,
+	"PUT /v1/invites/settings":                                              true,
+	"PUT /v1/join/settings":                                                 true,
+	"PUT /v1/permissions":                                                   true,
+	"PUT /v1/principals/{id}/invite-permission":                             true,
+	"PUT /v1/principals/{id}/name":                                          true,
+	"PUT /v1/principals/{id}/voice-permission":                              true,
+	"PUT /v1/reports/{id}":                                                  true,
+	"PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}":    true,
 }
 
 // routeAgentElsewhere is a route that refuses every agent today, but not by
@@ -371,6 +392,7 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"DELETE /v1/sign-in-links/{id}":                                   {refusedByClass, "forbidden"},
 	"GET /v1/dms/settings":                                            {refusedByClass, "forbidden"},
 	"GET /v1/temporary-rooms/settings":                                {refusedByClass, "forbidden"},
+	"GET /v1/temporary-rooms/{id}/messages":                           {refusedByClass, "forbidden"},
 	"GET /v1/guests":                                                  {refusedByClass, "forbidden"},
 	"GET /v1/invites/settings":                                        {refusedByClass, "forbidden"},
 	"GET /v1/invites/{id}/principals":                                 {refusedByClass, "forbidden"},
@@ -424,7 +446,7 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"PUT /v1/dms/preferences":                          {refusedByGuard, "agents_use_mcp"},
 	"PUT /v1/dms/{conversation}/read-state":            {refusedByGuard, "agents_use_mcp"},
 	"PUT /v1/dms/{conversation}/state":                 {refusedByGuard, "agents_use_mcp"},
-	// By the handler: voice (agents_no_voice, before B4), invites, reports,
+	// By the handler: invites, reports,
 	// join, own sign-in links, own-message delete, and the routes that
 	// answer human_required.
 	// The password, recovery-code, reauth and TOTP routes refuse an agent
@@ -444,18 +466,12 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"GET /v1/passkeys/mine":                                      {refusedByHandler, "human_required"},
 	"PUT /v1/passkeys/mine/{id}":                                 {refusedByHandler, "human_required"},
 	"DELETE /v1/passkeys/mine/{id}":                              {refusedByHandler, "human_required"},
-	"GET /v1/voice/ws":                                           {refusedByHandler, "agents_no_voice"},
 	"DELETE /v1/blocks/{principal_id}":                           {refusedByHandler, "human_required"},
-	"DELETE /v1/channels/{channel}/voice/camera":                 {refusedByHandler, "agents_no_voice"},
-	"DELETE /v1/channels/{channel}/voice/companion":              {refusedByHandler, "agents_no_voice"},
-	"DELETE /v1/channels/{channel}/voice/companion/audio":        {refusedByHandler, "agents_no_voice"},
-	"DELETE /v1/channels/{channel}/voice/share":                  {refusedByHandler, "agents_no_voice"},
 	"DELETE /v1/notifications/channels/{channel_id}":             {refusedByHandler, "human_required"},
 	"DELETE /v1/push/registrations/{id}":                         {refusedByHandler, "human_required"},
 	"DELETE /v1/sign-in-links/mine/{id}":                         {refusedByHandler, "human_required"},
 	"DELETE /v2/channels/{channel}/messages/{message_id}/own":    {refusedByHandler, "forbidden"},
 	"GET /v1/blocks":                                             {refusedByHandler, "human_required"},
-	"GET /v1/channels/{channel}/voice":                           {refusedByHandler, "agents_no_voice"},
 	"GET /v1/invites":                                            {refusedByHandler, "agents_no_invites"},
 	"GET /v1/notifications/channels":                             {refusedByHandler, "human_required"},
 	"GET /v1/notifications/channels/{channel_id}":                {refusedByHandler, "human_required"},
@@ -464,18 +480,10 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"GET /v1/push/registrations/mine":                            {refusedByHandler, "human_required"},
 	"GET /v1/read-state":                                         {refusedByHandler, "human_required"},
 	"GET /v1/sign-in-links/mine":                                 {refusedByHandler, "human_required"},
-	"GET /v1/voice/occupancy":                                    {refusedByHandler, "agents_no_voice"},
-	"GET /v1/voice/occupancy/ws":                                 {refusedByHandler, "agents_no_voice"},
-	"GET /v1/voice/preferences":                                  {refusedByHandler, "agents_no_voice"},
 	"GET /v2/channels/{channel}/messages/{message_id}/revisions": {refusedByHandler, "human_required"},
 	"GET /v2/invites/requests":                                   {refusedByHandler, "agents_no_invites"},
 	"GET /v2/notifications/pending":                              {refusedByHandler, "human_required"},
 	"PATCH /v1/notifications/channels/{channel_id}":              {refusedByHandler, "human_required"},
-	"POST /v1/channels/{channel}/voice/camera":                   {refusedByHandler, "agents_no_voice"},
-	"POST /v1/channels/{channel}/voice/companion":                {refusedByHandler, "agents_no_voice"},
-	"POST /v1/channels/{channel}/voice/session":                  {refusedByHandler, "agents_no_voice"},
-	"POST /v1/channels/{channel}/voice/share":                    {refusedByHandler, "agents_no_voice"},
-	"POST /v1/channels/{channel}/voice/transmit":                 {refusedByHandler, "agents_no_voice"},
 	"POST /v1/push/registrations":                                {refusedByHandler, "human_required"},
 	"POST /v1/reports":                                           {refusedByHandler, "agents_no_reports"},
 	"POST /v1/runs/{id}/interventions":                           {refusedByHandler, "human_required"},
@@ -484,11 +492,8 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"POST /v2/invites/requests/{id}/claim":                       {refusedByHandler, "agents_no_invites"},
 	"PUT /v1/blocks/{principal_id}":                              {refusedByHandler, "human_required"},
 	"PUT /v1/channels/{channel}/read-state":                      {refusedByHandler, "human_required"},
-	"PUT /v1/channels/{channel}/voice/companion/audio":           {refusedByHandler, "agents_no_voice"},
-	"PUT /v1/channels/{channel}/voice/presence-state":            {refusedByHandler, "agents_no_voice"},
 	"PUT /v1/notifications/preferences":                          {refusedByHandler, "human_required"},
 	"PUT /v1/push/registrations/{id}":                            {refusedByHandler, "human_required"},
-	"PUT /v1/voice/preferences":                                  {refusedByHandler, "agents_no_voice"},
 	"PUT /v2/channels/{channel}/messages/{message_id}/body":      {refusedByHandler, "human_required"},
 }
 
@@ -1007,8 +1012,11 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/channels/{id}/topic": {classManager, "/v1/channels/9999/topic", `{"topic":5}`, 404},
 	// The temporary-room routes (issue #3234): the room is looked up by its
 	// id before the body, and the server makes no room yet.
+	"DELETE /v1/temporary-rooms/{id}":           {classManager, "/v1/temporary-rooms/9999", "", 404},
+	"GET /v1/temporary-rooms/{id}/messages":     {classOp, "/v1/temporary-rooms/9999/messages", "", 404},
 	"PUT /v1/temporary-rooms/{id}":              {classManager, "/v1/temporary-rooms/9999", `{"capacity":4}`, 404},
 	"POST /v1/channels/{lobby}/temporary-rooms": {classAuth, "/v1/channels/general/temporary-rooms", `{}`, 409},
+	"POST /v1/temporary-rooms/{id}/join":        {classAuth, "/v1/temporary-rooms/9999/join", "", 404},
 
 	// Changing a role or the owner mark (issue #790): an empty body is a 400
 	// before the target is looked up.
@@ -1313,7 +1321,7 @@ func TestRoleMatrix(t *testing.T) {
 			if exp.class == classOp || exp.class == classSelf || exp.class == classOwner || exp.class == classManager || exp.class == classPerm {
 				memberWant = http.StatusForbidden
 			}
-			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" || rt.pattern == "PUT /v1/temporary-rooms/{id}" {
+			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" || strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") {
 				memberWant = exp.allowed // a non-member cannot discover the channel id
 			}
 			// Nobody makes v1 invites (issue #1134): the route answers
@@ -1327,7 +1335,8 @@ func TestRoleMatrix(t *testing.T) {
 			// credential is refused there and uses MCP instead (issue #79).
 			agentWant := memberWant
 			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" ||
-				rt.pattern == "PUT /v1/temporary-rooms/{id}" || rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" {
+				strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") || rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" ||
+				rt.pattern == "POST /v1/temporary-rooms/{id}/join" {
 				agentWant = http.StatusForbidden // kind is refused before channel lookup
 			}
 			// Agents have no avatar (issue #2596): refused before anything.
@@ -1533,8 +1542,14 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if exp.class == classPerm && strings.Contains(rt.pattern, " /v1/password/recovery/") {
 					want = http.StatusUnauthorized // recovery queue and settings require a caller
 				}
+				if rt.pattern == "GET /v1/temporary-rooms/{id}/messages" {
+					want = http.StatusUnauthorized // no reader to name in the audit row (issue #3236)
+				}
 				if rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" {
 					want = http.StatusBadRequest // voice_requires_auth: no one to own the room (issue #3234)
+				}
+				if rt.pattern == "POST /v1/temporary-rooms/{id}/join" {
+					want = http.StatusBadRequest // invalid_request: no one to join (issue #3235)
 				}
 				if strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/settings") {
 					want = http.StatusUnauthorized // like whoami: no operator to read or change them (issue #3233)

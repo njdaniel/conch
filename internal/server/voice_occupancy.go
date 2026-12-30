@@ -22,10 +22,11 @@ import (
 // voice in, so that someone told "meet in voice" can find the others.
 //
 // It is presence reduced to a number and read across channels, so it admits
-// exactly the callers presence admits: a person (an agent is refused and
-// audited, ADR-004) who holds voice (issue #437), and only for the channels
-// they are a member of, as GET /v1/channels lists them (operators get no
-// exemption). A channel the caller may not read is absent from the document,
+// exactly the callers presence admits: a person who holds voice (issue #437),
+// or an agent whose manifest gives it voice somewhere (issue #3242), and only
+// for the channels they are a member of, as GET /v1/channels lists them
+// (operators get no exemption), and for an agent only those of them it holds
+// voice in. A channel the caller may not read is absent from the document,
 // never a zero. Only the channel-wide room is counted. The presence cache
 // (voicePoller.roomLocked) holds only channel-wide rooms.
 //
@@ -285,9 +286,9 @@ func (p *voicePoller) dropOccupancyLocked(sub *voiceOccupancySub) {
 
 // voiceOccupancyCaller applies the checks of the caller that both occupancy
 // routes share, in the order voicePresenceChannel applies them, with no
-// channel to look up: a verified caller, then the refusal of agents
-// (audited), then the refusal of a person without voice (audited, as on every
-// voice route). It writes the response and returns false when the request
+// channel to look up: a verified caller, then an agent's own checks (its
+// refusal audited), or the refusal of a person without voice (audited, as on
+// every voice route). It writes the response and returns false when the request
 // must stop. No refusal names a channel. With authentication off there is no
 // verified caller and voice is never anonymous: refused before anything is
 // read.
@@ -298,13 +299,10 @@ func (s *Server) voiceOccupancyCaller(w http.ResponseWriter, r *http.Request) (s
 		writeError(w, http.StatusBadRequest, schema.ErrorCodeVoiceRequiresAuth, "voice requires authentication")
 		return store.Principal{}, false
 	}
-	// Humans only, as on presence: whether an agent may see who is in voice
-	// is part of the decision that defers agents in voice (ADR-004), and a
-	// count is the same information, smaller.
+	// As on presence: who is in voice is an agent's to see where its manifest
+	// gives it voice, and a count is the same information, smaller.
 	if caller.Kind != store.PrincipalHuman {
-		s.auditAgentDenial(ctx, caller.ID, r.Pattern, "", 0, denyAgentVoice)
-		writeError(w, http.StatusForbidden, errForbidden.Code, "agents do not use voice")
-		return store.Principal{}, false
+		return caller, s.agentOccupancyAdmitted(w, r, caller)
 	}
 	// use_voice, the role's cell and the person's brake together (design
 	// §7.3); one code, whichever said no.
@@ -316,8 +314,12 @@ func (s *Server) voiceOccupancyCaller(w http.ResponseWriter, r *http.Request) (s
 
 // voiceOccupancyChannels is the ids of principalID's channels, ascending: the
 // read behind GET /v1/channels, so that the document and the channel list
-// agree.
+// agree. For an agent it is those of them it holds voice in, as presence would
+// admit it to.
 func (s *Server) voiceOccupancyChannels(ctx context.Context, principalID int64) ([]int64, error) {
+	if agent, ok := s.agentClaiming(ctx, principalID); ok {
+		return s.agentVoiceChannels(ctx, agent)
+	}
 	channels, err := s.store.ListChannelsForPrincipal(ctx, principalID)
 	if err != nil {
 		return nil, err

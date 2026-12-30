@@ -261,8 +261,8 @@ func (p *voicePoller) reportTransmit(ctx context.Context, room store.VoiceRoom, 
 		r.order.Unlock()
 		return errVoiceReportRoomGone
 	}
-	// Before the report is applied: whether the loop had anything to watch.
-	idle := !p.anyInUseLocked(now)
+	// Before the report is applied: whether the loop had anybody to watch.
+	idle := !p.roomInUseLocked(now)
 	row, change, changed := r.transmit.report(now, principalID, started)
 	p.mu.Unlock()
 	if !changed {

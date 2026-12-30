@@ -608,6 +608,35 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     await expectPictureFillsCall(view);
   });
 
+  // At 200% text Compact was past the edge, Stop watching lay over the name,
+  // and the stage left the voice controls 100 px (issue #3651).
+  for (const [width, height] of [[360, 640], [320, 568]] as const) test(`P3651 at ${String(width)}×${String(height)} and 200% text a call's buttons and Leave voice are in reach`, async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await load(page, world, 'voice-shell', 'alice');
+    await showView(page, 'Voice');
+    await setText(page, font, '200%');
+    const call = page.getByRole('region', { name: 'Video call' });
+    const leave = page.locator('.dock').getByRole('button', { name: 'Leave voice' });
+    const watch = call.getByRole('button', { name: 'Watch stream' });
+    await expectInReach(page, call.getByRole('button', { name: 'Compact', exact: true }), 'Compact, before watching');
+    await expectInReach(page, leave, 'Leave voice, before watching');
+    await expectInReach(page, watch, 'Watch stream');
+    await watch.tap();
+
+    const view = call.getByRole('region', { name: 'Shared screen' });
+    const stop = view.getByRole('button', { name: 'Stop watching' });
+    for (const name of ['Back to grid', 'Compact']) await expectInReach(page, call.getByRole('button', { name, exact: true }), name);
+    await expectInReach(page, stop, 'Stop watching');
+    const heading = await boxOf(call.locator('.call-title'), "the call's heading");
+    expect(heading.y + heading.height, 'the heading is above the buttons, not under them').toBeLessThanOrEqual((await boxOf(call.getByRole('button', { name: 'Back to grid' }), 'Back to grid')).y + 0.5);
+    await expectInReach(page, leave, 'Leave voice');
+    const title = await boxOf(view.locator('.share-title'), 'whose screen it is');
+    const stopBox = await boxOf(stop, 'Stop watching');
+    expect(title.y + title.height, 'Stop watching is below whose screen it is').toBeLessThanOrEqual(stopBox.y + 0.5);
+    expect(stopBox.height, 'Stop watching is on one line').toBeLessThanOrEqual(64);
+    expect((await boxOf(view.getByRole('slider'), 'the volume')).width, 'the volume has room to slide').toBeGreaterThanOrEqual(44);
+  });
+
   for (const width of [320, 360]) {
     test(`P2695 keeps the voice channel button and the picture in view at ${String(width)}×640`, async ({ meet, world }) => {
       const { page } = await meet({ viewport: { width, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -2066,11 +2095,16 @@ for (const { title, large, manages } of [
   expect(Math.abs((await centre(chipOf(quiet))) - (await centre(roster.locator('li.me')))), 'a quiet name is level with the viewer’s').toBeLessThanOrEqual(1);
   const before = await boxOf(roster, 'the roster');
   // Every chip and the control under them, against where they were in the
-  // Voice section: the checks below scroll the page.
+  // Voice section: the checks below scroll the page and, at 200% text, the
+  // roster itself (issue #3651).
   const places = async () => {
     const section = await boxOf(page.getByRole('region', { name: 'Voice', exact: true }), 'the Voice section');
     const boxes = [await boxOf(page.getByRole('button', { name: /^Join voice/ }), 'Join voice')];
-    for (const li of await roster.getByRole('listitem').all()) boxes.push(await boxOf(li, 'a chip'));
+    const scrolled = await roster.evaluate((el) => el.scrollTop);
+    for (const li of await roster.getByRole('listitem').all()) {
+      const box = await boxOf(li, 'a chip');
+      boxes.push({ ...box, y: box.y + scrolled });
+    }
     return boxes.map((box) => ({ ...box, x: box.x - section.x, y: box.y - section.y }));
   };
   const quietPlaces = await places();
@@ -2233,6 +2267,11 @@ for (const [size, options] of phoneSizes.slice(0, 3)) {
 // person's own mute, deafen and talking, each status is measured against the
 // first. Both fonts, since a line that wraps in one fits in the other.
 const layoutFonts = ['Noto Sans', 'DejaVu Sans'] as const;
+const smallPhones = [
+  ['360×640', { viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+  ['320×568', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
+
 for (const [size, options] of phoneSizes.slice(0, 3)) {
   test(`P2846 at ${size} no status in the desktop app moves a voice control`, async ({ meet, world }) => {
     const { page } = await meet({ viewport: options.viewport });
@@ -2350,6 +2389,28 @@ test.describe('P2846 the browser voice bar', () => {
       }
       expect(moved, 'the states that move a control').toEqual([]);
       await expectFits(page, `the voice bar at ${size}`);
+    });
+  }
+
+  for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+    test(`P3655 at ${size} the viewer's talking label fits its chip (${font})`, async ({ meet, world }) => {
+      const { page } = await meet(options);
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+      await page.goto(world.appUrl);
+      await showView(page, 'Voice');
+      const chip = page.locator('.voice-roster li.me');
+      await expect(chip).toHaveAttribute('data-principal', /\d+/);
+      const viewer = Number(await chip.getAttribute('data-principal'));
+      await page.evaluate((id) => {
+        if (window.showVoice === undefined) throw new Error('no voice bar fixture');
+        window.showVoice({ phase: 'connected', channel: 'general', mode: 'open', transmitting: true, speaking: new Set([id]) }, 'general');
+      }, viewer);
+      const label = chip.locator('.flag');
+      await expect(label).toHaveText('you · talking');
+      for (const scale of ['130%', '150%', '200%'] as const) {
+        await setText(page, font, scale);
+        await expectWords(page, label, `you · talking at ${size}, ${font}, ${scale}`, chip);
+      }
     });
   }
 });
@@ -5029,18 +5090,13 @@ test.describe('P3506 chat layout through voice and channel access changes', () =
 // tabs, scrolling inside itself when it must. In both layout fonts, since a
 // line that wraps in one fits in the other. At 100% the composer is the one
 // row it was, with 3.25rem kept for the log (6rem before issue #3646).
-const smallPhones = [
-  ['360×640', { viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
-  ['320×568', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
-] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
-
 // Playwright takes a file's bytes as a Node Buffer, which web/ has no types for.
 const nodeBuffer = (globalThis as unknown as { Buffer: { from(value: string): Uint8Array<ArrayBuffer> } }).Buffer;
 const smallNote = { name: 'a-long-file-name-for-a-note-on-a-phone.txt', mimeType: 'text/plain', buffer: nodeBuffer.from('x') };
 
 // setText sets the page's font, and its text size as a share of 16 px.
 // Through a constructed stylesheet, which style-src 'self' allows.
-async function setText(page: Page, font: string, size: '100%' | '200%'): Promise<void> {
+async function setText(page: Page, font: string, size: '100%' | '130%' | '150%' | '200%'): Promise<void> {
   const css = `html:root { --font: '${font}', sans-serif; font-size: ${size}; }`;
   const apply = (text: string) => {
     const sheet = new CSSStyleSheet();
@@ -5484,14 +5540,26 @@ async function expectWhole(page: Page, control: Locator, what: string): Promise<
   }).toPass({ timeout: 10_000 });
 }
 
-// expectWords checks that a part of the bar's status line is on the screen
-// with all of its words.
-async function expectWords(page: Page, part: Locator, what: string): Promise<void> {
+// expectWords checks that text is on screen and fits inside its box.
+async function expectWords(page: Page, part: Locator, what: string, inside?: Locator, inset = 0): Promise<void> {
   await expect(async () => {
     const box = await boxOf(part, what);
     expect(box.x, `${what} starts on the screen`).toBeGreaterThanOrEqual(-0.5);
     expect(box.x + box.width, `${what} ends on the screen`).toBeLessThanOrEqual((page.viewportSize()?.width ?? 0) + 0.5);
     expect(await part.evaluate((el) => el.scrollWidth - el.clientWidth), `${what} is not cut short`).toBeLessThanOrEqual(1);
+    if (inside !== undefined) {
+      const boundary = await boxOf(inside, `the box around ${what}`);
+      const text = await part.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const { left, right, top, bottom } = range.getBoundingClientRect();
+        return { left, right, top, bottom };
+      });
+      expect(text.left - boundary.x, `${what} fits at the left`).toBeGreaterThanOrEqual(inset - 0.5);
+      expect(boundary.x + boundary.width - text.right, `${what} fits at the right`).toBeGreaterThanOrEqual(inset - 0.5);
+      expect(text.top, `${what} fits at the top`).toBeGreaterThanOrEqual(boundary.y - 0.5);
+      expect(text.bottom, `${what} fits at the bottom`).toBeLessThanOrEqual(boundary.y + boundary.height + 0.5);
+    }
   }).toPass({ timeout: 10_000 });
 }
 
@@ -5600,6 +5668,143 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
       await expectWords(page, lost, at('the connection, when it is lost'));
       expect((await boxOf(lost, 'the connection')).width, at('the lost connection is in words')).toBeGreaterThan(100);
       await expectBar('not connected');
+    } finally {
+      release();
+    }
+  });
+}
+
+// expectInReach checks that a control can be scrolled to, and is then wholly
+// on the screen above the view tabs.
+async function expectInReach(page: Page, control: Locator, what: string): Promise<void> {
+  await expect(async () => {
+    await control.evaluate((el) => { el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+    const box = await boxOf(control, what);
+    const tabs = await boxOf(mainNav(page), 'the tabs');
+    expect(box.y + box.height, `${what} ends above the tabs`).toBeLessThanOrEqual(tabs.y + 0.5);
+    expect(tabs.y + tabs.height, `the tabs stay on the screen with ${what}`).toBeLessThanOrEqual((page.viewportSize()?.height ?? 0) + 0.5);
+  }).toPass({ timeout: 10_000 });
+  await expectWhole(page, control, what);
+}
+
+// Issue #3651: at 200% text Join voice was a word or two to a line beside
+// Watch only, and ended under the view tabs. In voice, the send phrase and the
+// microphone's level ran past the edge.
+for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+  test(`P3651 and P3655 at ${size} the Voice controls are in reach and the tabs and views fit (${font})`, async ({ meet, secrets, world }) => {
+    const channel = `p3651-a-long-name-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-reader`);
+    secrets.push(me.token);
+    const others: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const other = await member(world, channel, `${channel}-other-${String(i)}`);
+      secrets.push(other.token);
+      others.push(other.id);
+    }
+    const { page } = await meet(options);
+    const presence = await servePresence(page, world, me.token, channel, []);
+    // The session stays pending, so the controls show without LiveKit (#2604).
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    try {
+      await signIn(page, world, me.token, me.name);
+      await openChannel(page, channel);
+      await showView(page, 'Voice');
+      const at = (what: string) => `${size}, ${font}, ${what}`;
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
+      const button = (name: string | RegExp) => voice.getByRole('button', { name, exact: true });
+      const join = button(/^Join voice/);
+      const watchOnly = button(/^Watch only/);
+      const dock = page.locator('.dock');
+      // The dock can scroll separately while the document still fits (#3655).
+      const expectViewsFit = async (state: string) => {
+        for (const scale of ['100%', '130%', '150%', '200%'] as const) {
+          await setText(page, font, scale);
+          for (const view of ['Chat', 'Channels', 'Voice'] as const) {
+            await showView(page, view);
+            const where = at(`${view}, ${scale}, ${state}`);
+            await expectFits(page, where);
+            for (const [name, part] of [['lobby', page.locator('.lobby')], ['dock', dock]] as const) {
+              const [scroll, client] = await part.evaluate((el) => [el.scrollWidth, el.clientWidth] as const);
+              expect(scroll, `${where}: the ${name} fits its ${String(client)} px width`).toBeLessThanOrEqual(client);
+            }
+            if (scale === '200%') {
+              const tab = mainNav(page).getByRole('button', { name: view, exact: true });
+              await expectWords(page, tab.locator('.nav-label'), where, tab, 4);
+            }
+          }
+        }
+      };
+
+      await setText(page, font, '100%');
+      expect((await boxOf(join, 'Join voice')).y, at('at 100% Join voice and Watch only share a row')).toBeCloseTo((await boxOf(watchOnly, 'Watch only')).y, 0);
+
+      await expectViewsFit('out of voice');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+
+      // expectSides checks that nothing drawn in the view is past its sides.
+      const expectSides = async (state: string) => {
+        const past = await dock.evaluate((el) => Array.from(el.querySelectorAll('*')).filter((part) => {
+          const box = part.getBoundingClientRect();
+          const style = getComputedStyle(part);
+          if (box.width <= 1 || box.height <= 1 || style.visibility === 'hidden' || style.clipPath !== 'none' || part.closest('.vh') !== null) return false;
+          return box.left < -0.5 || box.right > window.innerWidth + 0.5;
+        }).map((part) => `${part.tagName} ${part.getAttribute('class') ?? ''} ${part.textContent.slice(0, 40)}`));
+        expect(past, at(`nothing is past the sides, ${state}`)).toEqual([]);
+      };
+      // expectJoin checks Join voice where the view opens, before any scroll.
+      const expectJoin = async (state: string) => {
+        await dock.evaluate((el) => { el.scrollTop = 0; });
+        await expectWhole(page, join, at(`Join voice, ${state}`));
+        const box = await boxOf(join, 'Join voice');
+        expect(box.y + box.height, at(`Join voice ends above the tabs, ${state}`)).toBeLessThanOrEqual((await boxOf(mainNav(page), 'the tabs')).y + 0.5);
+        // Two lines: the words, and the channel's name.
+        expect(box.height, at(`Join voice is not a word to a line, ${state}`)).toBeLessThanOrEqual(100);
+        const words = await join.locator('.btn-text').evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(words, at(`the words Join voice are not cut short, ${state}`)).toBeLessThanOrEqual(1);
+        await expectSides(state);
+      };
+
+      await expectJoin('nobody in voice');
+      await expectInReach(page, watchOnly, at('Watch only'));
+      await expectUncovered(page, page.locator('#voice-watch-hint'), at('what Watch only does'));
+      const voiceOptions = button('Voice options');
+      await expectInReach(page, voiceOptions, at('Voice options'));
+      await voiceOptions.tap();
+      const sheet = page.locator('#voice-options');
+      await expectInReach(page, sheet.getByRole('combobox', { name: 'Microphone' }), at('the microphone choice'));
+      await sheet.getByRole('button', { name: 'Close', exact: true }).tap();
+
+      presence.show(others);
+      const roster = voice.getByRole('listitem');
+      await expect(roster).toHaveCount(others.length);
+      await expectJoin('four in voice');
+      await expectInReach(page, roster.last(), at('the last person in voice'));
+
+      await join.tap();
+      const leave = button('Leave voice');
+      await expect(leave).toBeVisible();
+      await expect(voice.locator('.open-mic')).toBeVisible();
+      await expectSides('open microphone');
+      for (const name of ['Open mic', 'Mute', 'Deafen', 'Voice options', 'Leave voice']) await expectInReach(page, button(name), at(`${name}, open microphone`));
+      await button('Open mic').tap();
+      const talk = button(/Hold to talk/);
+      await expect(talk).toBeVisible();
+      await expectSides('push to talk');
+      await expectInReach(page, talk, at('Hold to talk'));
+      await expectWords(page, talk, at('Hold to talk'));
+      // Big enough for a finger, and not so big that Leave voice is far below.
+      expect((await boxOf(talk, 'Hold to talk')).height, at('Hold to talk is not two buttons tall')).toBeLessThanOrEqual(100);
+      const row = await Promise.all(['Open mic', 'Mute', 'Deafen'].map(async (name) => (await boxOf(button(name), name)).y));
+      expect(Math.max(...row) - Math.min(...row), at('the icon buttons share a row')).toBeLessThanOrEqual(1);
+      expect((await boxOf(button('Mute'), 'Mute')).height, at('Mute is one button tall')).toBeLessThanOrEqual(64);
+      for (const name of ['Open mic', 'Mute', 'Deafen', 'Voice options', 'Leave voice']) await expectInReach(page, button(name), at(`${name}, push to talk`));
+      await expectViewsFit('in voice');
     } finally {
       release();
     }

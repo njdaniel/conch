@@ -224,7 +224,7 @@ func (s *Server) handleVoiceShareStart(w http.ResponseWriter, r *http.Request) {
 	// reads it again under the room's claims (shareEntitled). A holder who
 	// claims again after the right was taken away is refused and loses the
 	// share they held, as the claim's own re-read would have done.
-	holds, ok := s.canOrFail(w, r, caller, schema.PermShareScreen)
+	holds, ok := s.canUseMedia(w, r, caller, schema.PermShareScreen)
 	if !ok {
 		return
 	}
@@ -294,7 +294,7 @@ func (s *Server) handleVoiceShareStart(w http.ResponseWriter, r *http.Request) {
 		// names use_voice when that is what was taken away since, else
 		// share_screen.
 		perm := schema.PermShareScreen
-		if holds, err := s.can(ctx, caller, schema.PermUseVoice); err != nil || !holds {
+		if holds, err := s.mediaHeld(ctx, caller, schema.PermUseVoice); err != nil || !holds {
 			perm = schema.PermUseVoice
 		}
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodeVoiceNotAllowed, "voice is not part of your access to this server",
@@ -872,23 +872,31 @@ func (p *voicePoller) roomRotatedUnder(ctx, lctx context.Context, r *voiceRoomSt
 //     retirement before forgetting the room): errVoiceShareRoomGone, the
 //     answer a claim in a room that has gone gets.
 //
+// For an agent let into voice the first two are agentClaimEntitled's.
+//
 // A read that fails is an error too, never a yes.
 func (p *voicePoller) shareEntitled(ctx context.Context, room store.VoiceRoom, principalID int64) error {
-	ok, err := p.s.store.Permitted(ctx, principalID, schema.PermShareScreen)
-	if err != nil {
-		return fmt.Errorf("voice: read share_screen: %w", err)
-	}
-	if !ok {
-		return errVoiceShareNotAllowed
-	}
-	_, reason, err := p.s.voiceEntitlement(ctx, voiceIdentity(principalID), room.ChannelID)
-	switch {
-	case err != nil:
-		return fmt.Errorf("voice: read the sharer's place: %w", err)
-	case reason == voiceReasonVoiceOff:
-		return errVoiceShareNotAllowed
-	case reason != "":
-		return errVoiceShareRoomGone
+	if agent, ok := p.s.agentClaiming(ctx, principalID); ok {
+		if err := p.s.agentClaimEntitled(ctx, agent, room.ChannelID, schema.PermShareScreen, errVoiceShareNotAllowed, errVoiceShareRoomGone); err != nil {
+			return err
+		}
+	} else {
+		ok, err := p.s.store.Permitted(ctx, principalID, schema.PermShareScreen)
+		if err != nil {
+			return fmt.Errorf("voice: read share_screen: %w", err)
+		}
+		if !ok {
+			return errVoiceShareNotAllowed
+		}
+		_, reason, err := p.s.voiceEntitlement(ctx, voiceIdentity(principalID), room.ChannelID)
+		switch {
+		case err != nil:
+			return fmt.Errorf("voice: read the sharer's place: %w", err)
+		case reason == voiceReasonVoiceOff:
+			return errVoiceShareNotAllowed
+		case reason != "":
+			return errVoiceShareRoomGone
+		}
 	}
 	live, err := p.s.store.VoiceRoomLive(ctx, room.ID)
 	switch {
@@ -919,7 +927,7 @@ func (p *voicePoller) sharesWithheld(ctx context.Context, r *voiceRoomState) {
 	// Every holder is read on its own: one person's loss ends their share
 	// and no other's.
 	for _, holder := range holders {
-		ok, err := p.s.store.Permitted(ctx, holder, schema.PermShareScreen)
+		ok, err := p.s.mediaHeldBy(ctx, holder, schema.PermShareScreen)
 		switch {
 		case ctx.Err() != nil:
 			return

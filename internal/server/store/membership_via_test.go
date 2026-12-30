@@ -517,6 +517,15 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"DROP TRIGGER channels_room_stays_closed",                // migration 95 (issue #3236)
+		"DROP TRIGGER channels_room_starts_empty",                // migration 95 (issue #3236)
+		"DROP TRIGGER messages_only_body_changes",                // migration 95; it and the three below come back with it
+		"DROP TRIGGER message_removals_no_delete",                // migration 95
+		"DROP TRIGGER message_revisions_no_delete",               // migration 95
+		"DROP TRIGGER message_guest_attribution_no_delete",       // migration 95
+		"DROP INDEX messages_by_bot_trigger",                     // migration 95
+		"DROP INDEX runs_by_message",                             // migration 95
+		"DROP INDEX runs_by_bot_trigger",                         // migration 95
 		"DROP TABLE temporary_room_creations",                    // migration 94 (issue #3233), after this one
 		"DROP TABLE temporary_room_settings",                     // migration 94
 		"ALTER TABLE channels DROP COLUMN temporary",             // migration 94

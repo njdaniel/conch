@@ -651,6 +651,19 @@ func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, 
 	return ev, err
 }
 
+// AppendAuditEventLate is AppendAuditEventAt for a row that could not be
+// written at at: sponsorID is who was the sponsor of the agent that is its
+// actor then, which may have changed since. 0 is unknown, and the sponsor is
+// read now. The caller must have read it from this store (AgentSponsor).
+func (s *Store) AppendAuditEventLate(ctx context.Context, actor, action, subject, detail string, at time.Time, sponsorID int64) (AuditEvent, error) {
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at, lateSponsor: sponsorID})
+		return err
+	})
+	return ev, err
+}
+
 // RecordAuditExport appends the audit row of an export (AuditExported) after
 // asking, in the write's own transaction, that the actor still holds
 // read_audit_log (G04): the route guard asked it before the export began, and
@@ -784,7 +797,15 @@ type ChannelSettingsResult struct {
 // audited join_settings_changed with reason=last_default_unmarked. The lobby
 // mark and its template are lobbyChangeTx's, refused with a
 // TemporaryRoomError; making the channel private or archiving it clears
-// them. A request asking for what the channel is writes nothing.
+// them. A lobby with a live temporary room keeps its mark, so all three are
+// ErrTemporaryRoomsLive until its rooms are closed (issue #3236). A request
+// asking for what the channel is writes nothing.
+//
+// A temporary room's visibility is its access, which changes through
+// UpdateTemporaryRoom only: that re-checks its bans and audits the switch. So
+// a request that names a visibility for one, or marks one default, is
+// ErrTemporaryRoomNotAllowed (issue #3235). So is one that archives or
+// restores one: closeTemporaryRoomTx archives it, for good (issue #3236).
 func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, channelID int64, req ChannelSettingsChange, now time.Time) (ChannelSettingsResult, error) {
 	now = now.Truncate(time.Millisecond)
 	var res ChannelSettingsResult
@@ -816,6 +837,15 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		if err != nil {
 			return err
 		}
+		if cur.Temporary && req.Visibility != nil {
+			return roomRefusal(channelID, "a temporary room's access is changed on the room, not in the channel settings")
+		}
+		if cur.Temporary && req.Default != nil && *req.Default {
+			return roomRefusal(channelID, roomNotDefault)
+		}
+		if cur.Temporary && req.Archived != nil {
+			return &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "a temporary room is ended, not archived, and a room that has ended stays closed"}
+		}
 		vis, def := cur.Visibility, cur.IsDefault
 		if req.Visibility != nil {
 			vis = *req.Visibility
@@ -841,6 +871,12 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 		lobby, tmpl, err := s.lobbyChangeTx(ctx, tx, cur, req, vis, archived)
 		if err != nil {
 			return err
+		}
+		if cur.TemporaryRoomLobby && !lobby {
+			// Unmarked, or made private or archived, each of which unmarks it.
+			if err := refuseLobbyWithRoomsTx(ctx, tx, channelID); err != nil {
+				return err
+			}
 		}
 		var changes []string
 		// Unmark before turning private, and turn public before marking: a

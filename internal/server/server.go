@@ -279,6 +279,10 @@ type Server struct {
 	// route table's refusals (route_room_policy.go). New sets it to
 	// channelIsTemporaryRoom; tests replace it before serving.
 	isTemporaryRoom func(store.Channel) bool
+	// agentVoice says whether agents are let into voice (agent_voice.go).
+	// New sets it from agentVoiceReady and nothing else does; tests of the
+	// agent branch set it before serving.
+	agentVoice bool
 	// makesRooms is temporaryRoomCreationReady (temporary_rooms.go), which
 	// refuses every new temporary room while it is false. Unexported and set
 	// by New alone, so that tests of the creation, and nothing else, turn it
@@ -295,6 +299,10 @@ type Server struct {
 	// bytes an upload in flight is about to name (upload_quota.go).
 	uploadSweepInterval time.Duration
 	blobMu              sync.RWMutex
+	// roomPurgeInterval is how often closed temporary rooms are purged
+	// (temporary_room_close.go); zero means defaultRoomPurgeInterval. Tests
+	// set it.
+	roomPurgeInterval time.Duration
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -409,6 +417,9 @@ type Server struct {
 	// (voice_preference_limits.go), in memory only; its clock is now. Tests
 	// replace it with setVoicePreferenceLimits before serving.
 	voicePreferenceLimits *voicePreferenceLimiter
+	// voicePreferencesTagKey keys the ETag of a voice preferences document
+	// (voicePreferencesTag).
+	voicePreferencesTagKey [32]byte
 	// agentUploadLimits is each agent's upload budget (agent_uploads.go), in
 	// memory only; its clock is now. Tests replace it with
 	// setAgentUploadsPerHour before serving.
@@ -518,7 +529,7 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
+	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), voicePreferencesTagKey: newVoicePreferencesTagKey(), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
@@ -529,6 +540,7 @@ func New(cfg Config, st *store.Store) *Server {
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
 		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
+	s.agentVoice = agentVoiceReady
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
@@ -957,6 +969,10 @@ func (s *Server) startJobs(ctx context.Context, stops *stopList, own jobsOf) {
 	// Pending uploads: the sweeper deletes those older than the TTL, with
 	// their bytes. It stops with ctx, waited for like the rest.
 	stops.push(s.startUploadSweeper(ctx))
+
+	// Closed temporary rooms: the purger deletes the messages and files of
+	// those whose retention is over. Waited for like the rest.
+	stops.push(s.startRoomPurger(ctx))
 
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.

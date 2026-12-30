@@ -267,7 +267,12 @@ func (s *Server) handlePreviewInvite(w http.ResponseWriter, r *http.Request) {
 	if err == nil && preview.Join != nil {
 		err = s.previewGuestJoin(ctx, preview.Join, addr)
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// The link names a temporary room (issue #3235). Said only to the
+		// holder of a good code.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrInviteInvalid):
 		writeInviteInvalid(w)
 	case errors.Is(err, store.ErrInvitesPaused):
@@ -368,7 +373,13 @@ func (s *Server) handleRedeemInviteV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeHash := store.HashInviteCode(req.Code)
+	var room *store.TemporaryRoomError
 	switch err := s.store.CheckInviteForAccount(ctx, codeHash, s.now()); {
+	case errors.As(err, &room):
+		// The link names a temporary room (issue #3235). Said only to the
+		// holder of a good code.
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrInviteInvalid):
 		s.auditRedeemRefused(r, schema.ErrorCodeInviteInvalid)
 		writeInviteInvalid(w)
@@ -429,7 +440,12 @@ func writeJoiningClosed(w http.ResponseWriter) {
 // it.
 func (s *Server) writeRedeemed(w http.ResponseWriter, r *http.Request, res store.RedeemedInvite, err error) {
 	ctx := r.Context()
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// The link names a temporary room (issue #3235). Said only to the
+		// holder of a good code.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrJoiningClosed):
 		writeJoiningClosed(w)
 	case errors.Is(err, store.ErrInviteInvalid):
