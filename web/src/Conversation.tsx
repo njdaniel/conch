@@ -15,6 +15,7 @@ import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
 import { ProfileCard } from './ProfileCard';
 import { usePhone } from './phone';
+import { placeOffset, readThreadPlace, restoreThreadPlace, type ThreadPlace } from './threadPlace';
 import type { IdentityKey } from './identityMarks';
 import { Linkified, previewText } from './Linkified';
 import { displayBody, useKnownFileNames } from './spoilerFiles';
@@ -556,32 +557,6 @@ function focusThreadStart(heading: HTMLHeadingElement) {
   heading.focus({ preventScroll: true });
 }
 
-// Where a thread's scroller starts showing content: below the phone view's
-// sticky header, which covers what scrolls under it.
-function viewTop(scroller: HTMLElement): number {
-  const top = scroller.getBoundingClientRect().top + scroller.clientTop;
-  const head = scroller.closest('.thread-page') === null ? null : scroller.querySelector<HTMLElement>(':scope > .thread-head');
-  return head === null ? top : Math.max(top, head.getBoundingClientRect().bottom);
-}
-
-// The first part of a thread that reaches into its scroller's view, and how
-// far below the view's top it starts. The header is left out: on a phone it
-// sticks to the top. A reply whose name line is cut off counts as read from
-// its start: the browser keeps the text in place as a window is resized, so
-// a name line that wraps at the new width would otherwise end up hidden
-// (seen with the wider DejaVu Sans; #2743).
-function threadInView(pane: HTMLElement, scroller: HTMLElement): { readonly part: HTMLElement; readonly offset: number } | null {
-  const top = viewTop(scroller);
-  for (const part of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .messages > li, :scope > :not(.thread-head, .messages)'))) {
-    const box = part.getBoundingClientRect();
-    // Less than a pixel of a part is not in view.
-    if (box.bottom - top < 1) continue;
-    const name = box.top < top ? part.querySelector<HTMLElement>('.msg-head') : null;
-    return { part, offset: name !== null && name.getBoundingClientRect().bottom > top ? 0 : box.top - top };
-  }
-  return null;
-}
-
 function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
@@ -950,6 +925,9 @@ export function Conversation({
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
+  // The reader's place in the open thread, and how far below the top of the
+  // view it was when last looked at.
+  const threadPlace = useRef<{ readonly place: ThreadPlace; readonly seen: number } | null>(null);
   const [newer, setNewer] = useState(0);
   // onBottom as of the last render, for the resize observer.
   const reportBottom = useRef(onBottom);
@@ -1057,6 +1035,25 @@ export function Conversation({
   const inlineThreadSlot = useRef<HTMLDivElement>(null);
   const pageThreadSlot = useRef<HTMLDivElement>(null);
   const placedThread = useRef<number | null>(null);
+  // Follow the reader's place in the thread as they scroll and as its rows
+  // change (issue #3134). A place that has not moved is kept as it was read,
+  // so the browser's own scroll anchoring, and going back and forth between
+  // the layouts, add up to nothing. When the width changed it is kept even if
+  // it moved: that was the rows wrapping anew, not the reader. A change of
+  // height alone wraps nothing, and a phone's address bar makes one as the
+  // reader scrolls.
+  const followThread = useCallback((scroller: HTMLElement, rewrapped: boolean) => {
+    const pane = threadHost.querySelector<HTMLElement>('.thread-view');
+    const held = threadPlace.current;
+    const now = held === null ? null : placeOffset(held.place, scroller);
+    if (held !== null && now !== null) {
+      if (rewrapped) threadPlace.current = { place: held.place, seen: now };
+      if (rewrapped || Math.abs(now - held.seen) < 1) return;
+    }
+    const place = pane === null || !scroller.contains(pane) ? null : readThreadPlace(pane, scroller);
+    const seen = place === null ? null : placeOffset(place, scroller);
+    threadPlace.current = place === null || seen === null ? null : { place, seen };
+  }, [threadHost]);
   const threadReturn = useRef<{ readonly root: number; readonly anchor: number | null; readonly opener: HTMLElement | null } | null>(null);
   // The replies half-typed in this channel come back from the tab's kept
   // drafts (issue #1080): text by thread root, nothing else.
@@ -1580,6 +1577,7 @@ export function Conversation({
     if (slot === null) {
       threadHost.remove();
       placedThread.current = null;
+      threadPlace.current = null;
       return;
     }
     if (threadHost.parentElement === slot) {
@@ -1589,17 +1587,25 @@ export function Conversation({
     const el = log.current;
     const pane = threadHost.querySelector<HTMLElement>('.thread-view');
     if (el === null || pane === null || !threadHost.isConnected || placedThread.current !== openThread) {
+      threadPlace.current = null;
       slot.append(threadHost);
     } else {
-      // Keep the part of the thread the reader was at the same distance
-      // below the top of whichever view now scrolls it.
-      const seen = threadInView(pane, threadPage ? el : pane);
+      // Keep the line the reader was at the same distance below the top of
+      // whichever view now scrolls the thread. The one read before the window
+      // changed counts: by now the browser has wrapped and moved the rows.
+      const from = threadPage ? el : pane;
+      const held = threadPlace.current;
+      const place = held !== null && placeOffset(held.place, from) !== null ? held.place : readThreadPlace(pane, from);
       const active = document.activeElement;
       slot.append(threadHost);
       if (active instanceof HTMLElement && pane.contains(active)) active.focus({ preventScroll: true });
       else if (threadPage && active === document.body) pane.querySelector<HTMLElement>('.thread-head > h3')?.focus({ preventScroll: true });
       const scroller = threadPage ? pane : el;
-      if (seen !== null) scroller.scrollTop += seen.part.getBoundingClientRect().top - viewTop(scroller) - seen.offset;
+      if (place !== null) {
+        restoreThreadPlace(place, scroller);
+        const seen = placeOffset(place, scroller);
+        threadPlace.current = seen === null ? null : { place, seen };
+      }
       if (!threadPage) settleJump();
     }
     placedThread.current = openThread;
@@ -1693,9 +1699,11 @@ export function Conversation({
     let frame: number | null = null;
     const followResize = () => {
       frame = null;
+      const rewrapped = sized.current?.width !== el.offsetWidth;
       sized.current = { width: el.offsetWidth, height: el.clientHeight };
       followEnd(el);
       view.current = topOfView(el);
+      followThread(el, rewrapped);
       updateNewer(el);
     };
     const watch = new ResizeObserver(() => {
@@ -1728,6 +1736,7 @@ export function Conversation({
       setFollowing(el, following);
       reportBottom.current(following);
       view.current = topOfView(el);
+      followThread(el, false);
       updateNewer(el);
     });
     watch.observe(el);
@@ -1738,7 +1747,32 @@ export function Conversation({
       watch.disconnect();
       sized.current = null;
     };
-  }, [canFollow, followEnd, setFollowing, threadPage, updateNewer]);
+  }, [canFollow, followEnd, followThread, setFollowing, threadPage, updateNewer]);
+
+  // The phone's thread view scrolls by itself; its place is followed as the
+  // log's is, by the width last handled.
+  useEffect(() => {
+    const pane = threadHost.querySelector<HTMLElement>('.thread-view');
+    if (!threadPage || pane === null || typeof ResizeObserver !== 'function') return;
+    sized.current = null;
+    const scrolled = () => {
+      if (sized.current?.width === pane.offsetWidth) followThread(pane, false);
+    };
+    const watch = new ResizeObserver(() => {
+      const rewrapped = sized.current?.width !== pane.offsetWidth;
+      sized.current = { width: pane.offsetWidth, height: pane.clientHeight };
+      followThread(pane, rewrapped);
+    });
+    watch.observe(pane);
+    const rows = pane.querySelector(':scope > .messages');
+    if (rows !== null) watch.observe(rows);
+    pane.addEventListener('scroll', scrolled, { passive: true });
+    return () => {
+      pane.removeEventListener('scroll', scrolled);
+      watch.disconnect();
+      sized.current = null;
+    };
+  }, [followThread, openThread, threadHost, threadPage]);
 
   function showOlder() {
     const el = log.current;
@@ -1865,6 +1899,8 @@ export function Conversation({
           }
           updateNewer(el);
           view.current = topOfView(el);
+          // A scroll at a width not yet handled can be the browser's own.
+          if (size?.width === el.offsetWidth) followThread(el, false);
           if (el.scrollTop === 0 && hasOlder && !loadingOlder && chat.older !== 'error') showOlder();
         }}
       >

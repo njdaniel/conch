@@ -123,6 +123,11 @@ func (s *Store) CreateNet(ctx context.Context, actor string, channelID int64, na
 		case err != nil:
 			return fmt.Errorf("store: check channel %d: %w", channelID, err)
 		}
+		// The table refuses a room by name; this holds when one took the
+		// name since (issue #3235). Every other net write needs a net.
+		if err := refuseRoomTx(ctx, tx, channelID, "a temporary room cannot have nets"); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			"INSERT INTO nets (channel_id, name, created_by, created_at) VALUES (?, ?, ?, ?)",
 			channelID, name, nullableID(createdBy), now.UnixMilli())

@@ -243,6 +243,10 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 			case err != nil:
 				return fmt.Errorf("store: create member link: find channel: %w", err)
 			}
+			// A temporary room is no landing channel (03 §6.9, issue #3235).
+			if err := refuseRoomTx(ctx, tx, id, roomNotLanding); err != nil {
+				return err
+			}
 			// The archived guard of a link naming the channel (issue #844);
 			// landing channels are named only by a holder of manage_channels.
 			if err := channelNotArchivedTx(ctx, tx, id); err != nil {

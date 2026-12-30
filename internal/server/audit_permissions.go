@@ -161,9 +161,9 @@ var permissionAuditCategories = map[schema.PermissionAuditCategory]permissionAud
 		schema.AuditActionChannelManagesGrantedByOperatorStanding,
 	}},
 	// Temporary rooms (B3): the settings, and each room's life. The settings
-	// (issue #3233) and a room's creation (issue #3234) have a writer; the
-	// rest come with issues #3235 to #3237. A lobby mark is a channel
-	// setting, in channel_settings_changed.
+	// (issue #3233), a room's creation (issue #3234) and its end, reads and
+	// purge (issue #3236) have a writer; the rest come with issues #3235 and
+	// #3237. A lobby mark is a channel setting, in channel_settings_changed.
 	schema.PermissionAuditTemporaryRooms: {actions: []string{
 		schema.AuditActionTemporaryRoomSettingsChanged,
 		schema.AuditActionTemporaryRoomCreated,
@@ -251,6 +251,9 @@ var notPermissionAuditActions = []string{
 	store.AuditVoiceShareAudioStarted, store.AuditVoiceShareAudioStopped,
 	store.AuditVoiceCameraStarted, store.AuditVoiceCameraStopped, store.AuditVoiceCameraUnclaimed,
 	store.AuditVoiceCompanionRemoved, store.AuditVoiceRoomRotated,
+	// A moderator's voice mute (issue #2631): named in pkg/schema before
+	// #3607 writes them. Moderation, as a ban is, not a change of permissions.
+	schema.AuditActionVoiceServerMuted, schema.AuditActionVoiceServerUnmuted,
 }
 
 // permissionAuditAll is every category's selection together.

@@ -381,20 +381,12 @@ async function expectBounded(page: Page, menu: Locator, where: string): Promise<
   if (box === null || composer === null) throw new Error(`${where}: no menu or composer`);
   expect(box.y + box.height, `${where}: the sheet's bottom edge is at or above the composer's top edge`).toBeLessThanOrEqual(composer.y + 0.5);
   expect(box.y, `${where}: the sheet starts on the screen`).toBeGreaterThanOrEqual(-0.5);
-  // The composer's centre, or the centre of the part of it on the screen
-  // above the phone's view tabs. At 200 % text on these phones the app's own
-  // layout leaves the composer no room: it starts at the tabs' top edge and
-  // runs under them, menu or no menu. That is issue #2861, a layout fault
-  // outside the menu's reach: the check is skipped there and asserted once
-  // #2861 is fixed. The sheet must still end above the composer, which the
-  // check above holds.
+  // The composer is whole above the phone's view tabs, at 200 % text too
+  // (issue #2861), and a tap at its centre reaches it.
   const tabs = await page.getByRole('navigation', { name: 'Main navigation' }).boundingBox();
-  const bottom = Math.min(composer.y + composer.height, tabs?.y ?? Number.POSITIVE_INFINITY, page.viewportSize()?.height ?? Number.POSITIVE_INFINITY);
-  if (bottom - composer.y < 4) {
-    test.info().annotations.push({ type: 'composer off screen', description: `${where}: the composer is ${String(Math.round(composer.y))}-${String(Math.round(composer.y + composer.height))}, under the view tabs at ${String(tabs?.y)}` });
-    return;
-  }
-  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('form.composer') != null, { x: composer.x + composer.width / 2, y: (composer.y + bottom) / 2 });
+  if (tabs === null) throw new Error(`${where}: no view tabs`);
+  expect(composer.y + composer.height, `${where}: the composer ends at or above the view tabs`).toBeLessThanOrEqual(tabs.y + 0.5);
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('form.composer') != null, { x: composer.x + composer.width / 2, y: composer.y + composer.height / 2 });
   expect(hit, `${where}: elementFromPoint at the composer's centre is the composer`).toBe(true);
 }
 

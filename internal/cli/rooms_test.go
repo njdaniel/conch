@@ -13,7 +13,7 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch rooms …` (issue #3234) against a server that answers as conchd does:
+// `conch rooms …` (issues #3234 and #3236) against a server that answers as conchd does:
 // what each command sends, and what it prints.
 func TestRoomsCommands(t *testing.T) {
 	var asked []string
@@ -38,6 +38,23 @@ func TestRoomsCommands(t *testing.T) {
 		case "PUT /v1/temporary-rooms/7":
 			asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
 			answer = schema.ChannelSettingsResponseV1{Channel: room}
+		case "POST /v1/temporary-rooms/7/join":
+			asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
+			answer = schema.JoinChannelResponseV1{Channel: room, Member: schema.ChannelMemberV1{PrincipalID: 2, Name: "bob", CreatedAt: schema.NewTimestamp(time.Now())}}
+		case "GET /v1/channels/den/bans":
+			asked = append(asked, r.Method+" "+r.URL.Path)
+			answer = schema.ListChannelBansResponseV1{Bans: []schema.ChannelBanV1{{PrincipalID: 9, Name: "mal", CreatedBy: 2, CreatedAt: schema.NewTimestamp(time.Unix(0, 0).UTC())}}}
+		case "PUT /v1/channels/den/members/9", "DELETE /v1/channels/den/members/9", "PUT /v1/channels/den/bans/9", "DELETE /v1/channels/den/bans/9":
+			asked = append(asked, r.Method+" "+r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "DELETE /v1/temporary-rooms/7", "DELETE /v1/temporary-rooms/12":
+			asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "GET /v1/temporary-rooms/12/messages":
+			asked = append(asked, r.Method+" "+r.URL.String()+" ")
+			answer = schema.ListMessagesResponseV2{Messages: []schema.MessageV2{{ID: 3, ChannelID: 12, AuthorID: 2, Body: "hello", CreatedAt: schema.NewTimestamp(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))}}, NextAfter: 3}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			answer = schema.Error{Code: "channel_not_found", Message: "channel not found"}
@@ -61,6 +78,23 @@ func TestRoomsCommands(t *testing.T) {
 			sent: `POST /v1/channels/lounge/temporary-rooms {"name":"den","access":"invite_only","capacity":8}`, want: created},
 		{name: "set both, flags before", args: []string{"set", "--name", "loft", "--capacity", "4", "den"}, sent: `PUT /v1/temporary-rooms/7 {"name":"loft","capacity":4}`, want: changed},
 		{name: "set the capacity", args: []string{"set", "den", "--capacity=4"}, sent: `PUT /v1/temporary-rooms/7 {"capacity":4}`, want: changed},
+		{name: "join", args: []string{"join", "den"}, sent: `POST /v1/temporary-rooms/7/join {}`, want: "you are in room den\n"},
+		{name: "join, confirmed", args: []string{"join", "--confirm", "den"}, sent: `POST /v1/temporary-rooms/7/join {"confirm_operator_standing":true}`, want: "you are in room den\n"},
+		{name: "add", args: []string{"add", "den", "9"}, sent: `PUT /v1/channels/den/members/9`, want: "principal 9 is in room den\n"},
+		{name: "remove", args: []string{"remove", "den", "9"}, sent: `DELETE /v1/channels/den/members/9`, want: "principal 9 is out of room den; they may join again while anyone may\n"},
+		{name: "ban", args: []string{"ban", "den", "9"}, sent: `PUT /v1/channels/den/bans/9`, want: "principal 9 is out of room den and may not come back; its lobby is unaffected\n"},
+		{name: "unban", args: []string{"unban", "den", "9"}, sent: `DELETE /v1/channels/den/bans/9`, want: "principal 9 is not banned from room den; they are not put back in\n"},
+		{name: "bans", args: []string{"bans", "den"}, sent: `GET /v1/channels/den/bans`, want: "9 mal banned-by 2 at 1970-01-01T00:00:00Z\n"},
+		{name: "open it", args: []string{"access", "den", "member-visible"}, sent: `PUT /v1/temporary-rooms/7 {"access":"member_visible"}`, want: changed},
+		{name: "close it to others", args: []string{"access", "den", "invite-only"}, sent: `PUT /v1/temporary-rooms/7 {"access":"invite_only"}`, want: changed},
+		{name: "join a room not in the list", args: []string{"join", "attic"}, line: "it is invite-only: its owner must add you"},
+		{name: "add to a room the caller is not in", args: []string{"add", "attic", "9"}, line: "no such temporary room, or you are not in it"},
+		{name: "end by name", args: []string{"end", "den"}, sent: `DELETE /v1/temporary-rooms/7 `, want: "ended room den\n"},
+		{name: "end by id", args: []string{"end", "12"}, sent: `DELETE /v1/temporary-rooms/12 `, want: "ended room 12\n"},
+		{name: "end a room not in the list", args: []string{"end", "attic"}, line: "is ended by its id"},
+		{name: "end an id that is none", args: []string{"end", "99"}, line: "no such temporary room"},
+		{name: "read a closed room", args: []string{"messages", "12", "--after", "2", "--limit", "1"}, sent: `GET /v1/temporary-rooms/12/messages?after=2&limit=1 `, want: "2026-12-01T10:00:00Z 2 hello\n"},
+		{name: "read a room that is none", args: []string{"messages", "99"}, line: "name a closed one by its id"},
 		{name: "a room not in the list", args: []string{"set", "attic", "--capacity", "4"}, line: "no such temporary room, or you are not in it"},
 		{name: "no such lobby", args: []string{"create", "nowhere"}, line: "a temporary room starts from a lobby you are in"},
 	} {
@@ -104,6 +138,15 @@ func TestRoomsUsage(t *testing.T) {
 		{"an empty name", []string{"set", "den", "--name", ""}, "--name is empty"},
 		{"a capacity in words", []string{"create", "a", "--capacity", "ten"}, "--capacity must be a whole number"},
 		{"a capacity of none", []string{"create", "a", "--capacity", "0"}, "capacity"},
+		{"no person", []string{"add", "den"}, "expected <room> <principal-id>"},
+		{"a person by name", []string{"ban", "den", "mal"}, "must be a positive integer"},
+		{"no access", []string{"access", "den"}, "expected <room> <member-visible|invite-only>"},
+		{"another access", []string{"access", "den", "public"}, "expected member-visible or invite-only"},
+		{"json where there is none", []string{"add", "den", "9", "--json"}, "json"},
+		{"no room to end", []string{"end"}, "expected <room or id>"},
+		{"no room to read", []string{"messages"}, "expected <room id>"},
+		{"a closed room by name", []string{"messages", "den"}, "must be a number"},
+		{"too many messages", []string{"messages", "7", "--limit", "101"}, "--limit from 1 to 100"},
 		{"invite-only is no change", []string{"set", "den", "--invite-only"}, "invite-only"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,6 +176,9 @@ func TestRoomsAgainstConchd(t *testing.T) {
 		line string
 	}{
 		{"create", []string{"rooms", "create", "hall"}, schema.ErrorCodeTemporaryRoomsOff, "its version cannot make them yet"},
+		{"join a channel that is no room", []string{"rooms", "join", "hall"}, "channel_not_found", "no such temporary room"},
+		{"end a channel that is no room", []string{"rooms", "end", "hall"}, "channel_not_found", "no such temporary room"},
+		{"read a channel that is no room", []string{"rooms", "messages", "1"}, "channel_not_found", "no such temporary room"},
 		{"set a channel that is no room", []string{"rooms", "set", "hall", "--capacity", "4"}, "channel_not_found", "no such temporary room"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

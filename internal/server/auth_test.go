@@ -244,8 +244,10 @@ var routeAgentRefusals = map[string]agentRefusal{
 	// itself before #3145; the table refuses them now, in the same place.
 	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{id}/topic":                                                          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v1/temporary-rooms/{id}":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/temporary-rooms/{id}":                                                         {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"POST /v1/channels/{lobby}/temporary-rooms":                                            {"forbidden", "agents_use_mcp", "agents cannot make temporary rooms"},
+	"POST /v1/temporary-rooms/{id}/join":                                                   {"forbidden", "agents_use_mcp", "agents cannot join temporary rooms"},
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -371,6 +373,7 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"DELETE /v1/sign-in-links/{id}":                                   {refusedByClass, "forbidden"},
 	"GET /v1/dms/settings":                                            {refusedByClass, "forbidden"},
 	"GET /v1/temporary-rooms/settings":                                {refusedByClass, "forbidden"},
+	"GET /v1/temporary-rooms/{id}/messages":                           {refusedByClass, "forbidden"},
 	"GET /v1/guests":                                                  {refusedByClass, "forbidden"},
 	"GET /v1/invites/settings":                                        {refusedByClass, "forbidden"},
 	"GET /v1/invites/{id}/principals":                                 {refusedByClass, "forbidden"},
@@ -1007,8 +1010,11 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/channels/{id}/topic": {classManager, "/v1/channels/9999/topic", `{"topic":5}`, 404},
 	// The temporary-room routes (issue #3234): the room is looked up by its
 	// id before the body, and the server makes no room yet.
+	"DELETE /v1/temporary-rooms/{id}":           {classManager, "/v1/temporary-rooms/9999", "", 404},
+	"GET /v1/temporary-rooms/{id}/messages":     {classOp, "/v1/temporary-rooms/9999/messages", "", 404},
 	"PUT /v1/temporary-rooms/{id}":              {classManager, "/v1/temporary-rooms/9999", `{"capacity":4}`, 404},
 	"POST /v1/channels/{lobby}/temporary-rooms": {classAuth, "/v1/channels/general/temporary-rooms", `{}`, 409},
+	"POST /v1/temporary-rooms/{id}/join":        {classAuth, "/v1/temporary-rooms/9999/join", "", 404},
 
 	// Changing a role or the owner mark (issue #790): an empty body is a 400
 	// before the target is looked up.
@@ -1313,7 +1319,7 @@ func TestRoleMatrix(t *testing.T) {
 			if exp.class == classOp || exp.class == classSelf || exp.class == classOwner || exp.class == classManager || exp.class == classPerm {
 				memberWant = http.StatusForbidden
 			}
-			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" || rt.pattern == "PUT /v1/temporary-rooms/{id}" {
+			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" || strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") {
 				memberWant = exp.allowed // a non-member cannot discover the channel id
 			}
 			// Nobody makes v1 invites (issue #1134): the route answers
@@ -1327,7 +1333,8 @@ func TestRoleMatrix(t *testing.T) {
 			// credential is refused there and uses MCP instead (issue #79).
 			agentWant := memberWant
 			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" ||
-				rt.pattern == "PUT /v1/temporary-rooms/{id}" || rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" {
+				strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/{id}") || rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" ||
+				rt.pattern == "POST /v1/temporary-rooms/{id}/join" {
 				agentWant = http.StatusForbidden // kind is refused before channel lookup
 			}
 			// Agents have no avatar (issue #2596): refused before anything.
@@ -1533,8 +1540,14 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if exp.class == classPerm && strings.Contains(rt.pattern, " /v1/password/recovery/") {
 					want = http.StatusUnauthorized // recovery queue and settings require a caller
 				}
+				if rt.pattern == "GET /v1/temporary-rooms/{id}/messages" {
+					want = http.StatusUnauthorized // no reader to name in the audit row (issue #3236)
+				}
 				if rt.pattern == "POST /v1/channels/{lobby}/temporary-rooms" {
 					want = http.StatusBadRequest // voice_requires_auth: no one to own the room (issue #3234)
+				}
+				if rt.pattern == "POST /v1/temporary-rooms/{id}/join" {
+					want = http.StatusBadRequest // invalid_request: no one to join (issue #3235)
 				}
 				if strings.HasSuffix(rt.pattern, " /v1/temporary-rooms/settings") {
 					want = http.StatusUnauthorized // like whoami: no operator to read or change them (issue #3233)

@@ -61,6 +61,9 @@ type BanResult struct {
 	// Cleaned is whether a residual or current membership or net seat was
 	// removed in the same transaction.
 	Cleaned bool
+	// Rooms are the temporary rooms started from the channel that a ban
+	// removed the principal from too (issue #3235).
+	Rooms []int64
 }
 
 // channelBannedTx reports whether principalID is banned from channelID.
@@ -175,6 +178,10 @@ func managerBanTargetTx(ctx context.Context, tx execer, channelID, principalID i
 // A repeat writes no ban row but still removes any residual membership. The
 // ban and its cleanup are allowed in an archived channel. The caller closes
 // the principal's live subscriptions after this returns, whatever the result.
+//
+// A ban from a lobby also removes them from every temporary room started from
+// it (lobbyBanRoomsTx, issue #3235), whose subscriptions the caller closes
+// too (BanResult.Rooms).
 func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, principalID, actorID int64) (BanResult, error) {
 	now := time.Now().Truncate(time.Millisecond)
 	var res BanResult
@@ -224,6 +231,9 @@ func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, p
 		if res.Cleaned, err = cleanMembershipTx(ctx, tx, actor, channelID, principalID, now); err != nil {
 			return err
 		}
+		if res.Rooms, err = lobbyBanRoomsTx(ctx, tx, actor, channelID, principalID, now); err != nil {
+			return err
+		}
 		// A banned sponsor is no member there: its agents' grants there are
 		// suspended in this transaction (issue #3150).
 		return reconcileSponsorCeilingTx(ctx, tx, actor, principalID, now)
@@ -241,7 +251,8 @@ func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, p
 // no-op that removes no membership and needs no target lookup, whatever the
 // actor. A manager may lift only a ban it created (ErrManagerRefused
 // otherwise); an operator may lift any but one on an owner it may not touch
-// (ErrOwnerProtected); an owner any. The caller closes the principal's live
+// (ErrOwnerProtected); an owner any. The admin door lifts none in a temporary
+// room (refuseDoorRoomBansTx). The caller closes the principal's live
 // subscriptions after this returns.
 func (s *Store) UnbanChannelMember(ctx context.Context, actor string, channelID, principalID, actorID int64) (BanResult, error) {
 	now := time.Now().Truncate(time.Millisecond)
@@ -249,6 +260,9 @@ func (s *Store) UnbanChannelMember(ctx context.Context, actor string, channelID,
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
 		if err != nil {
+			return err
+		}
+		if err := refuseDoorRoomBansTx(ctx, tx, channelID); err != nil {
 			return err
 		}
 		creator, exists, err := banCreatorTx(ctx, tx, channelID, principalID)
@@ -299,9 +313,13 @@ func (s *Store) UnbanChannelMember(ctx context.Context, actor string, channelID,
 // who sees only the principals they may know (see_member_directory, or a
 // channel in common), sees "hidden-<id>" for one they may not, so a pre-ban
 // of someone outside their view does not tell them the person exists.
+// The admin door is refused a temporary room's (refuseDoorRoomBansTx).
 func (s *Store) ListChannelBans(ctx context.Context, channelID, viewerID int64) ([]ChannelBan, error) {
 	standing, err := memberActorStandingTx(ctx, s.db, channelID, viewerID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseDoorRoomBansTx(ctx, s.db, channelID); err != nil {
 		return nil, err
 	}
 	seeAll := false

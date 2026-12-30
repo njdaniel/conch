@@ -589,6 +589,29 @@
       ]
     }
   },
+  "DELETE /v1/temporary-rooms/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
   "DELETE /v2/channels/{channel}/messages/{message_id}": {
     "agent_no_manifest": {
       "status": 403,
@@ -2342,6 +2365,32 @@
       "message": "operator role required",
       "denied": [
         "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    }
+  },
+  "GET /v1/temporary-rooms/{id}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/{id}/messages forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/{id}/messages forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/{id}/messages forbidden"
       ]
     }
   },
@@ -4476,6 +4525,29 @@
       "status": 404,
       "code": "sign_in_link_invalid",
       "message": "this sign-in link is not valid"
+    }
+  },
+  "POST /v1/temporary-rooms/{id}/join": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot join temporary rooms",
+      "denied": [
+        "POST /v1/temporary-rooms/{id}/join capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot join temporary rooms",
+      "denied": [
+        "POST /v1/temporary-rooms/{id}/join capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
     }
   },
   "POST /v1/totp/confirm": {

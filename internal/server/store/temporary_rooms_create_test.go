@@ -111,9 +111,12 @@ func (f *roomFixture) owned(s *Store, n int) {
 	f.storeLimit(schema.LimitTemporaryRoomsOwnedPerPerson, n)
 }
 
-// close archives a room as issue #3236 will.
+// close ends a room as the owner of the server.
 func (f *roomFixture) close(room Channel) {
-	f.exec("UPDATE channels SET archived_at = ? WHERE id = ?", f.now.UnixMilli(), room.ID)
+	f.t.Helper()
+	if _, ok, err := f.s.EndTemporaryRoom(f.ctx, principalActor(f.op.ID), f.op.ID, room.ID, f.now); err != nil || !ok {
+		f.t.Fatalf("close room %d: %t, %v", room.ID, ok, err)
+	}
 }
 
 // roomState is everything a creation writes, so a refused one can be shown to
@@ -526,14 +529,15 @@ func TestUpdateTemporaryRoom(t *testing.T) {
 		{name: "over the limit, by the community's owner", as: func(f *roomFixture) int64 { return f.op.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &over}, want: ErrTemporaryRoomQuota, quota: true},
 		{name: "a refused capacity keeps the name", req: schema.PutTemporaryRoomRequestV1{Name: &name, Capacity: &over}, want: ErrTemporaryRoomQuota, quota: true},
 		{name: "a taken name keeps the capacity", req: schema.PutTemporaryRoomRequestV1{Name: &private, Capacity: &eight}, want: ErrDuplicate},
-		{name: "another access", req: schema.PutTemporaryRoomRequestV1{Access: &invited}, want: ErrTemporaryRoomNotAllowed},
+		{name: "another access", req: schema.PutTemporaryRoomRequestV1{Access: &invited}, audit: []string{"temporary_room_access_changed from=member_visible to=invite_only actor=%alice"}},
 		{name: "a member of the room", as: func(f *roomFixture) int64 { return f.bob.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrManagerRefused},
 		{name: "a lobby manager", as: func(f *roomFixture) int64 { return f.mgr.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrManagerRefused},
 		{name: "an operator", as: func(f *roomFixture) int64 { return f.opr.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, audit: []string{"channel_settings_changed capacity=25->8"}},
 		{name: "a former owner whose manager grant is still there", setup: func(f *roomFixture, room Channel) {
 			f.exec("UPDATE channels SET room_owner_id = ? WHERE id = ?", f.bob.ID, room.ID)
 		}, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrManagerRefused},
-		{name: "a closed room", setup: func(f *roomFixture, room Channel) { f.close(room) }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrChannelArchived},
+		{name: "a closed room", setup: func(f *roomFixture, room Channel) { f.close(room) }, as: func(f *roomFixture) int64 { return f.op.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrChannelArchived},
+		{name: "a closed room, by who owned it", setup: func(f *roomFixture, room Channel) { f.close(room) }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrManagerRefused},
 		{name: "an ordinary channel", id: func(f *roomFixture, _ Channel) int64 { return f.general.ID }, as: func(f *roomFixture) int64 { return f.op.ID }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrNotFound},
 		{name: "no channel", id: func(*roomFixture, Channel) int64 { return 99999 }, req: schema.PutTemporaryRoomRequestV1{Capacity: &eight}, want: ErrNotFound},
 	} {
@@ -567,7 +571,7 @@ func TestUpdateTemporaryRoom(t *testing.T) {
 			}
 			var want []string
 			for _, a := range tt.audit {
-				want = append(want, principalActor(caller)+" "+a)
+				want = append(want, principalActor(caller)+" "+strings.ReplaceAll(a, "%alice", principalActor(f.alice.ID)))
 			}
 			if audit := f.auditOf(room.ID, before); !slices.Equal(audit, want) {
 				t.Errorf("audit = %q, want %q", audit, want)

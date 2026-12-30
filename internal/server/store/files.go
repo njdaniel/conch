@@ -98,6 +98,11 @@ func (s *Store) InsertFile(ctx context.Context, n NewFile) (File, error) {
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The table refuses a room by name; this holds when one took the
+		// name since (issue #3235).
+		if err := refuseRoomTx(ctx, tx, n.ChannelID, "a file cannot be uploaded to a temporary room"); err != nil {
+			return err
+		}
 		var err error
 		id, err = insertFileTx(ctx, tx, n, now)
 		if err != nil {
