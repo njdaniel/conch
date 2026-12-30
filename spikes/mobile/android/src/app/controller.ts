@@ -19,6 +19,7 @@
 //    The camera and what is heard are not touched.
 //  - The open microphone keeps the device recording through its pauses, and
 //    only while speech could open the gate (#3653, logic/openMicrophone.ts).
+//    With hold to talk it records only during a press (#3654).
 //  - Leave and sign-out tear the media down: the gate shuts, the room
 //    disconnects, focus is abandoned and the service stops.
 import type { Clock } from '../logic/clock';
@@ -100,6 +101,9 @@ export interface RoomPort {
   // Whether the open microphone wants the level while nothing is sent: the
   // device goes on recording for it, and only for it (logic/microphone.ts).
   listen(listening: boolean): void;
+  // The gate opened or shut: the device records from the press on, though the
+  // unmute waits for the server's answer (logic/microphone.ts).
+  prepare(preparing: boolean): void;
   setDeafened(deafened: boolean): void;
   disconnect(): Promise<void>;
   // The camera of this connection (logic/camera.ts CameraRoom). Nothing is
@@ -259,6 +263,7 @@ export class VoiceController {
           this.reportsExcused = false;
           if (this.s.server === 'lifted') this.say(null);
         }
+        this.room?.prepare(open);
         this.transmitter.onGate(open);
       },
       { max: phoneMax },

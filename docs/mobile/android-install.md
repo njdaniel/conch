@@ -133,6 +133,10 @@ take a call or leave voice.
 If you read "The open microphone isn't working: nothing comes from the
 microphone.", nobody hears you. Use push to talk, or leave and join again.
 
+With push to talk, Android's microphone indicator is lit only while you hold
+the button. Android may show it for a moment when you join, too. Nothing is sent
+then.
+
 ## If a moderator mutes you in voice
 
 The app shows "Muted by a moderator. Others can't hear you." The talk button

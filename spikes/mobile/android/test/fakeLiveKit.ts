@@ -11,7 +11,8 @@
 // And what WebRTC and its device module were seen to do with the device's
 // recording (#3653): a track published is recorded although it is muted, the
 // mute after an unmute stops the recording, the app can hold it on its own, and
-// WebRTC stopping while the app holds it crashes the app.
+// WebRTC stopping while the app holds it crashes the app. A muted track given to
+// the sender again stops the recording too (#3654), if it has begun.
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { Clock } from '../src/logic/clock';
 import { RoomMicrophone, type MicTrack } from '../src/logic/microphone';
@@ -20,6 +21,7 @@ import type { RoomEvents, RoomPort } from '../src/app/controller';
 export class FakeTrack implements MicTrack {
   muted = false;
   capturing = true;
+  unmutes = 0;
   onMuted: (muted: boolean) => void = () => undefined;
   mute = (): Promise<void> => this.set(true);
   unmute = (): Promise<void> => this.set(false);
@@ -31,6 +33,7 @@ export class FakeTrack implements MicTrack {
   private set(muted: boolean): Promise<void> {
     if (muted !== this.muted) {
       this.muted = muted;
+      if (!muted) this.unmutes++;
       this.onMuted(muted);
     }
     return Promise.resolve();
@@ -49,6 +52,11 @@ export class FakePhone {
   webrtc: FakeTrack | null = null;
   kept = false;
   crashed = false;
+  // How long after a publish WebRTC begins to record.
+  recordsAfter = 0;
+  // The track given again changes nothing.
+  refuseRestate = false;
+  restates = 0;
   // The device gives no samples, whoever asks.
   deviceDead = false;
   readonly rooms: FakeLiveKit[] = [];
@@ -63,6 +71,12 @@ export class FakePhone {
   // track was muted.
   get recording(): boolean {
     return this.kept || this.webrtc !== null;
+  }
+
+  // What WebRTC begins on its own once a published track can be sent.
+  publishedTrack(room: FakeLiveKit, track: FakeTrack | null, clock: Clock): void {
+    if (this.recordsAfter === 0) this.webrtcRecords(track);
+    else if (track !== null) clock.setTimeout(() => room.state === 'connected' && room.published.includes(track) && this.webrtcRecords(track), this.recordsAfter);
   }
 
   webrtcRecords(track: FakeTrack | null): void {
@@ -133,7 +147,7 @@ export class FakeLiveKit implements RoomPort {
           if (!this.allowed) throw new Error('insufficient permissions');
           await phone.publishHold;
           this.published.push(track);
-          phone.webrtcRecords(track);
+          phone.publishedTrack(this, track, this.clock);
           return track;
         },
         unpublish: (track) => {
@@ -145,6 +159,23 @@ export class FakeLiveKit implements RoomPort {
         keep: (on) => {
           phone.kept = on;
         },
+        restate: (track) => {
+          phone.restates++;
+          if (!phone.refuseRestate && track.muted && phone.webrtc === track) phone.webrtcRecords(null);
+          return Promise.resolve();
+        },
+        // The device gives a sample every 10 ms.
+        sampled: (ms) =>
+          new Promise((resolve) => {
+            const look = (left: number): void => {
+              this.clock.setTimeout(() => {
+                if (phone.recording && !phone.deviceDead) resolve(true);
+                else if (left <= 10) resolve(false);
+                else look(left - 10);
+              }, 10);
+            };
+            look(ms);
+          }),
       },
       { onTrack: (t) => phone.tracks.push(t), onOpen: events.onMicrophoneOpen, onClosed: events.onMicrophoneClosed, onEnded: events.onMicrophoneEnded },
       this.clock,
@@ -162,6 +193,9 @@ export class FakeLiveKit implements RoomPort {
   }
   listen(listening: boolean): void {
     this.microphone?.listen(listening);
+  }
+  prepare(preparing: boolean): void {
+    this.microphone?.prepare(preparing);
   }
   setDeafened(): void {}
   watchCameras(): void {}
@@ -206,7 +240,7 @@ export class FakeLiveKit implements RoomPort {
     during?.();
     if (!failing && this.allowed) {
       this.published.push(...before);
-      this.phone.webrtcRecords(before[0] ?? null);
+      this.phone.publishedTrack(this, before[0] ?? null, this.clock);
     }
     this.state = 'connected';
     this.events?.onReconnected();

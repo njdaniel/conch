@@ -24,8 +24,12 @@
 //    on the emulator).
 //  - So it is held right after a mute and let go of right after an unmute, when
 //    WebRTC has taken it over without a gap (muted).
-//  - A track just published is recorded by WebRTC although it is muted, until
-//    the first mute after an unmute.
+//  - A track just published is recorded by WebRTC although it is muted: it
+//    starts recording once the connection can send, and looks at the mute only
+//    when it is told of one (150.7871.04). So once samples come, the sender is
+//    given the same track again (restate). WebRTC then looks at the mute and
+//    stops (issue #3654). The track is never unmuted for it, and nobody else is
+//    told anything. This is left out while the open microphone listens.
 //
 // Seen on livekit-client 2.22.3 with LiveKit 1.14.1: the permission's change
 // comes first and the SDK takes the track down a few ms later, or the other way
@@ -38,6 +42,14 @@ import { publishMicrophone, type Mutable } from './mic';
 // How long a microphone LiveKit closed waits for the change of permission that
 // explains it.
 export const permissionWait = 2000;
+
+// How long one look for a sample goes on until the recording of a track just
+// published begins, and how long none may come for it to have stopped. The
+// device gives one every 10 ms.
+export const sampleLook = 5000;
+export const sampleGone = 200;
+// How long until a recording that did not stop is tried again.
+const settleAgain = 1000;
 
 export interface MicTrack extends Mutable {
   unmute: () => Promise<void>;
@@ -58,6 +70,11 @@ export interface MicrophonePort<T extends MicTrack> {
   // Holds the device's recording for the level, or lets go of it. It must take
   // effect in one order with the track's mutes and unmutes.
   keep: (on: boolean) => void;
+  // Gives the connection the track it already has. It must take effect in one
+  // order with the track's mutes and unmutes.
+  restate: (track: T) => Promise<void>;
+  // Whether a sample comes from the device within ms. True at the first one.
+  sampled: (ms: number) => Promise<boolean>;
 }
 
 export interface MicrophoneEvents<T extends MicTrack> {
@@ -87,8 +104,12 @@ export class RoomMicrophone<T extends MicTrack> {
   // The open microphone wants the level (listen), WebRTC records the track, and
   // the app holds the recording.
   private listening = false;
+  private preparing = false;
   private recorded = false;
   private kept = false;
+  // Numbers what changed whether WebRTC records: each publish, mute and unmute.
+  private change = 0;
+  private settling = false;
   private track: T | null = null;
   // Numbers each time the microphone was let go of: a capture or a publish
   // begun before one is never used. opening is the turn of the one under way.
@@ -139,8 +160,7 @@ export class RoomMicrophone<T extends MicTrack> {
     const track = this.track;
     if (this.closed || track === null || !is(track)) return;
     // Published again, it is recorded again.
-    this.recorded = true;
-    this.hold();
+    this.records(true);
     this.clock.setTimeout(() => {
       if (this.closed || track !== this.track || !this.port.connected() || this.port.published(track)) return;
       this.letGo();
@@ -190,14 +210,23 @@ export class RoomMicrophone<T extends MicTrack> {
   listen(listening: boolean): void {
     this.listening = listening;
     this.hold();
+    void this.settle();
+  }
+
+  // prepare starts the recording as the gate opens, before the unmute, which
+  // waits for the server to hear of it. The device needs a moment to begin, and
+  // the first words of a press would be lost to it.
+  prepare(preparing: boolean): void {
+    this.preparing = preparing;
+    this.hold();
+    void this.settle();
   }
 
   // muted is the track having been muted or unmuted, by anyone. It must come
   // within the call that did it, before any other mute or unmute can start.
   muted(track: T, muted: boolean): void {
     if (track !== this.track) return;
-    this.recorded = !muted;
-    this.hold();
+    this.records(!muted);
   }
 
   // hush mutes the microphone again if anyone else unmuted it while the gate is
@@ -264,8 +293,7 @@ export class RoomMicrophone<T extends MicTrack> {
     try {
       await publishMicrophone(track, {
         publish: () => {
-          if (turn === this.turn) this.recorded = true;
-          this.hold();
+          if (turn === this.turn) this.records(true);
           return this.port.publish(track);
         },
       });
@@ -293,12 +321,44 @@ export class RoomMicrophone<T extends MicTrack> {
     this.withdraw();
   }
 
-  // hold holds the recording if the level is wanted and WebRTC doesn't record.
+  // hold holds the recording if it is wanted and WebRTC doesn't record.
   private hold(): void {
-    const keep = this.listening && !this.closed && this.track !== null && !this.recorded;
+    const keep = (this.listening || this.preparing) && !this.closed && this.track !== null && !this.recorded;
     if (keep === this.kept) return;
     this.kept = keep;
     this.port.keep(keep);
+  }
+
+  private records(recorded: boolean): void {
+    this.change++;
+    this.recorded = recorded;
+    this.hold();
+    void this.settle();
+  }
+
+  // needless is WebRTC recording though nothing is sent or listened to. Given
+  // again while it is still unmuted, the track goes on as it is.
+  private needless(): boolean {
+    return this.recorded && !this.listening && !this.preparing && !this.closed && this.track !== null;
+  }
+
+  // settle ends a needless recording. WebRTC is taken to have stopped only when
+  // the samples have: it may not have begun as this starts.
+  private async settle(): Promise<void> {
+    if (this.settling) return;
+    this.settling = true;
+    while (this.needless()) {
+      const { track, change } = this;
+      const begun = await this.port.sampled(sampleLook);
+      if (!begun || track === null || change !== this.change || !this.needless()) continue;
+      await this.port.restate(track).catch(() => undefined);
+      if (change !== this.change) continue;
+      const goesOn = await this.port.sampled(sampleGone);
+      if (change !== this.change) continue;
+      if (goesOn) await new Promise<void>((resolve) => this.clock.setTimeout(resolve, settleAgain));
+      else this.records(false);
+    }
+    this.settling = false;
   }
 
   private drop(track: T): void {

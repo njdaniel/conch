@@ -235,6 +235,12 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
     KeptRecording.keep(on)
   }
 
+  // Whether the device gives a sample of the microphone within ms.
+  @ReactMethod
+  fun sampled(ms: Double, promise: Promise) {
+    KeptRecording.sampled(ms.toLong()) { promise.resolve(it) }
+  }
+
   // The kinds of the audio devices now attached, not their names or ids.
   @ReactMethod
   fun routes(promise: Promise) {
