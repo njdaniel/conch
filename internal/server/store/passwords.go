@@ -1464,7 +1464,9 @@ func slideRecentAuthTx(ctx context.Context, tx execer, credentialID int64, now t
 // refusal or a failure never reaches it. It writes nothing for a proof that
 // has run out, been cleared or has no start time.
 func (s *Store) SlideRecentAuth(ctx context.Context, credentialID int64, now time.Time) error {
-	return slideRecentAuthTx(ctx, s.db, credentialID, now.Truncate(time.Millisecond))
+	return s.writeInTurn(ctx, func(db execer) error {
+		return slideRecentAuthTx(ctx, db, credentialID, now.Truncate(time.Millisecond))
+	})
 }
 
 // RecentAuthStands reports whether credentialID holds a recent-password

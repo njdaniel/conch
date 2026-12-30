@@ -123,7 +123,8 @@ type credentialStep struct {
 }
 
 // credentialStepSQL reads one step. The link is found by its person, which has
-// an index (sign_in_links_by_principal).
+// an index (sign_in_links_by_principal). The issued list and sweep
+// (issuedRowsTx) name the link's maker by the same rule.
 //
 //nolint:gosec // G101: SQL over the credentials table, no secret.
 const credentialStepSQL = `SELECT c.principal_id,
@@ -194,11 +195,17 @@ func hookMakersTx(ctx context.Context, tx execer, seen chainSteps, hookID int64)
 	if issuedBy.Valid {
 		maker = issuedBy.Int64
 	}
+	return rowMakersTx(ctx, tx, seen, madeWith, maker, principalID)
+}
+
+// rowMakersTx is everyone but holder who stands behind a hook or a sign-in
+// link of holder's that maker made and whose made_with is madeWith.
+func rowMakersTx(ctx context.Context, tx execer, seen chainSteps, madeWith sql.NullInt64, maker, holder int64) (credentialMakers, error) {
 	var out credentialMakers
-	if maker != principalID {
+	if maker != holder {
 		out.ids = append(out.ids, maker)
 	}
-	err := walkMakersTx(ctx, tx, seen, madeWith, maker, principalID, &out)
+	err := walkMakersTx(ctx, tx, seen, madeWith, maker, holder, &out)
 	return out, err
 }
 

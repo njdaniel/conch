@@ -1719,6 +1719,10 @@ type Store struct {
 	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
 	// before they acquire a database connection.
 	avatarAttemptSlot chan struct{}
+	// writeTurn is the line this store's writers stand in, and writeTurnWait
+	// the longest any of them waits (write_queue.go).
+	writeTurn     chan struct{}
+	writeTurnWait time.Duration
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1881,7 +1885,7 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	// caches during quiet periods.
 	db.SetConnMaxIdleTime(time.Minute)
 
-	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1), writeTurn: newWriteTurn(), writeTurnWait: writeTurnWait}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1919,7 +1923,7 @@ func securePermissions(path string) error {
 	// Only world-writable is flagged. Group-writable is the normal result of
 	// a umask of 002 where each user has a private group, and warning about
 	// it on every start would teach operators to ignore the line.
-	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 {
+	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 { // #nosec G703 -- operator-configured data directory
 		slog.Warn("store: the data directory is writable by other users, who could replace the database; restrict it to its owner",
 			"dir", filepath.Dir(path), "mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	}
@@ -1947,7 +1951,7 @@ func securePermissions(path string) error {
 // other permission bit set, makes it 0600. It reports the previous mode and
 // whether it changed anything. A missing file is not an error.
 func restrictToOwner(p string, flags int) (was os.FileMode, changed bool, err error) {
-	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304 -- operator-configured data directory
+	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304,G703 -- operator-configured data directory
 	if os.IsNotExist(err) {
 		return 0, false, nil
 	}
