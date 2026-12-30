@@ -92,7 +92,7 @@ func newDownloadPage(version, device string, browserAvailable bool) downloadPage
 				"Download the APK and open it on your phone.",
 				"If prompted, allow installs from your browser or Files. Play Protect may offer to scan the APK.",
 				"Install the app, then turn off the install permission you enabled.",
-				"Open Conch Spike, enter this server’s HTTPS address, and sign in.",
+				"Open Conch (older versions are called Conch Spike), enter this server’s HTTPS address, and sign in.",
 			},
 		},
 		{

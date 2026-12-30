@@ -50,6 +50,11 @@ func TestVoiceGoldenFixtures(t *testing.T) {
 		{name: "share claim v2, echoing the declared quality", file: "voice-share-v2.json", new: func() any { return new(VoiceShareV2) }},
 		{name: "presence v3, 480p and 1440p shares", file: "voice-presence-v3.json", new: func() any { return new(VoicePresenceV3) }},
 		{name: "presence v3, mute and deafen", file: "voice-presence-v3-silence.json", new: func() any { return new(VoicePresenceV3) }},
+		// A moderator's voice mute (issue #3606): alone beside a speaker, with a
+		// camera and with their own mute, and with a share.
+		{name: "presence v3, muted by a moderator", file: "voice-presence-v3-server-muted.json", new: func() any { return new(VoicePresenceV3) }},
+		{name: "presence v3, muted by a moderator with a camera", file: "voice-presence-v3-server-muted-camera.json", new: func() any { return new(VoicePresenceV3) }},
+		{name: "presence v3, muted by a moderator with a share", file: "voice-presence-v3-server-muted-share.json", new: func() any { return new(VoicePresenceV3) }},
 		{name: "presence state update, both controls on", file: "voice-presence-state-v1.json", new: func() any { return new(VoicePresenceStateV1) }},
 		{name: "presence state update, both controls cleared", file: "voice-presence-state-v1-clear.json", new: func() any { return new(VoicePresenceStateV1) }},
 		{name: "share request v2, 480p quality", file: "voice-share-request-v2.json", new: func() any { return new(VoiceShareRequestV2) }},
@@ -763,8 +768,10 @@ func TestVoicePresenceFieldsAreAnExactList(t *testing.T) {
 	// browser's validators refuse an unknown key). v2 (issue #1483, design
 	// §2.2, §3.2) is v1 and, on a sharer, when their share started and the
 	// resolution and frame rate they declared. V2 and v3 also carry a
-	// participant's reported mute and deafen controls (#2614).
+	// participant's reported mute and deafen controls (#2614). V3 alone says
+	// that a moderator muted them, and not who (#3606).
 	v2 := append(slices.Clone(v1), "share_started_at", "share_quality", "resolution", "frame_rate", "muted", "deafened")
+	v3 := append(slices.Clone(v2), "server_muted")
 	for _, tt := range []struct {
 		name string
 		root reflect.Type
@@ -772,7 +779,7 @@ func TestVoicePresenceFieldsAreAnExactList(t *testing.T) {
 	}{
 		{name: "v1", root: reflect.TypeOf(VoicePresenceV1{}), want: v1},
 		{name: "v2", root: reflect.TypeOf(VoicePresenceV2{}), want: v2},
-		{name: "v3", root: reflect.TypeOf(VoicePresenceV3{}), want: v2},
+		{name: "v3", root: reflect.TypeOf(VoicePresenceV3{}), want: v3},
 	} {
 		got := map[string]bool{}
 		walkStructFields(tt.root, map[reflect.Type]bool{}, func(_ reflect.Type, f reflect.StructField) {

@@ -345,6 +345,11 @@ ok "normal instance, no off-site destination: said so, exit 3, archive still wri
 tar -tzf "$archive" | grep -x restore-pending >/dev/null || fail "the archive holds no restore-pending"
 [ ! -e "$data_root/alpha/restore-pending" ] || fail "the backup left restore-pending in the live data directory"
 ok "the archive carries restore-pending; the live data directory does not"
+# The running server's lock file is in the live data directory, and stays out
+# of the archive (issue #3167).
+[ -f "$data_root/alpha/conchd.lock" ] || fail "the running server left no conchd.lock in its data directory"
+if tar -tzf "$archive" | grep conchd.lock >/dev/null; then fail "the archive holds conchd.lock"; fi
+ok "the archive does not carry the data directory's lock file"
 
 sleep 1 # the archive name carries the second
 "$deploy/conch-backup.sh" alpha --local-only >"$work/b2.out" 2>&1 || { cat "$work/b2.out" >&2; fail "--local-only exited non-zero"; }

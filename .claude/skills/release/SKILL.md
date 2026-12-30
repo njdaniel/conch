@@ -216,9 +216,12 @@ must not ship yet, release the fix from a branch cut from the deployed tag
 3. **Every change arrives by PR**: cherry-pick on a branch from the release
    branch (`git cherry-pick -x <main commit>`), open a PR into
    `release/conchd/<version>`, have it reviewed, and **Nick merges it**. In the same PR, as for any release, add
-   the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`
-   so `voice/Cargo.toml` and `desktop/build/compat.json` say the hotfix
-   version.
+   the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`,
+   so `voice/Cargo.toml` says the hotfix version.
+   `desktop/build/compat.json` lists the base release (`v0.1.0-alpha.N`), and
+   any earlier hotfix that has its own CHANGELOG section, as
+   `scripts/release-version-check.sh` requires. Don't add the tag you are
+   releasing: it hasn't shipped.
 4. **Run CI by hand on the release branch before tagging** (#3388). A hotfix
    commit is not on `main`, so main's push run can't be its evidence. After
    the PR merges, run `gh workflow run ci.yml --ref release/conchd/<version>`.
