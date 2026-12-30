@@ -4867,7 +4867,7 @@ test.describe('P3506 chat layout through voice and channel access changes', () =
 // gives way now, and the composer stays between the channel's header and the
 // tabs, scrolling inside itself when it must. In both layout fonts, since a
 // line that wraps in one fits in the other. At 100% the composer is the one
-// row it was, with 6rem kept for the log.
+// row it was, with 3.25rem kept for the log (6rem before issue #3646).
 const smallPhones = [
   ['360×640', { viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
   ['320×568', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
@@ -4943,8 +4943,7 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
       const at = (state: string) => `${size}, ${font}, ${textSize}, ${state}`;
       await setText(page, font, textSize);
       await expect(page.locator('html')).toHaveCSS('font-size', textSize === '200%' ? '32px' : '16px');
-      // A topic as well, at 200% only: at 100% its lines and a file are more
-      // than a 320×568 phone holds above the log's 6rem.
+      // A topic as well, at 200% only: the P3646 rows have one at 100%.
       if (textSize === '200%') {
         const topic = 'A topic with enough words in it to wrap on a small phone';
         await must(world, world.tokens.operator, 'PUT', `/v1/channels/${String(made.channel.id)}/topic`, { topic });
@@ -4953,7 +4952,7 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
       await expectComposerClear(composer, header, tabs, at('empty'));
       const row = composer.locator('.composer-box');
       await expect(row, at('the composer is one row at 100% only')).toHaveCSS('flex-wrap', textSize === '200%' ? 'wrap' : 'nowrap');
-      if (textSize === '100%') await expect(page.locator('.conversation-feed > .log-wrap'), at('the log keeps its least height')).toHaveCSS('min-height', '96px');
+      if (textSize === '100%') await expect(page.locator('.conversation-feed > .log-wrap'), at('the log keeps its least height')).toHaveCSS('min-height', '52px');
 
       // A message's menu: the sheet ends above the composer.
       const more = log.getByRole('button', { name: /^More actions for / }).last();
@@ -4991,8 +4990,7 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
       // people to whisper to and types line after line: each takes some of the
       // log's last pixels. A log with no height at all counted no newer
       // messages, and the cue came and went until React stopped the page.
-      // Large text only: at 100% this is taller than these phones at their
-      // log's 6rem, and the column scrolls.
+      // At 200% only: the P3646 rows do this at 100%.
       if (textSize === '200%') {
         await log.evaluate((el) => { el.scrollTop = 0; });
         await expect(page.getByRole('button', { name: /^Jump to latest/ })).toHaveCount(1);
@@ -5066,7 +5064,7 @@ for (const [size, options] of smallPhones) test(`P2861 at ${size} and 200% text 
 });
 
 // In voice at this size the strip takes three rows and leaves little: the log
-// gives way below the 4rem it keeps at 100%, so the composer is in view.
+// gives way below the 3.25rem it keeps at 100%, so the composer is in view.
 test('P2861 at 390×844 and 200% text the composer stays above the voice strip', async ({ meet, secrets, world }) => {
   const channel = `p2861-voice-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
@@ -5097,5 +5095,204 @@ test('P2861 at 390×844 and 200% text the composer stays above the voice strip',
     }
   } finally {
     release();
+  }
+});
+
+// At the ordinary text size a composer with files, the emoji picker, the
+// whisper list or suggestions was taller than what the log's 6rem left, and
+// ran under the view tabs, out of voice and in it (issue #3646). Now the log
+// gives way down to a line, the list above the box scrolls, and the box stays
+// in reach. The channel has a topic that wraps.
+const grownFiles = Array.from({ length: 10 }, (_, i) => ({ ...smallNote, name: `a-long-file-name-for-note-${String(i)}.txt` }));
+const draftOf = (lines: number) => Array.from({ length: lines }, (_, i) => `line ${String(i)}`).join('\n');
+
+for (const [size, options] of [...smallPhones, phoneSizes[2]] as const) for (const font of layoutFonts) {
+  test(`P3646 at ${size} a composer that has grown stays above what is below it (${font})`, async ({ meet, secrets, world }) => {
+    test.setTimeout(120_000);
+    const tag = `p3646-a-long-name-${Date.now().toString(36)}`;
+    const made = (await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' })) as { channel: { id: number } };
+    const topic = 'A topic with enough words in it to wrap on a small phone, and on a larger one';
+    await must(world, world.tokens.operator, 'PUT', `/v1/channels/${String(made.channel.id)}/topic`, { topic });
+    const me = await member(world, tag, `${tag}-me`);
+    secrets.push(me.token);
+    for (const n of [1, 2, 3, 4, 5]) secrets.push((await member(world, tag, `${tag}-person-with-a-long-name-${String(n)}`)).token);
+    for (let i = 0; i < 12; i++) await post(world, me.token, tag, `Message ${String(i)}, long enough to wrap over two or more lines on a phone.`);
+    const root = await post(world, me.token, tag, 'The root of a thread');
+    await reply(world, me.token, tag, root.id, 'A reply in it');
+    const { page } = await meet(options);
+    await servePresence(page, world, me.token, tag, []);
+    // The session stays pending, so the strip shows without LiveKit (#2604).
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    try {
+      await signIn(page, world, me.token, me.name);
+      await setText(page, font, '100%');
+      await openChannel(page, tag);
+      const composer = page.getByRole('form', { name: 'Message composer' });
+      const header = page.locator('.conversation-body > .conv-head');
+      await expect(header.getByText(topic, { exact: true })).toBeVisible();
+      const log = page.getByRole('log', { name: 'Messages' });
+      const text = composer.locator('textarea');
+      const audience = composer.getByRole('combobox', { name: 'To:' });
+      const files = composer.getByRole('list', { name: 'Files to send' });
+      const jump = page.getByRole('button', { name: /^Jump to latest/ });
+
+      for (const place of ['out of voice', 'in voice'] as const) {
+        const at = (state: string) => `${size}, ${font}, ${place}, ${state}`;
+        if (place === 'in voice') {
+          await showView(page, 'Voice');
+          await page.getByRole('region', { name: 'Voice', exact: true }).getByRole('button', { name: 'Join voice' }).click();
+          await showView(page, 'Chat');
+          await expect(page.locator('.dock').getByRole('button', { name: 'Leave voice' })).toBeVisible();
+        }
+        const below = place === 'in voice' ? page.locator('.dock') : mainNav(page);
+        const clear = async (state: string) => {
+          await expectComposerClear(composer, header, below, at(state));
+          // A line of a message and the log's padding.
+          expect((await boxOf(log, 'the log')).height, at(`${state}: the log keeps a height`)).toBeGreaterThanOrEqual(43.5);
+        };
+
+        // Read back, so the Jump to latest cue wants a part of the log too.
+        await log.evaluate((el) => { el.scrollTop = 0; });
+        await expect(jump).toHaveCount(1);
+        await composer.getByLabel('Choose files').setInputFiles(grownFiles);
+        const remove = files.getByRole('button', { name: /^Remove/ });
+        await expect(remove).toHaveCount(grownFiles.length);
+        await clear('ten files');
+        await text.fill(draftOf(14));
+        await clear('ten files and a long draft');
+        await text.fill('');
+        await remove.last().scrollIntoViewIfNeeded();
+        await expectUncovered(page, remove.last(), at('Remove, of the tenth file'));
+        while (await remove.count() > 1) await remove.first().click();
+        await clear('a file under a topic that wraps');
+
+        // Up in an empty composer edits the last message, in its row.
+        await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+        await text.press('ArrowUp');
+        const editor = log.getByRole('textbox', { name: /^Edit/ });
+        await expect(editor).toBeFocused();
+        await clear('an edit open and a file');
+        await page.keyboard.press('Escape');
+        await expect(editor).toHaveCount(0);
+        await remove.click();
+        await expect(files).toHaveCount(0);
+
+        await log.evaluate((el) => { el.scrollTop = 0; });
+        await expect(jump).toHaveCount(1);
+        await composer.getByRole('button', { name: 'Add emoji' }).click();
+        const picker = page.getByRole('searchbox', { name: 'Search emoji' });
+        await expect(picker).toBeVisible();
+        await expect(composer.locator('.emoji-cell').first()).toBeVisible();
+        await clear('the emoji picker open');
+        const cell = composer.locator('.emoji-cell').last();
+        await cell.scrollIntoViewIfNeeded();
+        await expectUncovered(page, cell, at('the last emoji'));
+        await picker.press('Escape');
+        await expect(picker).toHaveCount(0);
+
+        // Each line takes some of the log's last pixels: the cue must not come
+        // and go with them (see the P2861 rows).
+        await audience.selectOption({ label: 'Whisper to…' });
+        await expect(composer.getByRole('group', { name: 'Whisper to' })).toBeVisible();
+        for (const lines of [1, 2, 3, 4, 6, 14]) {
+          await text.fill(draftOf(lines));
+          await clear(`whispering ${String(lines)} lines over a log read back`);
+          const gone = await page.evaluate(async () => {
+            let missed = 0;
+            for (let i = 0; i < 20; i++) {
+              await new Promise((resolve) => { requestAnimationFrame(resolve); });
+              if (document.querySelector('.log-wrap > .jump') === null) missed++;
+            }
+            return missed;
+          });
+          expect(gone, at(`the Jump to latest cue stays, ${String(lines)} lines`)).toBe(0);
+        }
+        await text.fill('');
+        await audience.selectOption({ label: `#${tag}` });
+
+        // The option the arrow keys are on is in view, in a list that scrolls.
+        await text.pressSequentially(':smi');
+        const options = composer.locator('.emoji-suggestions li');
+        await expect(options.first()).toBeVisible();
+        await clear('emoji suggestions');
+        const count = await options.count();
+        for (let i = 1; i <= count; i++) {
+          // Not expectUncovered, which scrolls to what it checks.
+          const inView = await composer.locator('.emoji-suggestions li[aria-selected="true"]').evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [r.top + 1, r.bottom - 1].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+          });
+          expect(inView, at(`suggestion ${String(i)} of ${String(count)} is in view`)).toBe(true);
+          await text.press('ArrowDown');
+        }
+        await text.fill('');
+
+        // In voice a long draft under a tall header can take more than there
+        // is. The column scrolls then, and both stay in reach.
+        await text.fill(draftOf(14));
+        if (place === 'out of voice') await expectComposerClear(composer, header, below, at('a long draft'));
+        await expectUncovered(page, text, at('the text box, a long draft'));
+        await expectUncovered(page, composer.getByRole('button', { name: 'Send', exact: true }), at('Send, a long draft'));
+        await text.fill('');
+
+        // A reply is written in the thread, which covers Chat on a phone. What
+        // the composer holds is there again after it.
+        await composer.getByLabel('Choose files').setInputFiles(grownFiles.slice(0, 3));
+        await expect(remove).toHaveCount(3);
+        const opener = log.getByRole('button', { name: '1 reply', exact: true });
+        await opener.focus();
+        await page.keyboard.press('Enter');
+        const thread = page.getByRole('region', { name: /^Thread around / });
+        const answer = thread.getByRole('textbox', { name: /^Reply to / });
+        await answer.fill('A reply');
+        await expectUncovered(page, answer, at('the reply box'));
+        await expectUncovered(page, thread.getByRole('button', { name: 'Send reply' }), at('Send reply'));
+        await answer.fill('');
+        await thread.getByRole('button', { name: 'Close thread' }).click();
+        await expect(thread).toHaveCount(0);
+        await clear('three files, after a reply');
+        while (await remove.count() > 0) await remove.first().click();
+        await expect(files).toHaveCount(0);
+      }
+    } finally {
+      release();
+    }
+  });
+}
+
+for (const [size, options] of smallPhones) test(`P3646 at ${size} a direct message's composer with files stays above the view tabs`, async ({ meet, secrets, world }) => {
+  const tag = `p3646-dm-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+  secrets.push(code);
+  const readerName = `${tag}-reader`;
+  const peerName = `${tag}-a-peer-with-a-long-name`;
+  const reader = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: readerName, password: accountPassword });
+  const peer = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: peerName, password: accountPassword });
+  secrets.push(reader.token, peer.token);
+  await ok(world, reader.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+  const { page } = await meet(options);
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, readerName);
+  await expect(statusLine(page)).toContainText('Connected');
+  await showView(page, 'Channels');
+  await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: peerName, exact: true }).tap();
+  const composer = page.locator('form.dm-composer');
+  const remove = composer.getByRole('button', { name: /^Remove/ });
+  for (const [i, file] of grownFiles.slice(0, 6).entries()) {
+    await composer.locator('input[type="file"]').setInputFiles(file);
+    await expect(remove).toHaveCount(i + 1);
+  }
+  for (const font of layoutFonts) {
+    await setText(page, font, '100%');
+    await expectComposerClear(composer, page.locator('.dm-header'), mainNav(page), `${size}, ${font}, a direct message with six files`);
+    expect((await boxOf(page.locator('.dm-log'), 'the messages')).height, `${size}, ${font}: the messages keep a height`).toBeGreaterThanOrEqual(43.5);
+    await remove.last().scrollIntoViewIfNeeded();
+    await expectUncovered(page, remove.last(), `${size}, ${font}, Remove, of the sixth file`);
   }
 });
