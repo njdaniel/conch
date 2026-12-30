@@ -28,15 +28,26 @@ import (
 // listed: 403 channel_not_joinable to someone banned from the room or its
 // lobby, or who may not join the lobby (which of them is not said), 403
 // permission_denied to someone who does not hold use_voice, and 409 room_full.
-// Agents are refused by the route's policy and guests by membersOnly, before
-// any room is looked up.
+// Guests are refused by membersOnly, before any room is looked up, and so is
+// every agent while agents are not let into voice (agentRoomJoinAdmitted).
+// Once they are, an agent joins by the lobby's grants (issue #3249): the 404 is
+// also for a room whose lobby gives it no voice, and only one that has voice
+// there is told the rest.
 func (s *Server) handleJoinTemporaryRoom(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	caller, authed := callerFrom(ctx)
+	agent := authed && caller.Kind == store.PrincipalAgent
+	var credID int64
+	if agent {
+		var ok bool
+		if credID, ok = s.agentRoomJoinAdmitted(w, r, caller); !ok {
+			return
+		}
+	}
 	id, ok := pathID(w, r, "id", "channel")
 	if !ok {
 		return
 	}
-	caller, authed := callerFrom(ctx)
 	if !authed {
 		// Authentication off: there is nobody to make a member.
 		writeError(w, http.StatusBadRequest, "invalid_request", "joining a room needs a signed-in member")
@@ -46,11 +57,20 @@ func (s *Server) handleJoinTemporaryRoom(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	res, err := s.store.JoinTemporaryRoom(ctx, id, caller.ID, req.ConfirmOperatorStanding, s.now())
+	var res store.SelfJoin
+	var err error
+	if agent {
+		res, err = s.store.JoinTemporaryRoomAsAgent(ctx, id, caller.ID, credID, req.ConfirmOperatorStanding, s.now())
+	} else {
+		res, err = s.store.JoinTemporaryRoom(ctx, id, caller.ID, req.ConfirmOperatorStanding, s.now())
+	}
 	var denied *store.PermissionError
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrNotFound):
+		if agent {
+			s.auditAgentNoRoom(r, caller)
+		}
 		writeChannelNotFound(w)
 		return
 	case errors.Is(err, store.ErrChannelNotJoinable):

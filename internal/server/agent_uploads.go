@@ -215,6 +215,11 @@ func (s *Server) decideAgentUpload(ctx context.Context, principalID int64, subje
 	if !member {
 		return deny(channel.ID, denyNotMember)
 	}
+	if channel.Temporary {
+		// The route table refuses a temporary room to an upload over REST; a
+		// tool does not pass it (issue #3249).
+		return deny(channel.ID, schema.ErrorCodeTemporaryRoomNotAllowed)
+	}
 	if !m.AllowsChannel(channel.ID, schema.ChannelPermissionAttach) {
 		return deny(channel.ID, denyChannelPermission)
 	}
@@ -452,6 +457,8 @@ func (a *agentScope) prepareUploads(ctx context.Context, channel store.Channel, 
 	case reason == denyNotMember:
 		// As for every tool: an unknown channel and one the agent is not in.
 		return nil, errChannelNotFound
+	case reason == schema.ErrorCodeTemporaryRoomNotAllowed:
+		return nil, &schema.Error{Code: reason, Message: roomsRefused.message}
 	case reason != "":
 		return nil, errForbidden
 	}

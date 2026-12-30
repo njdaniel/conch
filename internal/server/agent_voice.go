@@ -177,6 +177,39 @@ func (s *Server) agentVoiceAdmitted(w http.ResponseWriter, r *http.Request, call
 	return s.agentVoicePermitted(w, r, caller, v.Manifest)
 }
 
+// agentRoomJoinAdmitted is what a room's join asks of an agent before any room
+// is looked up: that agents are let into voice and this is the agent's own call
+// (agentVoiceCredential), that its manifest holds voice.join, and the
+// manifest's rate limit on it. The refusal is the one the route table gave
+// every agent before issue #3249. It returns the credential the store judges
+// the agent by; when it reports false it has written the response.
+func (s *Server) agentRoomJoinAdmitted(w http.ResponseWriter, r *http.Request, caller store.Principal) (credID int64, ok bool) {
+	credID, ok = s.agentVoiceCredential(r, caller)
+	var m schema.AgentManifestV1
+	if ok {
+		var err error
+		if m, ok, err = s.store.AgentVoiceJoin(r.Context(), caller.ID); err != nil {
+			slog.ErrorContext(r.Context(), "temporary rooms: read an agent's manifest failed", "principal", caller.ID, "error", err)
+			writeInternalError(w)
+			return 0, false
+		}
+	}
+	if !ok {
+		s.auditAgentDenial(r.Context(), caller.ID, routeSubject(r), "", 0, denyAgentOnHumanRoute)
+		writeError(w, http.StatusForbidden, errForbidden.Code, agentsNoRoomJoin)
+		return 0, false
+	}
+	return credID, s.agentVoiceBudget(w, r, caller, m)
+}
+
+// auditAgentNoRoom records the 404 an agent got from a room's join: a room that
+// is not there for it, or none at all. The row names no channel, and is written
+// for both, since a row or a wait that only a room causes would tell the agent
+// that there is one.
+func (s *Server) auditAgentNoRoom(r *http.Request, caller store.Principal) {
+	s.auditAgentDenial(r.Context(), caller.ID, routeSubject(r), schema.CapabilityVoiceJoin, 0, denyAgentVoice)
+}
+
 // agentVoicePermitted asks use_voice of an agent let through by its manifest
 // m, and then spends from m's rate limit on voice.join.
 func (s *Server) agentVoicePermitted(w http.ResponseWriter, r *http.Request, caller store.Principal, m schema.AgentManifestV1) bool {

@@ -116,15 +116,15 @@ func (v AgentVoice) Any() bool { return v.Listen || v.Talk }
 // AgentVoiceIn reports what agent agentID may do in channelID's voice now
 // with credential credID: agentVoiceRulingTx, the one rule about an agent in
 // voice, in a read of its own. Listen and Talk are false unless all of these
-// hold: the agent is not disabled or hidden; it is a member of the channel,
-// which is not a temporary room (issue #3249 decides those); its manifest,
-// within its sponsor's ceiling, holds voice.join and voice_listen or
-// voice_talk there; and everyone who stands behind the credential, not only
-// whoever made it last (issue #3415), is the agent, the host, an enabled
-// owner, or a holder of use_voice now who is a member of the channel
-// (principalCoversVoiceTx, which decides what a voice grant leaves standing).
-// No manifest, and one that does not decode, is nothing. An error is never an
-// allow.
+// hold: the agent is not disabled or hidden; it is a member of the channel;
+// its manifest, within its sponsor's ceiling, holds voice.join and
+// voice_listen or voice_talk there; and everyone who stands behind the
+// credential, not only whoever made it last (issue #3415), is the agent, the
+// host, an enabled owner, or a holder of use_voice now who is a member of the
+// channel (principalCoversVoiceTx, which decides what a voice grant leaves
+// standing). No manifest, and one that does not decode, is nothing. An error
+// is never an allow. In a temporary room the lobby stands for the room
+// (agentVoiceFromLobbyTx).
 //
 // It does not say whether the credential is still live: the caller asks
 // CredentialLive, as it does for a person.
@@ -154,8 +154,18 @@ func (s *Store) AgentVoiceChannels(ctx context.Context, agentID, credID int64) (
 		if err != nil {
 			return err
 		}
+		// No manifest names a temporary room, so the rooms the agent is in are
+		// asked about beside the channels it has a grant in.
+		channels, err := roomIDsTx(ctx, tx,
+			"SELECT c.id FROM channels c JOIN "+liveMembers+" m ON m.channel_id = c.id WHERE c.temporary = 1 AND m.principal_id = ?", agentID)
+		if err != nil {
+			return fmt.Errorf("store: read the temporary rooms agent %d is in: %w", agentID, err)
+		}
 		for _, g := range m.Channels {
-			v, err := agentVoiceInTx(ctx, tx, agentID, g.ChannelID, m, makers)
+			channels = append(channels, g.ChannelID)
+		}
+		for _, id := range channels {
+			v, err := agentVoiceInTx(ctx, tx, agentID, id, m, makers)
 			if err != nil {
 				return err
 			}
@@ -165,7 +175,7 @@ func (s *Store) AgentVoiceChannels(ctx context.Context, agentID, credID int64) (
 			}
 			anywhere.Listen, anywhere.Talk = anywhere.Listen || v.Listen, anywhere.Talk || v.Talk
 			anywhere.Issuer, anywhere.Manifest = v.Issuer, v.Manifest
-			ids = append(ids, g.ChannelID)
+			ids = append(ids, id)
 		}
 		return nil
 	})
@@ -195,7 +205,7 @@ func (s *Store) AgentVoiceJoin(ctx context.Context, agentID int64) (m schema.Age
 // voice its manifest, within its sponsor's ceiling, holds in channelID now.
 // Both are false for an agent that may not act, and nothing is asked of a
 // credential: it bounds a permission being written for somebody already in
-// the room, and admits nobody.
+// the room, and admits nobody. In a temporary room they are the lobby's.
 func (s *Store) AgentVoiceGrants(ctx context.Context, principalID, channelID int64) (agent, listen, talk bool, err error) {
 	err = s.withReadTx(ctx, func(tx execer) error {
 		p, found, err := queryPrincipal(ctx, tx, principalID)
@@ -207,8 +217,16 @@ func (s *Store) AgentVoiceGrants(ctx context.Context, principalID, channelID int
 		if err != nil || !ok {
 			return err
 		}
-		listen = m.AllowsChannel(channelID, schema.ChannelPermissionVoiceListen)
-		talk = m.AllowsChannel(channelID, schema.ChannelPermissionVoiceTalk)
+		var grantsOn int64
+		switch err := tx.QueryRowContext(ctx,
+			"SELECT CASE WHEN COALESCE(temporary, 0) = 0 THEN id ELSE COALESCE(lobby_id, 0) END FROM channels WHERE id = ?", channelID).Scan(&grantsOn); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("store: read whose voice grants count in channel %d: %w", channelID, err)
+		}
+		listen = m.AllowsChannel(grantsOn, schema.ChannelPermissionVoiceListen)
+		talk = m.AllowsChannel(grantsOn, schema.ChannelPermissionVoiceTalk)
 		return nil
 	})
 	if err != nil {
@@ -249,6 +267,22 @@ func agentVoiceManifestTx(ctx context.Context, tx execer, agentID int64) (schema
 // what members hold and the agent's switch, then the makers: a cell switched
 // off for everybody is what happened, also to whoever made the credential.
 func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, credID int64) (AgentVoice, error) {
+	return agentVoiceRuledTx(ctx, tx, agentID, credID, func(m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
+		return agentVoiceInTx(ctx, tx, agentID, channelID, m, makers)
+	})
+}
+
+// agentRoomRulingTx is agentVoiceRulingTx for temporary room room as if
+// agentID were in it already: whether it may join (JoinTemporaryRoomAsAgent).
+func agentRoomRulingTx(ctx context.Context, tx execer, agentID int64, room Channel, credID int64) (AgentVoice, error) {
+	return agentVoiceRuledTx(ctx, tx, agentID, credID, func(m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
+		return agentVoiceFromLobbyTx(ctx, tx, agentID, room.ID, room.LobbyID, m, makers)
+	})
+}
+
+// agentVoiceRuledTx is the rule around its middle part: in says what the
+// manifest and the makers give in one channel.
+func agentVoiceRuledTx(ctx context.Context, tx execer, agentID, credID int64, in func(schema.AgentManifestV1, credentialMakers) (AgentVoice, error)) (AgentVoice, error) {
 	m, ok, err := agentVoiceManifestTx(ctx, tx, agentID)
 	if err != nil {
 		return AgentVoice{}, err
@@ -260,7 +294,7 @@ func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, cred
 	if err != nil {
 		return AgentVoice{}, err
 	}
-	v, err := agentVoiceInTx(ctx, tx, agentID, channelID, m, makers)
+	v, err := in(m, makers)
 	if err != nil {
 		return AgentVoice{}, err
 	}
@@ -277,30 +311,76 @@ func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, cred
 
 // agentVoiceInTx is AgentVoiceIn once the manifest, which holds voice.join,
 // and the credential's makers are read. It sets Loss for what it asks about.
+//
+// In a temporary room the lobby's grants count and never one on the room
+// itself, and the room must be member-visible or somebody else must have put
+// the agent there: an invite-only room takes an agent from a holder of
+// manage_channels only (admitToRoomTx, checkManagerAddTargetTx), so a row the
+// agent made itself, from before a switch to invite-only, gives it no voice.
 func agentVoiceInTx(ctx context.Context, tx execer, agentID, channelID int64, m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
-	listen := m.AllowsChannel(channelID, schema.ChannelPermissionVoiceListen)
-	talk := m.AllowsChannel(channelID, schema.ChannelPermissionVoiceTalk)
 	none := AgentVoice{Loss: VoiceRotateAgentManifest}
-	if !listen && !talk {
-		return none, nil
-	}
-	var temporary bool
+	var temporary, open bool
+	var lobbyID int64
 	switch err := tx.QueryRowContext(ctx,
-		"SELECT COALESCE(c.temporary, 0) FROM channels c JOIN "+liveMembers+" m ON m.channel_id = c.id AND m.principal_id = ? WHERE c.id = ?",
-		agentID, channelID).Scan(&temporary); {
+		`SELECT COALESCE(c.temporary, 0), COALESCE(c.lobby_id, 0), c.visibility = ? OR m.added_by IS NOT m.principal_id
+		 FROM channels c JOIN `+liveMembers+` m ON m.channel_id = c.id AND m.principal_id = ? WHERE c.id = ?`,
+		string(schema.ChannelPublic), agentID, channelID).Scan(&temporary, &lobbyID, &open); {
 	case errors.Is(err, sql.ErrNoRows):
 		return none, nil
 	case err != nil:
 		return AgentVoice{}, fmt.Errorf("store: read agent %d's place in channel %d: %w", agentID, channelID, err)
-	case temporary:
+	case temporary && !open:
 		return none, nil
+	case temporary:
+		return agentVoiceFromLobbyTx(ctx, tx, agentID, channelID, lobbyID, m, makers)
+	}
+	return agentVoiceByGrants(channelID, m, makers, func(id int64) (bool, error) {
+		return principalCoversVoiceTx(ctx, tx, id, []int64{channelID})
+	})
+}
+
+// agentVoiceFromLobbyTx is what agentID's grants on lobbyID give it in the
+// voice of temporary room roomID, which was started from that lobby (03 §6.4,
+// "Agents in temporary rooms"; ADR-014 A3 and A4): a room has no lasting id to
+// grant on. The agent must be in the lobby, and whoever stands behind its
+// credential must be one who could stand behind an agent in the lobby's voice.
+//
+// The room itself counts for bans only. In a channel somebody banned is no
+// member, so an agent of theirs has no voice there; the lobby's membership
+// says nothing of a ban from the room, which is therefore asked here, of the
+// agent's sponsor and of the makers. The agent's own is the caller's to ask.
+func agentVoiceFromLobbyTx(ctx context.Context, tx execer, agentID, roomID, lobbyID int64, m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
+	none := AgentVoice{Loss: VoiceRotateAgentManifest}
+	if in, err := isChannelMemberTx(ctx, tx, lobbyID, agentID); err != nil || !in {
+		return none, err
+	}
+	sponsor, err := agentCeilingSponsorTx(ctx, tx, agentID)
+	if err != nil {
+		return none, err
+	}
+	if ok, err := agentJoinCeilingTx(ctx, tx, sponsor, roomID); err != nil || !ok {
+		return none, err
+	}
+	return agentVoiceByGrants(lobbyID, m, makers, func(id int64) (bool, error) {
+		if banned, err := channelBannedTx(ctx, tx, roomID, id); err != nil || banned {
+			return false, err
+		}
+		return principalCoversVoiceTx(ctx, tx, id, []int64{lobbyID})
+	})
+}
+
+// agentVoiceByGrants is what m's grants on channelID give in voice to an
+// agent whose membership is decided, when covers holds for each of makers.
+func agentVoiceByGrants(channelID int64, m schema.AgentManifestV1, makers credentialMakers, covers func(id int64) (bool, error)) (AgentVoice, error) {
+	listen := m.AllowsChannel(channelID, schema.ChannelPermissionVoiceListen)
+	talk := m.AllowsChannel(channelID, schema.ChannelPermissionVoiceTalk)
+	if !listen && !talk {
+		return AgentVoice{Loss: VoiceRotateAgentManifest}, nil
 	}
 	if makers.unknown {
 		return AgentVoice{MakersUnknown: true, Loss: VoiceRotateAgentIssuer}, nil
 	}
-	covered, err := makers.every(func(id int64) (bool, error) {
-		return principalCoversVoiceTx(ctx, tx, id, []int64{channelID})
-	})
+	covered, err := makers.every(covers)
 	if err != nil {
 		return AgentVoice{}, err
 	}

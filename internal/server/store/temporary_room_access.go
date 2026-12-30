@@ -134,7 +134,7 @@ func mayJoinLobbyTx(ctx context.Context, tx execer, lobbyID, principalID int64) 
 // decided in this order:
 //
 //  1. the caller is a member of the community (ErrChannelNotJoinable: a guest
-//     or an agent never joins this way);
+//     never joins this way, and an agent by JoinTemporaryRoomAsAgent);
 //  2. roomID is a live temporary room (ErrNotFound);
 //  3. a member of it gets their membership back unchanged;
 //  4. it is member-visible (ErrNotFound: an invite-only room is joined only by
@@ -148,10 +148,8 @@ func mayJoinLobbyTx(ctx context.Context, tx execer, lobbyID, principalID int64) 
 // provenance, its notice and confirmStanding. A switch to invite-only that
 // commits first is what step 4 reads, so a join in flight is refused.
 func (s *Store) JoinTemporaryRoom(ctx context.Context, roomID, principalID int64, confirmStanding bool, now time.Time) (SelfJoin, error) {
-	now = now.Truncate(time.Millisecond)
 	var res SelfJoin
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		res = SelfJoin{}
 		member, err := isMemberTx(ctx, tx, principalID)
 		if err != nil {
 			return err
@@ -159,56 +157,109 @@ func (s *Store) JoinTemporaryRoom(ctx context.Context, roomID, principalID int64
 		if !member {
 			return ErrChannelNotJoinable
 		}
-		room, err := channelByIDTx(ctx, tx, roomID)
-		if err != nil {
-			return err
-		}
-		if !room.Temporary || room.Archived() {
-			return fmt.Errorf("store: channel %d is no live temporary room: %w", roomID, ErrNotFound)
-		}
-		in, err := isChannelMemberTx(ctx, tx, roomID, principalID)
-		if err != nil {
-			return err
-		}
-		if in {
-			m, err := channelMemberTx(ctx, tx, roomID, principalID)
+		res, err = joinRoomTx(ctx, tx, roomID, principalID, confirmStanding, now, func(room Channel) error {
+			barred, err := roomBarredTx(ctx, tx, room, principalID)
 			if err != nil {
 				return err
 			}
-			room.Manages = m.Manages
-			res = SelfJoin{Channel: room, Member: m}
-			return nil
-		}
-		if room.Visibility != schema.ChannelPublic {
-			return fmt.Errorf("store: temporary room %d is invite-only: %w", roomID, ErrNotFound)
-		}
-		barred, err := roomBarredTx(ctx, tx, room, principalID)
-		if err != nil {
-			return err
-		}
-		if !barred {
-			may, err := mayJoinLobbyTx(ctx, tx, room.LobbyID, principalID)
-			if err != nil {
-				return err
+			if !barred {
+				may, err := mayJoinLobbyTx(ctx, tx, room.LobbyID, principalID)
+				if err != nil {
+					return err
+				}
+				barred = !may
 			}
-			barred = !may
-		}
-		if barred {
-			return ErrChannelNotJoinable
-		}
-		if err := requirePermissionTx(ctx, tx, principalID, schema.PermUseVoice); err != nil {
-			return err
-		}
-		if err := roomHasPlaceTx(ctx, tx, room); err != nil {
-			return err
-		}
-		res, err = selfJoinTx(ctx, tx, room, principalID, confirmStanding, now)
+			if barred {
+				return ErrChannelNotJoinable
+			}
+			return requirePermissionTx(ctx, tx, principalID, schema.PermUseVoice)
+		})
 		return err
 	})
 	if err != nil {
 		return SelfJoin{}, err
 	}
 	return res, nil
+}
+
+// JoinTemporaryRoomAsAgent is JoinTemporaryRoom for agent agentID, whose
+// request came with credential credID. An agent joins by the lobby's grants
+// (03 §6.4, "Agents in temporary rooms"): where a person is asked whether they
+// may join the lobby, it is asked whether it would have voice in the room by
+// the rule the voice routes and the passes go by (agentRoomRulingTx): in the
+// lobby, with voice.join and a voice grant on the lobby, and with everyone who
+// stands behind the credential covered there.
+//
+// Without that the answer is ErrNotFound, as for a room that is not there: an
+// agent outside a room may not know of it. With it the agent is told what a
+// person is: banned from the room (ErrChannelNotJoinable), no use_voice or its
+// own switch off (*PermissionError), or full (ErrRoomFull; agents count). The
+// caller has asked whether the credential is live.
+func (s *Store) JoinTemporaryRoomAsAgent(ctx context.Context, roomID, agentID, credID int64, confirmStanding bool, now time.Time) (SelfJoin, error) {
+	var res SelfJoin
+	err := s.withImmediateTx(ctx, func(tx execer) (err error) {
+		res, err = joinRoomTx(ctx, tx, roomID, agentID, confirmStanding, now, func(room Channel) error {
+			v, err := agentRoomRulingTx(ctx, tx, agentID, room, credID)
+			if err != nil {
+				return err
+			}
+			if !v.Any() {
+				return fmt.Errorf("store: agent %d has no voice in the lobby of temporary room %d: %w", agentID, roomID, ErrNotFound)
+			}
+			barred, err := roomBarredTx(ctx, tx, room, agentID)
+			if err != nil {
+				return err
+			}
+			if barred {
+				return ErrChannelNotJoinable
+			}
+			if !v.Held {
+				return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermUseVoice,
+					Reason: "this agent may not use voice"}
+			}
+			return nil
+		})
+		return err
+	})
+	if err != nil {
+		return SelfJoin{}, err
+	}
+	return res, nil
+}
+
+// joinRoomTx is steps 2 to 4 and 7 of a join of temporary room roomID, and the
+// join itself. admit is what stands between: whether principalID may join
+// room, which is live, member-visible and one they are not in.
+func joinRoomTx(ctx context.Context, tx execer, roomID, principalID int64, confirmStanding bool, now time.Time, admit func(room Channel) error) (SelfJoin, error) {
+	room, err := channelByIDTx(ctx, tx, roomID)
+	if err != nil {
+		return SelfJoin{}, err
+	}
+	if !room.Temporary || room.Archived() {
+		return SelfJoin{}, fmt.Errorf("store: channel %d is no live temporary room: %w", roomID, ErrNotFound)
+	}
+	in, err := isChannelMemberTx(ctx, tx, roomID, principalID)
+	if err != nil {
+		return SelfJoin{}, err
+	}
+	if in {
+		m, err := channelMemberTx(ctx, tx, roomID, principalID)
+		if err != nil {
+			return SelfJoin{}, err
+		}
+		room.Manages = m.Manages
+		return SelfJoin{Channel: room, Member: m}, nil
+	}
+	if room.Visibility != schema.ChannelPublic {
+		return SelfJoin{}, fmt.Errorf("store: temporary room %d is invite-only: %w", roomID, ErrNotFound)
+	}
+	if err := admit(room); err != nil {
+		return SelfJoin{}, err
+	}
+	if err := roomHasPlaceTx(ctx, tx, room); err != nil {
+		return SelfJoin{}, err
+	}
+	return selfJoinTx(ctx, tx, room, principalID, confirmStanding, now.Truncate(time.Millisecond))
 }
 
 // admitToRoomTx is the room's own checks of an add (03 §6.4), for an actor
@@ -218,7 +269,8 @@ func (s *Store) JoinTemporaryRoom(ctx context.Context, roomID, principalID int64
 //
 //   - someone banned from the lobby or the room (ErrNotAddable);
 //   - a guest, and an agent while the room is member-visible, which an agent
-//     enters by the lobby's grants (issue #3249) (ErrTemporaryRoomNotAllowed).
+//     enters by the lobby's grants (JoinTemporaryRoomAsAgent)
+//     (ErrTemporaryRoomNotAllowed).
 //     An invite-only room takes an agent as a private channel does; that the
 //     room's owner adds none is checkManagerAddTargetTx's;
 //   - a person who does not hold use_voice now. The room's owner is told no

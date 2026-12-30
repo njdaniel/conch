@@ -649,7 +649,7 @@ The CLI saves the preference and plays nothing. The browser applies it; the desk
 - `e2e/isolation` covers both routes with a member's self-made sign-in, an operator-made credential, an agent and a guest. The ghost comparison shows that a PUT naming a hidden principal answers as one naming nobody.
 - `internal/cli/voice_preferences_test.go` and `voice_preferences_server_test.go`: table tests against an httptest fake of the two routes, and the same commands against `conchd`'s own handler.
 
-## 15. Agents (Permissions V2 B4d, B4e, B4f and B4h, #3242, #3243, #3244, #3246, #3573)
+## 15. Agents (Permissions V2 B4d, B4e, B4f and B4h, #3242, #3243, #3244, #3246, #3249, #3573)
 
 ADR-014 A4 and ADR-004 as amended: an agent may use a channel's voice as a member does, when its manifest says so. The design is [permissions-v2/03-design.md](permissions-v2/03-design.md) §5.2; this section is what the routes do.
 
@@ -662,7 +662,18 @@ ADR-014 A4 and ADR-004 as amended: an agent may use a channel's voice as a membe
 3. `use_voice` (and `share_screen` or `use_camera` for the claims) as every member holds it, and the agent's own voice switch (`AgentMediaHeld`). The operator column is never read, and an owner's cells give an agent nothing. A refusal here is the one a person gets;
 4. its manifest's rate limit on `voice.join`, spent last; and for a token 20 a minute for one agent, sessions, companions and viewers together, whatever the manifest says (D-B4-5). The fixed one bounds tokens only. The manifest's bounds the rest, and an approved scope request can loosen or remove it like any other rate limit, without an owner. Past either: `429 rate_limited`, audited `agent_rate_limited`.
 
-A refusal by 1 or 2 is `403 forbidden` with `agents_no_voice`, whichever it was. Temporary rooms refuse agents until #3249. Private calls and removing somebody from voice refuse agents always. So does the admin door: a call it makes for an agent never opens voice.
+A refusal by 1 or 2 is `403 forbidden` with `agents_no_voice`, whichever it was. Private calls and removing somebody from voice refuse agents always. So does the admin door: a call it makes for an agent never opens voice.
+
+**In a temporary room (#3249).** A room lives for an evening, so nothing is granted on it: the lobby's grants count (03 §6.4, ADR-014 A3). `agentVoiceFromLobbyTx` reads 1 and 2 above against the lobby, on every request and every pass, in the same transaction as the rest:
+
+- the agent is a member of the room and of its lobby, and banned from neither;
+- its manifest gives it, on the lobby, what the route needs. A grant that names the room itself counts for nothing. No write stores one (`409 temporary_room_not_allowed`);
+- everyone behind its credential could stand behind an agent in the lobby's voice. None of them, nor its sponsor, is banned from the room: whoever is out of a channel has no agent in its voice, and the lobby's membership doesn't say who is banned from the room;
+- the room is member-visible, or somebody else put the agent in it. Only a holder of `manage_channels` adds an agent, and only to an invite-only room; a room's owner adds none. An agent that joined a member-visible room itself stays in it when the room becomes invite-only, as everyone does, but loses its voice there: its connection is rotated out before the switch is answered. It has its voice again if the room is switched back.
+
+An agent joins a member-visible room with `POST /v1/temporary-rooms/{id}/join`, if it would have voice there. If not, the answer is `404 channel_not_found`, the same for a room it may not enter, an invite-only one, a closed one and none at all, and so is the audit row (`agents_no_voice`, no channel). Only an agent with voice there is told that it is banned from the room, that `use_voice` or its switch is off, or that the room is full. While agents are kept out of voice the route answers as it always has: `403 forbidden` audited `agents_use_mcp`, before the room is looked up. A join spends the manifest's rate limit on `voice.join`.
+
+Agents keep no room open. One alone in a room doesn't count, and a voice session issued to an agent doesn't start the grace period again, however often it asks. A room that closes deletes the holders of its voice, agents included, in the same transaction, so nothing is left to rotate. In the room's chat an agent has no rights: the lobby's `read`, `post` and `attach` are not carried over, and no manifest can name the room. Runs, approvals and uploads are refused there over MCP as over REST.
 
 **What it gets.** The person's token, with the same keys, less what the manifest does not give: `canSubscribe` false without `voice_listen`, `canPublish` false without `voice_talk`. `canPublishData` is false and `canUpdateOwnMetadata` is false, as for a person. It has a name and attributes, which a person's has not (Marks, below). The grant is read again after LiveKit has been asked and just before signing, so one narrowed meanwhile narrows the token and one removed refuses it. A permission conchd writes later, for a share or a camera, is held to the manifest in the same way (`permissionTerms`), because LiveKit replaces a permission whole. An agent's share and camera count towards the room's caps like anyone's.
 
@@ -677,7 +688,7 @@ A refusal by 1 or 2 is `403 forbidden` with `agents_no_voice`, whichever it was.
 - **Never a person.** The check is asked only about principals the store says are agents, and not at all while no agent is let in. Whatever LiveKit lists of a person, they stay.
 - **A connection from before the marks.** People's are not looked at, so an upgrade with rooms open changes nothing for them. An agent's would be removed as `identity_mismatch` until it asks for a new session. There is none on an upgrade: no release has let an agent in.
 
-**What it sees.** `GET /v1/voice/occupancy` lists the channels it holds voice in. The presence and occupancy sockets ask again at every re-check: one that has lost its grant is closed, or told of nothing.
+**What it sees.** `GET /v1/voice/occupancy` lists the channels it holds voice in, and the temporary rooms it is in and holds voice in by the lobby's grants. The presence and occupancy sockets ask again at every re-check: one that has lost its grant is closed, or told of nothing.
 
 **Audit.** `voice_session_issued` as for a person, with `channel:publish`, `channel:listen` or `channel:talk_only`, or the companion's label, and ` issuer=<id>` naming the nearest principal behind the credential when that is not the agent.
 

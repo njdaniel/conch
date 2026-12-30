@@ -489,7 +489,7 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handlePutTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// Joining a member-visible room, the only way into one but being
 		// added (issue #3235).
-		rt("POST /v1/temporary-rooms/{id}/join", accessAuthenticated, s.membersOnly(hf(s.handleJoinTemporaryRoom))).policy(refuseAgentsRoomJoin, breakGlassRefused).room(roomsByPath),
+		rt("POST /v1/temporary-rooms/{id}/join", accessAuthenticated, s.membersOnly(hf(s.handleJoinTemporaryRoom))).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Ending a room, which a manager of its lobby may do too, and reading
 		// a closed one's messages, for a holder of manage_channels or of
 		// read_audit_log: the store asks for either (issue #3236).
