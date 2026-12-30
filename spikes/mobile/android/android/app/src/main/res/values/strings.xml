@@ -1,3 +1,5 @@
 <resources>
-    <string name="app_name">Conch Spike</string>
+    <!-- The release build's name. The debug and spike builds, installed beside
+         it, have their own in src/debug and src/spike (#3596). -->
+    <string name="app_name">Conch</string>
 </resources>
