@@ -38,14 +38,12 @@ import (
 
 // agentVoiceReady says whether this server lets any agent into voice. The
 // passes and the hooks have judged an agent by the rules above since #3243
-// (agent_voice_passes.go), and an agent's connection is marked as one in
-// LiveKit since #3244 (agent_voice_marks.go). It is false until this has
-// landed:
-//
-//   - #3245: the terminal client and the web client mark an agent in voice.
-//     That is the mark people see (03-design.md §5.2: a client goes by the
-//     member record and reads nothing of LiveKit's), so without it somebody
-//     hears an agent and takes it for a person.
+// (agent_voice_passes.go), an agent's connection is marked as one in LiveKit
+// since #3244 (agent_voice_marks.go), and the terminal client and the web
+// client mark an agent in voice since #3245, which is the mark people see
+// (03-design.md §5.2). It is false until the owner has looked at which agents
+// already hold voice grants, which begin to count when it goes
+// (docs/manual.md, "Upgrading an existing instance").
 //
 // GET /v1/preview says voice_allowed false for every agent, which is true
 // while this is false. Whoever removes it has an administrator's preview of
@@ -55,9 +53,7 @@ import (
 // While it is false every voice route answers an agent as it always has, 403
 // forbidden and agents_no_voice, whatever its manifest holds, and a stored
 // voice grant does nothing. It is a constant and not a flag, so no
-// configuration opens it. #3245 removes it, with Server.agentVoice, after the
-// owner has looked at which agents already hold voice grants (docs/manual.md,
-// "Upgrading an existing instance").
+// configuration opens it. Whoever removes it removes Server.agentVoice too.
 const agentVoiceReady = false
 
 // agentVoiceNeed is what a voice route needs of an agent in the channel.
