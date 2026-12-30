@@ -166,12 +166,12 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
-async function buildPlayerFixture(): Promise<string> {
+async function buildLayoutFixture(entry: 'watching-layout.tsx' | 'voice-bar-layout.tsx'): Promise<string> {
   const web = resolve(import.meta.dirname, '..');
   const bundle = await build({
     root: web,
     logLevel: 'silent',
-    build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
+    build: { write: false, rolldownOptions: { input: resolve(web, 'e2e', entry) } },
   });
   if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
   if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
@@ -198,7 +198,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
   const receivedStats = 'Receiving 3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost';
 
   test.beforeAll(async () => {
-    playerScript = await buildPlayerFixture();
+    playerScript = await buildLayoutFixture('watching-layout.tsx');
   });
 
   const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell' | 'desktop-voice', publisher: string, company = false, people = 0, cameras = false, sound = false, voiceChannel?: string) => {
@@ -743,7 +743,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
 
 test('P2683 under the desktop app’s strip a stream preview leaves Watch and chat fully visible', async ({ meet, world }) => {
   const { page } = await meet({ viewport: { width: 1215, height: 900 } });
-  const playerScript = await buildPlayerFixture();
+  const playerScript = await buildLayoutFixture('watching-layout.tsx');
   await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
   await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
     const response = await route.fetch();
@@ -796,7 +796,7 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
   for (const text of options.viewport.width === 320 ? ['100%'] as const : ['100%', '200%'] as const) {
     test(`P2864 at ${size}, ${text} text, the sharer's preview leaves its controls and Leave voice uncovered`, async ({ meet, world }) => {
       const { page } = await meet(options);
-      selfScript ??= await buildPlayerFixture();
+      selfScript ??= await buildLayoutFixture('watching-layout.tsx');
       const script = selfScript;
       await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
       // Larger text as a browser's setting gives it: the root's font size,
@@ -857,7 +857,7 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
 // clear of the controls inside the call, without moving the phone navigation.
 test('P2873 at 320×640 and 200% text the scrolled tile clears the call controls', async ({ meet, world }) => {
   const { page } = await meet({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
-  selfScript ??= await buildPlayerFixture();
+  selfScript ??= await buildLayoutFixture('watching-layout.tsx');
   const script = selfScript;
   await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
   await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
@@ -898,7 +898,7 @@ test('P2873 at 320×640 and 200% text the scrolled tile clears the call controls
 // with the preview.
 test('P2864 the desktop strip\'s own tile is one row when its preview is hidden', async ({ meet, world }) => {
   const { page } = await meet({ viewport: { width: 1215, height: 900 } });
-  selfScript ??= await buildPlayerFixture();
+  selfScript ??= await buildLayoutFixture('watching-layout.tsx');
   const script = selfScript;
   await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
   const url = new URL(world.appUrl);
@@ -2227,6 +2227,132 @@ for (const [size, options] of phoneSizes.slice(0, 3)) {
     await expectFits(page, `a long channel name in the desktop app at ${size}`);
   });
 }
+
+// No line above the controls moves them, whatever it says (#2846): from the
+// first frame in voice, through the connection, a lost connection and the
+// person's own mute, deafen and talking, each status is measured against the
+// first. Both fonts, since a line that wraps in one fits in the other.
+const layoutFonts = ['Noto Sans', 'DejaVu Sans'] as const;
+for (const [size, options] of phoneSizes.slice(0, 3)) {
+  test(`P2846 at ${size} no status in the desktop app moves a voice control`, async ({ meet, world }) => {
+    const { page } = await meet({ viewport: options.viewport });
+    const helper = await fakeNativeVoice(page);
+    await useDesktopLayout(page, world.appUrl, () => signIn(page, world, world.tokens.nick, 'nick'));
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    const leave = voice.getByRole('button', { name: 'Leave voice', exact: true });
+    const channel = 'voice-room';
+    const ready: NativeVoiceHelper = { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready' };
+    const statuses: readonly (readonly [string, Partial<NativeVoiceHelper>])[] = [
+      ['connecting', { phase: 'connecting' }],
+      ['mic on · hold your talk key to talk', {}],
+      ['TALKING', { transmitting: true }],
+      ['muted', { muted: true }],
+      ['deafened', { deafened: true }],
+      ['no microphone', { capture: 'unavailable' }],
+      ['listen only', { blocked: ['no_publish_grant'] }],
+      ['talk key held too long: release and press again', { blocked: ['max_transmit'] }],
+      ['the talk key device sent unreadable data', { ptt: 'lost', pttProblem: 'partial_record' }],
+      ['reconnecting (the connection was lost) in 12 s…', { phase: 'reconnecting', reason: 'connection_lost', retryInMs: 12_000 }],
+      ['reconnecting (the voice helper did not start in time) in 12 s…', { phase: 'reconnecting', reason: 'start_timeout', retryInMs: 12_000 }],
+    ];
+    const moved: string[] = [];
+    for (const font of layoutFonts) {
+      await page.evaluate((f) => { document.documentElement.style.setProperty('--font', `'${f}', sans-serif`); }, font);
+      await helper.show({ status: 'starting', generation: 1, channel, retryable: false });
+      await expect(voice.locator('.voice-sub')).toHaveText(`joining #${channel}…`);
+      const first = await boxOf(leave, 'Leave voice while joining');
+      for (const [words, over] of statuses) {
+        await helper.show({ status: 'running', generation: 1, channel, retryable: false, helper: { ...ready, ...over } });
+        await expect(voice.locator('.voice-sub')).toHaveText(words === 'connecting' ? `joining #${channel}…` : words);
+        const now = await boxOf(leave, words);
+        for (const edge of ['x', 'y', 'width', 'height'] as const) {
+          if (Math.abs(now[edge] - first[edge]) > 0.5) moved.push(`${font}, ${words}: ${edge} by ${String(now[edge] - first[edge])} px`);
+        }
+      }
+    }
+    expect(moved, 'the statuses that move Leave voice').toEqual([]);
+  });
+}
+
+// The same in the browser's panel, drawn by the voice-bar fixture in place of
+// LiveKit: the channel's name at every length, for a channel on screen and for
+// another one, and every status between the join and the settled call.
+test.describe('P2846 the browser voice bar', () => {
+  let script: string;
+  test.beforeAll(async () => { script = await buildLayoutFixture('voice-bar-layout.tsx'); });
+
+  for (const font of layoutFonts) for (const [size, options] of phoneSizes.slice(0, 3)) {
+    test(`P2846 at ${size} no state or status moves a voice control (${font})`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: options.viewport });
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+      await useLayoutFont(page, world.appUrl, font);
+      await page.goto(world.appUrl);
+      await showView(page, 'Voice');
+      const { moved, seen } = await page.evaluate(async () => {
+        const show = window.showVoice;
+        if (show === undefined) throw new Error('no voice bar fixture');
+        const section = () => document.querySelector('section[aria-label="Voice"]');
+        // Where the controls start, and each of them. A state that brings or
+        // takes a button (Show video, Use microphone) is only held to the first.
+        const read = () => {
+          const row = section()?.querySelector('.voice-controls');
+          const start = row?.getBoundingClientRect();
+          if (row === null || row === undefined || start === undefined || start.width === 0) throw new Error('the controls are not drawn');
+          const buttons = Array.from(row.querySelectorAll('button'), (button) => {
+            const r = button.getBoundingClientRect();
+            return [r.left, r.top, r.width, r.height];
+          });
+          return { start: [start.left, start.top, start.width], buttons };
+        };
+        const moved: string[] = [];
+        const seen = new Set<string>();
+        type State = Parameters<typeof show>[0];
+        const compare = async (what: string, viewed: string, states: readonly State[]) => {
+          let first: ReturnType<typeof read> | undefined;
+          for (const state of states) {
+            show({ mode: 'ptt', channel: 'general', ...state }, viewed);
+            // React counts updates in one task without an end as a loop.
+            await new Promise((done) => { setTimeout(done, 0); });
+            const words = section()?.querySelector('.voice-state')?.textContent ?? '';
+            seen.add(words);
+            const now = read();
+            first ??= now;
+            const was = first;
+            const differ = (a: readonly number[], b: readonly number[]) => a.some((v, i) => Math.abs(v - (b[i] ?? 0)) > 0.5);
+            if (differ(now.start, was.start)) moved.push(`${what}, "${words}": the controls from ${was.start.join(', ')} to ${now.start.join(', ')}`);
+            else if (now.buttons.length === was.buttons.length && now.buttons.some((box, i) => differ(box, was.buttons[i] ?? []))) moved.push(`${what}, "${words}": a control among the others`);
+          }
+        };
+        const phases = [{ phase: 'connecting' }, { phase: 'connected' }, { phase: 'reconnecting' }] as const;
+        for (let length = 1; length <= 48; length++) {
+          const channel = 'a'.repeat(length);
+          for (const viewed of [channel, 'general']) await compare(`a name of ${String(length)}`, viewed, phases.map((phase) => ({ ...phase, channel })));
+        }
+        const quiet = { phase: 'connected' } as const;
+        await compare('push to talk', 'general', [
+          ...phases, { ...quiet, talking: true }, { ...quiet, talking: true, transmitting: true }, { ...quiet, muted: true }, { ...quiet, deafened: true },
+          { ...quiet, cameraTrack: 'captured' }, { ...quiet, cameraTrack: 'published' }, { ...quiet, cameraTrack: 'published', muted: true },
+        ]);
+        // The grant may turn out to be listen only.
+        await compare('listen only', 'general', [phases[0], ...phases.map((phase) => ({ ...phase, listenOnly: true }))]);
+        const watching = phases.map((phase) => ({ ...phase, watchOnly: true }));
+        await compare('watch only', 'general', [...watching, ...watching.map((state) => ({ ...state, listenOnly: true }))]);
+        // Beside one's own voice elsewhere, which may turn out to be gone.
+        await compare('watch only beside another voice', 'general', [
+          ...watching.map((state) => ({ ...state, viewer: true, listenOnly: state.phase !== 'connecting' })), ...watching,
+        ]);
+        return { moved, seen: [...seen] };
+      });
+      // The words that wrap were really drawn, or this proves nothing of them.
+      for (const words of ['Listen only. Watching beside your voice on another device.', 'Deafened (you hear no one, and you are muted).', 'Reconnecting · #general', 'Sending video']) {
+        expect(seen.some((said) => said.includes(words)), words).toBe(true);
+      }
+      expect(moved, 'the states that move a control').toEqual([]);
+      await expectFits(page, `the voice bar at ${size}`);
+    });
+  }
+});
 
 // The app's smallest window, 360 by 480 (#2846): the page scrolls there, and at
 // the end of its scroll the controls had too little room above or below them

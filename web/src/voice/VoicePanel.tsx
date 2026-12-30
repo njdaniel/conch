@@ -812,7 +812,9 @@ export function VoicePanel({
   };
 
   // The browser's talk-key warning (issue #2691), until dismissed: above the
-  // controls in the phone's strip, beside the state line elsewhere.
+  // controls in the phone's strip, under them in a narrow window's Voice view,
+  // where it would move them as it comes and goes (#2846), and beside the
+  // state line elsewhere.
   const focusWarning = browser && inVoice && talkLine && !talkFocusWarningDismissed ? (
     <p className="hint talk-focus-warning">
       <span>Focus this tab to use the talk key.</span>
@@ -836,7 +838,7 @@ export function VoicePanel({
           in voice is its rows under the channel, and here only how many
           (issue #3365). The browser's talk-key warning, until dismissed, sits
           beside the state line, or above the controls in the phone's strip
-          (issue #2691). The dock sits on the window's bottom edge, so a
+          (issue #2691), or under them in a narrow Voice view (#2846). The dock sits on the window's bottom edge, so a
           roster that grows, or a longer status, moves the strip's top and
           leaves the controls where they were. The phone's strip keeps its
           controls in one row (issue #1028). */}
@@ -861,7 +863,7 @@ export function VoicePanel({
                   {where}
                 </p>
                 {inList && inVoice && roster.length > 0 ? <p className="voice-count-line">{roster.length} in voice</p> : null}
-                {focusWarning}
+                {narrow ? null : focusWarning}
               </div>
               {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
@@ -949,6 +951,7 @@ export function VoicePanel({
             )}
           </div>
         </div>
+        {narrow && !strip ? focusWarning : null}
         {/* The compact strip announces the send state in a live region that
             stays mounted as a held press goes from waiting to sending. */}
         {strip && state.mode === 'ptt' && !listenOnly && !state.watchOnly ? (
