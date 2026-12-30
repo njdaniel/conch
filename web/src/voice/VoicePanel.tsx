@@ -84,7 +84,7 @@ import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import type { SetMuted, SetVolume } from './volumes';
-import { mutedForYou, PersonVolume, volumeWords } from './PersonVolume';
+import { mutedForYou, PersonVolume, volumeWords, VolumeList, type Other } from './PersonVolume';
 import { microphoneCaptured, transmitLabel, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -812,7 +812,9 @@ export function VoicePanel({
   };
 
   // The browser's talk-key warning (issue #2691), until dismissed: above the
-  // controls in the phone's strip, beside the state line elsewhere.
+  // controls in the phone's strip, under them in a narrow window's Voice view,
+  // where it would move them as it comes and goes (#2846), and beside the
+  // state line elsewhere.
   const focusWarning = browser && inVoice && talkLine && !talkFocusWarningDismissed ? (
     <p className="hint talk-focus-warning">
       <span>Focus this tab to use the talk key.</span>
@@ -836,7 +838,7 @@ export function VoicePanel({
           in voice is its rows under the channel, and here only how many
           (issue #3365). The browser's talk-key warning, until dismissed, sits
           beside the state line, or above the controls in the phone's strip
-          (issue #2691). The dock sits on the window's bottom edge, so a
+          (issue #2691), or under them in a narrow Voice view (#2846). The dock sits on the window's bottom edge, so a
           roster that grows, or a longer status, moves the strip's top and
           leaves the controls where they were. The phone's strip keeps its
           controls in one row (issue #1028). */}
@@ -861,7 +863,7 @@ export function VoicePanel({
                   {where}
                 </p>
                 {inList && inVoice && roster.length > 0 ? <p className="voice-count-line">{roster.length} in voice</p> : null}
-                {focusWarning}
+                {narrow ? null : focusWarning}
               </div>
               {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
@@ -949,6 +951,7 @@ export function VoicePanel({
             )}
           </div>
         </div>
+        {narrow && !strip ? focusWarning : null}
         {/* The compact strip announces the send state in a live region that
             stays mounted as a held press goes from waiting to sending. */}
         {strip && state.mode === 'ptt' && !listenOnly && !state.watchOnly ? (
@@ -1688,30 +1691,6 @@ function VolumeTag({ volume }: { readonly volume: number | undefined }) {
   return <Tag text={words} glyph={mutedForYou(volume) ? 'speakerOff' : 'speaker'} />;
 }
 
-// Someone else in the room joined, by name, and whether they share a screen.
-interface Other {
-  readonly principal: number;
-  readonly name: string;
-  readonly sharing: boolean;
-}
-
-// Volumes is a slider for each other person in the room, 0 to 100% in steps
-// of 5%, with Mute for me. They change only how loud this page plays them. A
-// channel list occupant row's menu holds the same (PersonVolume, issue #3365).
-function Volumes({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly Other[] }) {
-  const { state, setVolume, setMuted, volumesNote } = voice;
-  if (others.length === 0) return null;
-  return (
-    <fieldset className="voice-volumes">
-      <legend>Volume of each person</legend>
-      {others.map((o) => (
-        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={state.volumes.get(o.principal)} sharing={o.sharing} onVolume={setVolume} onMute={setMuted} />
-      ))}
-      {volumesNote === null ? null : <p className="hint">{volumesNote}</p>}
-    </fieldset>
-  );
-}
-
 // The tap that lets the browser play the channel. startAudio is called inside
 // the click itself: no await, timer or effect comes before it, or the browser
 // no longer counts it as the gesture.
@@ -2351,6 +2330,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
     // Whether the panel was anchored when last placed: null until it is first.
     let anchored: boolean | null = null;
     let phone = false;
+    let madeRoom = false;
     const place = () => {
       const r = section.getBoundingClientRect();
       const view = document.documentElement.clientHeight;
@@ -2381,6 +2361,19 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       // their toggle together. Use the sheet if the compact dock leaves less.
       const sheetThreshold = watchingShare && narrow ? Math.max(320, view * 0.4) : view * 0.4;
       const sheet = (opensBelow ? below : bottom) < sheetThreshold && (row === undefined || narrow);
+      // A short window's page can be scrolled so far that the desktop's row has
+      // too little room above it only for that (#2846). Opening the panel then
+      // brings the row down to the navigation, once, and measures again. The
+      // panel is anchored if that made room, and the controls stay in use.
+      if (sheet && narrow && row !== undefined && anchored === null && !madeRoom) {
+        madeRoom = true;
+        const down = navTop - row.bottom;
+        if (down > 0 && above + down >= sheetThreshold) {
+          window.scrollBy({ top: -down, behavior: 'instant' });
+          place();
+          return;
+        }
+      }
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.
@@ -2468,7 +2461,7 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed, d
       <MicrophoneChoice voice={voice} />
       <CameraOptions voice={voice} open={open} cameraAllowed={cameraAllowed} />
       <SpeakersChoice voice={voice} />
-      <Volumes voice={voice} others={others} />
+      <VolumeList others={others} volumes={state.volumes} note={voice.volumesNote} onVolume={voice.setVolume} onMute={voice.setMuted} />
       <fieldset className="voice-mode" disabled={state.listenOnly || state.watchOnly}>
         <legend>Microphone</legend>
         <label>

@@ -296,7 +296,11 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		// bytes are not kept.
 		return
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrUploadQuota):
 		writeUploadQuota(w)
 		return

@@ -521,6 +521,33 @@ describe('NativeVoicePanel', () => {
     expect(within(list).getByText('Ada')).toBeTruthy();
   });
 
+  // Issue #2846: the first presence that lists the viewer comes after the
+  // join. Until then the roster holds their place, unseen and unsaid, so that
+  // the controls under it do not move.
+  it('holds the viewer’s place in the roster from the join until presence lists them', async () => {
+    const fake = new Fake();
+    strip(fake);
+    const held = () => document.querySelectorAll('.voice-roster li.reserved').length;
+    await frame(presence());
+    expect(document.querySelector('.voice-who')).toBeNull();
+    fake.set({ status: 'starting', generation: 1, channel: 'general', retryable: false });
+    expect(held()).toBe(1);
+    expect(document.querySelector('.voice-who')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.queryByRole('list')).toBeNull();
+    fake.set(running());
+    expect(held()).toBe(1);
+    await frame(presence([2, '2026-01-01T00:00:00Z']));
+    expect(held()).toBe(1);
+    expect(within(screen.getByRole('list', { name: '1 in voice' })).getAllByRole('listitem')).toHaveLength(1);
+    await frame(presence([1, '2026-01-01T00:00:01Z'], [2, '2026-01-01T00:00:00Z']));
+    expect(held()).toBe(0);
+    expect(within(screen.getByRole('list', { name: '2 in voice' })).getAllByRole('listitem')).toHaveLength(2);
+    await frame(presence());
+    expect(held()).toBe(1);
+    fake.set(idle);
+    expect(document.querySelector('.voice-who')).toBeNull();
+  });
+
   // Issue #3365: beside the channel list the strip has no roster; the list's
   // rows for the room say who sends, who is muted and whose camera is on, and
   // offer no menu.
@@ -558,9 +585,10 @@ describe('NativeVoicePanel', () => {
       expect(roster()).toEqual(['nick', 'Ada']);
     });
 
-    // Issue #3575: the helper plays the voices, and this page sets none of them.
-    it('offers no Mute for me and no volume, which this page cannot set (#3576)', async () => {
-      strip(new Fake(running()), 'general', undefined, 'nick');
+    // An older helper plays everyone as they send. One that can do more is in
+    // NativeVolumes.test.tsx.
+    it('offers no Mute for me and no volume, which a helper before v6 cannot set (#3576)', async () => {
+      strip(new Fake(running({ version: 5 })), 'general', undefined, 'nick');
       await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
       fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       expect(screen.queryByRole('button', { name: /for you$/ })).toBeNull();
