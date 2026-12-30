@@ -609,6 +609,8 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/channels/{lobby}/temporary-rooms":                       {reauthNone, "a member makes a room: no grant beyond their own membership of it (issue #3234)"},
 	"PUT /v1/temporary-rooms/{id}":                                    {reauthNone, "a room's name, capacity and access are its owner's, as a channel manager's changes are (issues #3234, #3235)"},
 	"POST /v1/temporary-rooms/{id}/join":                              {reauthNone, "a member joins a room anyone may join (issue #3235)"},
+	"DELETE /v1/temporary-rooms/{id}":                                 {reauthNone, "ending a room takes away its own memberships and grants nothing; its owner may do it (issue #3236)"},
+	"GET /v1/temporary-rooms/{id}/messages":                           {reauthNonOwners, "a closed room's messages, read by who was not in it: the audit export's rule (issue #3236)"},
 	"PUT /v1/temporary-rooms/settings":                                {reauthAlways, "lets members start temporary rooms, or stops them (issue #3233)"},
 	"PUT /v1/translation/settings":                                    {reauthAlways, "turns chat translation on or off server-wide (issue #2836)"},
 	"POST /v2/channels/{channel}/translations":                        {reauthNone, "the caller's own translation request"},

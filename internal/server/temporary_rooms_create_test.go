@@ -476,9 +476,9 @@ func mustRoomID(t *testing.T, f *roomRouteFixture, name string) int64 {
 
 // TestTemporaryRoomMessages: message removal in a room by its owner and by a
 // holder of manage_channels in it, an author's own edit and delete, and who is
-// refused each. A closed room answers as any archived channel does: no edit,
-// and both ways of taking a message away, which only reduce what is there. The
-// versions of an edited message stay refused (issue #3232).
+// refused each. A closed room has no member, so all three find no channel in
+// it (issue #3236). The versions of an edited message stay refused (issue
+// #3232).
 func TestTemporaryRoomMessages(t *testing.T) {
 	const remove, edit, own = "remove", "edit", "own"
 	for _, tt := range []struct {
@@ -494,13 +494,13 @@ func TestTemporaryRoomMessages(t *testing.T) {
 		{name: "another member of the room", token: func(f *roomRouteFixture) string { return f.member2Tok }, act: remove, status: 403, code: "forbidden"},
 		{name: "its author, as a moderator", token: func(f *roomRouteFixture) string { return f.carolTok }, act: remove, status: 403, code: "forbidden"},
 		{name: "an operator who is not in the room", token: func(f *roomRouteFixture) string { return f.rootTok }, act: remove, status: 404, code: "channel_not_found"},
-		{name: "a closed room's owner", token: func(f *roomRouteFixture) string { return f.memberTok }, act: remove, closed: true, status: 204},
+		{name: "a closed room's owner", token: func(f *roomRouteFixture) string { return f.memberTok }, act: remove, closed: true, status: 404, code: "channel_not_found"},
 		{name: "its author edits it", token: func(f *roomRouteFixture) string { return f.carolTok }, act: edit, status: 200},
 		{name: "the room's owner edits it", token: func(f *roomRouteFixture) string { return f.memberTok }, act: edit, status: 404, code: "message_not_found"},
-		{name: "its author edits it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: edit, closed: true, status: 409, code: "channel_archived"},
+		{name: "its author edits it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: edit, closed: true, status: 404, code: "channel_not_found"},
 		{name: "its author deletes it", token: func(f *roomRouteFixture) string { return f.carolTok }, act: own, status: 204},
 		{name: "the room's owner deletes it as theirs", token: func(f *roomRouteFixture) string { return f.memberTok }, act: own, status: 403, code: "forbidden"},
-		{name: "its author deletes it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: own, closed: true, status: 204},
+		{name: "its author deletes it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: own, closed: true, status: 404, code: "channel_not_found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newRoomRouteFixture(t)
@@ -513,8 +513,8 @@ func TestTemporaryRoomMessages(t *testing.T) {
 			}
 			id := decodeBody[schema.PostMessageResponseV2](t, rec).Message.ID
 			if tt.closed {
-				if _, err := openTestDB(t, f.srv).Exec("UPDATE channels SET archived_at = 5 WHERE id = ?", room.ID); err != nil {
-					t.Fatal(err)
+				if rec := f.do(t, http.MethodDelete, putRoomPath(room.ID), f.memberTok, ""); rec.Code != http.StatusNoContent {
+					t.Fatalf("end = %d %s", rec.Code, rec.Body)
 				}
 			}
 			base := fmt.Sprintf("/v2/channels/den/messages/%d", id)

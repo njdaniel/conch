@@ -284,10 +284,12 @@ func TestAddToTemporaryRoom(t *testing.T) {
 		{name: "the owner adds to a full room", actor: owner, target: bob, setup: func(f *roomFixture, room Channel) {
 			f.exec("UPDATE channels SET capacity = 1 WHERE id = ?", room.ID)
 		}, want: isErr(ErrRoomFull)},
-		{name: "the owner adds to a closed room", actor: owner, target: bob, setup: func(f *roomFixture, room Channel) { f.close(room) }, want: isErr(ErrChannelArchived)},
+		// A closed room has no owner (issue #3236).
+		{name: "who owned a closed room adds to it", actor: owner, target: bob, setup: func(f *roomFixture, room Channel) { f.close(room) }, want: isErr(ErrManagerRefused)},
 
 		{name: "an operator adds a member", actor: operator, target: bob},
 		{name: "an operator adds themselves", actor: operator, target: operator},
+		{name: "an operator adds to a closed room", actor: operator, target: bob, setup: func(f *roomFixture, room Channel) { f.close(room) }, want: isErr(ErrChannelArchived)},
 		{name: "an operator adds an agent to an invite-only room", actor: operator, target: bot, access: invitedRoom, write: put},
 		{name: "an operator adds an agent to a member-visible room", actor: operator, target: bot, access: visibleRoom, want: room, write: put},
 		{name: "an operator adds an agent, by the write that takes members only", actor: operator, target: bot, want: isErr(ErrNotAddable), write: post},
