@@ -78,6 +78,9 @@
 //     revocations are; and a member's reset, a device link and the
 //     operator's sign-in, recent-auth proof and offline recovery hold
 //     against the races that matter.
+//   - Temporary rooms (issue #3234, temporaryrooms.go): a room's owner tries
+//     a manager's acts on their lobby, another lobby, a permanent channel and
+//     another room, and on the people above them in their own.
 //
 // The run says first which commit and conchd it tested.
 //
@@ -416,6 +419,14 @@ func run(h *harness) (summary, error) {
 		return sum, fmt.Errorf("preview as member: %w", err)
 	}
 	h.say("ok   preview as member: %d requests; with Conch-Preview-As an operator's five reads were alice's and bob's own bytes under group and personal (hiding off: the directory lists everyone and never the other's room, whose members are the ghost's 404; hiding on: the owner and herself), the other's id and name and room in none of them and nothing beyond what the operator can read; every other route of the table (sockets, ws-ticket, hook and the exempt routes) answered the same 403 preview_read_only with nothing written; owner protection, agents, guests and the restricted operator held; the audit names the administrator and never the target", vn)
+
+	// Temporary rooms (issue #3234, design 03 §6.5): what a room's owner is
+	// refused everywhere but in their room.
+	tn, err := w.temporaryRoomPhase()
+	if err != nil {
+		return sum, fmt.Errorf("temporary rooms: %w", err)
+	}
+	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; an invite-only room answered the lobby's manager and a stranger as one that never existed", tn)
 
 	// B's sockets have been open through all of it: a second control, and
 	// every frame since they opened is scanned again.

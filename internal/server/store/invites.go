@@ -531,7 +531,7 @@ func legacyLandingTx(ctx context.Context, tx execer, channelID, makerID int64) (
 	var manages bool
 	var visibility string
 	switch err := tx.QueryRowContext(ctx,
-		`SELECT m.manages, c.visibility FROM `+liveMembers+` m JOIN channels c ON c.id = m.channel_id
+		`SELECT `+managesSQL("m")+`, c.visibility FROM `+liveMembers+` m JOIN channels c ON c.id = m.channel_id
 		 WHERE m.channel_id = ? AND m.principal_id = ?`, channelID, makerID).Scan(&manages, &visibility); {
 	case errors.Is(err, sql.ErrNoRows):
 		return dropNotMember, nil

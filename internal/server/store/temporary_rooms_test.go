@@ -310,6 +310,8 @@ func TestChannelStateWriters(t *testing.T) {
 		"members.go createChannel":         1, // a new channel, never a lobby
 		"members.go CreateChannelV1":       1, // a new channel, never a lobby
 		"community.go migrateToCommunity":  1, // migration 40, before lobbies existed
+		// The new room itself, which is no lobby (issue #3234).
+		"temporary_rooms.go CreateTemporaryRoom": 1,
 	}
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {

@@ -31,27 +31,29 @@ type parityVerb struct {
 
 // communityRoutes maps each route of the model to the verb that asks it.
 var communityRoutes = map[string]parityVerb{
-	"GET /v1/directory/channels":               {"channels list", []string{"channels", "list"}},
-	"POST /v1/channels":                        {"channels create", []string{"channels", "create", "general"}},
-	"POST /v1/channels/{channel}/join":         {"channels join", []string{"channels", "join", "general"}},
-	"POST /v1/channels/{channel}/leave":        {"channels leave", []string{"channels", "leave", "general"}},
-	"PUT /v1/channels/{id}/settings":           {"admin channel settings", []string{"admin", "channel", "settings", "general", "--private"}},
-	"GET /v1/directory/members":                {"admin directory members", []string{"admin", "directory", "members"}},
-	"PUT /v1/principals/{id}/voice-permission": {"admin principal voice", []string{"admin", "principal", "voice", "9", "on"}},
-	"POST /v2/invites":                         {"admin invite create", []string{"admin", "invite", "create"}},
-	"GET /v2/invites":                          {"admin invite list", []string{"admin", "invite", "list"}},
-	"GET /v2/invites/{id}/joiners":             {"admin invite close|joiners", []string{"admin", "invite", "joiners", "9"}},
-	"DELETE /v1/invites/{id}":                  {"admin invite close|joiners", []string{"admin", "invite", "close", "9"}},
-	"POST /v2/invites/requests":                {"invites request", []string{"invites", "request"}},
-	"GET /v2/invites/requests":                 {"invites requests", []string{"invites", "requests"}},
-	"POST /v2/invites/requests/{id}/claim":     {"invites claim", []string{"invites", "claim", "9"}},
-	"GET /v1/join/settings":                    {"admin join status", []string{"admin", "join", "status"}},
-	"PUT /v1/join/settings":                    {"admin join set", []string{"admin", "join", "set", "--open-signup", "on"}},
-	"GET /v1/temporary-rooms/settings":         {"admin temporary-rooms settings", []string{"admin", "temporary-rooms", "settings"}},
-	"PUT /v1/temporary-rooms/settings":         {"admin temporary-rooms settings", []string{"admin", "temporary-rooms", "settings", "--enable"}},
-	"POST /v0/channels":                        {"admin channel create", []string{"admin", "channel", "create", "general"}},
-	"GET /v1/hooks":                            {"admin hook list", []string{"admin", "hook", "list"}},
-	"DELETE /v1/hooks/{id}":                    {"admin hook revoke", []string{"admin", "hook", "revoke", "9"}},
+	"GET /v1/directory/channels":                {"channels list", []string{"channels", "list"}},
+	"POST /v1/channels":                         {"channels create", []string{"channels", "create", "general"}},
+	"POST /v1/channels/{channel}/join":          {"channels join", []string{"channels", "join", "general"}},
+	"POST /v1/channels/{channel}/leave":         {"channels leave", []string{"channels", "leave", "general"}},
+	"PUT /v1/channels/{id}/settings":            {"admin channel settings", []string{"admin", "channel", "settings", "general", "--private"}},
+	"GET /v1/directory/members":                 {"admin directory members", []string{"admin", "directory", "members"}},
+	"PUT /v1/principals/{id}/voice-permission":  {"admin principal voice", []string{"admin", "principal", "voice", "9", "on"}},
+	"POST /v2/invites":                          {"admin invite create", []string{"admin", "invite", "create"}},
+	"GET /v2/invites":                           {"admin invite list", []string{"admin", "invite", "list"}},
+	"GET /v2/invites/{id}/joiners":              {"admin invite close|joiners", []string{"admin", "invite", "joiners", "9"}},
+	"DELETE /v1/invites/{id}":                   {"admin invite close|joiners", []string{"admin", "invite", "close", "9"}},
+	"POST /v2/invites/requests":                 {"invites request", []string{"invites", "request"}},
+	"GET /v2/invites/requests":                  {"invites requests", []string{"invites", "requests"}},
+	"POST /v2/invites/requests/{id}/claim":      {"invites claim", []string{"invites", "claim", "9"}},
+	"GET /v1/join/settings":                     {"admin join status", []string{"admin", "join", "status"}},
+	"PUT /v1/join/settings":                     {"admin join set", []string{"admin", "join", "set", "--open-signup", "on"}},
+	"GET /v1/temporary-rooms/settings":          {"admin temporary-rooms settings", []string{"admin", "temporary-rooms", "settings"}},
+	"PUT /v1/temporary-rooms/settings":          {"admin temporary-rooms settings", []string{"admin", "temporary-rooms", "settings", "--enable"}},
+	"POST /v1/channels/{lobby}/temporary-rooms": {"rooms create", []string{"rooms", "create", "general"}},
+	"PUT /v1/temporary-rooms/{id}":              {"rooms set", []string{"rooms", "set", "general", "--capacity", "4"}},
+	"POST /v0/channels":                         {"admin channel create", []string{"admin", "channel", "create", "general"}},
+	"GET /v1/hooks":                             {"admin hook list", []string{"admin", "hook", "list"}},
+	"DELETE /v1/hooks/{id}":                     {"admin hook revoke", []string{"admin", "hook", "revoke", "9"}},
 }
 
 // communityRouteFamilies selects, from the server's route table, the routes
@@ -64,7 +66,8 @@ var communityRouteFamilies = regexp.MustCompile(`^(POST /v1/channels|(GET|POST|P
 	`|/v1/principals/\{[a-z_]+\}/voice-permission` +
 	`|/v2/invites.*` +
 	`|/v1/join/settings` +
-	`|/v1/temporary-rooms/settings` +
+	`|/v1/temporary-rooms/(settings|\{[a-z_]+\})` +
+	`|/v1/channels/\{[a-z_]+\}/temporary-rooms` +
 	`|/v1/hooks(/\{[a-z_]+\})?` +
 	`))$`)
 

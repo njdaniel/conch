@@ -339,6 +339,13 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 			// they can still be decided, escalate and expire.
 			return err
 		}
+		// Nobody decides approvals in a temporary room (issue #3234). It is
+		// asked for every kind of approval: naming a room as the link-request
+		// or agent-scope channel is refused, and this refuses one that is in
+		// the stored setting all the same.
+		if err := refuseRoomApprovalChannelTx(ctx, tx, p.ChannelID); err != nil {
+			return err
+		}
 		// The admin door's payload is the door's alone (F1 of #1328's
 		// review): an approval carrying it without the door's request is
 		// refused here, whatever route asked.

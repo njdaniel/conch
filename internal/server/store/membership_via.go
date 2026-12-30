@@ -91,7 +91,7 @@ func ordinaryManagerTx(ctx context.Context, tx execer, channelID, principalID in
 		`SELECT EXISTS (SELECT 1 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 WHERE m.channel_id = ? AND m.principal_id = ?
-		   AND m.manages = 1 AND m.manages_ordinary = 1
+		   AND `+managesSQL("m")+` AND m.manages_ordinary = 1
 		   AND m.via IN ('invite', 'self_join', 'added')
 		   AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL AND NOT `+activeGuestSQL+`)`,
 		channelID, principalID).Scan(&ok)
