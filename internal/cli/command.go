@@ -1582,6 +1582,22 @@ func voiceName(name string) string {
 	return strconv.QuoteToASCII(name)
 }
 
+// presenceName is voiceName for a presence line, where a name must not be able
+// to pass for the kind=agent field. A quoted name keeps its spaces, so a script
+// that splits on spaces would see that text inside one as a field of its own.
+// Such a name, and only such a name, is quoted with its "=" written \x3d.
+func presenceName(name string) string {
+	const field, escaped = "kind=agent", `kind\x3dagent`
+	shown := voiceName(name)
+	if !strings.Contains(name, field) {
+		return shown
+	}
+	if shown == name {
+		shown = strconv.QuoteToASCII(name)
+	}
+	return strings.ReplaceAll(shown, field, escaped)
+}
+
 // writeVoicePresence prints the state of one presence document: one line per
 // participant, in principal id order within each room, or one line saying
 // nobody is connected. The first four fields are always the same. A room that
@@ -1591,12 +1607,15 @@ func voiceName(name string) string {
 // third field (quiet+camera, talking+camera) so the field count never moves.
 // A camera is only ever in the channel-wide room (ADR-015), so one a server
 // claims in a narrower room is not shown. A screen share is shown the same
-// way (+share, after +camera) and, there being several at once, adds trailing
+// way (+share, after +camera). An agent (agents[id], from conchd's member
+// record and never from a name or from LiveKit) adds kind=agent after the
+// first four fields and after net:<id>, before any share field; a person's
+// line has no such field. A share, there being several at once, adds trailing
 // key=value fields to that line alone: share_since=<RFC 3339 UTC>, then
 // quality=<resolution>@<fps> when the sharer declared one, then "sound" when
 // the share carries sound. A share, too, is only ever in the channel-wide
 // room.
-func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2, names map[int64]string) error {
+func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2, names map[int64]string, agents map[int64]bool) error {
 	lines := 0
 	for _, room := range doc.Rooms {
 		scope := ""
@@ -1614,12 +1633,16 @@ func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2,
 			if p.Camera && room.Audience == nil {
 				state += "+camera"
 			}
+			kind := ""
+			if agents[p.PrincipalID] {
+				kind = " kind=agent"
+			}
 			share := ""
 			if p.Sharing && room.Audience == nil {
 				state += "+share"
 				share = shareFields(p)
 			}
-			if _, err := fmt.Fprintf(w, "%d %s %s %s%s%s\n", p.PrincipalID, voiceName(names[p.PrincipalID]), state, p.JoinedAt.Time().Format(time.RFC3339), scope, share); err != nil {
+			if _, err := fmt.Fprintf(w, "%d %s %s %s%s%s%s\n", p.PrincipalID, presenceName(names[p.PrincipalID]), state, p.JoinedAt.Time().Format(time.RFC3339), scope, kind, share); err != nil {
 				return err
 			}
 			lines++
@@ -1687,16 +1710,67 @@ func runVoiceCameraStop(ctx context.Context, args []string, _, stderr io.Writer)
 	return nil
 }
 
-// voiceNames resolves principal ids to names with at most one request. The
-// API offers a member only whoami (its own name): the channel member list
-// carries ids alone and principal manifests are operator-or-self. Any failure
-// leaves the map empty, and every participant is then shown by id.
+// voiceNames resolves principal ids to names with at most one request: whoami,
+// so only the caller's own name is shown. Any failure leaves the map empty,
+// and every participant is then shown by id.
 func voiceNames(ctx context.Context, client *Client) map[int64]string {
 	who, err := client.WhoAmI(ctx)
 	if err != nil {
 		return nil
 	}
 	return map[int64]string{who.ID: who.Name}
+}
+
+// voiceKinds says which people in voice are agents, from conchd's member list
+// of the channel, matched by principal id. The list is read when someone is in
+// voice whom no earlier read covered, so an agent who joins during a watch is
+// marked, and presence changes among people already looked up ask nothing.
+type voiceKinds struct {
+	client  *Client
+	channel string
+	agents  map[int64]bool // by id, every member any read has returned
+	// unlisted holds the people in voice a read did not cover, because they
+	// have no member record or it failed. They are not asked about again until
+	// they leave voice and return; someone else's arrival reads the list anew.
+	unlisted map[int64]bool
+}
+
+// lookUp returns the agents among the members, after reading the list if doc
+// calls for it. A failed or refused read is not an error: nobody new is marked.
+func (k *voiceKinds) lookUp(ctx context.Context, doc schema.VoicePresenceV2) map[int64]bool {
+	present := map[int64]bool{}
+	read := false
+	for _, room := range doc.Rooms {
+		for _, p := range room.Participants {
+			present[p.PrincipalID] = true
+			if _, known := k.agents[p.PrincipalID]; !known && !k.unlisted[p.PrincipalID] {
+				read = true
+			}
+		}
+	}
+	for id := range k.unlisted {
+		if !present[id] {
+			delete(k.unlisted, id)
+		}
+	}
+	if !read {
+		return k.agents
+	}
+	if k.agents == nil {
+		k.agents, k.unlisted = map[int64]bool{}, map[int64]bool{}
+	}
+	if list, err := k.client.ListChannelMembers(ctx, k.channel); err == nil {
+		for _, m := range list.Members {
+			k.agents[m.PrincipalID] = m.Kind == schema.PrincipalAgent
+			delete(k.unlisted, m.PrincipalID)
+		}
+	}
+	for id := range present {
+		if _, known := k.agents[id]; !known {
+			k.unlisted[id] = true
+		}
+	}
+	return k.agents
 }
 
 func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -1740,7 +1814,8 @@ func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer
 	if len(doc.Rooms) > 0 && len(doc.Rooms[0].Participants) > 0 {
 		names = voiceNames(ctx, client)
 	}
-	return writeVoicePresence(stdout, channel, doc, names)
+	kinds := voiceKinds{client: client, channel: channel}
+	return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc))
 }
 
 // voiceFailure makes a client error safe to print on one line.
@@ -1755,6 +1830,7 @@ func voiceFailure(err error) error {
 // state and the watch carries on.
 func watchVoice(ctx context.Context, client *Client, channel string, stdout, stderr io.Writer) error {
 	names := voiceNames(ctx, client)
+	kinds := voiceKinds{client: client, channel: channel}
 	first := true
 	err := client.SubscribeVoicePresence(ctx, channel, func(doc schema.VoicePresenceV2) error {
 		if first && !doc.Configured {
@@ -1772,7 +1848,7 @@ func watchVoice(ctx context.Context, client *Client, channel string, stdout, std
 			_, err := fmt.Fprintln(stdout, errVoiceUnavailable.Error())
 			return err
 		}
-		return writeVoicePresence(stdout, channel, doc, names)
+		return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc))
 	})
 	if errors.Is(err, errVoiceNotConfigured) {
 		return errVoiceNotConfigured

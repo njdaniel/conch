@@ -58,6 +58,28 @@ func keptSignInFrom(t *testing.T, f *operatorFixture, client, name, password str
 	return done
 }
 
+// A code that is also the code of the next step is recorded by the server as
+// that later step, so the code after the fixture's next step is a replay and
+// the next sign-in is 401 (issue #2994). Random secrets meet this about once
+// in a million codes; a fixed secret and a clock set on such a step meet it
+// every time.
+func TestFixtureCodeSurvivesEqualNeighbourCodes(t *testing.T) {
+	const step = 70_709_268 // of rfcSecret
+	if totpCodeAt(rfcSecret, step) != totpCodeAt(rfcSecret, step+1) {
+		t.Fatalf("steps %d and %d no longer have the same code", step, step+1)
+	}
+	f := newOperatorFixture(t)
+	f.enrolOperator(t, f.root.ID)
+	sealed, err := f.srv.cfg.TOTPKey.sealTOTP(f.root.ID, rfcSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "UPDATE totp SET secret = ?, last_step = 0 WHERE principal_id = ?", sealed, f.root.ID)
+	f.advance(time.Unix(step*schema.TOTPPeriodSeconds, 0).Sub(f.srv.now()))
+	keptSignIn(t, f, rfcSecret)
+	keptSignIn(t, f, rfcSecret)
+}
+
 func TestKeptOperatorSignInOptIn(t *testing.T) {
 	for _, tt := range []struct {
 		name                    string

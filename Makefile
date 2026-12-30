@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned livekit-pins release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check release-check docs-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned livekit-pins release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-test-timeout release-check docs-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -37,7 +37,7 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned livekit-pins release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test docs-check rust-check release-check merge-queue-test web-check desktop-check
+check: fmt-check invisible-check actions-pinned livekit-pins release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-test-timeout go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test docs-check rust-check release-check merge-queue-test web-check desktop-check
 	$(MAKE) quarantine-check
 	@echo 'check: not run here: the Windows part of e2e/gameipc (its tests, go vet and the linter for windows/amd64). The CI job gameipc-windows checks it (issue #3407).'
 
@@ -109,6 +109,12 @@ ci-image-check:
 	./scripts/ci-image-workflow-check.sh
 	./scripts/ci-image-workflow-check.sh --self-test
 
+# Every workflow job's go test -timeout runs out before the job's own limit, so
+# a hanging test is named (issue #3636).
+go-test-timeout:
+	./scripts/go-test-timeout-check-test.sh
+	./scripts/go-test-timeout-check.sh
+
 # Real local Git remotes and mocked gh/model calls; no network or AI account.
 # ops/worktree-gc.sh (issue #2355) is tested the same way, with a stubbed gh.
 agent-claim-test:
@@ -122,13 +128,15 @@ agent-claim-test:
 # capability matrix here too (issue #2008), the same way. So is the CI apt
 # helper's retry logic, with stubs (issue #2342).
 # The required check's verdict table is tested here too (issue #2369).
-# The desktop .deb comparison-base test uses a stubbed gh too (issue #2392).
+# The desktop .deb comparison-base test uses a stubbed gh too (issue #2392),
+# and so does the test of when main reuses a pull request's run (issue #3571).
 # The mobile spike retry test feeds canned tool output (issue #2455).
 invisible-check:
 	./scripts/invisible-chars-test.sh
 	./scripts/invisible-chars.sh
 	./scripts/ci-docs-only-test.sh
 	./scripts/ci-deb-touched-test.sh
+	./scripts/ci-same-tree-test.sh
 	./scripts/ci-gate-verdict-test.sh
 	./scripts/ci-apt-test.sh
 	./scripts/ci-mobile-retry-test.sh

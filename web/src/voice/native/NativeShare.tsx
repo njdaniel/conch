@@ -525,6 +525,7 @@ export function NativeStreams({
               client={client}
               principal={stream.principal}
               name={name}
+              kind={people.get(stream.principal)?.kind ?? null}
               quality={qualityLabel(stream.quality)}
               audio={stream.sharingAudio}
               preview={previewing.has(stream.principal)}
@@ -542,6 +543,7 @@ export function NativeStreams({
             state={state}
             principal={stream.principal}
             name={name}
+            kind={people.get(stream.principal)?.kind ?? null}
             audio={stream.sharingAudio}
             volume={volumes.current.get(stream.principal) ?? 1}
             onVolumeChange={(volume) => {

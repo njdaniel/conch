@@ -194,9 +194,11 @@ The remaining clause, "nor the agent's sponsor", arrives with sponsors in B5. §
 
 ### 4.1 The setup choice (D1): phase B1
 
+**Updated 2026-12-28 (#3159, reported in #3473).** The defaults on a new, pending server let members create private channels. Open selects Community and turns that permission off.
+
 | Setup choice | Member column it applies | One-sentence description at setup |
 | --- | --- | --- |
-| **Open** (Nick's servers) | the **Group** preset, which equals today's defaults: members create public and private channels, make member links, see the member directory, and use voice, screen share and camera | "Anyone here can start channels and invite people. Good for trying Conch with friends who'll bring others." |
+| **Open** (Nick's servers) | the **Community** profile, with public channel creation, member links, the member directory, voice, screen share and camera. Private channel creation is off | "Anyone here can start channels and invite people. Good for trying Conch with friends who'll bring others." |
 | **Restricted** | the **Personal** preset: no channel creation, no member links, **no member directory**; voice, screen share and camera on | "Only you and your operators create channels and invite people. Members can still talk, share and join public channels. **Members won't see a list of everyone on the server**, only the people they share a channel with." |
 
 **Disclosing the hidden directory** (Q2, accepted 2026-12-07 on this condition). Restricted is the Personal preset, so it turns `see_member_directory` off for members. The choice must say so wherever it is offered, in the words above or the CLI's equivalent:
@@ -207,21 +209,21 @@ The remaining clause, "nor the agent's sponsor", arrives with sponsors in B5. §
 
 An owner who wants restricted with the directory on turns the one cell back on afterwards; no third preset is added in B1.
 
-- **It's a preset applied once**, as ADR-014 decision 5 already allows. The cells stay authoritative. Changing a cell later doesn't change the recorded choice, and the recorded choice never decides anything.
+- **It applies a profile once** and stores the profile label, as described in ADR-014's B6 amendment. The cells stay authoritative. Changing a cell later doesn't change the recorded choice, and the recorded choice never decides anything.
 - **Where it is offered:**
-  - The host CLI: `conchd bootstrap-operator --members open|restricted`, and the same flag on `conchd operator bootstrap`. On a terminal with no flag, it asks. With no terminal and no flag, it **leaves the choice `pending`** (which runs today's defaults, the open behaviour) and prints one line saying so; the owner is asked at first sign-in. This refines Q3 (accepted 2026-12-07) after the 2026-12-08 security review: a script must not answer for the owner. On a database whose choice is not `pending`, `--members` is refused and nothing is written.
+  - The host CLI: `conchd bootstrap-operator --members open|restricted`, and the same flag on `conchd operator bootstrap`. On a terminal with no flag, it asks. With no terminal and no flag, it **leaves the choice `pending`** (which runs the defaults) and prints one line saying so; the owner is asked at first sign-in. This refines Q3 (accepted 2026-12-07) after the 2026-12-08 security review: a script must not answer for the owner. On a database whose choice is not `pending`, `--members` is refused and nothing is written.
   - The web client: on the first owner sign-in, while the choice is pending, a card asks "What can members do?" with the two choices. The card writes through a REST route (below), so the browser has no capability the API lacks (rule 4).
   - The `conch` CLI: `conch admin permissions setup open|restricted`.
-- **Unanswered:** a server whose owner hasn't answered runs **open**, which is today's defaults, and keeps showing the card and the warning of §4.3. This follows D1 and D6 and ADR-014 decision 2 ("a permission … must default to the behaviour from before"). It reverses the first draft's "Private on the server side" (security review finding 6). Q1, accepted 2026-12-07.
+- **Unanswered:** a server whose owner hasn't answered runs the defaults, including private channel creation for members. It keeps showing the card and the warning of §4.3. See Q1 for the original B1 decision.
 - **Stored state:** one row, `setup_choice` (`pending | open | restricted | existing`), with `chosen_by` and `chosen_at`. **No authorization check reads it**, and a test pins this (§11, B1). It exists so that clients know whether to show the card, and so that the audit trail says how a server began.
 - **REST:** `PUT /v1/permissions/setup` with body `{"choice":"open"|"restricted","revision":N}`. It answers `PermissionsResponseV1`. After it, presets and cells change through `PUT /v1/permissions` as today. The rules, each from the 2026-12-08 security review:
-  - **Owner only, once, decided in the write transaction.** The handler opens one `BEGIN IMMEDIATE` write transaction and, inside it, re-reads the caller's owner mark and `setup_choice`. A caller who is not an owner now, or a choice that is no longer `pending`, is refused there (403, or 409 `setup_already_chosen`). The revision CAS alone can't serialize two calls, because `open` changes no cell on a default server and bumps nothing. The shared `putPermissionsTx` authorizes any `change_server_settings` holder and dispatched agents, so the setup route doesn't rely on its authorization; it calls it only after its own owner check, and refuses agents and the AI-admin door outright. `TestEveryAuthorityRouteReadsItsPermissionInTx` covers `accessPermission` routes only, so this route carries its own test.
-  - **Every configurable cell is written.** `putPermissionsTx` writes only changed cells, so applying a preset through it would leave unchanged cells reading defaults. The setup transaction writes an explicit `role_permissions` row for every configurable cell, both columns, with the preset's member values and the operator column's current values, so a later change of a default can't move a server that answered.
+  - **Owner only, once, decided in the write transaction.** The handler opens one `BEGIN IMMEDIATE` write transaction and, inside it, re-reads the caller's owner mark and `setup_choice`. A caller who is not an owner now, or a choice that is no longer `pending`, is refused there (403, or 409 `setup_already_chosen`). The shared `putPermissionsTx` authorizes any `change_server_settings` holder and dispatched agents, so the setup route doesn't rely on its authorization; it calls it only after its own owner check, and refuses agents and the AI-admin door outright. `TestEveryAuthorityRouteReadsItsPermissionInTx` covers `accessPermission` routes only, so this route carries its own test.
+  - **Every configurable cell is written.** `putPermissionsTx` writes only changed cells, so applying a preset through it would leave unchanged cells reading defaults. The setup transaction writes an explicit `role_permissions` row for every configurable cell, both columns, using the profile for member values and keeping the operator column's current values, so a later change of a default can't move a server that answered.
   - **Conflicts are handled.** Applying a preset can hit 409 `permissions_conflict` when a stored operator cell is off (for example `use_camera`, pinned off by migration 44 on a database with history but no principal) and the preset turns the member cell on. Restricted never turns a member cell on, so only open can; for open, the member cell is clamped to the operator cell, the answer lists the clamped cells, and `setup_chosen` records them.
   - **Recent authentication** applies to browser sessions only: the route is added to `recentAuthRoutes`, and as for every route in the class, a script credential passes (`operator_auth.go`, the S15 boundary). The owner check above applies to both.
   - **Under `--auth off`** the handler refuses a request with no caller, as `handlePutPermissions` does.
   - **The same post-write effects** as `PUT /v1/permissions` (`permissions.go`): the permissions-changed event, the directory and private-call re-snapshot, and voice, share and camera withdrawal. Restricted on a server with connected members and open member links suspends those links and refreshes those members' directory views through that path.
-  - **Audit:** `setup_chosen` always, with the cells turned off and any clamped; `permissions_changed` only when a cell changed (choosing open on a default server writes `setup_chosen` alone).
+  - **Audit:** the write records `setup_chosen` and `profile_chosen`. It also records `permissions_changed` when a cell or limit changes. Open on a default server records all three because it turns off private channel creation for members.
 
 ### 4.2 Existing servers are frozen (D1, D6): phase B1
 
@@ -237,7 +239,7 @@ It writes one audit row, `permissions_frozen`, listing the cells. It doesn't bum
 
 Alpha, under D6: its cells are written exactly as they are. Nothing is turned off, and no banner asks the owner to change anything.
 
-A new database (no history at migration time) gets `setup_choice = pending` and writes no cells. Its cells read the defaults, which is the open choice, until the owner answers.
+A new database (no history at migration time) gets `setup_choice = pending` and writes no cells. Its cells read the defaults until the owner answers. Members can create public and private channels.
 
 ### 4.3 The invite-only warning (I2, R1): phase B1
 
@@ -268,7 +270,7 @@ The fuller presets come after B1, under their own approval. They need an ADR-014
 | channels per member (lifetime) | 0 | 10 | 25 |
 | operator joining a private channel | confirm and notify | notify | notify |
 
-The open setup choice sits nearest to Community and restricted nearest to Private. B6 maps each existing server to the profile its cells equal, or to "custom", and changes nothing.
+The Open setup choice stores Community and Restricted stores Private. B6 maps each existing server to the profile its cells equal, or to "custom", and changes nothing.
 
 ## 5. Agents as first-class citizens (owner requirement, 2026-12-01)
 
@@ -386,7 +388,7 @@ The shipped subset rule (§3.6, `store/act_as_subset.go`) covers the manifest's 
 LiveKit tokens can't be revoked, and LiveKit's own refreshed tokens keep a connection's place for about ten minutes (table above), so evicting an agent alone doesn't stop it rejoining. B4 uses the control that does work, **room rotation** (#161), and the per-pass entitlement check:
 - **An agent holder becomes invalid when it may no longer be in voice.** The holder invariant (`rotateInvalid`, `voiceEnforceHolders` in `voice_presence.go`) gains an agent rule: an agent holder is invalid when its manifest no longer has `voice.join` and a voice grant on the channel, when its voice brake is on, when the member cell of `use_voice` is off, or when it is disabled or out of the channel. Manifest narrowing and the brake then **rotate the room**, as removing a member does today. This differs from a person, whose loss of voice rotates nothing (`voicePrincipalLostAccess`: "losing voice rotates no room"), and costs everyone in the room a reconnect; it is the price of a revocation that holds, and it applies only when an agent loses voice.
 - **Entitlement every pass.** `voiceEntitlement` today refuses every non-human (`voiceReasonNotHuman`). B4 changes it for agents to re-read on every pass: enabled; channel member; `voice.join` and a voice grant on this channel in the current manifest; `agentMediaHeld` for `use_voice`; and the issuer rule above. A failure evicts and triggers the holder check.
-- **No separate replay table.** The first draft's `agent_voice_ends` and its time comparison are dropped: within the ten-minute window rotation is what stops a rejoin, and after rotation an old token names a room that no longer exists. Nothing in B4 compares join times for authority.
+- **No separate replay table.** The first draft's `agent_voice_ends` and its time comparison are dropped: within the ten-minute window rotation is what stops a rejoin, and after rotation an old token names a room that no longer exists (except when somebody joins at the very moment of the deletion: [voice-late-join.md](../voice-late-join.md)). Nothing in B4 compares join times for authority.
 - **One clock.** Where B4 uses a join time at all (audit, B3's transfer order), it uses LiveKit's reported `JoinedAt` only, never conchd's clock mixed with it, and a zero `JoinedAt` is treated as unknown: it orders last and is never taken as "before" anything.
 - **One connection per identity.** LiveKit replaces an existing connection with the same identity (KA3).
 - **Issue is rate-limited and audited.** Session issues for an agent are limited per agent (B4 adds the limit if the general per-principal limiter doesn't already cover the route) and audited (`voice_session_issued`, with the acting agent and any issuer).
@@ -782,7 +784,7 @@ Separate, not a release gate
 2. An upgraded server with history records `existing`, shows no setup card, and has one `permissions_frozen` row listing the cells; its permissions revision is unchanged and no `permissions_changed` event is sent. This holds for a database with history but no principal.
 3. **The freeze values are literals.** The migration's snapshot table matches a fixture checked into the repository, and the migration code doesn't read `schema.Permissions()` or `Default()`.
 4. A database without history records `pending`, writes no cell rows, and runs today's defaults until the owner answers.
-5. `PUT /v1/permissions/setup` succeeds once, for a caller who is an owner when the write transaction re-reads it, and writes an explicit row for every configurable cell (the preset's member values; the operator column as it stood). It records `setup_chosen` with `chosen_by`, `chosen_at`, the cells it turned off and any it clamped, and `permissions_changed` only when a cell changed (choosing open on a default server writes `setup_chosen` alone). A second call, or a call after the choice was made by another, gets 409 `setup_already_chosen`; an operator, a member, an agent and the AI-admin door are refused; a stale revision gets the existing CAS conflict. A **browser session** without recent authentication is refused with `reauth_required`; a script credential is not in that class (as for every route in it). Under `--auth off`, a request with no caller is refused.
+5. `PUT /v1/permissions/setup` succeeds once, for a caller who is an owner when the write transaction re-reads it, and writes an explicit row for every configurable cell using the profile for member values and keeping the operator column as it stood. It records `setup_chosen` with `chosen_by`, `chosen_at`, the cells it turned off and any it clamped. It also records `profile_chosen` and, when a cell or limit changes, `permissions_changed`. A second call, or a call after the choice was made by another, gets 409 `setup_already_chosen`; an operator, a member, an agent and the AI-admin door are refused; a stale revision gets the existing CAS conflict. A **browser session** without recent authentication is refused with `reauth_required`; a script credential is not in that class (as for every route in it). Under `--auth off`, a request with no caller is refused.
 6. **No authorization check reads `setup_choice`.** Changing it in the store changes no `permittedTx` answer and no route's outcome.
 7. The setup route runs the post-write effects of `PUT /v1/permissions`: on a `pending` server with connected members and open member links, choosing restricted suspends those links, and refreshes the directory view and voice entitlements, as the permissions PUT does.
 8. Every place the choice is offered shows that restricted hides the member directory before the choice is made.
@@ -795,7 +797,7 @@ Separate, not a release gate
 - **Freeze, table-driven** (`store`): every role × permission × principal kind, before and after migrating a database from the previous schema. Cases: all defaults, custom cells, Personal applied, Group applied, a server from before migration 44 (camera off), a database containing an AI administrator and a guest, and a database with history but no principal.
 - **Literal snapshot:** the migration's table equals `pkg/schema/testdata/permissions-freeze-b1.json` (checked in by hand, not generated); a source test that the migration doesn't reference `schema.Permissions` or `Default`.
 - **Fresh database:** `pending`; no `role_permissions` rows; defaults answer.
-- **Setup route** (`server`, table-driven): owner succeeds once; second call 409; operator, member, agent and door refused; browser session without recent auth refused, script credential accepted; CAS conflict; every configurable cell has a row afterwards; open on a default server writes `setup_chosen` only; restricted writes both rows; `--auth off` with no caller refused.
+- **Setup route** (`server`, table-driven): owner succeeds once; second call 409; operator, member, agent and door refused; browser session without recent auth refused, script credential accepted; CAS conflict; every configurable cell has a row afterwards; Open on a default server turns off private channel creation for members and writes `setup_chosen`, `profile_chosen` and `permissions_changed`; `--auth off` with no caller refused.
 - **Setup races:** two concurrent calls (open and open; open and restricted) — exactly one succeeds and one gets 409; **the owner demoted between the route guard and the write** — refused inside the transaction, nothing written.
 - **Conflicts:** open on a database whose operator `use_camera` cell is stored off (history but no principal, migration 44): the member cell is clamped, the answer and `setup_chosen` list it, and no 409 reaches the owner.
 - **Post-write effects:** restricted on a `pending` server with a connected member and an open member link: the link is suspended (`invite_suspended`), the member's directory view narrows, and the events fire as for `PUT /v1/permissions`.
@@ -1014,7 +1016,7 @@ B2 ships in two PRs, approved separately: **B2a**, the registry, which may proce
 
 ## 12. Questions for Nick, and his answers
 
-Nick answered Q1–Q13 on 2026-12-07 (§12.1). The recommendation column is kept as it was put to him; the answer column is his.
+Nick answered Q1–Q13 on 2026-12-07 (§12.1). The recommendation column is kept as it was put to him; the answer column is his. Q1 and Q3 describe the original B1 choices. See §4.1 for how the pending defaults and Open differ after #3159.
 
 | # | Question | Recommendation | Answer (2026-12-07) |
 | --- | --- | --- | --- |
@@ -1072,7 +1074,7 @@ Each has a recommendation; none blocks B1 except as noted.
 - Finding 3, the runtime sponsor ceiling with pause as disable: B5, §5.3.
 - Finding 4, the requester as maker of a requested link: B2, §3.2, refined: the requester is the maker and the authority is re-checked against the approver.
 - Finding 5, agent grants without moderation: B5, §5.4.
-- Finding 6, Private as the server-side default and the joiner brake in every mode: **superseded by D1 and D2.** The unanswered default is open (Q1), and there's no joiner brake. The B1 warning and the restricted choice are the compensating controls.
+- Finding 6, Private as the server-side default and the joiner brake in every mode: **superseded by D1 and D2.** An unanswered server runs the defaults (§4.1), and there's no joiner brake. The B1 warning and the restricted choice are the compensating controls.
 - Finding 7, the gate on lifting brakes: **shipped** (#2307).
 - Finding 8, the dry-run rules: B7, §7.
 - Finding 9, explicit zero in limits: B6, §3.3.
@@ -1085,7 +1087,7 @@ Each has a recommendation; none blocks B1 except as noted.
 | --- | --- | --- | --- |
 | 1 | The sign-in page reads `accessExempt` `GET /v1/join`; "Who can invite" can't come from it | B1 | §4.3 ("Not on the sign-in page"), §7 item 1, B1 scope 3, criterion 10, tests |
 | 2 | Freeze from a literal snapshot, not `schema.Permissions()`/`Default()`; setup writes every cell; later default changes pin `pending` | B1 | §4.2, §4.1 REST, B1 criteria 3 and 5, tests |
-| 3 | Setup "owner only, once" re-read in one IMMEDIATE transaction; races; `open` writes `setup_chosen` only | B1 | §4.1 REST, B1 criterion 5, "Setup races" test |
+| 3 | Setup "owner only, once" re-read in one IMMEDIATE transaction; races | B1 | §4.1 REST, B1 criterion 5, "Setup races" test |
 | 4 | `pending` shows the visible warning; no-terminal bootstrap leaves `pending` | B1 | §4.1, §4.3, Q3 answer, B1 criteria 9 and 11 |
 | B1 adv. | post-write effects; `--members` on a non-pending DB; `permissions_conflict` and history-without-principal; recent auth for browser sessions only, `recentAuthRoutes`; `--auth off` | B1 | §4.1 REST, §4.2, B1 criteria 2, 5, 7, 11, tests |
 | 5 | Act-as into agent voice | B4 | §3.6, §5.2 "Act-as and agent voice", B4 tests |
