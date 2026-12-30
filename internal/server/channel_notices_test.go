@@ -403,7 +403,6 @@ func TestChannelNoticesNeverReachABot(t *testing.T) {
 	w.srv.botSweepInterval = 30 * time.Millisecond
 	base := wsTestServer(t, w.srv)
 	frames := w.botSocket(t, base)
-	time.Sleep(50 * time.Millisecond) // the socket is admitted
 
 	before := w.lastNoticeID(t)
 	scribe := w.newBot(t, "scribe")
@@ -415,7 +414,7 @@ func TestChannelNoticesNeverReachABot(t *testing.T) {
 	}
 	marker := w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "after the notice"})
 
-	got := collect(frames, 300*time.Millisecond)
+	got := collect(frames, 300*time.Millisecond, marker.ID)
 	if ids := frameIDs(got); len(ids) != 1 || ids[marker.ID] != 1 {
 		t.Errorf("bot frames %v, want only the message %d", ids, marker.ID)
 	}

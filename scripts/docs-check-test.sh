@@ -147,4 +147,30 @@ printf '## [Unreleased]\n\n## [0.1.0-alpha.31] - 2026-12-10\n' > "$tmp/candidate
 DOCS_CHECK_CHANGELOG="$tmp/candidate.md" reject "expected v0.1.0-alpha.31"
 contains "no current release claim for v0.1.0-alpha.31"
 pass
+
+# A hotfix release is alpha.N.M, and the short claims read all of it (#3377).
+# hotfix_readme <line>...: the base README moved to alpha.33.1, with these
+# lines as its only release claims.
+hotfix_readme() {
+    sed -e '/latest release is/d' -e 's/alpha\.30/alpha.33.1/g' \
+        "$fixtures/base/README.md" > "$repo/README.md"
+    printf '\n%s\n' "$@" >> "$repo/README.md"
+}
+printf '## [0.1.0-alpha.33.1] - 2026-12-25\n' > "$tmp/hotfix.md"
+export DOCS_CHECK_CHANGELOG="$tmp/hotfix.md"
+hotfix_readme '### Available in alpha.33.1'
+pass
+hotfix_readme 'See the [alpha.33.1 release notes](/releases).'
+pass
+hotfix_readme '### Available in alpha.33.1' 'See the [alpha.33 release notes](/releases).'
+reject "stale latest/current claim alpha.33;"
+[[ $out != *"no current release claim"* ]] || fail "alpha.33.1 not read as current: $out"
+# A second hotfix makes the first one stale. The release links move to it;
+# the claim stays.
+sed 's/alpha\.33\.1/alpha.33.2/' "$tmp/hotfix.md" > "$tmp/hotfix2.md"
+hotfix_readme '### Available in alpha.33.1'
+sed -i 's/alpha\.33\.1\([/`)]\)/alpha.33.2\1/g' "$repo/README.md"
+DOCS_CHECK_CHANGELOG="$tmp/hotfix2.md" reject "stale latest/current claim alpha.33.1;"
+unset DOCS_CHECK_CHANGELOG
+cp "$fixtures/base/README.md" "$repo/README.md"
 echo "docs-check-test: OK"
