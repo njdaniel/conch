@@ -254,6 +254,7 @@ export interface NativeVoice {
   join(request: { readonly channel: ChannelName; readonly muted?: boolean; readonly deafened?: boolean }): Promise<NativeVoiceOutcome>;
   leave(): Promise<NativeVoiceOutcome>;
   retry(): Promise<NativeVoiceOutcome>;
+  readonly rejoin?: (generation: number) => Promise<NativeVoiceOutcome>;
   setMute(muted: boolean): Promise<VoiceCommandResult>;
   setDeafen(deafened: boolean): Promise<VoiceCommandResult>;
   setDevices(devices: { readonly input?: string; readonly output?: string }): Promise<VoiceCommandResult>;

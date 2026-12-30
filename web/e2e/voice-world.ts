@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import type { BrowserLogEntry, LiveKitJoinEvent } from './console-lines';
-import { listIdentities, listTracks, noAnswer, roomCount, untilAnswered, type NoAnswer, type PublishedTrack } from './livekit-admin';
+import { allowSources, listIdentities, listTracks, noAnswer, roomCount, untilAnswered, type NoAnswer, type PublishedTrack } from './livekit-admin';
 import { tokensInSignal } from './signal-tokens';
 import { repoRoot, safePath, type World } from './world';
 
@@ -155,6 +155,10 @@ export interface VoiceWorld {
   // and sorted by sid: 'microphone' is MICROPHONE, 'screen' is SCREEN_SHARE and
   // SCREEN_SHARE_AUDIO. A room that ends between the calls counts as empty.
   tracks: (member: Pick<Member, 'id'>, kind: 'microphone' | 'screen') => Promise<PublishedTrack[] | NoAnswer>;
+  // Writes what one member may publish straight to LiveKit, as conchd does and
+  // without conchd knowing (issue #3565): the whole permission, by LiveKit's
+  // names of the sources. conchd's next camera or share claim writes its own.
+  allowSources: (member: Pick<Member, 'id'>, sources: readonly ('CAMERA' | 'MICROPHONE' | 'SCREEN_SHARE')[]) => Promise<void>;
   // How many rooms LiveKit lists; 0 once the last has closed.
   rooms: () => Promise<number | NoAnswer>;
   // Freezes the LiveKit container's processes (docker pause) and thaws them:
@@ -365,6 +369,7 @@ room:
       participants: () => untilAnswered(() => listIdentities(lk, key, secret)),
       tracks: (m, kind) =>
         untilAnswered(() => listTracks(lk, key, secret, `p${String(m.id)}`, (source) => (kind === 'microphone' ? source === 'MICROPHONE' : source.startsWith('SCREEN_SHARE')))),
+      allowSources: (m, sources) => allowSources(lk, key, secret, `p${String(m.id)}`, sources),
       rooms: () => untilAnswered(() => roomCount(lk, key, secret)),
       pauseLiveKit: () => {
         const r = docker(['pause', container]);

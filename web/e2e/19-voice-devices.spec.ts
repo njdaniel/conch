@@ -416,8 +416,8 @@ test.describe('choosing the microphone', () => {
       await slider.fill('0');
       await expect.poll(() => volumes(a.page), { timeout: 2_000 }).toEqual([0]);
       const bobRow = occupantRow(inVoiceList(a.page, vw.channel), vw.bob.name);
-      await expect(bobRow).toHaveAccessibleName(/, volume 0%$/);
-      await expect(bobRow.locator('.voice-person-volume')).toHaveText('0%');
+      await expect(bobRow).toHaveAccessibleName(/, muted by you$/);
+      await expect(bobRow.getByTitle('Muted by you')).toBeVisible();
       await expect.poll(() => volumes(b.page), { timeout: 15_000 }).toEqual([1]);
 
       // A change of speakers keeps it.
