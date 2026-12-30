@@ -13,7 +13,7 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch rooms …` (issue #3234) against a server that answers as conchd does:
+// `conch rooms …` (issues #3234 and #3236) against a server that answers as conchd does:
 // what each command sends, and what it prints.
 func TestRoomsCommands(t *testing.T) {
 	var asked []string
@@ -38,6 +38,13 @@ func TestRoomsCommands(t *testing.T) {
 		case "PUT /v1/temporary-rooms/7":
 			asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
 			answer = schema.ChannelSettingsResponseV1{Channel: room}
+		case "DELETE /v1/temporary-rooms/7", "DELETE /v1/temporary-rooms/12":
+			asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "GET /v1/temporary-rooms/12/messages":
+			asked = append(asked, r.Method+" "+r.URL.String()+" ")
+			answer = schema.ListMessagesResponseV2{Messages: []schema.MessageV2{{ID: 3, ChannelID: 12, AuthorID: 2, Body: "hello", CreatedAt: schema.NewTimestamp(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))}}, NextAfter: 3}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			answer = schema.Error{Code: "channel_not_found", Message: "channel not found"}
@@ -61,6 +68,12 @@ func TestRoomsCommands(t *testing.T) {
 			sent: `POST /v1/channels/lounge/temporary-rooms {"name":"den","access":"invite_only","capacity":8}`, want: created},
 		{name: "set both, flags before", args: []string{"set", "--name", "loft", "--capacity", "4", "den"}, sent: `PUT /v1/temporary-rooms/7 {"name":"loft","capacity":4}`, want: changed},
 		{name: "set the capacity", args: []string{"set", "den", "--capacity=4"}, sent: `PUT /v1/temporary-rooms/7 {"capacity":4}`, want: changed},
+		{name: "end by name", args: []string{"end", "den"}, sent: `DELETE /v1/temporary-rooms/7 `, want: "ended room den\n"},
+		{name: "end by id", args: []string{"end", "12"}, sent: `DELETE /v1/temporary-rooms/12 `, want: "ended room 12\n"},
+		{name: "end a room not in the list", args: []string{"end", "attic"}, line: "is ended by its id"},
+		{name: "end an id that is none", args: []string{"end", "99"}, line: "no such temporary room"},
+		{name: "read a closed room", args: []string{"messages", "12", "--after", "2", "--limit", "1"}, sent: `GET /v1/temporary-rooms/12/messages?after=2&limit=1 `, want: "2026-12-01T10:00:00Z 2 hello\n"},
+		{name: "read a room that is none", args: []string{"messages", "99"}, line: "name a closed one by its id"},
 		{name: "a room not in the list", args: []string{"set", "attic", "--capacity", "4"}, line: "no such temporary room, or you are not in it"},
 		{name: "no such lobby", args: []string{"create", "nowhere"}, line: "a temporary room starts from a lobby you are in"},
 	} {
@@ -104,6 +117,10 @@ func TestRoomsUsage(t *testing.T) {
 		{"an empty name", []string{"set", "den", "--name", ""}, "--name is empty"},
 		{"a capacity in words", []string{"create", "a", "--capacity", "ten"}, "--capacity must be a whole number"},
 		{"a capacity of none", []string{"create", "a", "--capacity", "0"}, "capacity"},
+		{"no room to end", []string{"end"}, "expected <room or id>"},
+		{"no room to read", []string{"messages"}, "expected <room id>"},
+		{"a closed room by name", []string{"messages", "den"}, "must be a number"},
+		{"too many messages", []string{"messages", "7", "--limit", "101"}, "--limit from 1 to 100"},
 		{"invite-only is no change", []string{"set", "den", "--invite-only"}, "invite-only"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,6 +150,8 @@ func TestRoomsAgainstConchd(t *testing.T) {
 		line string
 	}{
 		{"create", []string{"rooms", "create", "hall"}, schema.ErrorCodeTemporaryRoomsOff, "its version cannot make them yet"},
+		{"end a channel that is no room", []string{"rooms", "end", "hall"}, "channel_not_found", "no such temporary room"},
+		{"read a channel that is no room", []string{"rooms", "messages", "1"}, "channel_not_found", "no such temporary room"},
 		{"set a channel that is no room", []string{"rooms", "set", "hall", "--capacity", "4"}, "channel_not_found", "no such temporary room"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

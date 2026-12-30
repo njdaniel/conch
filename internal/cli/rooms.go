@@ -12,10 +12,12 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch rooms create|set` (Permissions V2 B3e, issue #3234): starting a
+// `conch rooms create|set|end|messages` (Permissions V2 B3, issues #3234 and
+// #3236): starting a
 // temporary voice room from a lobby, and its owner's changes to its name and
 // capacity, over POST /v1/channels/{lobby}/temporary-rooms and PUT
-// /v1/temporary-rooms/{id}. The server decides who may; a refusal is printed in
+// /v1/temporary-rooms/{id}; ending it, over DELETE of the same; and reading a
+// closed one, over GET /v1/temporary-rooms/{id}/messages. The server decides who may; a refusal is printed in
 // this file's words, by its code (refusal.go).
 
 // roomQuota is the line for every limit a room can meet: the code does not say
@@ -38,11 +40,25 @@ var roomRefusals = map[string]refusalLines{
 		schema.ErrorCodeTemporaryRoomQuota:      roomQuota,
 		schema.ErrorCodeTemporaryRoomNotAllowed: "a temporary room cannot be changed that way",
 	},
+	"end": {
+		"forbidden":         "only the room's owner, a manager of its lobby, or an operator holding manage_channels, may end it",
+		"channel_not_found": "no such temporary room, or you may not see it; one that is not in your channel list is ended by its id",
+	},
+	"messages": {
+		"forbidden":                             closedRoomReaders,
+		schema.ErrorCodePermissionDenied:        closedRoomReaders,
+		"channel_not_found":                     "no such temporary room; name a closed one by its id, which the audit log gives as channel:<id>",
+		schema.ErrorCodeTemporaryRoomNotAllowed: "the room is still open; its messages are read this way once it has closed",
+	},
 }
 
+const closedRoomReaders = "only an operator holding manage_channels or read_audit_log may read a closed room"
+
 var roomsUsage = map[string]string{
-	"create": "conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>",
-	"set":    "conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>",
+	"create":   "conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>",
+	"set":      "conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>",
+	"end":      "conch rooms end [--server <url>] <room or id>",
+	"messages": "conch rooms messages [--server <url>] [--json] [--after <id>] [--limit <n>] <room id>",
 }
 
 // CreateTemporaryRoom starts a temporary room from a lobby the caller is in
@@ -64,8 +80,28 @@ func (c *Client) PutTemporaryRoom(ctx context.Context, id int64, request schema.
 	return result, nil
 }
 
+// EndTemporaryRoom closes a temporary room (DELETE /v1/temporary-rooms/{id}).
+func (c *Client) EndTemporaryRoom(ctx context.Context, id int64) error {
+	return c.roundTrip(ctx, "end temporary room", http.MethodDelete, c.resolve("v1", "temporary-rooms", strconv.FormatInt(id, 10)), nil, nil)
+}
+
+// ClosedRoomMessages returns one page of the messages of a closed temporary
+// room, ascending by id from after (GET /v1/temporary-rooms/{id}/messages).
+func (c *Client) ClosedRoomMessages(ctx context.Context, id, after int64, limit int) (schema.ListMessagesResponseV2, error) {
+	endpoint := c.resolve("v1", "temporary-rooms", strconv.FormatInt(id, 10), "messages")
+	query := endpoint.Query()
+	query.Set("after", strconv.FormatInt(after, 10))
+	query.Set("limit", strconv.Itoa(limit))
+	endpoint.RawQuery = query.Encode()
+	result := messagesV2Doc{rows: pageRows(limit, maxMessagePage)}
+	if err := c.roundTrip(ctx, "read closed room", http.MethodGet, endpoint, nil, &result); err != nil {
+		return schema.ListMessagesResponseV2{}, err
+	}
+	return result.ListMessagesResponseV2, nil
+}
+
 func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	const verbs = "create, set"
+	const verbs = "create, set, end, messages"
 	if len(args) == 0 {
 		return fmt.Errorf("cli: rooms requires a subcommand (%s)", verbs)
 	}
@@ -73,6 +109,12 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	lines, ok := roomRefusals[verb]
 	if !ok {
 		return fmt.Errorf("cli: unknown rooms subcommand %q (want %s)", verb, verbs)
+	}
+	switch verb {
+	case "end":
+		return runRoomsEnd(ctx, args[1:], stdout, stderr)
+	case "messages":
+		return runRoomsMessages(ctx, args[1:], stdout, stderr)
 	}
 	fs := newFlagSet("rooms "+verb, stderr)
 	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
@@ -83,19 +125,9 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if verb == "create" {
 		inviteOnly = fs.Bool("invite-only", false, "only people who are added may join, and nobody else sees the room (the lobby's template decides when left out)")
 	}
-	// Flags may follow the positional.
-	var pos []string
-	for rest := args[1:]; ; {
-		if err := fs.Parse(rest); err != nil {
-			return fmt.Errorf("cli: rooms %s: %w", verb, err)
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		pos, rest = append(pos, fs.Arg(0)), fs.Args()[1:]
-	}
-	if len(pos) != 1 || pos[0] == "" {
-		return fmt.Errorf("cli: rooms %s: expected <%s> (usage: %s)", verb, map[string]string{"create": "lobby", "set": "room"}[verb], roomsUsage[verb])
+	target, err := roomArg(fs, verb, args[1:], map[string]string{"create": "lobby", "set": "room"}[verb])
+	if err != nil {
+		return err
 	}
 	named := false
 	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "name" })
@@ -132,7 +164,7 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	out := channelsOutput{stdout: stdout, asJSON: *asJSON}
 	if verb == "create" {
-		resp, err := client.CreateTemporaryRoom(ctx, pos[0], create)
+		resp, err := client.CreateTemporaryRoom(ctx, target, create)
 		if err != nil {
 			return refused(err, lines)
 		}
@@ -141,7 +173,7 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		}
 		return out.say("started %s\n", roomLine(resp.Channel))
 	}
-	id, err := roomID(ctx, client, pos[0], lines)
+	id, err := roomID(ctx, client, target, lines)
 	if err != nil {
 		return err
 	}
@@ -153,6 +185,97 @@ func runRooms(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return out.json(resp)
 	}
 	return out.say("%s\n", roomLine(resp.Channel))
+}
+
+// roomArg parses args, whose flags may follow the one argument, called what,
+// and returns that argument.
+func roomArg(fs *flag.FlagSet, verb string, args []string, what string) (string, error) {
+	var pos []string
+	for rest := args; ; {
+		if err := fs.Parse(rest); err != nil {
+			return "", fmt.Errorf("cli: rooms %s: %w", verb, err)
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos, rest = append(pos, fs.Arg(0)), fs.Args()[1:]
+	}
+	if len(pos) != 1 || pos[0] == "" {
+		return "", fmt.Errorf("cli: rooms %s: expected <%s> (usage: %s)", verb, what, roomsUsage[verb])
+	}
+	return pos[0], nil
+}
+
+// runRoomsEnd is `conch rooms end`. A room is named as in the channel list or,
+// for a lobby's manager who does not see it there, by its id.
+func runRoomsEnd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("rooms end", stderr)
+	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
+	target, err := roomArg(fs, "end", args, "room or id")
+	if err != nil {
+		return err
+	}
+	client, _, err := NewAuthClient(*server)
+	if err != nil {
+		return err
+	}
+	lines := roomRefusals["end"]
+	id, err := roomID(ctx, client, target, lines)
+	if err != nil {
+		n, perr := strconv.ParseInt(target, 10, 64)
+		var missing *refusalError
+		if perr != nil || n <= 0 || !errors.As(err, &missing) || missing.line != lines["channel_not_found"] {
+			return err
+		}
+		id = n
+	}
+	if err := client.EndTemporaryRoom(ctx, id); err != nil {
+		return refused(err, lines)
+	}
+	_, err = fmt.Fprintf(stdout, "ended room %s\n", safeLine(target))
+	return err
+}
+
+// runRoomsMessages is `conch rooms messages`: one page of a closed room, in the
+// format tail prints, for a moderator. Each run is one read in the audit log.
+// A closed room is in no channel list, so it is named by its id.
+func runRoomsMessages(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("rooms messages", stderr)
+	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
+	asJSON := fs.Bool("json", false, "print the server's response document")
+	after := fs.Int64("after", 0, "start after this message id")
+	limit := fs.Int("limit", maxMessagePage, "how many messages, 1 to 100")
+	target, err := roomArg(fs, "messages", args, "room id")
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(target, 10, 64)
+	if err != nil || id <= 0 {
+		return errors.New("cli: rooms messages: <room id> must be a number; the audit log names a closed room as channel:<id>")
+	}
+	if *after < 0 || *limit < 1 || *limit > maxMessagePage {
+		return fmt.Errorf("cli: rooms messages: --after must be a message id and --limit from 1 to %d", maxMessagePage)
+	}
+	client, _, err := NewAuthClient(*server)
+	if err != nil {
+		return err
+	}
+	page, err := client.ClosedRoomMessages(ctx, id, *after, *limit)
+	if err != nil {
+		return refused(err, roomRefusals["messages"])
+	}
+	if *asJSON {
+		return channelsOutput{stdout: stdout, asJSON: true}.json(page)
+	}
+	for _, message := range page.Messages {
+		if _, err := fmt.Fprintln(stdout, messageLine(message, nil)); err != nil {
+			return err
+		}
+	}
+	if page.NextAfter > 0 {
+		_, err = fmt.Fprintf(stderr, "more: --after %d\n", page.NextAfter)
+	}
+	return err
 }
 
 // roomLine is a room as the commands say it: "room <name> (id <id>): <access>,

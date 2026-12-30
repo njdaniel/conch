@@ -221,6 +221,12 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "rooms set", ownWords: true, args: func(u, _ string) []string {
 			return []string{"rooms", "set", "--server", u, "--capacity", "4", "general"}
 		}},
+		{key: "rooms end", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "end", "--server", u, "general"}
+		}},
+		{key: "rooms messages", ownWords: true, args: func(u, _ string) []string {
+			return []string{"rooms", "messages", "--server", u, "1"}
+		}},
 		{key: "admin temporary-rooms settings", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
 			return []string{"admin", "temporary-rooms", "settings", "--server", u}
 		}},
@@ -762,6 +768,10 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 				OpenSignupTurnedOff: true, Warnings: []schema.PermissionsWarning{schema.PermissionsWarning(hostile)}})
 		case "POST /v1/channels/general/temporary-rooms":
 			write(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile), Capacity: 4}})
+		case "DELETE /v1/temporary-rooms/1":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /v1/temporary-rooms/1/messages":
+			write(w, http.StatusOK, schema.ListMessagesResponseV2{Messages: []schema.MessageV2{{ID: 1, ChannelID: 1, AuthorID: 1, Body: hostile, CreatedAt: ts}}})
 		case "PUT /v1/temporary-rooms/1":
 			write(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Capacity: 4}})
 		case "GET /v1/temporary-rooms/settings", "PUT /v1/temporary-rooms/settings":
