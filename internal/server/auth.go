@@ -592,6 +592,20 @@ func (s *Server) guard(rt route) http.Handler {
 					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 					return
 				}
+				// A manager of the lobby a temporary room was made from is
+				// let through on the one route whose room policy says so
+				// (03-design.md §6.7), in the room or not; the store decides
+				// it again.
+				if rt.roomPolicy.lobbyManagers {
+					lobby, ok := s.managesRoomLobby(w, r, channel, caller)
+					if !ok {
+						return
+					}
+					if lobby {
+						handler.ServeHTTP(w, r)
+						return
+					}
+				}
 				if !member {
 					writeChannelNotFound(w)
 					return

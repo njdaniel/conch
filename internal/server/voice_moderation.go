@@ -20,7 +20,10 @@ import (
 // the uniform 404 for a channel the caller may not administer, before the
 // target is read. The target is an identity, never looked up: an unknown id,
 // an agent and a person who is not in voice all answer 204, so the response
-// reveals only the caller's standing. Membership, credentials, the voice grant
+// reveals only the caller's standing. In a temporary room (issue #3234) a
+// manager of the room's lobby passes too, and the room's owner, or such a
+// manager, is refused a member who holds manage_channels or is an owner (403).
+// Membership, credentials, the voice grant
 // and history are not touched; no room is rotated.
 
 // handleVoiceParticipantRemove serves the route above.
@@ -46,7 +49,7 @@ func (s *Server) handleVoiceParticipantRemove(w http.ResponseWriter, r *http.Req
 	}
 	// The standing is read again before anything is done: a grant revoked
 	// after the guard is met here (design §3.1, §4.1).
-	if err := s.store.CheckChannelModerator(ctx, channel.ID, callerID); s.writeMemberError(w, r, err) {
+	if err := s.store.CheckVoiceModerator(ctx, channel.ID, callerID, targetID); s.writeMemberError(w, r, err) {
 		return
 	}
 	kickErr := s.voiceParticipantKick(ctx, channel.ID, targetID)
