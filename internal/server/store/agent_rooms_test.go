@@ -22,6 +22,8 @@ type agentRoomFixture struct {
 	bot  Principal
 	den  Channel
 	cred int64
+	// caps is what grant gives beside voice.join and the channel.
+	caps []schema.Capability
 }
 
 var bothVoice = []schema.ChannelPermission{schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk}
@@ -41,7 +43,9 @@ func newAgentRoomFixture(t *testing.T) *agentRoomFixture {
 // grant gives the agent voice.join and perms on one channel, and nothing else.
 func (f *agentRoomFixture) grant(channelID int64, perms ...schema.ChannelPermission) {
 	f.t.Helper()
-	if _, _, err := f.s.PutAgentManifest(f.ctx, "system", f.bot.ID, withVoiceJoin(voiceReq(channelID, perms...))); err != nil {
+	req := withVoiceJoin(voiceReq(channelID, perms...))
+	req.Capabilities = append(req.Capabilities, f.caps...)
+	if _, _, err := f.s.PutAgentManifest(f.ctx, "system", f.bot.ID, req); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -371,6 +375,99 @@ func TestAgentHoldersInARoom(t *testing.T) {
 				t.Errorf("invalid = %+v, want none", got)
 			case tt.want != "" && (len(got) != 1 || got[0].Room.ID != room.ID || got[0].Reason != tt.want):
 				t.Errorf("invalid = %+v, want the den's, %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestChannelDirectoryForAgentRooms: the channel directory lists a temporary
+// room to an agent that is in it or could join it, and to no other. What the
+// join answers is asked of the join itself, so the two cannot drift apart: only
+// a full room is listed and refused. Without a credential for voice, which is a
+// server that lets no agent into it, only the rooms the agent is in are listed.
+func TestChannelDirectoryForAgentRooms(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		setup  func(f *agentRoomFixture)
+		listed bool // the den is
+		in     bool // the agent is in it
+	}{
+		{name: "it could join", listed: true},
+		{name: "a full room", listed: true, setup: func(f *agentRoomFixture) { f.exec("UPDATE channels SET capacity = 1 WHERE id = ?", f.den.ID) }},
+		{name: "it is in the room", listed: true, in: true, setup: func(f *agentRoomFixture) { f.must(f.join()) }},
+		{name: "in the room, its voice lost since", listed: true, in: true, setup: func(f *agentRoomFixture) {
+			f.must(f.join())
+			f.grant(f.lobby.ID)
+		}},
+		{name: "in the room, invite-only since", listed: true, in: true, setup: func(f *agentRoomFixture) {
+			f.must(f.join())
+			f.mustAccess(f.den, invitedRoom)
+		}},
+		{name: "not in the lobby", setup: func(f *agentRoomFixture) {
+			f.must(f.s.RemoveChannelMember(f.ctx, "system", f.lobby.ID, f.bot.ID))
+		}},
+		{name: "no grant on the lobby", setup: func(f *agentRoomFixture) { f.grant(f.lobby.ID) }},
+		{name: "a grant on another channel", setup: func(f *agentRoomFixture) { f.grant(f.general.ID, bothVoice...) }},
+		{name: "a grant on the room itself", setup: (*agentRoomFixture).grantOnRoom},
+		{name: "a maker who is not in the lobby", setup: func(f *agentRoomFixture) { f.cred = f.credBy(f.person("dee")) }},
+		{name: "somebody unknown behind it", setup: func(f *agentRoomFixture) {
+			f.exec("UPDATE credentials SET made_with = NULL WHERE id = ?", f.cred)
+		}},
+		{name: "banned from the lobby", setup: func(f *agentRoomFixture) { f.ban(f.lobby.ID, f.bot.ID) }},
+		{name: "banned from the room", setup: func(f *agentRoomFixture) { f.ban(f.den.ID, f.bot.ID) }},
+		{name: "its switch off", setup: func(f *agentRoomFixture) {
+			f.must(f.s.SetVoiceAllowed(f.ctx, "system", 0, f.bot.ID, false))
+		}},
+		{name: "an invite-only room", setup: func(f *agentRoomFixture) { f.mustAccess(f.den, invitedRoom) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			f.caps = []schema.Capability{schema.CapabilityChannelsJoinPublic}
+			f.grant(f.lobby.ID, bothVoice...)
+			if tt.setup != nil {
+				tt.setup(f)
+			}
+			// The den is the last channel there is, so an answer without it ends
+			// at a room left out.
+			people, err := f.s.ChannelDirectory(f.ctx, f.mgr.ID, false)
+			f.must(people, err)
+			for _, voice := range []bool{true, false} {
+				var cred int64
+				if voice {
+					cred = f.cred
+				}
+				got, err := f.s.ChannelDirectoryForAgent(f.ctx, f.bot.ID, cred)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var others int
+				var den *ChannelListing
+				for i, l := range got {
+					if l.ID == f.den.ID {
+						den = &got[i]
+					} else {
+						others++
+					}
+				}
+				if want := tt.listed && (voice || tt.in); (den != nil) != want {
+					t.Errorf("agents let into voice %v: the den listed %v, want %v", voice, den != nil, want)
+				}
+				if den != nil && den.Joined != tt.in {
+					t.Errorf("joined = %v, want %v", den.Joined, tt.in)
+				}
+				var public int
+				for _, l := range people {
+					if !l.Temporary {
+						public++
+					}
+				}
+				if others != public {
+					t.Errorf("%d other channels listed, want every one a member is, %d", others, public)
+				}
+			}
+			_, err = f.join()
+			if admitted := err == nil || errors.Is(err, ErrRoomFull); !tt.in && admitted != tt.listed {
+				t.Errorf("listed %v, and its join answers %v", tt.listed, err)
 			}
 		})
 	}

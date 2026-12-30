@@ -267,46 +267,66 @@ func agentVoiceManifestTx(ctx context.Context, tx execer, agentID int64) (schema
 // what members hold and the agent's switch, then the makers: a cell switched
 // off for everybody is what happened, also to whoever made the credential.
 func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, credID int64) (AgentVoice, error) {
-	return agentVoiceRuledTx(ctx, tx, agentID, credID, func(m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
+	rule, err := agentVoiceRuleTx(ctx, tx, agentID, credID)
+	if err != nil {
+		return AgentVoice{}, err
+	}
+	return rule(func(m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
 		return agentVoiceInTx(ctx, tx, agentID, channelID, m, makers)
 	})
 }
 
-// agentRoomRulingTx is agentVoiceRulingTx for temporary room room as if
-// agentID were in it already: whether it may join (JoinTemporaryRoomAsAgent).
-func agentRoomRulingTx(ctx context.Context, tx execer, agentID int64, room Channel, credID int64) (AgentVoice, error) {
-	return agentVoiceRuledTx(ctx, tx, agentID, credID, func(m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
-		return agentVoiceFromLobbyTx(ctx, tx, agentID, room.ID, room.LobbyID, m, makers)
-	})
+// agentRoomRulingTx is agentVoiceRulingTx for temporary rooms, each as if
+// agentID were in it already: whether it may join (agentRoomEntryTx). What does
+// not depend on the room is read once, here, and the answer is good inside tx
+// only.
+func agentRoomRulingTx(ctx context.Context, tx execer, agentID, credID int64) (func(room Channel) (AgentVoice, error), error) {
+	rule, err := agentVoiceRuleTx(ctx, tx, agentID, credID)
+	if err != nil {
+		return nil, err
+	}
+	return func(room Channel) (AgentVoice, error) {
+		return rule(func(m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
+			return agentVoiceFromLobbyTx(ctx, tx, agentID, room.ID, room.LobbyID, m, makers)
+		})
+	}, nil
 }
 
-// agentVoiceRuledTx is the rule around its middle part: in says what the
-// manifest and the makers give in one channel.
-func agentVoiceRuledTx(ctx context.Context, tx execer, agentID, credID int64, in func(schema.AgentManifestV1, credentialMakers) (AgentVoice, error)) (AgentVoice, error) {
+// agentVoiceRule is the rule for one agent and credential, around its middle
+// part: in says what the manifest and the makers give in one channel.
+type agentVoiceRule func(in func(schema.AgentManifestV1, credentialMakers) (AgentVoice, error)) (AgentVoice, error)
+
+// agentVoiceRuleTx reads the manifest, the makers and what members hold, and
+// is the rule by them.
+func agentVoiceRuleTx(ctx context.Context, tx execer, agentID, credID int64) (agentVoiceRule, error) {
 	m, ok, err := agentVoiceManifestTx(ctx, tx, agentID)
 	if err != nil {
-		return AgentVoice{}, err
+		return nil, err
 	}
 	if !ok {
-		return AgentVoice{Loss: VoiceRotateAgentManifest}, nil
+		return func(func(schema.AgentManifestV1, credentialMakers) (AgentVoice, error)) (AgentVoice, error) {
+			return AgentVoice{Loss: VoiceRotateAgentManifest}, nil
+		}, nil
 	}
 	makers, err := voiceMakersTx(ctx, tx, credID, agentID)
 	if err != nil {
-		return AgentVoice{}, err
-	}
-	v, err := in(m, makers)
-	if err != nil {
-		return AgentVoice{}, err
+		return nil, err
 	}
 	held, err := agentMediaTx(ctx, tx, agentID)
 	if err != nil {
-		return AgentVoice{}, err
+		return nil, err
 	}
-	v.Held, v.Share, v.Camera = held(schema.PermUseVoice), held(schema.PermShareScreen), held(schema.PermUseCamera)
-	if !v.Held && v.Loss != VoiceRotateAgentManifest {
-		v.Loss = VoiceRotateAgentBrake
-	}
-	return v, nil
+	return func(in func(schema.AgentManifestV1, credentialMakers) (AgentVoice, error)) (AgentVoice, error) {
+		v, err := in(m, makers)
+		if err != nil {
+			return AgentVoice{}, err
+		}
+		v.Held, v.Share, v.Camera = held(schema.PermUseVoice), held(schema.PermShareScreen), held(schema.PermUseCamera)
+		if !v.Held && v.Loss != VoiceRotateAgentManifest {
+			v.Loss = VoiceRotateAgentBrake
+		}
+		return v, nil
+	}, nil
 }
 
 // agentVoiceInTx is AgentVoiceIn once the manifest, which holds voice.join,

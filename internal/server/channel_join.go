@@ -24,7 +24,9 @@ import (
 // console reads one list rather than every channel's members; it reads no
 // channel's content. Guests are refused before the handler runs. An agent
 // lists it on channels.join_public (issue #3152), as a member sees it:
-// public channels and the private ones it is in, never ?scope=all.
+// public channels and the private ones it is in, never ?scope=all. Of the
+// temporary rooms it gets those it is in and those it could join by the lobby's
+// grants (issue #3664), and while agents are not let into voice only the first.
 func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var all bool
@@ -47,7 +49,9 @@ func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) 
 			s.denyForbidden(w, r, caller, "forbidden", "listing every channel needs manage_channels")
 			return
 		}
-		listing, err := s.store.ChannelDirectoryForAgent(ctx, caller.ID)
+		// 0 while no agent is let into voice: no room is then one to join.
+		voiceCredID, _ := s.agentVoiceCredential(r, caller)
+		listing, err := s.store.ChannelDirectoryForAgent(ctx, caller.ID, voiceCredID)
 		if s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, 0) {
 			return
 		}

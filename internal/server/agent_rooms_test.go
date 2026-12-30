@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -572,4 +573,90 @@ func TestAgentToolsInARoom(t *testing.T) {
 			t.Errorf("%s with the lobby's grants = %s, want %s", tt.name, got, want)
 		}
 	}
+}
+
+// TestAgentDirectoryOfRooms: over REST an agent is listed the rooms it is in
+// and those it could join (issue #3664). Any other changes no byte of the
+// answer it had before the room was made. A person's list has the room.
+func TestAgentDirectoryOfRooms(t *testing.T) {
+	const list = "/v1/directory/channels"
+	stop := func(_ *testing.T, f *agentRoomFixture, _ store.Channel) { f.srv.agentVoice = agentVoiceReady }
+	for _, tt := range []struct {
+		name string
+		// before is done ahead of the room, after once it is there.
+		before func(t *testing.T, f *agentRoomFixture)
+		after  func(t *testing.T, f *agentRoomFixture, room store.Channel)
+		listed bool
+		joined bool
+	}{
+		{name: "by the lobby's grants", listed: true},
+		{name: "in it", listed: true, joined: true, after: func(t *testing.T, f *agentRoomFixture, room store.Channel) { f.mustJoin(t, room) }},
+		{name: "in it, while agents are not let into voice", listed: true, joined: true, after: func(t *testing.T, f *agentRoomFixture, room store.Channel) {
+			f.mustJoin(t, room)
+			stop(t, f, room)
+		}},
+		{name: "while agents are not let into voice", after: stop},
+		{name: "outside the lobby", before: func(t *testing.T, f *agentRoomFixture) {
+			f.must(t, http.MethodDelete, fmt.Sprintf("/v1/channels/ops2/members/%d", f.ids["robo"]), nil)
+		}},
+		{name: "no grant on the lobby", before: func(t *testing.T, f *agentRoomFixture) { f.listing(t, f.ops.ID, vListen, vTalk) }},
+		{name: "a maker who is not in the lobby", before: func(t *testing.T, f *agentRoomFixture) {
+			f.must(t, http.MethodDelete, fmt.Sprintf("/v1/channels/ops2/members/%d", f.ids["oper"]), nil)
+		}},
+		{name: "banned from the room", after: func(t *testing.T, f *agentRoomFixture, room store.Channel) {
+			f.must(t, http.MethodPut, fmt.Sprintf("/v1/channels/%s/bans/%d", room.Name, f.ids["robo"]), nil)
+		}},
+		{name: "an invite-only room", after: func(t *testing.T, f *agentRoomFixture, room store.Channel) {
+			f.must(t, http.MethodPut, putRoomPath(room.ID), map[string]any{"access": "invite_only"})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			f.listing(t, f.ops2.ID, vListen, vTalk)
+			if tt.before != nil {
+				tt.before(t, f)
+			}
+			before := f.callREST(t, http.MethodGet, list, f.tokens["robo"], "")
+			room := f.start(t, "ann", "den")
+			if tt.after != nil {
+				tt.after(t, f, room)
+			}
+			got := f.callREST(t, http.MethodGet, list, f.tokens["robo"], "")
+			if before.status != http.StatusOK || got.status != http.StatusOK {
+				t.Fatalf("directory = %+v, then %+v", before, got)
+			}
+			if !tt.listed {
+				if got != before {
+					t.Errorf("a room left out shows:\n%+v\nbefore there was one:\n%+v", got, before)
+				}
+				return
+			}
+			var doc schema.ChannelDirectoryResponseV1
+			if err := json.Unmarshal([]byte(got.body), &doc); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(doc.Channels, func(c schema.ChannelListingV1) bool { return c.ID == room.ID })
+			if i < 0 || doc.Channels[i].Joined != tt.joined || doc.Channels[i].LobbyID != f.ops2.ID {
+				t.Errorf("the room is not listed as it is: %s", got.body)
+			}
+		})
+	}
+	t.Run("a person", func(t *testing.T) {
+		f := newAgentRoomFixture(t)
+		f.srv.agentVoice = agentVoiceReady
+		f.start(t, "ann", "den")
+		f.addPerson(t, "carol", false) // not in the lobby, which is public
+		if res := f.callREST(t, http.MethodGet, list, f.tokens["carol"], ""); !strings.Contains(res.body, `"name":"den"`) {
+			t.Errorf("a person's directory has no room: %+v", res)
+		}
+	})
+}
+
+// listing is grantIn with channels.join_public, which the directory asks.
+func (f *agentRoomFixture) listing(t *testing.T, channelID int64, perms ...schema.ChannelPermission) {
+	t.Helper()
+	req := f.voiceManifest(perms...)
+	req.Capabilities = append(req.Capabilities, schema.CapabilityChannelsJoinPublic)
+	req.Channels[0].ChannelID = channelID
+	f.putManifest(t, req)
 }

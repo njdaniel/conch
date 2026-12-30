@@ -384,7 +384,7 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 	manifest := func(channelID int64) roomRow {
 		return roomRow{"puts voice grants in a manifest", http.MethodPut, "/v1/principals/" + itoa(agent.id) + "/manifest", schema.PutAgentManifestRequestV1{
 			DisplayName: agent.name, Tier: schema.AgentTierA,
-			Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityVoiceJoin, schema.CapabilitySessionsManage, schema.CapabilityRunsManage},
+			Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityVoiceJoin, schema.CapabilitySessionsManage, schema.CapabilityRunsManage, schema.CapabilityChannelsJoinPublic},
 			Channels: []schema.ChannelGrant{{ChannelID: channelID, Permissions: []schema.ChannelPermission{
 				schema.ChannelPermissionRead, schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk}}},
 		}, 409, schema.ErrorCodeTemporaryRoomNotAllowed}
@@ -470,6 +470,41 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 		}
 	}
 
+	// The channel directory (issue #3664): an agent finds a room there only when
+	// it could join it, which none can yet, whether it is in the lobby or not.
+	outsider, err := w.newAgent(w.bName("lobby-stranger"), w.b)
+	if err != nil {
+		return n, err
+	}
+	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(outsider.id)+"/manifest", schema.PutAgentManifestRequestV1{
+		DisplayName: outsider.name, Tier: schema.AgentTierA, Capabilities: []schema.Capability{schema.CapabilityChannelsJoinPublic},
+		Channels: []schema.ChannelGrant{}}, nil); err != nil {
+		return n, fmt.Errorf("give an agent the channel directory: %w", err)
+	}
+	listed := func(m *member, rooms ...int64) error {
+		n++
+		var doc schema.ChannelDirectoryResponseV1
+		if err := m.api.call(http.MethodGet, "/v1/directory/channels", nil, &doc); err != nil {
+			return fmt.Errorf("%s reads the channel directory: %w", m.name, err)
+		}
+		got, lobby := []int64{}, false
+		for _, ch := range doc.Channels {
+			lobby = lobby || ch.ID == rw.hallID
+			if ch.Temporary {
+				got = append(got, ch.ID)
+			}
+		}
+		if !lobby || !slices.Equal(got, rooms) {
+			return fmt.Errorf("%s is listed the rooms %v and the lobby %v, want %v and the lobby", m.name, got, lobby, rooms)
+		}
+		return nil
+	}
+	for _, m := range []*member{agent, outsider} {
+		if err := listed(m); err != nil {
+			return n, err
+		}
+	}
+
 	// A holder of manage_channels puts it in the invite-only one. There it has
 	// no voice while no agent has, no run, and no word in the chat, for which
 	// nothing can be granted.
@@ -486,6 +521,9 @@ func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
 		if _, err := want(agent, r); err != nil {
 			return n, err
 		}
+	}
+	if err := listed(agent, rw.den.ID); err != nil {
+		return n, fmt.Errorf("in a room: %w", err)
 	}
 	return n, w.agentVoiceDenied(agent, "POST /v1/channels/{channel}/voice/session")
 }

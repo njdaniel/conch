@@ -199,25 +199,11 @@ func (s *Store) JoinTemporaryRoomAsAgent(ctx context.Context, roomID, agentID, c
 	var res SelfJoin
 	err := s.withImmediateTx(ctx, func(tx execer) (err error) {
 		res, err = joinRoomTx(ctx, tx, roomID, agentID, confirmStanding, now, func(room Channel) error {
-			v, err := agentRoomRulingTx(ctx, tx, agentID, room, credID)
+			enter, err := agentRoomEntryTx(ctx, tx, agentID, credID)
 			if err != nil {
 				return err
 			}
-			if !v.Any() {
-				return fmt.Errorf("store: agent %d has no voice in the lobby of temporary room %d: %w", agentID, roomID, ErrNotFound)
-			}
-			barred, err := roomBarredTx(ctx, tx, room, agentID)
-			if err != nil {
-				return err
-			}
-			if barred {
-				return ErrChannelNotJoinable
-			}
-			if !v.Held {
-				return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermUseVoice,
-					Reason: "this agent may not use voice"}
-			}
-			return nil
+			return enter(room)
 		})
 		return err
 	})
@@ -225,6 +211,39 @@ func (s *Store) JoinTemporaryRoomAsAgent(ctx context.Context, roomID, agentID, c
 		return SelfJoin{}, err
 	}
 	return res, nil
+}
+
+// agentRoomEntryTx is whether agent agentID, with credential credID, may enter
+// a live, member-visible temporary room that it is not in, for each room asked:
+// nil, or why not in the errors of JoinTemporaryRoomAsAgent. Whether there is a
+// place is not asked. The channel directory lists by it what an agent could
+// join (ChannelDirectoryForAgent). The answer is good inside tx only.
+func agentRoomEntryTx(ctx context.Context, tx execer, agentID, credID int64) (func(room Channel) error, error) {
+	ruling, err := agentRoomRulingTx(ctx, tx, agentID, credID)
+	if err != nil {
+		return nil, err
+	}
+	return func(room Channel) error {
+		v, err := ruling(room)
+		if err != nil {
+			return err
+		}
+		if !v.Any() {
+			return fmt.Errorf("store: agent %d has no voice in the lobby of temporary room %d: %w", agentID, room.ID, ErrNotFound)
+		}
+		barred, err := roomBarredTx(ctx, tx, room, agentID)
+		if err != nil {
+			return err
+		}
+		if barred {
+			return ErrChannelNotJoinable
+		}
+		if !v.Held {
+			return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermUseVoice,
+				Reason: "this agent may not use voice"}
+		}
+		return nil
+	}, nil
 }
 
 // joinRoomTx is steps 2 to 4 and 7 of a join of temporary room roomID, and the
