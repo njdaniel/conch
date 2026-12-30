@@ -355,11 +355,18 @@ func (s *Store) reactionStamp(now time.Time, changed bool) time.Time {
 func (s *Store) reactionWrite(ctx context.Context, channelID int64, reader Reader, messageID int64, clock func() time.Time,
 	write func(tx execer, target ReactionTarget, at time.Time) (bool, error),
 ) (ReactionChange, error) {
+	// The turn to write comes before the lock: a read of a summary takes the
+	// lock too, and must not wait for the writers in line.
+	done, err := s.takeWriteTurn(ctx)
+	if err != nil {
+		return ReactionChange{}, err
+	}
+	defer done()
 	s.reactionMu.Lock()
 	defer s.reactionMu.Unlock()
 
 	var out ReactionChange
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err = s.immediateTxInTurn(ctx, func(tx execer) error {
 		if err := reactionReaderTx(ctx, tx, channelID, reader); err != nil {
 			return err
 		}

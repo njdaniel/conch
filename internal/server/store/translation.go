@@ -298,7 +298,7 @@ func (s *Store) TranslationOutcomeFor(ctx context.Context, key TranslationKey, n
 		}
 	}
 	if now.UnixMilli()-read >= TranslationTouchEvery.Milliseconds() {
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := s.execWrite(ctx,
 			`UPDATE translation_cache SET last_read_at = ? WHERE kind = ? AND message_id = ? AND revision = ? AND target_lang = ? AND provider_id = ?`,
 			now.UnixMilli(), string(key.Kind), key.MessageID, key.Revision, key.Target, key.ProviderID); err != nil {
 			return TranslationOutcome{}, false, fmt.Errorf("store: touch a translation: %w", err)
@@ -323,7 +323,7 @@ func (s *Store) TranslationDetectionFor(ctx context.Context, key TranslationKey,
 		return TranslationDetection{}, false, fmt.Errorf("store: read a detection: %w", err)
 	}
 	if now.UnixMilli()-read >= TranslationTouchEvery.Milliseconds() {
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := s.execWrite(ctx,
 			`UPDATE translation_detections SET last_read_at = ? WHERE kind = ? AND message_id = ? AND revision = ? AND provider_id = ?`,
 			now.UnixMilli(), string(key.Kind), key.MessageID, key.Revision, key.ProviderID); err != nil {
 			return TranslationDetection{}, false, fmt.Errorf("store: touch a detection: %w", err)

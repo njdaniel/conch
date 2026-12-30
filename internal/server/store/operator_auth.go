@@ -897,7 +897,7 @@ func (s *Store) RedeemSetupToken(ctx context.Context, tokenHash string, now time
 // the sign-in it led to, or did not, is in the audit trail. It returns how
 // many it deleted.
 func (s *Store) SweepPendingLogins(ctx context.Context, now time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, "DELETE FROM pending_logins WHERE spent_at IS NOT NULL OR expires_at <= ?", now.UnixMilli())
+	res, err := s.execWrite(ctx, "DELETE FROM pending_logins WHERE spent_at IS NOT NULL OR expires_at <= ?", now.UnixMilli())
 	if err != nil {
 		return 0, fmt.Errorf("store: sweep pending logins: %w", err)
 	}
