@@ -192,3 +192,42 @@ func (s *Store) AgentsAmong(ctx context.Context, ids []int64) ([]int64, error) {
 	}
 	return out, nil
 }
+
+// AgentVoiceIssuers is who stands behind the sessions agent agentID was issued
+// in voice room roomID, for its voice_joined row: of each credential, the
+// nearest principal but the agent (AgentVoice.Issuer), each once, ascending.
+// LiveKit does not say which session a connection came with, so all of them
+// are named. It is empty when the agent or the host made every one, and an
+// error when nobody can be named: it has no session there, or the makers of one
+// are not on record. Such an agent is refused, and a pass asks about it only
+// when it could not remove it.
+func (s *Store) AgentVoiceIssuers(ctx context.Context, agentID, roomID int64) (issuers []int64, err error) {
+	err = s.withReadTx(ctx, func(tx execer) error {
+		creds, err := idsTx(ctx, tx,
+			`SELECT credential_id FROM voice_room_holders WHERE room_id = ? AND principal_id = ? ORDER BY credential_id`, roomID, agentID)
+		if err != nil {
+			return fmt.Errorf("store: read agent %d's sessions in voice room %d: %w", agentID, roomID, err)
+		}
+		if len(creds) == 0 {
+			return fmt.Errorf("store: agent %d has no session in voice room %d", agentID, roomID)
+		}
+		for _, cred := range creds {
+			makers, err := voiceMakersTx(ctx, tx, cred, agentID)
+			switch {
+			case err != nil:
+				return err
+			case makers.unknown:
+				return fmt.Errorf("store: who stands behind credential %d of agent %d is not on record", cred, agentID)
+			}
+			if id := makers.nearest(); id != 0 {
+				issuers = append(issuers, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(issuers)
+	return slices.Compact(issuers), nil
+}
