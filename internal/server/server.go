@@ -299,6 +299,10 @@ type Server struct {
 	// bytes an upload in flight is about to name (upload_quota.go).
 	uploadSweepInterval time.Duration
 	blobMu              sync.RWMutex
+	// roomPurgeInterval is how often closed temporary rooms are purged
+	// (temporary_room_close.go); zero means defaultRoomPurgeInterval. Tests
+	// set it.
+	roomPurgeInterval time.Duration
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -962,6 +966,10 @@ func (s *Server) startJobs(ctx context.Context, stops *stopList, own jobsOf) {
 	// Pending uploads: the sweeper deletes those older than the TTL, with
 	// their bytes. It stops with ctx, waited for like the rest.
 	stops.push(s.startUploadSweeper(ctx))
+
+	// Closed temporary rooms: the purger deletes the messages and files of
+	// those whose retention is over. Waited for like the rest.
+	stops.push(s.startRoomPurger(ctx))
 
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.

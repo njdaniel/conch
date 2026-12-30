@@ -4,7 +4,8 @@
 // performance.getEntries(): the one thing that must hold throughout.
 import { expect, test as base, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
-import type { ProfileView, ProfilesView } from '../src/platform/desktop/bridge';
+import type { NativeVoiceView, ProfileView, ProfilesView } from '../src/platform/desktop/bridge';
+import type { NativeVoice } from '../src/platform/types';
 import { allTokens, loadWorld, repoRoot, type World } from './world';
 
 // leaks lists where in a page a credential shows, none when it does not.
@@ -230,6 +231,8 @@ function layoutAssetKey(path: string): string {
 
 // Build the desktop presentation with the browser adapter's transport and
 // media support, so the capture can use a real server and LiveKit in Chromium.
+// A page that sets window.conchE2eNativeVoice before it loads (fakeNativeVoice)
+// gets the desktop app's voice panel over it; any other keeps the browser's.
 async function buildDesktopLayout() {
   const { build } = await import('vite');
   const id = 'virtual:conch-e2e-desktop-layout';
@@ -260,6 +263,7 @@ async function buildDesktopLayout() {
         }
         export const platform = {
           ...browser,
+          ...(window.conchE2eNativeVoice === undefined ? {} : { nativeVoice: window.conchE2eNativeVoice }),
           name: 'desktop',
           services: { ...browser.services, push: undefined, openDesktopApp: undefined },
           Shell: ({ children }) => createElement(DesktopOS.Provider, { value: 'linux' }, createElement(Rail), children),
@@ -312,6 +316,55 @@ export async function useDesktopLayout(page: Page, appUrl: string, openPage: () 
   for (const entry of ['assets/index.js', 'assets/index.css']) {
     expect(substituted.has(entry), `the desktop layout substituted ${entry}`).toBe(true);
   }
+}
+
+// fakeNativeVoice stands in for the desktop app's voice helper in the desktop
+// layout build: call it before useDesktopLayout. Join voice starts a session
+// that stays at starting; show sends the panel its next view. Nothing joins
+// LiveKit, so who is in voice is what the presence socket says.
+export async function fakeNativeVoice(page: Page): Promise<{ readonly show: (view: NativeVoiceView) => Promise<void> }> {
+  await page.addInitScript(() => {
+    let view: NativeVoiceView = { status: 'idle', generation: 0, channel: null, retryable: false };
+    const listeners = new Set<() => void>();
+    const show = (next: NativeVoiceView) => {
+      view = next;
+      for (const listener of listeners) listener();
+    };
+    const done = () => Promise.resolve({ ok: true, view } as const);
+    const nativeVoice: NativeVoice = {
+      snapshot: () => view,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      join: ({ channel }) => {
+        show({ status: 'starting', generation: 1, channel, retryable: false });
+        return done();
+      },
+      leave: done,
+      retry: done,
+      setMute: () => Promise.resolve({ ok: true }),
+      setDeafen: () => Promise.resolve({ ok: true }),
+      setDevices: () => Promise.resolve({ ok: true }),
+      setTalkMode: () => Promise.resolve({ ok: true }),
+      devices: () => Promise.resolve({ ok: false, error: 'unsupported' }),
+      saveDevice: () => Promise.resolve({ ok: true }),
+      // The app always offers the share, so its button is in the panel.
+      companion: {
+        grant: () => Promise.resolve({ ok: false, error: 'failed' }),
+        shareArm: () => Promise.resolve(false),
+        end: () => Promise.resolve(false),
+        onEnd: () => () => undefined,
+        onStopCapture: () => () => undefined,
+      },
+    };
+    Object.assign(window, { conchE2eNativeVoice: nativeVoice, conchE2eShowVoice: show });
+  });
+  return {
+    show: (view) => page.evaluate((next) => {
+      (window as unknown as { conchE2eShowVoice: (view: NativeVoiceView) => void }).conchE2eShowVoice(next);
+    }, view),
+  };
 }
 
 export const statusLine = (page: Page) => page.getByRole('status', { name: 'Status' });

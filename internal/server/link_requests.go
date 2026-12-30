@@ -128,7 +128,7 @@ func (s *Server) handleCreateLinkRequest(w http.ResponseWriter, r *http.Request)
 	switch {
 	case errors.As(err, &room):
 		// The stored link-request channel is a temporary room (issue #3234).
-		writeTemporaryRoomError(w, room)
+		s.refuseRoom(w, r, room)
 		return
 	case errors.Is(err, store.ErrLinkRequestsOff), errors.Is(err, store.ErrLinkRequestChannelChanged):
 		writeLinkRequestsOff(w)

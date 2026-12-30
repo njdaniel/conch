@@ -392,11 +392,12 @@ impl<M> Drop for Closing<M> {
 }
 
 /// A sink that counts when it is dropped, which is what stops a real one playing.
-struct Silenced(CountingSink, Arc<AtomicU32>);
+struct Silenced(CountingSink, Arc<AtomicU32>, Arc<Mutex<Vec<f32>>>);
 
 impl conch_voice_audio::SpeakerSink for Silenced {
     fn play(&mut self, frame: &conch_voice_audio::Frame) {
         self.0.play(frame);
+        self.2.lock().unwrap().push(frame[FRAME_LEN - 1]);
     }
 }
 
@@ -432,6 +433,8 @@ pub struct ManagedRig {
     mic_opened: Arc<AtomicU32>,
     mic_closed: Arc<AtomicU32>,
     sink_closed: Arc<AtomicU32>,
+    /// The last sample of every frame played, without a [`World`].
+    played: Arc<Mutex<Vec<f32>>>,
     task: Option<JoinHandle<Result<(), Error>>>,
     /// Holds the configuration directory and the pipe for as long as the rig lives.
     _dir: tempfile::TempDir,
@@ -535,6 +538,8 @@ impl ManagedRig {
             Arc::clone(&mic_closed),
             Arc::clone(&sink_closed),
         );
+        let played: Arc<Mutex<Vec<f32>>> = Arc::default();
+        let record = Arc::clone(&played);
         let share = setup.share.clone().unwrap_or(ShareSource::Unsupported);
         let devices = match setup.world.clone() {
             None => Devices::Given {
@@ -551,6 +556,7 @@ impl ManagedRig {
                     Ok(Box::new(Silenced(
                         CountingSink::new(&[440.0])?,
                         Arc::clone(&silenced),
+                        Arc::clone(&record),
                     )) as BoxedSink)
                 }),
                 sink_tones: vec![440.0],
@@ -649,6 +655,7 @@ impl ManagedRig {
             mic_opened,
             mic_closed,
             sink_closed,
+            played,
             task: Some(task),
             _dir: dir,
             _keys_dir: keys_dir,
@@ -1051,6 +1058,11 @@ impl ManagedRig {
     /// How many speakers were closed.
     pub fn sink_closed(&self) -> u32 {
         self.sink_closed.load(Ordering::SeqCst)
+    }
+
+    /// The last sample of every frame played so far, without a [`World`].
+    pub fn played(&self) -> Vec<f32> {
+        self.played.lock().unwrap().clone()
     }
 
     /// Windows: how many threads of the owner's end are running; both end when the rig drops.

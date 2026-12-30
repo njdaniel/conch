@@ -267,6 +267,7 @@ func TestReactionConstants(t *testing.T) {
 		"VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES": VoiceControlMaxShareAudioWindowBytes,
 		"VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES":    VoiceControlMaxShareAudioAppBytes,
 		"VOICE_CONTROL_MAX_SHARE_AUDIO_APPS":         VoiceControlMaxShareAudioApps,
+		"VOICE_CONTROL_MAX_VOLUMES_PER_LINE":         VoiceControlMaxVolumesPerLine,
 		// A spoiler attachment (issue #1500).
 		"SPOILER_FILE_PREFIX": SpoilerFilePrefix,
 		"MAX_FILE_NAME_BYTES": MaxFileNameBytes,

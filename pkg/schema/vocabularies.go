@@ -127,7 +127,9 @@ var Vocabularies = map[string][]string{
 		VoiceControlCommandV4SetShareAudio, VoiceControlCommandV4SetShareAudioMute,
 		VoiceControlCommandV4SetDiagnostics, VoiceControlCommandV4GetCallQuality,
 	),
-	"VoiceControlCredential": values(VoiceControlCredentialStored, VoiceControlCredentialEnv),
+	// The one kind v6 adds (voice_control_v6.go).
+	"VoiceControlCommandKindV6": values(VoiceControlCommandV6SetVolumes),
+	"VoiceControlCredential":    values(VoiceControlCredentialStored, VoiceControlCredentialEnv),
 	"VoiceControlErrorCode": values(
 		VoiceControlErrorTooLong, VoiceControlErrorMalformed, VoiceControlErrorUnknownSchema,
 		VoiceControlErrorUnknownKind, VoiceControlErrorInvalid, VoiceControlErrorIDNotIncreasing,

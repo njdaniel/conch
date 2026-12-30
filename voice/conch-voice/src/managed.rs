@@ -10,7 +10,7 @@
 //! this process; and then what `join` takes, but for the channel, the server and the login,
 //! which the start names (§9).
 //! Output: events on Linux's inherited fd 3 or on the owner's endpoint, one JSON object
-//! per line, written by [`Events`]: a hello first, offering v1 through v4, then states, acks
+//! per line, written by [`Events`]: a hello first, offering v1 through v6, then states, acks
 //! and protocol errors in the session's version. Nothing else this process writes is read
 //! as the protocol.
 //! With `--events-pipe <path>` the events go instead to a Unix socket the desktop owner
@@ -87,6 +87,11 @@
 //!   order the commands were read in, while those commands are carried out at once. A v1 or
 //!   v2 session never reads either share command, never sees a share field, and is byte for
 //!   byte what it was but for the hello, which offers v3 as well.
+//! - **v6 is v5 and how loud each person is played** (`set_volumes`, issue #3576). Such a
+//!   session plays nobody until the owner has said all of it: one read while starting is
+//!   kept, and the mix has it before the first connection. No state says it, and nothing
+//!   logs who is turned down or how far. A session in an older version plays everybody as
+//!   sent.
 //!
 //! Where the start-up has to choose: a change of the key device's state while starting is
 //! part of the one start-up step, so it is first shown by the connecting state, which says
@@ -116,6 +121,10 @@ use conch_voice_api::{
     VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
 };
 use conch_voice_api::{
+    CommandV6, SetVolumesV6, VOICE_CONTROL_SCHEMA_V6, carried_event_v6, parse_command_v6,
+    state_line_v6,
+};
+use conch_voice_api::{
     Error as ApiError, ServerAddress, VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_LEAVE_EXIT_MS,
     VOICE_CONTROL_MAX_IN_FLIGHT, VOICE_CONTROL_MAX_LINE_BYTES, VOICE_CONTROL_MAX_RETRY_IN_MS,
     VOICE_CONTROL_OWNER_LOSS_EXIT_MS, VOICE_CONTROL_OWNER_POLL_MS, VOICE_CONTROL_SCHEMA_V1,
@@ -130,6 +139,7 @@ use conch_voice_api::{
     VoiceControlStateV3, VoiceControlTalkMode, default_config_dir, parse_command, parse_command_v2,
     parse_command_v3, resolve_token, to_line,
 };
+use conch_voice_audio::Volumes;
 use conch_voice_control::{
     Config, Key, KeyAction, KeyBindings, KeyEvent, LineCommand, Ptt, PttInput, PttStatus,
     ShutReason, TalkMode,
@@ -200,6 +210,8 @@ pub enum Version {
     /// `conch.voice_control.v5`: v4, and the share's sound as one application's, matched to
     /// the picked window or chosen (`docs/design/linux-share-audio.md` §19).
     V5,
+    /// `conch.voice_control.v6`: v5, and how loud each person's voice is played (#3576).
+    V6,
 }
 
 impl Version {
@@ -212,6 +224,7 @@ impl Version {
             Version::V3 => VOICE_CONTROL_SCHEMA_V3,
             Version::V4 => VOICE_CONTROL_SCHEMA_V4,
             Version::V5 => VOICE_CONTROL_SCHEMA_V5,
+            Version::V6 => VOICE_CONTROL_SCHEMA_V6,
         }
     }
 }
@@ -274,6 +287,9 @@ pub enum Control {
         /// The state wanted.
         muted: bool,
     },
+    /// `set_volumes` (v6): how loud the people it names are played. Its `Debug` shows
+    /// nobody.
+    SetVolumes(SetVolumesV6),
     /// A command refused with an ack, after which the helper goes on: of a kind it does
     /// not know, invalid, or a second start.
     Refused {
@@ -554,10 +570,10 @@ impl Snapshot {
     /// byte what it was.
     fn seen_in(&self, version: Version) -> Snapshot {
         let mut seen = self.clone();
-        if !matches!(version, Version::V4 | Version::V5) {
+        if !matches!(version, Version::V4 | Version::V5 | Version::V6) {
             seen.echo_enabled = false;
         }
-        if version != Version::V5 {
+        if !matches!(version, Version::V5 | Version::V6) {
             seen.share_audio_selection = None;
             seen.participant_sid = None;
         }
@@ -659,6 +675,17 @@ impl Snapshot {
     fn line_v5(&self, seq: i64) -> Result<String, ApiError> {
         let selection = self.share_audio_selection.as_deref().map(selection_v5);
         state_line_v5(
+            self.event_v3(seq),
+            self.echo_enabled,
+            selection.as_ref(),
+            self.participant_sid.as_deref(),
+        )
+    }
+
+    /// The v6 state: v5's. How loud people are played is not in it.
+    fn line_v6(&self, seq: i64) -> Result<String, ApiError> {
+        let selection = self.share_audio_selection.as_deref().map(selection_v5);
+        state_line_v6(
             self.event_v3(seq),
             self.echo_enabled,
             selection.as_ref(),
@@ -814,13 +841,14 @@ impl Events {
 
     /// The hello: the first event, written before anything is read. It is v1's, in the
     /// frozen shape, and offers every version this helper speaks (§20.2,
-    /// `docs/design/linux-share-audio.md` §7, §19): v1 through v5, on every platform.
+    /// `docs/design/linux-share-audio.md` §7, §19): v1 through v6, on every platform.
     pub fn hello(&mut self) {
         // The first event, into an empty queue.
         self.write(Keep::IfThereIsRoom, |seq| {
             let mut hello = VoiceControlHelloV1::v1_v2_and_v3(cli::version());
             hello.versions.push(VOICE_CONTROL_SCHEMA_V4.to_owned());
             hello.versions.push(VOICE_CONTROL_SCHEMA_V5.to_owned());
+            hello.versions.push(VOICE_CONTROL_SCHEMA_V6.to_owned());
             hello.seq = seq;
             to_line(&hello)
         });
@@ -835,6 +863,7 @@ impl Events {
                 state_line_v4(snapshot.event_v3(seq), snapshot.echo_enabled)
             }),
             Version::V5 => self.write(keep, |seq| snapshot.line_v5(seq)),
+            Version::V6 => self.write(keep, |seq| snapshot.line_v6(seq)),
         }
     }
 
@@ -855,6 +884,9 @@ impl Events {
             Version::V5 => self.write(Keep::Answer, |seq| {
                 carried_event_v5(&VoiceControlAckV3::new(seq, id, refusal))
             }),
+            Version::V6 => self.write(Keep::Answer, |seq| {
+                carried_event_v6(&VoiceControlAckV3::new(seq, id, refusal))
+            }),
         }
     }
 
@@ -874,6 +906,9 @@ impl Events {
             }),
             Version::V5 => self.write(Keep::IfThereIsRoom, |seq| {
                 carried_event_v5(&VoiceControlProtocolErrorV3::new(seq, code))
+            }),
+            Version::V6 => self.write(Keep::IfThereIsRoom, |seq| {
+                carried_event_v6(&VoiceControlProtocolErrorV3::new(seq, code))
             }),
         }
     }
@@ -1044,6 +1079,9 @@ pub struct Handoff {
     pub switch: DeviceSwitch,
     /// The share's mute the owner asked for while starting (v3).
     pub share_muted: bool,
+    /// How loud each person is played, with what `set_volumes` said while starting. In a v6
+    /// session nobody is played until the owner has said it.
+    pub volumes: Volumes,
 }
 
 impl Handoff {
@@ -1283,7 +1321,7 @@ pub enum First {
 
 /// The first line: a valid start, or the code that refuses it. It is read with the reader
 /// of the version it names, since the hello offered every one (§20.2), and so fixes the
-/// version, from v4 down to v1. A line refused for a code that ends a session keeps
+/// version, from v6 down to v1. A line refused for a code that ends a session keeps
 /// that code; anything else that is not a start is not_started.
 ///
 /// # Errors
@@ -1300,6 +1338,19 @@ pub fn first_line(line: Bounded<'_>) -> Result<Start, VoiceControlErrorCode> {
             VoiceControlErrorCode::NotStarted
         }
     };
+    match parse_command_v6(bytes) {
+        Ok(CommandV6::Carried(CommandV5::Start(start))) => {
+            return Ok(Start {
+                version: Version::V6,
+                ..start.into()
+            });
+        }
+        Ok(_) => return Err(VoiceControlErrorCode::NotStarted),
+        Err(refusal) if refusal.code != VoiceControlErrorCode::UnknownSchema => {
+            return Err(refused(refusal.code));
+        }
+        Err(_) => {}
+    }
     match parse_command_v5(bytes) {
         Ok(CommandV5::Start(start)) => {
             return Ok(Start {
@@ -1345,7 +1396,7 @@ pub fn first_line(line: Bounded<'_>) -> Result<Start, VoiceControlErrorCode> {
     }
 }
 
-/// The version a first line that is not a valid start is answered in: v4, v3 or v2 when it is a
+/// The version a first line that is not a valid start is answered in: v6 to v2 when it is a
 /// line of that version (one JSON object whose schema is its), so that the owner that wrote
 /// it reads the answer; v1 otherwise, the version of the hello, which any owner reads.
 #[must_use]
@@ -1354,6 +1405,14 @@ pub fn version_named(line: Bounded<'_>) -> Version {
     let Bounded::Line(bytes) = line else {
         return Version::V1;
     };
+    match parse_command_v6(bytes) {
+        Err(refusal)
+            if matches!(
+                refusal.code,
+                Code::TooLong | Code::Malformed | Code::UnknownSchema
+            ) => {}
+        Ok(_) | Err(_) => return Version::V6,
+    }
     match parse_command_v5(bytes) {
         Err(refusal)
             if matches!(
@@ -1402,6 +1461,16 @@ enum Command {
     SetTalkMode(TalkMode),
     SetShareAudio(ShareRequest),
     SetShareAudioMute(bool),
+    SetVolumes(SetVolumesV6),
+}
+
+/// A v5 command, which v6 carries over, with its id.
+fn command_v5(command: CommandV5) -> (i64, Command) {
+    match command {
+        CommandV5::Start(start) => (start.id, Command::Start),
+        CommandV5::SetShareAudio(c) => (c.id, Command::from(c)),
+        CommandV5::Carried(command) => (command.id(), Command::from(command)),
+    }
 }
 
 impl From<VoiceControlCommandV3> for Command {
@@ -1543,10 +1612,10 @@ impl Later {
                 CommandV4::Start(start) => (start.id, Command::Start),
                 CommandV4::Carried(command) => (command.id(), Command::from(command)),
             }),
-            Version::V5 => parse_command_v5(bytes).map(|command| match command {
-                CommandV5::Start(start) => (start.id, Command::Start),
-                CommandV5::SetShareAudio(c) => (c.id, Command::from(c)),
-                CommandV5::Carried(command) => (command.id(), Command::from(command)),
+            Version::V5 => parse_command_v5(bytes).map(command_v5),
+            Version::V6 => parse_command_v6(bytes).map(|command| match command {
+                CommandV6::SetVolumes(set) => (set.id, Command::SetVolumes(set)),
+                CommandV6::Carried(command) => command_v5(command),
             }),
         };
         let (id, command) = match parsed {
@@ -1579,6 +1648,7 @@ impl Later {
             Ok(Command::SetTalkMode(talk_mode)) => Control::SetTalkMode { id, talk_mode },
             Ok(Command::SetShareAudio(request)) => Control::SetShareAudio { id, request },
             Ok(Command::SetShareAudioMute(muted)) => Control::SetShareAudioMute { id, muted },
+            Ok(Command::SetVolumes(set)) => Control::SetVolumes(set),
         }
     }
 }
@@ -1932,6 +2002,9 @@ pub async fn run<T: Transport>(
         start.deafened,
     );
     boot.version = start.version;
+    if start.version == Version::V6 {
+        boot.volumes = Volumes::held();
+    }
     boot.tell();
     boot.owner.ack(start.id, None);
     // What was read after the start before it was taken is answered now, in order; if
@@ -1985,6 +2058,7 @@ pub async fn run<T: Transport>(
                 talk_key,
                 switch: boot.switch,
                 share_muted: boot.share_muted,
+                volumes: boot.volumes,
             };
             session::serve(
                 settings,
@@ -2101,6 +2175,9 @@ struct Boot {
     /// state, said at once and kept for the session loop. A `set_share_audio` while starting
     /// is not kept: nothing can be captured before the session is connected.
     share_muted: bool,
+    /// How loud each person is played, with what `set_volumes` said while starting (v6):
+    /// kept for the session loop, which has it before it connects.
+    volumes: Volumes,
 }
 
 impl Boot {
@@ -2124,6 +2201,7 @@ impl Boot {
             },
             talk_mode: None,
             share_muted: false,
+            volumes: Volumes::as_sent(),
         }
     }
 
@@ -2168,7 +2246,8 @@ impl Boot {
                     | Control::SetDevices { id, .. }
                     | Control::SetTalkMode { id, .. }
                     | Control::SetShareAudio { id, .. }
-                    | Control::SetShareAudioMute { id, .. } => {
+                    | Control::SetShareAudioMute { id, .. }
+                    | Control::SetVolumes(SetVolumesV6 { id, .. }) => {
                         self.owner.ack(id, Some(VoiceControlErrorCode::Stopping));
                     }
                     Control::GetState { id } => {
@@ -2258,6 +2337,12 @@ impl Boot {
                 // connected, and the owner asks again once it sees `connected`.
                 Control::SetShareAudio { id, .. } => {
                     self.owner.ack(id, None);
+                    None
+                }
+                // How loud people are played: kept, and used from the first of them on.
+                Control::SetVolumes(set) => {
+                    crate::receive::apply_volumes(&mut self.volumes, &set);
+                    self.owner.ack(set.id, None);
                     None
                 }
                 // The share's mute is a desired state, said in any phase, and kept.
@@ -2529,12 +2614,14 @@ impl Boot {
         let talk_mode = match self.version {
             Version::V1 => v1_talk_mode(config.audio.talk_mode),
             // What the owner chose while starting, or else what the file says (§20.6).
-            Version::V2 | Version::V3 | Version::V4 | Version::V5 => {
+            Version::V2 | Version::V3 | Version::V4 | Version::V5 | Version::V6 => {
                 self.talk_mode.unwrap_or(config.audio.talk_mode)
             }
         };
         let share = match (self.version, &start.destination) {
-            (Version::V3 | Version::V4 | Version::V5, Destination::Channel(_)) => share,
+            (Version::V3 | Version::V4 | Version::V5 | Version::V6, Destination::Channel(_)) => {
+                share
+            }
             _ => ShareSource::Unsupported,
         };
         let settings = Settings {

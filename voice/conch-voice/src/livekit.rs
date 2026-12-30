@@ -561,6 +561,7 @@ async fn pump(
                 tokio::spawn(receive(audio, frames));
                 SdkEvent::TrackSubscribed {
                     speaker: participant.identity().to_string(),
+                    voice: publication.source() != TrackSource::ScreenshareAudio,
                     track: publication.sid().to_string(),
                     frames: received,
                 }

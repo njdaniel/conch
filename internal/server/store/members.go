@@ -656,7 +656,13 @@ func memberActorStandingTx(ctx context.Context, tx execer, channelID, actorID in
 // principal read would make a ghost id, a hidden person or an operator
 // measurably faster than a member the manager may not know, which is an
 // existence oracle by timing (security review S1 of #988).
-func checkManagerAddTargetTx(ctx context.Context, tx execer, managerID, targetID int64) error {
+//
+// One refusal is said out loud: an agent the manager may know, in a temporary
+// room, is ErrTemporaryRoomNotAllowed (03 §6.9, issue #3235), since a room's
+// owner never adds one and only a holder of manage_channels may. An agent they
+// may not know is ErrNotAddable like the rest. The room read runs for every
+// target too.
+func checkManagerAddTargetTx(ctx context.Context, tx execer, channelID, managerID, targetID int64) error {
 	target, found, err := queryPrincipal(ctx, tx, targetID)
 	if err != nil {
 		return err
@@ -674,6 +680,13 @@ func checkManagerAddTargetTx(ctx context.Context, tx execer, managerID, targetID
 	known, err := mayKnowTx(ctx, tx, managerID, targetID, seeAll)
 	if err != nil {
 		return err
+	}
+	room, err := isTemporaryRoomTx(ctx, tx, channelID)
+	if err != nil {
+		return err
+	}
+	if room && known && found && target.Kind == PrincipalAgent && target.HiddenAt == nil && target.DisabledAt == nil {
+		return roomRefusal(channelID, "a temporary room's owner cannot add an agent to it")
 	}
 	if !addable || !known {
 		return ErrNotAddable
@@ -746,7 +759,7 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 			if canDecide != nil || manages != nil {
 				return ErrManagerRefused
 			}
-			if err := checkManagerAddTargetTx(ctx, tx, actorID, principalID); err != nil {
+			if err := checkManagerAddTargetTx(ctx, tx, channelID, actorID, principalID); err != nil {
 				return err
 			}
 			// A banned principal is not added (issue #851).
@@ -756,6 +769,10 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 			// The archived guard of adding a member (issue #844), after the
 			// actor's standing is decided.
 			if err := channelNotArchivedTx(ctx, tx, channelID); err != nil {
+				return err
+			}
+			// A temporary room's own checks (issue #3235).
+			if err := admitToRoomTx(ctx, tx, standing, channelID, principalID); err != nil {
 				return err
 			}
 			// added only for a manager the channel's own rules made one
@@ -803,6 +820,10 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		if standing == standingOperator && target.IsOwner() && canDecide != nil {
 			return ErrOwnerProtected
 		}
+		// The AI-admin door adds nobody to a temporary room (issue #3235).
+		if err := refuseAgentRoomAddTx(ctx, tx, channelID, actorID); err != nil {
+			return err
+		}
 		// Nobody is given either right in a temporary room (issue #3234).
 		inRoom, err := refuseRoomRightsTx(ctx, tx, channelID, canDecide, manages)
 		if err != nil {
@@ -810,6 +831,10 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		}
 		// A banned principal is not added, nor its row touched (issue #851).
 		if err := refuseBannedTx(ctx, tx, channelID, principalID); err != nil {
+			return err
+		}
+		// A temporary room's own checks (issue #3235).
+		if err := admitToRoomTx(ctx, tx, standing, channelID, principalID); err != nil {
 			return err
 		}
 		// A guest never decides approvals or manages channels, and every
@@ -1004,6 +1029,11 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 		if err := channelNotArchivedTx(ctx, tx, channelID); err != nil {
 			return err
 		}
+		// The AI-admin door's add_channel_member adds nobody to a temporary
+		// room (issue #3235).
+		if err := refuseAgentRoomAddTx(ctx, tx, channelID, addedBy); err != nil {
+			return err
+		}
 		// Nobody decides approvals in a temporary room (issue #3234).
 		if _, err := refuseRoomRightsTx(ctx, tx, channelID, canDecide, nil); err != nil {
 			return err
@@ -1021,7 +1051,7 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 			}
 		}
 		if standing == standingManager {
-			if err := checkManagerAddTargetTx(ctx, tx, addedBy, targetID); err != nil {
+			if err := checkManagerAddTargetTx(ctx, tx, channelID, addedBy, targetID); err != nil {
 				return err
 			}
 		} else {
@@ -1038,6 +1068,10 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 		}
 		// A banned principal is not added (issue #851), for a name and an id.
 		if err := refuseBannedTx(ctx, tx, channelID, targetID); err != nil {
+			return err
+		}
+		// A temporary room's own checks (issue #3235).
+		if err := admitToRoomTx(ctx, tx, standing, channelID, targetID); err != nil {
 			return err
 		}
 		decide := canDecide != nil && *canDecide
@@ -1708,7 +1742,7 @@ func (s *Store) CheckManagerAddTarget(ctx context.Context, channelID, managerID,
 		if _, err := memberActorStandingTx(ctx, tx, channelID, managerID); err != nil {
 			return err
 		}
-		return checkManagerAddTargetTx(ctx, tx, managerID, targetID)
+		return checkManagerAddTargetTx(ctx, tx, channelID, managerID, targetID)
 	})
 }
 
