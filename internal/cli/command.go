@@ -178,7 +178,7 @@ Usage:
   conch admin ban list [--server <url>] [--json] <channel>
   conch admin ban add|remove [--server <url>] [--json] [--yes] <channel> <principal-id>
   conch admin message remove [--server <url>] [--json] [--yes] <channel> <message-id>
-  conch admin manifest put [--server <url>] [--json] [--file <path>] <principal-id>
+  conch admin manifest put [--server <url>] [--json] [--file <path>] [--yes] <principal-id>
   conch admin manifest get [--server <url>] [--json] <principal-id>
   conch admin invite create [--server <url>] [--json] [--expires <duration|RFC3339> | --never-expires] [--uses <n>] [--credential-days <n>] [--landing-channel <name>...]
   conch admin invite list [--server <url>] [--json] [--state open|used|expired|closed] [--created-by <id>]
@@ -359,7 +359,9 @@ Scope:
   token never does. credential list prints
     <id> <active|revoked> <created> <expires|-> <label>
   manifest put reads a PutAgentManifest JSON body from standard input or
-  --file, refuses unknown fields, and checks it locally before sending.
+  --file, refuses unknown fields, and checks it locally before sending. One
+  that gives the agent voice says what the agent will receive and asks first;
+  --yes skips the question, which a manifest on a pipe needs.
   admin preview shows a member's permissions, channels and directory without
   acting as them; --json writes those three response documents as JSON Lines.
   channels list and admin directory members accept --preview-as for the same

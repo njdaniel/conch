@@ -3,10 +3,10 @@ package main
 import "fmt"
 
 // The passwords the run sends, besides the ones its people choose
-// (joinPassword, convertPassword, resetPassword, operatorPassword): the
-// probers' own, their guesses, a common one and a second choice. Each is
-// passed to the log scan (newWorld; a password made from a name is passed
-// where it is made).
+// (joinPassword, convertPassword, resetPassword, operatorPassword,
+// operatorNewPassword): the probers' own, their guesses, a common one and a
+// second choice. Each is passed to the log scan (newWorld; a password made
+// from a name is passed where it is made).
 const (
 	proberPassword      = "a long password of the prober's own"
 	proberLoginPassword = "a password of the prober's own"
@@ -16,7 +16,7 @@ const (
 )
 
 // passwords is every fixed password the run sends.
-var passwords = []string{joinPassword, convertPassword, resetPassword, operatorPassword,
+var passwords = []string{joinPassword, convertPassword, resetPassword, operatorPassword, operatorNewPassword,
 	proberPassword, proberLoginPassword, guessedPassword, commonPassword, anotherPassword}
 
 // guestPhase is the plaza and its guests (guests.go), in an order that lets

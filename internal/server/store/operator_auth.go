@@ -37,7 +37,8 @@ const (
 	// credential: actor the token, detail the credential.
 	AuditSetupTokenRedeemed = "setup_token_redeemed"
 	// AuditOperatorRecovered is an operator's authentication reset on the
-	// host: detail how many credentials it revoked.
+	// host: detail how many credentials it revoked and whether there was a
+	// password to remove.
 	AuditOperatorRecovered = "operator_recovered"
 )
 
@@ -703,6 +704,9 @@ func (s *Store) IssueSetupToken(ctx context.Context, principalID int64, now time
 type Recovery struct {
 	Setup   SetupToken
 	Revoked int
+	// PasswordRemoved says the operator had a password, which no longer
+	// signs in; false when there was none (a second recovery, say).
+	PasswordRemoved bool
 	// PasskeysRemoved counts the operator's passkeys removed (ADR-025
 	// decision 5).
 	PasskeysRemoved int
@@ -711,14 +715,21 @@ type Recovery struct {
 // RecoverOperator resets an operator's authentication on the host (design
 // §5.3, §7.2), in one IMMEDIATE transaction: every credential of the
 // operator is revoked (the last-operator guard does not apply: the setup
-// token is the way back in), its second factor is removed, its
-// authentication generation moves on (which ends every pending login, link
+// token is the way back in), its password and its second factor are removed,
+// its authentication generation moves on (which ends every pending login, link
 // and recent-auth proof of its), every passkey of its is removed and its
 // passkey-enrolled mark cleared (ADR-025 decision 5; design §9.3: only
 // recovery clears the mark), operator_recovered is audited, and a setup
-// token is made. The password stays until the setup-scoped credential the
-// token answers replaces it; with no second factor it signs nobody in. There
-// is no route that does this: only conchd on the host.
+// token is made. There is no route that does this: only conchd on the host.
+//
+// The password goes because, where password-only is allowed, it would sign
+// the operator in on its own once the second factor is gone (issue #3175).
+// With no row the operator is as one never set up: every check that reads a
+// password already refuses them, a sign-in answers as for a wrong password,
+// and the setup-scoped credential the token answers stores a new one. A
+// sign-in that verified the old password first fails its re-check
+// (recheckLoginTx) if it commits after this, and has its credential revoked
+// here if it committed before. Recovering again only replaces the token.
 func (s *Store) RecoverOperator(ctx context.Context, principalID int64, now time.Time) (Recovery, error) {
 	now = now.Truncate(time.Millisecond)
 	var (
@@ -735,6 +746,15 @@ func (s *Store) RecoverOperator(ctx context.Context, principalID int64, now time
 			SessionEndedByRevocation, now, &runs); err != nil {
 			return err
 		}
+		res, err := tx.ExecContext(ctx, "DELETE FROM passwords WHERE principal_id = ?", principalID)
+		if err != nil {
+			return fmt.Errorf("store: recover operator: remove password: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: recover operator: remove password: %w", err)
+		}
+		out.PasswordRemoved = n > 0
 		if _, err := tx.ExecContext(ctx, "DELETE FROM totp WHERE principal_id = ?", principalID); err != nil {
 			return fmt.Errorf("store: recover operator: remove second factor: %w", err)
 		}
@@ -755,7 +775,7 @@ func (s *Store) RecoverOperator(ctx context.Context, principalID int64, now time
 			return err
 		}
 		if err := appendAuditEventTx(ctx, tx, hostActor, AuditOperatorRecovered, principalActor(principalID),
-			fmt.Sprintf("revoked=%d", out.Revoked), now); err != nil {
+			fmt.Sprintf("revoked=%d password_removed=%t", out.Revoked, out.PasswordRemoved), now); err != nil {
 			return err
 		}
 		out.Setup, err = issueSetupTokenTx(ctx, tx, principalID, "recover", now)

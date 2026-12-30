@@ -625,7 +625,7 @@ func TestVoiceSwitchIsForOperatorsOnAPersonsRow(t *testing.T) {
 	m = pressK(m, keyDown, keyDown)
 	before = len(api.got())
 	m = pressK(m, rune1("v"))
-	if len(api.got()) != before || m.status() != "agents do not use voice: only a person has a voice switch" {
+	if len(api.got()) != before || !strings.HasPrefix(m.status(), "an agent's voice is switched with: conch admin principal voice ") {
 		t.Errorf("v on an agent sent a request or said %q", m.status())
 	}
 }
