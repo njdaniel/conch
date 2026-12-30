@@ -187,8 +187,14 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, channel.ID) {
 		return
 	}
+	var room *store.TemporaryRoomError
 	switch {
 	case err == nil:
+	case errors.As(err, &room):
+		// A temporary room took the name since the route table looked
+		// (issue #3235).
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
 		return
@@ -231,7 +237,7 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 // handleLeaveChannel serves POST /v1/channels/{channel}/leave: any member
 // of the channel leaves it, managers and operators included, losing a
 // manager grant with the membership. The last member of a private channel
-// may not (409 channel_last_member); the last member of a public channel,
+// may not (409 channel_last_member), except of a temporary room; the last member of a public channel,
 // and a member of a default channel, may. A channel the caller is not in is
 // the one 404 channel_not_found, whether it exists or not. Guests are refused
 // before the handler runs: a guest ends its visit instead.

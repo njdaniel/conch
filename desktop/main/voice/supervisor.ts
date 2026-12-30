@@ -15,7 +15,8 @@
 // helper leaves on the end of its standard input or of the events pipe.//
 // Input: a start request from main (the profile, its configuration
 // directory, the token, the server, the channel, the principal), and
-// set_mute, set_deafen, get_state, set_devices, set_talk_mode and stop.
+// set_mute, set_deafen, get_state, set_devices, set_talk_mode, how loud each
+// person is played, and stop.
 // Output: one typed state for the UI (VoiceState), every change sent to
 // subscribers. #771 builds Join/Leave, mute and devices on this; #945's
 // profile switch calls stop() before identity changes.
@@ -30,6 +31,9 @@
 //     version both sides implement, or nothing written at all;
 //   - every command acknowledged within VoiceControlAckTimeoutMS, at most
 //     VoiceControlMaxInFlight unanswered;
+//   - in a v6 session every volume is written after the start and before
+//     anything else is shown: the helper plays nobody until it has them
+//     (issue #3576);
 //   - stop is leave, close standard input, SIGTERM at
 //     VoiceControlStopTermAfterMS and SIGKILL at VoiceControlStopKillAfterMS
 //     from the start of the stop, through the ChildProcess object only, then
@@ -51,7 +55,9 @@ import type { Socket } from 'node:net';
 import {
   VOICE_CONTROL_ACK_TIMEOUT_MS,
   VOICE_CONTROL_HELLO_TIMEOUT_MS,
+  MAX_VOICE_VOLUME_PERCENT,
   VOICE_CONTROL_MAX_IN_FLIGHT,
+  VOICE_CONTROL_MAX_VOLUMES_PER_LINE,
   VOICE_CONTROL_PIPE_NONCE_BYTES,
   VOICE_CONTROL_PIPE_NONCE_CHARS,
   VOICE_CONTROL_STOP_KILL_AFTER_MS,
@@ -94,8 +100,10 @@ import {
   startCallCommand,
   SCHEMA_V4,
   SCHEMA_V5,
+  SCHEMA_V6,
   type Command,
   type Event,
+  type PersonVolume,
   type Version,
   type ShareTarget,
   type Want,
@@ -105,7 +113,7 @@ import { defaultSpawn, findHelper, HelperError, helperArgs, helperEnv, spawnHelp
 
 // What the helper says it is doing, as the UI may show it.
 export interface HelperView {
-  readonly version: 1 | 2 | 3 | 4 | 5;
+  readonly version: 1 | 2 | 3 | 4 | 5 | 6;
   readonly helperVersion: string;
   readonly phase: VoiceControlPhase;
   readonly participantSid?: string;
@@ -210,7 +218,7 @@ export interface SupervisorDeps {
   readonly find?: FindDeps;
   readonly timings?: Partial<Timings>;
   // Main's Linux share-sound switch (issue #1854). With it off the owner
-  // omits v3 and uses v5 on supported platforms for the participant SID.
+  // omits v3 and uses v5 or later on supported platforms for the participant SID.
   readonly shareAudio?: boolean;
 }
 
@@ -229,6 +237,10 @@ const STDERR_LINE_BYTES = 512;
 // How long the end of the events connection waits for the process's exit
 // before it is the loss itself.
 const EXIT_GRACE_MS = 100;
+
+// How long the volumes wait when VoiceControlMaxInFlight commands are
+// unanswered, before they are tried again.
+const VOLUMES_RETRY_MS = 100;
 
 class Run {
   readonly tracker = new Tracker();
@@ -249,7 +261,13 @@ class Run {
   version: Version | null = null;
   nextId = 1;
   started = false;
-  // ready: the start was acknowledged; from then on states are shown.
+  // The volumes this helper has acknowledged, by principal; who is not in it
+  // is played as sent. volumesBusy: a set_volumes is being written or waited
+  // for, so that one change never overtakes another.
+  readonly volumes = new Map<number, number>();
+  volumesBusy = false;
+  // ready: the start was acknowledged, and in a v6 session every volume; from
+  // then on states are shown.
   ready = false;
   stopping = false;
   // ownerStopped: stop() was called; it decides the state from then on.
@@ -289,7 +307,7 @@ function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlS
   const v3 = state.schema === SCHEMA_V3 ? state : null;
   const v2 = v3 ?? (state.schema === SCHEMA_V2 ? state : null);
   return {
-    version: version === SCHEMA_V5 ? 5 : version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
+    version: version === SCHEMA_V6 ? 6 : version === SCHEMA_V5 ? 5 : version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
     helperVersion,
     phase: state.phase,
     ...(participantSid === undefined ? {} : { participantSid }),
@@ -454,6 +472,9 @@ export class Supervisor {
   private readonly platform: NodeJS.Platform;
   private readonly shareAudio: boolean;
   private starting = false;
+  // How loud the owner wants each person played, in percent, for this helper
+  // and every later one; who is not in it is played as sent.
+  private volumes: ReadonlyMap<number, number> = new Map();
 
   constructor(private readonly deps: SupervisorDeps) {
     this.timings = { ...CONTRACT_TIMINGS, ...deps.timings };
@@ -640,7 +661,10 @@ export class Supervisor {
       ? startCommand(version, run.nextId++, { ...params, channel: req.channel })
       : startCallCommand(run.nextId++, { ...params, call: req.call });
     run.started = true;
-    const acked = await this.exchange(run, start);
+    const started = await this.exchange(run, start);
+    // The helper plays nobody until it has the volumes, so nobody turned down
+    // is heard at another one first.
+    const acked = started.ok ? await this.syncVolumes(run, true) : started;
     if (!acked.ok) {
       // Stopped meanwhile: the stop says what became of it.
       if (run.ownerStopped) return run.outcome ?? this.stateValue;
@@ -650,6 +674,8 @@ export class Supervisor {
     }
     if (run.outcome !== null) return run.outcome;
     run.ready = true;
+    // Whatever changed since the last line of them.
+    if (!run.volumesBusy) void this.syncVolumes(run, false);
     this.publish(run);
     return this.stateValue;
   }
@@ -953,6 +979,51 @@ export class Supervisor {
 
   setTalkMode(talkMode: VoiceControlTalkMode): Promise<CommandResult> {
     return this.send({ kind: 'set_talk_mode', talkMode });
+  }
+
+  // setVolumes is how loud every person is played from now on, all of them at
+  // once: who is not in it is played as sent. It holds for the running helper
+  // and for every later one, whose start waits for it. A helper older than v6
+  // is told nothing and plays everyone as sent.
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    this.volumes = new Map([...volumes].filter(([, percent]) => percent !== MAX_VOICE_VOLUME_PERCENT));
+    const run = this.current;
+    if (run?.ready === true && !run.volumesBusy) void this.syncVolumes(run, false);
+  }
+
+  // syncVolumes writes set_volumes until the helper has what the owner wants,
+  // one at a time, so a slider that moves meanwhile ends at its last place.
+  // The first of a session is written even with nobody to name: the helper
+  // waits for it. It resolves once the helper has them all, or can't.
+  private async syncVolumes(run: Run, first: boolean): Promise<CommandResult> {
+    if (run.version !== SCHEMA_V6) return { ok: true };
+    run.volumesBusy = true;
+    try {
+      for (let due = first; ; due = false) {
+        const want = this.volumes;
+        const changed: PersonVolume[] = [...want].filter(([id, percent]) => run.volumes.get(id) !== percent).map(([principalId, percent]) => ({ principalId, percent }));
+        for (const principalId of run.volumes.keys()) if (!want.has(principalId)) changed.push({ principalId, percent: MAX_VOICE_VOLUME_PERCENT });
+        if (!due && changed.length === 0) return { ok: true };
+        for (let from = 0; ;) {
+          const volumes = changed.slice(from, from + VOICE_CONTROL_MAX_VOLUMES_PER_LINE);
+          const more = from + volumes.length < changed.length;
+          const sent = await this.send({ kind: 'set_volumes', volumes, more }, run);
+          if (!sent.ok && sent.error === 'busy') {
+            await new Promise((resolve) => setTimeout(resolve, VOLUMES_RETRY_MS));
+            continue;
+          }
+          if (!sent.ok) return sent;
+          for (const { principalId, percent } of volumes) {
+            if (percent === MAX_VOICE_VOLUME_PERCENT) run.volumes.delete(principalId);
+            else run.volumes.set(principalId, percent);
+          }
+          from += volumes.length;
+          if (!more) break;
+        }
+      }
+    } finally {
+      run.volumesBusy = false;
+    }
   }
 
   // setShareAudio and setShareAudioMute are v3's and later (issue #1854): in a

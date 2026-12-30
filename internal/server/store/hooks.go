@@ -130,6 +130,10 @@ func (s *Store) CreateHookWithFormat(ctx context.Context, actor, token, label st
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
 			return err
 		}
+		// A temporary room takes no hook (03 §6.9, issue #3235).
+		if err := refuseRoomTx(ctx, tx, channelID, "a hook cannot post in a temporary room"); err != nil {
+			return err
+		}
 		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
 		if err != nil {
 			return err

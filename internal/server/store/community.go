@@ -405,8 +405,15 @@ func affected(res sql.Result) int64 {
 // there is how it becomes public, as migration 40 made every open channel
 // public. Unmarking keeps the channel's visibility. It reports whether
 // marking it made a private channel public, which the caller audits.
+//
+// A temporary room is never a default channel (03 §6.4, issue #3235): marking
+// one, through the channel's settings or open_channels, is
+// ErrTemporaryRoomNotAllowed.
 func setDefaultChannelTx(ctx context.Context, tx execer, channelID int64, isDefault bool, listedBy int64) (madePublic bool, err error) {
 	if isDefault {
+		if err := refuseRoomTx(ctx, tx, channelID, roomNotDefault); err != nil {
+			return false, err
+		}
 		var was string
 		var archived sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT visibility, archived_at FROM channels WHERE id = ?", channelID).Scan(&was, &archived); err != nil {

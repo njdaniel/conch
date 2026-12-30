@@ -15,10 +15,10 @@ import (
 // Temporary voice rooms: the stored settings and the lobby marks
 // (Permissions V2 B3d, issue #3233; docs/design/permissions-v2/03-design.md
 // §6.2), then the creation of a room and its owner's standing (B3e, issue
-// #3234; §6.3, §6.5). Nothing here lets anyone but its creator into a room,
-// or closes one: issues #3235 and #3236. Nor does a room yet leave an owner
-// who may no longer own one: issue #3237. The four quotas are limits
-// (limits.go, temporaryRoomCeilingTx).
+// #3234; §6.3, §6.5). Who else gets into a room is temporary_room_access.go's
+// (issue #3235), and closing one temporary_room_lifecycle.go's (issue #3236).
+// Nor does a room yet leave an owner who may no longer own one: issue #3237.
+// The four quotas are limits (limits.go, temporaryRoomCeilingTx).
 
 // temporaryRoomStorageMigration is migration 94. It adds columns and tables
 // only: it rewrites no row and reads no table but channels (whose new CHECKs
@@ -73,10 +73,12 @@ var (
 )
 
 // TemporaryRoomError is a refused lobby, template or room write. Reason is a
-// sentence for the caller.
+// sentence for the caller. RoomID is the room an act was refused on, which the
+// server audits (issue #3235); 0 when the refusal is about no one room.
 type TemporaryRoomError struct {
 	Err    error
 	Reason string
+	RoomID int64
 }
 
 func (e *TemporaryRoomError) Error() string { return e.Err.Error() + ": " + e.Reason }
@@ -109,14 +111,20 @@ func temporaryRoomSettingsTx(ctx context.Context, q execer) (schema.TemporaryRoo
 // temporary_room_settings_changed with both settings as they now are; a
 // request that changes nothing writes nothing.
 //
+// Settings that leave the feature off close every live room in the same
+// transaction, reason feature_off (03 §6.2). A room is never a reason to
+// refuse the switch: it is the server-wide stop. The caller ends what is live
+// of each room in Closed after the commit.
+//
 // The host's ceiling on grace_seconds is schema.MaxTemporaryRoomGraceSeconds,
 // which has no flag: req.Validate refuses a value above it, and so does the
 // column.
-func (s *Store) PutTemporaryRoomSettings(ctx context.Context, actor string, actorID int64, req schema.PutTemporaryRoomSettingsRequestV1, now time.Time) (schema.TemporaryRoomSettingsV1, error) {
+func (s *Store) PutTemporaryRoomSettings(ctx context.Context, actor string, actorID int64, req schema.PutTemporaryRoomSettingsRequestV1, now time.Time) (TemporaryRoomSettingsChange, error) {
 	if err := req.Validate(); err != nil {
-		return schema.TemporaryRoomSettingsV1{}, err
+		return TemporaryRoomSettingsChange{}, err
 	}
 	var out schema.TemporaryRoomSettingsV1
+	var closed []ClosedTemporaryRoom
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		if err := requirePermissionTx(ctx, tx, actorID, schema.PermChangeServerSettings); err != nil {
 			return err
@@ -132,6 +140,11 @@ func (s *Store) PutTemporaryRoomSettings(ctx context.Context, actor string, acto
 		if req.GraceSeconds != nil {
 			out.GraceSeconds = *req.GraceSeconds
 		}
+		if !out.Enabled {
+			if closed, err = closeLiveTemporaryRoomsTx(ctx, tx, actor, schema.TemporaryRoomCloseFeatureOff, now.Truncate(time.Millisecond)); err != nil {
+				return err
+			}
+		}
 		if out == cur {
 			return nil
 		}
@@ -143,9 +156,16 @@ func (s *Store) PutTemporaryRoomSettings(ctx context.Context, actor string, acto
 			fmt.Sprintf("enabled=%t grace_seconds=%d", out.Enabled, out.GraceSeconds), now)
 	})
 	if err != nil {
-		return schema.TemporaryRoomSettingsV1{}, err
+		return TemporaryRoomSettingsChange{}, err
 	}
-	return out, nil
+	return TemporaryRoomSettingsChange{Settings: out, Closed: closed}, nil
+}
+
+// TemporaryRoomSettingsChange is what PutTemporaryRoomSettings left: the
+// settings, and the rooms it closed.
+type TemporaryRoomSettingsChange struct {
+	Settings schema.TemporaryRoomSettingsV1
+	Closed   []ClosedTemporaryRoom
 }
 
 // lobbyColumns are a channel's temporary-room columns as scanChannel reads
@@ -192,7 +212,8 @@ func (l *lobbyColumns) fill(c *Channel) {
 // the template are cleared with the change, in the same audit row, and making
 // it public again or restoring it brings neither back. A person marks it
 // again. The AI admin restores a channel without an approval and may not mark
-// a lobby, so a mark that returned by itself would let it make one.
+// a lobby, so a mark that returned by itself would let it make one. None of
+// this happens to a lobby with a live room (refuseLobbyWithRoomsTx).
 // ChannelSettings is the only write that archives a channel or makes one
 // private (TestChannelStateWriters). Any other change that names neither
 // leaves both alone.
@@ -643,9 +664,9 @@ func refuseRoomRightsTx(ctx context.Context, tx execer, channelID int64, canDeci
 	}
 	switch {
 	case canDecide != nil && *canDecide:
-		return true, &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "nobody decides approvals in a temporary room"}
+		return true, roomRefusal(channelID, "nobody decides approvals in a temporary room")
 	case manages != nil:
-		return true, &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "a temporary room is managed by its owner only"}
+		return true, roomRefusal(channelID, "a temporary room is managed by its owner only")
 	}
 	return true, nil
 }
@@ -654,11 +675,7 @@ func refuseRoomRightsTx(ctx context.Context, tx execer, channelID int64, canDeci
 // raised in (ErrTemporaryRoomNotAllowed) when it is a temporary room: nobody
 // decides in one, and it ends when it is empty (03 §6.5, §6.8).
 func refuseRoomApprovalChannelTx(ctx context.Context, tx execer, channelID int64) error {
-	room, err := isTemporaryRoomTx(ctx, tx, channelID)
-	if err != nil || !room {
-		return err
-	}
-	return &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "a temporary room cannot be an approval channel"}
+	return refuseRoomTx(ctx, tx, channelID, "a temporary room cannot be an approval channel")
 }
 
 // isTemporaryRoomTx reports whether channelID is a temporary room. No channel
@@ -691,10 +708,11 @@ func roomProtectedTargetTx(ctx context.Context, tx execer, channelID, targetID i
 	return nil
 }
 
-// roomVoiceStandingTx is actorID's standing to stop voice in channelID:
+// roomVoiceStandingTx is actorID's standing to stop voice in channelID, and to
+// end it when it is a temporary room (EndTemporaryRoom):
 // memberActorStandingTx's and, in a temporary room, a manager's for a manager
 // of the room's lobby (03 §6.7). A lobby manager need not be in the room and
-// is no manager of it: this answer is for stopping voice and nothing else.
+// is no manager of it: this answer is for those two acts and nothing else.
 func roomVoiceStandingTx(ctx context.Context, tx execer, channelID, actorID int64) (memberActorStanding, error) {
 	standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
 	if !errors.Is(err, ErrManagerRefused) {
@@ -711,15 +729,18 @@ func roomVoiceStandingTx(ctx context.Context, tx execer, channelID, actorID int6
 }
 
 // TemporaryRoomUpdate is what UpdateTemporaryRoom did. Changed is false when
-// the room already was as asked: nothing was written.
+// the room already was as asked: nothing was written. Removed is who a switch
+// to member-visible took out because a ban bars them; the caller ends their
+// live subscriptions and media.
 type TemporaryRoomUpdate struct {
 	Room    Channel
 	Changed bool
+	Removed []int64
 }
 
-// UpdateTemporaryRoom changes a live room's name and capacity (03 §6.5) in one
-// IMMEDIATE transaction. An id that is no temporary room is ErrNotFound. The
-// caller of opt (0 with authentication off) must stand there as its owner or
+// UpdateTemporaryRoom changes a live room's name, access and capacity (03
+// §6.4, §6.5) in one IMMEDIATE transaction. An id that is no temporary room is
+// ErrNotFound. The caller of opt (0 with authentication off) must stand there as its owner or
 // as a holder of manage_channels (memberActorStandingTx, ErrManagerRefused),
 // read under the write lock; a closed room is ErrChannelArchived. The name
 // goes through the one rename of any channel (renameChannelTx), so the owner's
@@ -727,10 +748,8 @@ type TemporaryRoomUpdate struct {
 // is the caller's to record (RecordChannelRenameRefused). The capacity is held
 // to temporary_room_max_capacity as it is now, for everyone, and audited
 // channel_settings_changed; a room keeps a capacity from before the limit was
-// lowered until it is changed.
-//
-// Another access is ErrTemporaryRoomNotAllowed: the switch re-checks bans and
-// is issue #3235's. Any refusal writes nothing.
+// lowered until it is changed. The access is switchRoomAccessTx's (issue
+// #3235). Any refusal writes nothing.
 func (s *Store) UpdateTemporaryRoom(ctx context.Context, actor string, id int64, req schema.PutTemporaryRoomRequestV1, now time.Time, opt ChannelRenameOptions) (TemporaryRoomUpdate, error) {
 	if err := req.Validate(); err != nil {
 		return TemporaryRoomUpdate{}, err
@@ -752,8 +771,14 @@ func (s *Store) UpdateTemporaryRoom(ctx context.Context, actor string, id int64,
 		if room.Archived() {
 			return ErrChannelArchived
 		}
-		if req.Access != nil && (*req.Access == schema.TemporaryRoomMemberVisible) != (room.Visibility == schema.ChannelPublic) {
-			return &TemporaryRoomError{Err: ErrTemporaryRoomNotAllowed, Reason: "this server cannot change a temporary room's access yet"}
+		if req.Access != nil {
+			out.Removed, out.Changed, err = switchRoomAccessTx(ctx, tx, actor, opt.CallerID, room, *req.Access, now)
+			if err != nil {
+				return err
+			}
+			if room, err = channelByIDTx(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		if req.Capacity != nil && *req.Capacity != room.Capacity {
 			capacity, err := s.roomCapacityTx(ctx, tx, req.Capacity)

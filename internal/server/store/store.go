@@ -1663,6 +1663,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// existing row changes and nothing is backfilled. The statements are in
 	// temporary_rooms.go.
 	{name: "temporary_room_storage", stmts: temporaryRoomStorageMigration},
+	// 95: temporary_room_lifecycle (Permissions V2 B3g, issue #3236): the
+	// triggers that keep messages, their revisions and their removals for good
+	// let go of those of a closed temporary room, a new one keeps a closed
+	// room closed, and three partial indexes serve the purge. No row changes
+	// and nothing is backfilled. The statements are in
+	// temporary_room_lifecycle.go.
+	{name: "temporary_room_lifecycle", stmts: temporaryRoomLifecycleMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1758,6 +1765,12 @@ type Store struct {
 	// limitCeilings is the host layer of the limits block (limits.go,
 	// SetLimitCeilings); unset, each limit's ceiling is its compiled bound.
 	limitCeilings limitCeilingsHolder
+	// reportedMessages, when set, is the messages of a closed temporary room
+	// that are under an open report, which the purge keeps
+	// (PurgeTemporaryRooms). No code sets it yet: a report on a message is
+	// issue #1841's, and a problem report (reports.go) names no message. A
+	// test sets it.
+	reportedMessages func(ctx context.Context, tx execer, channelID int64) ([]int64, error)
 }
 
 // EndedRun names a run that ended with its session: the store changed it

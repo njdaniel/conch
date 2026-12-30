@@ -248,7 +248,7 @@ func TestPutTemporaryRoomRoute(t *testing.T) {
 		{name: "the owner renames", token: owner, body: `{"name":" hideout "}`, status: 200, want: func(ch schema.ChannelV0) bool { return ch.Name == "hideout" && ch.Capacity == 25 }},
 		{name: "the owner sets the capacity", token: owner, body: `{"capacity":3}`, status: 200, want: func(ch schema.ChannelV0) bool { return ch.Name == "den" && ch.Capacity == 3 }},
 		{name: "over the limit", token: owner, body: `{"capacity":26}`, status: 409, code: schema.ErrorCodeTemporaryRoomQuota},
-		{name: "another access", token: owner, body: `{"access":"invite_only"}`, status: 409, code: schema.ErrorCodeTemporaryRoomNotAllowed},
+		{name: "another access", token: owner, body: `{"access":"invite_only"}`, status: 200, want: func(ch schema.ChannelV0) bool { return ch.Visibility == schema.ChannelPrivate && ch.Name == "den" }},
 		{name: "a taken name", token: owner, body: `{"name":"back-porch"}`, status: 409, code: "channel_exists"},
 		{name: "nothing", token: owner, body: `{}`, status: 400, code: "invalid_request"},
 		{name: "an unknown field", token: owner, body: `{"room_owner_id":2}`, status: 400, code: "invalid_request"},
@@ -476,9 +476,9 @@ func mustRoomID(t *testing.T, f *roomRouteFixture, name string) int64 {
 
 // TestTemporaryRoomMessages: message removal in a room by its owner and by a
 // holder of manage_channels in it, an author's own edit and delete, and who is
-// refused each. A closed room answers as any archived channel does: no edit,
-// and both ways of taking a message away, which only reduce what is there. The
-// versions of an edited message stay refused (issue #3232).
+// refused each. A closed room has no member, so all three find no channel in
+// it (issue #3236). The versions of an edited message stay refused (issue
+// #3232).
 func TestTemporaryRoomMessages(t *testing.T) {
 	const remove, edit, own = "remove", "edit", "own"
 	for _, tt := range []struct {
@@ -494,13 +494,13 @@ func TestTemporaryRoomMessages(t *testing.T) {
 		{name: "another member of the room", token: func(f *roomRouteFixture) string { return f.member2Tok }, act: remove, status: 403, code: "forbidden"},
 		{name: "its author, as a moderator", token: func(f *roomRouteFixture) string { return f.carolTok }, act: remove, status: 403, code: "forbidden"},
 		{name: "an operator who is not in the room", token: func(f *roomRouteFixture) string { return f.rootTok }, act: remove, status: 404, code: "channel_not_found"},
-		{name: "a closed room's owner", token: func(f *roomRouteFixture) string { return f.memberTok }, act: remove, closed: true, status: 204},
+		{name: "a closed room's owner", token: func(f *roomRouteFixture) string { return f.memberTok }, act: remove, closed: true, status: 404, code: "channel_not_found"},
 		{name: "its author edits it", token: func(f *roomRouteFixture) string { return f.carolTok }, act: edit, status: 200},
 		{name: "the room's owner edits it", token: func(f *roomRouteFixture) string { return f.memberTok }, act: edit, status: 404, code: "message_not_found"},
-		{name: "its author edits it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: edit, closed: true, status: 409, code: "channel_archived"},
+		{name: "its author edits it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: edit, closed: true, status: 404, code: "channel_not_found"},
 		{name: "its author deletes it", token: func(f *roomRouteFixture) string { return f.carolTok }, act: own, status: 204},
 		{name: "the room's owner deletes it as theirs", token: func(f *roomRouteFixture) string { return f.memberTok }, act: own, status: 403, code: "forbidden"},
-		{name: "its author deletes it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: own, closed: true, status: 204},
+		{name: "its author deletes it in a closed room", token: func(f *roomRouteFixture) string { return f.carolTok }, act: own, closed: true, status: 404, code: "channel_not_found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newRoomRouteFixture(t)
@@ -513,8 +513,8 @@ func TestTemporaryRoomMessages(t *testing.T) {
 			}
 			id := decodeBody[schema.PostMessageResponseV2](t, rec).Message.ID
 			if tt.closed {
-				if _, err := openTestDB(t, f.srv).Exec("UPDATE channels SET archived_at = 5 WHERE id = ?", room.ID); err != nil {
-					t.Fatal(err)
+				if rec := f.do(t, http.MethodDelete, putRoomPath(room.ID), f.memberTok, ""); rec.Code != http.StatusNoContent {
+					t.Fatalf("end = %d %s", rec.Code, rec.Body)
 				}
 			}
 			base := fmt.Sprintf("/v2/channels/den/messages/%d", id)
@@ -556,7 +556,8 @@ func TestTemporaryRoomMessages(t *testing.T) {
 // temporary_room_not_allowed.
 func TestTemporaryRoomIsNoApprovalChannelOverREST(t *testing.T) {
 	f := newRoomRouteFixture(t)
-	room := startRoom(t, f.authFixture, f.memberTok, f.pubJoined.Name, `{"name":"den"}`, f.root)
+	// Invite-only, so that an agent can be added to it (issue #3235).
+	room := startRoom(t, f.authFixture, f.memberTok, f.pubJoined.Name, `{"name":"den","access":"invite_only"}`, f.root)
 	approval := string(mustJSONString(schema.CreateApprovalRequestV1{RequesterID: f.member.ID, ChannelID: room.ID, Title: "Ship it", Body: "now",
 		Options: []schema.Option{{ID: "yes", Label: "Yes", Kind: schema.OptionKindApprove}, {ID: "no", Label: "No", Kind: schema.OptionKindReject}}, Deadline: schema.NewTimestamp(time.Now().Add(time.Hour)), Quorum: 1}))
 	for _, tt := range []struct{ name, method, path, token, body string }{
@@ -575,7 +576,16 @@ func TestTemporaryRoomIsNoApprovalChannelOverREST(t *testing.T) {
 		if _, err := f.srv.store.AddChannelMember(ctx, "system", room.ID, f.agent.ID, 0); err != nil {
 			t.Fatal(err)
 		}
+		// No manifest names a room (issue #3235), so the grant is written while
+		// the channel is an ordinary one.
+		mark := func(temporary int) {
+			if _, err := openTestDB(t, f.srv).Exec("UPDATE channels SET temporary = ? WHERE id = ?", temporary, room.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mark(0)
 		setAgentManifest(t, f.srv, f.agent.ID, []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityApprovalsRequest}, room.ID)
+		mark(1)
 		out, err := mcpCallOutcome(f.srv, f.agTok, "request_approval", map[string]any{
 			"channel_id": room.ID, "title": "t", "body": "b", "deadline": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 			"options": []map[string]any{{"id": "yes", "label": "Yes", "kind": "approve"}, {"id": "no", "label": "No", "kind": "reject"}},

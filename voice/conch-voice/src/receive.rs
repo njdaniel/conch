@@ -25,6 +25,10 @@
 //! the ring ran short, so a frame they dropped is never in the reference and what they had
 //! queued when they are replaced is not either. The reference goes to the canceller through
 //! a queue this task never waits on ([`EchoReference`]).
+//! Each person's voice is played as loud as the owner said ([`MixCommand::SetVolumes`], issue
+//! #3576): the gain is applied to their frame before it is added, so what the speakers play
+//! and what the canceller is told they played are the same frames. In a session whose owner
+//! says volumes nobody is mixed until it has said them all.
 //! What `--json` reports as `stats` is counted and
 //! measured by this task, per speaker and for the mix, and what this task keeps per speaker
 //! has a bound: a speaker is kept while a track of theirs is mixed, and the last
@@ -35,9 +39,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
+use conch_voice_api::SetVolumesV6;
 use conch_voice_audio::{
-    AudioError, CountingSink, Frame, JitterBuffer, Mixer, Pacing, Popped, SILENCE, SignalMeter,
-    SpeakerSink,
+    AudioError, CountingSink, Frame, Gain, JitterBuffer, Mixer, Pacing, Popped, SILENCE,
+    SignalMeter, SpeakerSink, Volumes,
 };
 use tokio::sync::mpsc;
 
@@ -65,6 +70,9 @@ pub enum MixCommand {
     Add {
         /// The participant, as `p<principal id>`.
         speaker: String,
+        /// The principal whose voice it is, for their volume; `None` for audio that is no
+        /// person's voice (the sound of a screen share).
+        voice: Option<i64>,
         /// The track's id.
         track: String,
         /// The track's audio as it arrives.
@@ -77,6 +85,11 @@ pub enum MixCommand {
     },
     /// The connection is over: every track is gone.
     Clear,
+    /// How loud each person is played from now on, in place of what was kept. It holds
+    /// whatever tracks and connections come and go.
+    Volumes(Volumes),
+    /// A `set_volumes` of the owner's: the people it names, the others keeping theirs.
+    SetVolumes(SetVolumesV6),
     /// The user deafened or undeafened: while deafened the mix is silence.
     Deafen(bool),
     /// The speakers to play to from now on. The ones played to until now are dropped, which
@@ -241,6 +254,15 @@ impl Window {
     }
 }
 
+/// Takes a `set_volumes` into what is kept.
+pub(crate) fn apply_volumes(volumes: &mut Volumes, set: &SetVolumesV6) {
+    let people = set
+        .volumes
+        .iter()
+        .map(|volume| (volume.principal_id, volume.volume_percent));
+    volumes.set(people, set.more);
+}
+
 fn is_audible(frame: &Frame) -> bool {
     let energy: f32 = frame.iter().map(|sample| sample * sample).sum();
     (energy / frame.len() as f32).sqrt() >= AUDIBLE_RMS
@@ -249,6 +271,8 @@ fn is_audible(frame: &Frame) -> bool {
 /// One subscribed track.
 struct Slot {
     speaker: String,
+    voice: Option<i64>,
+    gain: Gain,
     frames: mpsc::Receiver<Frame>,
     jitter: JitterBuffer,
 }
@@ -272,6 +296,7 @@ struct Task {
     /// than [`DEPARTED_KEPT`]: the one who left longest ago is forgotten for the next.
     departed: VecDeque<String>,
     mixer: Mixer,
+    volumes: Volumes,
     sink: BoxedSink,
     /// What makes a frame due: the sink's pace.
     pace: Pace,
@@ -324,6 +349,7 @@ pub fn spawn_with_echo(
         heard: BTreeMap::new(),
         departed: VecDeque::new(),
         mixer: Mixer::new(),
+        volumes: Volumes::as_sent(),
         pace: Pace::new(sink.pacing()),
         playing: sink.playing(),
         replaced: 0,
@@ -392,6 +418,7 @@ impl Task {
         match command {
             MixCommand::Add {
                 speaker,
+                voice,
                 track,
                 frames,
             } => {
@@ -399,6 +426,8 @@ impl Task {
                 self.departed.retain(|name| *name != speaker);
                 let slot = Slot {
                     speaker,
+                    voice,
+                    gain: Gain::new(self.volumes.gain(voice)),
                     frames,
                     jitter: JitterBuffer::new(),
                 };
@@ -416,6 +445,8 @@ impl Task {
                     self.left(slot.speaker);
                 }
             }
+            MixCommand::Volumes(volumes) => self.volumes = volumes,
+            MixCommand::SetVolumes(set) => apply_volumes(&mut self.volumes, &set),
             MixCommand::Deafen(deafened) => self.mixer.set_deafened(deafened),
             MixCommand::Speakers(sink) => {
                 // What the old speakers played since the last look is the canceller's too;
@@ -471,8 +502,14 @@ impl Task {
                 }
                 slot.jitter.push(&arrived);
             }
+            // Before the mix, so that the speakers and the canceller's reference below are
+            // given the same thing: the person as loud as they are played.
+            let target = self.volumes.gain(slot.voice);
             if slot.jitter.pop(&mut frame) == Popped::Audio {
+                slot.gain.apply(&mut frame, target);
                 self.mixer.add(&frame);
+            } else {
+                slot.gain.skip(target);
             }
         }
         self.mixer.finish(&mut frame);
@@ -662,6 +699,7 @@ mod tests {
                 let track = format!("TR_{round}_{n}");
                 let add = MixCommand::Add {
                     speaker: format!("p{}", round * each + n),
+                    voice: None,
                     track: track.clone(),
                     frames: received,
                 };
@@ -710,6 +748,7 @@ mod tests {
             frames.try_send(loud()).unwrap();
             let add = MixCommand::Add {
                 speaker: speaker.to_owned(),
+                voice: None,
                 track: track.to_owned(),
                 frames: received,
             };
@@ -742,6 +781,7 @@ mod tests {
         frames.try_send(loud()).unwrap();
         let add = MixCommand::Add {
             speaker: "p4".to_owned(),
+            voice: None,
             track: "TR_d".to_owned(),
             frames: received,
         };
@@ -825,6 +865,7 @@ mod tests {
         let (frames, received) = mpsc::channel(capacity);
         let add = MixCommand::Add {
             speaker: "p3".to_owned(),
+            voice: None,
             track: "TR_a".to_owned(),
             frames: received,
         };
@@ -1077,5 +1118,142 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "no audible frame");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
+    }
+
+    /// Speakers that keep every frame they were given and say it was heard at once.
+    #[derive(Clone, Default)]
+    struct Keeping(Arc<std::sync::Mutex<Vec<Frame>>>);
+
+    impl SpeakerSink for Keeping {
+        fn play(&mut self, frame: &Frame) {
+            self.0.lock().unwrap().push(*frame);
+        }
+    }
+
+    impl Speakers for Keeping {}
+
+    fn set_volumes(volumes: &[(i64, u8)], more: bool) -> MixCommand {
+        MixCommand::SetVolumes(SetVolumesV6 {
+            id: 2,
+            volumes: volumes
+                .iter()
+                .map(|(principal_id, volume_percent)| conch_voice_api::VolumeV6 {
+                    principal_id: *principal_id,
+                    volume_percent: *volume_percent,
+                })
+                .collect(),
+            more,
+        })
+    }
+
+    /// Issue #3576: a person turned down in the middle of a word. What the canceller is
+    /// given is, frame for frame, what the speakers played, the ramp included; the other
+    /// person is played as sent throughout, and there is no step between two samples.
+    #[tokio::test]
+    async fn a_change_of_volume_is_heard_as_a_ramp_and_the_canceller_is_given_what_was_played() {
+        let speakers = Keeping::default();
+        let (receiver, mut reference) = Reference::spawn(Box::new(speakers.clone()));
+        let mut held = Vec::new();
+        for (principal, level) in [(7_i64, 0.5_f32), (8, 0.25)] {
+            let (frames, received) = mpsc::channel(256);
+            for _ in 0..200 {
+                frames
+                    .try_send([level; conch_voice_audio::FRAME_LEN])
+                    .unwrap();
+            }
+            let add = MixCommand::Add {
+                speaker: format!("p{principal}"),
+                voice: Some(principal),
+                track: format!("TR_{principal}"),
+                frames: received,
+            };
+            assert!(receiver.commands.send(add).is_ok());
+            // Steady speech: one frame for each played, so that no buffer runs dry.
+            held.push((frames, level));
+        }
+        let feeding = {
+            let held = held.clone();
+            tokio::spawn(async move {
+                loop {
+                    for (frames, level) in &held {
+                        let _ = frames.try_send([*level; conch_voice_audio::FRAME_LEN]);
+                    }
+                    tokio::time::sleep(Duration::from_millis(3)).await;
+                }
+            })
+        };
+        let last = || {
+            let played = speakers.0.lock().unwrap();
+            played
+                .last()
+                .map_or(0.0, |frame| frame[conch_voice_audio::FRAME_LEN - 1])
+        };
+        until("both to be heard", || last() == 0.75).await;
+        let from = speakers.0.lock().unwrap().len();
+        assert!(
+            receiver
+                .commands
+                .send(set_volumes(&[(7, 0)], false))
+                .is_ok()
+        );
+        until("only the other to be heard", || last() == 0.25).await;
+        assert!(
+            receiver
+                .commands
+                .send(set_volumes(&[(7, 50)], false))
+                .is_ok()
+        );
+        until("half as loud", || last() == 0.5).await;
+        feeding.abort();
+        drop(receiver);
+
+        let played = speakers.0.lock().unwrap().clone();
+        let step = 0.5 / conch_voice_audio::FRAME_LEN as f32 + 1e-6;
+        let samples: Vec<f32> = played[from - 1..].iter().flatten().copied().collect();
+        for (at, pair) in samples.windows(2).enumerate() {
+            let moved = (pair[1] - pair[0]).abs();
+            assert!(moved <= step, "sample {at} is {moved} from the next");
+        }
+        assert!(samples.iter().all(|sample| *sample >= 0.25 - 1e-6));
+        let given = reference.given();
+        assert_eq!(given.len(), played.len());
+        assert!(given == played, "the reference is not what was played");
+    }
+
+    /// The volumes belong to the task: a person who leaves and comes back, on another
+    /// connection too, starts silent, and a share's sound of theirs is not their voice.
+    #[tokio::test]
+    async fn a_silenced_person_who_comes_back_starts_silent_and_a_share_is_left_alone() {
+        let speakers = Played::playing();
+        let receiver = spawn(&[440.0], speakers.sink()).unwrap();
+        // Before anybody is there.
+        assert!(
+            receiver
+                .commands
+                .send(set_volumes(&[(7, 0)], false))
+                .is_ok()
+        );
+        for track in ["TR_a", "TR_b"] {
+            let (frames, received) = mpsc::channel(64);
+            let add = MixCommand::Add {
+                speaker: "p7".to_owned(),
+                voice: Some(7),
+                track: track.to_owned(),
+                frames: received,
+            };
+            assert!(receiver.commands.send(add).is_ok());
+            for _ in 0..20 {
+                frames.send(loud()).await.unwrap();
+            }
+            taken([&frames]).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(receiver.commands.send(MixCommand::Clear).is_ok());
+        }
+        assert_eq!(speakers.audible(), 0);
+        let frames = add(&receiver, 64);
+        for _ in 0..20 {
+            frames.send(loud()).await.unwrap();
+        }
+        until("the share to be heard", || speakers.audible() > 0).await;
     }
 }

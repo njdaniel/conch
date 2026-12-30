@@ -343,7 +343,7 @@ fills in the rest.
 | Push-to-talk with a keyboard key | Experimental | Global PTT was verified through XWayland on Pop!_OS COSMIC. The packaged input-device path still needs physical acceptance. |
 | Push-to-talk with Mouse 4 | Not tried | Set up in the app. |
 | Screen sharing | Experimental | Headless Wayland CI passed. Physical package testing is pending. X11 capture is unavailable. |
-| Sound when sharing | Experimental | On by default. Requires the bundled v5 helper. Carries the sound of all your apps, notifications included, except Conch and call apps it recognises, such as Discord. While sharing, use **Change** to pick one app. A call in a browser tab can go out with the share. See the [share audio and echo notes](linux-microphone-diagnostics.md#linux-share-sound-and-the-known-echo). |
+| Sound when sharing | Experimental | On by default. Requires the bundled helper. Carries the sound of all your apps, notifications included, except Conch and call apps it recognises, such as Discord. While sharing, use **Change** to pick one app. A call in a browser tab can go out with the share. See the [share audio and echo notes](linux-microphone-diagnostics.md#linux-share-sound-and-the-known-echo). |
 | Tray icon | Not tried | Needs a desktop with a tray. |
 | Notifications | Not tried | |
 | Lock and suspend | Not tried | Where the app can tell the screen locked, it mutes you, ends your screen share and hides notification text. Otherwise it says it can't tell. Suspend leaves voice and ends the share. |
