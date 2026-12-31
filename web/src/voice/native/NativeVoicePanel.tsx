@@ -547,6 +547,10 @@ export function NativeVoicePanel({
                 key={joined}
                 desktop
                 client={companionClient}
+                helper={{ source, generation: view.generation, shown: options && !hideOptions }}
+                participants={roster
+                  .filter(({ principal }) => principal !== viewer)
+                  .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer) }))}
                 sharing={companion?.state.share.kind === 'sharing'}
                 watched={streams
                   .filter(({ principal }) => principal !== viewer && companion?.state.watched.has(principal))

@@ -115,6 +115,7 @@ const named: Record<
   voiceSetDevices: true,
   voiceSetTalkMode: true,
   voiceSetVolumes: true,
+  voiceCallQuality: true,
   voiceDevices: true,
   voiceSaveDevice: true,
   voiceKeyDevices: true,
@@ -218,7 +219,9 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
     await bridge.voiceSetVolumes?.([{ principal: 7, percent: 0 }]);
     expect(invoke).toHaveBeenLastCalledWith('conch:voiceSetVolumes', [{ principal: 7, percent: 0 }]);
-    expect(INVOKED_FUNCTIONS).toHaveLength(86);
+    await bridge.voiceCallQuality?.();
+    expect(invoke).toHaveBeenLastCalledWith('conch:voiceCallQuality');
+    expect(INVOKED_FUNCTIONS).toHaveLength(87);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {

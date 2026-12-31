@@ -42,7 +42,9 @@ class Fake {
   constructor(view: NativeVoiceView = idle) {
     this.view = view;
   }
+  readonly callQuality = vi.fn(() => Promise.resolve({ ok: true as const, people: [{ principal: 2, lossPercent: 1.2, jitterMs: 3, rttMs: 20 }] }));
   readonly nv: NativeVoice = {
+    callQuality: this.callQuality,
     snapshot: () => this.view,
     subscribe: (l) => {
       this.listeners.add(l);
@@ -1013,20 +1015,37 @@ describe('NativeVoicePanel', () => {
       expect(screen.queryByRole('button', { name: 'Share screen' })).toBeNull();
     });
 
-    it('shows companion share stats alongside the newer-helper call quality message', async () => {
+    it('shows companion share stats beside the call quality of each other person, and asks for neither once closed', async () => {
       const c = companionOf({ phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false } });
       const getRTCStatsReport = vi.fn(() => Promise.resolve(new Map([
         ['out', { type: 'outbound-rtp', kind: 'video', frameWidth: 1280, frameHeight: 720, qualityLimitationReason: 'cpu' }],
       ])));
       const sources = vi.spyOn(c.companion.client, 'diagnosticsSources').mockReturnValue([{ kind: 'sent', track: { getRTCStatsReport } }]);
-      withCompanion(new Fake(running()), c.companion);
-      await frame(presence([1, '2026-01-01T00:00:00Z']));
+      const fake = new Fake(running());
+      withCompanion(fake, c.companion);
+      await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
       expect(sources).not.toHaveBeenCalled();
+      expect(fake.callQuality).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
-      expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
+      const quality = within(screen.getByRole('region', { name: 'Call quality' }));
+      await waitFor(() => { expect(quality.getByRole('listitem').textContent).toContain(' · Packet loss 1.2% · Jitter 3 ms · Server RTT 20 ms'); });
       expect(await screen.findByText(/Your share .* Resolution 1280×720 · Limit cpu/)).toBeTruthy();
       expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+      expect(fake.callQuality).toHaveBeenCalledTimes(1);
+      // The options closed around the open diagnostics: hidden, so not asked.
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(fake.callQuality).toHaveBeenCalledTimes(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+        expect(fake.callQuality).toHaveBeenCalledTimes(2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+        expect(fake.callQuality).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('Share starts the companion in the joined channel and leaves mute and deafen alone', async () => {

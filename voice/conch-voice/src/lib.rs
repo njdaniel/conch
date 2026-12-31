@@ -74,6 +74,8 @@
 //! - [`echo_measurement`]: echo levels from a known sweep and synthetic or captured frames.
 //! - [`share_audio`], [`share_capture`] and [`share_eligibility`]: the sound of a v3 owner's
 //!   screen share: its state and track, its captures and mix, and what is left out of them.
+//! - [`quality`]: packets lost, jitter and round trip of each person, for a managed owner's
+//!   diagnostics.
 //! - [`livekit`]: those traits over LiveKit's SDK, kept thin.
 //! - [`signalling`]: the SDK's signalling socket, kept open until Leave has arrived.
 //! - [`secrets`] and [`logger`]: what keeps tokens and room names out of the output.
@@ -111,6 +113,7 @@ pub mod managed;
 pub mod output;
 pub mod pace;
 pub mod presence;
+pub mod quality;
 pub mod receive;
 pub mod reports;
 pub mod sdk;

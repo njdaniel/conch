@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use conch_voice::livekit::Subscription;
+use conch_voice::quality::TrackStats;
 use conch_voice::sdk::{
     DisconnectReason, Joined, LeaveFeed, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent,
     ShareAudioFeed, ShareAudioTrack, Transport,
@@ -158,6 +159,12 @@ struct Inner {
     /// While set, the next frame handed over waits here before the SDK takes it.
     send_hold: Option<Arc<SdkCallHold>>,
     admitted_send_hold: Option<Arc<SdkCallHold>>,
+    /// What the media engine counts, for every read from now on.
+    stats: Vec<TrackStats>,
+    /// How many times it was asked.
+    stats_read: usize,
+    /// While set, the next read of it waits here.
+    stats_hold: Option<Arc<Notify>>,
     close_takes: Duration,
     /// While set, `close` waits here, after it has begun, until the test lets it finish.
     close_hold: Option<Arc<Notify>>,
@@ -217,6 +224,24 @@ impl FakeSdk {
     }
 
     // ------------------------------------------------------------ what a test arranges
+
+    /// The media engine counts this from now on.
+    pub fn count_as(&self, stats: Vec<TrackStats>) {
+        self.lock().stats = stats;
+    }
+
+    /// Makes the next read of the engine's counters wait until the returned handle is
+    /// notified.
+    pub fn hold_next_stats(&self) -> Arc<Notify> {
+        let hold = Arc::new(Notify::new());
+        self.lock().stats_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// How many times the engine's counters were asked for.
+    pub fn stats_read(&self) -> usize {
+        self.lock().stats_read
+    }
 
     /// The next connection attempt fails with this text, in which `{token}` stands for the
     /// join token it was given and `{room}` for that token's room: an SDK error on a path
@@ -830,6 +855,21 @@ impl RoomHandle for FakeRoom {
             };
             inner.lock().unwrap().feeds += 1;
             Ok((track, FakeFeed { inner }))
+        }
+    }
+
+    fn call_stats(&self) -> impl std::future::Future<Output = Vec<TrackStats>> + Send + 'static {
+        let hold = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.stats_read += 1;
+            inner.stats_hold.take()
+        };
+        let inner = Arc::clone(&self.inner);
+        async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            inner.lock().unwrap().stats.clone()
         }
     }
 

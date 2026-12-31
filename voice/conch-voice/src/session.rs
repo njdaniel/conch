@@ -119,8 +119,9 @@ use std::time::Duration;
 
 use conch_voice_api::Destination;
 use conch_voice_api::{
-    Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6, VoiceControlErrorCode,
-    VoiceControlPhase, VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
+    CallQualityV4, Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6,
+    VoiceControlErrorCode, VoiceControlPhase, VoiceControlPlayback, VoiceControlReason,
+    VoiceTransmitState,
 };
 use conch_voice_audio::{LevelConfig, MicState, MicWatch};
 use conch_voice_control::{
@@ -140,6 +141,7 @@ use crate::managed::{
 };
 use crate::output::{Connection, Event, Output, Stats, speaker_label};
 use crate::presence::{self, Presence, PresenceTimings};
+use crate::quality::{Asked, CallQuality};
 use crate::receive::{self, BoxedSink, MixCommand, MixStats, Playing};
 use crate::reports::{Answer, MakeClient, ReportEvent, ReportTimings, Reports};
 use crate::sdk::{DisconnectReason, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent, Transport};
@@ -1142,6 +1144,8 @@ struct Session<T: Transport> {
     playback: Playback,
     /// The owner's screen share's sound (v3): its track, its captures and its state.
     share: ShareAudio<T::Room>,
+    /// The call's quality, when a managed owner asks for it.
+    quality: CallQuality,
 }
 
 /// Where the microphone is, as a managed helper's owner is told it.
@@ -1262,7 +1266,7 @@ pub async fn serve<T: Transport>(
 
 /// The principal an identity names: `p` and the id as `conchd` writes it. Anything else (a
 /// companion's `p7.screen`) is no person whose volume could be set.
-fn principal_of(identity: &str) -> Option<i64> {
+pub(crate) fn principal_of(identity: &str) -> Option<i64> {
     let digits = identity.strip_prefix('p')?;
     if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -1408,6 +1412,7 @@ impl<T: Transport> Session<T> {
             mic_lines: MicLines::default(),
             playback,
             share: ShareAudio::new(share_audio),
+            quality: CallQuality::default(),
         };
         // The machine's first words: the gate is told why it is shut, and the first status.
         session.obey(first);
@@ -1465,6 +1470,8 @@ impl<T: Transport> Session<T> {
                     let link = share_link::<T>(self.live.as_ref(), connected);
                     self.share.on_wake(wake, &link);
                 }
+                // What the owner's diagnostics asked for, read on a task of its own.
+                sample = self.quality.sample() => self.sampled(sample),
                 // The machine's own deadline: a press that has reached the transmit limit.
                 () = sleep_until(tick_at) => self.tell(PttInput::Tick),
                 () = sleep_until(mic_retry_at) => self.retry_microphone(),
@@ -1497,6 +1504,14 @@ impl<T: Transport> Session<T> {
     /// Whether the session is in phase `connected`, as the owner would be told.
     fn is_connected(&self) -> bool {
         self.ending.is_none() && self.managed_phase().0 == VoiceControlPhase::Connected
+    }
+
+    /// Answers the owner's `get_call_quality` with the sample it waits for.
+    fn sampled(&mut self, sample: Vec<CallQualityV4>) {
+        let now = self.snapshot();
+        if let Some(owner) = self.owner.as_mut() {
+            owner.sampled(sample, &now);
+        }
     }
 
     /// Answers the commands whose acks waited for the share's sound to settle, now that the
@@ -2407,6 +2422,25 @@ impl<T: Transport> Session<T> {
                 let _ = self.receiver.commands.send(MixCommand::SetVolumes(set));
                 self.ack(id, None);
             }
+            Control::GetCallQuality { id } => {
+                if self.stopping() {
+                    self.ack(id, Some(VoiceControlErrorCode::Stopping));
+                    return;
+                }
+                if self.owner.as_ref().is_some_and(Owner::sampling) {
+                    self.ack(id, Some(VoiceControlErrorCode::Invalid));
+                    return;
+                }
+                let read = self.live.as_ref().map(|live| || live.room.call_stats());
+                match self.quality.ask(read) {
+                    Asked::Reading => {
+                        if let Some(owner) = self.owner.as_mut() {
+                            owner.hold_quality(id);
+                        }
+                    }
+                    Asked::Nothing => self.ack(id, None),
+                }
+            }
             Control::Refused { id, code } => self.ack(id, Some(code)),
             Control::Fatal { code } => {
                 let now = self.snapshot();
@@ -2937,6 +2971,9 @@ impl<T: Transport> Session<T> {
         let leave_deadline = self
             .leave_deadline
             .unwrap_or_else(|| Instant::now() + ROOM_LIMIT);
+        // Nobody waits for a sample any more: what it held is answered without it.
+        self.quality.give_up();
+        self.sampled(Vec::new());
         let mut result = self.exit.take().unwrap_or(Ok(()));
         let mut ending = self.ending.unwrap_or(match result {
             Ok(()) => Ending::stopped(VoiceControlReason::Left),
@@ -3198,7 +3235,8 @@ fn answer_while_stopping(
         | Control::SetTalkMode { id, .. }
         | Control::SetShareAudio { id, .. }
         | Control::SetShareAudioMute { id, .. }
-        | Control::SetVolumes(SetVolumesV6 { id, .. }) => {
+        | Control::SetVolumes(SetVolumesV6 { id, .. })
+        | Control::GetCallQuality { id } => {
             owner.ack(id, Some(VoiceControlErrorCode::Stopping));
         }
         Control::GetState { id } => {

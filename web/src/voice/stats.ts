@@ -227,6 +227,10 @@ function sameRole(source: DiagnosticsSource | Sample, requested: DiagnosticsSour
     && (requested.kind === 'sent' || ('principal' in source && requested.principal === source.principal));
 }
 
+// How often the open diagnostics are read: the browser's own connection here,
+// and the desktop's voice helper (VoiceDiagnostics).
+export const sampleEveryMs = 2000;
+
 // Start immediately, then sample every two seconds while open. Publish each
 // source as it resolves; a source whose read is still pending is not asked again.
 export function startDiagnostics(sources: () => readonly DiagnosticsSource[], publish: (stats: Diagnostics) => void): () => void {
@@ -299,7 +303,7 @@ export function startDiagnostics(sources: () => readonly DiagnosticsSource[], pu
     for (const source of requested.values()) if (!pending.has(source.track)) void read(source);
   };
   tick();
-  const timer = setInterval(tick, 2000);
+  const timer = setInterval(tick, sampleEveryMs);
   return () => {
     stopped = true;
     clearInterval(timer);
