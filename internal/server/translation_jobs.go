@@ -42,6 +42,11 @@ import (
 // each frame is written the per-person socket asks once more
 // (translationDeliverable).
 //
+// A direct message's job (issue #2838) runs the same checks under the DM
+// rules: the pair and the reader's standing, that direct messages are on for
+// them, and the locality rule. A block, or hiding or archiving the
+// conversation, does not end it: each leaves the message readable.
+//
 // Per-reader eligibility (design §3) is decided per waiter when the job
 // finishes, from the shared detection: a reader in auto mode whose own
 // threshold or "don't translate" list rules the message out gets uncertain
@@ -63,8 +68,11 @@ type translationWaiter struct {
 
 // translationJob is the work of one cache key.
 type translationJob struct {
-	key       store.TranslationKey
-	channelID int64
+	key store.TranslationKey
+	// place and messageID address the message as its readers do; key holds
+	// its cache id, which for a direct message is another number.
+	place     translationPlace
+	messageID int64
 	// waiters is guarded by the service's mu.
 	waiters []*translationWaiter
 	payer   translationWaiter
@@ -175,7 +183,7 @@ type enqueueResult struct {
 
 // enqueue joins the running job for key, or starts a charged one. With the
 // breaker open nothing is started: failed, provider_unavailable.
-func (t *translationService) enqueue(key store.TranslationKey, channelID int64, w translationWaiter, now time.Time) enqueueResult {
+func (t *translationService) enqueue(key store.TranslationKey, place translationPlace, messageID int64, w translationWaiter, now time.Time) enqueueResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if j := t.jobs[key]; j != nil {
@@ -188,7 +196,7 @@ func (t *translationService) enqueue(key store.TranslationKey, channelID int64, 
 	if ok, retry := t.limits.take(w.principalID, w.guest, now); !ok {
 		return enqueueResult{state: schema.TranslationStateRateLimited, retry: retry}
 	}
-	j := &translationJob{key: key, channelID: channelID, waiters: []*translationWaiter{&w}, payer: w}
+	j := &translationJob{key: key, place: place, messageID: messageID, waiters: []*translationWaiter{&w}, payer: w}
 	select {
 	case t.queue <- j:
 		t.jobs[key] = j
@@ -354,8 +362,9 @@ func (t *translationService) admit(j *translationJob, call string) (string, bool
 		}
 		live[i] = err == nil && ok
 	}
-	adm, err := t.s.store.AdmitTranslation(ctx, store.TranslationAdmission{ChannelID: j.channelID, MessageID: j.key.MessageID,
-		Revision: j.key.Revision, ProviderID: j.key.ProviderID, Waiters: ids})
+	check := j.ref().admission(t.hosted())
+	check.Waiters = ids
+	adm, err := t.s.store.AdmitTranslation(ctx, check)
 	if err != nil {
 		logStoreErr(ctx, "translate: admission check failed", err)
 		return "", false
@@ -527,9 +536,9 @@ func (t *translationService) notTranslatable(j *translationJob) {
 	if !called {
 		t.limits.refund(j.payer.principalID, j.payer.guest, t.now())
 	}
-	ref := translationRef{channelID: j.channelID, messageID: j.key.MessageID, revision: j.key.Revision, providerID: j.key.ProviderID}
+	ref := j.ref()
 	for _, w := range waiters {
-		item := t.item(j.channelID, w.requestID, j.key.Target, j.key.MessageID, j.key.Revision, schema.TranslationStateNotTranslatable)
+		item := t.item(j.place, w.requestID, j.key.Target, j.messageID, j.key.Revision, schema.TranslationStateNotTranslatable)
 		frame := schema.TranslationReadyV1{Schema: schema.TranslationReadySchemaV1, Translation: item}
 		if err := t.s.person.publishTranslation(w.principalID, frame, ref); err != nil {
 			slog.Error("translate: built an invalid frame", "error", err)
@@ -575,9 +584,9 @@ func (t *translationService) finish(j *translationJob, det store.TranslationDete
 	j.waiters = nil
 	t.mu.Unlock()
 	now := t.now()
-	ref := translationRef{channelID: j.channelID, messageID: j.key.MessageID, revision: j.key.Revision, providerID: j.key.ProviderID}
+	ref := j.ref()
 	for _, w := range waiters {
-		item := t.item(j.channelID, w.requestID, j.key.Target, j.key.MessageID, j.key.Revision, "")
+		item := t.item(j.place, w.requestID, j.key.Target, j.messageID, j.key.Revision, "")
 		state := schema.TranslationState("")
 		if detected && det.Lang != "" {
 			state = eligibility(w.mode, w.never, det, letters, j.key.Target)
@@ -600,8 +609,19 @@ func (t *translationService) finish(j *translationJob, det store.TranslationDete
 
 // translationRef is what the socket checks before writing a ready frame.
 type translationRef struct {
-	channelID, messageID, revision int64
-	providerID                     string
+	translationPlace
+	messageID, revision int64
+	providerID          string
+}
+
+func (j *translationJob) ref() translationRef {
+	return translationRef{translationPlace: j.place, messageID: j.messageID, revision: j.key.Revision, providerID: j.key.ProviderID}
+}
+
+// admission is the store's check of ref, for the provider's locality.
+func (ref translationRef) admission(hosted bool) store.TranslationAdmission {
+	return store.TranslationAdmission{ChannelID: ref.channelID, ConversationID: ref.conversationID, MessageID: ref.messageID,
+		Revision: ref.revision, ProviderID: ref.providerID, Hosted: hosted}
 }
 
 // translationDeliverable is the check before each delivery (design §4.4):
@@ -613,7 +633,7 @@ func (s *Server) translationDeliverable(ctx context.Context, principalID int64, 
 	if svc == nil || svc.info.ID != ref.providerID {
 		return false
 	}
-	ok, err := s.store.TranslationDeliverable(ctx, principalID, ref.channelID, ref.messageID, ref.revision, ref.providerID)
+	ok, err := s.store.TranslationDeliverable(ctx, principalID, ref.admission(svc.hosted()))
 	if err != nil {
 		logStoreErr(ctx, "translate: delivery check failed", err)
 		return false

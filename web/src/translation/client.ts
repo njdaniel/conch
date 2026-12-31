@@ -6,10 +6,10 @@
 //     route answers 200, nothing is drawn and nothing else is asked
 //     (ADR-002: no behaviour change without a provider);
 //   - the settings, the person's preference and the provider epoch;
-//   - per channel message, the one outstanding request (request_id, revision,
+//   - per message, the one outstanding request (request_id, revision,
 //     target) and the last answer applied to it. An answer or a frame is
 //     applied only when it matches that request exactly (matches): the wrong
-//     kind, channel, message, revision, target or request_id is dropped;
+//     kind, conversation, message, revision, target or request_id is dropped;
 //   - the resets: a translation_reset frame, an answer naming another
 //     provider, or a new provider_epoch after a reconnect drops every pending
 //     request and every shown translation in scope;
@@ -41,12 +41,30 @@ export interface Clock {
   readonly clearTimeout: (handle: unknown) => void;
 }
 
-// A message as the client keys it. Channel messages only in this slice; DMs
-// (T4) get their own kind, so a channel and a DM message sharing an id never mix.
+// Where a message is: a channel, with the name or id the other channel routes
+// take, or a direct conversation (issue #2838).
+export type TranslationPlace =
+  | { readonly kind: 'channel'; readonly channel: string; readonly channelId: number }
+  | { readonly kind: 'dm'; readonly conversationId: number };
+
+// A place as the client keys it: the kind is part of it, so a channel and a
+// direct conversation sharing an id never mix, nor do their messages.
+export type PlaceKey = string;
 export type MessageKey = string;
 
-export function keyOf(channelId: number, messageId: number): MessageKey {
-  return `channel:${String(channelId)}:${String(messageId)}`;
+export function placeKey(place: TranslationPlace): PlaceKey {
+  return place.kind === 'channel' ? `channel:${String(place.channelId)}` : `dm:${String(place.conversationId)}`;
+}
+
+export function keyOf(place: TranslationPlace, messageId: number): MessageKey {
+  return `${placeKey(place)}:${String(messageId)}`;
+}
+
+// itemPlace is the place an answer names, or null when it does not name
+// exactly the one its kind calls for.
+function itemPlace(item: MessageTranslationV1): PlaceKey | null {
+  if (item.kind === 'channel') return item.channel_id === undefined || item.conversation_id !== undefined ? null : `channel:${String(item.channel_id)}`;
+  return item.conversation_id === undefined || item.channel_id !== undefined ? null : `dm:${String(item.conversation_id)}`;
 }
 
 // The one request outstanding for a message (design §4.5). settled is true
@@ -62,8 +80,7 @@ export interface Outstanding {
 
 export interface Entry {
   readonly key: MessageKey;
-  readonly channel: string;
-  readonly channelId: number;
+  readonly place: TranslationPlace;
   readonly messageId: number;
   // The revision of the message the entry is for: COALESCE(edited_at, created_at) in ms.
   readonly revision: number;
@@ -102,18 +119,18 @@ export type Sheet =
   // key, when set, is the message the sheet was opened for: focus goes back
   // to its More actions button if the control that opened the sheet went.
   | { readonly kind: 'disclosure'; readonly then: (() => void) | null; readonly key?: MessageKey }
-  | { readonly kind: 'language'; readonly key: MessageKey; readonly channel: string; readonly revision: number };
+  | { readonly kind: 'language'; readonly key: MessageKey; readonly place: TranslationPlace; readonly messageId: number; readonly revision: number };
 
 export interface TranslationSnapshot {
   readonly status: TranslationStatus;
   readonly settings: TranslationSettingsV1 | null;
   readonly prefs: TranslationPreferencesV1 | null;
   readonly entries: ReadonlyMap<MessageKey, Entry>;
-  // Channels whose items answered translation_off: no menu items there.
-  readonly off: ReadonlySet<number>;
-  // Channels where auto mode gave up after its attempts (design §6.2): one
+  // Places whose items answered translation_off: no menu items there.
+  readonly off: ReadonlySet<PlaceKey>;
+  // Places where auto mode gave up after its attempts (design §6.2): one
   // banner per conversation.
-  readonly banner: ReadonlySet<number>;
+  readonly banner: ReadonlySet<PlaceKey>;
   readonly sheet: Sheet | null;
   // An explicit request's outcome, said once in the row's own polite status
   // line (design §6.4), not a live region of translation's own.
@@ -123,12 +140,12 @@ export interface TranslationSnapshot {
 }
 
 // matches is the client rule of design §4.5: an answer is applied only when
-// its request_id is the outstanding one and kind, channel, message, revision
+// its request_id is the outstanding one and kind, conversation, message, revision
 // (absent on not_found) and target all match.
 export function matches(entry: Entry, item: MessageTranslationV1): boolean {
   const o = entry.outstanding;
   if (o === null || item.request_id !== o.requestId) return false;
-  if (item.kind !== 'channel' || item.channel_id !== entry.channelId || item.conversation_id !== undefined) return false;
+  if (itemPlace(item) !== placeKey(entry.place)) return false;
   if (item.message_id !== entry.messageId || item.target !== o.target) return false;
   if (item.state === 'not_found') return item.revision === undefined;
   return item.revision === o.revision && o.revision === entry.revision;
@@ -161,7 +178,7 @@ function backoff(n: number): number {
 // the person socket is open (it is asked at once after a reconnect).
 const pendingWatchMs = TRANSLATION_REREQUEST_MAX_MS;
 
-// How long auto requests gather before they go, in one batch per channel.
+// How long auto requests gather before they go, in one batch per place.
 const gatherMs = 50;
 
 // How long the unavailable banner stays with nothing failing since.
@@ -171,8 +188,7 @@ const bannerQuietMs = 5 * 60_000;
 const prefsRetryMs = 5_000;
 
 interface Observed {
-  readonly channel: string;
-  readonly channelId: number;
+  readonly place: TranslationPlace;
   readonly messageId: number;
   readonly revision: number;
 }
@@ -355,7 +371,7 @@ export class TranslationClient {
     // A channel marked off goes with a server that is off, or comes back on:
     // the next answer for it says again if it still is.
     const wasEnabled = this.snapshot.settings?.enabled === true;
-    const off = !settings.value.enabled || !wasEnabled ? new Set<number>() : this.snapshot.off;
+    const off = !settings.value.enabled || !wasEnabled ? new Set<PlaceKey>() : this.snapshot.off;
     // A settings read that works ends the unavailable banner (UX-23): the
     // next failures put it back.
     this.set({ status: 'ready', settings: settings.value, prefs: prefs.ok ? prefs.value : this.snapshot.prefs, off, banner: new Set() });
@@ -435,16 +451,13 @@ export class TranslationClient {
   }
 
   private onReset(reset: TranslationResetV1): void {
-    if (reset.scope === 'dm') return; // No DM translations in this slice.
-    if (reset.scope === 'channel') {
-      const channelId = reset.channel_id;
-      this.dropWhere((entry) => entry.channelId === channelId);
+    if (reset.scope !== 'server') {
+      const place = `${reset.scope}:${String(reset.scope === 'channel' ? reset.channel_id : reset.conversation_id)}`;
+      this.dropWhere((entry) => placeKey(entry.place) === place);
       const banner = new Set(this.snapshot.banner);
       const off = new Set(this.snapshot.off);
-      if (channelId !== undefined) {
-        banner.delete(channelId);
-        off.delete(channelId);
-      }
+      banner.delete(place);
+      off.delete(place);
       this.set({ banner, off, generation: this.snapshot.generation + 1 });
       return;
     }
@@ -510,20 +523,20 @@ export class TranslationClient {
 
   // Auto mode runs with the preference on, the current provider accepted and
   // a target saved.
-  autoOn(channelId: number): boolean {
+  autoOn(place: PlaceKey): boolean {
     const prefs = this.snapshot.prefs;
-    return this.enabled && this.consented && prefs?.auto === true && prefs.target !== undefined && !this.snapshot.off.has(channelId);
+    return this.enabled && this.consented && prefs?.auto === true && prefs.target !== undefined && !this.snapshot.off.has(place);
   }
 
   // observe is a row in or near the viewport, in auto mode. It gathers for a
-  // moment and asks in batches of at most MAX_TRANSLATE_BATCH per channel.
-  observe(channel: string, channelId: number, messageId: number, revision: number): void {
-    if (!this.autoOn(channelId)) return;
-    const key = keyOf(channelId, messageId);
+  // moment and asks in batches of at most MAX_TRANSLATE_BATCH per place.
+  observe(place: TranslationPlace, messageId: number, revision: number): void {
+    if (!this.autoOn(placeKey(place))) return;
+    const key = keyOf(place, messageId);
     const entry = this.snapshot.entries.get(key);
     if (entry !== undefined && entry.revision === revision) return;
     if (entry !== undefined) this.forget(key);
-    this.queued.set(key, { channel, channelId, messageId, revision });
+    this.queued.set(key, { place, messageId, revision });
     if (this.gather !== null) return;
     this.gather = this.options.clock.setTimeout(() => {
       this.gather = null;
@@ -541,18 +554,27 @@ export class TranslationClient {
     this.set({ entries });
   }
 
+  // directOff is direct messages turned off for the reader or the server: a
+  // conversation marked off meanwhile was, for that alone. The next answer
+  // for it says again if it still is.
+  directOff(): void {
+    const off = new Set([...this.snapshot.off].filter((place) => !place.startsWith('dm:')));
+    if (off.size !== this.snapshot.off.size) this.set({ off });
+  }
+
   private flush(): void {
     const target = this.snapshot.prefs?.target;
     if (target === undefined) return;
-    const byChannel = new Map<number, Observed[]>();
+    const byPlace = new Map<PlaceKey, Observed[]>();
     for (const item of this.queued.values()) {
-      if (!this.autoOn(item.channelId)) continue;
-      const list = byChannel.get(item.channelId) ?? [];
+      const place = placeKey(item.place);
+      if (!this.autoOn(place)) continue;
+      const list = byPlace.get(place) ?? [];
       list.push(item);
-      byChannel.set(item.channelId, list);
+      byPlace.set(place, list);
     }
     this.queued = new Map();
-    for (const list of byChannel.values()) {
+    for (const list of byPlace.values()) {
       for (let at = 0; at < list.length; at += MAX_TRANSLATE_BATCH) {
         this.send(list.slice(at, at + MAX_TRANSLATE_BATCH), target, 'auto', false);
       }
@@ -562,33 +584,33 @@ export class TranslationClient {
   // translate is the per-message action: Translate, Translate to… and Retry.
   // Before the first translation with a provider, the disclosure is shown,
   // and the request goes once it is accepted.
-  translate(channel: string, channelId: number, messageId: number, revision: number, target?: string, retry = false): void {
+  translate(place: TranslationPlace, messageId: number, revision: number, target?: string, retry = false): void {
     if (!this.enabled) return;
     const to = target ?? this.target;
     if (to === null) return;
     const go = () => {
-      const key = keyOf(channelId, messageId);
+      const key = keyOf(place, messageId);
       const entry = this.snapshot.entries.get(key);
       if (entry?.original === true && entry.answer?.state === 'translated' && entry.answer.target === to && entry.revision === revision) {
         this.showOriginal(key, false);
         return;
       }
-      this.send([{ channel, channelId, messageId, revision }], to, 'explicit', retry);
+      this.send([{ place, messageId, revision }], to, 'explicit', retry);
     };
     if (!this.consented) {
-      this.set({ sheet: { kind: 'disclosure', then: go, key: keyOf(channelId, messageId) } });
+      this.set({ sheet: { kind: 'disclosure', then: go, key: keyOf(place, messageId) } });
       return;
     }
     go();
   }
 
-  chooseLanguage(channel: string, channelId: number, messageId: number, revision: number): void {
+  chooseLanguage(place: TranslationPlace, messageId: number, revision: number): void {
     if (!this.enabled) return;
     const open = () => {
-      this.set({ sheet: { kind: 'language', key: keyOf(channelId, messageId), channel, revision } });
+      this.set({ sheet: { kind: 'language', key: keyOf(place, messageId), place, messageId, revision } });
     };
     if (!this.consented) {
-      this.set({ sheet: { kind: 'disclosure', then: open, key: keyOf(channelId, messageId) } });
+      this.set({ sheet: { kind: 'disclosure', then: open, key: keyOf(place, messageId) } });
       return;
     }
     open();
@@ -673,14 +695,13 @@ export class TranslationClient {
     const requestId = (this.options.newRequestId ?? randomRequestId)();
     const entries = this.entries();
     for (const item of items) {
-      const key = keyOf(item.channelId, item.messageId);
+      const key = keyOf(item.place, item.messageId);
       const before = entries.get(key);
       const same = before !== undefined && before.revision === item.revision;
       this.clearTimer(key);
       entries.set(key, {
         key,
-        channel: item.channel,
-        channelId: item.channelId,
+        place: item.place,
         messageId: item.messageId,
         revision: item.revision,
         outstanding: { requestId, revision: item.revision, target, mode, settled: false },
@@ -705,7 +726,7 @@ export class TranslationClient {
       mode,
       ...(retry ? { retry: true } : {}),
     };
-    void this.options.api.translate(first.channel, request).then((answer) => {
+    void this.options.api.translate(first.place, request).then((answer) => {
       if (!this.live) return;
       this.answered(items, requestId, answer, mode);
     });
@@ -744,7 +765,7 @@ export class TranslationClient {
     const again: MessageKey[] = [];
     const banner = new Set(this.snapshot.banner);
     for (const item of items) {
-      const key = keyOf(item.channelId, item.messageId);
+      const key = keyOf(item.place, item.messageId);
       const entry = entries.get(key);
       if (entry?.outstanding?.requestId !== requestId) continue;
       this.clearTimer(key);
@@ -752,11 +773,11 @@ export class TranslationClient {
       entries.set(key, { ...entry, outstanding: null, answeredAt: this.options.clock.now(), local: explicit && answer.failure !== 'disclosure' ? local : null });
       if (!explicit && local.kind !== 'own_sign_in') {
         if (entry.attempts < TRANSLATION_AUTO_MAX_ATTEMPTS) again.push(key);
-        else banner.add(entry.channelId);
+        else banner.add(placeKey(entry.place));
       }
     }
     const line = mode === 'explicit' && answer.failure !== 'disclosure' ? items[0] : undefined;
-    this.set({ entries, banner, ...(line === undefined ? {} : { announcement: { key: keyOf(line.channelId, line.messageId), line: "Couldn't translate" } }) });
+    this.set({ entries, banner, ...(line === undefined ? {} : { announcement: { key: keyOf(line.place, line.messageId), line: "Couldn't translate" } }) });
     if (banner.size > 0) this.bannerQuiet();
     for (const key of again) {
       const entry = entries.get(key);
@@ -789,8 +810,9 @@ export class TranslationClient {
       this.providerChanged();
       return false;
     }
-    if (item.kind !== 'channel' || item.channel_id === undefined) return false;
-    const key = keyOf(item.channel_id, item.message_id);
+    const place = itemPlace(item);
+    if (place === null) return false;
+    const key = `${place}:${String(item.message_id)}`;
     const entry = this.snapshot.entries.get(key);
     if (entry === undefined || !matches(entry, item)) return false;
     const o = entry.outstanding;
@@ -810,13 +832,13 @@ export class TranslationClient {
     this.clearTimer(key);
     if (item.state === 'translation_off') {
       const off = new Set(this.snapshot.off);
-      off.add(entry.channelId);
+      off.add(place);
       change.off = off;
     }
     if (done && o.mode === 'explicit') change.announcement = { key, line: outcomeLine(item) };
-    if (item.state === 'translated' && this.snapshot.banner.has(entry.channelId)) {
+    if (item.state === 'translated' && this.snapshot.banner.has(place)) {
       const banner = new Set(this.snapshot.banner);
-      banner.delete(entry.channelId);
+      banner.delete(place);
       change.banner = banner;
     }
     this.set(change);
@@ -845,7 +867,7 @@ export class TranslationClient {
     }
     if (item.state === 'failed') {
       const banner = new Set(this.snapshot.banner);
-      banner.add(entry.channelId);
+      banner.add(placeKey(entry.place));
       this.set({ banner });
       this.bannerQuiet();
     }
@@ -855,7 +877,7 @@ export class TranslationClient {
   private again(key: MessageKey): void {
     const entry = this.snapshot.entries.get(key);
     const target = this.snapshot.prefs?.target;
-    if (entry === undefined || target === undefined || !this.autoOn(entry.channelId)) return;
+    if (entry === undefined || target === undefined || !this.autoOn(placeKey(entry.place))) return;
     this.send([entry], target, 'auto', false);
   }
 
@@ -874,7 +896,7 @@ export class TranslationClient {
 
   // rerequest asks again for items still without a completion, with new
   // request ids, so an answer to an abandoned one cannot land. They go as
-  // flush() sends: one request per channel, target and mode, at most
+  // flush() sends: one request per place, target and mode, at most
   // MAX_TRANSLATE_BATCH ids each.
   private rerequest(keys: readonly MessageKey[]): void {
     const entries = this.entries();
@@ -883,10 +905,10 @@ export class TranslationClient {
       const entry = entries.get(key);
       const o = entry?.outstanding;
       if (entry === undefined || o === null || o === undefined || o.settled) continue;
-      if (o.mode === 'auto' && !this.autoOn(entry.channelId)) continue;
+      if (o.mode === 'auto' && !this.autoOn(placeKey(entry.place))) continue;
       const next = { ...entry, rerequests: entry.rerequests + 1, attempts: o.mode === 'auto' ? entry.attempts - 1 : entry.attempts };
       entries.set(key, next);
-      const group = `${String(entry.channelId)}|${o.target}|${o.mode}`;
+      const group = `${placeKey(entry.place)}|${o.target}|${o.mode}`;
       const held = groups.get(group) ?? { target: o.target, mode: o.mode, items: [] };
       held.items.push(next);
       groups.set(group, held);

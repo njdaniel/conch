@@ -8,8 +8,9 @@
 // Retry, the author's own edit and removal, the removal tombstone (the
 // server's copy, so it is the same after a reconnect), read marks, and the
 // access the viewer has now. No reactions, threads, mentions or typed
-// payloads: a DM has none.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+// payloads: a DM has none. Where the server translates, the other person's
+// messages have a menu with the translation items and Copy (issue #2838).
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
 import { Avatar, Glyph } from '../Icons';
@@ -17,6 +18,10 @@ import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import { dateTimeOf, timeOf } from '../time';
+import { useTranslationClient, useTranslationOffered } from '../translation/context';
+import { TranslationNotes } from '../translation/ConversationNotes';
+import { useMessageTranslation, useTranslationSwap } from '../translation/MessageTranslation';
+import { useCopy } from '../useCopy';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
@@ -102,7 +107,7 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, log, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, translates, log, onKeepView, onEdit, onRemove }: {
   readonly message: DMMessageV1;
   readonly viewer: number;
   readonly author: string;
@@ -110,7 +115,11 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly api: DmApi;
   readonly conversation: number;
   readonly canWrite: boolean;
+  // False while direct messages are off: the server translates none then.
+  readonly translates: boolean;
   readonly log: RefObject<HTMLDivElement | null>;
+  // A translation changed the row's height.
+  readonly onKeepView: () => void;
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
@@ -130,7 +139,13 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const restore = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
   const shownMode = removed || (mode === 'edit' && !canWrite) ? 'view' : mode;
-  const hasActions = mine && !removed && shownMode === 'view';
+  const who = mine ? `your message from ${when}` : `${author}'s message from ${when}`;
+  const translation = useMessageTranslation({ message, place: { kind: 'dm', conversationId: conversation }, viewer, who, row, offered: !mine && translates });
+  useTranslationSwap(translation, onKeepView);
+  const copied = useCopy(removed, more);
+  const chatMenu = useTranslationOffered();
+  const translatable = translation.items.length > 0;
+  const hasActions = (mine || translatable) && !removed && shownMode === 'view';
   const menuOpen = hasActions && menuAccess === canWrite;
   const setMenuOpen = (open: boolean) => { setMenuAccess(open ? canWrite : null); };
   // An access change dismisses the old action list. A fresh menu can still
@@ -141,11 +156,17 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     setProblem('');
   }
   const items: MenuItem[] = [];
-  if (hasActions) {
+  if (hasActions && mine) {
     if (canWrite) items.push({
       key: 'edit', label: 'Edit', onSelect: () => { setText(message.body); setMode('edit'); },
     });
     items.push({ key: 'remove', label: 'Remove', onSelect: () => { setMode('remove'); } });
+  } else if (hasActions) {
+    // As in a channel, a translation item hands focus back to the button.
+    items.push(...translation.items.map((item) => ({ ...item, onSelect: () => { more.current?.focus(); item.onSelect(); } })));
+    // Copy text copies what is shown: the translation while it is shown.
+    items.push({ key: 'copy-text', label: 'Copy text', onSelect: () => { copied.copy(translation.shownText ?? message.body, 'Text copied.'); } });
+    if (translation.shownText !== null) items.push({ key: 'copy-original', label: 'Copy original', onSelect: () => { copied.copy(message.body, 'Original copied.'); } });
   }
   const openers = useOpeners(hasActions, () => { setMenuOpen(true); }, { skip: 'button' });
 
@@ -155,7 +176,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     if (lastFocus.current?.isConnected === false && document.activeElement === document.body) {
       (more.current ?? row.current).focus({ preventScroll: true });
     }
-  }, [canWrite, removed]);
+  }, [canWrite, removed, translatable]);
 
   useLayoutEffect(() => {
     if (row.current?.closest('[inert]') !== null) return;
@@ -225,12 +246,17 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
               <button type="button" onClick={end}>Cancel</button>
             </div>
           </form>
-        ) : (
-          <p className="dm-body">{removed ? <em>{message.body}</em> : message.body}</p>
+        ) : translation.body !== null ? <div className="dm-body">{translation.body}</div> : (
+          <p className="dm-body" {...(translation.originalLang === undefined ? {} : { lang: translation.originalLang, dir: 'auto' })}>{removed ? <em>{message.body}</em> : message.body}</p>
         )}
+        {translation.indicator}
         {!removed && canDownload ? (message.file_ids ?? []).map((id) => <FileChip key={id} api={api} conversation={conversation} id={id} />) : null}
       </MessageLine>
-      <ActionsMenu label={`More actions for your message from ${when}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} scrollBoundary={log} />
+      {/* A copy's outcome shows; a translation's is for a screen reader
+          only, so the row's height never changes for it (design §6.4). */}
+      {copied.notice === '' && translation.announcement === '' ? null : <p role="status" className={copied.notice === '' ? 'vh' : 'hint'}>{copied.notice === '' ? translation.announcement : copied.notice}</p>}
+      {copied.manual}
+      <ActionsMenu label={`More actions for ${who}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} scrollBoundary={log} {...(chatMenu ? { placement: 'chat' as const } : {})} />
       {shownMode === 'remove' ? (
         <span role="group" aria-label="Remove this message?" onKeyDown={cancelOnEscape}>
           Remove this message?{' '}
@@ -353,6 +379,19 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   // across a switch), so typing re-renders.
   const [text, setText] = useState(draft);
   const log = useRef<HTMLDivElement>(null);
+  // Whether the reader is at the newest message: a translation that makes a
+  // row taller then keeps them there. One reading older messages is kept in
+  // place by the browser's own scroll anchoring.
+  const atEnd = useRef(true);
+  const keepEnd = useCallback(() => {
+    if (atEnd.current && log.current !== null) log.current.scrollTop = log.current.scrollHeight;
+  }, []);
+  // Direct messages on: while they are off, history is all there is.
+  const translates = enabled && state.access !== 'off';
+  const translation = useTranslationClient();
+  useEffect(() => {
+    if (!translates) translation?.directOff();
+  }, [translates, translation]);
   const pageOpener = useRef<HTMLButtonElement | null>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const conversation: DMConversationV1 | null = state.conversation;
@@ -415,13 +454,17 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
       {renderHeader === undefined ? <header className="dm-header"><DmPeerHeading conversation={conversation} />{search}</header> : renderHeader(conversation, search)}
       {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}
       {state.access === 'unavailable' || blocked.has(conversation.peer_id) ? <p role="status" className="banner">{cannotMessage}</p> : null}
-      {(!enabled || state.access === 'off') ? <p role="status" className="banner">Direct messages are off.</p> : null}
+      {historyAvailable && translates ? <TranslationNotes place={`dm:${String(conversationId)}`} /> : null}
+      {!translates ? <p role="status" className="banner">Direct messages are off.</p> : null}
       {searching && canSearch ? <Search api={api} conversation={conversationId} viewer={viewer} viewerName={viewerName} name={peer} onClose={() => {
         setSearching(false);
         searchButton.current?.focus();
       }} /> : null}
       {historyAvailable ? (
-      <div ref={log} role="log" aria-label="Messages" aria-live="polite" tabIndex={0} className="dm-log">
+      <div ref={log} role="log" aria-label="Messages" aria-live="polite" tabIndex={0} className="dm-log" onScroll={(event) => {
+        const el = event.currentTarget;
+        atEnd.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 40;
+      }}>
         {state.older === null ? null : (
           <button type="button" className="dm-older" aria-disabled={state.loadingOlder} onClick={(event) => {
             if (state.loadingOlder) return;
@@ -444,7 +487,9 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               api={api}
               conversation={conversationId}
               canWrite={canWrite}
+              translates={translates}
               log={log}
+              onKeepView={keepEnd}
               onEdit={t.edit}
               onRemove={t.remove}
             />

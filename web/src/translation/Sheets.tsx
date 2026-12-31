@@ -33,9 +33,8 @@ export function TranslationSheets({ client }: { readonly client: TranslationClie
           options={targets(settings)}
           onChoose={(code) => {
             const entry = snapshot.entries.get(sheet.key);
-            const [, channelId, messageId] = sheet.key.split(':');
             client.closeSheet();
-            client.translate(sheet.channel, Number(channelId), Number(messageId), entry?.revision ?? sheet.revision, code, false);
+            client.translate(sheet.place, sheet.messageId, entry?.revision ?? sheet.revision, code, false);
           }}
           onClose={() => { client.closeSheet(); }}
         />
@@ -47,8 +46,10 @@ export function TranslationSheets({ client }: { readonly client: TranslationClie
 // moreButtonOf is a message's More actions button, where focus goes back to
 // when the control that opened a sheet is gone (the row was drawn again).
 function moreButtonOf(key: MessageKey | undefined): HTMLElement | null {
-  const id = key?.split(':')[2];
-  if (id === undefined) return null;
+  const [kind, , id] = key?.split(':') ?? [];
+  if (key === undefined || id === undefined) return null;
+  // A direct conversation's rows carry the whole key: their numbers repeat.
+  if (kind === 'dm') return document.querySelector<HTMLElement>(`li[data-message="${CSS.escape(key)}"] button.more-actions`);
   return document.querySelector<HTMLElement>(`li[data-message-id="${CSS.escape(id)}"] button.more-actions`);
 }
 

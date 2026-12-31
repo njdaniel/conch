@@ -83,7 +83,8 @@ import (
 //
 // Chat translation (issue #2836) adds two kinds. translation_ready carries a
 // reader's own translation of a channel message they asked for: the one
-// channel content this socket carries. It is queued only by
+// channel content this socket carries; or of a direct message (issue #2838).
+// It is queued only by
 // publishTranslation, never by publish, and before each is written the
 // socket asks translationDeliverable whether the reader may still read the
 // message at that revision with that provider, and has consented to it

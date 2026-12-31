@@ -289,6 +289,7 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/dms/{conversation}/messages", accessAuthenticated, hf(s.handlePostDMMessage)).policy(agentsRefusedByDMGuard, breakGlassRefused),
 		rt("PATCH /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleEditDMMessage)).policy(agentsRefusedByDMGuard, breakGlassRefused),
 		rt("DELETE /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleRemoveDMMessage)).policy(agentsRefusedByDMGuard, breakGlassRefused),
+		rt("POST /v1/dms/{conversation}/translations", accessAuthenticated, hf(s.handleTranslateDMMessages)).policy(agentsRefusedByDMGuard, breakGlassRefused),
 		rt("POST /v1/dms/{conversation}/files", accessAuthenticated, hf(s.handleUploadDMFile)).policy(agentsRefusedByDMGuard, breakGlassRefused),
 		rt("GET /v1/dms/{conversation}/files/{file}", accessAuthenticated, hf(s.handleGetDMFileMeta)).policy(agentsRefusedByDMGuard, breakGlassRefused),
 		rt("GET /v1/dms/{conversation}/files/{file}/content", accessAuthenticated, hf(s.handleGetDMFile)).policy(agentsRefusedByDMGuard, breakGlassRefused),

@@ -1,4 +1,5 @@
-// One channel message's translation, as its row draws it (design §6.2-§6.4):
+// One message's translation, as its row draws it (design §6.2-§6.4), in a
+// channel or a direct conversation (issue #2838):
 // the body to show in place of the original, the one-line indicator under it,
 // the menu items, and what Copy text copies. With no provider, the switch
 // off, a removed message, a typed payload or a file, it is nothing at all and
@@ -6,11 +7,10 @@
 //
 // The original is always shown on arrival; a translation never delays it
 // (UX-06, UX-07). Reply and quote use the original whatever is shown.
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { MenuItem } from '../MessageMenu';
-import type { MessageV2 } from '../schema/message';
 import type { MessageTranslationV1 } from '../schema/generated';
-import { keyOf, type Entry, type LocalFailure, type TranslationClient } from './client';
+import { keyOf, placeKey, type Entry, type LocalFailure, type TranslationClient, type TranslationPlace } from './client';
 import { useTranslationRow } from './context';
 import { languageName } from './languages';
 import { TranslationParts, partsText } from './parts';
@@ -30,16 +30,28 @@ export interface MessageTranslation {
 
 const none: MessageTranslation = { body: null, originalLang: undefined, indicator: null, items: [], shownText: null, announcement: '' };
 
+// What a channel message and a direct message have in common here. A direct
+// message has no typed payload.
+export interface TranslatableMessage {
+  readonly id: number;
+  readonly author_id: number;
+  readonly body: string;
+  readonly created_at: string;
+  readonly edited_at?: string;
+  readonly removed?: boolean;
+  readonly payload?: unknown;
+}
+
 // revisionOf is the message's revision as the server keys it:
 // COALESCE(edited_at, created_at) in milliseconds (design §4.1).
-export function revisionOf(message: MessageV2): number {
+export function revisionOf(message: TranslatableMessage): number {
   return Date.parse(message.edited_at ?? message.created_at);
 }
 
 // A message the reader may ask about: not removed, with text, and no typed
 // payload at all (an approval, an admin action or a file: the server never
 // sends one to the provider, so Translate would only ever fail).
-function translatable(message: MessageV2): boolean {
+function translatable(message: TranslatableMessage): boolean {
   return message.removed !== true && message.payload === undefined && message.body.trim() !== '';
 }
 
@@ -48,21 +60,27 @@ function clockAt(ms: number): string {
   return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
 }
 
-export function useMessageTranslation({ message, channel, viewer, who, row }: {
-  readonly message: MessageV2;
-  readonly channel: string;
+export function useMessageTranslation({ message, place: given, viewer, who, row, offered = true }: {
+  readonly message: TranslatableMessage;
+  readonly place: TranslationPlace;
   readonly viewer: number;
   // "ada's message, 21:38", for the names of the controls.
   readonly who: string;
   // The row, watched for being in or near the view in auto mode.
   readonly row: RefObject<HTMLElement | null>;
+  // False where this message takes no translation now: nothing is asked or
+  // shown, and an answer still on its way is dropped.
+  readonly offered?: boolean;
 }): MessageTranslation {
-  const channelId = message.channel_id;
-  const state = useTranslationRow(channelId, message.id);
+  // One place while it names the same conversation, whatever object the row
+  // passes on each draw.
+  const at = placeKey(given);
+  const place = useMemo(() => given, [at, given.kind === 'channel' ? given.channel : '']);
+  const key = keyOf(place, message.id);
+  const state = useTranslationRow(at, key);
   const { client } = state;
-  const key = keyOf(channelId, message.id);
   const revision = revisionOf(message);
-  const can = client !== null && state.enabled && translatable(message) && !state.off;
+  const can = client !== null && offered && state.enabled && translatable(message) && !state.off;
   const auto = can && state.auto && message.author_id !== viewer;
   const entry: Entry | undefined = state.entry;
   const current = entry !== undefined && entry.revision === revision ? entry : undefined;
@@ -75,13 +93,13 @@ export function useMessageTranslation({ message, channel, viewer, who, row }: {
   useEffect(() => {
     if (client === null || !stale) return;
     client.forget(key);
-    if (staleMode === 'explicit' && staleTarget !== undefined && message.removed !== true) client.translate(channel, channelId, message.id, revision, staleTarget);
-  }, [client, stale, staleMode, staleTarget, key, channel, channelId, message.id, message.removed, revision]);
+    if (staleMode === 'explicit' && staleTarget !== undefined && message.removed !== true && offered) client.translate(place, message.id, revision, staleTarget);
+  }, [client, stale, staleMode, staleTarget, key, place, message.id, message.removed, revision, offered]);
 
   // A removed message keeps nothing (design §4.3).
   useEffect(() => {
-    if (client !== null && message.removed === true) client.forget(key);
-  }, [client, message.removed, key]);
+    if (client !== null && (message.removed === true || !offered)) client.forget(key);
+  }, [client, message.removed, offered, key]);
 
   // Auto mode asks for rows in or near the view; without an observer (jsdom,
   // an old browser), for every row drawn.
@@ -90,18 +108,18 @@ export function useMessageTranslation({ message, channel, viewer, who, row }: {
     if (client === null || !auto) return;
     const node = row.current;
     if (node === null || typeof IntersectionObserver !== 'function') {
-      client.observe(channel, channelId, message.id, revision);
+      client.observe(place, message.id, revision);
       return;
     }
     const watch = new IntersectionObserver((seen) => {
       if (seen.some((s) => s.isIntersecting)) {
-        client.observe(channel, channelId, message.id, revision);
+        client.observe(place, message.id, revision);
         watch.disconnect();
       }
     }, { rootMargin: '50% 0px' });
     watch.observe(node);
     return () => { watch.disconnect(); };
-  }, [client, auto, channel, channelId, message.id, revision, row, generation]);
+  }, [client, auto, place, message.id, revision, row, generation]);
 
   // Retry is offered once retry_after_ms has passed: this re-draws then.
   const answer = current?.answer ?? null;
@@ -126,9 +144,9 @@ export function useMessageTranslation({ message, channel, viewer, who, row }: {
   const showing = translated !== null && current?.original !== true;
   const sourceName = answer?.source_lang === undefined ? null : languageName(answer.source_lang);
 
-  const translate = () => { client.translate(channel, channelId, message.id, revision); };
-  const translateTo = () => { client.chooseLanguage(channel, channelId, message.id, revision); };
-  const retry = () => { client.translate(channel, channelId, message.id, revision, current?.outstanding?.target, true); };
+  const translate = () => { client.translate(place, message.id, revision); };
+  const translateTo = () => { client.chooseLanguage(place, message.id, revision); };
+  const retry = () => { client.translate(place, message.id, revision, current?.outstanding?.target, true); };
 
   let body: ReactNode | null = null;
   if (showing) {
@@ -163,6 +181,19 @@ export function useMessageTranslation({ message, channel, viewer, who, row }: {
     shownText: showing ? partsText(translated.parts ?? []) : null,
     announcement: state.announcement,
   };
+}
+
+// useTranslationSwap calls keep when the shown text, or the line under it,
+// changes, and so the row's height: after the DOM changed and before it is
+// painted, so that the conversation can hold the reader's place.
+export function useTranslationSwap(translation: MessageTranslation, keep: (() => void) | null): void {
+  const swapped = `${translation.body === null ? 'o' : 't'}|${translation.indicator === null ? '' : 'i'}`;
+  const last = useRef(swapped);
+  useLayoutEffect(() => {
+    if (last.current === swapped) return;
+    last.current = swapped;
+    keep?.();
+  }, [swapped, keep]);
 }
 
 // localLine is an explicit request that got no answer at all (UX-23): the

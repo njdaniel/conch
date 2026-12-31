@@ -241,6 +241,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"POST /v1/dms/{conversation}/calls":                                  botRefuse,
 	"POST /v1/dms/{conversation}/files":                                  botRefuse,
 	"POST /v1/dms/{conversation}/messages":                               botRefuse,
+	"POST /v1/dms/{conversation}/translations":                           botRefuse,
 	"POST /v1/guest/convert":                                             botRefuse,
 	"POST /v1/guest/end":                                                 botRefuse,
 	"POST /v1/guests/end":                                                botRefuse,
