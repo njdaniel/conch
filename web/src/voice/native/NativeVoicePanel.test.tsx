@@ -1029,7 +1029,7 @@ describe('NativeVoicePanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
       const quality = within(screen.getByRole('region', { name: 'Call quality' }));
-      await waitFor(() => { expect(quality.getByRole('listitem').textContent).toContain(' · Packet loss 1.2% · Jitter 3 ms · Server RTT 20 ms'); });
+      await waitFor(() => { expect(quality.getByRole('listitem').textContent).toContain(' · Packet loss — · Jitter 3 ms · Server RTT 20 ms'); });
       expect(await screen.findByText(/Your share .* Resolution 1280×720 · Limit cpu/)).toBeTruthy();
       expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
       expect(fake.callQuality).toHaveBeenCalledTimes(1);
@@ -1039,10 +1039,13 @@ describe('NativeVoicePanel', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
         expect(fake.callQuality).toHaveBeenCalledTimes(1);
+        expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
         fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
         expect(fake.callQuality).toHaveBeenCalledTimes(2);
         await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
         expect(fake.callQuality).toHaveBeenCalledTimes(4);
+        expect(getRTCStatsReport).toHaveBeenCalledTimes(4);
+        expect(quality.getByRole('listitem').textContent).toContain('Packet loss 1.2%');
       } finally {
         vi.useRealTimers();
       }
