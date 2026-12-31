@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OneShot } from '../../main/voice/oneshot.ts';
 import { VoiceService } from '../../main/voice/service.ts';
 import { HELPER_NAME } from '../../main/voice/spawn.ts';
+import { labelForBinding } from '../../main/voice/talk-key-name.ts';
 import { Supervisor } from '../../main/voice/supervisor.ts';
 import { FAKE_TOKEN, scratch, type Scratch } from '../unit/voice-support.ts';
 
@@ -65,6 +66,29 @@ describe.runIf(have)('the one-shot runs with the real conch-voice', () => {
     expect(readdirSync(s.config).sort()).toEqual(['voice.toml']);
     // The token went nowhere.
     expect(text).not.toContain(FAKE_TOKEN);
+  });
+
+  // Issue #2767: the name of the talk key comes from the helper's own read.
+  it('config get keys.talk gives what a session would have, in any spelling, and leaves the file alone', async () => {
+    chmodSync(s.config, 0o700);
+    expect(await oneshot.talkBinding(s.config)).toEqual({ ok: true });
+    for (const [talk, label] of [['"KEY_RIGHTCTRL"', 'Right Ctrl'], ['29', 'Left Ctrl'], ['276', 'Mouse 5']] as const) {
+      const text = `# mine\n[keys]\ndevice = "/dev/input/by-id/usb-Example_Keyboard-event-kbd"\ntalk = ${talk}\n`;
+      writeFileSync(voiceToml(), text, { mode: 0o600 });
+      const read = await oneshot.talkBinding(s.config);
+      expect(read.ok && read.binding !== undefined && labelForBinding(read.binding)).toBe(label);
+      expect(readFileSync(voiceToml(), 'utf8')).toBe(text);
+    }
+    writeFileSync(voiceToml(), '[keys]\nmute = 30\n');
+    expect(await oneshot.talkBinding(s.config)).toEqual({ ok: true });
+    expect(logs).toEqual([]);
+    writeFileSync(voiceToml(), '[keys]\ntalk = "KEY_FAKE_SECRET"\n');
+    expect(await oneshot.talkBinding(s.config)).toEqual({ ok: false, error: 'refused' });
+    writeFileSync(voiceToml(), '[keys]\ntalk = 97\n');
+    chmodSync(voiceToml(), 0o644);
+    expect(await oneshot.talkBinding(s.config)).toEqual({ ok: false, error: 'refused' });
+    expect(logs).toEqual(Array(2).fill('voice: config get: failed (exit status 1)'));
+    expect(readdirSync(s.config)).toEqual(['voice.toml']);
   });
 
   it('a live switch to open microphone also updates the profile’s voice.toml', async () => {

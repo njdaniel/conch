@@ -46,6 +46,7 @@ import { devicePath, KEY_DEVICE_DISCLOSURE, listKeyDevices, type KeyDeviceDeps }
 import { isPageSaveKey, keyCodeText, saveValueFits, type OneShot } from './oneshot.ts';
 import type { CommandResult, HelperView, StartRequest, VoiceState } from './supervisor.ts';
 import type { ShareTarget } from './protocol.ts';
+import { fingerprint, type SavedTalkKey, type TalkKeyName } from './talk-key-name.ts';
 
 // The longest a push-to-talk transmission may last without a release
 // (decision D-3: not each open-mic opening). Nick set 30 s on 2026-10-28.
@@ -142,6 +143,9 @@ export interface VoiceServiceDeps {
   // directory).
   readonly identity: (current: () => boolean) => Promise<VoiceIdentity | null>;
   readonly log: MainLog;
+  // The talk key's name, one for the computer (issue #2767). Absent means the
+  // view never names it.
+  readonly talkKey?: Pick<TalkKeyName, 'of' | 'saved' | 'refresh' | 'onAnswer'>;
   // Test seams for the key-device listing (issue #1381).
   readonly keyDevices?: KeyDeviceDeps;
   readonly platform?: NodeJS.Platform;
@@ -297,6 +301,11 @@ export class VoiceService {
   private stopMuteKey: (() => void) | undefined;
   // Successful app saves since the Linux channel session took its snapshot.
   private savedSessionBindings: Set<VoiceKeyAction> | undefined;
+  // The running session's keys, as its snapshot pinned them, and their talk
+  // key's name once known: a later save names the next session's key only.
+  private sessionKeys: { readonly print: string; label: string | undefined } | undefined;
+  // What the last view sent said of the saved talk key.
+  private toldTalkKey: SavedTalkKey = {};
   // Set when main muted the person at a screen lock (issue #1588): the view
   // says so until they unmute or leave.
   private lockMuted = false;
@@ -308,6 +317,9 @@ export class VoiceService {
     this.bound = deps.stopBoundMs ?? VOICE_CONTROL_STOP_KILL_AFTER_MS;
     this.unsubscribe = deps.supervisor.subscribe((s) => {
       this.onSupervisor(s);
+    });
+    deps.talkKey?.onAnswer(() => {
+      if (this.active === null || this.active.current()) this.emit(this.state());
     });
   }
 
@@ -332,7 +344,7 @@ export class VoiceService {
     // A join that sign-out, a switch or a 401 has overtaken shows nothing:
     // not its channel, not its helper.
     if (this.active !== null && !this.active.current()) return { status: 'idle', generation: this.lastGeneration, channel: null, retryable: false };
-    return this.withLockNote(this.override ?? this.view(this.deps.supervisor.state));
+    return this.withLockNote(this.override === null ? this.view(this.deps.supervisor.state) : this.withTalkKey(this.override));
   }
 
   // attachShareSound makes main's share sound part of the view (issue #1854).
@@ -435,6 +447,7 @@ export class VoiceService {
   }
 
   private emit(view: NativeVoiceView): void {
+    this.toldTalkKey = view.talkKey ?? {};
     for (const l of [...this.listeners]) {
       try {
         l(view);
@@ -444,7 +457,23 @@ export class VoiceService {
     }
   }
 
+  // withTalkKey says what main knows of the computer's talk key.
+  private withTalkKey(view: NativeVoiceView): NativeVoiceView {
+    const names = this.deps.talkKey;
+    if (names === undefined) return view;
+    const saved = names.saved();
+    const keys = view.status === 'running' ? this.sessionKeys : undefined;
+    // Asked again until known: the helper may answer after the join.
+    if (keys !== undefined) keys.label ??= names.of(keys.print);
+    const talkKey = { ...saved, ...(keys?.label === undefined ? {} : { session: keys.label }) };
+    return Object.keys(talkKey).length === 0 ? view : { ...view, talkKey };
+  }
+
   private view(s: VoiceState): NativeVoiceView {
+    return this.withTalkKey(this.helperView(s));
+  }
+
+  private helperView(s: VoiceState): NativeVoiceView {
     if ('generation' in s) this.lastGeneration = s.generation;
     const status: NativeVoiceStatus = s.status;
     const destination = this.call === null ? { channel: this.channel } : { channel: null, call: this.call };
@@ -585,6 +614,7 @@ export class VoiceService {
   private async run(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     this.joining = true;
     this.savedSessionBindings = undefined;
+    this.sessionKeys = undefined;
     const epoch = this.epoch;
     const current = () => epoch === this.epoch && allowed?.() !== false;
     let releaseSnapshot: (() => void) | undefined;
@@ -605,10 +635,16 @@ export class VoiceService {
       // screen locks starts muted; read now, after the awaits.
       const muted = req.muted || this.deps.locked();
       let keysDir = identity.keysDir;
+      // The join does not wait for the key's name.
+      void this.deps.talkKey?.refresh();
       try {
         const snapshot = this.deps.muteKey?.snapshot(keysDir);
         if (snapshot !== undefined) {
           keysDir = snapshot.dir;
+          if (this.deps.talkKey !== undefined) {
+            const print = fingerprint(keysDir);
+            this.sessionKeys = { print, label: this.deps.talkKey.of(print) };
+          }
           releaseSnapshot = () => {
             try {
               snapshot.release();
@@ -672,15 +708,17 @@ export class VoiceService {
     this.deps.log('voice: start refused: the installed files were replaced; restart to finish the update', { ring: true });
     const view: NativeVoiceView = { status: 'unavailable', generation: this.lastGeneration, channel: null, problem: UPDATE_PENDING, retryable: false };
     this.override = view;
-    this.emit(view);
-    return view;
+    const named = this.withTalkKey(view);
+    this.emit(named);
+    return named;
   }
 
   private noIdentity(): NativeVoiceView {
     const view: NativeVoiceView = { status: 'unavailable', generation: this.lastGeneration, channel: null, problem: NOT_SIGNED_IN, retryable: false };
     this.override = view;
-    this.emit(view);
-    return view;
+    const named = this.withTalkKey(view);
+    this.emit(named);
+    return named;
   }
 
   // leave ends voice: leave, close, reap. Safe with nothing running. #773's
@@ -743,6 +781,12 @@ export class VoiceService {
     if (await this.oneShotRefused()) return { ok: false, error: UPDATE_PENDING };
     const identity = await this.deps.identity(() => begun === this.teardowns);
     if (identity === null || begun !== this.teardowns) return { ok: false, error: NOT_SIGNED_IN };
+    // The page lists the devices as it opens Voice options, which show the
+    // name: a key changed outside the app meanwhile takes its name away, and
+    // the helper is asked for the new one.
+    const saved = this.deps.talkKey?.saved();
+    if (saved?.saved !== this.toldTalkKey.saved || saved?.state !== this.toldTalkKey.state) this.emit(this.state());
+    void this.deps.talkKey?.refresh();
     return this.deps.oneShot.devices(identity.configDir);
   }
 
@@ -825,6 +869,8 @@ export class VoiceService {
       const saved = binding === 'mute'
         ? await this.deps.oneShot.saveMuteBinding(identity.keysDir, path, code)
         : await this.deps.oneShot.saveTalkBinding(identity.keysDir, path, code);
+      // Also after a save overtaken by a switch: the key is the computer's.
+      void this.deps.talkKey?.refresh();
       if (begun !== this.teardowns || !identity.current()) return { ok: false, error: 'cancelled' };
       const keys = this.savedSessionBindings;
       if (saved.ok && keys !== undefined && !keys.has(binding)) {
@@ -854,6 +900,7 @@ export class VoiceService {
       if (this.deps.updated?.()) return { ok: false, error: UPDATE_PENDING };
       if (identity === null || !identity.current() || !current()) return { ok: false, error: 'cancelled' };
       const saved = await this.deps.oneShot.save(identity.keysDir, `keys.${action}`, binding.value);
+      void this.deps.talkKey?.refresh();
       if (!identity.current() || !current()) return { ok: false, error: 'cancelled' };
       return saved.ok ? { ok: true } : { ok: false, error: saved.error, failed: action };
     } finally {

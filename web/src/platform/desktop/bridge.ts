@@ -581,6 +581,17 @@ export interface ShareSoundView {
 
 export type VoiceKeyAction = 'talk' | 'mute';
 
+// The talk key by name, from the closed key tables (evdev.ts), as main knows
+// it for the whole computer (issue #2767): saved is the key the next session
+// has, session the one this running session has. A key without a name here is
+// "your talk key". state says why saved has none: the file with the keys is
+// refused, its key has no name in the tables, or the helper has not said yet.
+export interface NativeTalkKey {
+  readonly saved?: string;
+  readonly session?: string;
+  readonly state?: 'refused' | 'unnamed' | 'unknown';
+}
+
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
@@ -604,6 +615,8 @@ export interface NativeVoiceView {
   readonly keyBindings?: {
     readonly pending: readonly VoiceKeyAction[];
   };
+  // The computer's talk key (issue #2767). Absent when none is saved.
+  readonly talkKey?: NativeTalkKey;
   // Set while main's mute at a screen lock (issue #1588) is still in force:
   // the strip says "You were muted when your screen locked".
   readonly mutedByLock?: true;

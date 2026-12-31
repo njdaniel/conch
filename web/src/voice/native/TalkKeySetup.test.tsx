@@ -284,7 +284,7 @@ describe('TalkKeySetup', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); await Promise.resolve(); });
     await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'k1', code: 58 }); });
     expect(await screen.findByText(new RegExp(`hold Caps Lock to talk. ${takeEffect}`))).toBeTruthy();
-    expect(f.onSaved).toHaveBeenCalledWith('Caps Lock', true);
+    expect(f.onSaved).toHaveBeenCalledWith('Caps Lock');
   });
 
   it('does not mention joining when not joined', async () => {

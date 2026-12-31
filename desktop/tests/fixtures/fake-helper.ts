@@ -91,6 +91,21 @@ if (args[0] === 'config' && args[1] === 'adopt-keys') {
   process.exit(0);
 }
 
+// `config get keys.talk` (issue #2767), by the exit statuses of the real one:
+// the talk key the test or the save below wrote, or 3 for none.
+if (args[0] === 'config' && args[1] === 'get') {
+  let text = '';
+  try {
+    text = readFileSync(join(process.env['CONCH_CONFIG_DIR'] ?? '', 'voice.toml'), 'utf8');
+  } catch {
+    // No file: no key.
+  }
+  const talk = /^talk = (\d+)$/mu.exec(text)?.[1];
+  if (talk === undefined) process.exit(3);
+  writeFileSync(1, `${talk}\n`);
+  process.exit(0);
+}
+
 if (scenario.saveTalkBinding === true && args[0] === 'config' && args[1] === 'set-talk-binding') {
   const [, , separator, device, code] = args;
   const dir = process.env['CONCH_CONFIG_DIR'];

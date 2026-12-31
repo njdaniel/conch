@@ -266,7 +266,6 @@ import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { forget as forgetDiagnostics, record } from './diagnostics';
 import { visitOf } from './guestName';
 import { memberSession, operatorSession } from './state/auth';
-import { keyboardKeys, mouseKeys } from './platform/desktop/evdev';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
 // Why a call failed. unauthorized is a 401: the server does not accept the
@@ -3464,31 +3463,6 @@ export function writeShareQuality(quality: ShareQuality): void {
     platform.credentials.writePreference(shareQualityKey, JSON.stringify(quality));
   } catch {
     // Storage can be unavailable; the in-memory preference still applies.
-  }
-}
-
-// The talk key's name as the person knows it ("Mouse 4", "Caps Lock"): a
-// non-secret preference for the strip's "hold <key> to talk" (issue #1382).
-const talkKeyLabelKey = 'conch.desktop.voice.talk-key-label.v1';
-
-export function readTalkKeyLabel(): string | undefined {
-  try {
-    const kept = platform.credentials.readPreference(talkKeyLabelKey);
-    // Only a label from the key table is shown: anything else kept under the
-    // key reads as no key named.
-    if (kept === null) return undefined;
-    const known = keyboardKeys().some(([, k]) => k.label === kept) || mouseKeys().some((k) => k.label === kept);
-    return known ? kept : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function writeTalkKeyLabel(label: string): void {
-  try {
-    platform.credentials.writePreference(talkKeyLabelKey, label);
-  } catch {
-    // Storage can be unavailable; the name lasts until the page reloads.
   }
 }
 

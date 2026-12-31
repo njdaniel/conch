@@ -487,7 +487,7 @@ test('the key set on server A works on server B', async ({ browser }, info) => {
   }, { timeout: 45_000 });
   plainMicrophone();
   await joinVoice();
-  await expect(voice(desktop).getByText(ready).first(), 'the computer’s talk key is there on a server added later (#2632)').toBeVisible({ timeout: 20_000 });
+  await expect(voice(desktop).getByText('mic on · hold Right Ctrl to talk', { exact: true }).first(), 'the computer’s talk key is there, by name, on a server added later (#2632, #2767)').toBeVisible({ timeout: 20_000 });
   await expect(line()).toHaveText('');
   listener = await openListener(browser, b, 'server-b');
   await warmUp(kbA(), 'server B, warm-up');
@@ -519,7 +519,7 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   await writeFile(info.outputPath('mute-save.txt'), `${outcome}\n`);
   await leave();
   await joinVoice();
-  await expect(voice(desktop).getByText(ready).first()).toBeVisible({ timeout: 20_000 });
+  await expect(voice(desktop).getByText('mic on · hold Right Ctrl to talk', { exact: true }).first(), 'the mute key save leaves the talk key its name (#2767)').toBeVisible({ timeout: 20_000 });
   await expect(line()).toHaveText('');
   // The ready label can show before the listener has the rejoined desktop's
   // new audio track: wait for it there, with an untimed press, then time one.

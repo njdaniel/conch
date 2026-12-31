@@ -60,14 +60,12 @@ import {
   signOutEverywhere,
   readHideNonVideo,
   readSharePreviewHidden,
-  readTalkKeyLabel,
   readVoiceMode,
   stopVoiceShare,
   uploadFile,
   whoAmI,
   writeHideNonVideo,
   writeSharePreviewHidden,
-  writeTalkKeyLabel,
   writeVoiceMode,
 } from './api';
 import { privateCallAPI } from './calls/api';
@@ -2653,25 +2651,6 @@ describe('Hide preview of your screen kept in the browser (#2864)', () => {
     expect(readSharePreviewHidden()).toBe(false);
     expect(() => { writeSharePreviewHidden(true); }).not.toThrow();
     vi.restoreAllMocks();
-  });
-});
-
-// The talk key's name is shown in the voice status (issue #1382). Only a
-// label from the key table is ever read back.
-describe('the talk key name kept for the voice status', () => {
-  it('reads a label from the key table back', () => {
-    expect(readTalkKeyLabel()).toBeUndefined();
-    writeTalkKeyLabel('F13');
-    expect(readTalkKeyLabel()).toBe('F13');
-    writeTalkKeyLabel('Mouse 4');
-    expect(readTalkKeyLabel()).toBe('Mouse 4');
-  });
-
-  it('reads anything else as no key named', () => {
-    writeTalkKeyLabel('press here to win');
-    expect(readTalkKeyLabel()).toBeUndefined();
-    writeTalkKeyLabel('');
-    expect(readTalkKeyLabel()).toBeUndefined();
   });
 });
 
