@@ -1,6 +1,8 @@
 import { BlockConfirm, useBlocksContext } from './blocks';
 import { ModerationConfirm, type ModerationOperation } from './Moderation';
 import type { ChannelBanV1 } from './schema/generated';
+import { muteDoneLine, muteForEveryoneWords, useMuteButton, useMuted, useReadMutes } from './voice/serverMute';
+import { ServerMuted } from './voice/VoiceSilence';
 import { useCallback, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { ManifestReads } from './admin/AIAdminCard';
@@ -321,6 +323,20 @@ export function MemberRow({
   const manager = !operator && !viewer.guest && channel.manages === true;
   const human = member !== undefined && member.kind === 'human' && member.guest === undefined;
 
+  // Mute for everyone in the channel's voice (issue #3609), whether or not they
+  // are in it, for whoever may remove people from it; agents are muted as
+  // people are. On the viewer's own row an operator may lift their own mute,
+  // which nobody else can of theirs. The list of the muted is read again as the
+  // menu opens (voice/serverMute.ts).
+  const own = member !== undefined && member.principal_id === viewer.id;
+  const mute = useMuteButton({ name: channel.name, id: channel.id }, principalId, member === undefined ? '' : displayName(member), operator || manager);
+  const said = useRef(controls.onModerated);
+  said.current = controls.onModerated;
+  const muteName = useRef('');
+  muteName.current = member === undefined ? '' : displayName(member);
+  useEffect(() => { if (mute.done !== null) said.current?.(muteDoneLine(muteName.current, mute.done)); }, [mute.done]);
+  const offerMute = mute.offered && (!own || (operator && mute.muted));
+
   async function run(request: PutChannelMemberRequestV1 | null) {
     if (busy || member === undefined) return;
     setConfirming(false);
@@ -348,9 +364,12 @@ export function MemberRow({
   // a human, change the two standings; a manager removes only a plain human
   // member who does not decide approvals. The server still decides.
   const items: MenuItem[] = [];
+  const muteItem: MenuItem = { key: 'mute-everyone', label: muteForEveryoneWords(mute.muted), disabled: mute.busy, onSelect: () => { setLine(null); mute.press(); } };
+  if (own && offerMute) items.push(muteItem);
   if (member !== undefined && (operator || manager) && member.principal_id !== viewer.id) {
     const removable = operator || ((member.role === 'member' || member.guest !== undefined) && member.kind === 'human' && member.can_decide === false);
     if (member.kind === 'human') items.push({ key: 'voice', label: 'Remove from voice', disabled: busy, onSelect: () => { setModerating('kickVoice'); } });
+    if (offerMute) items.push(muteItem);
     if (removable) {
       items.push({ key: 'ban', label: 'Ban from channel', disabled: busy, onSelect: () => { setModerating('banMember'); } });
       items.push({
@@ -393,8 +412,12 @@ export function MemberRow({
       },
     });
   }
+  const openMenu = (open: boolean) => {
+    if (open) mute.read();
+    setMenuOpen(open);
+  };
   const openers = useOpeners(items.length > 0, () => {
-    setMenuOpen(true);
+    openMenu(true);
   });
 
   function leave(event: KeyboardEvent<HTMLDivElement>) {
@@ -416,7 +439,7 @@ export function MemberRow({
       ) : null}
       {after}
       {items.length === 0 || member === undefined ? null : (
-        <ActionsMenu label={`Actions for ${displayName(member)}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
+        <ActionsMenu label={`Actions for ${displayName(member)}`} items={items} open={menuOpen} onOpenChange={openMenu} button={more} />
       )}
       {confirming && (operator || manager) && member !== undefined ? (
         <div role="group" aria-labelledby={questionId} className="member-confirm" onKeyDown={leave}>
@@ -447,9 +470,16 @@ export function MemberRow({
       ) : null}
       {moderating === null || member === undefined || (!operator && !manager) ? null : <ModerationConfirm op={moderating} id={member.principal_id} name={displayName(member)} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => { controls.onModerated?.(moderating === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed from voice or already absent. They can rejoin.'); refreshMembers(); }} onClose={() => { setModerating(null); more.current?.focus(); }} />}
       {blocking && member !== undefined ? <BlockConfirm id={member.principal_id} name={displayName(member)} onClose={() => { setBlocking(false); more.current?.focus(); }} /> : null}
-      {line === null ? null : <span role="status" className="member-line">{line}</span>}
+      {line === null && mute.failed === null ? null : <span role="status" className="member-line">{line ?? mute.failed}</span>}
     </li>
   );
+}
+
+// MutedForEveryone marks a member a moderator muted in the channel's voice, in
+// the call or not, for whoever may mute there: only they are given that list.
+function MutedForEveryone({ controls, id }: { readonly controls: MemberControlsProps; readonly id: number }) {
+  const may = !controls.viewer.guest && (canDo(controls.viewer, 'manage_channels') || controls.channel.manages === true);
+  return useMuted(controls.channel, id, may) === true ? <ServerMuted /> : null;
 }
 
 // CreatorNote says why a person decides the channel's approvals when the
@@ -501,6 +531,7 @@ function PeopleGroup({ title, people, controls }: { readonly title?: string; rea
                     <CreatorNote member={member} />
                   </>
                 )}
+                <MutedForEveryone controls={controls} id={person.id} />
                 {sessions === null ? null : <span className="member-sessions" title={sessions}>{sessions}</span>}
               </div>
             </MemberRow>
@@ -538,6 +569,7 @@ export function Members({ people, ...controls }: MemberControlsProps & { readonl
   const operator = !controls.viewer.guest && canDo(controls.viewer, 'manage_channels');
   const manager = !operator && !controls.viewer.guest && controls.channel.manages === true;
   const canAdd = operator || manager;
+  useReadMutes(controls.channel, canAdd);
   // Keep the viewer's Approver badge at the top even when the roster reports
   // the viewer offline. The row still shows the presence the roster reported.
   const approver = controls.members.some((m) => m.principal_id === controls.viewer.id && m.can_decide === true)

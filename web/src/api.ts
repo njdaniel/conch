@@ -1,4 +1,4 @@
-import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
@@ -4156,6 +4156,27 @@ export async function unblockPrincipal(id: number): Promise<InviteResult<null>> 
 }
 export async function moderate(channel: ChannelTarget, op: 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage', id: number): Promise<InviteResult<null>> {
   return readDone(await authedSend(channelCall(op, channel, { principal: id, id })));
+}
+// muteForEveryone closes the microphone of one person or agent in one
+// channel's voice for everybody, or opens it again (issue #3609;
+// docs/design/moderation.md §12). Both are safe to repeat.
+export async function muteForEveryone(channel: ChannelTarget, principal: number, muted: boolean): Promise<InviteResult<null>> {
+  return readDone(await authedSend(channelCall(muted ? 'muteVoice' : 'unmuteVoice', channel, { principal })));
+}
+// listVoiceMutes is who is muted for everyone in a channel's voice, in the call
+// or not, for whoever may mute there. It follows next_after to the last page. A
+// server from before the mutes has no such route: a 404 without an error code.
+export async function listVoiceMutes(channel: ChannelTarget): Promise<ApiResult<number[]>> {
+  const muted: number[] = [];
+  let after = 0;
+  for (;;) {
+    const result = await authed(channelCall('listVoiceMutes', channel, {}, after === 0 ? undefined : queryOf({ after: String(after) })), listChannelVoiceMutesResponseV1, true);
+    if (!result.ok) return result;
+    muted.push(...result.value.mutes.map((m) => m.principal_id));
+    const next = result.value.next_after;
+    if (next === undefined || next <= after || result.value.mutes.length === 0) return { ok: true, value: muted };
+    after = next;
+  }
 }
 const removalWatchers = new Set<(message: MessageV2) => void>();
 export function watchRemovals(receive: (message: MessageV2) => void): () => void {
