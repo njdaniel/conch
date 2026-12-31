@@ -455,31 +455,62 @@ func TestJoinedUnreadIsTheReadersOwn(t *testing.T) {
 }
 
 // TestJoinedUnreadFallsBackToTheReadersOwn: a joined count that runs out of
-// time fails nobody. Each reader is counted alone, and gets its own count.
+// time fails nobody who waited for it. Each reader is counted alone, adding to
+// the count it has, and gets its own.
 func TestJoinedUnreadFallsBackToTheReadersOwn(t *testing.T) {
 	f := newAudienceFixture(t)
 	readers, _ := joinedReaders(t, f)
 	const limit = 100
-	f.s.joinedUnread.timeout = time.Nanosecond
-	var mu sync.Mutex
-	counts := map[int]bool{}
-	together(readers, func(name string, r Reader) {
-		want, err := f.s.CountVisibleUnreadMessagesAfter(t.Context(), f.ch.ID, r, 0, limit)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			return
-		}
+	have := map[string]UnreadCount{}
+	waiters, counts := map[bool]int{}, map[int]bool{}
+	for name, r := range readers {
 		got, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, r, UnreadCount{}, limit)
-		if err != nil || got.Unread != want {
-			t.Errorf("%s: %d unread, error %v; want %d", name, got.Unread, err, want)
+		if err != nil {
+			t.Fatal(err)
 		}
-		mu.Lock()
 		counts[got.Unread] = true
-		mu.Unlock()
-	})
-	if len(counts) < 2 {
-		t.Errorf("every reader has the same count %v: the test shows nothing", counts)
+		// One too many: an answer that is one too many too added to this one.
+		got.Unread++
+		have[name] = got
+		scoped, _ := visibilityArgs(r)
+		waiters[scoped]++
 	}
+	if len(counts) < 2 || waiters[true] < 2 || waiters[false] < 2 {
+		t.Fatalf("counts %v, readers %v: the test shows nothing", counts, waiters)
+	}
+
+	// A read is held open until all the readers wait for the one after it, so
+	// that each has another place in it. That one is out of time at once.
+	f.s.joinedUnread.timeout = time.Nanosecond
+	release := make(chan struct{})
+	var held sync.WaitGroup
+	for scoped := range waiters {
+		held.Go(func() {
+			_, _, _ = f.s.joinedUnread.do(t.Context(), unreadKey{f.ch.ID, scoped, limit}, unreadAsk{}, func(context.Context, []unreadAsk) ([]UnreadCount, error) {
+				<-release
+				return nil, nil
+			})
+		})
+		eventually(t, "the held read", func() bool {
+			f.s.joinedUnread.mu.Lock()
+			defer f.s.joinedUnread.mu.Unlock()
+			_, busy := f.s.joinedUnread.running[unreadKey{f.ch.ID, scoped, limit}]
+			return busy
+		})
+	}
+	held.Go(func() {
+		together(readers, func(name string, r Reader) {
+			got, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, r, have[name], limit)
+			if err != nil || got != have[name] {
+				t.Errorf("%s: %+v, error %v; want %+v", name, got, err, have[name])
+			}
+		})
+	})
+	for scoped, n := range waiters {
+		eventually(t, "all readers", func() bool { return f.s.joinedUnread.waiting(unreadKey{f.ch.ID, scoped, limit}) == n })
+	}
+	close(release)
+	held.Wait()
 
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
