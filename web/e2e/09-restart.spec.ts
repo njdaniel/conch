@@ -230,12 +230,14 @@ test('P1030 at 320×640 an outage shows Reconnecting whole and the stale banner,
 // the page is live again.
 test('P3810 a channel opened while the server is away loads by itself once it is back', async ({ meet, world }) => {
   const { page } = await meet();
-  await signIn(page, world, world.tokens.browser, 'browser-test');
   const other = `p3810-${String(Date.now())}`;
   await done(world, world.tokens.operator, 'POST', '/v0/channels', { name: other });
   await done(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(other)}/members/${String(await principalId(world, world.tokens.browser))}`);
   await done(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(other)}/members/${String(await principalId(world, world.tokens.nick))}`);
   await post(world, world.tokens.nick, other, 'p3810 before the restart');
+  // Signed in after the channel was made: how a page learns of a new one is
+  // not what this is about.
+  await signIn(page, world, world.tokens.browser, 'browser-test');
   await expect(channelButton(page, other)).toBeVisible();
 
   process.kill(restarted ?? world.serverPid(), 'SIGTERM');
