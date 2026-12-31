@@ -1,6 +1,7 @@
 // "New message": the people in the channels this person sees, and the
 // conversation with the one picked (#3332). Who is offered is logic/dm.ts
 // peopleOf; whether they can be messaged is the server's to say, once asked.
+// Blocks.tsx chooses whom to block with it, by giving onPick (#3336).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, TextInput, View } from 'react-native';
 import { withoutBlocked } from '../../logic/blocks';
@@ -10,7 +11,10 @@ import { Button, Note, Screen, colours, styles } from '../ui/common';
 import type { PeopleResult } from './session';
 import { dmStyles } from './styles';
 
-export function PeoplePicker(props: { onOpened: (conversation: number) => void; onBack: () => void }) {
+type Props = { onBack: () => void } & ({ onOpened: (conversation: number) => void } | { title: string; verb: string; onPick: (person: Person) => void });
+
+export function PeoplePicker(props: Props) {
+  const { title, verb } = 'onPick' in props ? props : { title: 'New message', verb: 'Message' };
   const [found, setFound] = useState<PeopleResult | 'loading' | 'failed'>('loading');
   const [typed, setTyped] = useState('');
   const [focused, setFocused] = useState(false);
@@ -33,6 +37,10 @@ export function PeoplePicker(props: { onOpened: (conversation: number) => void; 
   }, [load]);
 
   const pick = async (person: Person): Promise<void> => {
+    if ('onPick' in props) {
+      props.onPick(person);
+      return;
+    }
     if (opening !== null) return;
     setOpening(person.id);
     setProblem(null);
@@ -54,7 +62,7 @@ export function PeoplePicker(props: { onOpened: (conversation: number) => void; 
   } else if (found === 'failed' || !blocks.loaded) {
     body = (
       <View style={styles.grow}>
-        <Note text="Could not load the people you can write to." kind="warn" />
+        <Note text={'onPick' in props ? 'Could not load the people in your channels.' : 'Could not load the people you can write to.'} kind="warn" />
         <Button
           label="Try again"
           onPress={() => {
@@ -95,7 +103,7 @@ export function PeoplePicker(props: { onOpened: (conversation: number) => void; 
           renderItem={({ item }) => (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Message ${item.name}`}
+              accessibilityLabel={`${verb} ${item.name}`}
               accessibilityState={{ disabled: opening !== null, busy: opening === item.id }}
               disabled={opening !== null}
               onPress={() => void pick(item)}
@@ -111,7 +119,7 @@ export function PeoplePicker(props: { onOpened: (conversation: number) => void; 
     );
   }
   return (
-    <Screen title="New message">
+    <Screen title={title}>
       {body}
       <Button label="Back" onPress={props.onBack} />
     </Screen>
