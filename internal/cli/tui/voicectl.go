@@ -30,6 +30,7 @@ type voiceController interface {
 	Join(ctx context.Context, channel string) error
 	Leave(ctx context.Context) error
 	Retry(ctx context.Context) error
+	SetVolumes(volumes map[int64]int)
 	SetMute(ctx context.Context, on bool) error
 	SetDeafen(ctx context.Context, on bool) error
 	Status() voicehelper.Status
@@ -159,6 +160,8 @@ type voiceOwner struct {
 	// devicesErr, when this terminal's setup cannot offer voice at all.
 	devices    voiceDevices
 	devicesErr error
+	// mix is how loud voice plays each person (voicemix.go).
+	mix voiceMix
 }
 
 var (
@@ -225,6 +228,7 @@ func (o *voiceOwner) drop(shut bool) (c voiceController, closed func()) {
 	}
 	close(o.done)
 	o.ctl, o.principal, o.done = nil, 0, nil
+	o.mix.reset()
 	o.closing++
 	o.closed.Add(1)
 	var once sync.Once
@@ -447,8 +451,13 @@ func (m Model) voiceStatus(msg voiceStatusMsg) (tea.Model, tea.Cmd) {
 // end.
 func (m Model) voiceCall(ctl voiceController, serial int, op voiceOp, channel string) tea.Cmd {
 	ctx := m.ctx
+	api, owner := m.api, m.vc.owner
 	return func() tea.Msg {
 		var err error
+		if op == opJoin || op == opRetry {
+			// Before the helper can play anyone.
+			owner.mix.prepare(ctx, api, ctl)
+		}
 		switch op {
 		case opJoin:
 			err = ctl.Join(ctx, channel)
@@ -1156,7 +1165,12 @@ func (m Model) voiceSelf() string {
 	case voicehelper.PhaseStarting, voicehelper.PhaseConnecting:
 		text = "voice: joining " + channel + "…"
 	case voicehelper.PhaseConnected:
-		text = "voice: " + channel + " · " + strings.Join(connectedParts(st), " · ")
+		parts := connectedParts(st)
+		if w := m.voiceBlockWarning(); w != "" {
+			// After what the microphone is doing, before the hints.
+			parts = slices.Insert(parts, min(1, len(parts)), w)
+		}
+		text = "voice: " + channel + " · " + strings.Join(parts, " · ")
 	case voicehelper.PhaseReconnecting:
 		text = "voice: " + channel + " · reconnecting"
 		if st.Reason != "" {
@@ -1166,6 +1180,9 @@ func (m Model) voiceSelf() string {
 			text += ", retry in " + strconv.Itoa(int((st.RetryIn+time.Second-1)/time.Second)) + " s"
 		}
 		text += flags(st)
+		if w := m.voiceBlockWarning(); w != "" {
+			text += " · " + w
+		}
 	case voicehelper.PhaseStopping:
 		text = "voice: leaving " + channel + "…"
 	case voicehelper.PhaseStopped:
@@ -1318,7 +1335,7 @@ func (m Model) voiceStatusLines(cols int) []string {
 			schema.VoiceControlCaptureUnavailable: "unavailable",
 		}, st.Capture))
 		add("transmitting", yesNo[st.Transmitting])
-		if st.Protocol == schema.VoiceControlSchemaV2 {
+		if st.Protocol == schema.VoiceControlSchemaV2 || st.Protocol == schema.VoiceControlSchemaV6 {
 			// Said as what was last true once the helper is not running.
 			modeRow, speakersRow := "talk mode", "speakers"
 			if st.Phase == voicehelper.PhaseFailed || st.Phase == voicehelper.PhaseStopped {
