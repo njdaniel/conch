@@ -453,3 +453,37 @@ func TestJoinedUnreadIsTheReadersOwn(t *testing.T) {
 		t.Errorf("the counts seen, %v, do not cover none, the limit and between", counts)
 	}
 }
+
+// TestJoinedUnreadFallsBackToTheReadersOwn: a joined count that runs out of
+// time fails nobody. Each reader is counted alone, and gets its own count.
+func TestJoinedUnreadFallsBackToTheReadersOwn(t *testing.T) {
+	f := newAudienceFixture(t)
+	readers, _ := joinedReaders(t, f)
+	const limit = 100
+	f.s.joinedUnread.timeout = time.Nanosecond
+	var mu sync.Mutex
+	counts := map[int]bool{}
+	together(readers, func(name string, r Reader) {
+		want, err := f.s.CountVisibleUnreadMessagesAfter(t.Context(), f.ch.ID, r, 0, limit)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return
+		}
+		got, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, r, UnreadCount{}, limit)
+		if err != nil || got.Unread != want {
+			t.Errorf("%s: %d unread, error %v; want %d", name, got.Unread, err, want)
+		}
+		mu.Lock()
+		counts[got.Unread] = true
+		mu.Unlock()
+	})
+	if len(counts) < 2 {
+		t.Errorf("every reader has the same count %v: the test shows nothing", counts)
+	}
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f.s.JoinedUnreadMessages(gone, f.ch.ID, Reader{PrincipalID: 1}, UnreadCount{}, limit); err == nil {
+		t.Error("a caller whose context has ended got a count")
+	}
+}

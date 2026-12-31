@@ -333,6 +333,15 @@ func (s *Store) JoinedUnreadMessages(ctx context.Context, channelID int64, reade
 	counts, at, err := s.joinedUnread.do(ctx, unreadKey{channelID, scoped, limit}, unreadAsk{boundReader(reader), have}, func(ctx context.Context, asked []unreadAsk) ([]UnreadCount, error) {
 		return s.unreadOf(ctx, channelID, scoped, asked, limit)
 	})
+	if err != nil && ctx.Err() == nil {
+		// The joined count failed, most likely on its time limit: it costs
+		// every asker's messages, also those hidden from them, which limit
+		// does not bound. One reader's count must not fail another's, so
+		// each now counts alone, under its own context. This read too began
+		// after the question was asked.
+		counts, err = s.unreadOf(ctx, channelID, scoped, []unreadAsk{{boundReader(reader), have}}, limit)
+		at = 0
+	}
 	if err != nil {
 		return UnreadCount{}, fmt.Errorf("store: count unread messages in channel %d: %w", channelID, err)
 	}

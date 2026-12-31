@@ -44,6 +44,8 @@ type joinedReads[K comparable, A, V any] struct {
 	// running holds the keys a read is running for, with the questions that
 	// came meanwhile: they wait for the next read, or nil when none did.
 	running map[K]*joinedRead[A, V]
+	// timeout bounds one read; zero is joinedReadTimeout. Only tests set it.
+	timeout time.Duration
 }
 
 // joinedRead is one read and the questions it answers.
@@ -107,7 +109,11 @@ func (j *joinedReads[K, A, V]) do(ctx context.Context, key K, ask A, read func(c
 		j.mu.Unlock()
 		close(mine.done)
 	}()
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), joinedReadTimeout)
+	timeout := j.timeout
+	if timeout == 0 {
+		timeout = joinedReadTimeout
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	mine.v, mine.err = read(rctx, mine.asked)
 	return mine.v, 0, mine.err
