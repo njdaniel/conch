@@ -323,7 +323,8 @@ export function useAgents({
   // conch.channel_notice.v1). One for another channel is not passed on.
   readonly onChannelNotice?: (notice: ChannelNoticeV1) => void;
   // The person's channel list may have changed (issue #1027): the frame, and
-  // each reconnect of the socket, which may have missed one.
+  // each open of a socket, since one may have been missed before it. Not the
+  // first after sign-in, when the list has just been read (issue #3734).
   readonly onChannelsChanged?: () => void;
   // The permissions may have changed (conch.permissions_changed.v1), or the
   // socket was down and they may have meanwhile.
@@ -415,6 +416,13 @@ export function useAgents({
     askedFor.current = '';
   }, [channelId]);
 
+  // The channel whose socket is the first since sign-in, and 0, no channel's
+  // id, once one has opened.
+  const firstChannel = useRef<number | null>(null);
+  useEffect(() => {
+    if (!signedIn) firstChannel.current = null;
+  }, [signedIn]);
+
   useEffect(() => {
     if (sessionId === null) {
       // The session is being replaced or ended: the roster of its socket is
@@ -426,6 +434,7 @@ export function useAgents({
     const id = channelId;
     const name = nameOf(id);
     if (name === null) return;
+    firstChannel.current ??= id;
     let live = true;
     let reason = '';
     let denials = firstDelay;
@@ -437,9 +446,12 @@ export function useAgents({
       if (!live) return;
       switch (status) {
         case 'open':
+          // A signal sent since the last socket closed reached no one here,
+          // and the server does not send it again (issue #3734).
+          if (interrupted || firstChannel.current !== id) onChannelsChanged?.();
+          firstChannel.current = 0;
           if (interrupted) {
             interrupted = false;
-            onChannelsChanged?.();
             // The block list is read again only when this socket was down: a
             // block made on another device meanwhile sent its signal to no
             // one here. A feed's first open (a channel opened) reads nothing:
