@@ -938,6 +938,10 @@ export function Conversation({
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
+  // The height of the log's rows, as that observer last handled it.
+  const sizedRows = useRef(0);
+  // When the reader last did something in the log that can scroll it.
+  const handled = useRef(-Infinity);
   const [newer, setNewer] = useState(0);
   // onBottom as of the last render, for the resize observer.
   const reportBottom = useRef(onBottom);
@@ -1665,19 +1669,32 @@ export function Conversation({
     const el = log.current;
     if (el === null || threadPage || typeof ResizeObserver !== 'function') return;
     sized.current = null;
+    // The height of the thread open in the feed, as last handled.
+    let threadHeight = 0;
     const watch = new ResizeObserver(() => {
       // The box's width, not the content's: a classic scrollbar coming as
       // rows grow past the log's end (a thread opening) narrows clientWidth
       // without the log being resized.
       const { offsetWidth: width, clientHeight: height } = el;
       const size = sized.current;
+      const heldThread = threadHeight;
+      threadHeight = el.querySelector<HTMLElement>('.thread-view')?.offsetHeight ?? 0;
+      sizedRows.current = list.current?.offsetHeight ?? 0;
       if (size?.width !== width || size.height !== height) {
         sized.current = { width, height };
         if (atBottom.current) el.scrollTop = el.scrollHeight;
       } else {
-        // Only the rows changed size (an image loading late, a thread
-        // opening): the reader is left where they are, and whether they are
-        // still at the newest message is read again.
+        // Only the rows changed size. An opened thread stays below the view,
+        // so that it is read from its start. Anything else that grows (a
+        // picture that has loaded, a reaction, an edit) keeps a reader who
+        // was at the end there (issue #3809). Whether they are still at the
+        // newest message is read again.
+        if (atBottom.current && threadHeight === heldThread) {
+          el.scrollTop = el.scrollHeight;
+          // Not past the message the reader is editing, further up.
+          const editor = document.activeElement?.closest('.message-editor');
+          if (editor != null && el.contains(editor)) editor.scrollIntoView({ block: 'nearest' });
+        }
         atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
         reportBottom.current(atBottom.current);
       }
@@ -1799,6 +1816,9 @@ export function Conversation({
         role="log"
         aria-label="Messages"
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
+        onWheel={() => { handled.current = performance.now(); }}
+        onTouchMove={() => { handled.current = performance.now(); }}
+        onKeyDown={() => { handled.current = performance.now(); }}
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
@@ -1810,8 +1830,12 @@ export function Conversation({
           // This assumes the log's box is never animated: during a width or
           // height transition every scroll would land at an unhandled size
           // and a reader's own scrolling would be ignored until it ends.
+          // The same goes for rows of another height: one that got shorter for
+          // a moment lets the browser move the scroll too (issue #3809),
+          // unless the reader has just turned the wheel or the like.
           const size = sized.current;
-          if (size === null || (el.offsetWidth === size.width && el.clientHeight === size.height)) {
+          if (size === null || (el.offsetWidth === size.width && el.clientHeight === size.height
+            && (sizedRows.current === (list.current?.offsetHeight ?? 0) || performance.now() - handled.current < 200))) {
             atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
             onBottom(atBottom.current);
             updateNewer(el);
