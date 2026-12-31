@@ -666,7 +666,7 @@ use conch_voice::session::Timings;
 use conch_voice_audio::FRAME_MS;
 use conch_voice_control::{DEFAULT_OPEN_HANG_MS, Key, KeyAction, KeyEvent, TalkMode};
 use support::MakeMic;
-use support::script::{After, Played, Script, Switch, frame_number};
+use support::script::{After, Played, Script, Switch, openings, play, script_over};
 
 /// The hang, in frames.
 const HANG: u64 = (DEFAULT_OPEN_HANG_MS / FRAME_MS) as u64;
@@ -700,54 +700,6 @@ fn scripted(microphone: MakeMic, played: &Arc<Played>) -> Setup {
         },
         ..open_mode(microphone)
     }
-}
-
-/// Joins as usual, and then plays the script with tokio's clock paused: time then passes
-/// only when every task of the client has done what it had to do, so what is asserted of
-/// frames and times is the client's doing and never a slow computer's (#3740). Joining
-/// itself needs the real clock, as the join runs on a thread of its own, and an answer of
-/// the stub's comes over a real socket: hence no limit on a report until the clock is real
-/// again ([`script_over`]).
-async fn play(setup: Setup, played: &Played) -> Rig {
-    played.wait();
-    let setup = Setup {
-        report_timeout: Duration::from_secs(3600),
-        ..setup
-    };
-    let rig = Rig::start_with(Stub::start().await, setup, |_| {}).await;
-    rig.ready().await;
-    tokio::time::pause();
-    played.begin();
-    rig
-}
-
-/// Waits until the script has played `frames` and nothing is being sent any more, and lets
-/// time be real again.
-async fn script_over(rig: &Rig, played: &Played, frames: u64) {
-    rig.until("the end of the script", |rig| {
-        played.frames.load(std::sync::atomic::Ordering::SeqCst) >= frames
-            && rig.own()["transmitting"] == false
-    })
-    .await;
-    tokio::time::resume();
-}
-
-/// The numbers of the scripted frames the track was handed, in order.
-fn sent(rig: &Rig) -> Vec<u64> {
-    rig.sdk
-        .middle_samples()
-        .into_iter()
-        .map(frame_number)
-        .collect()
-}
-
-/// The openings the frames handed over make up, as the numbers of the first and the last
-/// frame of each: a frame that is missing within one would make two of it.
-fn openings(rig: &Rig) -> Vec<(u64, u64)> {
-    sent(rig)
-        .chunk_by(|one, next| one + 1 == *next)
-        .map(|opening| (opening[0], opening[opening.len() - 1]))
-        .collect()
 }
 
 /// Waits for `pairs` transmissions to be over and reported.
