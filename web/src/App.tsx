@@ -1057,7 +1057,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
   // Their pictures, and those of the people in direct messages (issue #3763).
-  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick, reachable: connection === 'connected', onUnauthorized });
+  // The permissions are counted too: they are read at each open of the events
+  // socket, and a directory signal sent while a channel was opened reached no
+  // one here (issue #3841).
+  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick + permissionsTick, reachable: connection === 'connected', onUnauthorized });
 
   // Go to message: run detail closes, and once the conversation is on screen
   // again it shows the message the run answers, with focus on it. A
