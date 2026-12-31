@@ -524,7 +524,9 @@ Then create the first channel. Then check voice from a second device on a differ
 `conch-backup.sh <instance>` makes one dated archive, `/var/backups/conch/<instance>/conch-<instance>-<UTC time>.tar.gz`, holding:
 
 - `conch.db`, copied with SQLite's online backup (`sqlite3 .backup`), which is safe while `conchd` runs in WAL mode, and checked with `PRAGMA integrity_check` before it is archived;
-- `files/`, the uploaded files (they are not in the database). They are taken after the database so every file a message names is in the archive.
+- `files/`, the uploaded files (they are not in the database). They are taken after the database so every file a message names can be checked against the archive.
+
+The snapshot compares tar's list of archived names with the file rows in the copied database. If a file and its row were deleted after that copy, the backup tries again with a fresh database snapshot, at most three tries. If a file is still missing, the archive is kept and a warning says how many files are missing; the restore drill still refuses that incomplete archive, and the backup's usual exit status does not change.
 
 A `.sha256` file sits beside it. `conch-backup@<instance>.timer` runs it nightly at about 03:15. The unit starts as root only to split the work: the snapshot runs as `conch-<instance>`, the only user that can read the data, and the archive, retention and off-site copy run as `conch-backup`, the only user that holds the off-site credentials (see [Users](#users-and-who-can-read-what)).
 
