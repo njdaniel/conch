@@ -5,10 +5,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use conch_voice::transmit::{BoxedMic, TxClock};
 use conch_voice_audio::{FRAME_LEN, FRAME_MS, Frame, MicRead, MicSource};
+use tokio::time::Instant;
 
 use super::MakeMic;
 
@@ -55,16 +56,29 @@ pub struct Played {
     pub last_at: Mutex<Option<Instant>>,
     /// When the last loud frame was delivered.
     pub last_loud_at: Mutex<Option<Instant>>,
+    /// While set, the microphone is open and has no frame yet: the script has not begun.
+    waits: AtomicBool,
 }
 
 impl Played {
+    /// The script waits for [`Played::begin`], and delivers no frame before it: for a test
+    /// that has something to do first, once the client has joined.
+    pub fn wait(&self) {
+        self.waits.store(true, Ordering::SeqCst);
+    }
+
+    /// The script plays, from its first frame.
+    pub fn begin(&self) {
+        self.waits.store(false, Ordering::SeqCst);
+    }
+
     /// A clock for the transmit task (`Timings::transmit_clock`) that counts this script's
     /// frames, 10 ms each, and nothing else: by it the hang, measured since the last sound,
     /// passes at the same frame as the hang the detector counts in frames. On the real
     /// clock, a loaded machine that reads the script late makes the hang pass, by the clock,
     /// a few frames before the frames say so (issue #957); which frames are sent is then
     /// decided by the machine's load and not by the script. Not for a script that stops or
-    /// trickles: what those test is the real clock.
+    /// trickles: what those test is the clock itself, tokio's, which such a test pauses.
     pub fn clock(self: &Arc<Self>) -> TxClock {
         let played = Arc::clone(self);
         TxClock::from_fn(move || {
@@ -111,6 +125,9 @@ impl Script {
 
 impl MicSource for Script {
     fn read(&mut self, frame: &mut Frame) -> MicRead {
+        if self.played.waits.load(Ordering::SeqCst) {
+            return MicRead::NotYet;
+        }
         let n = self.played.frames.load(Ordering::SeqCst);
         let loud = match (self.loud(n), self.after) {
             (Some(loud), _) => loud,
