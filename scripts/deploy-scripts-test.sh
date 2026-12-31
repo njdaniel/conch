@@ -15,7 +15,9 @@
 #                     the journal fails (ops/backup-pull.sh has its own test,
 #                     scripts/backup-pull-test.sh)
 #   conch-restore.sh  the drill: the message and the file are back and /healthz
-#                     answers ok; the backup's operator token is refused by
+#                     answers ok; a missing or changed file of a channel or
+#                     a direct message fails it, a removed one does not; the
+#                     backup's operator token is refused by
 #                     the restored data (conchd restore, issue #716); a second
 #                     start does nothing more; a tampered archive is refused;
 #                     a conchd that cannot run conchd restore fails the drill
@@ -323,6 +325,29 @@ file_id=$(api "$port" "$token" POST '/v2/channels/ops/files?filename=upload.bin'
     sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
 [ -n "$file_id" ] || fail "the upload returned no id"
 ok "instance running with a message and file $file_id"
+
+# A file of a direct message, which the database names in dm_files. A direct
+# message needs a person's own sign-in, which this test has none of, so the
+# rows conchd would write are written here, and the bytes put where it puts
+# them. The table's triggers still apply.
+for name in alice bob; do
+    api "$port" "$token" POST /v0/principals -H 'Content-Type: application/json' \
+        -d "{\"kind\":\"human\",\"name\":\"$name\"}" >/dev/null
+done
+head -c 4000 /dev/urandom >"$work/dm-upload.bin"
+dm_sum=$(sha256sum "$work/dm-upload.bin" | cut -d' ' -f1)
+mkdir -p "$data_root/alpha/files/${dm_sum:0:2}"
+cp "$work/dm-upload.bin" "$data_root/alpha/files/${dm_sum:0:2}/$dm_sum"
+sqlite3 -cmd '.timeout 10000' "$data_root/alpha/conch.db" >/dev/null <<SQL
+INSERT INTO dm_conversations (id, lo, hi, created_at)
+    SELECT 1, a.id, b.id, 0 FROM principals a, principals b WHERE a.name = 'alice' AND b.name = 'bob';
+INSERT INTO dm_files (conversation_id, uploader_id, filename, media_type, size, sha256, created_at)
+    SELECT 1, id, 'private.bin', 'application/octet-stream', 4000, '$dm_sum', $(date +%s)000
+    FROM principals WHERE name = 'alice';
+SQL
+[ "$(sqlite3 "$data_root/alpha/conch.db" "SELECT count(*) FROM dm_files WHERE sha256 = '$dm_sum'")" = 1 ] ||
+    fail "the direct message's file is not in dm_files"
+ok "instance holds a file of a direct message"
 
 # --- backup -----------------------------------------------------------------
 
@@ -641,6 +666,49 @@ if timeout 20 "$work/bin/conchd-v0.0.1" serve --data "$work/scratch3/data" --lis
     fail "serve started on the data of a failed drill"
 fi
 ok "a drill whose conchd restore fails serves nothing and leaves data that serve refuses"
+
+# Every file the database names, of a channel or of a direct message, is
+# checked (issue #3803). Each case is the latest archive, unpacked, changed and
+# packed again with its own checksum. A case that must fail does so before
+# conchd restore. A removed file has no row: conchd deletes the row and then
+# the bytes, as the sweep of pending uploads does, here by hand.
+channel_sum=$(sha256sum "$work/upload.bin" | cut -d' ' -f1)
+dm_blob=files/${dm_sum:0:2}/$dm_sum
+channel_blob=files/${channel_sum:0:2}/$channel_sum
+tar -tzf "$latest" | grep -x "$dm_blob" >/dev/null || fail "the backup holds no file of a direct message"
+drill_case() { # <name> <conchd> <shell to change the unpacked data, run in it>
+    local dir=$work/case-$1
+    mkdir -p "$dir/data"
+    tar -xzf "$latest" -C "$dir/data"
+    (cd "$dir/data" && eval "$3")
+    tar -czf "$dir/a.tar.gz" -C "$dir/data" .
+    sha256sum "$dir/a.tar.gz" >"$dir/a.tar.gz.sha256"
+    status=0
+    CONCHD=$2 "$deploy/conch-restore.sh" "$dir/a.tar.gz" "$dir/scratch" >"$dir/out" 2>&1 || status=$?
+}
+# name | what is done to the data | what the drill says
+while IFS='|' read -r name change want; do
+    drill_case "$name" "$work/bin/conchd-v0.0.1" "$change"
+    [ "$status" -ne 0 ] || fail "drill with $name passed"
+    grep -qF "conch-restore: FAIL: $want" "$work/case-$name/out" ||
+        fail "drill with $name: wrong reason: $(cat "$work/case-$name/out")"
+done <<CASES
+dm-missing|rm $dm_blob|1 of 2 files are bad: 1 missing, 0 with the wrong size or SHA-256
+dm-truncated|truncate -s 100 $dm_blob|1 of 2 files are bad: 0 missing, 1 with the wrong size or SHA-256
+dm-changed|head -c 4000 /dev/zero >$dm_blob|1 of 2 files are bad: 0 missing, 1 with the wrong size or SHA-256
+channel-missing|rm $channel_blob|1 of 2 files are bad: 1 missing, 0 with the wrong size or SHA-256
+both-bad|rm $dm_blob && truncate -s 100 $channel_blob|2 of 2 files are bad: 1 missing, 1 with the wrong size or SHA-256
+CASES
+drill_case removed "$work/bin/conchd-v0.0.1" \
+    "sqlite3 conch.db 'DELETE FROM dm_files; DELETE FROM files' && rm $dm_blob $channel_blob"
+[ "$status" -eq 0 ] && grep -q '^files:  *0, ' "$work/case-removed/out" ||
+    fail "the drill asked for removed files: $(cat "$work/case-removed/out")"
+# A database from before direct messages. The rest of the drill would need a
+# whole database of that age, so this case stops at conchd restore.
+drill_case old-database "$work/bin/conchd-norestore" "sqlite3 conch.db 'DROP TABLE dm_files'"
+grep -q '^files:  *1, ' "$work/case-old-database/out" && grep -q 'conchd restore failed' "$work/case-old-database/out" ||
+    fail "the drill did not check a database without dm_files: $(cat "$work/case-old-database/out")"
+ok "a missing or changed file of a channel or a direct message fails the drill; a removed one does not"
 
 # A tampered archive, a missing checksum and a used scratch directory are refused.
 cp "$latest" "$work/tampered.tar.gz"
