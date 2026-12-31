@@ -28,6 +28,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/njdaniel/conch/e2e/bench/benchwire"
 	"github.com/njdaniel/conch/e2e/internal/routetable"
 	"github.com/njdaniel/conch/internal/cellhost"
 	"github.com/njdaniel/conch/internal/mcpclient"
@@ -56,6 +57,7 @@ var covered = []struct {
 	{"I-14", "P2: bravo's people deciding alpha's approval 1: 401 as unknown, nothing written", "TestRowsCrossCellCredentials"},
 	{"I-23", "functional: alpha floods, and every bravo operation is admitted", "TestRowI23Flood"},
 	{"I-24", "metrics and logs carry community ids only", "TestRowI24MetricsAndLogs"},
+	{"I-24", "the same for all the cellhostd binary writes, over the directories it makes itself: serving, and with a cell that cannot be opened", "TestRowI24Cellhostd"},
 	{"B-4", "failure isolation: a corrupt database, a failed migration and a missing directory quarantine only their own cell; refusals identical", "TestRowB4FailureIsolation"},
 }
 
@@ -425,14 +427,14 @@ func fileID(t *testing.T, got answer) int64 {
 
 // TestRowI10Files: I-10, P2 form. The same bytes uploaded to each community
 // are file 1 in each; bravo's credentials on alpha's file 1 are refused as a
-// never-issued credential is; and when bravo's copy expires (bravo's pending
-// uploads live a millisecond, and its sweep runs when the cell starts),
-// bravo's file 1 is gone and its blob removed while alpha's file 1 is still
-// served, byte for byte.
+// never-issued credential is; and when bravo's copy expires (its row is made
+// two hours old while the cell is stopped, bravo's pending uploads live an
+// hour, and the sweep runs when the cell starts), bravo's file 1 is gone and
+// its blob removed while alpha's file 1 is still served, byte for byte.
 func TestRowI10Files(t *testing.T) {
 	w := newWorld(t, worldOptions{config: func(slug string, cfg *server.Config) {
 		if slug == bravoSeed.slug {
-			cfg.PendingUploadTTL = time.Millisecond
+			cfg.PendingUploadTTL = time.Hour
 		}
 	}})
 	a, b := w.alpha, w.bravo
@@ -468,6 +470,7 @@ func TestRowI10Files(t *testing.T) {
 	if err := w.Stop(ctx, b.id); err != nil {
 		t.Fatal(err)
 	}
+	backdateUpload(t, b.dir, 2*time.Hour)
 	if err := w.Start(ctx, b.id); err != nil {
 		t.Fatal(err)
 	}
@@ -481,6 +484,24 @@ func TestRowI10Files(t *testing.T) {
 	}
 	if blobs(a) != 1 {
 		t.Errorf("alpha has %d blobs after bravo's expiry, want 1", blobs(a))
+	}
+}
+
+// backdateUpload makes file 1 of the stopped cell in dir older by age. A short
+// lifetime instead would race the sweep of the cell's first start, which may
+// run after the upload.
+func backdateUpload(t *testing.T, dir string, age time.Duration) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "conch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Exec("UPDATE files SET created_at = created_at - ? WHERE id = 1", age.Milliseconds())
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("made %d uploads older (%v), want file 1", n, err)
 	}
 }
 
@@ -722,6 +743,156 @@ func TestRowI24MetricsAndLogs(t *testing.T) {
 	}
 	if !strings.Contains(logText, "cellhost: cell quarantined") || !strings.Contains(logText, "cell="+string(quarantined.ID)) {
 		t.Errorf("no quarantine line naming cell %s in the logs:\n%s", quarantined.ID, logText)
+	}
+}
+
+// TestRowI24Cellhostd: I-24 (T19) for the cellhostd binary, over the
+// directories it makes itself (issue #3323). A cell's open error and some of
+// the store's log lines name the cell's directory, so a directory named by the
+// slug puts the slug in the log. The binary makes and seeds two communities;
+// then it serves them, and is run again with one cell's directory changed in
+// each way that is reported with its path, or that quarantines the cell.
+// Nothing it writes, on stdout or stderr, may hold a slug.
+//
+// The test finds the directories by listing them, so it damages the right one
+// under any layout. No slug here can be in an id, a request id or any other
+// hex text by accident: each has letters past f.
+func TestRowI24Cellhostd(t *testing.T) {
+	slugs := []string{"quokka", "wombat"}
+	dir := t.TempDir()
+	start := func(t *testing.T, args ...string) *cellhostdProc {
+		return startCellhostd(t, append([]string{"--dir", dir, "--cells", "2", "--slugs", strings.Join(slugs, ",")}, args...)...)
+	}
+	// idsOnly fails on every line p wrote that names a community otherwise
+	// than by its id.
+	idsOnly := func(t *testing.T, p *cellhostdProc) {
+		t.Helper()
+		for _, line := range strings.Split(p.stdout.String()+p.stderr.String(), "\n") {
+			for _, s := range append([]string{"/c/"}, slugs...) {
+				if strings.Contains(line, s) {
+					t.Errorf("cellhostd wrote %q: %s", s, line)
+				}
+			}
+		}
+	}
+
+	p := start(t)
+	front, admin := p.url(t, "front"), p.url(t, "admin")
+	var list benchwire.Communities
+	if err := json.Unmarshal([]byte(call(t, admin, "GET", benchwire.CommunitiesPath, "", "", nil).body), &list); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, c := range list.Communities {
+		ids = append(ids, c.ID)
+		if c.Slug != slugs[i] {
+			t.Fatalf("community %s is %q, want %q", c.ID, c.Slug, slugs[i])
+		}
+		base := "/c/" + c.Slug
+		for _, probe := range []struct {
+			path, token string
+			want        int
+		}{
+			{base + "/v1/whoami", c.OperatorToken, http.StatusOK},
+			{base + "/v1/whoami", neverIssued(t), http.StatusUnauthorized},
+			{base, c.OperatorToken, http.StatusNotFound},
+			{base + "/v1/no/such/route", c.OperatorToken, http.StatusNotFound},
+		} {
+			if got := call(t, front, "GET", probe.path, probe.token, "", nil); got.status != probe.want {
+				t.Fatalf("GET %s = %s, want %d", probe.path, got, probe.want)
+			}
+		}
+		if got := call(t, front, "POST", base+"/v1/login", "", "application/json",
+			strings.NewReader(`{"name":"bench-op","password":"wrong password"}`)); got.status/100 != 4 {
+			t.Fatalf("%s bad login = %s", c.Slug, got)
+		}
+	}
+	p.stop(t)
+	idsOnly(t, p)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, e := range entries {
+		dirs = append(dirs, e.Name())
+	}
+	if !slices.Equal(dirs, ids) {
+		t.Errorf("cellhostd's data directories are %q, want the cells' ids %q", dirs, ids)
+	}
+	if len(dirs) != 2 {
+		t.Fatalf("cellhostd made %d directories, want one per cell", len(dirs))
+	}
+	cellDir := filepath.Join(dir, dirs[1])
+	db := filepath.Join(cellDir, "conch.db")
+
+	// aside moves path away until the subtest ends, and has put make
+	// something else in its place.
+	aside := func(t *testing.T, path string, put func() error) {
+		t.Helper()
+		kept := filepath.Join(t.TempDir(), "kept")
+		if err := os.Rename(path, kept); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := errors.Join(os.RemoveAll(path), os.Rename(kept, path)); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := put(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T)
+		want   string // in a line of the log
+		path   bool   // that line names the cell's directory
+		serves bool
+		// quarantined: the host opened the cell and could not.
+		quarantined bool
+	}{
+		{name: "database readable by others", serves: true, path: true, want: "readable by other users",
+			change: func(t *testing.T) {
+				if err := os.Chmod(db, 0o644); err != nil { // #nosec G302 -- the loose mode is the case
+					t.Fatal(err)
+				}
+			}},
+		{name: "database cannot be opened", quarantined: true, path: true, want: "cellhost: cell quarantined",
+			change: func(t *testing.T) { aside(t, db, func() error { return os.Mkdir(db, 0o700) }) }},
+		{name: "database is corrupt", quarantined: true, want: "cellhost: cell quarantined",
+			change: func(t *testing.T) {
+				aside(t, db, func() error {
+					return os.WriteFile(db, bytes.Repeat([]byte("this is not a database. "), 512), 0o600)
+				})
+			}},
+		{name: "directory is a file", path: true, want: "not a directory",
+			change: func(t *testing.T) {
+				aside(t, cellDir, func() error { return os.WriteFile(cellDir, nil, 0o600) })
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.change(t)
+			p := start(t, "--seed=false")
+			if tt.serves {
+				p.url(t, "front")
+				p.stop(t)
+			} else if err := p.wait(t); err == nil {
+				t.Error("cellhostd exited cleanly with a cell it could not open")
+			}
+			idsOnly(t, p)
+			log := p.stderr.String()
+			if !slices.ContainsFunc(strings.Split(log, "\n"), func(line string) bool {
+				return strings.Contains(line, tt.want) && (!tt.path || strings.Contains(line, cellDir)) &&
+					(!tt.quarantined || strings.Contains(line, "cell="+ids[1]+" "))
+			}) {
+				t.Errorf("no log line holds %q as this case needs:\n%s", tt.want, log)
+			}
+			if tt.quarantined && !strings.Contains(log, "not every cell became active: "+ids[1]+" is quarantined (store_open_failed)") {
+				t.Errorf("the exit does not name cell %s:\n%s", ids[1], log)
+			}
+		})
 	}
 }
 
