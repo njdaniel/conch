@@ -122,6 +122,18 @@ for (const hiding of [true, false]) {
       page.on('request', (r) => {
         if (recording) requests.push({ method: r.method(), url: new URL(r.url()).pathname });
       });
+      // The read marks the page sends, each with whether the preview was on
+      // screen then: one sent before it is the owner's own, and right.
+      await page.addInitScript(() => {
+        const marks: boolean[] = [];
+        (window as unknown as { marks: boolean[] }).marks = marks;
+        const real = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === 'PUT' && new URL(url, location.href).pathname.endsWith('/read-state')) marks.push(document.querySelector('[aria-label="Preview"]') !== null);
+          return real(input, init);
+        };
+      });
       await ownerIn(page, world);
       await expect(channelButton(page, b)).toBeVisible();
       // The owner has A open, so the second browser sees them in its roster.
@@ -183,9 +195,11 @@ for (const hiding of [true, false]) {
 
       // No write, no read mark, no voice, no microphone, from the start of the preview.
       await page.waitForTimeout(500);
-      const writes = requests.filter((r) => r.method !== 'GET' && !/\/v1\/(sessions|ws-tickets)/.test(r.url));
+      const writes = requests.filter((r) => r.method !== 'GET' && !/\/v1\/(sessions|ws-tickets)/.test(r.url) && !(r.method === 'PUT' && r.url.endsWith('/read-state')));
       expect(writes, 'writes during the preview').toEqual([]);
-      expect(requests.filter((r) => /read-state|\/voice\/(session|companion|share|camera)/.test(r.url) && r.method !== 'GET')).toEqual([]);
+      const marks = await page.evaluate(() => (window as unknown as { marks: boolean[] }).marks);
+      expect(marks.length, 'the owner’s own marks are seen').toBeGreaterThan(0);
+      expect(marks.filter((during) => during), 'read marks during the preview').toEqual([]);
       expect(mediaAsked).toEqual([]);
       const presence = await call(world, world.tokens.operator, 'GET', `/v1/channels/${encodeURIComponent(a)}/voice`);
       expect(JSON.stringify(presence.body)).not.toContain(alice.name);
