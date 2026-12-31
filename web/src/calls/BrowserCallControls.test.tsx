@@ -3,8 +3,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallMicrophone, PrivateCallMediaHandle } from './api';
+import type { LineState } from './line';
 import { readVoiceMode, writeVoiceMode } from '../api';
-import { BrowserCallControls, browserCallStart, CallSpeech, keepPageOpenNote } from './BrowserCallControls';
+import { BrowserCallControls, browserCallStart, CallLineNote, CallSpeech, keepPageOpenNote } from './BrowserCallControls';
 import { hiddenMuteNote } from '../voice/phoneHide';
 
 // fakeHandle holds the state as the real handle does: the person's mute and
@@ -14,6 +15,7 @@ import { hiddenMuteNote } from '../voice/phoneHide';
 function fakeHandle(start: { readonly pushToTalk?: boolean } = {}) {
   let mic: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: start.pushToTalk === true, problem: null, note: null };
   let talking = false;
+  let line: LineState = 'up';
   const listeners = new Set<() => void>();
   const set = (next: Partial<CallMicrophone>) => {
     mic = { ...mic, ...next };
@@ -27,9 +29,11 @@ function fakeHandle(start: { readonly pushToTalk?: boolean } = {}) {
     openMicrophone: vi.fn(() => { set({ problem: null }); return Promise.resolve(); }),
     close: vi.fn(() => Promise.resolve()),
     microphone: () => mic,
+    line: () => line,
     subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
   } satisfies PrivateCallMediaHandle;
-  return { h, sends, set: (next: Partial<CallMicrophone>) => { act(() => { set(next); }); }, hide: () => { act(() => { if (sends()) set({ mutedOnHide: true }); }); } };
+  const setLine = (next: LineState) => { act(() => { line = next; for (const l of [...listeners]) l(); }); };
+  return { h, sends, setLine, set: (next: Partial<CallMicrophone>) => { act(() => { set(next); }); }, hide: () => { act(() => { if (sends()) set({ mutedOnHide: true }); }); } };
 }
 
 afterEach(() => {
@@ -137,7 +141,7 @@ describe('browser call controls', () => {
 describe('a call microphone that went away', () => {
   it('is said in words, and is opened again as the one chosen by the button alone', () => {
     const { h, set } = fakeHandle();
-    render(<><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" handle={h} /></>);
+    render(<><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" checking={false} handle={h} /></>);
     expect(screen.getByRole('status').textContent).toBe('');
     set({ problem: 'Your microphone was disconnected.' });
     expect(screen.getAllByText('Your microphone was disconnected.')).toHaveLength(2);
@@ -177,10 +181,50 @@ describe('a call microphone that went away', () => {
 
   it('is spoken once with the controls drawn twice', () => {
     const { h, set } = fakeHandle();
-    render(<><BrowserCallControls call="c1" handle={h} /><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" handle={h} /></>);
+    render(<><BrowserCallControls call="c1" handle={h} /><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" checking={false} handle={h} /></>);
     set({ problem: 'Your microphone was disconnected.' });
     expect(screen.getAllByRole('status').filter((region) => region.textContent !== '')).toHaveLength(1);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+// The line of a call (issue #3823): in words where the call is drawn, spoken
+// once, and before what the microphone has to say.
+describe('the words of a call line', () => {
+  const own = 'Your connection was interrupted. Reconnecting…';
+  const peer = "The other person's connection was interrupted. Waiting for them to come back…";
+  const spoken = () => screen.getAllByRole('status').map((region) => region.textContent).filter((said) => said !== '');
+
+  it.each<{ line: LineState; checking: boolean; reconnecting: boolean; words: string[] }>([
+    { line: 'up', checking: false, reconnecting: false, words: [] },
+    { line: 'own', checking: false, reconnecting: false, words: [own] },
+    { line: 'peer', checking: false, reconnecting: false, words: [peer] },
+    { line: 'up', checking: false, reconnecting: true, words: ['Reconnecting…'] },
+    { line: 'own', checking: false, reconnecting: true, words: [own] },
+    { line: 'up', checking: true, reconnecting: true, words: [own] },
+  ])('line $line, checking $checking, person stream reconnecting $reconnecting', ({ line, checking, reconnecting, words }) => {
+    const { h, setLine } = fakeHandle();
+    const note = <CallLineNote checking={checking} reconnecting={reconnecting} handle={h} />;
+    render(<>{note}<div data-testid="twice">{note}</div><CallSpeech text="" checking={checking} handle={h} /></>);
+    setLine(line);
+    const seen = within(screen.getByTestId('twice'));
+    for (const said of words) expect(seen.getByText(said)).toBeTruthy();
+    // The words of the line are spoken from one place alone.
+    expect(spoken().filter((said) => said === own || said === peer)).toEqual(words.filter((said) => said === own || said === peer));
+    setLine('up');
+    if (!checking) expect(seen.queryByText(own)).toBeNull();
+  });
+
+  it('speaks an incoming call first, then the line, then the microphone', () => {
+    const { h, set, setLine } = fakeHandle();
+    const { rerender } = render(<CallSpeech text="Incoming private call" checking={false} handle={h} />);
+    set({ problem: 'No microphone.' });
+    setLine('peer');
+    expect(spoken()).toEqual(['Incoming private call']);
+    rerender(<CallSpeech text="" checking={false} handle={h} />);
+    expect(spoken()).toEqual([peer]);
+    setLine('up');
+    expect(spoken()).toEqual(['No microphone.']);
   });
 });
 

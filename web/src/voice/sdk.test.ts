@@ -709,6 +709,8 @@ vi.mock('livekit-client', () => {
       Reconnecting: 'rc',
       Reconnected: 'rd',
       SignalReconnecting: 'src',
+      ParticipantConnected: 'pc',
+      ParticipantDisconnected: 'pd',
       Disconnected: 'dc',
       ActiveSpeakersChanged: 'as',
       TrackPublished: 'tp',
@@ -1219,6 +1221,98 @@ describe('a private call microphone', () => {
     await opening;
     expect(state.calls.filter((c) => c === 'capture' || c === 'restart')).toEqual(['capture', 'restart']);
     expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+  });
+});
+
+// The line of a private call (issue #3823): the SDK's events and the page's own
+// look each second reach the handle, and stop with the call.
+describe('a private call line', () => {
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 3_600_000).toISOString() }) as PrivateCallSessionV1;
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1000);
+  const said = (event: string, ...args: unknown[]) => state.handlers.get(event)?.(...args);
+
+  async function joined() {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    const lines: string[] = [];
+    handle.subscribe(() => lines.push(handle.line()));
+    const path = { state: 'connected' };
+    Object.assign(state.tracks[0] ?? {}, { sender: { transport: { iceTransport: path } } });
+    // The other person's voice: 50 packets a second while it arrives.
+    const voice = { arrives: true, packets: 0 };
+    const track = {
+      kind: 'audio', source: 'microphone', sid: 'TR_1', isMuted: false, attach: () => document.createElement('audio'), detach: () => [],
+      receiver: {
+        getStats: () => {
+          if (voice.arrives) voice.packets += 50;
+          return Promise.resolve(new Map([['in', { type: 'inbound-rtp', packetsReceived: voice.packets }], ['codec', { type: 'codec' }]]));
+        },
+      },
+    };
+    said('ts', track);
+    return { abort, handle, lines, path, voice, track };
+  }
+
+  it.each(['src', 'rc'])('is this page\'s while the SDK reconnects (%s), and up once it has', async (event) => {
+    const { abort, handle, lines } = await joined();
+    said(event);
+    await seconds(2);
+    expect(handle.line()).toBe('up');
+    await seconds(2);
+    expect(handle.line()).toBe('own');
+    said('rd');
+    expect(handle.line()).toBe('up');
+    expect(lines).toEqual(['own', 'up']);
+    abort.abort();
+  });
+
+  it('is this page\'s when the browser has no answer from the server', async () => {
+    const { abort, handle, path, voice } = await joined();
+    await seconds(3);
+    voice.arrives = false;
+    await seconds(5);
+    path.state = 'disconnected';
+    await seconds(1);
+    expect(handle.line()).toBe('own');
+    path.state = 'connected';
+    voice.arrives = true;
+    await seconds(1);
+    expect(handle.line()).toBe('up');
+    abort.abort();
+  });
+
+  it('is the other person\'s when they are gone, or their sound is, but not when they mute', async () => {
+    const { abort, handle, lines, voice, track } = await joined();
+    said('pd');
+    await seconds(4);
+    expect(handle.line()).toBe('peer');
+    said('pc');
+    expect(handle.line()).toBe('up');
+    voice.arrives = false;
+    track.isMuted = true;
+    await seconds(20);
+    expect(handle.line()).toBe('up');
+    track.isMuted = false;
+    await seconds(10);
+    expect(handle.line()).toBe('peer');
+    voice.arrives = true;
+    await seconds(1);
+    expect(lines).toEqual(['peer', 'up', 'peer', 'up']);
+    abort.abort();
+  });
+
+  it('is not looked at after the call', async () => {
+    const { abort, lines, voice, path } = await joined();
+    abort.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    const { packets } = voice;
+    path.state = 'disconnected';
+    said('pd');
+    await seconds(10);
+    expect(lines).toEqual([]);
+    expect(voice.packets).toBe(packets);
   });
 });
 

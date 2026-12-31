@@ -141,6 +141,7 @@ import { platform } from '../platform';
 import type { PrivateCallSessionV1 } from '../schema/generated';
 import type { CallMicrophone, PrivateCallMediaHandle } from '../calls/api';
 import { deviceReason, errorName, findDevice, goneErrors } from './devices';
+import { CallLine } from '../calls/line';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
 import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
@@ -231,6 +232,31 @@ export function callMicrophoneInstead(label: string): string {
   return `The microphone you chose is not connected. The call uses ${label === '' ? 'the system default' : label}.`;
 }
 
+// pathOf is the browser's own word on the way to the server, over which every
+// track of the call travels: down once it has had no answer for about 5 s, and
+// null where the browser does not say.
+function pathOf(microphone: LocalAudioTrack | undefined, remote: ReadonlySet<RemoteTrack>): 'up' | 'down' | null {
+  const ends = [microphone?.sender, ...[...remote].map((track) => track.receiver)];
+  // Not every browser has the transport, or its ICE transport.
+  const paths = ends.map((end) => (end?.transport as { readonly iceTransport?: RTCIceTransport } | null | undefined)?.iceTransport?.state);
+  if (paths.some((state) => state === 'disconnected' || state === 'failed')) return 'down';
+  return paths.some((state) => state !== undefined) ? 'up' : null;
+}
+
+// soundReceived counts the sound packets of the other person, or is null while
+// none are due: they are muted, or publish no microphone.
+async function soundReceived(remote: ReadonlySet<RemoteTrack>): Promise<number | null> {
+  let received: number | null = null;
+  for (const track of remote) {
+    if (track.isMuted) continue;
+    const stats = await track.receiver?.getStats().catch(() => undefined);
+    stats?.forEach((report: { readonly type: string; readonly packetsReceived?: number }) => {
+      if (report.type === 'inbound-rtp') received = (received ?? 0) + (report.packetsReceived ?? 0);
+    });
+  }
+  return received;
+}
+
 export async function connectPrivateCall(
   grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void, start: PrivateCallStart = { microphone: null, transmit: true },
 ): Promise<PrivateCallMediaHandle> {
@@ -253,6 +279,25 @@ export async function connectPrivateCall(
     track.attach().volume = 1;
   });
   room.on(RoomEvent.TrackUnsubscribed, detach);
+  // The line (calls/line.ts): the SDK's word as it comes, and a look of the
+  // page's own every second.
+  const line = new CallLine(() => { if (!lifetime.signal.aborted) tell(); });
+  room.on(RoomEvent.SignalReconnecting, () => { line.reconnect(true, Date.now()); });
+  room.on(RoomEvent.Reconnecting, () => { line.reconnect(true, Date.now()); });
+  room.on(RoomEvent.Reconnected, () => { line.reconnect(false, Date.now()); });
+  room.on(RoomEvent.ParticipantConnected, () => { line.peer(true, Date.now()); });
+  room.on(RoomEvent.ParticipantDisconnected, () => { line.peer(false, Date.now()); });
+  let looking = false;
+  const look = async () => {
+    if (looking) return;
+    looking = true;
+    try {
+      const heard = await soundReceived(remote);
+      if (!lifetime.signal.aborted) line.look({ path: pathOf(microphone, remote), heard }, Date.now());
+    } finally {
+      looking = false;
+    }
+  };
   const close = (roomDisconnected: boolean) => {
     const alreadyClosed = lifetime.signal.aborted;
     lifetime.abort();
@@ -295,8 +340,9 @@ export async function connectPrivateCall(
     if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk &&
       shown.problem === problem && shown.note === note) return;
     shown = { muted, mutedOnHide, pushToTalk, problem, note };
-    for (const listener of [...listeners]) listener();
+    tell();
   };
+  const tell = () => { for (const listener of [...listeners]) listener(); };
   const sends = () => problem === null && !muted && !mutedOnHide && (!pushToTalk || talking);
   const apply = () => {
     const track = microphone;
@@ -407,6 +453,8 @@ export async function connectPrivateCall(
     stop();
     throw error;
   }
+  const timer = window.setInterval(() => { void look(); }, 1_000);
+  lifetime.signal.addEventListener('abort', () => { window.clearInterval(timer); }, { once: true });
   return {
     setMuted: (value) => {
       // An unmute is the person's click, which proves the page is in sight:
@@ -455,6 +503,7 @@ export async function connectPrivateCall(
     },
     close: () => { stop(); return Promise.resolve(); },
     microphone: () => shown,
+    line: line.state,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

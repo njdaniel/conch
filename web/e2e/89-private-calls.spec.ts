@@ -718,6 +718,48 @@ test.describe('private calls over real LiveKit', () => {
     }
   });
 
+  // Issue #3823. LiveKit frozen is a dead line for both pages, each its own; a
+  // page that goes without hanging up is the other person's.
+  test('an interrupted line is said on the side it is on, and no longer once it is back (#3823)', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const own = 'Your connection was interrupted. Reconnecting…';
+    const peer = "The other person's connection was interrupted. Waiting for them to come back…";
+    const [alice, bob] = await people('line', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice);
+    const b = await device(browser, bob);
+    let frozen = false;
+    try {
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      await expect.poll(() => loudness(a.page), { message: 'heard before' }).toBeGreaterThan(audible);
+      vw.pauseLiveKit();
+      frozen = true;
+      const t0 = Date.now();
+      await Promise.all([a, b].map((d) => expect(ctl(d.page)).toContainText(own, { timeout: 12_000 })));
+      record('dead line to both pages saying so', Date.now() - t0);
+      vw.unpauseLiveKit();
+      frozen = false;
+      await Promise.all([a, b].map((d) => expect(ctl(d.page)).not.toContainText(own, { timeout: 30_000 })));
+      for (const d of [a, b]) {
+        await expect(joined(d.page)).toBeVisible();
+        await expect.poll(() => loudness(d.page), { message: `${d.human.name} hears again`, timeout: 15_000 }).toBeGreaterThan(audible);
+        await expect(ctl(d.page)).not.toContainText('interrupted');
+      }
+
+      const t1 = Date.now();
+      await b.page.close();
+      await expect(ctl(a.page)).toContainText(peer, { timeout: 12_000 });
+      record('peer gone to the page saying so', Date.now() - t1);
+      await button(a.page, 'Hang up').click();
+      await expect(ctl(a.page)).toContainText('Call ended');
+      await expect(ctl(a.page)).not.toContainText('interrupted');
+    } finally {
+      if (frozen) vw.unpauseLiveKit();
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
   test('one endpoint disappearing ends the call for the peer and removes the room', { tag: '@heavy' }, async ({ browser }) => {
     test.setTimeout(150_000);
     const [alice, bob] = await people('gone', 2);
@@ -734,6 +776,7 @@ test.describe('private calls over real LiveKit', () => {
       record('callee page closed to the callee left LiveKit', await within(t0, 'the callee is out of the room', graceWithin, async () =>
         !((await answered(vw.participants())) ?? [`p${String(bob.id)}`]).includes(`p${String(bob.id)}`)));
       record('callee page closed to the caller UI ended', await within(t0, 'the caller sees the call end', graceWithin, async () => (await joined(a.page).count()) === 0 && (await button(a.page, 'Hang up').count()) === 0));
+      await expect(ctl(a.page)).toContainText('Call ended: the connection was lost');
       record('callee page closed to the room removed', await within(t0, 'the room is gone', graceWithin, async () => (await rooms()) === 0));
       expect((await history(alice.token, await conversationOf(alice.token, bob)))[0]).toMatchObject({ state: 'ended' });
       expect(await currentCall(alice.token)).toBeUndefined();

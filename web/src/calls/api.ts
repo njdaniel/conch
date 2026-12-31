@@ -9,6 +9,7 @@ import { fromServer } from '../schema/validate';
 import { personHub } from '../state/personHub';
 import type { PrivateCallFrame } from '../state/personStream';
 import type { Microphone } from '../voice/devices';
+import type { LineState } from './line';
 
 export interface CallScope {
   readonly origin: string;
@@ -62,8 +63,10 @@ export interface PrivateCallMediaHandle {
   close(): Promise<void>;
   // The microphone's state now: the same object until it changes.
   readonly microphone: () => CallMicrophone;
-  // Calls listener whenever microphone() changes; returns the function that
-  // stops listening.
+  // The call's line now: up, or whose connection was interrupted.
+  readonly line: () => LineState;
+  // Calls listener whenever microphone() or line() changes; returns the
+  // function that stops listening.
   readonly subscribe: (listener: () => void) => () => void;
 }
 

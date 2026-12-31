@@ -61,6 +61,8 @@ const snapshot = fixture(snapshotJSON, privateCallSnapshotV1);
 const stopped = fixture(stoppedJSON, privateCallStopRingingV1);
 const unavailable = fixture(unavailableJSON, privateCallResponseV1);
 
+const snapshotOf = (call: PrivateCallV1) => ({ ...idle, call });
+
 const callee = { origin: 'https://conch.example.test', account: 5 };
 const caller = { ...callee, account: 3 };
 const conversationId = 12;
@@ -1835,6 +1837,68 @@ ${JSON.stringify(examples, null, 2)}`)
     click('Join call');
     expect((await screen.findByRole('alert')).textContent).toBe(words);
     expect(button('Join call').disabled).toBe(false);
+  });
+
+  // Issue #3823: the audio of a joined call ends on its own, and the person
+  // stream has not said whether the call did.
+  describe('a joined call whose audio ends', () => {
+    const cut = 'Your connection was interrupted. Reconnecting…';
+    const gone = 'Call ended: the connection was lost';
+    const on = accepted.call;
+    const over = { ...ended, id: on.id, revision: on.revision + 1, role: 'callee' as const, reason: 'gone' as const };
+
+    async function cutOff(history: ReturnType<typeof fakeAPI>['api']['history']) {
+      const made = fakeAPI();
+      let end: () => void = () => undefined;
+      const connect = vi.fn<PrivateCallMedia['connect']>((_scope, _grant, _signal, onDisconnected) => { end = onDisconnected; return Promise.resolve(undefined); });
+      render(controls(made.api, callee, { connect }));
+      made.emit({ scope: callee, frame: { ...active, call: on } });
+      click('Join call');
+      await waitFor(() => { expect(screen.queryByRole('button', { name: /^Join/ })).toBeNull(); });
+      made.api.history = history;
+      act(() => { end(); });
+      // Neither offered nor called over before it is known.
+      expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+      expect(screen.getAllByText(cut).length).toBeGreaterThan(0);
+      return made;
+    }
+
+    it('is offered again once the server says the call is on', async () => {
+      await cutOff(vi.fn<PrivateCallAPI['history']>().mockResolvedValue({ calls: [{ ...over, id: 'another-call' }] }));
+      expect(await screen.findByRole('button', { name: 'Join call' })).toBeDefined();
+      expect(screen.queryByText(cut)).toBeNull();
+    });
+
+    it('is over, and says why, once the server says so', async () => {
+      const { emit } = await cutOff(vi.fn<PrivateCallAPI['history']>().mockResolvedValue({ calls: [over] }));
+      expect((await screen.findAllByText(gone)).length).toBeGreaterThan(0);
+      expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+      // A stale word of the stream does not bring it back.
+      emit({ scope: callee, frame: { ...active, call: on } });
+      expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+    });
+
+    it('is asked about until the server answers', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const history = vi.fn<PrivateCallAPI['history']>().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ calls: [over] });
+      await cutOff(history);
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+      expect(screen.getAllByText(cut).length).toBeGreaterThan(0);
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(screen.getAllByText(gone).length).toBeGreaterThan(0);
+    });
+
+    it.each([
+      { name: 'a snapshot with the call', frames: [snapshotOf(on)], join: true },
+      { name: 'a snapshot without it', frames: [idle], join: false },
+      { name: 'the call ending', frames: [{ ...active, call: over }], join: false },
+    ])('goes by the stream when it is first: $name', async ({ frames, join }) => {
+      const { emit } = await cutOff(vi.fn<PrivateCallAPI['history']>().mockReturnValue(new Promise(() => undefined)));
+      for (const frame of frames) emit({ scope: callee, frame });
+      expect(screen.queryAllByRole('button', { name: 'Join call' })).toHaveLength(join ? 1 : 0);
+      expect(screen.queryByText(cut)).toBeNull();
+    });
   });
 
   it('recovers from denied capture and aborts joined audio when call access is lost', async () => {

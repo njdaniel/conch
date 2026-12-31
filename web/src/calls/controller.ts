@@ -26,9 +26,12 @@ function sameRevision(left: PrivateCallV1 | null, right: PrivateCallV1 | null): 
   return left?.id === right?.id && left?.revision === right?.revision;
 }
 
+// How long to wait before asking again whether a call is still on.
+const checkAgainMs = 2_000;
+
 const callActionProblem = 'Could not complete the call action. Try again.';
 
-export type CallNotice = Pick<PrivateCallV1, 'id' | 'conversation_id' | 'created_at' | 'role'> & {
+export type CallNotice = Pick<PrivateCallV1, 'id' | 'conversation_id' | 'created_at' | 'role' | 'reason'> & {
   readonly state: PrivateCallV1['state'] | 'unknown';
 };
 
@@ -43,10 +46,13 @@ interface View {
   readonly pending: ReadonlySet<string | number>;
   readonly unavailableFor: ReadonlySet<number>;
   readonly media: 'idle' | 'joining' | 'joined';
+  // The call whose audio ended on its own, until the server says whether the
+  // call is still on (issue #3823).
+  readonly checking: string | null;
   readonly problems: ReadonlyMap<string | number, string>;
 }
 
-const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, stream: 'disconnected', reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', problems: new Map() };
+const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, stream: 'disconnected', reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', checking: null, problems: new Map() };
 
 interface NativeCapture {
   readonly target: NativeCallTarget;
@@ -214,6 +220,7 @@ export class PrivateCalls {
     this.update({
       ...changes,
       current: call,
+      checking: previous?.id !== call?.id || revisionChanged || changes.stream !== undefined ? null : this.view.checking,
       media: this.capture === undefined && this.nativeCapture === undefined ? 'idle' : this.view.media,
       problems,
     });
@@ -542,6 +549,28 @@ export class PrivateCalls {
     }
   }
 
+  // check asks whether a call whose audio ended on its own is still on: the
+  // person stream may be as dead as the audio was and not know it yet. Until
+  // the server has answered, or the stream says something newer, the call is
+  // not offered to be joined.
+  private async check(call: PrivateCallV1, signal: AbortSignal): Promise<void> {
+    const checking = () => !signal.aborted && this.view.checking === call.id;
+    while (checking()) {
+      const page = await withRequestDeadline(
+        (requestSignal) => this.api.history(this.scope, call.conversation_id, requestSignal), undefined, signal,
+      ).catch(() => null);
+      if (!checking()) return;
+      if (page != null) {
+        // The history lists the calls that are over: one not in it is on.
+        const over = page.calls.find((entry) => entry.id === call.id && !live(entry));
+        this.update({ checking: null });
+        if (over !== undefined) this.record(over);
+        return;
+      }
+      await new Promise((resolve) => { setTimeout(resolve, checkAgainMs); });
+    }
+  }
+
   private isCurrent(call: PrivateCallV1): boolean {
     return sameRevision(this.view.current, call);
   }
@@ -595,9 +624,11 @@ export class PrivateCalls {
       const handle = await media.connect(this.scope, grant, capture.signal, () => {
         if (this.capture !== capture) return;
         // The room only ends local media. The person stream owns call state.
-        const problems = this.view.media === 'joining' ? this.problemsWith(call.id, joinProblem) : this.view.problems;
+        const joining = this.view.media === 'joining';
+        const problems = joining ? this.problemsWith(call.id, joinProblem) : this.view.problems;
         this.stopCapture();
-        this.update({ media: 'idle', problems });
+        this.update({ media: 'idle', problems, checking: joining ? null : call.id });
+        if (!joining) void this.check(call, binding.signal);
       });
       if (!capture.signal.aborted) {
         this.handle = handle;
