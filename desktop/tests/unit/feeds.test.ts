@@ -41,7 +41,7 @@ it('admits the channel-free person stream and validates its call frames', () => 
   expect(parseFeedRequest({ kind: 'person', channel: 'general' })).toBeNull();
   if (person === null) throw new Error('person feed was refused');
   expect(feedUrl('https://chat.example', person)).toBe('wss://chat.example/v1/events/person/ws');
-  for (const name of ['person-stream-hello-v1', 'dm-snapshot-v1', 'private-call-snapshot-v1', 'private-call-ringing-v1', 'private-call-stop-ringing-v1', 'private-call-state-v1', 'heartbeat-v1']) {
+  for (const name of ['person-stream-hello-v1', 'dm-snapshot-v1', 'private-call-snapshot-v1', 'private-call-ringing-v1', 'private-call-stop-ringing-v1', 'private-call-state-v1', 'blocks-changed-v1', 'heartbeat-v1']) {
     expect(validFrame(person.kind, fixture(name)), name).toBe(true);
   }
   expect(validFrame(person.kind, fixture('invalid-private-call-state-v1-unavailable'))).toBe(false);
@@ -327,6 +327,18 @@ describe('frames', () => {
     expect(r.events.at(-1)).toEqual([1, { id: 1, type: 'frames', frames: [snapshot] }]);
     expect(observed).toEqual([{ kind: 'call', frame: JSON.parse(snapshot) as unknown }]);
     expect(r.feeds.invalid).toBe(0);
+  });
+
+  it('forwards the block signal of the person stream, and logs nothing about it', () => {
+    const r = rig();
+    r.feeds.subscribe(1, 1, { kind: 'person' });
+    const [socket] = r.sockets;
+    socket?.on.open();
+    const logged = r.logs.length;
+    const signal = fixture('blocks-changed-v1');
+    socket?.on.frame(signal);
+    expect(r.events.at(-1)).toEqual([1, { id: 1, type: 'frames', frames: [signal] }]);
+    expect([r.feeds.invalid, r.logs.length - logged]).toEqual([0, 0]);
   });
 
   it('delivers v3 presence only to a subscription that requested it', () => {
