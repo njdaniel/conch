@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -26,13 +27,55 @@ import (
 // The server keeps one document, how loud each participant plays for the
 // caller, and takes it whole. So mute and unmute read it, change the one
 // entry and send it back; an entry this command does not name goes back as
-// it was read.
+// it was read. If the server has a newer document, the command starts over
+// from that one.
+
+var voicePreferencesTagValue = regexp.MustCompile(`[0-9a-f]{64}`)
 
 // VoicePreferences reads the caller's voice preferences. A document that
 // fails its own Validate is an error and is never shown, nor sent back.
 func (c *Client) VoicePreferences(ctx context.Context) (schema.VoicePreferencesV1, error) {
+	prefs, _, err := c.readVoicePreferences(ctx)
+	return prefs, err
+}
+
+func (c *Client) readVoicePreferences(ctx context.Context) (schema.VoicePreferencesV1, string, error) {
 	var doc voicePreferencesDoc
-	if err := c.roundTrip(ctx, "voice preferences", http.MethodGet, c.resolve("v1", "voice", "preferences"), nil, &doc); err != nil {
+	var headers http.Header
+	if err := c.roundTripWithHeaders(ctx, "voice preferences", http.MethodGet, c.resolve("v1", "voice", "preferences"), nil, &doc, nil, &headers); err != nil {
+		return schema.VoicePreferencesV1{}, "", err
+	}
+	result := doc.VoicePreferencesV1
+	if err := result.Validate(); err != nil {
+		return schema.VoicePreferencesV1{}, "", fmt.Errorf("cli: invalid voice preferences: %w", err)
+	}
+	// Use the same strong tag as the browser. A missing or rewritten tag
+	// leaves the write unconditional.
+	tag := headers.Get("ETag")
+	if len(tag) != 66 || tag[0] != '"' || tag[65] != '"' || !voicePreferencesTagValue.MatchString(tag[1:65]) {
+		tag = ""
+	}
+	return result, tag, nil
+}
+
+// SetVoicePreferences replaces the caller's voice preferences with prefs and
+// returns what the server stored, which it normalises: an entry at full
+// volume is not kept, and the rest are in ascending principal id order. A
+// document the server would refuse for its shape is not sent.
+func (c *Client) SetVoicePreferences(ctx context.Context, prefs schema.VoicePreferencesV1) (schema.VoicePreferencesV1, error) {
+	return c.writeVoicePreferences(ctx, prefs, "")
+}
+
+func (c *Client) writeVoicePreferences(ctx context.Context, prefs schema.VoicePreferencesV1, tag string) (schema.VoicePreferencesV1, error) {
+	if err := prefs.Validate(); err != nil {
+		return schema.VoicePreferencesV1{}, fmt.Errorf("cli: set voice preferences: %w", err)
+	}
+	var doc voicePreferencesDoc
+	var headers http.Header
+	if tag != "" {
+		headers = http.Header{"If-Match": {tag}}
+	}
+	if err := c.roundTripWithHeaders(ctx, "set voice preferences", http.MethodPut, c.resolve("v1", "voice", "preferences"), prefs, &doc, headers, nil); err != nil {
 		return schema.VoicePreferencesV1{}, err
 	}
 	result := doc.VoicePreferencesV1
@@ -42,23 +85,31 @@ func (c *Client) VoicePreferences(ctx context.Context) (schema.VoicePreferencesV
 	return result, nil
 }
 
-// SetVoicePreferences replaces the caller's voice preferences with prefs and
-// returns what the server stored, which it normalises: an entry at full
-// volume is not kept, and the rest are in ascending principal id order. A
-// document the server would refuse for its shape is not sent.
-func (c *Client) SetVoicePreferences(ctx context.Context, prefs schema.VoicePreferencesV1) (schema.VoicePreferencesV1, error) {
-	if err := prefs.Validate(); err != nil {
-		return schema.VoicePreferencesV1{}, fmt.Errorf("cli: set voice preferences: %w", err)
+// editVoicePreferences reapplies the same edit to a fresh read after a 412.
+func (c *Client) editVoicePreferences(ctx context.Context, edit func(schema.VoicePreferencesV1) (schema.VoicePreferencesV1, bool, error)) (schema.VoicePreferencesV1, bool, error) {
+	const maxAttempts = 3
+	for range maxAttempts {
+		prefs, tag, err := c.readVoicePreferences(ctx)
+		if err != nil {
+			return schema.VoicePreferencesV1{}, false, voicePreferenceFailure(err)
+		}
+		next, changed, err := edit(prefs)
+		if err != nil || !changed {
+			return prefs, false, err
+		}
+		saved, err := c.writeVoicePreferences(ctx, next, tag)
+		if err == nil {
+			return saved, true, nil
+		}
+		var refusal *ServerError
+		var status *statusError
+		if errors.As(err, &refusal) && refusal.Status == http.StatusPreconditionFailed ||
+			errors.As(err, &status) && status.status == http.StatusPreconditionFailed {
+			continue
+		}
+		return schema.VoicePreferencesV1{}, false, voicePreferenceFailure(err)
 	}
-	var doc voicePreferencesDoc
-	if err := c.roundTrip(ctx, "set voice preferences", http.MethodPut, c.resolve("v1", "voice", "preferences"), prefs, &doc); err != nil {
-		return schema.VoicePreferencesV1{}, err
-	}
-	result := doc.VoicePreferencesV1
-	if err := result.Validate(); err != nil {
-		return schema.VoicePreferencesV1{}, fmt.Errorf("cli: invalid voice preferences: %w", err)
-	}
-	return result, nil
+	return schema.VoicePreferencesV1{}, false, errors.New("your voice preferences kept changing. Run the command again")
 }
 
 // errVoiceVolumesFull is mute's refusal of one more entry than the document
@@ -132,7 +183,10 @@ var voicePreferenceRefusals = refusalLines{
 // prints: a refusal in this client's words, and anything else made safe for
 // one line.
 func voicePreferenceFailure(err error) error {
-	return voiceFailure(refused(err, voicePreferenceRefusals))
+	err = refused(err, voicePreferenceRefusals)
+	// A proxy can echo a tag in a redirect or a malformed HTTP response.
+	line := voicePreferencesTagValue.ReplaceAllString(err.Error(), "[redacted]")
+	return &serverText{msg: safeLine(line), err: err}
 }
 
 // voiceMuteArgs parses a mute command's flags and its one positional, the
@@ -168,18 +222,11 @@ func runVoiceMute(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if err != nil {
 		return err
 	}
-	prefs, err := client.VoicePreferences(ctx)
-	if err != nil {
-		return voicePreferenceFailure(err)
-	}
-	next, changed, err := muteVoiceVolume(prefs, principalID)
+	prefs, changed, err := client.editVoicePreferences(ctx, func(prefs schema.VoicePreferencesV1) (schema.VoicePreferencesV1, bool, error) {
+		return muteVoiceVolume(prefs, principalID)
+	})
 	if err != nil {
 		return err
-	}
-	if changed {
-		if prefs, err = client.SetVoicePreferences(ctx, next); err != nil {
-			return voicePreferenceFailure(err)
-		}
 	}
 	if asJSON {
 		return json.NewEncoder(stdout).Encode(prefs)
@@ -205,15 +252,14 @@ func runVoiceUnmute(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	prefs, err := client.VoicePreferences(ctx)
+	var percent int
+	prefs, changed, err := client.editVoicePreferences(ctx, func(prefs schema.VoicePreferencesV1) (schema.VoicePreferencesV1, bool, error) {
+		next, volume, changed := unmuteVoiceVolume(prefs, principalID)
+		percent = volume
+		return next, changed, nil
+	})
 	if err != nil {
-		return voicePreferenceFailure(err)
-	}
-	next, percent, changed := unmuteVoiceVolume(prefs, principalID)
-	if changed {
-		if prefs, err = client.SetVoicePreferences(ctx, next); err != nil {
-			return voicePreferenceFailure(err)
-		}
+		return err
 	}
 	if asJSON {
 		return json.NewEncoder(stdout).Encode(prefs)
