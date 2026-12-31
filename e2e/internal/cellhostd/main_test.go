@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/e2e/bench/benchwire"
+	"github.com/njdaniel/conch/internal/cellhost"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -21,6 +22,9 @@ func TestParseFlags(t *testing.T) {
 	}{
 		{"defaults", []string{"--dir", "d"}, ""},
 		{"three cells", []string{"--dir", "d", "--cells", "3"}, ""},
+		{"slugs", []string{"--dir", "d", "--slugs", "quokka,wombat"}, ""},
+		{"fewer slugs than cells", []string{"--dir", "d", "--slugs", "quokka"}, "--slugs names 1"},
+		{"more slugs than cells", []string{"--dir", "d", "--slugs", "quokka,wombat,numbat"}, "--slugs names 3"},
 		{"no dir", nil, "--dir is required"},
 		{"zero cells", []string{"--dir", "d", "--cells", "0"}, "--cells"},
 		{"all interfaces", []string{"--dir", "d", "--listen", ":8080"}, "not a loopback"},
@@ -45,6 +49,20 @@ func TestParseFlags(t *testing.T) {
 				t.Fatalf("parseFlags error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestNotActive: the error cellhostd ends with names each cell that is not
+// active by its id, and no slug (T19, issue #3323).
+func TestNotActive(t *testing.T) {
+	err := notActive([]cellhost.Status{
+		{ID: "c-00", Slug: "quokka", State: cellhost.StateActive},
+		{ID: "c-01", Slug: "wombat", State: cellhost.StateQuarantined, Reason: cellhost.ReasonStoreOpen},
+		{ID: "c-02", Slug: "numbat", State: cellhost.StateQuarantined, Reason: cellhost.ReasonStart},
+	})
+	const want = "not every cell became active: c-01 is quarantined (store_open_failed), c-02 is quarantined (start_failed)"
+	if err.Error() != want {
+		t.Fatalf("notActive = %q, want %q", err, want)
 	}
 }
 
