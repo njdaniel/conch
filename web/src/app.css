@@ -11623,6 +11623,24 @@ button.reaction-chip[aria-disabled="true"] {
 .dm-search, .dm-file { overflow-wrap: anywhere; }
 .dm-search { padding-inline: var(--s3); }
 .dm-search input { max-width: 100%; }
+/* In a wide window the results scroll as the messages under them do (issue
+   #3788). The search counts towards the page's height with a few lines at
+   most, takes about two thirds of what the messages have, and is never
+   taller than what is in it: one result leaves the rest to the messages. The
+   form and More results stay beside the list, as in a channel's search; where
+   even they don't fit, at large text or in a short window, all of it scrolls.
+   The line parts the two lists. */
+.lobby:not(.phone) .dm-search:has(> ul) {
+  display: flex;
+  flex-direction: column;
+  flex: 2 1 min(10rem, 20vh);
+  max-height: max-content;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+}
+.lobby:not(.phone) .dm-search > :not(ul) { flex: none; }
+.lobby:not(.phone) .dm-search > button { align-self: flex-start; margin-block-end: var(--s2); }
+.lobby:not(.phone) .dm-search > ul { min-height: 3rem; overflow-y: auto; }
 .dm-composer .composer-box { align-items: center; }
 .dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
