@@ -922,21 +922,23 @@ export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>
     return result;
   }
   const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
+  const visit = held.place === 'lasting' && visitOf(result.value) !== null;
+  // A member made an operator keeps the sign-in, and its registration: but it
+  // is no longer a lasting one, which is the only kind push is offered. Nor is
+  // a visit's. It may take a while, so it comes before the last look at
+  // signal: from there on nothing waits until the credential has its place.
+  if (warn || visit) await forgetPush();
   if (signal?.aborted) return { ok: false, failure: 'network' };
   unchecked = null;
   if (warn) {
     platform.credentials.drop(held);
-    // A member made an operator keeps the sign-in, and its registration: but
-    // it is no longer a lasting one, which is the only kind push is offered.
-    await forgetPush();
     pending = held.token;
     return { ok: true, value: { principal: result.value, warn: true } };
   }
-  if (held.place === 'lasting' && visitOf(result.value) !== null) {
+  if (visit) {
     // A visit is never kept to last: found there, it is moved to this tab,
     // and the other tabs of the origin no longer have it.
     platform.credentials.drop(held);
-    await forgetPush();
     const moved: Held = { token: held.token, place: 'tab' };
     const kept = platform.credentials.write(moved.token, moved.place);
     if (kept === null) {

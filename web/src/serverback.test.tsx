@@ -2,8 +2,9 @@
 // moment and is back. The clock is the test's: nothing here waits.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { historyLimit } from './api';
+import { historyLimit, keepPushRegistration } from './api';
 import { App } from './App';
+import { platform } from './platform';
 
 const origin = window.location.origin;
 const secret = 'conch_serverback_token';
@@ -272,5 +273,59 @@ describe('a page that loads while the server is away', () => {
     await settle();
     expect(screen.getByRole('button', { name: 'Forget the stored sign-in' })).toBeTruthy();
     expect(window.sessionStorage.getItem('conch.web.token')).toBe(secret);
+  });
+
+  // Ending the push registration waits for the browser, and the buttons can be
+  // clicked in that time: the check they ended must not take the sign-in away
+  // from its place, nor pin it.
+  describe('while an operator credential kept to last ends its push registration', () => {
+    let ended: () => void;
+    const operator = { ...member, role: 'operator' };
+    const held = async () => {
+      ended = () => undefined;
+      vi.spyOn(platform.services, 'push', 'get').mockReturnValue({
+        supported: () => false,
+        unsubscribe: () => new Promise<void>((resolve) => { ended = resolve; }),
+      } as unknown as NonNullable<typeof platform.services.push>);
+      keepPushRegistration({ id: 'push-1', account: member.id });
+      window.localStorage.setItem('conch.web.token', secret);
+      answers.whoami = gone;
+      render(<App origin={origin} />);
+      await settle();
+      answers.whoami = () => json(operator);
+      await settle(1000);
+      expect(screen.getByText(line)).toBeTruthy();
+    };
+
+    it('keeps it guarded on Use another sign-in, and Forget lets go of it', async () => {
+      await held();
+      fireEvent.click(screen.getByRole('button', { name: 'Use another sign-in' }));
+      await act(async () => { ended(); await vi.advanceTimersByTimeAsync(0); });
+      expect(window.localStorage.getItem('conch.web.token')).toBe(secret);
+      answers.whoami = () => json(member);
+      const use = () => {
+        fireEvent.change(screen.getByLabelText('Credential'), { target: { value: 'conch_someone_else' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Use credential' }));
+      };
+      use();
+      await settle();
+      expect(window.localStorage.getItem('conch.web.token')).toBe(secret);
+      fireEvent.click(screen.getByRole('button', { name: 'Forget the stored sign-in' }));
+      await settle();
+      expect(window.localStorage.getItem('conch.web.token')).toBeNull();
+      use();
+      await settle();
+      expect(screen.getByRole('navigation', { name: 'Channels' })).toBeTruthy();
+    });
+
+    it('reaches the operator warning on Try again', async () => {
+      await held();
+      const first = ended;
+      tryAgain();
+      await act(async () => { first(); await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { ended(); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole('heading', { name: 'This is an operator credential' })).toBeTruthy();
+      expect(window.localStorage.getItem('conch.web.token')).toBeNull();
+    });
   });
 });
