@@ -280,6 +280,42 @@ test('a channel renamed, or one the person is added to, while the next channel i
   expect(lists(), 'one read of the list').toBe(before + 1);
 });
 
+// The same gap at sign-in: the page has read its list and has no events socket
+// yet. The page is given its sockets' tickets only after the change is made.
+test('a channel the person is added to while they sign in shows without a reload', async ({ meet, world, secrets }) => {
+  const op = world.tokens.operator;
+  const tag = Date.now().toString(36).slice(-6);
+  const person = (await ok(world, op, 'POST', '/v0/principals', createPrincipalResponse, { kind: 'human', name: `first-${tag}` } satisfies CreatePrincipalRequest)).principal;
+  const { token } = await ok(world, op, 'POST', `/v1/principals/${String(person.id)}/credentials`, createCredentialResponseV1, { label: 'first open' } satisfies CreateCredentialRequestV1);
+  secrets.push(token);
+  const make = async (name: string): Promise<void> => {
+    await ok(world, op, 'POST', '/v1/channels', createChannelResponseV1, { name, visibility: 'private' } satisfies CreateChannelRequestV1);
+    expect((await call(world, op, 'PUT', `/v1/channels/${name}/members/${String(person.id)}`)).status).toBeLessThan(300);
+  };
+  const [held, added] = [`held-${tag}`, `added-${tag}`];
+  await make(held);
+
+  const { page } = await meet();
+  const opened = sockets(page);
+  let give: () => void = () => undefined;
+  const given = new Promise<void>((resolve) => {
+    give = resolve;
+  });
+  await page.route('**/v1/ws-tickets', async (route) => {
+    await given;
+    await route.continue();
+  });
+  await page.goto(world.appUrl);
+  await (await credentialField(page)).fill(token);
+  await page.getByRole('button', { name: 'Use credential' }).click();
+  await expect(channelButton(page, held)).toBeVisible();
+  await make(added);
+  expect(opened, 'no socket hears of the change').toEqual([]);
+  await expect(channelButton(page, added)).toHaveCount(0);
+  give();
+  await expect(channelButton(page, added)).toBeVisible();
+});
+
 // Issue #3736: a page asks by name, and a name that moved to another channel is
 // that channel's on the server at once. The page sends the id of the channel it
 // means with the name, so nothing of one channel reaches the other.
