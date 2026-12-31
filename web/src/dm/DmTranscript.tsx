@@ -12,7 +12,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
-import { Avatar, Glyph } from '../Icons';
+import { Glyph } from '../Icons';
+import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
@@ -21,6 +22,7 @@ import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
+import { useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
@@ -49,7 +51,7 @@ export interface DmConversationViewProps {
 
 export function DmPeerHeading({ conversation }: { readonly conversation: DMConversationV1 }) {
   const peer = peerName(conversation);
-  return <><Avatar id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
+  return <><Face id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
 }
 
 const failureLine = (failure: DmFailure): string => (failure === 'unavailable' ? cannotMessage : failure === 'rate_limited' ? 'You are sending too fast. Wait a moment.' : 'The server refused that. Try again.');
@@ -357,6 +359,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const searchButton = useRef<HTMLButtonElement>(null);
   const conversation: DMConversationV1 | null = state.conversation;
   const peer = conversation === null ? '' : peerName(conversation);
+  const peerPicture = usePicture(conversation?.peer_id ?? 0);
   const newest = t.messages.at(-1)?.id;
   const newestPending = t.pending.at(-1)?.nonce;
 
@@ -365,6 +368,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     const el = log.current;
     if (el !== null && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
   }, [newest, newestPending, state.status]);
+  useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
@@ -372,7 +376,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     pageOpener.current = null;
     if (opener === null || opener.isConnected || document.activeElement !== document.body) return;
     const target = log.current?.querySelector<HTMLElement>('ol > .dm-message') ?? log.current;
-    target?.focus();
+    // The reader's place is kept: the messages just loaded are above it.
+    target?.focus({ preventScroll: true });
   }, [state.loadingOlder, state.older]);
 
   if (state.status === 'gone' || state.status === 'own_sign_in_required') {
@@ -440,7 +445,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               message={m}
               viewer={viewer}
               author={m.author_id === viewer ? viewerName : peer}
-              avatar={m.author_id === viewer ? viewerAvatar : undefined}
+              avatar={m.author_id === viewer ? viewerAvatar : peerPicture}
               api={api}
               conversation={conversationId}
               canWrite={canWrite}

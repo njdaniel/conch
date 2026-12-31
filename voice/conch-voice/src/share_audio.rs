@@ -1596,7 +1596,8 @@ mod tests {
         share.until_closed(STOP_LIMIT).await;
     }
 
-    #[tokio::test]
+    // No engine runs for a publish that hangs, so the clock can be paused.
+    #[tokio::test(start_paused = true)]
     async fn a_publish_that_never_answers_is_refused_within_its_bound() {
         let world = World::default();
         let room = Room::default();

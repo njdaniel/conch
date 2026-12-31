@@ -68,6 +68,7 @@ import {
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { useLiveChannel } from './useLiveChannel';
+import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
 import { useNotifications } from './useNotifications';
 import { usePush } from './usePush';
@@ -1033,6 +1034,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // Their names (issue #1103), from the channel's members; the page's own
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
+  // Their pictures, and those of the people in direct messages (issue #3763).
+  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick, reachable: connection === 'connected', onUnauthorized });
 
   // Go to message: run detail closes, and once the conversation is on screen
   // again it shows the message the run answers, with focus on it. A
@@ -2034,6 +2037,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
       return (
         <AvatarUnauthorized.Provider value={onUnauthorized}>
+        <Pictures.Provider value={pictures}>
         <ManifestReads.Provider value={manifestReads}>
         <PreviewEntry.Provider value={previewEntry}>
         <ComposerAttachmentProvider value={composerAttachments}>
@@ -2536,6 +2540,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         </ComposerAttachmentProvider>
         </PreviewEntry.Provider>
         </ManifestReads.Provider>
+        </Pictures.Provider>
         </AvatarUnauthorized.Provider>
       );
   }

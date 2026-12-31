@@ -144,9 +144,10 @@ export function PrivateMark() {
 
 // A person's picture or initial in a coloured circle. CSS reads the initial
 // from data-initial, including on the element positioned below the agent
-// marker. Screen readers read the name beside the avatar.
-export function Avatar({ id, name, avatar, agent = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean }) {
-  const url = useAvatar(id, avatar);
+// marker. Screen readers read the name beside the avatar. A place that has a
+// principal's id and not their picture draws a Face (pictures.tsx).
+export function Avatar({ id, name, avatar, agent = false, behind = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean; readonly behind?: boolean }) {
+  const url = useAvatar(id, avatar, behind);
   const initial = Array.from(name.trim())[0]?.toUpperCase() ?? '?';
   return (
     <span className={`avatar hue-${String(Math.abs(id) % 6)}${agent ? ' agent-avatar' : ''}`} data-initial={url === null ? initial : undefined} aria-hidden="true">

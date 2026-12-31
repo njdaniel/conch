@@ -2,6 +2,7 @@ package avatar
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,9 +10,9 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/njdaniel/conch/internal/server/avatar/avatartest"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -72,21 +73,52 @@ func TestInspect(t *testing.T) {
 	}
 }
 
-// A crafted header that claims 20000 by 20000 is refused without decoding:
-// in well under a millisecond, and allocating nearly nothing.
-func TestInspectRefusesABombInMicroseconds(t *testing.T) {
-	bomb := avatartest.PNGHeader(20000, 20000)
-	start := time.Now()
-	allocs := testing.AllocsPerRun(100, func() {
-		if _, err := Inspect(bomb); !errors.Is(err, ErrTooLarge) {
-			t.Fatal(err)
-		}
-	})
-	if per := time.Since(start) / 101; per > time.Millisecond {
-		t.Errorf("a refusal took %s", per)
+// A crafted picture over the caps is refused without decoding it. The work is
+// bounded, not the time: a refusal allocates nearly nothing, few times and few
+// bytes. The second bomb has pixel data, so decoding it, even only to fail,
+// would first allocate the image: 100 MB.
+func TestInspectRefusesABombWithoutDecoding(t *testing.T) {
+	header := avatartest.PNGHeader(5000, 5000)
+	end := len(header) - len(avatartest.Chunk("IEND", nil))
+	var pixels bytes.Buffer
+	z := zlib.NewWriter(&pixels)
+	if _, err := z.Write(make([]byte, 64)); err != nil {
+		t.Fatal(err)
 	}
-	if allocs > 50 {
-		t.Errorf("a refusal allocated %v times", allocs)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	withPixels := slices.Concat(header[:end], avatartest.Chunk("IDAT", pixels.Bytes()), header[end:])
+
+	for _, tt := range []struct {
+		name string
+		bomb []byte
+	}{
+		{"a header alone", avatartest.PNGHeader(20000, 20000)},
+		{"with pixel data", withPixels},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// One refusal first, so that a decode stops the test here
+			// and is not repeated a hundred times.
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := Inspect(tt.bomb)
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, ErrTooLarge) {
+				t.Fatalf("err = %v, want ErrTooLarge", err)
+			}
+			if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+				t.Fatalf("a refusal allocated %d bytes", n)
+			}
+			allocs := testing.AllocsPerRun(100, func() {
+				if _, err := Inspect(tt.bomb); !errors.Is(err, ErrTooLarge) {
+					t.Fatal(err)
+				}
+			})
+			if allocs > 50 {
+				t.Errorf("a refusal allocated %v times", allocs)
+			}
+		})
 	}
 }
 
