@@ -162,7 +162,7 @@ Net messages are never delivered. Edits, removals and reactions aren't delivered
 SB10 will add the author veto. A later change that adds an input to the predicate adds it to this list in the same PR, and the structural test lists the inputs.
 
 **The generation protocol (a seqlock).** There is **one server-wide** bot gate state: a generation G and a count of in-flight changes N, updated together under one small mutex. A single server-wide state means a channel-wide change needs no list of affected bots, and overlapping changes compose.
-- **Change.** Before its transaction commits, a change increments N and bumps G. After it commits or rolls back, it bumps G again and decrements N. The second step sits in a `defer`.
+- **Change.** Before its transaction commits, a change increments N and bumps G. After it commits or rolls back, it bumps G again and decrements N. The second step sits in a `defer`. The two steps enclose only the server's own work, so no bot waits for a client (issue #3691): the request body is read in full before the first, and the answer is written after the second. The body is read within the route's own size limit and for at most 30 seconds; one that doesn't arrive in that time is refused with a 400.
 - **Gate.** The gate reads (G, N) **before** its store read, evaluates the predicate against the store, and stamps the frame with the G it read, marked **stable** only if N was 0.
 - **Send check.** A frame is sent only if its stamp is stable, equals the current G, and N is 0 now.
 

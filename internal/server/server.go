@@ -363,6 +363,10 @@ type Server struct {
 	// before serving.
 	botSweepInterval time.Duration
 	botHooks         botStreamHooks
+	// botGateBodyTimeout is how long the body of a request to a gate input
+	// route may take to arrive (readBotGateBody); zero means
+	// defaultBotGateBodyTimeout. Tests set it before serving.
+	botGateBodyTimeout time.Duration
 	// beforeDecide, when a test sets it, runs between the decision handler's
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.

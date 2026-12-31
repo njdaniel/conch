@@ -140,6 +140,7 @@ server.Server.beforeDecide per_cell test hook on the Server; set per instance in
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforePasswordWrite per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.blobMu per_cell state of this Server (one cell)
+server.Server.botGateBodyTimeout per_cell state of this Server (one cell)
 server.Server.botHooks per_cell injectable seam on the Server; per cell
 server.Server.bots per_cell state of this Server (one cell)
 server.Server.botSweepInterval per_cell state of this Server (one cell)
