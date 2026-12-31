@@ -500,6 +500,39 @@ describe('the key commands', () => {
     expect(spawned).toEqual([]);
   });
 
+  it.each([
+    ['97\n', '97'],
+    ['276\n', '276'],
+    ['sc:0x29\n', 'sc:0x29'],
+    ['sc:0xE0,0x1D\n', 'sc:0xE0,0x1D'],
+    ['mouse:5\n', 'mouse:5'],
+  ])('reads the talk key with `config get keys.talk` (%j)', async (stdout, binding) => {
+    install({ stdout });
+    expect(await oneshot.talkBinding(s.config)).toEqual({ ok: true, binding });
+    expect(seen().map((r) => r.argv)).toEqual([['config', 'get', 'keys.talk']]);
+    expect(seen()[0]?.env['CONCH_CONFIG_DIR']).toBe(s.config);
+    expect(seen()[0]?.env).not.toHaveProperty('CONCH_TOKEN');
+    expect(logs).toEqual([]);
+  });
+
+  it.each([
+    [3, { ok: true }],
+    [1, { ok: false, error: 'refused' }],
+    [2, { ok: false, error: 'unsupported' }],
+    [101, { ok: false, error: 'failed' }],
+  ])('tells no talk key, a refused file and a failed run apart (exit status %i)', async (exitCode, want) => {
+    install({ exitCode, stderr: 'conch-voice: FAKE-KEY-WORDS\n' });
+    expect(await oneshot.talkBinding(s.config)).toEqual(want);
+    expect(logs.join('\n')).not.toContain('FAKE-KEY-WORDS');
+    if (exitCode === 3) expect(logs).toEqual([]);
+  });
+
+  it.each(['', '97', '97\n\n', '97\n98\n', ' 97\n', '768\n', 'KEY_F13\n', 'press here\n'])('refuses the answer %j, and logs nothing of it', async (stdout) => {
+    install({ stdout });
+    expect(await oneshot.talkBinding(s.config)).toEqual({ ok: false, error: 'bad-output' });
+    expect(logs).toEqual(['voice: config get: the answer was refused']);
+  });
+
   it('adopts with `config adopt-keys --from <dir>...`: directories only, the key directory as CONCH_CONFIG_DIR', async () => {
     install({});
     expect(await oneshot.adoptKeys(s.config, ['/nonexistent/profiles/a', '/nonexistent/profiles/b'])).toEqual({ ok: true });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { keyboardKeys, keyForCode, keyForMouseButton } from './evdev';
+import { isKeyLabel, keyboardKeys, keyForCode, keyForMouseButton, labelForEvdev, mouseKeys } from './evdev';
+import { windowsKeys } from './windows-keys';
 
 describe('evdev table', () => {
   it.each([
@@ -26,5 +27,21 @@ describe('evdev table', () => {
     expect(keyForMouseButton(3)).toEqual({ code: 275, label: 'Mouse 4', kind: 'mouse' });
     expect(keyForMouseButton(4)).toEqual({ code: 276, label: 'Mouse 5', kind: 'mouse' });
     for (const b of [0, 1, 2, 5, -1]) expect(keyForMouseButton(b)).toBeNull();
+  });
+});
+
+// The names main keeps for the dock (issue #2767).
+describe('the key names', () => {
+  it('has every Linux and Windows row, and a code gives its own row’s name', () => {
+    const linux = [...keyboardKeys().map(([, key]) => key), ...mouseKeys()];
+    for (const key of [...linux, ...windowsKeys]) expect(isKeyLabel(key.label), key.label).toBe(true);
+    for (const key of linux) expect(labelForEvdev(key.code), key.label).toBe(key.label);
+    expect(windowsKeys.length).toBeGreaterThan(0);
+  });
+  it.each([undefined, null, 97, '', 'f12', 'F12 ', 'press here to win', ['F12']])('has no %j', (value) => {
+    expect(isKeyLabel(value)).toBe(false);
+  });
+  it('gives a code with no row no name', () => {
+    expect(labelForEvdev(700)).toBeUndefined();
   });
 });

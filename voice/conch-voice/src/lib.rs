@@ -589,6 +589,19 @@ pub fn config_set_talk_binding(
     config_cmd::set_talk_binding(environment, device, value)
 }
 
+/// `conch-voice config get keys.talk`: writes the saved talk key to `out` as one line, in the
+/// spelling `config set keys.talk` takes, and nothing else (issue #2767).
+///
+/// # Errors
+///
+/// What [`config_cmd::talk_binding`] says, with nothing written; [`Error::Output`] if `out`
+/// cannot be written to.
+pub fn config_get_talk(environment: &Environment, out: &mut dyn Write) -> Result<(), Error> {
+    let binding = config_cmd::talk_binding(environment)?;
+    writeln!(out, "{binding}").map_err(Error::Output)?;
+    out.flush().map_err(Error::Output)
+}
+
 /// `conch-voice config adopt-keys`: writes the `[keys]` of the first complete Talk binding
 /// into the configuration directory's `voice.toml`, unless that file is already there
 /// (issue #2632). Prints nothing.

@@ -49,6 +49,7 @@ import {
   voiceControlShareAudioProblem,
   voiceControlTalkMode,
 } from '../../web/src/schema/generated.ts';
+import { isKeyLabel } from '../../web/src/platform/desktop/evdev.ts';
 import { validCallId } from '../shared/private-call.ts';
 import { isShareAudioStreams } from '../shared/share-audio-streams.ts';
 import { isShareAudioSelection } from '../shared/share-audio-selection.ts';
@@ -159,12 +160,21 @@ function isKeyBindings(value: unknown): boolean {
     new Set<unknown>(pending).size === pending.length;
 }
 
+function isTalkKey(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const { saved, session, state } = value as Record<string, unknown>;
+  return only(value as Record<string, unknown>, ['saved', 'session', 'state']) &&
+    (absent(saved) || isKeyLabel(saved)) &&
+    (absent(session) || isKeyLabel(session)) &&
+    (absent(state) || (absent(saved) && (state === 'refused' || state === 'unnamed' || state === 'unknown')));
+}
+
 // Check the voice view before sanitizing its optional stream list.
 function isNativeVoiceView(value: unknown): value is NativeVoiceView {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   return (
-    only(v, ['status', 'generation', 'channel', 'call', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound', 'keyBindings']) &&
+    only(v, ['status', 'generation', 'channel', 'call', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound', 'keyBindings', 'talkKey']) &&
     STATUSES.has(v['status']) &&
     isCount(v['generation']) &&
     (v['channel'] === null || (typeof v['channel'] === 'string' && v['channel'].length <= 1024)) &&
@@ -175,6 +185,7 @@ function isNativeVoiceView(value: unknown): value is NativeVoiceView {
     typeof v['retryable'] === 'boolean' &&
     (absent(v['helper']) || isHelper(v['helper'])) &&
     (absent(v['keyBindings']) || (v['status'] === 'running' && typeof v['channel'] === 'string' && absent(v['call']) && isKeyBindings(v['keyBindings']))) &&
+    (absent(v['talkKey']) || isTalkKey(v['talkKey'])) &&
     (absent(v['mutedByLock']) || v['mutedByLock'] === true) &&
     (absent(v['shareSound']) || isShareSound(v['shareSound']))
   );
