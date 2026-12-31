@@ -6,17 +6,23 @@
 // is the draft and its setter; output is the box, its tools and Send reply;
 // it owns the caret, the emoji picker and nothing about sending.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { FormatBar, formattingControls } from './Composer';
+import { FormatBar, formattingControls, PausedLine, useHeldSend } from './Composer';
 import { EmojiPicker } from './EmojiPicker';
 import { insertAt, type Emoji } from './emoji/emoji';
 import { formatText, type FormatKind } from './formatting';
 import { Glyph } from './Icons';
 import { matchesShortcut } from './KeyboardShortcuts';
 
-export function ReplyBox({ id, draft, enabled, onDraft, onSend, onEditLast }: {
+// What the box says while the connection is being made again.
+export const replyPausedText = 'Reconnecting; replies cannot be sent. Your reply is kept.';
+
+export function ReplyBox({ id, draft, enabled, paused, onDraft, onSend, onEditLast }: {
   readonly id: string;
   readonly draft: string;
+  // Whether the box may be written in.
   readonly enabled: boolean;
+  // Whether sending waits for the connection (issue #3811): writing goes on.
+  readonly paused: boolean;
   readonly onDraft: (text: string) => void;
   // Enter and the button both ask this; the caller says whether it went.
   readonly onSend: () => void;
@@ -30,7 +36,10 @@ export function ReplyBox({ id, draft, enabled, onDraft, onSend, onEditLast }: {
   // Where the selection goes once the draft shows the change just made.
   const selectionAfter = useRef<{ readonly start: number; readonly end: number } | null>(null);
   const [changes, setChanges] = useState(0);
-  const canSend = enabled && draft.trim() !== '';
+  const complete = enabled && draft.trim() !== '';
+  const canSend = complete && !paused;
+  const held = useHeldSend(draft, id);
+  const pausedId = `${id}-paused`;
 
   useLayoutEffect(() => {
     const range = selectionAfter.current;
@@ -77,6 +86,8 @@ export function ReplyBox({ id, draft, enabled, onDraft, onSend, onEditLast }: {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     if (canSend) onSend();
+    // A key held down asks once.
+    else if (complete && !event.repeat) held.hold();
   }
 
   return (
@@ -89,6 +100,7 @@ export function ReplyBox({ id, draft, enabled, onDraft, onSend, onEditLast }: {
           rows={2}
           value={draft}
           disabled={!enabled}
+          aria-describedby={paused ? pausedId : undefined}
           onChange={(event) => { onDraft(event.target.value); }}
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={() => { composing.current = false; }}
@@ -101,6 +113,7 @@ export function ReplyBox({ id, draft, enabled, onDraft, onSend, onEditLast }: {
         </button>
         <button type="submit" disabled={!canSend}>Send reply</button>
       </div>
+      <PausedLine id={pausedId} paused={paused} text={replyPausedText} held={held.count} />
     </>
   );
 }
