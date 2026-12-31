@@ -91,6 +91,15 @@ const actionWords: Readonly<Record<string, string>> = {
   // Operator standing.
   channel_joined_by_operator_standing: 'Joined a private channel as an operator',
   channel_manages_granted_by_operator_standing: 'Took over managing a private channel as an operator',
+  // Temporary rooms. Each temporary_room_ action of pkg/schema has its words
+  // here: a test reads its fixtures and names one that has none.
+  temporary_room_settings_changed: 'Changed the temporary room settings',
+  temporary_room_created: 'Started a temporary room',
+  temporary_room_owner_changed: 'Passed a temporary room on, or left it without an owner',
+  temporary_room_access_changed: 'Changed who may come into a temporary room',
+  temporary_room_closed: 'Closed a temporary room',
+  temporary_room_purged: 'Deleted the messages of a closed temporary room',
+  temporary_room_read: 'Read the messages of a closed temporary room',
 };
 
 // actionLine is what a row's actor did, or the action's own name when this

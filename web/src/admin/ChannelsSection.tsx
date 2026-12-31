@@ -554,13 +554,18 @@ export interface ChannelsSectionProps {
   // Counts the server's words that the directory changed
   // (conch.directory_changed.v1): the list is read again while shown.
   readonly directoryTick: number;
+  // A request to bring a channel's row into view and focus (a lobby in
+  // Temporary voice rooms links here); n counts them, so each is met once.
+  readonly focus?: { readonly name: string; readonly n: number };
   // The channel list the page keeps (the sidebar's) is read again after a
   // change made here.
   readonly onChannelsChanged: () => void;
   readonly onUnauthorized: () => void;
 }
 
-export function ChannelsSection({ who, refresh, directoryTick, onChannelsChanged, onUnauthorized }: ChannelsSectionProps) {
+export function ChannelsSection({ who, refresh, directoryTick, focus, onChannelsChanged, onUnauthorized }: ChannelsSectionProps) {
+  const root = useRef<HTMLElement>(null);
+  const handled = useRef(0);
   const shown = useContext(SettingsOpen);
   const phone = usePhone();
   const [rows, setRows] = useState<readonly ChannelListingV1[] | null>(null);
@@ -643,13 +648,26 @@ export function ChannelsSection({ who, refresh, directoryTick, onChannelsChanged
     [onChannelsChanged, read],
   );
 
+  // A link from another section brings a channel's row into view, on the
+  // button its settings open from, once.
+  const focusN = focus?.n ?? 0;
+  const focusName = focus?.name;
+  useEffect(() => {
+    if (focusN === 0 || focusN === handled.current || rows === null) return;
+    handled.current = focusN;
+    const row = [...(root.current?.querySelectorAll<HTMLElement>('[data-channel]') ?? [])].find((li) => li.dataset['channel'] === focusName);
+    const button = row?.querySelector('button');
+    button?.focus();
+    if (typeof button?.scrollIntoView === 'function') button.scrollIntoView({ block: 'center' });
+  }, [focusN, focusName, rows]);
+
   // Nothing is drawn while Settings is closed: the drawer is only hidden, and
   // a hidden New channel form would be a second "Channel name" field on the
   // page, beside the ones the lobby and the channel list draw.
   if (!mayManage || !shown) return null;
 
   return (
-    <section className="channels-section" aria-label="Channels">
+    <section ref={root} className="channels-section" aria-label="Channels">
       {phone ? null : <h4>Channels</h4>}
       <p className="hint">Every channel on this server, including private ones nobody here is in. {phoneNote}</p>
       {readLine === null ? null : (
