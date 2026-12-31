@@ -255,7 +255,7 @@ test.describe('the persistent call workspace', () => {
     const stop = share.getByRole('button', { name: 'Stop watching', exact: true });
     await expect(stop).toHaveText('Stop watching');
     await expect(stop.locator('svg')).toHaveCount(0);
-    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen' })).toBeVisible();
+    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
     const g = await share.evaluate((share) => {
       const stage = share.closest('.stage');
       const frame = share.querySelector('.share-frame');
@@ -331,7 +331,7 @@ test.describe('the persistent call workspace', () => {
     for (const control of [
       view.getByRole('button', { name: /^(Mute|Unmute) share$/ }),
       view.getByRole('slider', { name: 'Share volume' }),
-      view.getByRole('button', { name: 'Full screen' }),
+      view.getByRole('button', { name: 'Full screen', exact: true }),
       view.getByRole('button', { name: 'Stop watching' }),
       view.getByRole('button', { name: 'Pop out' }),
     ]) {
@@ -440,7 +440,7 @@ test.describe('the persistent call workspace', () => {
       // the tab order), back on a pointer move.
       await wakeShown(b.page);
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
-      await expect(shareView(b.page).getByRole('button', { name: 'Full screen' })).toHaveCount(1);
+      await expect(shareView(b.page).getByRole('button', { name: 'Full screen', exact: true })).toHaveCount(1);
       await wakeShown(b.page);
       // Tab into them: the row is shown and stays while focus is in it.
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
@@ -570,7 +570,7 @@ test.describe('the persistent call workspace', () => {
         };
         const mute = view.getByRole('button', { name: /^(Mute|Unmute) share$/ });
         const slider = view.getByRole('slider', { name: 'Share volume' });
-        const full = view.getByRole('button', { name: 'Full screen' });
+        const full = view.getByRole('button', { name: 'Full screen', exact: true });
         const stop = view.getByRole('button', { name: 'Stop watching' });
         // The state each control would change.
         const state = (): Promise<string> => page.evaluate(() => {
