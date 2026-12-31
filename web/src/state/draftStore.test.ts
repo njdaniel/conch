@@ -173,6 +173,20 @@ describe('the drafts kept across a reload', () => {
     expect(loadStored(2).drafts).toEqual({});
   });
 
+  it('keeps the drafts when only the pending sends do not fit (issue #3813)', () => {
+    const held = new Map<string, string>();
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation((name) => held.get(name) ?? null);
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation((name) => { held.delete(name); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation((name, value) => {
+      if (value.length > 1000) throw new DOMException('full', 'QuotaExceededError');
+      held.set(name, value);
+    });
+    saveDrafts(2, { 7: 'half a thought' });
+    savePending(2, { 7: [pending('x'.repeat(2000))] });
+    expect(loadStored(2).drafts).toEqual({ '7': 'half a thought' });
+    expect(loadStored(2).pending).toEqual({});
+  });
+
   it('ignores what is stored that is not its own shape', () => {
     window.sessionStorage.setItem('conch.web.drafts', '{"principal":"x"}');
     expect(loadStored(2).drafts).toEqual({});

@@ -404,7 +404,7 @@ for try in 1 2 3; do
         echo "conch-backup: taking a fresh database snapshot (try $((try + 1)) of 3)" >&2
         sleep 1
     else
-        echo "conch-backup: keeping the archive after 3 tries; the missing files reported above are really gone, and the restore drill will refuse it" >&2
+        echo "conch-backup: keeping the archive after 3 tries, although it still lacks the files reported above; the restore drill will refuse it" >&2
     fi
 done
 if [ "$status" -ne 0 ] && [ "$status" -ne "$file_missing" ]; then
