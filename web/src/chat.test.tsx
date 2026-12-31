@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { platform } from './platform';
-import { pausedText } from './Composer';
+import { heldOverText, heldText, pausedText } from './Composer';
 import { clock } from './Conversation';
 import { maxHeld, pageSize } from './state/messages';
 import { dateOf, dateTimeOf } from './time';
@@ -1754,9 +1754,12 @@ describe('reconnecting', () => {
     expect(described(box)).toContain(pausedText);
     expect(described(to)).toContain(pausedText);
     expect(box.parentElement?.classList.contains('paused')).toBe(true);
-    // The box stays closed as before, with the draft in it.
-    expect(box.disabled).toBe(true);
-    expect(to.disabled).toBe(true);
+    // Writing goes on in the same box, with the draft in it (issue #3811);
+    // only sending waits.
+    expect(box.disabled).toBe(false);
+    expect(box.readOnly).toBe(false);
+    expect(to.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
     expect(box.value).toBe('kept through the gap');
 
     await waitFor(() => {
@@ -1770,7 +1773,34 @@ describe('reconnecting', () => {
     expect(box.parentElement?.classList.contains('paused')).toBe(false);
     expect(box.value).toBe('kept through the gap');
   });
-  it('says Reconnecting, marks the conversation out of date and disables the composer, then recovers with a fresh ticket and after', async () => {
+  it('sends nothing for Enter in a break, neither then nor by itself after it, and once when asked again (issue #3811)', async () => {
+    const first = await openChat();
+    await connect(first);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
+    box.focus();
+    fireEvent.change(box, { target: { value: 'half a' } });
+    first.drop(1006);
+    await screen.findByText(pausedText);
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: 'half a line' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toBe(`${heldText} ${pausedText}`);
+    expect(box.value).toBe('half a line');
+
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    (FakeSocket.all[1] as FakeSocket).open();
+    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(heldOverText); });
+    expect(server.posts).toHaveLength(0);
+    expect(box.value).toBe('half a line');
+    expect(document.activeElement).toBe(box);
+
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => { expect(server.posts).toHaveLength(1); });
+    expect(box.value).toBe('');
+    expect(screen.queryByText(heldOverText)).toBeNull();
+  });
+
+  it('says Reconnecting, marks the conversation out of date and pauses sending, then recovers with a fresh ticket and after', async () => {
     server.history.general = [message(1, 'one')];
     const first = await openChat();
     await connect(first);
@@ -1780,7 +1810,7 @@ describe('reconnecting', () => {
     await screen.findByText('This conversation may be out of date');
     expect(screen.getByRole('status', { name: 'Status' }).textContent).toContain('Reconnecting');
     const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
-    expect(box.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: 'waiting' } });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
     await waitFor(() => {
       expect(FakeSocket.all).toHaveLength(2);
@@ -1793,7 +1823,7 @@ describe('reconnecting', () => {
       expect(screen.queryByText('This conversation may be out of date')).toBeNull();
     });
     expect(screen.getByRole('status', { name: 'Status' }).textContent).toContain('Connected');
-    expect(box.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false);
   });
 
   it('removes the channel and says so on a 1008 when whoami still works', async () => {
@@ -2553,14 +2583,13 @@ describe('the reconnect refresh', () => {
     await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
     (FakeSocket.all[1] as FakeSocket).open();
     // The refresh failed: the window is not shown as current, and sending stays paused.
-    await waitFor(() => { expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(true); });
+    await screen.findByText(pausedText);
     expect(screen.getByText(stale)).toBeTruthy();
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(true);
     fail = false;
     await screen.findByText(removedText, undefined, { timeout: 5000 });
     expect(screen.queryByText('secret before disconnect')).toBeNull();
     expect(screen.queryByText(stale)).toBeNull();
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(false);
+    expect(screen.queryByText(pausedText)).toBeNull();
   }, heldHistoryTimeout);
 
   it('keeps a frame the socket delivered while the refresh was in flight', async () => {
@@ -2623,9 +2652,9 @@ describe('the reconnect refresh', () => {
     // The first reconnect answers late, with what it read before the removal.
     await act(async () => { asked[0]?.release(); await Promise.resolve(); await new Promise((r) => setTimeout(r, 50)); });
     expect(screen.getByText(stale)).toBeTruthy();
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(true);
+    expect(screen.getByText(pausedText)).toBeTruthy();
     await act(async () => { asked[1]?.release(); await new Promise((r) => setTimeout(r, 50)); });
-    await waitFor(() => { expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(false); });
+    await waitFor(() => { expect(screen.queryByText(pausedText)).toBeNull(); });
     expect(screen.queryByText(stale)).toBeNull();
   }, heldHistoryTimeout);
 
