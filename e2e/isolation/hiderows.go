@@ -54,7 +54,7 @@ type hideWorld struct {
 // by members. mtag is bob's and zed's own tag, held by no one else's name,
 // so that a run of six of their characters is theirs alone.
 func (w *world) buildHideWorld(name func(string) string, mtag, atag string) (*hideWorld, error) {
-	hw := &hideWorld{marks: newMarkers(), marksBob: newMarkers(), ghostName: "ghost-" + mtag}
+	hw := &hideWorld{marks: newMarkers(w.h.redact), marksBob: newMarkers(w.h.redact), ghostName: "ghost-" + mtag}
 	var who schema.WhoAmIResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {
 		return nil, err

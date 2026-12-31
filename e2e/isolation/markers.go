@@ -20,11 +20,13 @@ import (
 //
 // Text. Every string A writes (channel and member names, message words, file
 // names and contents, the net, the run's task, the approval, the report) is
-// made of A's run tag and hex (world.aName), never of words: so every run of
-// six or more of its characters is A's alone, and a body holding any of them
-// holds a piece of A's text. That catches a search snippet cut short, a
-// highlight that splits a word, a name truncated to fit. The tag itself is
-// one of those runs.
+// made of A's run tag and drawn letters (world.aName), never of words, and is
+// drawn so that no run of six of its characters is in a hash or in another
+// name of the run (names.go): so every run of six or more of its characters
+// is A's alone, and a body holding any of them holds a piece of A's text. That
+// catches a search snippet cut short, a highlight that splits a word, a name
+// truncated to fit. The tag itself is one of those runs. A failure says which
+// piece was found, and where (places.go).
 //
 // Secrets. A's credentials, invite codes, voice tokens and room names are
 // matched whole: they share prefixes with B's own (every JWT starts alike),
@@ -63,13 +65,17 @@ type marker struct{ what, value string }
 
 // markers is the register of A's strings and ids.
 type markers struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// redact takes the harness's secrets out of what a message shows.
+	redact  func(string) string
 	text    []marker // every window of A's text
 	secrets []marker
 	ids     map[string]map[int64]string // kind -> id -> what
 }
 
-func newMarkers() *markers { return &markers{ids: map[string]map[int64]string{}} }
+func newMarkers(redact func(string) string) *markers {
+	return &markers{redact: redact, ids: map[string]map[int64]string{}}
+}
 
 // str registers text A made: every run of window characters of it.
 func (m *markers) str(what, value string) {
@@ -151,19 +157,20 @@ func (m *markers) scan(body []byte, a asked, asJSON bool) []string {
 	var out []string
 	// A's strings share their tag, so a piece of one is often a piece of
 	// several: they are named together, once.
-	var pieces []string
+	var whats, pieces []string
 	for _, mk := range m.text {
 		if bytes.Contains(body, []byte(mk.value)) {
-			pieces = append(pieces, mk.what)
+			whats = append(whats, mk.what)
+			pieces = append(pieces, mk.value)
 		}
 	}
 	if len(pieces) > 0 {
-		sort.Strings(pieces)
-		out = append(out, "a piece of A's text ("+strings.Join(slices.Compact(pieces), ", ")+")")
+		sort.Strings(whats)
+		out = append(out, "a piece of A's text ("+strings.Join(slices.Compact(whats), ", ")+"): "+m.where(body, asJSON, pieces))
 	}
 	for _, mk := range m.secrets {
 		if bytes.Contains(body, []byte(mk.value)) || bytes.Contains(body, []byte(jsonEscaped(mk.value))) {
-			out = append(out, mk.what)
+			out = append(out, mk.what+" (in "+fieldOf(body, asJSON, mk.value)+")")
 		}
 	}
 	var doc any
@@ -196,10 +203,11 @@ func (w *world) headerLeaks(h http.Header, a asked) []string {
 }
 
 // headerLeaks scans response headers as one text, all but the request id.
-// conchd sets that id on every response, from random hex, so now and then it
-// holds A's run tag by chance (six hex characters, a piece of every A name).
-// Only a value of exactly that form (schema.ValidRequestID) is passed over:
-// anything else in the header is scanned, so A's text put there is still found.
+// conchd sets that id on every response, from random hex. No drawn name has a
+// piece in hex (names.go), but the register also holds ids the server made (a
+// call attempt's), and a piece of one may be all hex. Only a value of exactly
+// that form (schema.ValidRequestID) is passed over: anything else in the header
+// is scanned, so A's text put there is still found.
 func (m *markers) headerLeaks(h http.Header, a asked) []string {
 	var b strings.Builder
 	for k, vs := range h {
