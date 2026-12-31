@@ -367,6 +367,9 @@ func (m Model) statusHints() []hint {
 			hints = []hint{{"esc", "back", 0}}
 		case m.dm.id != 0:
 			hints = []hint{{"enter", "send", 1}, {"ctrl+r", "mark read", 2}, {"pgup", "history", 3}, {"esc", "back", 0}}
+			if m.dmBlocked() {
+				hints = hints[1:]
+			}
 		default:
 			hints = []hint{{"↑/↓", "select", 3}, {"enter", "open", 2}, {"n", "new", 1}, {"a", "archive view", 4}, {"esc", "back", 0}}
 		}
@@ -381,6 +384,9 @@ func (m Model) statusHints() []hint {
 		}
 		if m.scroll > 0 {
 			hints = append(hints[:1], append([]hint{{"end", "latest", 4}}, hints[1:]...)...)
+		}
+		if _, ok := m.lowestCollapsed(); ok {
+			hints = append(hints[:1], append([]hint{{revealKey, "show blocked", 2}}, hints[1:]...)...)
 		}
 	}
 	if w, h := m.size(); !titled(w, h) {
