@@ -20,7 +20,7 @@ export interface VirtualDisplay {
   readonly args: readonly string[];
   // pid is the app the key is for. This server has no other window to press it
   // at, and does not look.
-  readonly press: (key: keyof typeof KEYCODES, pid: number | undefined) => Promise<void>;
+  readonly press: (key: keyof typeof KEYCODES, pid?: number) => Promise<void>;
   readonly stop: () => Promise<void>;
 }
 
