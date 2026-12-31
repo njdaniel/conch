@@ -104,8 +104,10 @@ dev-artifacts-check:
 	./scripts/dev-artifacts-check.sh
 	./scripts/dev-artifacts-check.sh --self-test
 
-# The CI image publisher's trust boundary and negative fixtures (#2519).
+# The CI image publisher's trust boundary and negative fixtures (#2519), and
+# its check on GHCR's upload location (#2626).
 ci-image-check:
+	./scripts/ci-image-upload-location-test.sh
 	./scripts/ci-image-workflow-check.sh
 	./scripts/ci-image-workflow-check.sh --self-test
 

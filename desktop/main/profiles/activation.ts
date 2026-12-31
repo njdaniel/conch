@@ -165,7 +165,8 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
         const w = window;
         if (w.isDestroyed()) return;
         const ses = w.webContents.session;
-        bounds = w.isMaximized() || w.isFullScreen() ? bounds : w.getBounds();
+        // Never the size of full screen (#3661): the one it had before.
+        if (!w.isMaximized()) bounds = w.isFullScreen() ? w.getNormalBounds() : w.getBounds();
         live.destroying = true;
         try {
           await new Promise<void>((done) => {

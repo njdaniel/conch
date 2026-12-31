@@ -272,6 +272,9 @@ export interface Room extends ShareRoom, CameraRoom {
   // When LiveKit says this connection joined, in whole seconds since the
   // epoch, as it gives the local participant; undefined until it is joined.
   joinedAt?: () => number | undefined;
+  // The same join in milliseconds, exactly as presence gives it (joined_at);
+  // undefined until it is joined, or from a LiveKit too old to say it.
+  joinedAtMs?: () => number | undefined;
   // Whether another connection with that LiveKit identity is in the room.
   hasRemoteParticipant?: (identity: string) => boolean;
   // The dock reads these track-scoped sources only while diagnostics is open.
@@ -379,19 +382,25 @@ export interface Room extends ShareRoom, CameraRoom {
 }
 
 // Departure is the connection this page last left voice from, by Leave voice
-// (issue #2681): the channel's id and that connection's joined_at exactly as
-// presence showed it while this page was in voice. Presence lists the leaver
-// until the poller's next pass; the page drops exactly that listing, and
-// nothing else. There is one only when this page was the person's only
-// connection that presence could show (no other p<id> or p<id>.view in the
-// room), so the listing it drops is never another device's.
-export interface Departure {
+// (issue #2681): the channel's id, that connection's joined_at, and when it
+// left (Date.now). Presence lists the leaver until the poller's next pass; the
+// page drops that listing. There is one only when this page was the person's
+// only connection that presence could show (no other p<id> or p<id>.view in
+// the room), so every connection of theirs up to joinedAt has ended, and a
+// listing from then or before is never another device's (issue #2762).
+export interface Departure extends Listing {
+  readonly leftAt: number;
+}
+
+// A connection as presence lists it: the channel's id and its joined_at.
+interface Listing {
   readonly channel: number;
   readonly joinedAt: string;
 }
 
 // joinedIn says whether a joined_at from presence falls in the given whole
-// second since the epoch, which is all LiveKit gives the browser's SDK.
+// second since the epoch, all that is known of a connection to a LiveKit that
+// does not say its join in milliseconds.
 function joinedIn(joinedAt: string, second: number): boolean {
   const at = Date.parse(joinedAt);
   return !Number.isNaN(at) && Math.floor(at / 1000) === second;
@@ -895,9 +904,9 @@ export class VoiceClient {
   // room, and presence alone cannot tell a stopped share from a renewal
   // (issue #1930).
   private listedSinceJoin = false;
-  // This person's listing in the joined channel's presence while it is this
-  // room's connection (issue #2681): what a Leave voice names as departed.
-  private ownListing: Departure | null = null;
+  // This room's connection as the joined channel's presence lists it (issue
+  // #2681): what a Leave voice names as departed.
+  private ownListing: Listing | null = null;
   // The last presence document given on this connection after LiveKit had
   // answered its join, and that connection's number (issue #2681). Presence
   // says nothing more until something changes, so the listing is read from
@@ -1981,10 +1990,14 @@ export class VoiceClient {
   }
 
   // recordListing reads this person's listing from the last presence
-  // document. Presence shows one connection per person. It is this room's
-  // when its join falls in the second LiveKit gives this room; checked again
-  // at the leave, with the room's other connections (issue #2681). Only while
-  // connected: during a reconnect the room's list of other connections is
+  // document. Presence shows one connection per person. LiveKit gives this
+  // room its own join to the millisecond, so that is what is recorded, and
+  // never an older listing of the same second (issue #2762): one the page
+  // reconnected from, or a tab it displaced. A newer listing is another
+  // connection, and records none. From a LiveKit without the milliseconds the
+  // listing is this room's when its join falls in the room's second. Checked
+  // again at the leave, with the room's other connections (issue #2681). Only
+  // while connected: during a reconnect the room's list of other connections is
   // empty, and its join second may be the previous connection's. The document
   // that first lists the person often comes while the page is still
   // connecting (the room is joined, the microphone not yet published), and
@@ -1995,6 +2008,11 @@ export class VoiceClient {
     const kept = this.lastPresence;
     const p = kept !== null && kept.connection === this.connection ? kept.doc : null;
     const own = p === null || this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : occupants(p).find((o) => o.principal === this.me);
+    const ms = this.room?.joinedAtMs?.();
+    if (ms !== undefined) {
+      this.ownListing = p !== null && own !== undefined && Date.parse(own.joinedAt) <= ms ? { channel: p.channel_id, joinedAt: new Date(ms).toISOString() } : null;
+      return;
+    }
     const second = this.room?.joinedAt?.();
     this.ownListing = p !== null && own !== undefined && !this.retired.includes(own.joinedAt) && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
   }
@@ -2100,7 +2118,7 @@ export class VoiceClient {
     const joinedAt = leaving?.joinedAt?.();
     // The listing is this connection's only if it still has the second
     // LiveKit gives this room: a reconnect since then is another connection.
-    const departed: Departure | null = this.state.companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
+    const departed: Listing | null = this.state.companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
     // Stop reporting presence before the controls or the room are torn down.
     if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     const companion = this.state.companion;
@@ -2155,7 +2173,7 @@ export class VoiceClient {
     this.set({
       phase: 'idle',
       channel: null,
-      departed,
+      departed: departed === null ? null : { ...departed, leftAt: this.now() },
       besideOnLeave,
       why: null,
       talking: false,
