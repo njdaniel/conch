@@ -7,7 +7,7 @@
 // --remote-debugging-port=0 (an OS-chosen port on 127.0.0.1) added by the test
 // that needs it, and driven with chromium.connectOverCDP. The app itself never
 // turns that port on; a test that does not ask for it gets none.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type { Browser, Locator, Page } from '@playwright/test';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,43 @@ import { assertNoAppSecrets } from '../fixtures/app-output';
 // The app under test: the unpacked Linux build, or the one CONCH_SMOKE_APP
 // names (the installed app, in the desktop-windows job; issue #2863).
 export const APP = process.env['CONCH_SMOKE_APP'] ?? resolve(import.meta.dirname, '../../dist/linux-unpacked/conch-desktop');
+
+// Whether these tests run on Windows (the desktop-windows job; issue #3784). A
+// test that cannot run there says why where it is skipped.
+export const windows = process.platform === 'win32';
+
+// Where a data directory of the app may lie. Under /tmp where it exists: the
+// data root must have ancestors that others cannot write to
+// (main/instance.ts), and a developer's $TMPDIR may not.
+// On Windows the app starts only with a data root under the user's profile,
+// in the path as it is given too (main/data-root.ts): not '/tmp', which is a
+// directory of the current drive, and not the short name tmpdir() can hold
+// (C:\Users\RUNNER~1 on a GitHub runner), but its real path.
+export function temporary(): string {
+  return windows ? realpathSync.native(tmpdir()) : existsSync('/tmp') ? '/tmp' : tmpdir();
+}
+
+// A new directory there, for a test that starts the app twice or looks into it.
+export function privateDir(prefix: string): string {
+  return mkdtempSync(join(temporary(), prefix));
+}
+
+// Windows holds a file for a moment after the process that had it is gone.
+export function removeDir(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+// askToQuit ends the app as the system does when it wants it gone: SIGTERM,
+// after which the app still does what it does as it quits. Windows has none:
+// there Node's kill() ends the process at once, and what Chromium writes late
+// (the key of the protected storage, in Local State) could be missing at the
+// next start. taskkill without /F asks the app's windows to close instead, as
+// the person does. A window that is not shown yet does not hear it, so stop()
+// asks again. false: nothing could be asked, for want of a window.
+export function askToQuit(child: ChildProcess): boolean {
+  if (!windows) return child.kill('SIGTERM');
+  return spawnSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 10_000 }).status === 0;
+}
 
 export interface Launched {
   readonly child: ChildProcess;
@@ -42,14 +79,7 @@ export function launch(options: LaunchOptions = {}): Launched {
   if (!existsSync(executable)) {
     throw new Error(`${executable} does not exist; run make desktop-build first`);
   }
-  // Under /tmp where it exists: the data root must have ancestors that others
-  // cannot write to (main/instance.ts), and a developer's $TMPDIR may not.
-  // On Windows the app starts only with a data root under the user's profile,
-  // in the path as it is given too (main/data-root.ts): not '/tmp', which is a
-  // directory of the current drive, and not the short name tmpdir() can hold
-  // (C:\Users\RUNNER~1 on a GitHub runner), but its real path.
-  const temporary = process.platform === 'win32' ? realpathSync.native(tmpdir()) : existsSync('/tmp') ? '/tmp' : tmpdir();
-  const userData = options.userData ?? mkdtempSync(join(temporary, 'conch-desktop-smoke-'));
+  const userData = options.userData ?? privateDir('conch-desktop-smoke-');
   // CI runs under xvfb-run. CONCH_SMOKE_HEADLESS=1 is for a machine with no
   // X server to hand: Chromium's headless Ozone platform, no GPU, and no
   // display variable to find a real one by. The sandbox is the same.
@@ -119,14 +149,20 @@ export function launch(options: LaunchOptions = {}): Launched {
 
   const stop = async (): Promise<void> => {
     let timer: NodeJS.Timeout | undefined;
+    let again: NodeJS.Timeout | undefined;
     if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM');
-      timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+      if (askToQuit(child)) {
+        timer = setTimeout(() => {
+          if (windows) console.log('the app did not end within 5 s of being asked to; it is killed');
+          child.kill('SIGKILL');
+        }, 5_000);
+        if (windows) again = setInterval(() => askToQuit(child), 500);
+      } else child.kill('SIGKILL');
     }
     await closed;
     clearTimeout(timer);
-    // Windows holds a file for a moment after the process that had it is gone.
-    if (options.userData === undefined) rmSync(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    clearInterval(again);
+    if (options.userData === undefined) removeDir(userData);
     checkOutput();
   };
 

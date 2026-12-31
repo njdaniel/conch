@@ -23,6 +23,7 @@ default. The suites that need a server start their own throwaway `conchd`.
 | `dogfood-check` | pull requests labelled `approval-path`, and every push to `main` | the approval chain: an agent over MCP requests, ntfy fires, a human resolves with `conch approve`, the audit chain is asserted | a real AI agent (scripted); a phone's notification | `go run ./e2e/dogfood` | the log |
 | `conch-bot-check` | every pull request | the reference bot as a client of the public API | other bots | `go run ./e2e/conch-bot` | the log |
 | `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in and chat translation against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
+| `desktop-windows` | every pull request | the Windows installer, and the same smoke tests as `desktop-smoke` with the app it installed, except those listed under [Windows](#the-desktop-app-on-windows) | a real person's PC: sound devices, talk keys in games, screen sharing (#903) | on a Windows machine, with `CONCH_SMOKE_APP` naming the installed `Conch.exe`: `cd desktop && npx playwright test` | the log |
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs
@@ -39,6 +40,31 @@ principals or sessions of one principal as each suite says, but all run on one
 machine; none crosses a LAN or a VM. Audio and video are fake devices (a tone
 file, Chromium's test pattern), so a green run says the media path connects and
 flows, not that anyone can hear or see well.
+
+## The desktop app on Windows
+
+`desktop-windows` installs the app and runs `desktop/tests/smoke` with it
+(#2863, #3784). Covered: sign-in and sign-out, a kept sign-in after a restart
+(sealed by DPAPI) and none without **Keep me signed in on this computer**, an
+operator's sign-in with and without the authenticator, several servers and the
+switch between them, live messages beside a browser user, attachments, links
+and the clipboard, a server of another release, the badges in the server rail,
+full screen, one app per data directory, `conch://` links, a private CA in the
+computer's trust store, chat translation, and the voice dock with a stand-in
+for the voice helper.
+
+Not run on Windows, each with its reason where it is skipped:
+
+| Test | Why | Where it is covered |
+| --- | --- | --- |
+| the notice about another server, and its click | read and clicked over D-Bus | `tests/unit/notifications.test.ts`; #903 |
+| the tray's menu after a failed save | read over D-Bus, the window closed over X11 | `tests/unit/lifecycle-windows.test.ts`; #903 |
+| a missing or locked keyring, session-only storage, sign-ins of an older build | Windows always has its protected storage | not applicable |
+| file modes, and a removal that fails | Windows has no such modes; the data directory must lie in the user's profile | `tests/unit/data-root.test.ts` |
+| the renderer's sandbox | read from Linux's `/proc` | nothing automatic |
+| the talk key's setup | a device of `/dev/input` | #903 |
+
+Real sound devices, talk keys in games and screen sharing stay with #903.
 
 ## By-hand coverage that automation does not replace
 

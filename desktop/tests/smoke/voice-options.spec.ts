@@ -5,7 +5,8 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, fillSecret, launch, livePage } from './launch.ts';
+import { APP, fillSecret, launch, livePage, temporary } from './launch.ts';
+import { installStandIn } from './stand-in.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
 const waylandAt = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
@@ -102,12 +103,12 @@ async function step<T>(name: string, body: () => Promise<T>, options: { readonly
 
 test('voice overlays keep the dock in reach in the packaged desktop strip (#2195, #2604)', async () => {
   test.setTimeout(240_000);
-  const files = scratch('/tmp');
+  const files = scratch(temporary());
   try {
     const appDir = join(files.root, 'app');
     cpSync(dirname(APP), appDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
     files.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, devices: fixture('voice-devices/voice-devices-v1.json') });
-    cpSync(join(files.resources, 'conch-voice'), join(appDir, 'resources', 'conch-voice'));
+    installStandIn(files, appDir);
     // A build made under a group-writable umask is untrusted as a helper's
     // ancestor; close the copy's directories to group and others.
     const close = (dir: string): void => {
@@ -175,6 +176,8 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
         await step('the caution on focus and on hover', async () => {
           // The Source 60 caution appears at either quality control without
           // taking room in the dock or covering Share screen (#2604).
+          // On Windows Share screen is on as well, though that app cannot share
+          // yet: it says so only once it is pressed.
           await expect(share).toBeEnabled();
           await expect(resolution).toHaveValue('source');
           await expect(rate).toHaveValue('60');
