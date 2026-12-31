@@ -595,7 +595,7 @@ function holdMemberList(vw: VoiceWorld): { readonly before: (page: Page) => Prom
   return {
     before: async (page) => {
       // The HTTP list, and its duplicate on the channel events socket.
-      await page.route(`${vw.origin}/v1/channels/${vw.channel}/members`, async (route) => {
+      await page.route(`${vw.origin}/v1/channels/${vw.channel}/members*`, async (route) => {
         await ready;
         await route.continue();
       });

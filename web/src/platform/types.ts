@@ -26,6 +26,7 @@ import type {
   ShareSoundSource,
   ShareSoundSourceResult,
   ShareSoundStartResult,
+  VoiceCallQualityResult,
   VoiceCommandResult,
   VoiceDiagnostic,
   VoiceDeviceKey,
@@ -265,6 +266,9 @@ export interface NativeVoice {
   // It resolves once main has it, false if it could not be given. Whether a
   // helper can do it is the view's helper.version, 6 or later.
   readonly setVolumes?: (volumes: readonly VoicePersonVolume[]) => Promise<boolean>;
+  // Every other person's call quality now (issue #2826). Each call asks the
+  // helper once, so it is called only while the diagnostics show the numbers.
+  readonly callQuality?: () => Promise<VoiceCallQualityResult>;
   // The helper's one-shot runs (issue #1379, D3-8): the device list, and a
   // choice kept for the next session (`config set`). Neither changes a live
   // session; setDevices and setTalkMode do.

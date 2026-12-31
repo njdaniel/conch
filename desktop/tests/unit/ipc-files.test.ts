@@ -194,6 +194,13 @@ describe('the attachment functions', () => {
     expect(await f.ipc.invoke(f.event, 'uploadFile', [{ ...valid, channel: 'general' }])).toEqual({ ok: false, kind: 'refused' });
     expect(await f.ipc.invoke(f.event, 'downloadFile', [{ conversation: 0, file: 41 }])).toEqual({ ok: false, kind: 'refused' });
     expect(await f.ipc.invoke(f.event, 'downloadFile', [{ conversation: 12, file: 41, path: 'a' }])).toEqual({ ok: false, kind: 'refused' });
+    const named = { channel: 'general', channelId: 7, filename: 'a b.png', mediaType: 'image/png', data: 'AQI=' };
+    expect((await f.ipc.invoke(f.event, 'uploadFile', [named])).ok).toBe(true);
+    expect(sent.pop()).toMatchObject({ op: 'uploadFile', params: { channel: 'general' }, query: 'channel_id=7' });
+    for (const channelId of [0, '7', null, undefined]) {
+      expect(await f.ipc.invoke(f.event, 'uploadFile', [{ ...named, channelId }])).toEqual({ ok: false, kind: 'refused' });
+    }
+    expect(await f.ipc.invoke(f.event, 'uploadFile', [{ ...valid, channelId: 7 }])).toEqual({ ok: false, kind: 'refused' });
     expect(sent).toMatchObject([
       { op: 'uploadDmFile', params: { conversation: 12 }, upload: { mediaType: 'image/png', bytes: new Uint8Array([1, 2]), filename: 'a b.png' } },
       { op: 'dmFileBytes', params: { conversation: 12, file: 41 }, download: { maxBytes: MAX_DOWNLOAD_BYTES } },

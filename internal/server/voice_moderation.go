@@ -43,6 +43,9 @@ func (s *Server) handleVoiceParticipantRemove(w http.ResponseWriter, r *http.Req
 		writeInternalError(w)
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var callerID int64
 	if caller, ok := callerFrom(ctx); ok {
 		callerID = caller.ID

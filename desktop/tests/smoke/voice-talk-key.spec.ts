@@ -7,11 +7,11 @@
 // as its key directory. The helper is replaced only in a private copy, so
 // this needs neither LiveKit nor audio. The save step needs a listed key
 // device, but the stand-in helper never opens it.
-import { chmodSync, constants, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, constants, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { chromium, expect, test } from '@playwright/test';
-import { fixture, scratch } from '../unit/voice-support.ts';
-import { startConchd } from './conchd.ts';
+import { chromium, expect, test, type Page } from '@playwright/test';
+import { fixture, scratch, type Scratch } from '../unit/voice-support.ts';
+import { startConchd, type Disposable } from './conchd.ts';
 import { APP, fillSecret, launch, livePage } from './launch.ts';
 
 // As voice-options.spec.ts: a relative Wayland display is passed absolute.
@@ -38,27 +38,59 @@ function shareSandboxHelper(appDir: string): void {
   symlinkSync(built, copy);
 }
 
+// appWithHelper is a private copy of the built app whose helper replays the
+// transcript up to stopAt. It returns the copy's executable.
+// With realRead the bundled conch-voice itself answers `config get`.
+function appWithHelper(files: Scratch, transcript: string, realRead = false): string {
+  const appDir = join(files.root, 'app');
+  cpSync(dirname(APP), appDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  // Held after the connected state (step 6 is the owner's next command).
+  files.helper({ transcript: fixture(transcript), stopAt: 6, devices: fixture('voice-devices/voice-devices-v1.json'), saveTalkBinding: true });
+  const standIn = readFileSync(join(files.resources, 'conch-voice'), 'utf8');
+  const helper = join(appDir, 'resources', 'conch-voice');
+  if (realRead) renameSync(helper, `${helper}-real`);
+  writeFileSync(helper, realRead ? standIn.replace('\nexec ', '\n[ "$1" = config ] && [ "$2" = get ] && exec "$0-real" "$@"\nexec ') : standIn);
+  chmodSync(helper, 0o755);
+  const close = (dir: string): void => {
+    chmodSync(dir, 0o755);
+    for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) close(join(dir, e.name));
+  };
+  close(appDir);
+  shareSandboxHelper(appDir);
+  return join(appDir, basename(APP));
+}
+
+// joinGeneral starts the fake session through the packaged bridge, by a real
+// click.
+async function joinGeneral(page: Page): Promise<void> {
+  const heading = page.getByRole('heading', { name: 'general', exact: true });
+  await heading.evaluate((el) => {
+    const joinVoice = window.conchDesktop?.voiceJoin;
+    if (joinVoice === undefined) throw new Error('The packaged voice bridge is unavailable.');
+    el.addEventListener('click', () => {
+      void joinVoice({ channel: 'general', muted: false, deafened: false });
+    }, { once: true });
+  });
+  await heading.click();
+}
+
+async function leaveVoice(page: Page): Promise<void> {
+  const leave = page.getByRole('region', { name: 'Voice', exact: true }).getByRole('button', { name: 'Leave voice' });
+  await leave.click();
+  await expect(leave).toHaveCount(0);
+}
+
 test('a join with no talk key says so, and Set talk key opens the setup (#2632)', async () => {
   test.setTimeout(240_000);
   const files = scratch('/tmp');
   try {
-    const appDir = join(files.root, 'app');
-    cpSync(dirname(APP), appDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
-    // Held after the connected state (step 6 is the owner's leave).
-    files.helper({ transcript: fixture('voice-control-v2/transcript-push-to-talk-no-key.json'), stopAt: 6, devices: fixture('voice-devices/voice-devices-v1.json'), saveTalkBinding: true });
-    cpSync(join(files.resources, 'conch-voice'), join(appDir, 'resources', 'conch-voice'));
-    const close = (dir: string): void => {
-      chmodSync(dir, 0o755);
-      for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) close(join(dir, e.name));
-    };
-    close(appDir);
-    shareSandboxHelper(appDir);
+    const executable = appWithHelper(files, 'voice-control-v2/transcript-push-to-talk-no-key.json');
     const server = await startConchd();
     // The data root is this test's own, so that it can be named below.
     const userData = mkdtempSync('/tmp/conch-desktop-smoke-');
     const app = launch({
       debugPort: true,
-      executable: join(appDir, basename(APP)),
+      executable,
       userData,
       env: { XDG_RUNTIME_DIR: files.run, ...waylandAt(process.env) },
     });
@@ -74,16 +106,7 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
         await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
-        // A real click starts the fake session through the packaged bridge.
-        const heading = page.getByRole('heading', { name: 'general', exact: true });
-        await heading.evaluate((el) => {
-          const joinVoice = window.conchDesktop?.voiceJoin;
-          if (joinVoice === undefined) throw new Error('The packaged voice bridge is unavailable.');
-          el.addEventListener('click', () => {
-            void joinVoice({ channel: 'general', muted: false, deafened: false });
-          }, { once: true });
-        });
-        await heading.click();
+        await joinGeneral(page);
 
         const voice = page.getByRole('region', { name: 'Voice', exact: true });
         await expect(voice.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
@@ -155,6 +178,9 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
           await expect(voice.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
           await expect(rejoin).toHaveCount(0);
           expect(readFileSync(snapshot, 'utf8')).toBe(saved);
+          // The helper named it (#2767). The page the setup was in stays open.
+          await line.getByRole('button', { name: 'Talk key options', exact: true }).click();
+          await expect(talkKey.getByText('Talk key: Left Ctrl.', { exact: true })).toBeVisible();
         });
       } finally {
         await browser.close();
@@ -165,6 +191,83 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
       rmSync(userData, { recursive: true, force: true });
     }
   } finally {
+    files.cleanup();
+  }
+});
+
+// A key set before the app ever started is named on every server (#2767), once
+// with the stand-in's `config get` and once with the bundled helper's own. The
+// job that has no Rust build has no such helper.
+for (const realRead of [false, true]) test(`the talk key is named on every server, and again after a change outside the app (#2767, ${realRead ? 'the real helper reads it' : 'the stand-in reads it'})`, async () => {
+  test.setTimeout(240_000);
+  test.skip(realRead && !existsSync(join(dirname(APP), 'resources', 'conch-voice')), 'this build has no conch-voice');
+  const files = scratch('/tmp');
+  const servers: Disposable[] = [];
+  const userData = mkdtempSync('/tmp/conch-desktop-smoke-');
+  try {
+    const executable = appWithHelper(files, 'voice-control-v2/transcript-negotiation-v2-owner.json', realRead);
+    const keys = '[keys]\ndevice = "/dev/input/by-id/usb-Example_Keyboard-event-kbd"\ntalk = 29\n';
+    writeFileSync(join(userData, 'voice.toml'), keys, { mode: 0o600 });
+    const app = launch({ debugPort: true, executable, userData, env: { XDG_RUNTIME_DIR: files.run, ...waylandAt(process.env) } });
+    try {
+      const browser = await chromium.connectOverCDP(await app.cdpUrl());
+      try {
+        let page = await livePage(browser);
+        // Asked as the app starts, before any server or session.
+        await expect.poll(() => app.output()).toContain('voice: config get: read');
+        for (const name of ['the first server', 'a server added later']) {
+          await test.step(name, async () => {
+            const server = await startConchd();
+            servers.push(server);
+            if (servers.length > 1) {
+              await leaveVoice(page);
+              await page.getByRole('button', { name: 'Manage servers' }).click();
+            }
+            await page.getByLabel('Server address').fill(server.origin);
+            const from = page;
+            // Continue replaces the window, and can close the page under the click.
+            void from.getByRole('button', { name: 'Continue' }).click().catch(() => undefined);
+            page = await livePage(browser, from);
+            await page.setViewportSize({ width: 1215, height: 900 });
+            await page.getByLabel('Name', { exact: true }).fill(server.member.name);
+            await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
+            await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+            await joinGeneral(page);
+            await expect(page.getByRole('region', { name: 'Voice', exact: true }).getByText('mic on · hold Left Ctrl to talk', { exact: true })).toBeVisible();
+          });
+        }
+
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
+        const options = voice.getByRole('button', { name: 'Voice options' });
+        const talkKey = page.locator('#voice-options').getByRole('region', { name: 'Talk key', exact: true });
+        await options.click();
+        await expect(talkKey.getByText('Talk key: Left Ctrl.', { exact: true })).toBeVisible();
+        await options.click();
+
+        // As `conch-voice config set` in a terminal: this session still has the
+        // old key; the next one's is read as Voice options open.
+        rmSync(join(userData, 'voice.toml'));
+        writeFileSync(join(userData, 'voice.toml'), keys.replace('29', '276'), { mode: 0o600 });
+        await options.click();
+        await expect(talkKey.getByText('Talk key: Mouse 5.', { exact: true })).toBeVisible();
+        await expect(voice.getByText('mic on · hold Left Ctrl to talk', { exact: true })).toBeVisible();
+        await options.click();
+        await leaveVoice(page);
+        await joinGeneral(page);
+        await expect(voice.getByText('mic on · hold Mouse 5 to talk', { exact: true })).toBeVisible();
+        await options.click();
+        await expect(talkKey.getByText('Talk key: Mouse 5.', { exact: true })).toBeVisible();
+        expect(app.output()).toContain('voice: config get: read');
+        expect(app.output()).not.toMatch(/Mouse 5|Left Ctrl|\b276\b/u);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await app.stop();
+    }
+  } finally {
+    for (const server of servers) await server.stop();
+    rmSync(userData, { recursive: true, force: true });
     files.cleanup();
   }
 });

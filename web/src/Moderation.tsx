@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
+import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { canDo } from './admin/permissions';
 import type { ChannelMemberV1 } from './schema/channel';
 import type { WhoAmIResponseV1 } from './schema/principal';
@@ -45,7 +46,7 @@ export function moderationQuestion(op: ModerationOperation, name: string, channe
     case 'removeMessage': return `Remove ${name} in #${channel} for everyone in its audience. Future reads show a tombstone; server backups and copies already received cannot be recalled.`;
   }
 }
-export function ModerationConfirm({ op, id, name, channel, onClose, onDone, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly onClose: () => void; readonly onDone?: () => void; readonly onUnauthorized?: () => void }) {
+export function ModerationConfirm({ op, id, name, channel, channelId, onClose, onDone, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly channelId?: number | undefined; readonly onClose: () => void; readonly onDone?: () => void; readonly onUnauthorized?: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -55,14 +56,14 @@ export function ModerationConfirm({ op, id, name, channel, onClose, onDone, onUn
   async function save() {
     if (lock.current || done) return;
     lock.current = true; setBusy(true); setLine(null);
-    const result = await api.moderate(channel, op, id);
+    const result = await api.moderate(channelRef(channel, channelId), op, id);
     lock.current = false; setBusy(false);
     if (result.ok) {
       setDone(true);
       setLine(op === 'unbanMember' ? 'Ban lifted or already absent. Unban does not re-add them.' : op === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed or already absent/removed.');
       onDone?.();
     } else if (result.failure === 'unauthorized') { setLine('Your sign-in has expired. Sign in again.'); onUnauthorized?.(); }
-    else setLine(result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`));
+    else setLine(result.code === channelMismatch ? `${channelMovedLine} Nothing was removed or changed.` : result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`));
   }
   return <div role="group" aria-label="Confirm moderation" className="member-confirm" onKeyDown={(event) => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); onClose(); }

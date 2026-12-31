@@ -129,6 +129,14 @@ writes the previous poll's ack, the helper gives the overlapping poll an error
 ack with `invalid` in FIFO order and emits no samples for it. This keeps each
 sample associated with one poll without adding a request ID to the event.
 
+The helper takes the numbers from LiveKit's own statistics, as the browser does
+(#2826, `voice/conch-voice/src/quality.rs`): loss is counted between two polls,
+from the packets received and lost since the last one, and jitter and round
+trip are the latest. A poll with no earlier one in the five seconds before it
+has no loss. The statistics are read off the session loop, within 500 ms. A read
+that takes longer is answered with an empty sample, and no other starts before
+it is over. Nothing is read unless the owner asks.
+
 ## 6. State
 
 ### Phases

@@ -60,6 +60,9 @@ func (s *Server) serveChannelBan(w http.ResponseWriter, r *http.Request, write f
 		writeInternalError(w)
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var callerID int64
 	if caller, ok := callerFrom(ctx); ok {
 		callerID = caller.ID
@@ -93,6 +96,9 @@ func (s *Server) handleListChannelBans(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logStoreErr(ctx, "bans: find channel failed", err)
 		writeInternalError(w)
+		return
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	var callerID int64

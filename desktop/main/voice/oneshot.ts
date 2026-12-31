@@ -2,7 +2,8 @@
 // linux-desktop.md §7.2, tui-voice.md §11; the Go reference is
 // internal/cli/voicehelper/oneshot.go): `conch-voice devices --json` lists the
 // microphones and speakers, and `conch-voice config set <key> -- <value>`
-// saves a choice, each a short process beside the managed one.
+// saves a choice, each a short process beside the managed one. `conch-voice
+// config get keys.talk` reads the saved talk key (issue #2767).
 //
 // Input: the profile's configuration directory and, for a save, a key and
 // a value. Output: the validated device list, or a save's success, or a typed
@@ -47,6 +48,11 @@ const STDERR_LINE_CHARS = 160;
 
 // The exit status conch-voice gives for a command line it does not take.
 const USAGE_EXIT = 2;
+
+// The exit statuses of `config get` (docs/design/conch-voice.md): the file is
+// one a session would refuse, and no talk key is set.
+const REFUSED_EXIT = 1;
+const NOT_SET_EXIT = 3;
 
 // The keys `config set` is given: the page's own choices (the devices and the
 // talk mode) and, from key setup alone, the key device and talk or mute
@@ -108,9 +114,14 @@ export interface OneShotDeps {
   readonly drainGraceMs?: number;
 }
 
-type OneShotOperation = 'devices' | 'config set' | 'config set-mute-binding' | 'config set-talk-binding' | 'config adopt-keys';
+type OneShotOperation = 'devices' | 'config set' | 'config set-mute-binding' | 'config set-talk-binding' | 'config adopt-keys' | 'config get';
 
-type Ran = { readonly ok: true; readonly stdout: Buffer } | { readonly ok: false; readonly error: VoiceOneShotError };
+type Ran = { readonly ok: true; readonly stdout: Buffer; readonly notSet?: true } | { readonly ok: false; readonly error: VoiceOneShotError; readonly code?: number };
+
+// What `config get keys.talk` said: the binding as `config set` takes it, none
+// when no talk key is set, or why it is not known. 'refused' is the file's
+// fault; any other error is the run's.
+export type TalkBindingRead = { readonly ok: true; readonly binding?: string } | { readonly ok: false; readonly error: VoiceOneShotError | 'refused' };
 
 interface Active {
   cancelled: boolean;
@@ -141,7 +152,7 @@ export class OneShot {
   // devices runs `conch-voice devices --json` and reads what it writes.
   async devices(configDir: string): Promise<NativeVoiceDevicesResult> {
     const ran = await this.#run(configDir, ['devices', '--json'], 'devices');
-    if (!ran.ok) return ran;
+    if (!ran.ok) return { ok: false, error: ran.error };
     const parsed = parseVoiceDevices(ran.stdout);
     if (!parsed.ok) {
       this.deps.log('voice: devices: the list was refused', { ring: true });
@@ -173,7 +184,7 @@ export class OneShot {
     // A key device's path is a device's name, and a binding is a person's key:
     // the helper's words about either are not logged.
     const ran = await this.#run(configDir, ['config', 'set', key, '--', value], 'config set', key.startsWith('keys.'));
-    return ran.ok ? { ok: true } : ran;
+    return ran.ok ? { ok: true } : { ok: false, error: ran.error };
   }
 
   // saveTalkBinding saves the key device and the talk key in one replacement
@@ -183,7 +194,7 @@ export class OneShot {
   async saveTalkBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
     if (!saveValueFits('keys.device', device) || keyCodeText(Number(code)) !== code) return { ok: false, error: 'invalid' };
     const ran = await this.#run(configDir, ['config', 'set-talk-binding', '--', device, code], 'config set-talk-binding', true);
-    return ran.ok ? { ok: true } : ran;
+    return ran.ok ? { ok: true } : { ok: false, error: ran.error };
   }
 
   // adoptKeys gives the computer's key directory its voice.toml, once, from
@@ -192,14 +203,27 @@ export class OneShot {
   // key or a device, and the helper's words are not logged.
   async adoptKeys(keysDir: string, from: readonly string[], current?: () => boolean): Promise<VoiceSaveResult> {
     const ran = await this.#run(keysDir, ['config', 'adopt-keys', ...from.flatMap((dir) => ['--from', dir])], 'config adopt-keys', true, current);
-    return ran.ok ? { ok: true } : ran;
+    return ran.ok ? { ok: true } : { ok: false, error: ran.error };
+  }
+
+  // talkBinding runs `conch-voice config get keys.talk`, which writes nothing.
+  // The binding is a person's key: neither it nor the helper's words are
+  // logged.
+  async talkBinding(keysDir: string): Promise<TalkBindingRead> {
+    const ran = await this.#run(keysDir, ['config', 'get', 'keys.talk'], 'config get', true);
+    if (!ran.ok) return { ok: false, error: ran.code === REFUSED_EXIT ? 'refused' : ran.error };
+    if (ran.notSet === true) return { ok: true };
+    const binding = /^([^\n]*)\n$/u.exec(ran.stdout.toString('latin1'))?.[1];
+    if (saveValueFits('keys.talk', binding)) return { ok: true, binding };
+    this.deps.log('voice: config get: the answer was refused', { ring: true });
+    return { ok: false, error: 'bad-output' };
   }
 
   // The helper validates both edits before replacing voice.toml once.
   async saveMuteBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
     if (!saveValueFits('keys.device', device) || keyCodeText(Number(code)) !== code) return { ok: false, error: 'invalid' };
     const ran = await this.#run(configDir, ['config', 'set-mute-binding', '--', device, code], 'config set-mute-binding', true);
-    return ran.ok ? { ok: true } : ran;
+    return ran.ok ? { ok: true } : { ok: false, error: ran.error };
   }
 
   // cancel kills the run in progress, if any, and resolves once it is reaped.
@@ -305,12 +329,14 @@ export class OneShot {
           resolve({ ok: false, error: stopped });
         } else if (exit?.code === 0) {
           resolve({ ok: true, stdout: Buffer.concat(chunks) });
+        } else if (what === 'config get' && exit?.code === NOT_SET_EXIT) {
+          resolve({ ok: true, stdout: Buffer.alloc(0), notSet: true });
         } else if (exit?.code === USAGE_EXIT) {
           log('unsupported', USAGE_EXIT);
           resolve({ ok: false, error: 'unsupported' });
         } else {
           log('failed', exit?.code ?? undefined);
-          resolve({ ok: false, error: 'failed' });
+          resolve({ ok: false, error: 'failed', ...(typeof exit?.code === 'number' ? { code: exit.code } : {}) });
         }
       };
 

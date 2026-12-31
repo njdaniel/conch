@@ -242,6 +242,11 @@ test('#2702 the Message button fits in both member lists at the audit sizes with
     });
     await row.getByRole('button', { name: peer, exact: true }).click();
     await expect(card).toBeVisible();
+    // The snapshot below is compared with later ones, so what loads by itself
+    // (issue #2806) has to be in it: the community directory's rows, and the
+    // card's Block button, which waits for the list of blocked people.
+    await expect(communityPeople.getByRole('button', { name: peer, exact: true })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Block…', exact: true })).toBeVisible();
     // The short-named row's presence keeps a line below the name.
     const shortRow = channelPeople.getByRole('listitem').filter({ has: page.getByRole('button', { name: short, exact: true }) });
     const detailBelowName = () => shortRow.evaluate((element) => {

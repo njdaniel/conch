@@ -4,14 +4,15 @@
 //! computer (issue #2632), `config set-talk-binding` saves the key device and the talk key in
 //! one replacement, as `config set-mute-binding` does the mute key, and `config adopt-keys`
 //! writes the `[keys]` an earlier release kept in a profile's own `voice.toml` into the
-//! computer's, once.
+//! computer's, once. `config get keys.talk` reads the talk key back (issue #2767).
 //!
 //! Input: the key, `audio.input`, `audio.output`, `audio.talk_mode`, `keys.device`,
 //! `keys.talk`, `keys.mute` or `keys.deafen`; a device name, a talk mode, an event device
 //! path or a key the command line has already checked (for `unset`, only the key, one of
 //! the four `keys.*`); and the configuration directory, by the rule `join` uses. Output:
 //! `voice.toml` with that one value changed or removed, or an error and the file as it was.
-//! Nothing on standard output, and no key, device path or file text in any error.
+//! Nothing on standard output (`config get` alone writes there, the binding), and no key,
+//! device path or file text in any error.
 //! Owns: `voice.toml`, for as long as the save takes, and the temporary file beside it.
 //! It writes nothing else: never `credentials.json`, and never the directory, which it
 //! does not create.
@@ -253,6 +254,33 @@ fn canonical(code: KeyCode) -> String {
         Some(WindowsBinding::Mouse(button)) => format!("mouse:{button}"),
         None => code.code().to_string(),
     }
+}
+
+/// `config get keys.talk` (issue #2767): the talk key in the configuration directory's
+/// `voice.toml`, in the spelling `config set keys.talk` takes. For the desktop app, which
+/// names the key and parses no binding itself.
+///
+/// The file is read as `managed --keys-dir` reads it for a session, with the same checks on
+/// it and its directory, so a binding given here is the one a session would have. It is
+/// opened for reading once: nothing is written or locked, and a save meanwhile goes ahead.
+///
+/// # Errors
+///
+/// [`Error::TalkBindingNotSet`] when there is no directory, no file or no talk key;
+/// [`Error::TalkBindingRefused`], in fixed words, when a session would refuse the file.
+pub(crate) fn talk_binding(environment: &Environment) -> Result<String, Error> {
+    let dir = config_dir(environment).map_err(|error| match error {
+        Error::NoConfigDir => Error::TalkBindingNotSet,
+        _ => Error::TalkBindingRefused,
+    })?;
+    let keys = read_private_config(&dir)
+        .map_err(|_| Error::TalkBindingRefused)?
+        .keys;
+    // As a session on Windows: a key in Linux's form is refused.
+    if cfg!(windows) && conch_voice_control::require_windows_keys(&keys, FILE_NAME).is_err() {
+        return Err(Error::TalkBindingRefused);
+    }
+    keys.talk.map(canonical).ok_or(Error::TalkBindingNotSet)
 }
 
 fn config_dir(environment: &Environment) -> Result<PathBuf, Error> {
@@ -691,6 +719,13 @@ mod tests {
         names
     }
 
+    fn environment(dir: &Path) -> Environment {
+        Environment {
+            conch_config_dir: Some(dir.as_os_str().to_owned()),
+            ..Environment::default()
+        }
+    }
+
     fn save_now(dir: &Path, key: AudioKey, value: &str) -> Result<(), Error> {
         save(dir, key, value, &mut || {})
     }
@@ -939,6 +974,131 @@ talk = 97
             read_config(&path).unwrap().keys,
             Config::parse(legacy, FILE_NAME).unwrap().keys
         );
+    }
+
+    /// #2767: every spelling the file may have comes back as `config set keys.talk` takes it.
+    #[test]
+    fn talk_binding_gives_the_code_whatever_its_spelling_and_leaves_the_file_alone() {
+        for (written, printed) in [
+            ("\"KEY_RIGHTCTRL\"", "97"),
+            ("\"97\"", "97"),
+            ("97", "97"),
+            ("275", "275"),
+            ("767", "767"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            // Whatever the umask: a directory others can write is refused.
+            fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+            let path = dir.path().join(FILE_NAME);
+            let text = format!(
+                "[keys]\ndevice = \"/dev/input/by-id/FAKE-event-kbd\"\ntalk = {written}\nmute = 30\n"
+            );
+            write(&path, &text, 0o600);
+            let environment = environment(dir.path());
+            assert_eq!(talk_binding(&environment).unwrap(), printed, "{written}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(names(dir.path()), [FILE_NAME]);
+            // What it prints is what `config set` takes.
+            set_keys(&environment, KeysKey::Talk, printed).unwrap();
+            assert_eq!(talk_binding(&environment).unwrap(), printed);
+        }
+    }
+
+    #[test]
+    fn talk_binding_tells_no_key_from_a_file_a_session_would_refuse() {
+        use std::os::unix::fs::symlink;
+
+        type Make = fn(&Path);
+        let not_set: [(&str, Make); 4] = [
+            ("no file", |_| {}),
+            ("an empty file", |path| write(path, "", 0o600)),
+            ("another key only", |path| {
+                write(path, "[keys]\nmute = 30\n", 0o600);
+            }),
+            ("no directory", |path| {
+                fs::remove_dir(path.parent().unwrap()).unwrap();
+            }),
+        ];
+        let refused: [(&str, Make); 11] = [
+            ("not TOML", |path| write(path, "[keys\ntalk = 97\n", 0o600)),
+            ("an unknown key name", |path| {
+                write(path, "[keys]\ntalk = \"KEY_FAKE\"\n", 0o600);
+            }),
+            ("a code past the last", |path| {
+                write(path, "[keys]\ntalk = 768\n", 0o600);
+            }),
+            ("Windows's form", |path| {
+                write(path, "[keys]\ntalk = \"mouse:5\"\n", 0o600);
+            }),
+            ("one key bound twice", |path| {
+                write(path, "[keys]\ntalk = 97\nmute = 97\n", 0o600);
+            }),
+            ("readable by the group", |path| {
+                write(path, "[keys]\ntalk = 97\n", 0o640);
+            }),
+            ("writable by others", |path| {
+                write(path, "[keys]\ntalk = 97\n", 0o602);
+            }),
+            ("a link", |path| {
+                let real = path.with_file_name("real.toml");
+                write(&real, "[keys]\ntalk = 97\n", 0o600);
+                symlink(real, path).unwrap();
+            }),
+            ("a directory", |path| fs::create_dir(path).unwrap()),
+            ("too large", |path| {
+                let padding = "#".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());
+                write(path, &format!("[keys]\ntalk = 97\n{padding}"), 0o600);
+            }),
+            ("in a directory others can write", |path| {
+                write(path, "[keys]\ntalk = 97\n", 0o600);
+                fs::set_permissions(path.parent().unwrap(), Permissions::from_mode(0o777)).unwrap();
+            }),
+        ];
+        let read = |make: Make| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("keys");
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+            make(&dir.join(FILE_NAME));
+            talk_binding(&environment(&dir)).unwrap_err()
+        };
+        for (what, make) in not_set {
+            let error = read(make);
+            assert!(
+                matches!(error, Error::TalkBindingNotSet),
+                "{what}: {error:?}"
+            );
+            assert_eq!(error.exit_code(), crate::error::EXIT_NOT_SET, "{what}");
+        }
+        for (what, make) in refused {
+            let error = read(make);
+            assert!(
+                matches!(error, Error::TalkBindingRefused),
+                "{what}: {error:?}"
+            );
+            assert_eq!(error.exit_code(), 1, "{what}");
+        }
+        assert!(matches!(
+            talk_binding(&Environment::default()),
+            Err(Error::TalkBindingNotSet)
+        ));
+        assert!(matches!(
+            talk_binding(&environment(Path::new("relative"))),
+            Err(Error::TalkBindingRefused)
+        ));
+    }
+
+    /// The owner check needs a file of another user, which only root can make: `/` holds one
+    /// in every container and on every machine, and is not this user's directory.
+    #[test]
+    fn talk_binding_refuses_a_directory_of_another_user() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        assert!(matches!(
+            talk_binding(&environment(Path::new("/"))),
+            Err(Error::TalkBindingRefused)
+        ));
     }
 
     #[test]
@@ -1732,6 +1892,38 @@ mod windows_tests {
         let config = crate::cli::read_config(&path).unwrap();
         assert_eq!(config.audio.input.as_deref(), Some("new"));
         assert_eq!(config.server.as_deref(), Some("http://127.0.0.1:8080"));
+    }
+
+    /// #2767: each form comes back as it is set, and Linux's is refused as a session does.
+    #[test]
+    fn talk_binding_gives_each_windows_form_and_refuses_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let environment = Environment {
+            conch_config_dir: Some(dir.path().as_os_str().to_owned()),
+            ..Environment::default()
+        };
+        let path = dir.path().join(FILE_NAME);
+        assert!(matches!(
+            talk_binding(&environment),
+            Err(Error::TalkBindingNotSet)
+        ));
+        for binding in ["sc:0x29", "sc:0xE0,0x1D", "mouse:4", "mouse:5"] {
+            set_keys(&environment, KeysKey::Talk, binding).unwrap();
+            assert_eq!(talk_binding(&environment).unwrap(), binding);
+        }
+        for refused in [
+            "[keys]\ntalk = 97\n",
+            "[keys]\ntalk = \"KEY_RIGHTCTRL\"\n",
+            "[keys]\ndevice = \"/dev/input/event1\"\ntalk = \"mouse:4\"\n",
+            "[keys\n",
+        ] {
+            fs::write(&path, refused).unwrap();
+            assert!(
+                matches!(talk_binding(&environment), Err(Error::TalkBindingRefused)),
+                "{refused}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), refused);
+        }
     }
 
     #[test]

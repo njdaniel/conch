@@ -272,6 +272,18 @@ func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "leaving a channel needs a signed-in member")
 		return
 	}
+	// The caller's own id for the channel (issue #3736) is compared only for
+	// a member of it: anyone else gets the store's not-found below, which
+	// does not say that a channel they may not see holds the name now.
+	member, err := s.callerIsMember(r, channel.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "channels: check membership to leave failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	if member && !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	err = s.store.LeaveChannel(ctx, channel.ID, caller.ID, s.now())
 	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, channel.ID) {
 		return

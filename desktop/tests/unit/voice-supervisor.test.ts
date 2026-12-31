@@ -280,6 +280,107 @@ describe('the volumes', () => {
   });
 });
 
+// Each person's call quality (issue #2826): one question for each time the page
+// asks, and nothing by itself.
+describe('the call quality', () => {
+  const hello = (v: 'v5' | 'v6') => fixture(`voice-control-${v}/event-hello-v1-to-${v}.json`);
+  const state = fixture('voice-control-v5/event-state-share-audio-off.json');
+  const golden = (name: string) => readFixture<Record<string, unknown>>(`voice-control-v4/${name}.json`);
+  const whole = golden('event-call-quality');
+  const asked = (): Record<string, unknown>[] => stdin().filter((l) => l['kind'] === 'get_call_quality');
+  const refused = () => logs.filter((l) => l.line.includes('get_call_quality'));
+
+  it.each([
+    ['v5', { ...request }, 'conch.voice_control.v5'],
+    ['v6', { ...request }, 'conch.voice_control.v6'],
+    ['v6', { ...request, channel: undefined, call: 'k3Jx9dQ0mT7vB2nYw5LcRg' }, 'conch.voice_control.v4'],
+  ] as const)('of the others is read from a helper of %s, and never the person\'s own', async (version, start, schema) => {
+    s.helper({ session: { hello: hello(version), state, quality: [
+      { ...whole, principal_id: 21, loss_basis_points: 1234, jitter_us: 1500, rtt_us: 20_250 },
+      { ...golden('event-call-quality-no-metrics'), principal_id: 22 },
+      { ...whole, principal_id: 23, loss_basis_points: 0, jitter_us: 0, rtt_us: 0 },
+      { ...whole, principal_id: request.principalId },
+    ] } });
+    const v = supervisor();
+    expect((await v.start(start as unknown as typeof request)).status).toBe('running');
+    // Nothing asks until somebody does.
+    expect(asked()).toEqual([]);
+    const people = [{ principal: 21, lossPercent: 12.3, jitterMs: 1.5, rttMs: 20.25 }, { principal: 22 }, { principal: 23, lossPercent: 0, jitterMs: 0, rttMs: 0 }];
+    expect(await v.callQuality()).toEqual({ ok: true, people });
+    expect(asked()).toMatchObject([{ schema }]);
+    // The next answer is its own, not added to the last one.
+    expect(await v.callQuality()).toEqual({ ok: true, people });
+    expect(asked()).toHaveLength(2);
+    expect(logs.some((l) => /quality|\b2[123]\b/u.test(l.line))).toBe(false);
+  });
+
+  it('asked again while the helper answers is the same question', async () => {
+    s.helper({ session: { hello: hello('v6'), state, ackDelayMs: 50, quality: [whole] } });
+    const v = supervisor();
+    await v.start(request);
+    const answers = await Promise.all([v.callQuality(), v.callQuality(), v.callQuality()]);
+    expect(new Set(answers).size).toBe(1);
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('a helper that does not know the question is asked once, and the session goes on', async () => {
+    s.helper({ session: { hello: hello('v6'), state, refuse: 'get_call_quality', refuseWith: 'unknown_kind' } });
+    const v = supervisor();
+    await v.start(request);
+    expect(await v.callQuality()).toEqual({ ok: false, error: 'unsupported' });
+    expect(await v.callQuality()).toEqual({ ok: false, error: 'unsupported' });
+    expect(asked()).toHaveLength(1);
+    expect(refused()).toHaveLength(1);
+    expect(await v.setMute(true)).toEqual({ ok: true });
+    expect(v.state.status).toBe('running');
+    // The next helper may know it.
+    await v.stop();
+    s.helper({ session: { hello: hello('v6'), state, quality: [whole] } });
+    await v.start(request);
+    expect(await v.callQuality()).toMatchObject({ ok: true });
+  });
+
+  it('a helper that cannot say now is asked again, without a line for each time', async () => {
+    s.helper({ session: { hello: hello('v6'), state, refuse: 'get_call_quality', refuseWith: 'stopping' } });
+    const v = supervisor();
+    await v.start(request);
+    for (let i = 0; i < 3; i++) expect(await v.callQuality()).toEqual({ ok: false, error: 'stopping' });
+    expect(asked()).toHaveLength(3);
+    expect(refused()).toEqual([]);
+  });
+
+  it('a helper older than v4 is told nothing', async () => {
+    s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6 });
+    const v = supervisor();
+    expect((await v.start(request)).status).toBe('running');
+    expect(await v.callQuality()).toEqual({ ok: false, error: 'unsupported' });
+    expect(asked()).toEqual([]);
+  });
+
+  it('is not asked with no session', async () => {
+    s.helper({ session: { hello: hello('v6'), state, quality: [whole] } });
+    const v = supervisor();
+    expect(await v.callQuality()).toEqual({ ok: false, error: 'not-running' });
+    await v.start(request);
+    await v.stop();
+    expect(await v.callQuality()).toEqual({ ok: false, error: 'not-running' });
+    expect(asked()).toEqual([]);
+  });
+
+  it.each([
+    ['nobody', { principal_id: 0 }],
+    ['a loss past the whole', { loss_basis_points: 10_001 }],
+    ['a negative jitter', { jitter_us: -1 }],
+    ['words for a round trip', { rtt_us: 'soon' }],
+  ])('a line with %s loses the helper, as any line that breaks the protocol', async (_what, bad) => {
+    s.helper({ session: { hello: hello('v6'), state, quality: [{ ...whole, ...bad }] } });
+    const v = supervisor();
+    await v.start(request);
+    expect(await v.callQuality()).toMatchObject({ ok: false });
+    expect(v.state).toMatchObject({ status: 'lost', reason: 'malformed' });
+  });
+});
+
 describe('the spawn', () => {
   it('the environment is exactly the allowlist, and the token is never in argv', async () => {
     s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6 });

@@ -24,16 +24,11 @@ import (
 // rather than dropped. The response tolerates unknown fields, as a client of a
 // newer server must.
 
-// VoiceCompanionChannelIDParam is an optional positive channel id precondition
-// on companion POST/DELETE and audio PUT/DELETE. After resolving the path's
-// name and checking access, conchd refuses a different id before any effect.
-// Absent preserves legacy behavior; malformed or repeated values are 400
-// invalid_request. Servers returning a grant's channel_id honor this parameter.
-const VoiceCompanionChannelIDParam = "channel_id"
-
-// ErrorCodeChannelMismatch (409) means the path resolved to another channel
-// than the precondition. Clients may follow the held id to its current name.
-const ErrorCodeChannelMismatch = "channel_mismatch"
+// VoiceCompanionChannelIDParam is ChannelIDParam on companion POST/DELETE and
+// audio PUT/DELETE. After resolving the path's name and checking access, conchd
+// refuses a different id before any effect. Servers returning a grant's
+// channel_id honor this parameter.
+const VoiceCompanionChannelIDParam = ChannelIDParam
 
 // ErrorCodeVoiceCompanionBusy: the caller already has a companion in this room
 // (HTTP 409). A room has one companion per person at a time, and a second

@@ -108,19 +108,20 @@ pub use control_v3::{
     parse_command_v3, parse_event_v3,
 };
 pub use control_v4::{
-    CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, carried_event_v4, parse_command_v4,
-    state_line_v4, valid_call_id,
+    CallQualityV4, CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4,
+    VOICE_CONTROL_V4_MAX_LOSS_BASIS_POINTS, call_quality_line_v4, carried_event_v4,
+    parse_command_v4, state_line_v4, valid_call_id,
 };
 pub use control_v5::{
     CommandV5, SetShareAudioV5, ShareAudioSelectionV5, ShareAudioTarget,
     VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES, VOICE_CONTROL_MAX_SHARE_AUDIO_APPS,
     VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES, VOICE_CONTROL_SCHEMA_V5,
-    VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
-    valid_share_audio_label,
+    VoiceControlShareAudioSelectionV5, call_quality_line_v5, carried_event_v5, parse_command_v5,
+    state_line_v5, valid_share_audio_label,
 };
 pub use control_v6::{
     CommandV6, SetVolumesV6, VOICE_CONTROL_MAX_VOLUMES_PER_LINE, VOICE_CONTROL_SCHEMA_V6, VolumeV6,
-    carried_event_v6, parse_command_v6, state_line_v6,
+    call_quality_line_v6, carried_event_v6, parse_command_v6, state_line_v6,
 };
 pub use error::{Error, Refusal, code};
 pub use login::{TOKEN_ENV, credentials_path, default_config_dir, resolve_token, stored_servers};

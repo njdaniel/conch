@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formattingControls } from './Composer';
 import { ariaShortcut, KeyboardShortcuts, matchesShortcut, messageShortcuts, navigationShortcuts, shortcutLabel, type Shortcut } from './KeyboardShortcuts';
+import { yourTalkKey } from './voice/native/words';
 
 afterEach(() => {
   cleanup();
@@ -78,6 +79,10 @@ describe('the sheet', () => {
     expect(sheet('Linux x86_64').rows('Voice')).toEqual([['Hold to talk', 'not set']]);
     cleanup();
     expect(sheet('Linux x86_64', { talkKey: 'Mouse 4' }).rows('Voice')).toEqual([['Hold to talk', 'Mouse 4']]);
+    cleanup();
+    const unnamed = sheet('Linux x86_64', { talkKey: yourTalkKey });
+    expect(unnamed.rows('Voice')).toEqual([['Hold to talk', 'your talk key']]);
+    expect(within(unnamed.dialog).getByText('your talk key').tagName).toBe('DD');
   });
 
   it('lists the server rail keys in the desktop app', () => {

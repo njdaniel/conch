@@ -231,8 +231,7 @@ func (s *Server) ingestCompatHook(w http.ResponseWriter, r *http.Request, hook s
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	r.SetPathValue("channel", channel.Name)
-	stored, ok := s.storeAndBroadcastMessage(w, r, post.AuthorID, post.Body, nil, store.PostingWebhook)
+	stored, ok := s.storeAndBroadcastMessage(w, hookPostRequest(r, channel.Name), post.AuthorID, post.Body, nil, store.PostingWebhook)
 	if !ok {
 		return
 	}

@@ -640,6 +640,21 @@ const ws = new WebSocket(`wss://conch.example/v2/ws?channel=ops&ticket=${ticket}
 - A credential may hold at most 8 unspent tickets; the next request is `429 too_many_tickets`. Tickets live in memory, so a restart forgets them. With `--auth off` there is no credential to bind one to and the route answers `400 tickets_require_auth`.
 - A ticket is a secret for its 30 seconds. `conchd` does not log request URLs, and a ticket is never logged or audited. A reverse proxy in front of it may log the URL: that is tolerable for a value that is dead after one use, and is exactly why the bearer must not be there.
 
+#### When a name may have moved: `channel_id`
+
+Routes and sockets take a channel by its name, and a name can move: rename `ops` to `ops-old`, make a new `ops`, and a client that has not heard of it yet writes in the wrong channel. A client that knows the channel's id (it is in `GET /v1/channels`) can send it with the name, as `?channel_id=<id>`:
+
+```sh
+curl -s -X POST "http://127.0.0.1:8080/v2/channels/ops/messages?channel_id=7" -H "Authorization: Bearer $CONCH_TOKEN" -d '{"body":"hello"}'
+# {"code":"channel_mismatch","message":"the channel name now resolves to another channel"}
+```
+
+- When the name is another channel's now, the answer is `409 channel_mismatch` and nothing is done: read the channel list, find the id, and use its name. Someone who may not see that other channel gets `404 channel_not_found`, as for any name that is not theirs. An agent whose manifest does not allow the write gets `403 forbidden` as before, and the refusal is audited.
+- It is optional. Without it the name alone decides. A value that is not one positive integer is `400 invalid_request`, and so is a query that cannot be read and has `channel_id` in it.
+- It is always in the query, also for a request with a body. A `conchd` older than this ignores it and answers by the name.
+- It works for reading, searching, posting, editing and removing messages, for files, reactions, read marks, sessions and runs, for the member, author, ban and net lists, for member changes, bans and leaving, and for `/v2/ws` and `/v1/events/ws`. A socket is refused before it opens; a browser cannot read why, so read the list when a socket with a fresh ticket does not open. Joining a channel does not read it, because the answer would tell a non-member who holds the name.
+- The browser and the desktop app send it. The CLI, the TUI, MCP tools, bots and webhooks go by the name on purpose: there the name is what a person or a script wrote down, and the channel that has it now is the one they mean. A webhook posts to the channel it is bound to, whatever `channel_id` its address has.
+
 ### Optional: the reference adapter (`conch-adapter`)
 
 `conch-adapter` is Conch's reference runtime adapter, a generic subprocess
