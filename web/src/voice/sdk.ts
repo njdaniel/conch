@@ -233,7 +233,10 @@ export async function connectPrivateCall(
   room.on(RoomEvent.TrackSubscribed, (track) => {
     if (track.kind !== Track.Kind.Audio || track.source !== Track.Source.Microphone || lifetime.signal.aborted) return;
     remote.add(track);
-    track.attach();
+    // livekit-client may hand back the element of an earlier voice, with the
+    // volume channel voice last set on it (issue #3821). A private call has no
+    // volume of its own: the other person is always played in full.
+    track.attach().volume = 1;
   });
   room.on(RoomEvent.TrackUnsubscribed, detach);
   const close = (roomDisconnected: boolean) => {
