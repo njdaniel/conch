@@ -55,6 +55,15 @@ class FakeSocket {
   get path() {
     return new URL(this.url).pathname;
   }
+  // refuse is a socket the server did not open: a browser says only 1006.
+  refuse() {
+    act(() => {
+      this.onclose?.({ code: 1006, reason: '' });
+    });
+  }
+  get meant() {
+    return new URL(this.url).searchParams.get('channel_id');
+  }
   get channel() {
     return new URL(this.url).searchParams.get('channel');
   }
@@ -73,6 +82,12 @@ interface Server {
   rename: (id: number, body: { name: string; from: string }) => Promise<Response>;
   // A post answers this, when set, instead of the message.
   postAnswer: (() => Promise<Response>) | null;
+  // What POST /v1/channels answers.
+  created: Channel | null;
+  // A conchd older than channel_id (issue #3736) does not read it.
+  readsChannelId: boolean;
+  // A channel that the list has and no route by name answers for.
+  unreadable: number | null;
   nextId: number;
 }
 
@@ -102,6 +117,9 @@ function install(me: Who = operator) {
     calls: [],
     rename: applyRename,
     postAnswer: null,
+    created: null,
+    readsChannelId: true,
+    unreadable: null,
     nextId: 10,
   };
   FakeSocket.all = [];
@@ -116,6 +134,7 @@ function install(me: Who = operator) {
       server.calls.push({ method, path: `${path}${url.search}`, body });
       if (new Headers(init?.headers).get('Authorization') !== `Bearer ${secret}`) return Promise.resolve(json({}, 401));
       if (path === '/v1/whoami') return Promise.resolve(json(server.me));
+      if (path === '/v1/channels' && method === 'POST') return Promise.resolve(json({ channel: server.created }, 201));
       if (path === '/v1/channels') return Promise.resolve(json({ channels: server.channels.map((c) => ({ ...c })) }));
       if (path === '/v1/ws-tickets') return Promise.resolve(json({ ticket: ticketValue, expires_at: at }, 201));
       if (path === '/v1/read-state') return Promise.resolve(json({ read_state: [] }));
@@ -146,7 +165,11 @@ function install(me: Who = operator) {
       const m = /^\/v[12]\/channels\/([^/]+)\/(members|nets|messages|read-state)$/.exec(path);
       if (m?.[1] !== undefined) {
         const channel = byName(decodeURIComponent(m[1]));
-        if (channel === undefined) return notFound();
+        if (channel === undefined || channel.id === server.unreadable) return notFound();
+        const meant = url.searchParams.get('channel_id');
+        if (server.readsChannelId && meant !== null && meant !== String(channel.id)) {
+          return Promise.resolve(json({ code: 'channel_mismatch', message: 'the channel name now resolves to another channel' }, 409));
+        }
         switch (m[2]) {
           case 'members':
             return Promise.resolve(json({ members: [{ principal_id: server.me.id, created_at: at, name: server.me.name, kind: 'human', manages: channel.manages }] }));
@@ -395,7 +418,7 @@ describe('an operator renames the open channel', () => {
     await within(screen.getByRole('log', { name: 'Messages' })).findByText('three');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => {
-      expect(server.calls.filter((c) => c.method === 'POST' && c.path.includes('/messages')).map((c) => c.path)).toEqual(['/v2/channels/lounge/messages']);
+      expect(server.calls.filter((c) => c.method === 'POST' && c.path.includes('/messages')).map((c) => c.path)).toEqual(['/v2/channels/lounge/messages?channel_id=7']);
     });
     // Nothing after the rename names the old name.
     const after = server.calls.slice(server.calls.indexOf(renames()[0] as Call));
@@ -556,8 +579,8 @@ describe('a rename made elsewhere', () => {
     await within(log).findByText('hello');
     await waitFor(() => {
       expect(server.calls.filter((c) => c.method === 'POST' && c.path.includes('/messages')).map((c) => c.path)).toEqual([
-        '/v2/channels/general/messages',
-        '/v2/channels/lounge/messages',
+        '/v2/channels/general/messages?channel_id=7',
+        '/v2/channels/lounge/messages?channel_id=7',
       ]);
     });
   });
@@ -590,5 +613,223 @@ describe('a reload after a rename', () => {
     await waitFor(() => {
       expect(window.location.hash).toBe('#/c/lounge');
     });
+  });
+});
+
+describe('a rename whose old name another channel took (issue #3736)', () => {
+  // #general is now #lounge, and a new channel is called #general.
+  const take = () => {
+    (server.channels[0] as Channel).name = 'lounge';
+    server.channels.push({ id: 9, name: 'general', created_at: at });
+  };
+  const posts = () => server.calls.filter((c) => c.method === 'POST' && c.path.includes('/messages')).map((c) => c.path);
+  const lists = () => server.calls.filter((c) => c.path === '/v1/channels').length;
+  const say = (channel: string, text: string) => {
+    fireEvent.change(screen.getByLabelText(`Message #${channel}`), { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  };
+  const log = () => within(screen.getByRole('log', { name: 'Messages' }));
+
+  it('refuses the message, keeps its text, shows the new name, and sends it there only at the next press', async () => {
+    await open();
+    take();
+    say('general', 'for the first');
+    await screen.findByText("This channel's name changed. Your message was not sent; press Retry to send it.");
+    await movedTo('lounge', 'general');
+    expect(log().getByText('for the first')).toBeDefined();
+    // It stays there: nothing is sent by the page itself.
+    await act(() => new Promise((r) => setTimeout(r, 1200)));
+    expect(posts()).toEqual(['/v2/channels/general/messages?channel_id=7']);
+    fireEvent.click(log().getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(posts()).toEqual(['/v2/channels/general/messages?channel_id=7', '/v2/channels/lounge/messages?channel_id=7']);
+    });
+    await waitFor(() => {
+      expect(log().queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+    expect(log().getByText('for the first')).toBeDefined();
+  });
+
+  it('says so for an answer that comes after the page learned the new name, and the press sends it once', async () => {
+    const { events } = await open();
+    let answer: () => void = () => undefined;
+    server.postAnswer = () => new Promise((resolve) => {
+      answer = () => { resolve(json({ code: 'channel_mismatch', message: 'x' }, 409)); };
+    });
+    say('general', 'for the first');
+    await waitFor(() => { expect(posts()).toHaveLength(1); });
+    // The server has refused it; the answer is still on its way.
+    take();
+    events.send({ schema: 'conch.channel.v1', channel_id: 7, name: 'lounge', created_at: at });
+    await movedTo('lounge', 'general');
+    answer();
+    server.postAnswer = null;
+    fireEvent.click(await log().findByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(posts()).toEqual(['/v2/channels/general/messages?channel_id=7', '/v2/channels/lounge/messages?channel_id=7']);
+    });
+  });
+
+  it.each(['the message socket', 'the events socket', 'both sockets'])('%s refused: reads the list and opens them by the new name', async (which) => {
+    window.location.hash = '#/c/general';
+    render(<App origin={origin} />);
+    await screen.findByRole('log', { name: 'Messages' });
+    await waitFor(() => {
+      expect(chatSockets()).toHaveLength(1);
+      expect(eventSockets()).toHaveLength(1);
+    });
+    const [chat, events] = [chatSockets()[0] as FakeSocket, eventSockets()[0] as FakeSocket];
+    expect([chat.meant, events.meant]).toEqual(['7', '7']);
+    if (which === 'the events socket') chat.open();
+    if (which === 'the message socket') events.open();
+    take();
+    const before = lists();
+    if (which !== 'the events socket') chat.refuse();
+    if (which !== 'the message socket') events.refuse();
+    await movedTo('lounge', 'general');
+    // Calls that find out together share one read.
+    expect(lists()).toBe(before + 1);
+    if (which !== 'the events socket') {
+      await waitFor(() => { expect(chatSockets()).toHaveLength(2); }, { timeout: 3000 });
+      expect([chatSockets()[1]?.channel, chatSockets()[1]?.meant]).toEqual(['lounge', '7']);
+    }
+    if (which !== 'the message socket') {
+      await waitFor(() => { expect(eventSockets()).toHaveLength(2); }, { timeout: 3000 });
+      expect([eventSockets()[1]?.channel, eventSockets()[1]?.meant]).toEqual(['lounge', '7']);
+    }
+  });
+
+  it('a history read that finds the name taken reads the list, then the right channel, by itself', async () => {
+    await open();
+    fireEvent.click(within(nav()).getByRole('button', { name: 'ops' }));
+    await screen.findByLabelText('Message #ops');
+    take();
+    fireEvent.click(within(nav()).getByRole('button', { name: 'general' }));
+    await movedTo('lounge', 'general');
+    await waitFor(() => {
+      expect(historyReads().at(-1)?.path).toBe('/v2/channels/lounge/messages?order=desc&limit=100&channel_id=7');
+    }, { timeout: 3000 });
+    expect(await log().findByText('two')).toBeDefined();
+    expect(chatSockets().at(-1)?.channel).toBe('lounge');
+  });
+
+  it('a history that stays refused is said to have failed, after a few tries', async () => {
+    await open();
+    fireEvent.click(within(nav()).getByRole('button', { name: 'ops' }));
+    await screen.findByLabelText('Message #ops');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // The list still shows it under a name that answers for no channel.
+      server.unreadable = 7;
+      const before = historyReads().length;
+      fireEvent.click(within(nav()).getByRole('button', { name: 'general' }));
+      for (const wait of [0, 1000, 2000, 4000, 15000, 15000]) await act(() => vi.advanceTimersByTimeAsync(wait));
+      expect(historyReads()).toHaveLength(before + 4);
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a server that does not know the id answers by the name, as before', async () => {
+    server.readsChannelId = false;
+    await open();
+    say('general', 'hello');
+    await log().findByText('hello');
+    expect(posts()).toEqual(['/v2/channels/general/messages?channel_id=7']);
+    await waitFor(() => { expect(log().queryByRole('button', { name: 'Retry' })).toBeNull(); });
+  });
+});
+
+// What the page keeps by name (the open channel, its draft, its messages) stays
+// with its channel when channels of the page pass their names on (issue #3736),
+// by the mechanism of #3723: all the renamed channels move at once.
+describe('channels of the page that pass their names on (issue #3736)', () => {
+  const make = (names: Readonly<Record<number, string>>): Channel[] =>
+    Object.entries(names).map(([id, name]) => ({ id: Number(id), name, created_at: at }));
+  const box = (name: string) => screen.getByLabelText<HTMLTextAreaElement>(`Message #${name}`);
+  const go = async (name: string) => {
+    fireEvent.click(within(nav()).getByRole('button', { name }));
+    await screen.findByLabelText(`Message #${name}`);
+  };
+  const said = (id: number) => `for channel ${String(id)}`;
+
+  // openWith signs in with these channels, writes a draft in each, and leaves
+  // the one with this id open, its sockets too.
+  async function openWith(before: Readonly<Record<number, string>>, id: number) {
+    server.channels = make(before);
+    window.location.hash = `#/c/${before[id] ?? ''}`;
+    render(<App origin={origin} />);
+    await screen.findByRole('log', { name: 'Messages' });
+    for (const channel of [...server.channels].sort((a) => (a.id === id ? 1 : -1))) {
+      await go(channel.name);
+      fireEvent.change(box(channel.name), { target: { value: said(channel.id) } });
+    }
+    await waitFor(() => {
+      expect([chatSockets().at(-1)?.meant, eventSockets().at(-1)?.meant]).toEqual([String(id), String(id)]);
+    });
+    (chatSockets().at(-1) as FakeSocket).open();
+    (eventSockets().at(-1) as FakeSocket).open();
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+  }
+
+  const events = () => eventSockets().at(-1) as FakeSocket;
+  const frame = (channel: Channel) => {
+    events().send({ schema: 'conch.channel.v1', channel_id: channel.id, name: channel.name, created_at: at });
+  };
+  // How the page hears: the list read again, which has every new name at once,
+  // or a frame for each renamed channel, whichever comes first.
+  const told: Readonly<Record<string, (renamed: Channel[]) => void>> = {
+    'one list': () => { events().send({ schema: 'conch.channels_changed.v1' }); },
+    'frames in order': (renamed) => { renamed.forEach(frame); },
+    'frames in the other order': (renamed) => { [...renamed].reverse().forEach(frame); },
+  };
+
+  const cases: readonly { what: string; before: Record<number, string>; after: Record<number, string>; open: number }[] = [
+    { what: 'the open one takes a name', before: { 6: 'side', 7: 'general' }, after: { 6: 'general', 7: 'lounge' }, open: 6 },
+    { what: 'the open one gives its name away', before: { 6: 'side', 7: 'general' }, after: { 6: 'general', 7: 'lounge' }, open: 7 },
+    { what: 'a swap', before: { 6: 'side', 7: 'general' }, after: { 6: 'general', 7: 'side' }, open: 6 },
+    { what: 'a chain of three', before: { 6: 'side', 7: 'general', 8: 'ops' }, after: { 6: 'lounge', 7: 'side', 8: 'general' }, open: 8 },
+    { what: 'three in a ring', before: { 6: 'side', 7: 'general', 8: 'ops' }, after: { 6: 'ops', 7: 'side', 8: 'general' }, open: 7 },
+    { what: 'a name goes to a channel that was not in the list', before: { 6: 'side', 7: 'general' }, after: { 6: 'side', 7: 'lounge', 9: 'general' }, open: 7 },
+    { what: 'a name goes on from a channel that is gone', before: { 6: 'side', 7: 'general' }, after: { 6: 'general' }, open: 6 },
+  ];
+  it.each(cases.flatMap((c) => Object.keys(told).map((how) => ({ ...c, how }))))('$what, by $how: each keeps what was written in it, and the open one is sent to itself', async ({ before, after, open: id, how }) => {
+    await openWith(before, id);
+    server.channels = make(after);
+    told[how]?.(server.channels.filter((c) => c.id in before && before[c.id] !== c.name));
+    const mine = after[id] ?? '';
+    await waitFor(() => {
+      expect(within(nav()).getByRole('button', { name: mine }).getAttribute('aria-current')).toBe('true');
+      expect(box(mine).value).toBe(said(id));
+      expect(window.location.hash).toBe(`#/c/${mine}`);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(server.calls.filter((c) => c.method === 'POST' && c.path.includes('/messages')).map((c) => [c.path, c.body])).toEqual([
+        [`/v2/channels/${mine}/messages?channel_id=${String(id)}`, { body: said(id) }],
+      ]);
+    });
+    for (const channel of server.channels.filter((c) => c.id !== id && within(nav()).queryByRole('button', { name: c.name }) !== null)) {
+      await go(channel.name);
+      expect(box(channel.name).value).toBe(channel.id in before ? said(channel.id) : '');
+    }
+  });
+
+  it('a channel the person makes, under a name that one of theirs still has here, starts empty', async () => {
+    await openWith({ 6: 'side', 7: 'general' }, 7);
+    server.channels = make({ 6: 'side', 7: 'lounge', 9: 'general' });
+    server.created = { id: 9, name: 'general', created_at: at };
+    fireEvent.click(within(nav()).getByRole('button', { name: 'New channel' }));
+    const form = screen.getByRole('form', { name: 'New channel' });
+    fireEvent.change(within(form).getByLabelText('Channel name'), { target: { value: 'general' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Create channel' }));
+    await within(nav()).findByRole('button', { name: 'lounge' });
+    await waitFor(() => {
+      expect(within(nav()).getByRole('button', { name: 'general' }).getAttribute('aria-current')).toBe('true');
+    });
+    expect(box('general').value).toBe('');
+    await go('lounge');
+    expect(box('lounge').value).toBe(said(7));
   });
 });

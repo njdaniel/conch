@@ -267,6 +267,9 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 	if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var bot *botStream
 	if botCaller {
 		var ok bool

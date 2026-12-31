@@ -7,6 +7,7 @@
 // directory changed), so no name or picture outlives the answer that gave it.
 import { useEffect, useMemo, useState } from 'react';
 import * as api from './api';
+import { channelRef } from './channelTarget';
 import type { Person } from './useLiveChannel';
 
 interface Held {
@@ -25,6 +26,7 @@ export function useAuthorNames(
   authorIds: readonly number[],
   people: ReadonlyMap<number, Person>,
   onUnauthorized?: () => void,
+  channelId?: number,
 ): ReadonlyMap<number, Person> {
   const [held, setHeld] = useState<Held | null>(null);
   const fresh = held !== null && held.channel === channel && held.against === people ? held : null;
@@ -35,7 +37,7 @@ export function useAuthorNames(
     if (key === '') return;
     const ids = key.split(',').map(Number);
     let live = true;
-    void api.channelAuthors(channel, ids).then((result) => {
+    void api.channelAuthors(channelRef(channel, channelId), ids).then((result) => {
       if (!live) return;
       if (!result.ok) {
         if (result.failure === 'unauthorized') onUnauthorized?.();
@@ -54,7 +56,7 @@ export function useAuthorNames(
       live = false;
     };
     // onUnauthorized is a callback of the page, not a reason to ask again.
-  }, [channel, people, key]);
+  }, [channel, channelId, people, key]);
   return useMemo(() => {
     if (current === null || current.size === 0) return people;
     const all = new Map(current);

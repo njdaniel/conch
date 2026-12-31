@@ -489,6 +489,10 @@ type Server struct {
 	// write transaction, so a test can remove the caller's permission or
 	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
 	beforeAuthorityWrite func()
+	// beforeMessageInsert is the same seam for a channel-wide post: it runs
+	// after the channel was resolved and checked and before the insert, so a
+	// test can rename the channel in that gap (issue #3736). Nil in conchd.
+	beforeMessageInsert func()
 	// gzWorkers is the static-file compression pool (static.go): the host's
 	// when Config.Host shares one, otherwise this Server's own.
 	gzWorkers chan struct{}

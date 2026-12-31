@@ -116,7 +116,7 @@ describe('Leave channel in the row menu', () => {
       expect(left).toEqual(['general']);
     });
     expect(leave).toHaveBeenCalledTimes(1);
-    expect(leave).toHaveBeenCalledWith('general');
+    expect(leave).toHaveBeenCalledWith({ name: 'general', id: 1 });
     expect(screen.queryByRole('group', { name: 'Leave general?' })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'secret' }));
   });
@@ -146,7 +146,7 @@ describe('Leave channel in the row menu', () => {
       expect(left).toEqual(['secret']);
     });
     expect(leave).toHaveBeenCalledTimes(1);
-    expect(leave).toHaveBeenCalledWith('secret');
+    expect(leave).toHaveBeenCalledWith({ name: 'secret', id: 2 });
   });
 
   it('shows the last-member refusal in the page’s own words, stays in the channel and returns focus to the ⋯', async () => {
@@ -188,7 +188,7 @@ describe('Leave channel in the row menu', () => {
     fireEvent.click(yes);
     fireEvent.click(yes);
     expect(leave).toHaveBeenCalledTimes(1);
-    expect(leave).toHaveBeenCalledWith('secret');
+    expect(leave).toHaveBeenCalledWith({ name: 'secret', id: 2 });
   });
 
   it('sets no state when a refusal arrives after the row unmounts', async () => {

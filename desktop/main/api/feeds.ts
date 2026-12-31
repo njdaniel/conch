@@ -93,6 +93,9 @@ const PARAMETERS: Readonly<Record<FeedKind, readonly string[]>> = {
   person: [],
 };
 
+// The feeds that may also give the id of the channel they mean (issue #3736).
+const WITH_CHANNEL_ID: readonly FeedKind[] = ['messages', 'events'];
+
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,21 +109,25 @@ function isFeedKind(value: unknown): value is FeedKind {
 // parseFeedRequest gives the subscription the renderer asked for, or null
 // when it is not exactly one: a known kind with exactly its parameters, a
 // channel name of 1 to 256 characters with no control character, a cursor
-// that is a whole number, a session that is a positive one.
+// that is a whole number, a session that is a positive one. The messages and
+// events feeds may add the channel's id, a positive number.
 export function parseFeedRequest(value: unknown): FeedRequest | null {
   if (!isRecord(value)) return null;
-  const { kind, channel, session, after, schema } = value;
+  const { kind, channel, channelId, session, after, schema } = value;
   if (!isFeedKind(kind)) return null;
   const v3 = kind === 'voice' && schema === voicePresenceV3Schema;
   const wanted = v3 ? ['channel', 'schema'] : PARAMETERS[kind];
-  const keys = Object.keys(value).filter((key) => key !== 'kind');
+  const byId = channelId !== undefined && WITH_CHANNEL_ID.includes(kind);
+  const keys = Object.keys(value).filter((key) => key !== 'kind' && !(byId && key === 'channelId'));
   if (keys.length !== wanted.length || !keys.every((key) => wanted.includes(key))) return null;
   if (wanted.includes('channel') && (typeof channel !== 'string' || channel.length === 0 || channel.length > 256 || CONTROL.test(channel))) return null;
   if (wanted.includes('after') && (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0)) return null;
   if (wanted.includes('session') && (typeof session !== 'number' || !Number.isSafeInteger(session) || session <= 0)) return null;
+  if (byId && (typeof channelId !== 'number' || !Number.isSafeInteger(channelId) || channelId <= 0)) return null;
   return {
     kind,
     ...(typeof channel === 'string' ? { channel } : {}),
+    ...(typeof channelId === 'number' ? { channelId } : {}),
     ...(typeof session === 'number' ? { session } : {}),
     ...(typeof after === 'number' ? { after } : {}),
     ...(v3 ? { schema: voicePresenceV3Schema } : {}),
@@ -135,6 +142,7 @@ export function feedUrl(origin: string, request: FeedRequest): string {
   const base = origin.replace(/^http/u, 'ws');
   const query = new URLSearchParams();
   if (request.channel !== undefined) query.set('channel', request.channel);
+  if (request.channelId !== undefined) query.set('channel_id', String(request.channelId));
   if (request.kind === 'messages') {
     query.set('after', String(request.after ?? 0));
     query.set('heartbeat', '1');

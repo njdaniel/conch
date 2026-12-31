@@ -1,5 +1,6 @@
 import { announcementLine, channelAnnouncementOnly } from './announcement';
 import { archivedLine, channelArchived } from './archived';
+import { channelMismatch, channelMovedLine } from './channelTarget';
 // formatSize writes a byte count the way a file chip shows it: "812 B",
 // "3.4 KB", "10 MB". Decimal units, as the server's limit is stated in bytes.
 export function formatSize(bytes: number): string {
@@ -22,6 +23,7 @@ export function formatSize(bytes: number): string {
 export function uploadRefusalLine(filename: string, code: string | undefined, reason: string): string {
   if (code === channelAnnouncementOnly) return announcementLine;
   if (code === channelArchived) return archivedLine;
+  if (code === channelMismatch) return `${channelMovedLine} The file was not sent.`;
   if (code !== 'file_too_large') return reason;
   const limit = /(\d+)\s*bytes/.exec(reason)?.[1];
   return limit === undefined

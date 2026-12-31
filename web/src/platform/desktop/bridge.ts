@@ -312,12 +312,15 @@ export type SignOutOutcome = 'ended' | 'unconfirmed' | 'unsent';
 //
 // The parameters each kind takes, and no others (main refuses anything else):
 // messages a channel and the cursor after; events a channel and the
-// renderer's session; voice a channel; occupancy none.
+// renderer's session; voice a channel; occupancy none. Messages and events may
+// also give the id of the channel they mean, which conchd checks against the
+// name (issue #3736).
 export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy' | 'person';
 
 export interface FeedRequest {
   readonly kind: FeedKind;
   readonly channel?: string;
+  readonly channelId?: number;
   readonly session?: number;
   readonly after?: number;
   readonly schema?: 'conch.voice_presence.v3';
@@ -339,8 +342,9 @@ export type ChannelName = string;
 // A file to upload: the bytes (base64, the bridge carries data, not binary
 // objects) with the name and media type the page declares. All of it is
 // untrusted data: main caps the size, shapes the type and the name, and sends
-// the operation itself for the named channel or DM conversation.
-export type UploadTarget = { readonly channel: ChannelName } | { readonly conversation: number };
+// the operation itself for the named channel or DM conversation. channelId, the
+// id of the channel meant, is checked by conchd against the name (issue #3736).
+export type UploadTarget = { readonly channel: ChannelName; readonly channelId?: number } | { readonly conversation: number };
 export type UploadRequest = UploadTarget & {
   readonly filename: string;
   readonly mediaType: string;
