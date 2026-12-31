@@ -356,11 +356,15 @@ describe('the settings screen', () => {
     fireEvent.click(save);
     const question = await within(region).findByRole('group', { name: 'Confirm turning temporary voice rooms off' });
     expect(question.textContent).toContain('Turning temporary voice rooms off closes every open room at once and takes everyone in them out of voice. 5 temporary rooms are open.');
-    expect(document.activeElement).toBe(question);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(question);
+    });
     expect(puts(calls, settingsPath)).toEqual([]);
     // Cancel sends nothing and gives focus back.
     fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
-    expect(document.activeElement).toBe(save);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(save);
+    });
     expect(puts(calls, settingsPath)).toEqual([]);
     fireEvent.click(save);
     fireEvent.click(await within(region).findByRole('button', { name: 'Turn off and close every room' }));
