@@ -32,6 +32,12 @@
 //     the operator's), the cap, a camera and a share stopped apart, a
 //     refreshed token, a restart, and LiveKit's behaviours K1 to K8 of
 //     docs/design/webcam-video.md §12, each printed as a finding.
+//   - Within the live half, an agent in voice (issue #3248, agentvoice.go), on
+//     a conchd of its own: the agent of `conchd agent fixture --voice-channel`
+//     talks, hears, sees, publishes a camera and a share, is marked, and loses
+//     the room when its manifest is narrowed. No server lets an agent into
+//     voice yet, so that conchd is built from a copy of the one line that
+//     stops it, and the ordinary conchd is checked to refuse the same agent.
 //   - The camera load test (issue #1284, loadtest.go) runs lk load-test with
 //     two claimed, gated camera publishers and one viewer for ten seconds, then
 //     checks that hiding the run's principals ends both claims.
@@ -56,6 +62,9 @@
 // LiveKit, conchd, real `conch` TUIs on pseudo-terminals and the conch-voice
 // helpers they start themselves, with tones for microphones and a named pipe
 // for the talk key.
+//
+// A fourth runs one scenario of the live half alone: `go run ./e2e/voice
+// agents` is the agent in voice.
 package main
 
 import (
@@ -83,6 +92,8 @@ func main() {
 			os.Exit(loadtestMain(os.Args[2:]))
 		case "managed":
 			os.Exit(realMain(runManaged))
+		case "agents":
+			os.Exit(realMain(runAgents))
 		}
 	}
 	os.Exit(realMain(run))
@@ -166,6 +177,25 @@ func run(ctx context.Context, h *harness) (skipped string, err error) {
 		return "", fmt.Errorf("degraded half: %w", err)
 	}
 
+	return runLive(ctx, h, (*live).run)
+}
+
+// runAgents runs the agent-voice scenario and nothing else.
+func runAgents(ctx context.Context, h *harness) (skipped string, err error) {
+	if err := h.build(); err != nil {
+		return "", fmt.Errorf("build binaries: %w", err)
+	}
+	return runLive(ctx, h, func(l *live, ctx context.Context) error {
+		if err := l.startLiveKit(ctx); err != nil {
+			return err
+		}
+		return l.agentVoice(ctx)
+	})
+}
+
+// runLive runs fn on what the live half needs, or says why this machine
+// cannot. In CI it must.
+func runLive(ctx context.Context, h *harness, fn func(*live, context.Context) error) (skipped string, err error) {
 	h.say("== live half (LiveKit in Docker, headless participant via lk) ==")
 	lv, reason, err := prepareLive(ctx, h)
 	if err != nil {
@@ -177,7 +207,7 @@ func run(ctx context.Context, h *harness) (skipped string, err error) {
 		}
 		return "the live half: " + reason, nil
 	}
-	if err := lv.run(ctx); err != nil {
+	if err := fn(lv, ctx); err != nil {
 		return "", fmt.Errorf("live half: %w", err)
 	}
 	if lv.voiceSkip != "" {
@@ -362,16 +392,22 @@ func prepareLive(ctx context.Context, h *harness) (*live, string, error) {
 	return &live{h: h, lkBin: lkBin, ogg: ogg, voiceBin: voiceBin, voiceSkip: voiceSkip}, "", nil
 }
 
-func (l *live) run(ctx context.Context) error {
-	h := l.h
-	srv, err := h.kit.StartLiveKit(ctx)
+func (l *live) startLiveKit(ctx context.Context) error {
+	srv, err := l.h.kit.StartLiveKit(ctx)
 	if err != nil {
 		return err
 	}
 	l.srv, l.adm = srv, srv.Admin()
-	h.say("ok   LiveKit %s is up on %s (container %s, auto_create off)", lkit.ImageVersion(), srv.APIURL, srv.Name)
+	l.h.say("ok   LiveKit %s is up on %s (container %s, auto_create off)", lkit.ImageVersion(), srv.APIURL, srv.Name)
+	return nil
+}
 
-	d, err := h.startConchd("live", settingsOf(srv))
+func (l *live) run(ctx context.Context) error {
+	h := l.h
+	if err := l.startLiveKit(ctx); err != nil {
+		return err
+	}
+	d, err := h.startConchd("live", settingsOf(l.srv))
 	if err != nil {
 		return err
 	}
@@ -398,6 +434,7 @@ func (l *live) run(ctx context.Context) error {
 		{"camera load test", l.cameraLoadtest},
 		{"companion and viewer", l.companion},
 		{"agent marks (KA1–KA4)", l.agentMarks},
+		{"an agent in voice", l.agentVoice},
 		{"LiveKit down", l.liveKitDown},
 	}
 	for _, s := range steps {
