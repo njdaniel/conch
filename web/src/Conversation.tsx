@@ -10,7 +10,7 @@ import { archivedLine } from './archived';
 import { announcementLine } from './announcement';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
 import { Composer } from './Composer';
-import { ReplyBox } from './ReplyBox';
+import { ReplyBox, replyPausedText, replyWaitsText } from './ReplyBox';
 import { guestName } from './guestName';
 import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
@@ -601,7 +601,12 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   useEffect(() => {
     const reconnect = previousLive.current !== 'open' && live === 'open';
     previousLive.current = live;
-    if (live !== 'open') setFetched((old) => old.length === 0 ? old : []);
+    if (live !== 'open') {
+      // With the replies goes the place to read on from: the next read, also
+      // by Try again, starts at the root.
+      setFetched((old) => old.length === 0 ? old : []);
+      setNextAfter(undefined);
+    }
     if (reconnect) void load(0, false);
   });
   const [fetched, setFetched] = useState<readonly MessageV2[]>([]);
@@ -709,7 +714,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
         }}>
           <p className="hint">Replying to {replyTo.audience === undefined ? `#${channel}` : audienceLabel(replyTo.audience, viewer, nets)}; the audience cannot be changed.</p>
           <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(replyTo, people)}</label>
-          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} onDraft={onDraft} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
+          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} pausedText={live === 'open' ? replyWaitsText : replyPausedText} onDraft={onDraft} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
         </form>
       )}
     </section>

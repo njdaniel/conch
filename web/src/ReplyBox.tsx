@@ -15,14 +15,18 @@ import { matchesShortcut } from './KeyboardShortcuts';
 
 // What the box says while the connection is being made again.
 export const replyPausedText = 'Reconnecting; replies cannot be sent. Your reply is kept.';
+// And once it is made, while the thread is read again or could not be.
+export const replyWaitsText = 'Replies wait until this thread has loaded. Your reply is kept.';
 
-export function ReplyBox({ id, draft, enabled, paused, onDraft, onSend, onEditLast }: {
+export function ReplyBox({ id, draft, enabled, paused, pausedText, onDraft, onSend, onEditLast }: {
   readonly id: string;
   readonly draft: string;
   // Whether the box may be written in.
   readonly enabled: boolean;
   // Whether sending waits for the connection (issue #3811): writing goes on.
   readonly paused: boolean;
+  // What the line under the box says while it waits.
+  readonly pausedText: string;
   readonly onDraft: (text: string) => void;
   // Enter and the button both ask this; the caller says whether it went.
   readonly onSend: () => void;
@@ -85,9 +89,10 @@ export function ReplyBox({ id, draft, enabled, paused, onDraft, onSend, onEditLa
     }
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
+    // A key held down asks once, also when the break ends under it.
+    if (event.repeat && (paused || held.count > 0)) return;
     if (canSend) onSend();
-    // A key held down asks once.
-    else if (complete && !event.repeat) held.hold();
+    else if (complete) held.hold();
   }
 
   return (
@@ -113,7 +118,7 @@ export function ReplyBox({ id, draft, enabled, paused, onDraft, onSend, onEditLa
         </button>
         <button type="submit" disabled={!canSend}>Send reply</button>
       </div>
-      <PausedLine id={pausedId} paused={paused} text={replyPausedText} held={held.count} />
+      <PausedLine id={pausedId} paused={paused} text={pausedText} held={held.count} />
     </>
   );
 }
