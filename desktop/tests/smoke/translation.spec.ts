@@ -8,19 +8,19 @@
 //
 // One app start and one sign-in for all four, in this order: C3 opens the
 // server's breaker, and nothing is translated for a while after it.
-import { chromium, expect, test, type Browser, type Locator, type Page } from '@playwright/test';
+import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 
 import { FakeProvider } from '../../../web/e2e/fake-translation-provider.ts';
 import { startConchd, type Disposable } from './conchd.ts';
-import { fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { fillSecret, launch, livePage } from './launch.ts';
 
 test.describe.configure({ mode: 'serial' });
 
 let provider: FakeProvider;
 let server: Disposable;
-let app: Launched;
-let browser: Browser;
 let page: Page;
+// What was started, to stop in the reverse order, whatever failed after it.
+const stops: (() => Promise<unknown>)[] = [];
 let reader = 0;
 
 const spanish = (n: number) => `Hola amigos número ${String(n)}, ¿cómo están todos hoy?`;
@@ -63,9 +63,13 @@ async function choose(text: string, item: string): Promise<void> {
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   provider = await FakeProvider.start();
+  stops.unshift(() => provider.stop());
   server = await startConchd({ translateUrl: provider.url });
-  app = launch({ debugPort: true });
-  browser = await chromium.connectOverCDP(await app.cdpUrl());
+  stops.unshift(() => server.stop());
+  const app = launch({ debugPort: true });
+  stops.unshift(() => app.stop());
+  const browser = await chromium.connectOverCDP(await app.cdpUrl());
+  stops.unshift(() => browser.close());
   const first = await livePage(browser);
   await first.getByLabel('Server address').fill(server.origin);
   // Continue replaces the window, and can close the page under the click.
@@ -79,10 +83,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await browser.close();
-  await app.stop();
-  await server.stop();
-  await provider.stop();
+  for (const stop of stops) await stop();
 });
 
 test('C1 explicit: the disclosure first, then the translation, Show original and About translation', async () => {

@@ -44,7 +44,11 @@ export function launch(options: LaunchOptions = {}): Launched {
   }
   // Under /tmp where it exists: the data root must have ancestors that others
   // cannot write to (main/instance.ts), and a developer's $TMPDIR may not.
-  const userData = options.userData ?? mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-smoke-'));
+  // On Windows '/tmp' is a directory of the current drive, and the app starts
+  // only with a data root under the user's profile (main/data-root.ts), where
+  // tmpdir() is.
+  const temporary = process.platform !== 'win32' && existsSync('/tmp') ? '/tmp' : tmpdir();
+  const userData = options.userData ?? mkdtempSync(join(temporary, 'conch-desktop-smoke-'));
   // CI runs under xvfb-run. CONCH_SMOKE_HEADLESS=1 is for a machine with no
   // X server to hand: Chromium's headless Ozone platform, no GPU, and no
   // display variable to find a real one by. The sandbox is the same.
@@ -109,7 +113,7 @@ export function launch(options: LaunchOptions = {}): Launched {
       if (m?.[1] !== undefined) return m[1];
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error(`no "DevTools listening on" line within 30 s; output:\n${output()}`);
+    throw new Error(`no "DevTools listening on" line within 30 s, with ${userData}; output:\n${output()}`);
   };
 
   const stop = async (): Promise<void> => {
