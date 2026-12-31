@@ -328,7 +328,9 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
       {found === null ? null : found.messages.length === 0 ? (
         <p className="empty">{`Nothing found for “${found.query}”.`}</p>
       ) : (
-        <ul aria-label="Search results">
+        // A stop of its own: the results scroll, and nothing in them takes the
+        // focus. Another search starts at its newest match.
+        <ul key={found.query} aria-label="Search results" tabIndex={0}>
           {found.messages.map((m) => (
             <li key={m.id}>
               <strong>{m.author_id === viewer ? viewerName : name}</strong> <time dateTime={m.created_at}>{dateTimeOf(m.created_at)}</time>

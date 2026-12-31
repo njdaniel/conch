@@ -16,7 +16,7 @@ import type { NativeVoiceHelper } from '../src/platform/desktop/bridge';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import {
   createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, redeemInviteResponseV1,
-  type DMMessageV1, type ListDMMessagesResponseV1,
+  searchDMMessagesResponseV1, type DMMessageV1, type ListDMMessagesResponseV1, type SearchDMMessagesResponseV1,
 } from '../src/schema/generated';
 import {
   accountPassword, channelButton, chooseMicrophone, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, fakeNativeVoice, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
@@ -5708,6 +5708,103 @@ test('P3781 what takes room in a direct message takes it from the messages, and 
     expect(end.page, 'the page with a notice, px over the window').toBeLessThanOrEqual(1);
     expect(end.below, 'px below the newest messages in view').toBeLessThanOrEqual(1);
   }).toPass({ timeout: 10_000 });
+});
+
+// The search inside a direct message put its results over the messages at
+// their full height: six made the page taller than a 700 px window (issue
+// #3788). In a wide window the results scroll now, as the messages do.
+test('P3788 many results of a search in a direct message scroll in the page, and the keyboard reaches them all', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  const { peer, open, log } = await longDm(page, world, secrets, `p3788-${Date.now().toString(36)}`);
+  // The words searched for say how many matches there are.
+  await page.route(/\/v1\/dms\/\d+\/search\?/, async (route) => {
+    const url = new URL(route.request().url());
+    const words = url.searchParams.get('q') ?? '';
+    if (words === 'fails') return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+    const newest = Number(url.searchParams.get('before') ?? Number(words) + 1) - 1;
+    const messages: DMMessageV1[] = Array.from({ length: Math.min(newest, 50) }, (_, i) => ({
+      schema: 'conch.dm_message.v1', id: newest - i, conversation_id: Number(url.pathname.split('/')[3]), revision: 1,
+      author_id: peer.principal.id, created_at: new Date(Date.UTC(2026, 9, 1, 0, newest - i)).toISOString(),
+      body: `Match ${String(newest - i)} ${'words '.repeat(i % 7 === 3 ? 40 : 3)}`,
+    }));
+    const answer: SearchDMMessagesResponseV1 = { messages, ...(newest > 50 ? { next_before: newest - 49 } : {}) };
+    expect(searchDMMessagesResponseV1(answer), 'the faked results').toEqual([]);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
+  });
+  await open();
+  await page.locator('.dm-search-button').click();
+  const search = page.getByRole('region', { name: 'Search this conversation' });
+  const results = search.getByRole('list', { name: 'Search results' });
+  const rows = results.getByRole('listitem');
+  const find = async (words: string) => {
+    await search.getByRole('searchbox').fill(words);
+    await search.getByRole('button', { name: 'Search', exact: true }).click();
+  };
+  const hidden = (list: Locator) => list.evaluate((el) => el.scrollHeight - el.clientHeight);
+
+  for (const place of clientPlaces) {
+    if (place === "under the desktop app's strip") await drawDesktopStrip(page);
+    for (const [width, height] of dmWindows) {
+      await page.setViewportSize({ width, height });
+      const where = `${String(width)}×${String(height)}, ${place}`;
+      for (const count of [100, 6]) {
+        await find(String(count));
+        await expect(rows).toHaveCount(Math.min(count, 50));
+        await expectDmHolds(page, `${where}, ${String(count)} matches`);
+        await expectUncovered(page, search.getByRole('button', { name: 'Close search' }), `${where}: Close search`);
+        await expectUncovered(page, rows.first(), `${where}: the newest match`);
+        if (count === 100) {
+          expect(await hidden(results), `${where}: the results scroll`).toBeGreaterThan(500);
+          await expectUncovered(page, search.getByRole('button', { name: 'More results' }), `${where}: More results`);
+        }
+      }
+      // What was right before stays: one match is whole, and the messages have
+      // the room it does not need. So have they beside no match and an error.
+      await find('1');
+      await expect(rows).toHaveCount(1);
+      await expectDmHolds(page, `${where}, one match`);
+      expect(await hidden(results), `${where}: one match is whole`).toBeLessThanOrEqual(1);
+      for (const [words, line] of [['0', 'Nothing found for “0”.'], ['fails', 'Search failed. Try again.']] as const) {
+        await find(words);
+        await expect(search.getByText(line)).toBeVisible();
+        await expectDmHolds(page, `${where}, ${line}`);
+      }
+      const gap = (await boxOf(log, 'the messages')).y - await search.evaluate((el) => el.getBoundingClientRect().bottom);
+      expect(Math.abs(gap), `${where}: px between the search and the messages`).toBeLessThanOrEqual(1);
+    }
+  }
+
+  // By keyboard alone, from the box: the list is a stop after Close search and
+  // scrolls to its last row, and More results is the next stop.
+  const inList = (row: Locator) => row.evaluate((el) => {
+    const list = el.parentElement?.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return list !== undefined && box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+  });
+  await find('100');
+  await expect(rows).toHaveCount(50);
+  await search.getByRole('searchbox').press('Enter');
+  await search.getByRole('button', { name: 'Close search' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(results).toBeFocused();
+  await page.keyboard.press('End');
+  await expect.poll(() => inList(rows.last()), { message: 'the last match of the first page is in view' }).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(search.getByRole('button', { name: 'More results' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(rows).toHaveCount(100);
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(rows.last()).toContainText('Match 1 ');
+  await expect.poll(() => inList(rows.last()), { message: 'the last match is in view' }).toBe(true);
+  // Another search starts at its newest match.
+  await find('80');
+  await expect(rows.first()).toContainText('Match 80 ');
+  expect(await results.evaluate((el) => el.scrollTop), 'the new results start at the top').toBe(0);
+  await results.focus();
+  await page.keyboard.press('Escape');
+  await expect(search).toHaveCount(0);
 });
 
 // At 200% text the top bar was wider than these phones: Settings and the voice
