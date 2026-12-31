@@ -1017,6 +1017,31 @@ describe('a private call microphone', () => {
   });
 });
 
+// livekit-client keeps one detached audio element and hands it to the next
+// voice (issue #3821), as channel voice left it: the volume the person set for
+// somebody there is still on it.
+it.each([0, 0.4, 1])('plays a private call in full on an element channel voice left at volume %f', async (left) => {
+  const grant = { ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+  const abort = new AbortController();
+  const reused = document.createElement('audio');
+  // Turned down in a channel, by the channel's own adapter.
+  const channel = newLiveKitRoom();
+  await channel.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', true, events);
+  channel.setVolume(8, left);
+  // As the SDK: attaching unmutes the element, and leaves its volume.
+  const attach = () => { reused.muted = false; return reused; };
+  const voice = (sid: string) => ({ kind: 'audio', source: 'microphone', sid, attach, detach: () => [reused] });
+  state.handlers.get('ts')?.(voice('TR_channel'), { setSubscribed: () => undefined }, { identity: 'p8' });
+  expect(reused.volume).toBe(left);
+  await channel.close();
+
+  await connectPrivateCall(grant, abort.signal, () => undefined);
+  state.handlers.get('ts')?.(voice('TR_call'));
+  expect(reused.volume).toBe(1);
+  expect(reused.muted).toBe(false);
+  abort.abort();
+});
+
 // The room API unmuting a private call's microphone while it should be
 // silent (issue #2869 review): muted again, as channel voice does.
 it('mutes a private call microphone again after a remote unmute, and only while it should be silent', async () => {

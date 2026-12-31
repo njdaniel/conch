@@ -12,9 +12,9 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
 import { makeMemberLink } from './api';
-import { accountPassword, closeAll, expect, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, closeAll, expect, openChannel, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
 import { answered, mustAnswer } from './livekit-admin';
-import { expectClean } from './people';
+import { expectClean, joinVoice, leaveVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 import {
   credentialV1, listPrivateCallsResponseV1, openDMResponseV1, redeemInviteResponseV1,
@@ -143,6 +143,51 @@ test.describe('private calls over real LiveKit', () => {
   };
   const captured = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as { __capture?: string[] }).__capture ?? []);
 
+  // Keeps every element given a stream to play, before the page's own scripts
+  // run: a call's are never put in the document.
+  const recordSounds = () => {
+    const sounds = new Set<HTMLMediaElement>();
+    (window as unknown as { __sounds?: typeof sounds }).__sounds = sounds;
+    const own = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
+    if (own === undefined) throw new Error('no srcObject to follow');
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+      ...own,
+      set(this: HTMLMediaElement, stream: MediaProvider | null) {
+        sounds.add(this);
+        own.set?.call(this, stream);
+      },
+    });
+  };
+  // A voice heard is well over this: the steady test tone starts at about 0.5,
+  // and the browser's noise suppression turns it down to under 0.1 in time.
+  const audible = 0.01;
+  // loudness is the peak of what the page plays aloud over half a second: of
+  // each element playing a live stream unmuted, the sound in the stream times
+  // the element's volume, which acts after the network (0 to 1).
+  const loudness = (page: Page): Promise<number> => page.evaluate(async () => {
+    const w = window as unknown as { __sounds?: Set<HTMLMediaElement>; __meter?: AudioContext };
+    const context = w.__meter ??= new AudioContext();
+    await context.resume();
+    const playing = [...(w.__sounds ?? [])].flatMap((el) => {
+      if (!(el.srcObject instanceof MediaStream) || el.srcObject.getAudioTracks().length === 0 || el.paused || el.muted) return [];
+      const analyser = context.createAnalyser();
+      const source = context.createMediaStreamSource(el.srcObject);
+      source.connect(analyser);
+      return [{ el, analyser, source }];
+    });
+    const samples = new Float32Array(2048);
+    let peak = 0;
+    for (const until = performance.now() + 500; performance.now() < until;) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      for (const { el, analyser } of playing) {
+        analyser.getFloatTimeDomainData(samples);
+        for (const sample of samples) peak = Math.max(peak, Math.abs(sample) * el.volume);
+      }
+    }
+    for (const { source } of playing) source.disconnect();
+    return peak;
+  });
+
   // device is one signed-in browser of human: a context of its own, a password
   // sign-in (so a credential of its own), Cloud unreachable.
   async function device(browser: Browser, human: Human): Promise<Device> {
@@ -151,6 +196,7 @@ test.describe('private calls over real LiveKit', () => {
       await isolate(context);
       const page = await context.newPage();
       await page.addInitScript(recordCapture);
+      await page.addInitScript(recordSounds);
       const watch = await watchPage(page, vw);
       const grants: string[] = [];
       const sessions: string[] = [];
@@ -572,6 +618,46 @@ test.describe('private calls over real LiveKit', () => {
       expect(staleBody).toContain('room does not exist');
       const [last] = await history(alice.token, await conversationOf(alice.token, bob));
       expect(last).toMatchObject({ state: 'ended' });
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  // The voice of a call can play on the element a channel's voice left behind
+  // (issue #3821), which keeps the volume set there.
+  test('somebody turned down to 0 in a channel is heard in full in a call (#3821)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const [alice, bob] = await people('vol', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice);
+    const b = await device(browser, bob);
+    try {
+      const inChannel = (d: Device): Someone => ({ page: d.page, context: d.context, watch: d.watch, member: d.human, channel: vw.channel, close: d.close });
+      await Promise.all([a, b].map(async (d) => {
+        await openChannel(d.page, vw.channel);
+        await joinVoice(inChannel(d), 'Join voice');
+      }));
+      await expect.poll(() => loudness(a.page), { message: 'the channel is heard before', timeout: 15_000 }).toBeGreaterThan(audible);
+      const voice = a.page.getByRole('region', { name: 'Voice', exact: true });
+      await voice.getByRole('button', { name: 'Voice options' }).click();
+      const volume = voice.getByRole('slider', { name: `Volume of ${bob.name}` });
+      await volume.fill('0');
+      await expect.poll(() => loudness(a.page), { message: 'turned down in the channel' }).toBe(0);
+      await Promise.all([a, b].map((d) => leaveVoice(inChannel(d))));
+      await quiet();
+
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      await expect.poll(() => loudness(a.page), { message: 'the call is heard in full', timeout: 10_000 }).toBeGreaterThan(audible);
+      await button(a.page, 'Hang up').click();
+
+      // The channel's volume is as it was left.
+      await Promise.all([a, b].map(async (d) => {
+        await openChannel(d.page, vw.channel);
+        await joinVoice(inChannel(d), 'Join voice');
+      }));
+      await expect.poll(() => loudness(b.page), { message: 'both are in the channel again', timeout: 15_000 }).toBeGreaterThan(audible);
+      expect(await loudness(a.page)).toBe(0);
     } finally {
       await Promise.all([a.close(), b.close()]);
     }
