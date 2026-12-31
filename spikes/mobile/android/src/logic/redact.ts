@@ -14,11 +14,12 @@ const signedToken = /eyJ[\w-]+\.[\w-]+\.[\w-]*/g;
 // keys as well as the shapes in diagnostics.ts so opaque values are hidden.
 const voiceContextKey = /^(?:room(?:name|id|sid)?|(?:remote|local)?participant(?:identity|id|sid)?|identity)$/i;
 
-// Direct messages and calls (#3332): their text, the people in them and their
-// ids, under the names the wire types give them. Nothing logs them; this hides
-// them should an SDK or a later change hand one over as context.
+// Direct messages and calls (#3332): their text, the people in them, their
+// ids and what was searched for (#3335), under the names the wire types give
+// them. Nothing logs them; this hides them should an SDK or a later change
+// hand one over as context.
 const directContextKey =
-  /^(?:body|text|draft|file_?name|peer(?:_?(?:name|id))?|author(?:_?(?:name|id))?|principal_?id|(?:caller|callee)_?id|blocked|conversations?(?:_?id)?|participant_?ids|client_?nonce|messages?)$/i;
+  /^(?:body|text|draft|file_?name|peer(?:_?(?:name|id))?|author(?:_?(?:name|id))?|principal_?id|(?:caller|callee)_?id|blocked|conversations?(?:_?id)?|participant_?ids|client_?nonce|messages?|q|query|words)$/i;
 
 export class Redactor {
   // The values to hide, by the connection that registered them. Each

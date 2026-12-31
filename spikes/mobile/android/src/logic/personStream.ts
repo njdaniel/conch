@@ -64,9 +64,8 @@ export type PersonFrame =
   | { readonly kind: 'message'; readonly message: DMMessageV1 }
   | { readonly kind: 'changed'; readonly changed: DMChangedV1 }
   | { readonly kind: 'call'; readonly frame: PrivateCallFrame }
-  // The person's own block list changed. No server sends it on this stream yet
-  // (only on a channel's events socket): logic/blocks.ts says what the app
-  // does meanwhile.
+  // The person's own block list changed. A server sends it on this stream
+  // since #3710: logic/blocks.ts says what the app does with an older one.
   | { readonly kind: 'blocks_changed' };
 
 const callChecks: Readonly<Record<PrivateCallFrame['schema'], Validator<PrivateCallFrame>>> = {

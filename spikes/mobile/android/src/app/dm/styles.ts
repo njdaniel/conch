@@ -11,6 +11,13 @@ export const dmStyles = StyleSheet.create({
   empty: { marginTop: 16 },
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   message: { paddingVertical: 8 },
+  // The message a search went to.
+  target: { backgroundColor: colours.raised, borderRadius: 6, paddingHorizontal: 8 },
+  // The search, over its conversation.
+  over: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  found: { fontSize: 15, color: colours.text, marginTop: 16, marginBottom: 8 },
+  hit: { minHeight: 56, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colours.border },
+  hitLink: { fontSize: 14, color: colours.accent, marginTop: 4 },
   head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 },
   author: { fontSize: 15, fontWeight: '700', color: colours.text },
   body: { fontSize: 16, color: colours.text, marginTop: 2 },

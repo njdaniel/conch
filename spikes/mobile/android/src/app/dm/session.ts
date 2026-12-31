@@ -56,6 +56,7 @@ import {
   type Picture,
 } from '../../logic/dm';
 import { ContactPreference, hideLine, noHides, type HideState } from '../../logic/dmSettings';
+import { ConversationSearch, hasSearch, noSearch, type SearchState } from '../../logic/dmSearch';
 import { maxDelay, PersonStream, type PersonEvent } from '../../logic/personStream';
 import type { ChannelMemberV1, DMConversationV1, DMMessageV1, DMReadStateV1, DMSnapshotV1 } from '../../logic/schema/generated';
 import type { ApiClient } from '../client';
@@ -77,6 +78,7 @@ export type DmClient = Pick<
   | 'getDm'
   | 'listDmMessages'
   | 'listDmChanges'
+  | 'searchDmMessages'
   | 'postDmMessage'
   | 'editDmMessage'
   | 'removeDmMessage'
@@ -187,6 +189,10 @@ export class DmSession {
   // The line about location data has been up beside a picture that could be
   // sent. Once per sign-in: the app stores nothing to remember it longer.
   private toldLocation = false;
+  // Whether this server can search a conversation (#3335). null: it has not
+  // said yet. Asked once per sign-in.
+  private searchable: boolean | null = null;
+  private probing = false;
   private readonly timers = new Map<string, unknown>();
 
   constructor(options: DmSessionOptions) {
@@ -255,6 +261,8 @@ export class DmSession {
     if (this.picking) this.pictures.cancel();
     this.picking = false;
     this.toldLocation = false;
+    this.searchable = null;
+    this.probing = false;
     const { open } = this;
     this.open = null;
     open?.forget();
@@ -293,6 +301,7 @@ export class DmSession {
     void this.refresh();
     if (this.admitted) this.stream.start();
     this.open?.resume();
+    void this.probeSearch();
     this.contact.resume();
     this.tick();
     this.tickBlocks();
@@ -669,6 +678,10 @@ export class DmSession {
       later: (act) => {
         this.later('conversation', retryAfter, act);
       },
+      loaded: () => void this.probeSearch(),
+      searchMissing: () => {
+        this.setSearchable(false);
+      },
       read: (mark) => {
         this.version++;
         this.setRows(readRow(this.rows, mark));
@@ -686,6 +699,49 @@ export class DmSession {
     this.open = conversation;
     conversation.resume();
     return conversation;
+  }
+
+  // ---- searching it (#3335)
+
+  // canSearch: the server has said that it has the route.
+  get canSearch(): boolean {
+    return this.searchable === true;
+  }
+
+  openSearch(): void {
+    this.open?.search.open();
+  }
+
+  // closeSearch goes back from the search to its conversation, and says if
+  // there was one to close.
+  closeSearch(): boolean {
+    const search = this.open?.search;
+    if (search?.isOpen !== true) return false;
+    search.close();
+    return true;
+  }
+
+  // probeSearch asks the route without any words, which a server that has it
+  // refuses before it looks at anything. Without an answer it is asked again
+  // later: only a server that says so is one without search.
+  private async probeSearch(): Promise<void> {
+    const { run, open } = this;
+    if (this.searchable !== null || this.probing || !this.live || open?.state.status !== 'ready') return;
+    this.probing = true;
+    const result = await this.api.searchDmMessages(open.id, '');
+    if (run !== this.run) return;
+    this.probing = false;
+    const has = hasSearch(result);
+    if (has !== null) this.setSearchable(has);
+    else if (!result.ok) {
+      this.refused(result.failure);
+      this.later('search', pollEvery, () => void this.probeSearch());
+    }
+  }
+
+  private setSearchable(has: boolean): void {
+    this.searchable = has;
+    this.listeners.tell();
   }
 
   draft(id: number): string {
@@ -791,6 +847,10 @@ interface ConversationPorts {
   readonly sends: () => readonly Pending[];
   readonly setSends: (next: readonly Pending[]) => void;
   readonly later: (act: () => void) => void;
+  // The conversation was read, so it is one that can be asked about.
+  readonly loaded: () => void;
+  // The server has no search after all.
+  readonly searchMissing: () => void;
   readonly read: (mark: DMReadStateV1) => void;
   readonly refused: (failure: DmFailure) => void;
   // The server stored a send. This conversation may have been closed and
@@ -810,6 +870,7 @@ export interface ConversationState {
   readonly pictures: ReadonlyMap<number, Picture>;
   // One's own message being edited or removed.
   readonly change: Change | null;
+  readonly search: SearchState;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
   readonly olderFailed: boolean;
@@ -826,6 +887,7 @@ const emptyConversation: ConversationState = {
   composing: nothingAttached,
   pictures: new Map(),
   change: null,
+  search: noSearch,
   hasOlder: false,
   loadingOlder: false,
   olderFailed: false,
@@ -836,6 +898,7 @@ const emptyConversation: ConversationState = {
 // Conversation is the one conversation on the screen.
 export class Conversation {
   readonly subscribe: (listener: () => void) => () => void;
+  readonly search: ConversationSearch;
 
   private readonly listeners = new Listeners();
   private status: ConversationState['status'] = 'loading';
@@ -872,6 +935,17 @@ export class Conversation {
         this.changed();
       },
     });
+    this.search = new ConversationSearch(id, {
+      ask: (words, before) => ports.api.searchDmMessages(id, words, before),
+      held: () => this.held,
+      changed: () => {
+        this.changed();
+      },
+      failed: (failure) => {
+        if (failure === 'unsupported') ports.searchMissing();
+        return this.fail(failure);
+      },
+    });
     this.changed();
   }
 
@@ -891,6 +965,7 @@ export class Conversation {
     this.held = new Map();
     this.info = null;
     this.viewer.close();
+    this.search.clear();
     this.changing = null;
     this.status = 'gone';
     this.shown = { ...emptyConversation, status: 'gone' };
@@ -912,6 +987,7 @@ export class Conversation {
       composing: this.ports.composing(),
       pictures: this.viewer.all,
       change: this.changing,
+      search: this.search.view(),
       hasOlder: this.older !== null,
       loadingOlder: this.loadingOlder,
       olderFailed: this.olderFailed,
@@ -991,6 +1067,7 @@ export class Conversation {
     this.older = page.value.next_before ?? null;
     this.lastRead = Math.max(this.lastRead, info.value.last_read_id);
     this.take(page.value.messages);
+    this.ports.loaded();
     if (this.catchAgain || revisionOf([...this.held.values()], 0) > this.after) void this.catchUp();
   }
 
@@ -1100,9 +1177,9 @@ export class Conversation {
   }
 
   // The read mark follows the newest message, only while this conversation is
-  // on the screen and the app is in front.
+  // on the screen, not behind its search, and the app is in front.
   private markRead(): void {
-    if (this.forgotten || this.status !== 'ready' || !this.ports.front()) return;
+    if (this.forgotten || this.status !== 'ready' || !this.ports.front() || this.search.isOpen) return;
     const newest = Math.max(0, ...this.held.keys());
     if (newest <= this.lastRead || newest <= this.marked) return;
     this.marked = newest;
