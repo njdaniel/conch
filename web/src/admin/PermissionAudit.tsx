@@ -11,6 +11,7 @@
 // nothing is hidden or added here.
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import type { AuditEventV1, KnownPermissionAuditCategory } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { actionLine, actorWords, auditCategories, knowsAction, subjectWords, type AuditNames } from './auditWords';
@@ -179,7 +180,7 @@ export function PermissionAudit({
       ) : null}
       {history.state === 'shown' && history.next !== undefined ? (
         <div className="actions">
-          <button type="button" disabled={history.more.state === 'loading'} onClick={older}>
+          <button type="button" {...busyButton(history.more.state === 'loading')} onClick={older}>
             {history.more.state === 'loading' ? 'Loading…' : 'Show older'}
           </button>
         </div>

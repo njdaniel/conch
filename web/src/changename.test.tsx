@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { held, pressTwice } from './pressTwice.testing';
 
 // Changing your own name from the lobby (issue #441), against a stand-in
 // conchd that records each request's method and body.
@@ -11,7 +12,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 type Call = { readonly method: string; readonly path: string; readonly body: unknown };
 
-function serve(me: { id: number; kind: string; name: string; role: string }, rename: (name: string) => Response) {
+function serve(me: { id: number; kind: string; name: string; role: string }, rename: (name: string) => Response | Promise<Response>) {
   const calls: Call[] = [];
   vi.stubGlobal(
     'fetch',
@@ -126,5 +127,20 @@ describe('change your name', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Change your name' })).toBeNull();
     });
+  });
+});
+
+describe('saving a name (#3777)', () => {
+  it('keeps Save name focusable while it saves, the field read-only, and sends one request for two presses', async () => {
+    const calls = serve(member, () => held());
+    const form = await signInAndOpen();
+    const input = within(form).getByLabelText<HTMLInputElement>('New name');
+    fireEvent.change(input, { target: { value: 'grace' } });
+    pressTwice(within(form).getByRole('button', { name: 'Save name' }));
+    // Enter in the field submits the form again.
+    fireEvent.submit(form);
+    expect(input.disabled).toBe(false);
+    expect(input.readOnly).toBe(true);
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
   });
 });

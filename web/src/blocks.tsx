@@ -16,6 +16,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { blockPrincipal, listBlocks, unblockPrincipal } from './api';
 import { personHub, type PersonHub } from './state/personHub';
 import { adminActionV1PayloadSchema, approvalV1PayloadSchema, type BlockV1, type MessageV2 } from './schema/generated';
+import { busyButton } from './busyButton';
 
 // How long after the first of a burst of signals the list is read.
 export const blocksCoalesce = 250;
@@ -179,8 +180,9 @@ export function BlockConfirm({ id, name, onClose }: { readonly id: number; reado
       <div className="actions">
         <button
           type="button"
-          disabled={busy}
+          {...busyButton(busy)}
           onClick={() => {
+            if (busy) return;
             setBusy(true);
             setFailed(false);
             void block(id).then((ok) => {

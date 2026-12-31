@@ -31,6 +31,7 @@
 // request again: hiding or disabling a control is not enforcement.
 import { useCallback, useContext, useEffect, useId, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { channelMismatch, channelMoved, channelMovedLine } from '../channelTarget';
 import { ChannelSettingsAsk, type SettingsChange } from '../ChannelSettingsAsk';
 import { CreateChannel, nameRule, nameTaken } from '../CreateChannel';
@@ -141,7 +142,7 @@ function Form({
           setValue(e.target.value);
         }}
       />
-      <button type="submit" disabled={busy || value.trim() === ''}>
+      <button type="submit" disabled={value.trim() === ''} {...busyButton(busy)}>
         {submit}
       </button>
       <button type="button" onClick={onCancel}>
@@ -417,7 +418,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                       <span>{`Let ${name} manage ${channel.name}? They can add and remove people, rename it and moderate it.`}</span>
                       <button
                         type="button"
-                        disabled={busy}
+                        {...busyButton(busy)}
                         onClick={() => {
                           run(
                             () => api.putChannelMember({ name: channel.name, id: channel.id }, m.principal_id, { manages: true }),
@@ -445,9 +446,10 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                   ) : (
                     <button
                       type="button"
-                      disabled={busy}
+                      {...busyButton(busy)}
                       aria-label={`${m.manages === true ? 'Stop' : 'Let'} ${name} ${m.manages === true ? 'managing' : 'manage'} ${channel.name}`}
                       onClick={() => {
+                        if (busy) return;
                         setLine(null);
                         if (m.manages === true) {
                           run(
@@ -472,7 +474,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                       <span>{`Remove ${name} from ${channel.name}?`}</span>
                       <button
                         type="button"
-                        disabled={busy}
+                        {...busyButton(busy)}
                         onClick={() => {
                           run(
                             () => api.removeChannelMember({ name: channel.name, id: channel.id }, m.principal_id),
