@@ -2446,14 +2446,9 @@ describe('scrolling', () => {
     else expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
-  // The browser says that the log has scrolled before the observer runs. With
-  // rows of another height that is not the reader's doing: it reports the
-  // scroll to the last end, or it moved the log while a row was shorter for a
-  // moment.
-  it.each([
-    { what: 'the rows have grown again', top: 700 },
-    { what: 'the browser has moved the log', top: 640 },
-  ])('still follows when a scroll event comes before the observer and $what', async ({ top }) => {
+  // A log of one message whose rows have a height, for what happens before the
+  // observer has run.
+  async function oneMessage() {
     stubObserver();
     server.history.general = [message(1, 'one')];
     const socket = await openChat();
@@ -2469,52 +2464,94 @@ describe('scrolling', () => {
     resized(log);
     geo.top = 700;
     fireEvent.scroll(log);
-    geo.height = 1260;
-    heights.set(1, 760);
-    geo.top = top;
+    const tall = (height: number) => {
+      geo.height = height;
+      heights.set(1, height - 500);
+    };
+    return { log, rows, geo, tall };
+  }
+  const latest = () => screen.queryByRole('button', { name: /^Jump to latest/ });
+
+  // The browser says that the log has scrolled before the observer runs, for
+  // the scroll to the last end, when the rows have grown again since.
+  it('still follows when a scroll event comes after a row has grown and before the observer', async () => {
+    const { log, geo, tall } = await oneMessage();
+    tall(1260);
     fireEvent.scroll(log);
     resized(log);
     expect(geo.top).toBe(1260);
-    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+    expect(latest()).toBeNull();
     // The reader's own scroll counts, and nothing that grows then pulls them
     // back.
     geo.top = 800;
     fireEvent.scroll(log);
-    expect(screen.getByRole('button', { name: /^Jump to latest/ })).toBeDefined();
-    geo.height = 1500;
-    heights.set(1, 1000);
+    expect(latest()).not.toBeNull();
+    tall(1500);
     resized(log);
     expect(geo.top).toBe(800);
   });
 
+  // A row that is shorter for a moment lets the browser move the scroll up to
+  // the end there is then. Anything further up is the reader's own: a screen
+  // reader's focus, a word found in the page, the scrollbar.
   it.each([
-    { how: 'the wheel', act: (log: HTMLElement) => fireEvent.wheel(log, { deltaY: -120 }) },
-    { how: 'a finger', act: (log: HTMLElement) => fireEvent.touchMove(log) },
-    { how: 'a key', act: (log: HTMLElement) => fireEvent.keyDown(log, { key: 'PageUp' }) },
-  ])('lets a reader leave by $how in the frame in which a row grows', async ({ act: move }) => {
-    stubObserver();
-    server.history.general = [message(1, 'one')];
-    const socket = await openChat();
-    await connect(socket);
-    const log = screen.getByRole('log');
-    const rows = log.querySelector('ol.messages');
-    if (rows === null) throw new Error('no message list');
-    const geo = { height: 1000, top: 700, client: 300 };
-    geometry(log, geo);
-    Object.defineProperty(rows, 'offsetHeight', { configurable: true, get: () => geo.height });
-    const heights = new Map([[1, 500]]);
-    rowPositions(log, geo, new Map([[1, 500]]), heights);
+    { who: 'the browser', shrunk: 860, top: 560, to: 1260 },
+    { who: 'the reader, with nothing shorter', shrunk: null, top: 560, to: 560 },
+    { who: 'the reader, further than the rows got shorter', shrunk: 860, top: 500, to: 500 },
+    { who: 'the reader, whose scroll event is yet to come', shrunk: null, top: 560, to: 560, silent: true },
+  ])('tells a scroll before the observer has run apart: $who', async ({ shrunk, top, to, silent }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    if (shrunk !== null) {
+      tall(shrunk);
+      await act(async () => {
+        rows.append(document.createComment('a change'));
+        await Promise.resolve();
+      });
+    }
+    tall(1260);
+    geo.top = top;
+    if (silent !== true) fireEvent.scroll(log);
     resized(log);
-    geo.top = 700;
-    fireEvent.scroll(log);
-    geo.height = 1260;
-    heights.set(1, 760);
-    move(log);
-    geo.top = 580;
-    fireEvent.scroll(log);
+    expect(geo.top).toBe(to);
+    expect(latest() === null).toBe(to === 1260);
+  });
+
+  // Nobody is moved while they write in the log. A box out of view, or one
+  // without the focus, holds nothing.
+  it.each([
+    { box: 'a reply box with the focus', focused: true, at: 100, to: 700 },
+    { box: 'a reply box with the focus out of view', focused: true, at: -200, to: 1260 },
+    { box: 'a reply box without the focus', focused: false, at: 100, to: 1260 },
+  ])('keeps the page still for $box, as a row grows', async ({ focused, at, to }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    const thread = document.createElement('div');
+    thread.className = 'thread-view';
+    const box = document.createElement('textarea');
+    thread.append(box);
+    rows.append(thread);
+    box.getBoundingClientRect = () => new DOMRect(0, at, 200, 60);
+    log.getBoundingClientRect = () => new DOMRect(0, 0, 200, geo.client);
+    if (focused) box.focus();
+    tall(1260);
     resized(log);
-    expect(geo.top).toBe(580);
-    expect(screen.getByRole('button', { name: /^Jump to latest/ })).toBeDefined();
+    expect(geo.top).toBe(to);
+    thread.remove();
+  });
+
+  // What the reader opens in a message is read from its start (a blocked
+  // message's Show): the page stays if the end would put the start above it.
+  it.each([
+    { what: 'a click makes the message taller than the view', click: true, grown: 1260, to: 700 },
+    { what: 'a click makes the message a little taller', click: true, grown: 1060, to: 1060 },
+    { what: 'the message grows by itself', click: false, grown: 1260, to: 1260 },
+  ])('reads from its start what a click opens: $what', async ({ click, grown, to }) => {
+    const { log, rows, geo } = await oneMessage();
+    rowPositions(log, geo, new Map([[1, 800]]), new Map([[1, grown - 800]]));
+    fireEvent.scroll(log);
+    if (click) fireEvent.click(rows.querySelector('li .body') ?? rows);
+    geo.height = grown;
+    resized(log);
+    expect(geo.top).toBe(to);
   });
 
   it('keeps the same rows in view when content above a reader at the end grows', async () => {
