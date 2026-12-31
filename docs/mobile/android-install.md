@@ -9,6 +9,9 @@ your server’s `/app/` [in the browser](../pwa.md).
 **Messages**, above the channel list, has your direct messages while the app
 is open: text only for now, so pictures and files open in the browser.
 
+**Settings** in Messages is where you choose who can message you and unblock
+people. **⋮** beside a conversation hides it or blocks the person.
+
 You need Android 12 or newer and a compatible Conch server over
 `https://`. Start with the APK from the same published release your server
 runs.

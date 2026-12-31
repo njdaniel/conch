@@ -40,6 +40,8 @@ export class DmServer {
   readonly seen: Seen[] = [];
   readonly sockets: FakeSocket[] = [];
   readonly blocked = new Set<number>();
+  // Who can message this person (#3336).
+  contact = 'everyone';
   members: Record<string, object[]> = { general: [] };
   enabled = true;
   more = false;
@@ -120,6 +122,17 @@ export class DmServer {
     const path = u.pathname;
     if (path === '/v1/dms/snapshot') return ok(this.snapshot());
     if (path === '/v1/blocks') return ok({ blocks: [...this.blocked].map((principal_id) => ({ principal_id, name: 'x', kind: 'human', created_at: at(0) })), limit: 1000 });
+    const named = /^\/v1\/blocks\/(\d+)$/.exec(path);
+    if (named !== null) {
+      const id = Number(named[1]);
+      if (method === 'DELETE') this.blocked.delete(id);
+      else this.blocked.add(id);
+      return method === 'DELETE' ? { status: 204, body: undefined } : ok({ principal_id: id, name: 'x', kind: 'human', created_at: at(0) });
+    }
+    if (path === '/v1/dms/preferences') {
+      if (method === 'PUT') this.contact = String(sent.accept);
+      return ok({ accept: this.contact });
+    }
     if (path === '/v1/ws-tickets') return ok({ ticket: `conch_wst_${this.sockets.length}`, expires_at: at(30) });
     if (path === '/v1/whoami') return ok({ id: me, kind: 'human', name: 'Ada', role: 'member' });
     if (path === '/v1/channels') return ok({ channels: Object.keys(this.members).map((name, i) => ({ id: i + 1, name, created_at: at(0) })) });
@@ -139,6 +152,9 @@ export class DmServer {
     const row = this.rows.find((r) => r.id === Number(m?.[1]));
     if (m === null || row === undefined) return { status: 404, body: { code: 'dm_not_found', message: 'conversation not found' } };
     switch (`${method} ${m[2] ?? ''}`) {
+      case 'PUT state':
+        row.state = sent.state as Row['state'];
+        return ok(this.conversation(row));
       case 'GET ':
         return ok(this.conversation(row));
       case 'GET messages': {
@@ -189,6 +205,21 @@ export class DmServer {
     await settle();
     await settle();
   }
+}
+
+export interface Answer {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+// held keeps a route's answer back until the test gives it (#3336).
+export function held(server: DmServer, route: string): (answer: Answer) => void {
+  let give: (answer: Answer) => void = () => undefined;
+  const answer = new Promise<Answer>((resolve) => {
+    give = resolve;
+  });
+  server.instead.set(route, () => answer);
+  return give;
 }
 
 export interface Setup {

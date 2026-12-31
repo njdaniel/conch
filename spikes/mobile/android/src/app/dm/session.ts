@@ -30,6 +30,7 @@ import {
   mergeRows,
   mixedAxes,
   ordered,
+  peerName,
   peopleOf,
   readRow,
   revisionOf,
@@ -40,6 +41,7 @@ import {
   type Pending,
   type Person,
 } from '../../logic/dm';
+import { ContactPreference, hideLine, noHides, type HideState } from '../../logic/dmSettings';
 import { maxDelay, PersonStream, type PersonEvent } from '../../logic/personStream';
 import type { ChannelMemberV1, DMConversationV1, DMMessageV1, DMReadStateV1, DMSnapshotV1 } from '../../logic/schema/generated';
 import type { ApiClient } from '../client';
@@ -47,6 +49,11 @@ import type { ApiClient } from '../client';
 export type DmClient = Pick<
   ApiClient,
   | 'whoami'
+  | 'setDmState'
+  | 'dmPreferences'
+  | 'putDmPreferences'
+  | 'putBlock'
+  | 'deleteBlock'
   | 'channels'
   | 'members'
   | 'dmSnapshot'
@@ -119,6 +126,8 @@ class Listeners {
 
 export class DmSession {
   readonly blocks: BlockList;
+  // Who can message this person (#3336).
+  readonly contact: ContactPreference;
   // The calls issue listens here too.
   readonly stream: PersonStream;
   // Bound, so a screen can hand it to useSyncExternalStore.
@@ -145,6 +154,7 @@ export class DmSession {
   private reading = false;
   private readAgain = false;
   private open: Conversation | null = null;
+  private hides: HideState = noHides;
   // Sends and drafts by conversation, kept while the person is elsewhere.
   private readonly sends = new Map<number, readonly Pending[]>();
   private readonly drafts = new Map<number, string>();
@@ -163,6 +173,19 @@ export class DmSession {
         this.changed();
       },
       () => this.live,
+      {
+        block: (id) => this.personal(this.api.putBlock(id)),
+        unblock: (id) => this.personal(this.api.deleteBlock(id)),
+      },
+    );
+    this.contact = new ContactPreference(
+      {
+        read: () => this.personal(this.api.dmPreferences()),
+        save: (body) => this.personal(this.api.putDmPreferences(body)),
+      },
+      () => {
+        this.listeners.tell();
+      },
     );
     this.stream = new PersonStream({ open: (events) => this.api.openPersonSocket(events), clock: options.clock });
     this.stream.subscribe((event) => {
@@ -186,6 +209,8 @@ export class DmSession {
     this.admitted = false;
     this.stream.stop();
     this.blocks.clear();
+    this.contact.clear();
+    this.hides = noHides;
     this.clearTimers();
     this.version++;
     this.reading = false;
@@ -232,6 +257,7 @@ export class DmSession {
     void this.refresh();
     if (this.admitted) this.stream.start();
     this.open?.resume();
+    this.contact.resume();
     this.tick();
     this.tickBlocks();
   }
@@ -474,6 +500,9 @@ export class DmSession {
   // changed works out what the screens see: nothing until it is known who is
   // blocked, then the rows without them.
   private changed(): void {
+    // Hidden after all, or gone: there is nothing left to say about it.
+    const { problem } = this.hides;
+    if (problem !== null && !this.rows.some((c) => c.id === problem.conversation)) this.hides = { ...this.hides, problem: null };
     const { blocked, loaded, failed } = this.blocks.state;
     const known = loaded || this.inbox.status !== 'ready';
     const status = known ? this.inbox.status : failed ? 'failed' : 'loading';
@@ -481,6 +510,50 @@ export class DmSession {
     this.shown = { ...this.inbox, status, conversations, unread: conversations.reduce((sum, c) => sum + c.unread, 0) };
     this.open?.changed();
     this.listeners.tell();
+  }
+
+  // ---- the person's own settings (#3336)
+
+  // personal makes one of their requests, and ends direct messages when the
+  // answer says that this sign-in has none (ADR-017 Decision 7).
+  private async personal<T>(request: Promise<DmResult<T>>): Promise<DmResult<T>> {
+    const { run } = this;
+    const result = await request;
+    if (!result.ok && result.failure === 'own_sign_in_required' && run !== null && run === this.run && !this.ended) this.finish(result.failure);
+    return result;
+  }
+
+  get hidden(): HideState {
+    return this.hides;
+  }
+
+  // hide takes a conversation out of the person's own list. It leaves with the
+  // server's answer, and the server brings it back with the next message.
+  async hide(id: number): Promise<void> {
+    const { run } = this;
+    const row = this.rows.find((c) => c.id === id);
+    if (run === null || row === undefined || this.hides.hiding.has(id)) return;
+    this.hides = { hiding: new Set([...this.hides.hiding, id]), problem: null };
+    this.changed();
+    const result = await this.personal(this.api.setDmState(id, 'hidden'));
+    if (run !== this.run) return;
+    const hiding = new Set([...this.hides.hiding].filter((other) => other !== id));
+    this.hides = { hiding, problem: result.ok ? this.hides.problem : { conversation: id, line: hideLine(peerName(row), result) } };
+    if (result.ok) {
+      // A read under way may be older than this, so it is made again. And a
+      // message that came meanwhile has already brought the conversation back.
+      this.version++;
+      this.rows = this.rows.filter((c) => c.id !== id || c.revision > result.value.revision);
+    }
+    this.changed();
+    void this.refresh();
+  }
+
+  // hideSeen: the screen that showed why a conversation was not hidden was left.
+  hideSeen(): void {
+    if (this.hides.problem === null) return;
+    this.hides = { ...this.hides, problem: null };
+    this.changed();
   }
 
   // tryAgain is the button under "could not load".
