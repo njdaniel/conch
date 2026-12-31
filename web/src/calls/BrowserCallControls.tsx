@@ -9,23 +9,25 @@
 // only the person's Unmute ends the page's mute.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { readVoiceMode, writeVoiceMode } from '../api';
-import type { Microphone } from '../voice/devices';
+import type { PrivateCallStart } from '../voice/sdk';
 import { hiddenMuteNote, onTouchPhone } from '../voice/phoneHide';
 import { useTalkKeys } from '../voice/talkKeys';
-import { readKey, readMicrophone } from '../voice/useVoice';
+import { readKey, readMicrophone, readOutput, watchOutput } from '../voice/useVoice';
 import type { CallMicrophone, PrivateCallMediaHandle } from './api';
 import type { LineState } from './line';
 
 // How a browser call starts: the saved microphone, and live unless the
 // person's saved mode is push-to-talk (nothing is sent until the key is held).
-export function browserCallStart(): { readonly microphone: Microphone | null; readonly transmit: boolean } {
-  return { microphone: readMicrophone(), transmit: readVoiceMode() !== 'ptt' };
+// The speakers are the ones chosen for voice, also when that changes later.
+export function browserCallStart(): PrivateCallStart {
+  return { speakers: { chosen: readOutput, watch: watchOutput }, microphone: readMicrophone(), transmit: readVoiceMode() !== 'ptt' };
 }
 
 // What the controls show before a handle: nothing is drawn then.
 const noMicrophone: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: false, problem: null, note: null };
 const noSubscribe = () => () => undefined;
 const readNoMicrophone = () => noMicrophone;
+const readNoSpeakers = () => null;
 const readNoLine = (): LineState => 'up';
 
 // What a touch phone's call says before any hide (issue #2869).
@@ -36,6 +38,7 @@ export function BrowserCallControls({ handle }: { readonly call: string; readonl
   // call's controls can be drawn twice at once (a phone's lobby keeps the
   // DM's beside the banner's), or drawn again later, and must agree.
   const mic = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.microphone ?? readNoMicrophone);
+  const speakers = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.speakers ?? readNoSpeakers);
   const [talkKey] = useState(readKey);
   const [phone] = useState(onTouchPhone);
   const press = useCallback(() => { handle?.setTalking(true); }, [handle]);
@@ -70,6 +73,7 @@ export function BrowserCallControls({ handle }: { readonly call: string; readonl
     </button>
     {mic.mutedOnHide ? <p role="status" className="hint call-mic-note">{hiddenMuteNote}</p>
       : phone ? <p className="hint call-mic-note">{keepPageOpenNote}</p> : null}
+    {speakers === null ? null : <p className="hint call-mic-note">{speakers}</p>}
     {mic.problem === null ? mic.note === null ? null : <p className="hint call-mic-note">{mic.note}</p> : <>
       <p className="call-mic-note">{mic.problem}</p>
       <button type="button" onClick={(event) => { void openMicrophone(event.currentTarget); }}>Use a microphone</button>
@@ -117,6 +121,7 @@ export function CallSpeech({ text, checking, handle }: {
   readonly handle?: PrivateCallMediaHandle;
 }) {
   const mic = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.microphone ?? readNoMicrophone);
+  const speakers = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.speakers ?? readNoSpeakers);
   const line = useLineNote(checking, handle);
-  return <p className="vh" role="status">{[text, line, mic.problem, mic.note].find((said) => said !== '' && said !== null) ?? ''}</p>;
+  return <p className="vh" role="status">{[text, line, mic.problem, speakers, mic.note].find((said) => said !== '' && said !== null) ?? ''}</p>;
 }

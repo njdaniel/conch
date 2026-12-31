@@ -65,7 +65,10 @@ export interface PrivateCallMediaHandle {
   readonly microphone: () => CallMicrophone;
   // The call's line now: up, or whose connection was interrupted.
   readonly line: () => LineState;
-  // Calls listener whenever microphone() or line() changes; returns the
+  // What to know of the speakers, in words (issue #3824): the ones chosen
+  // could not be used, or went away.
+  readonly speakers: () => string | null;
+  // Calls listener whenever one of these changes; returns the
   // function that stops listening.
   readonly subscribe: (listener: () => void) => () => void;
 }

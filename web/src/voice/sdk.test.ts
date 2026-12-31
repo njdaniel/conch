@@ -29,6 +29,7 @@ import { PrivateCalls } from '../calls/controller';
 import { platform } from '../platform';
 import type { PrivateCallSessionV1, PrivateCallV1 } from '../schema/generated';
 import { VoiceClient, companionQualities } from './connection';
+import { outputMoved, outputRefused, type Output } from './devices';
 import { FakeClock, settle } from './fakes';
 
 type Sink = (...args: unknown[]) => void;
@@ -785,6 +786,12 @@ vi.mock('livekit-client', () => {
 
 import { callMicrophoneInstead, callMicrophoneLost, cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
 import type { Room, RoomEvents } from './connection';
+
+// jsdom's elements have no speakers to choose; a browser's do.
+Object.defineProperties(HTMLMediaElement.prototype, {
+  sinkId: { configurable: true, writable: true, value: '' },
+  setSinkId: { configurable: true, value(this: HTMLMediaElement, id: string) { Object.assign(this, { sinkId: id }); return Promise.resolve(); } },
+});
 import { CameraClient } from './camera';
 import { DisconnectReason, RoomEvent, Track, type RoomOptions } from 'livekit-client';
 
@@ -4228,6 +4235,108 @@ describe('the speakers chosen', () => {
     await room.switchOutput('');
     expect(state.outputs).toEqual([]);
     expect(state.listed).toEqual([]);
+  });
+});
+
+// A private call plays on the speakers chosen for voice (issue #3824), and lets
+// them go in channel voice's words.
+describe('the speakers of a private call', () => {
+  const out = (id: string, label: string): StubDevice => ({ kind: 'audiooutput', deviceId: id, label });
+  const desk = { id: 'desk', label: 'Desk speakers' };
+  const headset = { id: 'headset', label: 'Headset' };
+  const both = [out('desk', 'Desk speakers'), out('headset', 'Headset')];
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() }) as PrivateCallSessionV1;
+
+  async function call(first: Output | null) {
+    let chosen = first;
+    const watching = new Set<() => void>();
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, {
+      microphone: null, transmit: true,
+      speakers: { chosen: () => chosen, watch: (listener) => { watching.add(listener); return () => { watching.delete(listener); }; } },
+    });
+    await settle();
+    const choose = async (next: Output | null) => {
+      chosen = next;
+      for (const listener of watching) listener();
+      await settle();
+    };
+    return { abort, handle, choose, watching };
+  }
+
+  it.each<{ name: string; devices: StubDevice[]; chosen: Output | null; outputs: string[]; said: string | null }>([
+    { name: 'the one chosen', devices: both, chosen: headset, outputs: ['headset'], said: null },
+    { name: 'the one chosen, under a new id', devices: [out('new-id', 'Headset')], chosen: headset, outputs: ['new-id'], said: null },
+    { name: 'the one chosen, before the browser names any', devices: [out('headset', '')], chosen: headset, outputs: ['headset'], said: null },
+    { name: 'the default where the one chosen is not there', devices: [out('desk', 'Desk speakers')], chosen: headset, outputs: [''], said: outputRefused(headset, null) },
+    { name: 'the default with none chosen', devices: both, chosen: null, outputs: [], said: null },
+  ])('are $name, before the first voice', async ({ devices, chosen, outputs, said }) => {
+    state.devices = devices;
+    const { abort, handle } = await call(chosen);
+    expect(state.outputs).toEqual(outputs);
+    if (outputs.length > 0) expect(state.calls.indexOf('switchActiveDevice audiooutput')).toBeLessThan(state.calls.indexOf('connect'));
+    expect(handle.speakers()).toBe(said);
+    abort.abort();
+  });
+
+  it('follow a new choice during the call, and none after it', async () => {
+    state.devices = both;
+    const { abort, handle, choose, watching } = await call(headset);
+    await choose(desk);
+    await choose(null);
+    expect(state.outputs).toEqual(['headset', 'desk', '']);
+    // One the browser refuses leaves sound where it was, and is said.
+    state.outputFails = new DOMException('refused', 'NotAllowedError');
+    const told = vi.fn();
+    handle.subscribe(told);
+    await choose(desk);
+    expect(state.outputs.at(-1)).toBe('');
+    expect(handle.speakers()).toBe(outputRefused(desk, null));
+    expect(told).toHaveBeenCalledTimes(1);
+    await choose(headset);
+    expect(handle.speakers()).toBeNull();
+    abort.abort();
+    expect(watching.size).toBe(0);
+  });
+
+  it('say where sound went when they are disconnected', async () => {
+    state.devices = both;
+    const { abort, handle } = await call(headset);
+    state.handlers.get('adc')?.('audiooutput', 'desk');
+    await settle();
+    expect(handle.speakers()).toBe(outputMoved(desk));
+    // Or are let go where the SDK moved nothing.
+    state.devices = [out('headset', 'Headset')];
+    state.handlers.get('mdc')?.();
+    await settle();
+    expect(state.outputs.at(-1)).toBe('');
+    expect(handle.speakers()).toBe(outputRefused(desk, null));
+    abort.abort();
+  });
+
+  // livekit-client hands over the element of an earlier voice, on the speakers
+  // that voice played on, and moves it only to a speaker other than the default.
+  it.each([[null, ''], [desk, 'desk']] as const)('hold for an element left on another speaker: %o', async (chosen, on) => {
+    state.devices = both;
+    const left = document.createElement('audio');
+    await left.setSinkId('headset');
+    const { abort } = await call(chosen);
+    state.handlers.get('ts')?.({ kind: 'audio', source: 'microphone', sid: 'TR', attach: () => left, detach: () => [left] });
+    expect(left.sinkId).toBe(on);
+    abort.abort();
+  });
+
+  it('are not asked for where the browser cannot choose', async () => {
+    state.outputSelection = false;
+    state.devices = both;
+    const { abort, handle, choose } = await call(headset);
+    await choose(desk);
+    state.handlers.get('mdc')?.();
+    await settle();
+    expect(state.outputs).toEqual([]);
+    expect(handle.speakers()).toBeNull();
+    expect(state.listed.filter(([kind]) => kind === 'audiooutput')).toEqual([]);
+    abort.abort();
   });
 });
 

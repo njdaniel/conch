@@ -84,7 +84,7 @@ import type { CompanionEndReason, CompanionGrantError, CompanionGrantResult, Com
 import { voicePresenceV3Schema, type VoicePresence, type VoiceTransmitState } from '../schema/voice';
 import type { Clock } from '../state/feed';
 import { CameraClient, cameraOff, cameraOn, findCamera, type Camera, type CameraLoss, type CameraProfile, type CameraRoom, type CameraState } from './camera';
-import { deviceReason, errorName, findDevice, goneErrors, type Microphone } from './devices';
+import { deviceReason, errorName, findDevice, goneErrors, outputMoved, outputRefused, type Microphone, type Output } from './devices';
 import { afterDisconnect, afterRefusal, afterViewerRefusal, cameraAfter, retryDelay, type DisconnectCause, type Next } from './disconnect';
 import { clampTail, defaultTail, TransmitGate, type GateMode, type GateOptions } from './gate';
 import type { DiagnosticsSource } from './stats';
@@ -94,7 +94,7 @@ import { ReportQueue, type ReportEvent } from './reports';
 import { autoFrameRate, companionShareQuality, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
 import { record } from '../diagnostics';
 
-export type { Microphone } from './devices';
+export { outputMoved, outputRefused, type Microphone, type Output } from './devices';
 
 // The names a browser gives the failures of a microphone it was asked for
 // (DOMException names). Any other error of a connection is not a device's.
@@ -107,25 +107,6 @@ export const chosenGone = 'The microphone you chose is not connected. Connect it
 // What a join says when the device its connection was capturing is gone but
 // a newer choice was made meanwhile: the choice is kept (issue #677).
 export const earlierGone = 'The microphone this connection was using is not connected. Your newer choice is kept; join again to use it.';
-
-// An output the browser lists, or the one chosen (issue #660): its device id
-// and its name.
-export type Output = Microphone;
-
-// outputName names an output: null is the system default.
-function outputName(output: Output | null): string {
-  return output === null ? 'System default' : output.label;
-}
-
-// What the page says when the browser refuses an output, or no longer lists
-// it; and when the output in use went and the SDK moved sound to another.
-export function outputRefused(choice: Output | null, inUse: Output | null): string {
-  return `Could not play sound on ${outputName(choice)}; it stays on ${outputName(inUse)}.`;
-}
-
-export function outputMoved(now: Output | null): string {
-  return `Your speakers were disconnected; sound now plays on ${outputName(now)}.`;
-}
 
 // What a capture says of the browser's voice processing (issue #659): each
 // filter on, off, or null where the browser does not say.

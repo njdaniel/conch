@@ -11,6 +11,25 @@ export interface Microphone {
   readonly label: string;
 }
 
+// An output the browser lists, or the one chosen (issue #660): its device id
+// and its name.
+export type Output = Microphone;
+
+// outputName names an output: null is the system default.
+function outputName(output: Output | null): string {
+  return output === null ? 'System default' : output.label;
+}
+
+// What the page says when the browser refuses an output, or no longer lists
+// it; and when the output in use went and the SDK moved sound to another.
+export function outputRefused(choice: Output | null, inUse: Output | null): string {
+  return `Could not play sound on ${outputName(choice)}; it stays on ${outputName(inUse)}.`;
+}
+
+export function outputMoved(now: Output | null): string {
+  return `Your speakers were disconnected; sound now plays on ${outputName(now)}.`;
+}
+
 // deviceReason says what a device error means for the person, by its name
 // alone, or null for an error that is worth trying again (an AbortError, or
 // one that is not a device's). Retrying a microphone the browser refused, or

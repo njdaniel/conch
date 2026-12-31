@@ -7,7 +7,7 @@
 //
 // The desktop path (the Rust helper) is desktop/tests/e2e/private-call-live.test.ts.
 // The two tests that wait out a server timer (the 40 s ring, the 20 s grace)
-// are @heavy. Not here: LiveKit downtime (a follow-up),
+// are @heavy. Not here: LiveKit restarted (a follow-up),
 // camera and screen share in a call (#2053, #2054).
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
@@ -199,6 +199,12 @@ test.describe('private calls over real LiveKit', () => {
     }
     for (const { source } of playing) source.disconnect();
     return peak;
+  });
+
+  // playedOn is the output of each element playing a voice, as the element says.
+  const playedOn = (page: Page): Promise<string[]> => page.evaluate(() => {
+    const sounds = (window as unknown as { __sounds?: Set<HTMLMediaElement> }).__sounds ?? [];
+    return [...sounds].filter((el) => el.srcObject instanceof MediaStream && !el.paused && !el.muted).map((el) => el.sinkId);
   });
 
   // device is one signed-in browser of human: a context of its own, a password
@@ -638,7 +644,7 @@ test.describe('private calls over real LiveKit', () => {
 
   // The voice of a call can play on the element a channel's voice left behind
   // (issue #3821), which keeps the volume set there.
-  test('somebody turned down to 0 in a channel is heard in full in a call (#3821)', async ({ browser }) => {
+  test('somebody turned down to 0 in a channel is heard in full in a call (#3821), on the speakers chosen (#3824)', async ({ browser }) => {
     test.setTimeout(90_000);
     const [alice, bob] = await people('vol', 2);
     if (alice === undefined || bob === undefined) throw new Error('no people');
@@ -655,6 +661,11 @@ test.describe('private calls over real LiveKit', () => {
       await voice.getByRole('button', { name: 'Voice options' }).click();
       const volume = voice.getByRole('slider', { name: `Volume of ${bob.name}` });
       await volume.fill('0');
+      const speakers = voice.getByRole('combobox', { name: 'Speakers' });
+      await speakers.selectOption({ label: 'Fake Audio Output 1' });
+      const chosen = await a.page.evaluate(async () =>
+        (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audiooutput' && d.label === 'Fake Audio Output 1')?.deviceId);
+      expect(chosen, 'the browser has the speakers').toBeTruthy();
       await expect.poll(() => loudness(a.page), { message: 'turned down in the channel' }).toBe(0);
       await Promise.all([a, b].map((d) => leaveVoice(inChannel(d))));
       await quiet();
@@ -662,6 +673,8 @@ test.describe('private calls over real LiveKit', () => {
       await ring(a, bob, [b]);
       await answerAndJoin(a, b);
       await expect.poll(() => loudness(a.page), { message: 'the call is heard in full', timeout: 10_000 }).toBeGreaterThan(audible);
+      expect(await playedOn(a.page), 'on the speakers chosen').toEqual([chosen]);
+      expect(await playedOn(b.page), 'on the default with none chosen').toEqual(['']);
       await button(a.page, 'Hang up').click();
 
       // The channel's volume is as it was left.

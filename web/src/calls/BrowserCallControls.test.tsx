@@ -1,12 +1,13 @@
 // Mute and push-to-talk for a joined browser call, driven through a fake handle
 // that holds the microphone's state as connectPrivateCall's does.
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallMicrophone, PrivateCallMediaHandle } from './api';
 import type { LineState } from './line';
 import { readVoiceMode, writeVoiceMode } from '../api';
 import { BrowserCallControls, browserCallStart, CallLineNote, CallSpeech, keepPageOpenNote } from './BrowserCallControls';
 import { hiddenMuteNote } from '../voice/phoneHide';
+import { useVoice } from '../voice/useVoice';
 
 // fakeHandle holds the state as the real handle does: the person's mute and
 // the mode, and the page's own mute, which hide() makes as a hidden phone
@@ -16,6 +17,7 @@ function fakeHandle(start: { readonly pushToTalk?: boolean } = {}) {
   let mic: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: start.pushToTalk === true, problem: null, note: null };
   let talking = false;
   let line: LineState = 'up';
+  let speakers: string | null = null;
   const listeners = new Set<() => void>();
   const set = (next: Partial<CallMicrophone>) => {
     mic = { ...mic, ...next };
@@ -30,10 +32,12 @@ function fakeHandle(start: { readonly pushToTalk?: boolean } = {}) {
     close: vi.fn(() => Promise.resolve()),
     microphone: () => mic,
     line: () => line,
+    speakers: () => speakers,
     subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
   } satisfies PrivateCallMediaHandle;
   const setLine = (next: LineState) => { act(() => { line = next; for (const l of [...listeners]) l(); }); };
-  return { h, sends, setLine, set: (next: Partial<CallMicrophone>) => { act(() => { set(next); }); }, hide: () => { act(() => { if (sends()) set({ mutedOnHide: true }); }); } };
+  const setSpeakers = (next: string | null) => { act(() => { speakers = next; for (const l of [...listeners]) l(); }); };
+  return { h, sends, setLine, setSpeakers, set: (next: Partial<CallMicrophone>) => { act(() => { set(next); }); }, hide: () => { act(() => { if (sends()) set({ mutedOnHide: true }); }); } };
 }
 
 afterEach(() => {
@@ -288,9 +292,36 @@ describe('browser call controls on a hidden phone page', () => {
   });
 });
 
+it('says what became of the speakers, in sight and once to a screen reader', () => {
+  const { h, setSpeakers } = fakeHandle();
+  render(<><BrowserCallControls call="c1" handle={h} /><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" checking={false} handle={h} /></>);
+  setSpeakers('Your speakers were disconnected.');
+  expect(screen.getAllByText('Your speakers were disconnected.')).toHaveLength(3);
+  expect(screen.getAllByRole('status').filter((region) => region.textContent !== '')).toHaveLength(1);
+  setSpeakers(null);
+  expect(screen.queryByText('Your speakers were disconnected.')).toBeNull();
+});
+
 describe('browserCallStart', () => {
+  // The choice is made in Voice options, which knows nothing of the call.
+  it('gives the speakers chosen for voice, and follows them', () => {
+    const signedIn = { signedIn: true, channel: 'general', voiceAllowed: true, reachable: false, onUnauthorized: () => undefined };
+    const voice = renderHook(() => useVoice(signedIn));
+    const { speakers } = browserCallStart();
+    const told = vi.fn(() => speakers?.chosen());
+    const stop = speakers?.watch(told);
+    expect(speakers?.chosen()).toBeNull();
+    act(() => { void voice.result.current.client.chooseOutput({ id: 'desk', label: 'Desk speakers' }); });
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(told).toHaveLastReturnedWith({ id: 'desk', label: 'Desk speakers' });
+    stop?.();
+    act(() => { void voice.result.current.client.chooseOutput(null); });
+    expect(told).toHaveBeenCalledTimes(1);
+    voice.unmount();
+  });
+
   it('uses the saved microphone, and is live unless the saved mode is push-to-talk', () => {
-    expect(browserCallStart()).toEqual({ microphone: null, transmit: true });
+    expect(browserCallStart()).toMatchObject({ microphone: null, transmit: true });
     window.sessionStorage.setItem('conch.web.voice.microphone', 'usb-mic');
     window.sessionStorage.setItem('conch.web.voice.microphone.name', 'USB');
     expect(browserCallStart().microphone).toEqual({ id: 'usb-mic', label: 'USB' });
