@@ -8,8 +8,9 @@
 // The directory names exactly those the viewer may know, so nobody else has a
 // picture here, and none is asked for. It is read once, as one list, when
 // somebody is drawn whom the first two don't hold, and again when the server
-// says that it changed (conch.directory_changed.v1) or the page has been cut
-// off. Until it answers, and where it can't be read, a person has their
+// says that it changed (conch.directory_changed.v1), when the permissions are
+// read again (each open of the events socket, #3841), or when the page has been
+// cut off. Until it answers, and where it can't be read, a person has their
 // initial.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api';
@@ -35,7 +36,8 @@ export function usePictures({ viewer, avatar, people, tick, reachable, onUnautho
   readonly avatar: string | null | undefined;
   // The people of the channel on screen.
   readonly people: ReadonlyMap<number, Person>;
-  // Counts the server's words that the directory changed.
+  // Counts the server's words that the directory changed, and the reads of the
+  // permissions: a signal sent between two events sockets reaches no one.
   readonly tick: number;
   readonly reachable: boolean;
   readonly onUnauthorized: () => void;
