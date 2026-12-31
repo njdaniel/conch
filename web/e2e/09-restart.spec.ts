@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { history, post } from './api';
 import { channelButton, expect, expectStateReadable, messages, phoneSizes, say, signIn, statusLine, test } from './fixtures';
-import { call, ok, repoRoot, safePath, type World } from './world';
+import { call, ok, principalId, repoRoot, safePath, type World } from './world';
 
 async function healthy(world: World): Promise<boolean> {
   try {
@@ -179,4 +179,51 @@ test('P1030 at 320×640 an outage shows Reconnecting whole and the stale banner,
   await expect(statusLine(page)).toContainText('Connected', { timeout: 60_000 });
   await expectStateReadable(page, 'Connected');
   await expect(page.getByText('This conversation may be out of date')).toHaveCount(0);
+});
+
+// Issue #3810: the server restarts and the person opens another channel
+// meanwhile. Nothing is clicked after that: the channel loads by itself, and
+// the page is live again.
+test('P3810 a channel opened while the server is away loads by itself once it is back', async ({ meet, world }) => {
+  const { page } = await meet();
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  const other = `p3810-${String(Date.now())}`;
+  await done(world, world.tokens.operator, 'POST', '/v0/channels', { name: other });
+  await done(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(other)}/members/${String(await principalId(world, world.tokens.browser))}`);
+  await done(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(other)}/members/${String(await principalId(world, world.tokens.nick))}`);
+  await post(world, world.tokens.nick, other, 'p3810 before the restart');
+  await expect(channelButton(page, other)).toBeVisible();
+
+  process.kill(restarted ?? world.serverPid(), 'SIGTERM');
+  await expect.poll(() => healthy(world), { message: 'conchd has stopped', timeout: 30_000 }).toBe(false);
+  await channelButton(page, other).click();
+  await expect(page.getByText('Cannot load the messages')).toBeVisible();
+  await expect(statusLine(page)).toContainText('Reconnecting');
+
+  restart(world);
+  await expect.poll(() => healthy(world), { message: 'conchd is serving again', timeout: 30_000 }).toBe(true);
+  await expect(messages(page).getByText('p3810 before the restart')).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByText('Cannot load the messages')).toHaveCount(0);
+  await expect(statusLine(page)).toContainText('Connected');
+  await post(world, world.tokens.nick, other, 'p3810 after the restart');
+  await expect(messages(page).getByText('p3810 after the restart')).toBeVisible();
+  await say(page, other, 'p3810 an answer');
+  await expect(messages(page).getByText('p3810 an answer')).toHaveCount(1);
+});
+
+// The same for the page itself: a proxy in front of a server that restarts
+// answers 502, which says nothing about the person's sign-in.
+test('P3810 a reload while the server fails keeps the sign-in and goes on by itself', async ({ meet, world }) => {
+  const { page } = await meet();
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  let failures = 0;
+  await page.route(/\/v1\/whoami$/, async (route) => {
+    failures++;
+    await route.fulfill({ status: 502, body: 'bad gateway' });
+  }, { times: 2 });
+  await page.reload();
+  await expect(page.getByText('Cannot reach the server. Trying again…')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Use another sign-in' })).toBeVisible();
+  await expect(statusLine(page)).toContainText('Connected');
+  expect(failures).toBe(2);
 });
