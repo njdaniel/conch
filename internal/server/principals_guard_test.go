@@ -78,6 +78,10 @@ var principalReads = []principalRead{
 	// operator holding manage_channels, or a manager of the channel), and a
 	// manager's ban target, a member of the channel it manages.
 	{"store/bans.go", "Store.ListChannelBans", 1, readOperatorOrMaker},
+	// #3607: the list of voice mutes, behind the same class; besides them the
+	// manager of a temporary room's lobby, who is told the name of nobody they
+	// may not know.
+	{"store/voice_mutes.go", "Store.ListVoiceMutes", 1, readOperatorOrMaker},
 	// #2017, #2018: a DM's peer, only when the caller may know it by
 	// knownPrincipalsSQL and it is not hidden or an ended guest; any other
 	// id is the same ErrPrincipalNotFound as one never issued. For a pair

@@ -214,11 +214,23 @@ func checkSharePermission(perm map[string]any, share bool) error {
 // grant, the share's two sources while share is true, and the camera while
 // camera is true (ADR-015). Nothing else, exactly.
 func checkPublishPermission(perm map[string]any, share, camera bool) error {
+	return checkPermissionSources(perm, publishSources(share, camera, "MICROPHONE", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO", "CAMERA"))
+}
+
+// checkMutedPermission is checkPublishPermission for a person muted by a
+// moderator with a camera claim (issue #3607): the camera, and no microphone.
+func checkMutedPermission(perm map[string]any) error {
+	return checkPermissionSources(perm, []any{"CAMERA"})
+}
+
+// checkPermissionSources checks perm against a permission to publish exactly
+// sources.
+func checkPermissionSources(perm map[string]any, sources []any) error {
 	want := map[string]any{
 		"can_subscribe":            true,
 		"can_publish":              true,
 		"can_publish_data":         false,
-		"can_publish_sources":      publishSources(share, camera, "MICROPHONE", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO", "CAMERA"),
+		"can_publish_sources":      sources,
 		"hidden":                   false,
 		"recorder":                 false,
 		"can_update_metadata":      false,

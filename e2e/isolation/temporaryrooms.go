@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -135,6 +136,7 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		{"removes the server's owner from their room", http.MethodDelete, byName(rw.den.Name) + "/members/" + owner, nil, 403, forbidden},
 		{"bans the server's owner from their room", http.MethodPut, byName(rw.den.Name) + "/bans/" + owner, nil, 403, forbidden},
 		{"stops the owner's voice in their room", http.MethodDelete, byName(rw.den.Name) + "/voice/participants/" + owner, nil, 403, forbidden},
+		{"mutes the server's owner in their room", http.MethodPut, byName(rw.den.Name) + "/voice/participants/" + owner + "/mute", nil, 403, forbidden},
 		{"lets a member of their room decide", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
 		{"makes a member of their room a manager", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{Manages: &yes}, 403, forbidden},
 		// Somebody else's room.
@@ -155,6 +157,9 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 			roomRow{"bans a member of " + c.what, http.MethodPut, byName(c.name) + "/bans/" + wren, nil, 403, forbidden},
 			roomRow{"reads the bans of " + c.what, http.MethodGet, byName(c.name) + "/bans", nil, 403, forbidden},
 			roomRow{"stops a voice in " + c.what, http.MethodDelete, byName(c.name) + "/voice/participants/" + wren, nil, 403, forbidden},
+			roomRow{"mutes a member of " + c.what, http.MethodPut, byName(c.name) + "/voice/participants/" + wren + "/mute", nil, 403, forbidden},
+			roomRow{"lifts a mute in " + c.what, http.MethodDelete, byName(c.name) + "/voice/participants/" + wren + "/mute", nil, 403, forbidden},
+			roomRow{"reads the mutes of " + c.what, http.MethodGet, byName(c.name) + "/voice/mutes", nil, 403, forbidden},
 			roomRow{"lets a member of " + c.what + " decide", http.MethodPut, byName(c.name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
 			roomRow{"makes " + c.what + " private", http.MethodPut, "/v1/channels/" + itoa(c.id) + "/settings", schema.ChannelSettingsRequestV1{Visibility: &private}, 403, forbidden},
 		)
@@ -243,7 +248,8 @@ func (w *world) temporaryRoomPhase() (int, error) {
 	}
 
 	// To those who are not in den it does not exist, the manager of its lobby
-	// included, whose one act there is to stop a voice.
+	// included, whose acts there are to stop a voice and to mute one.
+	lobbyActs := []string{"stops a voice in den", "mutes wren in den", "lifts wren's mute in den", "reads den's mutes"}
 	for _, m := range []*member{rw.stranger, rw.mara} {
 		for _, r := range []roomRow{
 			{what: "reads den's members", method: http.MethodGet, path: "/v1/channels/%s/members"},
@@ -251,9 +257,12 @@ func (w *world) temporaryRoomPhase() (int, error) {
 			{what: "removes rook from den", method: http.MethodDelete, path: "/v1/channels/%s/members/" + itoa(rw.rook.id)},
 			{what: "bans rook from den", method: http.MethodPut, path: "/v1/channels/%s/bans/" + itoa(rw.rook.id)},
 			{what: "stops a voice in den", method: http.MethodDelete, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id)},
+			{what: "mutes wren in den", method: http.MethodPut, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id) + "/mute"},
+			{what: "lifts wren's mute in den", method: http.MethodDelete, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id) + "/mute"},
+			{what: "reads den's mutes", method: http.MethodGet, path: "/v1/channels/%s/voice/mutes"},
 			{what: "puts themselves in den", method: http.MethodPut, path: "/v1/channels/%s/members/" + itoa(m.id)},
 		} {
-			if m == rw.mara && r.what == "stops a voice in den" {
+			if m == rw.mara && slices.Contains(lobbyActs, r.what) {
 				continue
 			}
 			n++
@@ -271,6 +280,26 @@ func (w *world) temporaryRoomPhase() (int, error) {
 			if s1 != http.StatusNotFound {
 				return n, fmt.Errorf("%s %s = %d %s, want 404", m.name, r.what, s1, b1)
 			}
+		}
+	}
+
+	// The lobby's manager and the room's owner do mute wren there (issue
+	// #3607), and either lifts what the other made.
+	mute, list := "/v1/channels/"+url.PathEscape(rw.den.Name)+"/voice/participants/"+itoa(rw.wren.id)+"/mute", "/v1/channels/"+url.PathEscape(rw.den.Name)+"/voice/mutes"
+	for _, by := range [][2]*member{{rw.mara, rw.rook}, {rw.rook, rw.mara}} {
+		n++
+		var mutes schema.ListChannelVoiceMutesResponseV1
+		if err := by[0].api.call(http.MethodPut, mute, nil, nil); err != nil {
+			return n, fmt.Errorf("%s mutes wren in den: %w", by[0].name, err)
+		}
+		if err := by[1].api.call(http.MethodGet, list, nil, &mutes); err != nil {
+			return n, err
+		}
+		if len(mutes.Mutes) != 1 || mutes.Mutes[0].PrincipalID != rw.wren.id || mutes.Mutes[0].CreatedBy != by[0].id {
+			return n, fmt.Errorf("%s reads den's mutes as %+v, want wren's by %s", by[1].name, mutes, by[0].name)
+		}
+		if err := by[1].api.call(http.MethodDelete, mute, nil, nil); err != nil {
+			return n, fmt.Errorf("%s lifts wren's mute in den: %w", by[1].name, err)
 		}
 	}
 

@@ -38,6 +38,6 @@ export function wantTrack(source: TrackSource, kind: TrackKind | undefined, iden
 }
 
 // claimedIn is who presence shows holding a camera claim.
-export function claimedIn(participants: readonly VoiceParticipant[]): ReadonlySet<number> {
+export function claimedIn(participants: readonly Pick<VoiceParticipant, 'principal_id' | 'camera'>[]): ReadonlySet<number> {
   return new Set(participants.filter((p) => p.camera === true).map((p) => p.principal_id));
 }

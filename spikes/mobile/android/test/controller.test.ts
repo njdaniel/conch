@@ -86,6 +86,8 @@ class FakeRoom implements RoomPort {
     this.log.push(on ? 'unmute' : 'mute');
     return Promise.resolve();
   }
+  listen(): void {}
+  prepare(): void {}
   setDeafened(on: boolean): void {
     this.log.push(`deafen ${on}`);
   }

@@ -201,6 +201,10 @@ type voiceRoomState struct {
 	id        int64
 	name      string
 	channelID int64
+	// publishes is voiceRoomPublishes: every participant may publish a
+	// microphone, so one without it is given it unless muted (repairMutes).
+	// False for a net's room, whose monitors only listen.
+	publishes bool
 	// order puts the room's transmit rows into the audit log in the order
 	// the transmit rule produced them. Whoever changes transmit (a pass, a
 	// report, a removal, the room being forgotten) holds order from before
@@ -326,6 +330,11 @@ type voiceRoomState struct {
 	// (voiceCameraTrackKey): each is audited once, and one still listed
 	// after its withdrawal was confirmed is removed with its publisher.
 	camTracks map[string]*voiceCameraTrack
+	// mutes is who a moderator muted for everyone, as conchd last read it for
+	// this room (docs/design/moderation.md §12): what presence shows. The
+	// database decides; LiveKit's permission is written from there, never from
+	// this. Under voicePoller.mu.
+	mutes map[int64]voiceMuteSeen
 	// claims puts the room's share and camera claims, their stops and the
 	// passes' withdrawals in one order, so that none takes away a grant
 	// another has just made, and a share's grant and a camera's never
@@ -397,6 +406,11 @@ type voicePoller struct {
 	// agentsAmong is Store.AgentsAmong, by which a pass tells the agents it
 	// was listed from the people. A test seam like the two above.
 	agentsAmong func(ctx context.Context, ids []int64) ([]int64, error)
+	// voiceMuted and mutedIn are Store.VoiceMuted, the read before every
+	// permission written and token signed for a person, and
+	// Store.VoiceMutedIn, a pass's. Test seams like the above.
+	voiceMuted func(ctx context.Context, channelID, principalID int64) (bool, error)
+	mutedIn    func(ctx context.Context, channelID int64) ([]int64, error)
 	// memberRooms is Store.VoiceRoomsForMember, the read behind the
 	// immediate removal of a disabled principal, and channelRooms is
 	// Store.VoiceRoomsForChannel, the read behind that of a removed member.
@@ -565,6 +579,8 @@ func newVoicePoller(s *Server) *voicePoller {
 		entitle:         s.voiceEntitlement,
 		storedRooms:     s.store.ListVoiceRooms,
 		agentsAmong:     s.store.AgentsAmong,
+		voiceMuted:      s.store.VoiceMuted,
+		mutedIn:         s.store.VoiceMutedIn,
 		stays:           make(map[voicePlace]agentStay),
 		openVoiceJoins:  s.store.OpenVoiceJoins,
 		voiceIssuers:    s.store.AgentVoiceIssuers,
@@ -931,7 +947,7 @@ func (p *voicePoller) roomLocked(room store.VoiceRoom) *voiceRoomState {
 	r := p.rooms[room.RoomName]
 	if r == nil {
 		r = &voiceRoomState{
-			id: room.ID, name: room.RoomName, channelID: room.ChannelID, participants: map[int64]voiceSeen{}, evicted: map[int64]uint64{},
+			id: room.ID, name: room.RoomName, channelID: room.ChannelID, publishes: voiceRoomPublishes(room), participants: map[int64]voiceSeen{}, evicted: map[int64]uint64{},
 			reports: make(chan struct{}, 1), withdrawing: map[voiceWithdrawKey]uint64{},
 			shares: map[int64]*voiceShare{}, cameras: map[int64]*voiceCamera{}, camWithdrawing: map[voiceWithdrawKey]uint64{}, camTracks: map[string]*voiceCameraTrack{},
 		}
@@ -1308,7 +1324,23 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 		}
 	}
 	fold.agents = p.agentsInRoom(ctx, r, seen, stuck, agents, agentsUnknown, undecided)
+	if len(parts) != 0 {
+		muted, err := p.mutedIn(ctx, r.channelID)
+		if err != nil {
+			// Nobody's microphone is touched on this pass, and presence
+			// keeps what it showed.
+			slog.ErrorContext(ctx, "voice: could not read who is muted in a room; the next pass retries", "channel", r.channelID, "error", err)
+			again = true
+		} else {
+			fold.mutes, fold.mutesKnown = muted, true
+		}
+	}
 	withdraw, camWithdraw, orphans := p.applyRoom(ctx, r, seen, fold, undecided, lost, again, since)
+	// A microphone LiveKit lets through or refuses against a moderator's mute
+	// is put right first: until then a muted person may be heard.
+	if p.repairMutes(ctx, r, seen, fold, agents, agentsUnknown) {
+		p.markRoom(r)
+	}
 	// Companions whose person has been gone past the grace are removed, like
 	// the withdrawals, after the pass is applied and outside its locks.
 	if p.removeOrphans(ctx, r, orphans) {
@@ -1670,6 +1702,9 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 		changed = true
 	}
 	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone, staleScreens)
+	if p.foldMutesLocked(r, fold, next, since) {
+		changed = true
+	}
 	r.participants = next
 	r.stale = false
 	r.marked = again
@@ -1699,11 +1734,16 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 // For the audit of agents (agent_voice_audit.go), listed is everybody LiveKit
 // listed, entitled or not, and agents every agent that is still in the room as
 // far as the pass knows, also one it could not remove.
+//
+// mutes is everybody muted for everyone in the channel, when mutesKnown says
+// it could be read (repairMutes, foldMutesLocked).
 type voiceFold struct {
 	direct, viaViewer map[int64]bool
 	screens, views    map[int64]livekit.Participant
 	listed            []livekit.Participant
 	agents            map[int64]agentListed
+	mutes             []int64
+	mutesKnown        bool
 }
 
 // voiceOrphan is a p<id>.screen to remove: its person has not been in the room
@@ -2278,7 +2318,11 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 		}
 		shown := v1Sharer(rows, viewer)
 		for pid, s := range r.participants {
-			transmitting := s.presenceTransmitting()
+			// Whoever a moderator muted is never shown transmitting, in any
+			// version: what a pass last saw of the microphone can be older
+			// than the mute (VoiceParticipantV3.Normalized).
+			muted := r.mutes[pid].muted
+			transmitting := s.presenceTransmitting() && !muted
 			// A camera likewise: from the claim's answer until it ends
 			// (ADR-015, design §5), whichever of their participants sends it.
 			camera := r.cameras[pid] != nil && !r.cameras[pid].pending
@@ -2299,6 +2343,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 					Camera:       camera,
 					Muted:        s.muted,
 					Deafened:     s.deafened,
+					ServerMuted:  muted,
 				}
 				if row != nil {
 					started := schema.NewTimestamp(row.startedAt)
@@ -2309,7 +2354,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 					}
 				}
 				if v3 {
-					roomV3.Participants = append(roomV3.Participants, part)
+					roomV3.Participants = append(roomV3.Participants, part.Normalized())
 				} else {
 					roomV2.Participants = append(roomV2.Participants, part.Legacy())
 				}
