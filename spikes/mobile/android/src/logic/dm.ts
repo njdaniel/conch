@@ -12,7 +12,7 @@
 // - A refusal is reduced to what a person may be told. contact_unavailable is
 //   one answer for every reason (ADR-017 Decisions 3 and 10): nothing here can
 //   tell a block from a preference, and nothing may be added that does.
-import type { ChannelMemberV1, DMConversationV1, DMMessageV1, DMReadStateV1 } from './schema/generated';
+import type { ChannelMemberV1, DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from './schema/generated';
 
 // ---- answers
 
@@ -37,6 +37,9 @@ export interface DmRefusal {
   // The refusal's document, for the one kind that says more than its code: a
   // call that has changed (app/client.ts callNow).
   readonly refused?: unknown;
+  // The server's own words, for the refusals the app has none of its own for:
+  // a file it does not take, an edit that comes too late (#3334).
+  readonly said?: string;
 }
 
 export type DmResult<T> = { readonly ok: true; readonly value: T } | DmRefusal;
@@ -57,6 +60,9 @@ export function failureOf(status: number, code: string | undefined): DmFailure {
       return 'dms_off';
     case 'own_sign_in_required':
       return 'own_sign_in_required';
+    // A 403 about files alone (#3334): the sign-in is fine.
+    case 'uploads_disabled':
+      return 'refused';
   }
   if (status === 403) return 'forbidden';
   if (status === 404) return code === undefined ? 'unsupported' : 'not_found';
@@ -101,6 +107,8 @@ export interface Pending {
   readonly nonce: string;
   readonly at: string;
   readonly body: string;
+  // The pictures it carries, uploaded before (#3334). A retry names the same.
+  readonly files?: readonly number[];
   // unconfirmed: no answer, so the message may or may not be stored.
   readonly status: 'sending' | 'unconfirmed' | 'failed';
   readonly failure?: DmFailure;
@@ -119,6 +127,82 @@ export function canRetry(send: Pending): boolean {
   if (send.status === 'unconfirmed') return true;
   return send.status === 'failed' && (send.failure === 'unavailable' || send.failure === 'dms_off' || send.failure === 'rate_limited');
 }
+
+// ---- pictures (#3334)
+//
+// Adapted from web/src/dm/DmComposer.tsx: a picture is uploaded when it is
+// attached, and the message then names the file ids. Until then it is the
+// uploader's alone.
+
+// One picture in the composer.
+export interface Attachment {
+  readonly key: string;
+  readonly name: string;
+  // The server's id for it, once it is uploaded.
+  readonly file?: number;
+  // A small copy for the composer, once it is made.
+  readonly preview?: Preview;
+}
+
+// A small copy of a picture, as a data: address. It is what the app draws.
+export interface Preview {
+  readonly uri: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface Composing {
+  readonly attached: readonly Attachment[];
+  // The system's picker is up, or the chosen picture is still being read.
+  readonly choosing: boolean;
+  // Why the last picture was not attached.
+  readonly problem: string | null;
+  // The line about location data is up.
+  readonly location: boolean;
+}
+
+export const nothingAttached: Composing = { attached: [], choosing: false, problem: null, location: false };
+
+// pkg/schema/file.go MaxFileAttachments.
+export const maxAttached = 10;
+
+// The largest picture the app takes into memory, to send or to show. The
+// server's own limit (10 MB unless its operator chose another) is not told to
+// clients beforehand: below this, the server decides and its answer is shown.
+export const maxPicture = 32 * 1024 * 1024;
+
+export const uploading = (c: Composing): boolean => c.attached.some((a) => a.file === undefined);
+
+// What can be sent: some text or a picture, and no upload under way.
+export const canSend = (text: string, c: Composing): boolean => !uploading(c) && (text.trim() !== '' || c.attached.length > 0);
+
+// A message always has a text on the server; without one it is the names of
+// the files, as in the browser.
+export const bodyOf = (text: string, c: Composing): string => (text.trim() === '' ? c.attached.map((a) => a.name).join(', ') : text);
+
+// A picture of a message, as the transcript has it. In memory only.
+export type Picture =
+  | { readonly status: 'loading' | 'failed' | 'gone' }
+  | { readonly status: 'shown'; readonly name: string; readonly preview: Preview }
+  // Not a picture, or one this app cannot draw.
+  | { readonly status: 'file' | 'unshown'; readonly name: string };
+
+export const isPicture = (file: DMFileV1): boolean => file.media_type.startsWith('image/');
+
+// ---- changing one's own message (#3334)
+
+// One at a time. Adapted from web/src/dm/DmTranscript.tsx.
+export interface Change {
+  readonly kind: 'edit' | 'remove';
+  readonly message: number;
+  // The message as it was when the edit began, and as it is typed now.
+  readonly was: string;
+  readonly text: string;
+  readonly busy: boolean;
+  readonly problem: string | null;
+}
+
+export const canSave = (c: Change): boolean => !c.busy && c.text.trim() !== '' && c.text !== c.was;
 
 // ---- the inbox
 
@@ -228,6 +312,11 @@ export const dmWords = {
   unsupported: 'This server does not have direct messages.',
   gone: 'This conversation is no longer available to you.',
   blocked: 'You blocked this person, so you cannot write to them. Unblock them in Conch in the browser first.',
+  // The words of the issue (#3334; ADR-016's amendment, item 7).
+  location: 'Photos keep their location data when sent.',
+  too_large: 'This picture is larger than 32 MB, the most this app can send.',
+  unreadable: 'Conch could not read this picture. Choose another one.',
+  no_picker: 'This phone has no app to choose a picture with.',
   lost: 'Not connected. Newer messages may be missing until Conch reconnects.',
 } as const;
 
@@ -245,6 +334,29 @@ export function pendingLine(send: Pending): string {
     default:
       return 'Not sent. The server refused this message.';
   }
+}
+
+// refusalLine is why something the person did was refused: the app's words
+// where it has them, and else the server's as it gave them.
+function refusalLine(refusal: DmRefusal, otherwise: string): string {
+  switch (refusal.failure) {
+    case 'unavailable':
+      return dmWords.unavailable;
+    case 'dms_off':
+      return dmWords.off;
+    case 'network':
+      return 'No answer from the server.';
+    default:
+      return refusal.said === undefined ? otherwise : `The server said: ${refusal.said}`;
+  }
+}
+
+export function uploadLine(name: string, refusal: DmRefusal): string {
+  return `Not attached: ${name}. ${refusalLine(refusal, refusal.failure === 'rate_limited' ? 'You are sending too fast. Wait a moment, then try again.' : 'The server refused it.')}`;
+}
+
+export function changeLine(kind: Change['kind'], refusal: DmRefusal): string {
+  return `${kind === 'edit' ? 'Not changed.' : 'Not removed.'} ${refusalLine(refusal, refusal.failure === 'rate_limited' ? 'Wait a moment, then try again.' : 'The server refused that.')}`;
 }
 
 // openLine is what the picker says when a conversation could not be opened.
