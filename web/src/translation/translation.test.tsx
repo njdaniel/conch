@@ -18,6 +18,7 @@ import { TranslationProvider, useTranslationRow } from './context';
 import { createdAt, FakeApi, FakeHub, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
 import { TranslationSettings } from './TranslationSettings';
 import { TranslationNotes } from './ConversationNotes';
+import { held, pressTwice } from '../pressTwice.testing';
 
 afterEach(() => {
   cleanup();
@@ -432,6 +433,25 @@ describe('Settings → Language and translation (design §6.1)', () => {
     await act(async () => { await settle(); });
     expect(r.api.puts.at(-1)).toEqual({ target: 'fr', auto: true, never_translate: ['en'], disclosure_ack_provider_id: 'p1' });
     expect(within(region).getByText('Saved.')).toBeTruthy();
+  });
+
+  it.each([
+    { button: 'Save', turnOn: false },
+    { button: 'Accept and translate', turnOn: true },
+  ])('keeps $button focusable while it saves, and sends one request for two presses (#3777)', async ({ button, turnOn }) => {
+    const r = await section((api) => { api.prefsAnswer = { auto: false }; });
+    r.api.putPreferences = (prefs) => {
+      r.api.puts.push(prefs);
+      return held();
+    };
+    const region = screen.getByRole('region', { name: 'Language and translation' });
+    if (turnOn) {
+      fireEvent.click(within(region).getByLabelText('Translate messages automatically'));
+      fireEvent.click(within(region).getByRole('button', { name: 'Save' }));
+    }
+    pressTwice(screen.getByRole('button', { name: button }));
+    await act(async () => { await settle(); });
+    expect(r.api.puts).toHaveLength(1);
   });
 
   it('turning automatic translation on shows the disclosure first when it was not accepted', async () => {

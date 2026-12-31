@@ -8,6 +8,7 @@ import { translationSettingsHeading } from './About';
 import { useTranslation } from './context';
 import { defaultTarget, languageName, sources, targets, uiLocales } from './languages';
 import { localityLine } from './Sheets';
+import { busyButton } from '../busyButton';
 
 export function TranslationSettings({ guest = false }: { readonly guest?: boolean }) {
   const { client, snapshot } = useTranslation();
@@ -40,7 +41,7 @@ export function TranslationSettings({ guest = false }: { readonly guest?: boolea
   const unsaved = prefs?.target === undefined;
 
   function save() {
-    if (client === null || target === null) return;
+    if (client === null || target === null || busy) return;
     const change = { target, auto, never_translate: [...never] };
     const go = () => {
       setBusy(true);
@@ -118,7 +119,7 @@ export function TranslationSettings({ guest = false }: { readonly guest?: boolea
               ))}
             </div>
           </fieldset>
-          <button type="submit" disabled={busy || target === null} aria-busy={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          <button type="submit" disabled={target === null} {...busyButton(busy)}>{busy ? 'Saving…' : 'Save'}</button>
           <p role="status" className="hint">{line}</p>
         </form>
       )}

@@ -15,6 +15,7 @@ import { PreviewControls } from '../preview/PreviewParts';
 import { loadPreview, type PreviewStore } from '../preview/store';
 import { deniedOwn, OwnWhy, WhoCanPanel, WhyChain } from './WhyPanel';
 import { channelLabel, hiddenChannel, linkLabel, linkWords, whyActions } from './why';
+import { held, pressTwice } from '../pressTwice.testing';
 
 const api = vi.hoisted(() => ({
   permissionWhy: vi.fn(),
@@ -288,5 +289,28 @@ describe('the agent preview', () => {
     api.agentManifest.mockResolvedValue({ ok: true, value: { permissions: [] } });
     render(entry(false));
     expect(await screen.findByRole('button', { name: 'Preview as this agent: helper' })).toBeTruthy();
+  });
+});
+
+describe('while the question is out (#3777)', () => {
+  it('keeps Why? focusable and asks once for two presses', () => {
+    api.permissionWhy.mockReturnValue(held());
+    render(<OwnWhy who={member} onUnauthorized={() => undefined} />);
+    pressTwice(screen.getByRole('button', { name: "Why can't you use voice?" }));
+    expect(api.permissionWhy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Ask focusable and asks once for two presses', async () => {
+    api.permissionWhy.mockReturnValue(held());
+    render(<WhoCanPanel who={operator} channels={[{ id: 3, name: 'ops', created_at: at }]} onUnauthorized={() => undefined} />);
+    const who = await screen.findByRole('combobox', { name: 'Who' });
+    await waitFor(() => {
+      expect(within(who).getByRole('option', { name: 'helper (agent)' })).toBeTruthy();
+    });
+    fireEvent.change(who, { target: { value: '9' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Action' }), { target: { value: 'read' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: '3' } });
+    pressTwice(screen.getByRole('button', { name: 'Ask' }));
+    expect(api.permissionWhy).toHaveBeenCalledTimes(1);
   });
 });
