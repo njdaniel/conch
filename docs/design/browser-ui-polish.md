@@ -138,7 +138,9 @@ Hiding removes the picture and leaves the tile as it was before the preview
 (title and Stop sharing); the choice lasts for the page session, in memory, and
 covers every layout. The preview follows the current capture: it is emptied when
 the share stops, is kept for the next connection or is replaced, so no last frame
-stays. The desktop app's own share has no browser track and shows no preview.
+stays. It shows one picture a second, not every frame (#2878): the `<video>` is
+paused between pictures, and while the tile or the page can't be seen. The
+capture and what is sent are not touched. The desktop app's own share has no browser track and shows no preview.
 
 **Media continuity.** The voice section is rendered once, in the strip, and
 never moves: panels, the members column and the window's width change classes

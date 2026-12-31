@@ -6,7 +6,7 @@
 import type { Browser, BrowserContextOptions, Locator, Page, Request } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
-import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
+import { enter, inbound as inboundStats, joinVoice, leave, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
 
@@ -1048,11 +1048,12 @@ test.describe('the persistent call workspace', () => {
       const shown = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks()[0] : undefined;
       return {
         sameTrack: mine !== undefined && shown !== undefined && mine.id === shown.id,
-        playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+        playing: video.readyState >= 2 && video.videoWidth > 0,
         muted: video.muted,
         sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
       };
     }), { message: `${where}: the preview plays the local capture`, timeout: 30_000 }).toEqual({ sameTrack: true, playing: true, muted: true, sound: 0 });
+    expect(await nextPicture(preview(page)), `${where}: the preview's pictures keep coming`).toBe(true);
   };
   const measureOwn = (page: Page) => ownStage(page).evaluate((own) => {
       const stage = own.closest('.stage');

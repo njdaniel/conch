@@ -4191,6 +4191,52 @@ describe('the sharer\'s preview', () => {
     expect(own.querySelector('video')).not.toBeNull();
   });
 
+  // The rate itself is selfPreview.test.ts's (#2878).
+  it('is drawn only while the page is shown, and nothing is left when it is hidden or goes (#2878)', () => {
+    vi.useFakeTimers();
+    let page: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => page });
+    const turn = (to: DocumentVisibilityState) => {
+      page = to;
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+    const waiting = new Set<number>();
+    let id = 0;
+    const video = HTMLVideoElement.prototype;
+    video.requestVideoFrameCallback = () => { waiting.add(++id); return id; };
+    video.cancelVideoFrameCallback = (handle) => { waiting.delete(handle); };
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue();
+    try {
+      const { unmount } = render(<SelfShareView client={{ attachShareSelf: () => undefined, stopShare: () => undefined, shareSurface: () => null }} />);
+      expect(waiting.size, 'shown: a picture is awaited').toBe(1);
+      const asked = play.mock.calls.length;
+      turn('hidden');
+      expect(waiting.size, 'the page is hidden').toBe(0);
+      expect(pause).toHaveBeenCalled();
+      vi.advanceTimersByTime(10_000);
+      expect(play).toHaveBeenCalledTimes(asked);
+      turn('visible');
+      expect(waiting.size, 'the page is back').toBe(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+      expect(waiting.size, 'the preview is hidden').toBe(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Show preview of your screen' }));
+      expect(waiting.size, 'and shown again').toBe(1);
+      unmount();
+      const last = play.mock.calls.length;
+      vi.advanceTimersByTime(10_000);
+      expect(waiting.size, 'the tile is gone').toBe(0);
+      expect(play).toHaveBeenCalledTimes(last);
+    } finally {
+      play.mockRestore();
+      pause.mockRestore();
+      Reflect.deleteProperty(video, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(video, 'cancelVideoFrameCallback');
+      Reflect.deleteProperty(document, 'visibilityState');
+      vi.useRealTimers();
+    }
+  });
+
   it('goes, and lets the capture go, when the share stops (#2864)', () => {
     const calls: (HTMLVideoElement | null)[] = [];
     const spy = vi.spyOn(VoiceClient.prototype, 'attachShareSelf').mockImplementation((el) => { calls.push(el); });
