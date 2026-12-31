@@ -150,8 +150,8 @@ func sumUploadBytes(ctx context.Context, tx execer, query, ids string, totals ma
 // message carries, from channels and conversations alike, audits each expired
 // file, and returns the hashes of the bytes they named and how many rows went.
 // A hash another row still names is returned too: the caller decides, with
-// UnreferencedBlobs, which bytes are free to remove. A file a message carries
-// is never touched.
+// UnreferencedBlobs, which bytes are free to remove. Each has a note until
+// then (BlobNotes). A file a message carries is never touched.
 func (s *Store) ExpirePendingUploads(ctx context.Context, cutoff time.Time) (hashes []string, rows int64, err error) {
 	ms := cutoff.UnixMilli()
 	now := time.Now().Truncate(time.Millisecond)
@@ -200,7 +200,7 @@ func (s *Store) ExpirePendingUploads(ctx context.Context, cutoff time.Time) (has
 			return err
 		}
 		hashes, rows = append(hashes, dmHashes...), rows+dmRows
-		return nil
+		return noteBlobsTx(ctx, tx, hashes)
 	})
 	if err != nil {
 		return nil, 0, err
@@ -230,4 +230,62 @@ func (s *Store) UnreferencedBlobs(ctx context.Context, hashes []string) (free []
 		return nil
 	})
 	return free, err
+}
+
+// blobNotePrefix begins the server_settings key of a note that the bytes with
+// the hash after it are to be removed.
+const blobNotePrefix = "blob_delete/"
+
+// noteBlobsTx notes that the bytes with these hashes are to be removed. Every
+// transaction that deletes rows naming bytes calls it, so that a server which
+// stops before it removed the bytes still knows of them (issue #3709).
+func noteBlobsTx(ctx context.Context, tx execer, hashes []string) error {
+	now := time.Now().UnixMilli()
+	for _, h := range hashes {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO server_settings (key, value, updated_at) VALUES (?, '', ?)
+			ON CONFLICT (key) DO NOTHING`, blobNotePrefix+h, now); err != nil {
+			return fmt.Errorf("store: note bytes to remove: %w", err)
+		}
+	}
+	return nil
+}
+
+// BlobNotes returns, in order, at most limit hashes after the given one whose
+// bytes are noted to be removed.
+func (s *Store) BlobNotes(ctx context.Context, after string, limit int) (hashes []string, err error) {
+	err = s.readTx(ctx, func(tx execer) error {
+		hashes = nil
+		// '0' is the character after '/': the keys with the prefix, by the index.
+		rows, err := tx.QueryContext(ctx, `SELECT substr(key, length(?1) + 1) FROM server_settings
+			WHERE key > ?1 || ?2 AND key < 'blob_delete0' ORDER BY key LIMIT ?3`, blobNotePrefix, after, limit)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var h string
+			if err := rows.Scan(&h); err != nil {
+				return err
+			}
+			hashes = append(hashes, h)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: list bytes to remove: %w", err)
+	}
+	return hashes, nil
+}
+
+// ForgetBlobNotes deletes the notes of these hashes: their bytes are removed,
+// or another row names them.
+func (s *Store) ForgetBlobNotes(ctx context.Context, hashes []string) error {
+	return s.withImmediateTx(ctx, func(tx execer) error {
+		for _, h := range hashes {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM server_settings WHERE key = ?`, blobNotePrefix+h); err != nil {
+				return fmt.Errorf("store: forget bytes to remove: %w", err)
+			}
+		}
+		return nil
+	})
 }
