@@ -114,6 +114,7 @@ type ClosedTemporaryRoom struct {
 //   - removes every membership row, a banned person's included, as
 //     RemoveChannelMember removes one, so each loses their manager grant and
 //     their standing and is audited member_removed;
+//   - lifts every voice mute in it (issue #3607);
 //   - retires its live voice rooms and forgets their token holders. Unlike a
 //     rotation it makes no next room: nobody may ask for a token again;
 //   - archives the channel and clears its owner. The channel row, its audit
@@ -152,6 +153,10 @@ func closeTemporaryRoomTx(ctx context.Context, tx execer, actor string, channelI
 		if _, err := removeChannelMemberTx(ctx, tx, actor, channelID, id, now); err != nil {
 			return ClosedTemporaryRoom{}, false, err
 		}
+	}
+	// Nobody comes back to a closed room, so nobody stays muted in it.
+	if _, err := endVoiceMutesTx(ctx, tx, actor, channelID, 0, now); err != nil {
+		return ClosedTemporaryRoom{}, false, err
 	}
 	if closed.VoiceRooms, err = retireVoiceRoomsTx(ctx, tx, channelID, now); err != nil {
 		return ClosedTemporaryRoom{}, false, err

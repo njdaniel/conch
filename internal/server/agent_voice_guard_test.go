@@ -22,6 +22,7 @@ var agentVoiceWrites = regexp.MustCompile(`(?is)` + strings.Join([]string{
 	`DELETE\s+FROM\s+(principals|channel_members|agent_manifests|agent_sponsors|credentials)\b`,
 	`UPDATE\s+channel_members\s+SET\b.*\bvia\s*=`,
 	`INTO\s+channel_bans\b`,
+	`INTO\s+channel_voice_mutes\b`,
 	`(UPDATE|INTO)\s+agent_manifests\b`,
 	`UPDATE\s+agent_sponsors\b`,
 	`INTO\s+agent_sponsors\b.*DO\s+UPDATE`,
@@ -55,7 +56,11 @@ var agentVoiceHooks = map[string]string{ // #nosec G101 -- names of functions, n
 	// same transaction. #3249, which lets agents into rooms, looks again.
 	"removeChannelMemberTx": "+handleDeleteChannelMember handleLeaveChannel serveChannelBan handlePutTemporaryRoom memberGone",
 	"BanChannelMember":      "+serveChannelBan",
-	"CreateTemporaryRoom":   "- the room is made in the same transaction: nobody is in it",
+	// The route writes the agent's permission before it answers
+	// (applyVoiceMute). No grant is lost, so no room is rotated, for an agent
+	// as for a person: docs/design/moderation.md §12.4 accepts what is left.
+	"MuteInVoice":         "- a moderator's mute takes no right, only the microphone until it is lifted",
+	"CreateTemporaryRoom": "- the room is made in the same transaction: nobody is in it",
 
 	// The manifest, written directly or by the apply of a scope request.
 	"writeManifestTx": "+afterManifestWrite",

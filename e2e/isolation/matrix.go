@@ -693,6 +693,19 @@ func coreMatrixRows() []row {
 		}),
 		{route: "DELETE /v1/channels/{channel}/voice/participants/{principal_id}", what: "removes an A member from voice in A's channel, as B's manager", pick: aChannel, manager: true, want: channelNotFound,
 			probe: func(w *world, s subject) probe { return del(ch(s) + "/voice/participants/" + id(w.a.people[0].id)) }},
+		// The moderator's mute (issue #3607, moderation design §12): the class
+		// and the answers of the removal above.
+		byChannel("PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", "mutes an A member for everyone in A's channel", func(w *world, s subject) probe {
+			return put(ch(s)+"/voice/participants/"+id(w.a.people[0].id)+"/mute", nil)
+		}),
+		byChannel("DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", "lifts an A member's mute in A's channel", func(w *world, s subject) probe {
+			return del(ch(s) + "/voice/participants/" + id(w.a.people[0].id) + "/mute")
+		}),
+		byChannel("GET /v1/channels/{channel}/voice/mutes", "lists the mutes of A's channel", func(_ *world, s subject) probe { return get(ch(s) + "/voice/mutes") }),
+		{route: "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", what: "mutes an A member for everyone in A's channel, as B's manager", pick: aChannel, manager: true, want: channelNotFound,
+			probe: func(w *world, s subject) probe {
+				return put(ch(s)+"/voice/participants/"+id(w.a.people[0].id)+"/mute", nil)
+			}},
 		byChannel("POST /v1/channels/{channel}/voice/companion", "asks for a screen companion in A's room", func(_ *world, s subject) probe { return post(ch(s)+"/voice/companion", companion) }),
 		byChannel("DELETE /v1/channels/{channel}/voice/companion", "removes a companion from A's room", func(_ *world, s subject) probe { return del(ch(s) + "/voice/companion") }),
 		// The companion's share audio (issue #898): the consent and its withdrawal.

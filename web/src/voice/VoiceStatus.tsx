@@ -1,4 +1,5 @@
 import type { VoiceState } from './connection';
+import { liftedLine, mutedLine, type ServerMute } from './serverMute';
 
 // VoiceStatus is the one rendering of the connection, capture and transmit
 // states shared by the voice strip and the compact call header (issue #1498).
@@ -6,18 +7,23 @@ import type { VoiceState } from './connection';
 // compact header (showPhase) it also says Reconnecting, and carries all its
 // words in its title: on a wide window that header is one line, which cuts
 // them short.
-export function VoiceStatus({ state, showPhase = false }: { readonly state: VoiceState; readonly showPhase?: boolean }) {
+//
+// A moderator's mute (server, issue #3609) takes the place of everything said
+// of the microphone: whatever the person does with it, nobody hears them. Its
+// end is said there too, for a moment.
+export function VoiceStatus({ state, showPhase = false, server = null }: { readonly state: VoiceState; readonly showPhase?: boolean; readonly server?: ServerMute['says'] }) {
   // The microphone is captured while connected with it, whether or not
   // anything is sent (UX-11): said apart from transmitting. A reconnect keeps
   // the capture it had. A microphone that went is not captured.
-  const captured = microphoneCaptured(state);
+  const captured = microphoneCaptured(state) && server !== 'muted';
   const waiting = [...state.watched].some((principal) => state.streamTracks.get(principal)?.video !== true);
   const reconnecting = showPhase && state.phase === 'reconnecting';
   // One phrase says what others hear (issue #2198, UI-talk-3). The short
   // send phrase never breaks mid-phrase (UI-talk-5); the sentences before it
   // (deafened, or the words for no microphone) are long and wrap as text.
   const noMic = state.listenOnly || state.watchOnly || state.viewer;
-  const note = noMic
+  const silenced = state.muted || state.deafened;
+  const note = server === 'muted' ? mutedLine : server === 'lifted' && !noMic ? liftedLine : noMic
     ? [
         state.muted ? 'Muted.' : '',
         state.deafened ? 'Deafened (you hear no one, and you are muted).' : '',
@@ -27,7 +33,7 @@ export function VoiceStatus({ state, showPhase = false }: { readonly state: Voic
     : state.deafened
       ? 'Deafened (you hear no one, and you are muted).'
       : '';
-  const phrase = noMic ? '' : transmitLabel(state);
+  const phrase = noMic || server === 'muted' || (server === 'lifted' && !silenced) ? '' : transmitLabel(state);
   const tx = [note, phrase].filter((w) => w !== '').join(' ');
   const words = showPhase
     ? [

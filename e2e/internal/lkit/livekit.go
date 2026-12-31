@@ -16,6 +16,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -179,6 +180,19 @@ func (p Participant) Mic() (Track, bool) {
 		}
 	}
 	return Track{}, false
+}
+
+// MayPublishMic reports whether the participant's permission lets it publish a
+// microphone. An empty list of sources is every source.
+func (p Participant) MayPublishMic() bool {
+	if can, _ := p.Permission["can_publish"].(bool); !can {
+		return false
+	}
+	sources, _ := p.Permission["can_publish_sources"].([]any)
+	return len(sources) == 0 || slices.ContainsFunc(sources, func(s any) bool {
+		name := fmt.Sprint(s)
+		return name == "MICROPHONE" || name == "2"
+	})
 }
 
 func (a *Admin) ListParticipants(ctx context.Context, room string) ([]Participant, error) {

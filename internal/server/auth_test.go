@@ -251,6 +251,9 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute":                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute":                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"GET /v1/channels/{channel}/voice/mutes":                                               {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"GET /v1/channels/{channel}/bans":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"GET /v1/channels/{channel}/bot-policy":                                                {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -598,12 +601,15 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/channels/{channel}/leave": {classAuth, "/v1/channels/never-made/leave", "", 404},
 	// Both membership writes are no-ops in the fixture (alice is already a
 	// member; ghost, id 4, is not), so they change nothing and audit nothing.
-	"GET /v1/channels/{channel}/members":                              {classAuth, "/v1/channels/general/members", "", 200},
-	"GET /v1/channels/{channel}/authors":                              {classAuth, "/v1/channels/general/authors?ids=2", "", 200},
-	"GET /v1/channels/{channel}/notices":                              {classAuth, "/v1/channels/general/notices", "", 200},
-	"PUT /v1/channels/{channel}/members/{principal_id}":               {classManager, "/v1/channels/general/members/2", "", 204},
-	"DELETE /v1/channels/{channel}/members/{principal_id}":            {classManager, "/v1/channels/general/members/4", "", 204},
-	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}": {classManager, "/v1/channels/general/voice/participants/4", "", 204},
+	"GET /v1/channels/{channel}/members":                                   {classAuth, "/v1/channels/general/members", "", 200},
+	"GET /v1/channels/{channel}/authors":                                   {classAuth, "/v1/channels/general/authors?ids=2", "", 200},
+	"GET /v1/channels/{channel}/notices":                                   {classAuth, "/v1/channels/general/notices", "", 200},
+	"PUT /v1/channels/{channel}/members/{principal_id}":                    {classManager, "/v1/channels/general/members/2", "", 204},
+	"DELETE /v1/channels/{channel}/members/{principal_id}":                 {classManager, "/v1/channels/general/members/4", "", 204},
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":      {classManager, "/v1/channels/general/voice/participants/4", "", 204},
+	"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute":    {classManager, "/v1/channels/general/voice/participants/9999/mute", "", 404},
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute": {classManager, "/v1/channels/general/voice/participants/9999/mute", "", 404},
+	"GET /v1/channels/{channel}/voice/mutes":                               {classManager, "/v1/channels/general/voice/mutes", "", 200},
 	// Bans (issue #851). An unknown principal cannot be banned (404) and
 	// lifting an absent ban is a no-op, so the sweep writes nothing.
 	"GET /v1/channels/{channel}/bans":                   {classManager, "/v1/channels/general/bans", "", 200},
