@@ -2,7 +2,8 @@
 // C991, issue #991): every frame on every socket it opens (LiveKit's included)
 // and the body of every answer from the API, each with where it came from. An
 // answer a navigation cut off is not waited for (issue #2821).
-import type { Page, Request } from '@playwright/test';
+import type { Frame, Page, Request, Route } from '@playwright/test';
+import { expect } from '@playwright/test';
 
 // A binary frame (LiveKit's) is bytes; decoded one character per byte, a name
 // in it reads as itself.
@@ -42,7 +43,16 @@ export interface Traffic {
   // Everything except the answers of one API path: where a name is allowed to
   // be, so that it turning up anywhere else is a leak.
   readonly textExcept: (path: string) => Promise<string>;
+  // Reloads the page with nothing lost: a reload throws away the bodies not
+  // read yet, so every open answer is read first, and what the page asks for
+  // from then until it is gone is refused, as the reload would cut it off.
+  // Its writes too: not for a spec about what a page sends as it leaves.
+  readonly reload: () => Promise<void>;
 }
+
+// The API's paths; the client's own files are the same for everyone.
+const api = /^\/v[0-9]+\//;
+const isApi = (url: URL) => api.test(url.pathname);
 
 // watchTraffic records what page is sent from now on. Call it before the page
 // loads.
@@ -59,8 +69,19 @@ export function watchTraffic(page: Page): Traffic {
   // instead of hanging it, and so does a finished answer whose body cannot be
   // read: neither is skipped.
   const settle = new Map<Request, (finished: boolean) => void>();
-  page.on('requestfinished', (req) => settle.get(req)?.(true));
-  page.on('requestfailed', (req) => settle.get(req)?.(false));
+  // Asked and neither finished nor failed, answered or not.
+  const open = new Set<Request>();
+  page.on('request', (req) => {
+    if (isApi(new URL(req.url()))) open.add(req);
+  });
+  page.on('requestfinished', (req) => {
+    open.delete(req);
+    settle.get(req)?.(true);
+  });
+  page.on('requestfailed', (req) => {
+    open.delete(req);
+    settle.get(req)?.(false);
+  });
   page.on('websocket', (ws) => {
     ws.on('framereceived', (frame) => {
       const payload: unknown = frame.payload;
@@ -68,9 +89,8 @@ export function watchTraffic(page: Page): Traffic {
     });
   });
   page.on('response', (res) => {
-    // The API's answers; the client's own files are the same for everyone.
     const path = new URL(res.url()).pathname;
-    if (!/^\/v[0-9]+\//.test(path)) return;
+    if (!api.test(path)) return;
     // A status that carries no body has nothing to read; the answer A14 hung
     // on was a 204 a reload cut off (issue #2821).
     if (noBody.has(res.status())) return;
@@ -99,6 +119,24 @@ export function watchTraffic(page: Page): Traffic {
       await settled(reads);
       if (unread.length > 0) throw new Error(`watchTraffic: finished answers whose body could not be read: ${unread.join(', ')}`);
       return seen.filter((e) => e.path !== path).map((e) => e.text).join('\n');
+    },
+    reload: async () => {
+      let leaving = true;
+      const refuse = (route: Route) => (leaving ? route.abort() : route.fallback());
+      // The new page is there: from here on its requests are answered.
+      const arrived = (frame: Frame) => {
+        if (frame === page.mainFrame()) leaving = false;
+      };
+      await page.route(isApi, refuse);
+      try {
+        await expect.poll(() => open.size, { message: 'watchTraffic: requests still open before a reload', timeout: settleMs }).toBe(0);
+        await settled(reads);
+        page.on('framenavigated', arrived);
+        await page.reload();
+      } finally {
+        page.off('framenavigated', arrived);
+        await page.unroute(isApi, refuse);
+      }
     },
   };
 }
