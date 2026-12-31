@@ -37,6 +37,12 @@ layout byte for byte. Gate: I-25.
      communities/<default id>/conch.db (+ -wal, -shm)
      communities/<default id>/files/
    ```
+   - **A community's directory is named by its id, never by its slug** (#3323; T19, I-24).
+     Three reasons:
+     - a cell's open error and several store log lines hold the path, and logs carry ids
+       only;
+     - renaming a slug then moves no files;
+     - no text a person chose ever becomes part of a path.
    - The move is a same-filesystem `rename(2)` of `conch.db` and `files/`, after a WAL
      checkpoint.
    - **Guard stub:** a tiny SQLite file left at `<data>/conch.db` with `user_version =
