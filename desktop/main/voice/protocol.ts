@@ -133,6 +133,10 @@ import {
   voiceControlSetVolumesV6,
   voiceControlSetVolumesV6Schema,
   type VoiceControlSetVolumesV6,
+  voiceControlCallQualityV4,
+  type VoiceControlCallQualityV4,
+  voiceControlGetCallQualityV4,
+  type VoiceControlGetCallQualityV4,
 } from '../../../web/src/schema/generated.ts';
 import type { Validator } from '../../../web/src/schema/validate.ts';
 import { validCallId } from '../../shared/private-call.ts';
@@ -759,6 +763,9 @@ export type EventV3 =
   // selection: a v5 state's, present exactly while share_audio is on.
   | { readonly kind: 'state'; readonly seq: number; readonly state: VoiceControlStateV3; readonly selection?: ShareAudioSelection; readonly participantSid?: string }
   | { readonly kind: 'protocol_error'; readonly seq: number; readonly error: VoiceControlProtocolErrorV3 }
+  // v4's and later: one person's call quality, before the ack of the
+  // get_call_quality that asked for it (issue #2826).
+  | { readonly kind: 'call_quality'; readonly seq: number; readonly quality: VoiceControlCallQualityV4 }
   | { readonly kind: 'unknown'; readonly seq: number };
 
 export type Parsed<T> = ({ readonly ok: true } & T) | Refusal;
@@ -775,6 +782,8 @@ interface Head {
   readonly fields: Fields;
   readonly seq: number;
   readonly kind: VoiceControlEventKind | null;
+  // The kind as written, for the kinds only later versions have.
+  readonly named: string;
 }
 
 function eventHead(line: Uint8Array, version: Version): { readonly ok: true; readonly head: Head } | Refusal {
@@ -786,7 +795,7 @@ function eventHead(line: Uint8Array, version: Version): { readonly ok: true; rea
   if (seq === undefined || !validId(seq)) return refuse('invalid', 'seq out of range');
   const kind = fieldString(fields, 'kind');
   if (kind === undefined || kind === '') return refuse('invalid', 'kind must be a string');
-  return { ok: true, head: { fields, seq, kind: KNOWN_EVENTS.includes(kind) ? (kind as VoiceControlEventKind) : null } };
+  return { ok: true, head: { fields, seq, kind: KNOWN_EVENTS.includes(kind) ? (kind as VoiceControlEventKind) : null, named: kind } };
 }
 
 function done<T>(r: FieldReader, problem: string | null, value: T): Parsed<T> {
@@ -933,7 +942,8 @@ export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeo
   const v5 = version === SCHEMA_V5 || version === SCHEMA_V6;
   const h = eventHead(line, version);
   if (!h.ok) return h;
-  const { fields, seq, kind } = h.head;
+  const { fields, seq, kind, named } = h.head;
+  if (version !== SCHEMA_V3 && named === 'call_quality') return readCallQuality(fields, seq);
   if (kind === null) return { ok: true, event: { kind: 'unknown', seq } };
   const r = new FieldReader(fields);
   switch (kind) {
@@ -981,6 +991,20 @@ export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeo
       return done(r, r.missing === '' ? problem : null, { event: { kind, seq, error } });
     }
   }
+}
+
+// readCallQuality is VoiceControlCallQualityV4 with its limits: a person, and
+// the numbers the helper has of them. One it has none of is absent.
+function readCallQuality(fields: Fields, seq: number): Parsed<{ event: EventV3 }> {
+  const r = new FieldReader(fields);
+  const quality: VoiceControlCallQualityV4 = { schema: SCHEMA_V4, kind: 'call_quality', seq, principal_id: r.int('principal_id') };
+  const loss = r.optInt('loss_basis_points');
+  const jitter = r.optInt('jitter_us');
+  const rtt = r.optInt('rtt_us');
+  if (loss !== undefined) quality.loss_basis_points = loss;
+  if (jitter !== undefined) quality.jitter_us = jitter;
+  if (rtt !== undefined) quality.rtt_us = rtt;
+  return done(r, r.missing === '' ? checked(voiceControlCallQualityV4, quality) : null, { event: { kind: 'call_quality', seq, quality } });
 }
 
 // readSelection reads a v5 state's selection fields: null when none is there,
@@ -1077,6 +1101,7 @@ export type Command =
   | VoiceControlSetShareAudioV4
   | VoiceControlSetShareAudioMuteV4
   | VoiceControlStartV4
+  | VoiceControlGetCallQualityV4
   | CarriedV5
   | VoiceControlSetShareAudioV5
   | CarriedV6
@@ -1093,6 +1118,7 @@ type CarriedV5 = WithSchemaV5<
   | VoiceControlSetTalkModeV4
   | VoiceControlSetShareAudioMuteV4
   | VoiceControlStartV4
+  | VoiceControlGetCallQualityV4
 >;
 
 // A v5 command carried into v6 unchanged but for its schema.
@@ -1110,6 +1136,8 @@ export type Want =
   | { readonly kind: 'set_mute'; readonly muted: boolean }
   | { readonly kind: 'set_deafen'; readonly deafened: boolean }
   | { readonly kind: 'get_state' }
+  // v4's and later: each person's call quality, once (issue #2826).
+  | { readonly kind: 'get_call_quality' }
   | { readonly kind: 'leave' }
   | { readonly kind: 'set_devices'; readonly input?: string; readonly output?: string }
   | { readonly kind: 'set_talk_mode'; readonly talkMode: VoiceControlTalkMode }
@@ -1185,7 +1213,8 @@ export function startCallCommand(id: number, p: Omit<StartParams, 'channel'> & {
 
 // command builds a later command in the session's version, or null when
 // that version has no such command (set_devices and set_talk_mode are v2's
-// and later's; share-audio commands are v3's and later; set_volumes is v6's).
+// and later's; share-audio commands are v3's and later; get_call_quality is v4's
+// and later; set_volumes is v6's).
 export function command(version: Version, id: number, want: Want): Command | null {
   if (version === SCHEMA_V6) {
     if (want.kind === 'set_volumes') {
@@ -1200,10 +1229,12 @@ export function command(version: Version, id: number, want: Want): Command | nul
   }
   if (version === SCHEMA_V5) {
     if (want.kind === 'set_share_audio' && want.capturing) return shareAudioV5(id, want.applicationName, want.target);
+    if (want.kind === 'get_call_quality') return { schema: SCHEMA_V5, kind: 'get_call_quality', id };
     const carried = command(SCHEMA_V3, id, want);
     return carried === null ? null : { ...carried, schema: SCHEMA_V5 } as Command;
   }
   if (version === SCHEMA_V4) {
+    if (want.kind === 'get_call_quality') return { schema: SCHEMA_V4, kind: 'get_call_quality', id };
     const carried = command(SCHEMA_V3, id, want);
     return carried === null ? null : { ...carried, schema: SCHEMA_V4 } as Command;
   }
@@ -1244,6 +1275,7 @@ export function command(version: Version, id: number, want: Want): Command | nul
     case 'set_share_audio_mute':
       return v3 ? { schema: SCHEMA_V3, kind: 'set_share_audio_mute', id, muted: want.muted } : null;
     case 'set_volumes':
+    case 'get_call_quality':
       return null;
   }
 }
@@ -1321,6 +1353,7 @@ function commandProblem(c: Command): string | null {
   }
   if (c.schema === SCHEMA_V5) {
     if (c.kind === 'set_share_audio') return shareAudioV5Problem(c as VoiceControlSetShareAudioV5);
+    if (c.kind === 'get_call_quality') return commandProblem({ ...c, schema: SCHEMA_V4 });
     if (c.kind !== 'start') return commandProblem({ ...c, schema: SCHEMA_V3 } as Command);
     // v5 starts as v4 does: a channel or a call, never both.
     const start = { ...c, schema: SCHEMA_V4 } as VoiceControlStartV4;
@@ -1333,6 +1366,7 @@ function commandProblem(c: Command): string | null {
     return commandProblem(start);
   }
   if (c.schema === SCHEMA_V4) {
+    if (c.kind === 'get_call_quality') return checked(voiceControlGetCallQualityV4, c);
     if (c.kind !== 'start') return commandProblem({ ...c, schema: SCHEMA_V3 } as Command);
     const start = c as VoiceControlStartV4;
     if (!validServer(start.server)) return 'the server address is not one a start may carry';
@@ -1502,7 +1536,7 @@ export class Tracker {
     if (this.hello === null && ev.kind !== 'hello') return { ok: false, detail: 'the first event is not a hello' };
     if (ev.seq <= this.lastSeq) return { ok: false, detail: 'seq did not increase' };
     if (ev.kind === 'hello' && this.hello !== null) return { ok: false, detail: 'a second hello' };
-    if ((ev.kind === 'ack' || ev.kind === 'state' || ev.kind === 'protocol_error') && !this.wrote) {
+    if ((ev.kind === 'ack' || ev.kind === 'state' || ev.kind === 'protocol_error' || ev.kind === 'call_quality') && !this.wrote) {
       return { ok: false, detail: 'an event other than hello before any command' };
     }
     const gap = this.lastSeq !== 0 && ev.seq > this.lastSeq + 1;

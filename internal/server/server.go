@@ -363,6 +363,10 @@ type Server struct {
 	// before serving.
 	botSweepInterval time.Duration
 	botHooks         botStreamHooks
+	// botGateBodyTimeout is how long the body of a request to a gate input
+	// route may take to arrive (readBotGateBody); zero means
+	// defaultBotGateBodyTimeout. Tests set it before serving.
+	botGateBodyTimeout time.Duration
 	// beforeDecide, when a test sets it, runs between the decision handler's
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
@@ -485,6 +489,10 @@ type Server struct {
 	// write transaction, so a test can remove the caller's permission or
 	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
 	beforeAuthorityWrite func()
+	// beforeMessageInsert is the same seam for a channel-wide post: it runs
+	// after the channel was resolved and checked and before the insert, so a
+	// test can rename the channel in that gap (issue #3736). Nil in conchd.
+	beforeMessageInsert func()
 	// gzWorkers is the static-file compression pool (static.go): the host's
 	// when Config.Host shares one, otherwise this Server's own.
 	gzWorkers chan struct{}

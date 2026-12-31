@@ -157,6 +157,8 @@ describe('the desktop transport: a call of the table is a call of the bridge', (
     const res = await http.upload(call('uploadFile', { channel: 'general' }, 'filename=a%20b.png'), STAND_IN, 'image/png', new Blob([new Uint8Array([1, 2, 3])]), new AbortController().signal);
     expect(res.status).toBe(201);
     expect(uploadFile).toHaveBeenCalledExactlyOnceWith({ channel: 'general', filename: 'a b.png', mediaType: 'image/png', data: 'AQID' });
+    await http.upload(call('uploadFile', { channel: 'general' }, 'filename=a%20b.png&channel_id=7'), STAND_IN, 'image/png', new Blob([new Uint8Array([1, 2, 3])]), new AbortController().signal);
+    expect(uploadFile).toHaveBeenLastCalledWith({ channel: 'general', channelId: 7, filename: 'a b.png', mediaType: 'image/png', data: 'AQID' });
   });
 
   it('does not upload to another operation, or without a name', async () => {

@@ -612,7 +612,7 @@ async fn leave_while_the_talk_key_is_held_has_no_release_tail_and_ends_within_it
     within(capture, asked, || rig.mic_closed() >= 1).await;
     within(capture, asked, || rig.sink_closed() >= 1).await;
     within(capture, asked, || rig.sdk.is_muted()).await;
-    assert!(rig.sdk.last_mute_at().unwrap() <= asked + capture);
+    assert!(rig.sdk.last_mute_at().unwrap().into_std() <= asked + capture);
     gate_shut_within_its_bound(&rig, asked).await;
     assert_eq!(rig.sdk.closed(), 0);
     room.notify_one();
@@ -1658,7 +1658,7 @@ async fn a_leave_or_a_bad_line_written_with_the_start_ends_the_helper_as_it_asks
         let at = events
             .iter()
             .position(|event| matches!(event, VoiceControlEvent::ProtocolError(_)))
-            .unwrap();
+            .unwrap_or_else(|| panic!("no protocol_error: {events:?}"));
         assert_eq!(at + 2, events.len(), "{events:?}");
         let last = rig.state().unwrap();
         assert_eq!(
@@ -1666,7 +1666,8 @@ async fn a_leave_or_a_bad_line_written_with_the_start_ends_the_helper_as_it_asks
             (
                 VoiceControlPhase::Failed,
                 Some(VoiceControlReason::ProtocolError)
-            )
+            ),
+            "{events:?}"
         );
     }
 }

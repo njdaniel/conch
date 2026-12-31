@@ -71,7 +71,7 @@ type CellID string
 type CellSpec struct {
 	ID     CellID
 	Slug   string        // the /c/<slug>/ segment; compared byte for byte
-	Dir    string        // the cell's data directory (conch.db, files/)
+	Dir    string        // the cell's data directory (conch.db, files/); named by ID, never by Slug (07 §7.1)
 	Config server.Config // per-cell settings; the host sets Config.Host
 	// LegacyRooms (#3288) marks the default community's cell, the one fed
 	// legacy-shaped rooms ("conch-" and the random part). It only selects

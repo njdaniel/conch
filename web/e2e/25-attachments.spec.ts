@@ -248,7 +248,7 @@ test('paste and drop share removable drafts, and a cancelled upload retries with
   let uploads = 0;
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const files = `**/v2/channels/${channel}/files`;
+  const files = `**/v2/channels/${channel}/files*`;
   await page.route(files, async (route) => {
     uploads++;
     if (uploads === 1) await gate;
@@ -324,7 +324,7 @@ test('content that fails the image check goes as a file with no preview', async 
   await expect(page.getByText(largeName, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Remove ${largeName}` }).click();
 
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'uploads_disabled', message: 'file uploads are disabled on this server' }) });
   });
   const disabledName = `${unique('disabled')}.png`;
@@ -348,12 +348,12 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   const rows = log.getByRole('listitem');
   await expect(composer).toBeEnabled();
   let uploads = 0;
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     uploads++;
     await route.continue();
   });
   const first = unique('lost-before-post');
-  const posts = `**/v2/channels/${channel}/messages`;
+  const posts = `**/v2/channels/${channel}/messages*`;
   await page.route(posts, async (route) => {
     if (route.request().method() === 'POST' && route.request().postData()?.includes(first) === true) await route.abort('connectionreset');
     else await route.continue();
@@ -487,7 +487,7 @@ test('revocation clears cached previews and a second credential restores the com
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     await gate;
     await route.abort('connectionreset').catch(() => undefined);
   });
@@ -502,7 +502,7 @@ test('revocation clears cached previews and a second credential restores the com
   if (historyMessage === undefined) throw new Error('the history attachment was not stored');
   for (const id of fileIds(historyMessage)) await expectDenied(world, first.token, id, 401);
   release();
-  await page.unroute(`**/v2/channels/${channel}/files`);
+  await page.unroute(`**/v2/channels/${channel}/files*`);
 
   await (await credentialField(page)).fill(second.token);
   await page.getByRole('button', { name: 'Use credential' }).click();
@@ -529,7 +529,7 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     await gate;
     await route.abort('connectionreset').catch(() => undefined);
   });
@@ -540,7 +540,7 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await page.goto(elsewhere);
   await expect((await credentialField(page))).toBeVisible();
   release();
-  await page.unroute(`**/v2/channels/${channel}/files`);
+  await page.unroute(`**/v2/channels/${channel}/files*`);
   await signIn(page, { appUrl: elsewhere }, author.token, author.name);
   await channelButton(page, channel).click();
   await expect(page.getByLabel(`Message #${channel}`)).toHaveValue('');

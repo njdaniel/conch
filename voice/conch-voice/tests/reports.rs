@@ -660,7 +660,7 @@ async fn a_started_answered_401_stops_the_client_and_mutes_the_track() {
 use conch_voice::session::OPEN_MIC_WARNING;
 use conch_voice_audio::FRAME_MS;
 use conch_voice_control::{DEFAULT_OPEN_HANG_MS, TalkMode};
-use support::script::{After, Script};
+use support::script::{After, Script, play, script_over};
 
 /// Each opening of the open microphone is one transmission: `started` before its track is
 /// unmuted, `stopped` once it has been muted again, and the next one only after. The two
@@ -682,12 +682,11 @@ async fn in_open_mode_each_opening_is_reported_started_then_stopped_once() {
         },
         ..Setup::default()
     };
-    let rig = Rig::start_with(Stub::start().await, setup, |_| {}).await;
-    rig.connected(1).await;
-    rig.until("two transmissions", |rig| {
-        rig.conchd.reported().len() >= 4 && rig.own()["transmitting"] == false
-    })
-    .await;
+    // Played on the paused clock: the whole script, and some quiet after it.
+    let rig = play(setup, &played).await;
+    let hang = u64::from(DEFAULT_OPEN_HANG_MS / FRAME_MS);
+    script_over(&rig, &played, 350 + hang + 20).await;
+    rig.reported(4).await;
     several_frames().await;
     assert_eq!(
         rig.conchd.reported(),

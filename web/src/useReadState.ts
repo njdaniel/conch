@@ -5,6 +5,7 @@
 // channel. The rules are the terminal client's.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api';
+import { channelMoved } from './channelTarget';
 import type { ChannelV0 } from './schema/channel';
 import type { HistoryStatus } from './state/messages';
 import { noFrames, type Frame } from './useFrames';
@@ -321,12 +322,12 @@ export function useReadState({
       m.pending.delete(channel);
       const asked = epoch.current;
       const version = m.version;
-      void api.markRead(name, id).then((result) => {
+      void api.markRead({ name, id: channel }, id).then((result) => {
         if (epoch.current !== asked || off.current) return;
         if (!result.ok) {
           // No answer, or the channel's name gone (renamed): the mark is not
           // made. Taken back, and kept to be sent when the socket is.
-          const missing = result.code === api.channelNotFound;
+          const missing = channelMoved(result.code);
           if (result.failure === 'network' || missing) {
             m.marked.set(channel, m.acked.get(channel) ?? 0);
             m.pending.set(channel, Math.max(m.pending.get(channel) ?? 0, id));

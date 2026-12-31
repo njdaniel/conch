@@ -7,7 +7,7 @@ import (
 )
 
 func testMarkers() *markers {
-	m := newMarkers()
+	m := newMarkers(new(harness).redact)
 	m.str("A's channel name", "alpha-3fa2c1-9be1c2d4")
 	m.str("A's message", "alpha-3fa2c1-07aa51e0")
 	m.secret("an A credential", "conch_tok_abcdefghijklmnop")

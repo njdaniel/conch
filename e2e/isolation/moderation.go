@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -82,10 +80,9 @@ type mod struct {
 	notes []string
 }
 
-// text is a private string of M's: its tag and hex, never a word.
+// text is a private string of M's: its tag and drawn letters, never a word.
 func (m *mod) text(what string) string {
-	sum := sha256.Sum256([]byte(m.tag + "/" + what))
-	s := "modx-" + m.tag + "-" + hex.EncodeToString(sum[:4])
+	s := m.w.names.text("modx-", m.tag, what)
 	m.marks.str(what, s)
 	return s
 }
@@ -100,9 +97,9 @@ func (m *mod) say(format string, args ...any) {
 // moderationPhase runs the scenarios in order and returns how many requests
 // the matrix of refusals made.
 func (w *world) moderationPhase(bounds voiceBounds, bsock *bSockets) error {
-	m := &mod{w: w, h: w.h, marks: newMarkers(), bounds: bounds, bsock: bsock, bSeen: map[*feed]int{}}
-	m.tag = newTag(w.tag, w.btag, w.ptag, w.qtag, w.ntag, w.utag)
-	m.ptag = newTag(w.tag, w.btag, w.ptag, w.qtag, w.ntag, w.utag, m.tag)
+	m := &mod{w: w, h: w.h, marks: newMarkers(w.h.redact), bounds: bounds, bsock: bsock, bSeen: map[*feed]int{}}
+	m.tag = w.names.tag("modx-*-", "side-*", "pub-*")
+	m.ptag = w.names.tag("modp-*-")
 	for _, f := range bsock.feeds {
 		m.bSeen[f] = len(f.received())
 	}

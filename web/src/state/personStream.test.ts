@@ -22,6 +22,7 @@ describe('parsePersonFrame', () => {
     { file: 'dm-message-edited-v1.json', kind: 'dm_message_edited' },
     { file: 'dm-message-removed-v1.json', kind: 'dm_message_removed' },
     { file: 'dm-changed-v1.json', kind: 'dm_changed' },
+    { file: 'blocks-changed-v1.json', kind: 'blocks_changed' },
   ];
   it.each(cases)('reads $file as $kind', ({ file, kind }) => {
     expect(parsePersonFrame(text(file))?.kind).toBe(kind);
@@ -39,6 +40,10 @@ describe('parsePersonFrame', () => {
     expect(parsePersonFrame('not json')).toBeNull();
     expect(parsePersonFrame('null')).toBeNull();
     expect(parsePersonFrame(new ArrayBuffer(2))).toBeNull();
+  });
+
+  it('hands on nothing the block signal might carry', () => {
+    expect(parsePersonFrame('{"schema":"conch.blocks_changed.v1","principal_id":9}')).toEqual({ kind: 'blocks_changed' });
   });
 
   it('keeps a field a later server adds', () => {

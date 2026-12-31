@@ -54,7 +54,7 @@ for (const [size, options, phone] of sizes) {
     await press(row.getByRole('button', { name: `Actions for ${channel}` }));
     await expect(row.getByRole('menuitem')).toHaveText(['Invite people', 'Leave channel', 'Notifications…', 'Favorite']);
     await expectFits(page, `${size}: a member's channel menu`);
-    const answered = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/v1/channels/${channel}/leave`));
+    const answered = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith(`/v1/channels/${channel}/leave`));
     await press(row.getByRole('menuitem', { name: 'Leave channel' }));
     const response = await answered;
     expect(response.status()).toBe(204);
@@ -92,7 +92,7 @@ test('P1095 at 390×844 a private-channel confirmation and last-member refusal f
   await expect(ask).toContainText(`Leave #${channel}? You will not find it again unless someone adds you back.`);
   await expectFits(page, '390×844: the private Leave confirmation');
 
-  const answered = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/v1/channels/${channel}/leave`));
+  const answered = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith(`/v1/channels/${channel}/leave`));
   await ask.getByRole('button', { name: 'Yes, leave' }).tap();
   expect((await answered).ok()).toBe(false);
   await expect(row.getByRole('status')).toHaveText('You are the last member of this private channel. Add someone else before you leave.');

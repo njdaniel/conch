@@ -117,7 +117,7 @@ Every message has `schema` and `kind`. Commands also have `id`; events have `seq
 8. `get_state` is answered by a state and then the ack, always, whatever the helper's queue holds, so the owner can resynchronise after a gap in seq (`transcript-gap-resync.json`).
 9. `leave` is answered by a state in phase `stopping` with reason `left`, then the ack; then, when it is done, the final state, and the helper exits 0. A second `leave` while stopping is acknowledged ok. `set_mute` and `set_deafen` once stopping has begun are refused with `stopping`.
 10. Acks come in the order commands were read; every command with a usable id gets exactly one, however slowly the owner reads. The owner keeps at most `VoiceControlMaxInFlight` unanswered and gives each `VoiceControlAckTimeoutMS`.
-11. The last event is a state in phase `stopped` (exit 0) or `failed` (exit 1). Nothing is written after it. The helper gives it up to 250 ms to be written, never more.
+11. The last event is a state in phase `stopped` (exit 0) or `failed` (exit 1). Nothing is written after it. The helper waits 250 ms for an owner that does not read. If it is the helper's own writer thread that gets no turn on a busy computer, it waits longer, up to 2 s in all and never more, within the bounds of §8 (#3713).
 12. Seq never repeats or goes back. A reader treats a seq that is not greater than the last as a broken helper.
 
 `transcript-join-mute-leave.json` shows a whole session; the other transcripts show one rule each. `TestVoiceControlTranscripts` checks every transcript against rules 2 to 12, and the Rust side checks its real output against the same rules (§13).
@@ -128,6 +128,14 @@ its ack. An empty sample has only the ack. If a poll arrives before the helper
 writes the previous poll's ack, the helper gives the overlapping poll an error
 ack with `invalid` in FIFO order and emits no samples for it. This keeps each
 sample associated with one poll without adding a request ID to the event.
+
+The helper takes the numbers from LiveKit's own statistics, as the browser does
+(#2826, `voice/conch-voice/src/quality.rs`): loss is counted between two polls,
+from the packets received and lost since the last one, and jitter and round
+trip are the latest. A poll with no earlier one in the five seconds before it
+has no loss. The statistics are read off the session loop, within 500 ms. A read
+that takes longer is answered with an empty sample, and no other starts before
+it is over. Nothing is read unless the owner asks.
 
 ## 6. State
 
@@ -514,6 +522,7 @@ Facts on `main` before this section:
 2. **The owner picks the version by the schema of its start.** A v2 owner writes `start` in v2 (`transcript-negotiation-v2-owner.json`); a v1 owner writes it in v1 and the whole session is v1, as today (`transcript-negotiation-v1-owner.json`). A new owner talking to a helper that offers only v1 uses v1 and falls back to #652's rejoin for a device change; a v1 session is always push-to-talk, even when `voice.toml` says `open` (§20.6).
    The TUI's supervisor (`internal/cli/voicehelper`, #1718) is such an owner: at the hello it chooses v2 when the helper offers it and v1 otherwise, and only a hello that offers neither is `helper_incompatible` (§5 step 3 and §14 describe a v1-only owner). In a v2 session it writes the five shared commands in v2, reads the v2 state (so a moderator's voice kick is `failed` with `voice_removed`, shown in words, not retryable and not rejoined) and keeps `playback` and `talk_mode` in its status. A v2 session honours `talk_mode = "open"` in `voice.toml` (§20.6).
 3. **The version is fixed for the session.** The helper reads its first line with the reader of the version that line names, if the hello offered it, and from then on with that reader alone; the owner reads with the reader of the version it chose. A line of the other version is `unknown_schema`, which ends the session as it does for a version nobody speaks (`transcript-version-fixed.json`). There is no hello in v2: a v2 reader given one refuses it as `invalid`, since it has already read the real one.
+   Since #3752 the supervisor chooses v6 (`pkg/schema/voice_control_v6.go`) over both when the helper offers it, for `set_volumes`: it writes who is blocked or turned down before `Join` returns, and again on a change. It reads v6 events into the v2 state and skips what v3 to v5 added, which the TUI never asks for.
 4. In Go, v2 lines are read with `ParseVoiceControlCommandV2` and `ParseVoiceControlEventV2`, which apply the framing rules of §3 exactly as the v1 readers do and are the specification of the Rust helper's and the Go supervisor's reading. `MarshalVoiceControlLine` writes both versions. `VoiceControlCommandKind.KnownIn(version)` says which kinds a version has: `set_devices` and `set_talk_mode` are `unknown_kind` to a v1 reader, as they were before v2 existed.
 
 ### 20.3 Messages

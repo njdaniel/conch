@@ -41,7 +41,7 @@ it('admits the channel-free person stream and validates its call frames', () => 
   expect(parseFeedRequest({ kind: 'person', channel: 'general' })).toBeNull();
   if (person === null) throw new Error('person feed was refused');
   expect(feedUrl('https://chat.example', person)).toBe('wss://chat.example/v1/events/person/ws');
-  for (const name of ['person-stream-hello-v1', 'dm-snapshot-v1', 'private-call-snapshot-v1', 'private-call-ringing-v1', 'private-call-stop-ringing-v1', 'private-call-state-v1', 'heartbeat-v1']) {
+  for (const name of ['person-stream-hello-v1', 'dm-snapshot-v1', 'private-call-snapshot-v1', 'private-call-ringing-v1', 'private-call-stop-ringing-v1', 'private-call-state-v1', 'blocks-changed-v1', 'heartbeat-v1']) {
     expect(validFrame(person.kind, fixture(name)), name).toBe(true);
   }
   expect(validFrame(person.kind, fixture('invalid-private-call-state-v1-unavailable'))).toBe(false);
@@ -229,6 +229,14 @@ describe('what the renderer may ask for', () => {
     [{ kind: 'events', channel: 'general', session: 3 }, { kind: 'events', channel: 'general', session: 3 }],
     [{ kind: 'voice', channel: 'général room' }, { kind: 'voice', channel: 'général room' }],
     [{ kind: 'occupancy' }, { kind: 'occupancy' }],
+    [{ kind: 'messages', channel: 'general', channelId: 7, after: 0 }, { kind: 'messages', channel: 'general', channelId: 7, after: 0 }],
+    [{ kind: 'events', channel: 'general', channelId: 7, session: 3 }, { kind: 'events', channel: 'general', channelId: 7, session: 3 }],
+    [{ kind: 'events', channelId: 7, session: 3 }, null],
+    [{ kind: 'messages', channel: 'general', channelId: 0, after: 0 }, null],
+    [{ kind: 'messages', channel: 'general', channelId: '7', after: 0 }, null],
+    [{ kind: 'messages', channel: 'general', channelId: null, after: 0 }, null],
+    [{ kind: 'occupancy', channelId: 7 }, null],
+    [{ kind: 'person', channelId: 7 }, null],
     [{ kind: 'messages', channel: 'general' }, null],
     [{ kind: 'messages', channel: 'general', after: 1.5 }, null],
     [{ kind: 'messages', channel: 'general', after: 0, session: 1 }, null],
@@ -252,6 +260,7 @@ describe('what the renderer may ask for', () => {
   it('is turned into the feed’s fixed route on the selected origin, with a query main builds', () => {
     expect(feedUrl('http://127.0.0.1:8080', messages)).toBe('ws://127.0.0.1:8080/v2/ws?channel=general&after=4&heartbeat=1');
     expect(feedUrl('https://chat.example', { kind: 'events', channel: 'a b&c=d', session: 9 })).toBe('wss://chat.example/v1/events/ws?channel=a+b%26c%3Dd&session=9');
+    expect(feedUrl('https://chat.example', { kind: 'events', channel: 'general', channelId: 7, session: 9 })).toBe('wss://chat.example/v1/events/ws?channel=general&channel_id=7&session=9');
     expect(feedUrl('https://chat.example', { kind: 'voice', channel: 'general' })).toBe('wss://chat.example/v1/voice/ws?channel=general&schema=conch.voice_presence.v2');
     expect(feedUrl('https://chat.example', { kind: 'voice', channel: 'general', schema: 'conch.voice_presence.v3' })).toBe('wss://chat.example/v1/voice/ws?channel=general&schema=conch.voice_presence.v3');
     expect(feedUrl('https://chat.example', occupancy)).toBe('wss://chat.example/v1/voice/occupancy/ws');
@@ -327,6 +336,18 @@ describe('frames', () => {
     expect(r.events.at(-1)).toEqual([1, { id: 1, type: 'frames', frames: [snapshot] }]);
     expect(observed).toEqual([{ kind: 'call', frame: JSON.parse(snapshot) as unknown }]);
     expect(r.feeds.invalid).toBe(0);
+  });
+
+  it('forwards the block signal of the person stream, and logs nothing about it', () => {
+    const r = rig();
+    r.feeds.subscribe(1, 1, { kind: 'person' });
+    const [socket] = r.sockets;
+    socket?.on.open();
+    const logged = r.logs.length;
+    const signal = fixture('blocks-changed-v1');
+    socket?.on.frame(signal);
+    expect(r.events.at(-1)).toEqual([1, { id: 1, type: 'frames', frames: [signal] }]);
+    expect([r.feeds.invalid, r.logs.length - logged]).toEqual([0, 0]);
   });
 
   it('delivers v3 presence only to a subscription that requested it', () => {

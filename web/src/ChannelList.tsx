@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from './api';
 import { isArchived } from './archived';
-import { Avatar, Glyph } from './Icons';
+import { Glyph } from './Icons';
+import { Face } from './pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from './MessageMenu';
 import { leaveLine } from './leaveChannel';
 import type { SettingsChange } from './ChannelSettingsAsk';
@@ -284,7 +285,7 @@ function VoicePeople({
             {/* The one light for voice on desktop (issue #3365): a ring around
                 the avatar, for someone's voice coming through and for the
                 viewer's own sending, told apart by its shape and the word. */}
-            <span className="voice-person-face"><Avatar id={id} name={own} />{moderated ? <ServerMuted decorative /> : null}</span>
+            <span className="voice-person-face"><Face id={id} name={own} />{moderated ? <ServerMuted decorative /> : null}</span>
             {live ? (
               <span className="live-name">
                 <span>{name}</span>
@@ -342,7 +343,7 @@ function VoicePeople({
       ) : null}
       {kick === null ? null : (
         <li ref={confirmation} className="voice-person-confirm">
-          <ModerationConfirm key={kick.id} op="kickVoice" channel={kick.channel} id={kick.id} name={kick.name} onClose={() => {
+          <ModerationConfirm key={kick.id} op="kickVoice" channel={kick.channel} channelId={channel.id} id={kick.id} name={kick.name} onClose={() => {
             const row = document.getElementById(occupantId(channel.id, kick.id));
             setKick(null);
             if (row === null) onFocusChannel();
@@ -428,7 +429,7 @@ function OccupantMenu({ id, name, label, open, onOpenChange, volume, moderate, m
             <PersonVolume id={`in-voice-volume-${String(channelId)}-${String(id)}`} principal={id} name={name} volume={volume.value} sharing={volume.sharing} onVolume={volume.set} onMute={volume.mute} />
           )}
           {onRemove === null || moderate === null ? null : (
-            <MuteForEveryone channel={moderate} id={id} name={name} mayNot={mayNotMute}>
+            <MuteForEveryone channel={{ name: moderate, id: channelId }} id={id} name={name} mayNot={mayNotMute}>
               <button type="button" className="danger" onClick={onRemove}>
                 Remove from voice
               </button>
@@ -588,7 +589,7 @@ function ChannelRow({
     setAskingLeave(false);
     setLeaveBusy(true);
     setLeaveRefusal(null);
-    void api.leaveChannel(channel.name).then((result) => {
+    void api.leaveChannel({ name: channel.name, id: channel.id }).then((result) => {
       leaveSending.current = false;
       if (result.ok) {
         onLeft(channel.name);

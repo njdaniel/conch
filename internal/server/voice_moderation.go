@@ -45,6 +45,9 @@ func (s *Server) handleVoiceParticipantRemove(w http.ResponseWriter, r *http.Req
 		writeInternalError(w)
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var callerID int64
 	if caller, ok := callerFrom(ctx); ok {
 		callerID = caller.ID
@@ -208,7 +211,9 @@ func (s *Server) serveVoiceMute(w http.ResponseWriter, r *http.Request, write fu
 
 // voiceModerated is the channel a voice moderation names and the caller's id, 0
 // with authentication off. It writes the refusal and returns false when there
-// is no such channel.
+// is no such channel, and when the name is another channel's than the
+// request's channel_id (issue #3736): a mute never lands in the channel that
+// took the name.
 func (s *Server) voiceModerated(w http.ResponseWriter, r *http.Request) (store.Channel, int64, bool) {
 	ctx := r.Context()
 	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
@@ -219,6 +224,9 @@ func (s *Server) voiceModerated(w http.ResponseWriter, r *http.Request) (store.C
 	if err != nil {
 		logStoreErr(ctx, "voice: find channel failed", err)
 		writeInternalError(w)
+		return store.Channel{}, 0, false
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return store.Channel{}, 0, false
 	}
 	caller, _ := callerFrom(ctx)

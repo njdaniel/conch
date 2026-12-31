@@ -4,8 +4,9 @@
 // replayed by the socket and, being the same id, is shown once.
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from 'react';
 import * as api from './api';
+import { channelMoved, channelRef } from './channelTarget';
 import { memberName } from './guestName';
-import { Feed, type FeedStatus } from './state/feed';
+import { Feed, whenRefused, type FeedStatus } from './state/feed';
 import type { ConnectionAction } from './state/connection';
 import { parseFrame, type ChatAction } from './state/messages';
 import type { ChannelMemberV1 } from './schema/channel';
@@ -50,6 +51,9 @@ const realClock = {
 };
 
 // The pause before a failed read is asked again: 1, 2, 4 … 15 s.
+// movedTries is how often a history read refused because the name moved is asked
+// again by itself, before the page says it failed and offers to try again.
+const movedTries = 3;
 const retryDelay = (tries: number) => Math.min(1000 * 2 ** tries, 15000);
 
 export function useLiveChannel({
@@ -87,7 +91,7 @@ export function useLiveChannel({
   readonly onLost: (channel: string) => void;
   // The list read after a 1008 holds the channel under another name.
   readonly onRenamed: (channelId: number, name: string) => void;
-  // A call for the channel answered channel_not_found: it may have been
+  // A call for the channel says it is not the one under that name: it may have been
   // renamed under this page, which the page finds out by reading the list.
   readonly onMissing: (channelId: number) => void;
 }): Live {
@@ -114,6 +118,9 @@ export function useLiveChannel({
     const opened = nameOf(id);
     if (opened === null) return;
     const name = () => nameOf(id) ?? opened;
+    // What each request names: the channel as it is called then, and its id,
+    // so that another channel that took the name is not read instead.
+    const target = () => channelRef(name(), id);
     let live = true;
     let feed: Feed | null = null;
     let reached = false;
@@ -138,7 +145,7 @@ export function useLiveChannel({
       retryNets = null;
       const asked = ++netsRead;
       const attempt = (tries: number) => {
-        void api.listNets(name()).then((result) => {
+        void api.listNets(target()).then((result) => {
           if (!live || asked !== netsRead) return;
           if (result.ok) {
             const names = new Map(result.value.map((n) => [n.id, n.name]));
@@ -153,7 +160,7 @@ export function useLiveChannel({
             onUnauthorized();
             return;
           }
-          if (result.code === api.channelNotFound) onMissing(id);
+          if (channelMoved(result.code)) onMissing(id);
           retryNets = realClock.setTimeout(() => {
             attempt(tries + 1);
           }, retryDelay(tries));
@@ -168,7 +175,7 @@ export function useLiveChannel({
     // optional: a read that fails draws nothing more and asks nothing, and the
     // messages are shown as they are. Held notices are kept and deduplicated.
     function readNotices() {
-      void api.loadChannelNotices(name()).then((result) => {
+      void api.loadChannelNotices(target()).then((result) => {
         if (!live || !result.ok) return;
         dispatchChat({ type: 'noticesLoaded', channel: name(), channelId: id, notices: result.value });
       });
@@ -177,7 +184,7 @@ export function useLiveChannel({
     function refresh(tries: number, asked = connection) {
       if (retryRefresh !== null) realClock.clearTimeout(retryRefresh);
       retryRefresh = null;
-      void api.loadMessages(name()).then((result) => {
+      void api.loadMessages(target()).then((result) => {
         if (!live || asked !== connection) return;
         if (result.ok) {
           dispatchChat({ type: 'historyRefreshed', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
@@ -192,7 +199,7 @@ export function useLiveChannel({
         // A renamed channel answers not-found under the old name: the page
         // reads the list for the new one, and the retry (under whatever
         // name() is then) follows. A lost channel ends this effect instead.
-        if (result.code === api.channelNotFound) onMissing(id);
+        if (channelMoved(result.code)) onMissing(id);
         retryRefresh = realClock.setTimeout(() => {
           refresh(tries + 1, asked);
         }, retryDelay(tries));
@@ -264,37 +271,52 @@ export function useLiveChannel({
       }
     }
 
-    dispatchChat({ type: 'historyLoading', channel: name() });
-    void api.loadMessages(name()).then((result) => {
-      if (!live) return;
-      if (!result.ok) {
-        if (result.failure === 'unauthorized') {
-          onUnauthorized();
+    function readHistory(tries: number) {
+      retryRefresh = null;
+      void api.loadMessages(target()).then((result) => {
+        if (!live) return;
+        if (!result.ok) {
+          if (result.failure === 'unauthorized') {
+            onUnauthorized();
+            return;
+          }
+          if (result.failure === 'network') dispatchConnection({ type: 'lost' });
+          if (channelMoved(result.code)) {
+            // The page reads its list, and the history is asked for again under
+            // the name found there. A lost channel ends this effect instead.
+            onMissing(id);
+          }
+          if (channelMoved(result.code) && tries < movedTries) {
+            retryRefresh = realClock.setTimeout(() => {
+              readHistory(tries + 1);
+            }, retryDelay(tries));
+            return;
+          }
+          dispatchChat({ type: 'historyFailed', channel: name() });
+          setStatus('failed');
           return;
         }
-        if (result.failure === 'network') dispatchConnection({ type: 'lost' });
-        if (result.code === api.channelNotFound) onMissing(id);
-        dispatchChat({ type: 'historyFailed', channel: name() });
-        setStatus('failed');
-        return;
-      }
-      dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
-      readNotices();
-      feed = new Feed({
-        channel: opened,
-        // Each attempt names the channel as it is called then.
-        open: (_channel, after, events) => api.openSocket(name(), after, events),
-        clock: realClock,
-        after: () => getAfter(name()),
-        onFrame: (data) => {
-          const message = parseFrame(data, id);
-          if (message === null) dispatchChat({ type: 'dropped', channel: name() });
-          else dispatchChat({ type: 'received', channel: name(), message, own: message.author_id === meId });
-        },
-        onStatus,
+        dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
+        readNotices();
+        feed = new Feed({
+          channel: name(),
+          // Each attempt names the channel as it is called then.
+          open: (_channel, after, events) => api.openSocket(target(), after, whenRefused(events, () => { onMissing(id); })),
+          clock: realClock,
+          after: () => getAfter(name()),
+          onFrame: (data) => {
+            const message = parseFrame(data, id);
+            if (message === null) dispatchChat({ type: 'dropped', channel: name() });
+            else dispatchChat({ type: 'received', channel: name(), message, own: message.author_id === meId });
+          },
+          onStatus,
+        });
+        feed.start();
       });
-      feed.start();
-    });
+    }
+
+    dispatchChat({ type: 'historyLoading', channel: name() });
+    readHistory(0);
 
     return () => {
       generation.current++;
@@ -333,7 +355,7 @@ export function useLiveChannel({
     if (before === null) return;
     const asked = generation.current;
     dispatchChat({ type: 'olderLoading', channel: asking });
-    void api.loadMessages(asking, before).then((result) => {
+    void api.loadMessages(channelRef(asking, id), before).then((result) => {
       // Answered after a rename: what it holds goes under the name now.
       const now = name();
       if (generation.current !== asked || now === null) return;
@@ -343,7 +365,7 @@ export function useLiveChannel({
           return;
         }
         if (result.failure === 'network') dispatchConnection({ type: 'lost' });
-        if (result.code === api.channelNotFound) onMissing(id);
+        if (channelMoved(result.code)) onMissing(id);
         dispatchChat({ type: 'olderFailed', channel: now });
         return;
       }

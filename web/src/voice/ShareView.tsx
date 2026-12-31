@@ -18,6 +18,8 @@ import { AgentVoiceMark } from '../Identity';
 import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
+import { usePreviewShown } from './previews';
+import { playSelfPreview } from './selfPreview';
 import type { ShareSurface, VoiceClient, VoiceState } from './connection';
 import { askedText, nextShortfall, noShortfall, shareReadout, type ShortfallState } from './sdk';
 import type { SettledQuality, ShareDirection, ShareSample } from './share';
@@ -193,6 +195,7 @@ export function ShareView({
 }) {
   const browserPhone = usePhone() && platform.services.browserVoice;
   const box = useRef<HTMLDivElement>(null);
+  const fullButton = useRef<HTMLButtonElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const sound = useRef<HTMLAudioElement>(null);
   const pip = usePictureInPicture(video);
@@ -405,7 +408,7 @@ export function ShareView({
         {/* The tap that starts the sound is the picture's, centred on it; the
             compact row keeps it among its controls. */}
         {!compact && blocked && hasSound ? <button type="button" className="primary share-tap" onClick={tapToPlay}>Tap to play sound</button> : null}
-        <LeaveFullScreen frame={box} />
+        <LeaveFullScreen frame={box} back={fullButton} />
       </div>
       <audio ref={sound} autoPlay aria-label={`${name}'s stream audio`} />
       <div ref={controls} className="share-controls">
@@ -423,7 +426,7 @@ export function ShareView({
                 onVolumeChange?.(next);
               }} />
             </label>
-            <button type="button" onClick={fullscreen}>
+            <button ref={fullButton} type="button" onClick={fullscreen}>
               <Glyph name="fullscreen" />
               <span className="label">Full screen</span>
             </button>
@@ -496,8 +499,9 @@ export function surfaceWords(surface: ShareSurface | null): string | null {
 // are sharing. The picture is the raw local capture, muted (the sharing sound
 // is never played back) and with no subscription or upload of its own; the
 // client follows it through the capture's stopping or replacing, so no frame is
-// left after Stop sharing. The title names the kind of surface shared. Hide
-// preview collapses the tile to the title (LIVE in compact) and controls.
+// left after Stop sharing. It is drawn once a second, and only while the tile
+// can be seen (playSelfPreview, #2878). The title names the kind of surface
+// shared. Hide preview collapses the tile to the title (LIVE in compact) and controls.
 // None of a watched share's controls (mute, volume, full screen, pop out)
 // applies to one's own share, so none wakes or fades. The tile is the
 // container its toggle is sized by: icon alone when it is narrow (CSS).
@@ -514,17 +518,23 @@ export function SelfShareView({ client, quality, compact = false, stop = true }:
   readonly quality?: string | null;
 }) {
   const hidden = useSharePreviewHidden();
+  const tile = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const shown = usePreviewShown(tile);
   useEffect(() => {
     if (hidden) return;
     client.attachShareSelf(video.current);
     return () => { client.attachShareSelf(null); };
   }, [client, hidden]);
+  useEffect(() => {
+    if (hidden || video.current === null) return;
+    return playSelfPreview(video.current, shown);
+  }, [hidden, shown]);
   const label = hidden ? 'Show preview' : 'Hide preview';
   const surface = surfaceWords(client.shareSurface());
   const details = `${surface === null ? '' : ` · ${surface}`}${quality === null || quality === undefined ? '' : ` · ${quality}`}`;
   return (
-    <section aria-label="Your stream" className={`share-view own${hidden ? '' : ' self'}`}>
+    <section ref={tile} aria-label="Your stream" className={`share-view own${hidden ? '' : ' self'}`}>
       {compact ? <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />

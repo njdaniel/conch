@@ -103,8 +103,9 @@ Usage:
   conchd ai-admin create --data <dir> --origin https://<host> [--channel admin]
                      [--grant <permission,...>] [--decider <principal id>]... <name>
   conchd ai-admin revoke --data <dir> <principal id>
-  conchd agent fixture --data <dir> --channels <name,...> [--name fixture-agent]
-                     [--sponsor <person>] [--replace] [--credential-file <path>]
+  conchd agent fixture --data <dir> --channels <name,...> [--voice-channel <id>]
+                     [--name fixture-agent] [--sponsor <person>] [--replace]
+                     [--credential-file <path>]
   conchd restore --data <dir> [--force]
   conchd version
 
@@ -150,7 +151,8 @@ e2e/fixtures/fixture-agent-manifest.json (read and post) in the channels
 --channels names, and prints its credential once on stdout (or writes it to
 --credential-file, a new file created 0600). It refuses a name that exists
 unless --replace, which rewrites the manifest and revokes the agent's earlier
-credentials. Run "conchd agent help" for the flags.
+credentials. --voice-channel <id> uses the voice manifest beside it instead.
+Run "conchd agent help" for the flags.
 
 restore works offline too, on a data directory unpacked from a backup and
 before any conchd serves it: every credential, sign-in link, pending sign-in,

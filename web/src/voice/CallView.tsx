@@ -60,7 +60,8 @@
 // timeout. The person's own camera is CameraNote's (VoicePanel.tsx), and is not
 // said twice.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KeyEvent, type ReactElement, type RefObject } from 'react';
-import { Avatar, Glyph } from '../Icons';
+import { Glyph } from '../Icons';
+import { Face } from '../pictures';
 import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
@@ -681,27 +682,13 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
     return () => { client.attachCamera(principal, null); };
   }, [client, on, me, principal]);
 
-  // Leaving full screen, the browser drops focus, and Leave full screen goes
-  // with whatever focus it had: it comes back to Full screen, so that the next
-  // Escape is the view's, and returns to the grid.
+  // LeaveFullScreen gives this button the focus again after full screen, so
+  // that the next Escape is the view's, and returns to the grid.
   const fullButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!main) return;
     const el = frame.current;
-    let full = false;
-    const onChange = () => {
-      if (document.fullscreenElement === frame.current && frame.current !== null) {
-        full = true;
-        return;
-      }
-      if (!full) return;
-      full = false;
-      const at = document.activeElement;
-      if (at === null || at === document.body || at.closest('.leave-fullscreen') !== null) fullButton.current?.focus();
-    };
-    document.addEventListener('fullscreenchange', onChange);
     return () => {
-      document.removeEventListener('fullscreenchange', onChange);
       // No longer enlarged (its camera went, or its person) while full
       // screen: the browser would go on showing it. It leaves full screen.
       if (el !== null && document.fullscreenElement === el) void document.exitFullscreen().catch(() => undefined);
@@ -739,7 +726,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
   return (
     <>
       <figure ref={setFrame} className={on ? 'call-frame' : 'call-frame off'} tabIndex={main ? -1 : undefined} aria-label={states.length > 0 ? [name, ...states].join(', ') : main ? name : undefined}>
-        {on ? <video ref={video} className={me ? 'mirrored' : undefined} aria-label={me ? 'Your camera' : `${tile.name}'s camera`} muted playsInline autoPlay /> : <CameraOff principal={me ? 0 : principal} name={tile.name} />}
+        {on ? <video ref={video} className={me ? 'mirrored' : undefined} aria-label={me ? 'Your camera' : `${tile.name}'s camera`} muted playsInline autoPlay /> : <CameraOff principal={principal} name={tile.name} />}
         {on && !arrived ? <p className="hint call-waiting">Waiting for the picture</p> : null}
         <figcaption className={sharing ? 'call-name live-name' : 'call-name'}>
           <span className="call-person-name">{tile.name}</span>
@@ -759,7 +746,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
             over it and comes after it by Tab. */}
         {main ? null : popOut('call-pip', 'vh')}
         {main ? null : mute}
-        {main ? <LeaveFullScreen frame={frame} /> : null}
+        {main ? <LeaveFullScreen frame={frame} back={fullButton} /> : null}
       </figure>
       {main ? <div className="call-tile-controls"><button ref={fullButton} type="button" onClick={fullscreen}><Glyph name="fullscreen" /><span className="label">Full screen</span></button>{popOut(undefined, 'label')}{mute}</div> : null}
       {pip.failed && on && !me ? <p role="status" className="hint">Picture-in-picture could not open. Try again when the picture is playing.</p> : null}
@@ -768,5 +755,5 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
 }
 
 function CameraOff({ principal, name }: { readonly principal: number; readonly name: string }) {
-  return <div className="call-off"><Avatar id={principal} name={name} /><span>Camera off</span></div>;
+  return <div className="call-off"><Face id={principal} name={name} /><span>Camera off</span></div>;
 }

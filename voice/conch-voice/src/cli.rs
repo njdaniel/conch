@@ -325,6 +325,8 @@ pub enum Invocation {
         /// The configuration directories to adopt from, the first with keys winning.
         from: Vec<PathBuf>,
     },
+    /// `conch-voice config get keys.talk`: print the saved talk key (#2767).
+    ConfigGetTalk,
     /// `conch-voice config unset keys.<key>`.
     ConfigUnset {
         /// The `[keys]` key to remove.
@@ -626,10 +628,27 @@ pub fn command() -> Command {
                 .value_parser(CONFIG_UNSET_KEYS)
                 .help("keys.device, keys.talk, keys.mute or keys.deafen"),
         );
+    let get = Command::new("get")
+        .about("Print the talk key saved in voice.toml")
+        .long_about(
+            "Prints the talk key saved in voice.toml in the configuration directory, as \
+             `config set keys.talk` takes it, and nothing else. Changes nothing. The file is \
+             read as the desktop app's voice reads its keys: it and its directory must be \
+             yours, only you may read the file, and it must not be a link. Exit code 3 when no \
+             talk key is set, 1 when the file is refused or cannot be read.",
+        )
+        .arg(
+            Arg::new("key")
+                .required(true)
+                .value_name("KEY")
+                .value_parser(["keys.talk"])
+                .help("keys.talk"),
+        );
     let config = Command::new("config")
         .about("Change voice.toml: the microphone, the speakers, the talk mode, the key device and the key bindings")
         .subcommand_required(true)
         .subcommand(set)
+        .subcommand(get)
         .subcommand(unset);
     #[cfg(not(windows))]
     let config = config
@@ -732,6 +751,10 @@ fn config_set(matches: &clap::ArgMatches) -> Result<Invocation, clap::Error> {
                 .unwrap_or_default(),
         });
     }
+    // The one key it takes is checked by clap.
+    if matches.subcommand_name() == Some("get") {
+        return Ok(Invocation::ConfigGetTalk);
+    }
     if let Some(("unset", unset)) = matches.subcommand() {
         let key = keys_key(unset.get_one::<String>("key").map(String::as_str));
         return match key {
@@ -745,7 +768,7 @@ fn config_set(matches: &clap::ArgMatches) -> Result<Invocation, clap::Error> {
     let Some(("set", set)) = matches.subcommand() else {
         return Err(command().error(
             clap::error::ErrorKind::MissingSubcommand,
-            "config needs a command: set or unset",
+            "config needs a command: set, get or unset",
         ));
     };
     if let Some(key) = keys_key(set.get_one::<String>("key").map(String::as_str)) {
@@ -2094,6 +2117,26 @@ mod tests {
         );
         assert!(parse(["conch-voice", "config", "adopt-keys", "--from", "relative"]).is_err());
         assert!(parse(["conch-voice", "config", "adopt-keys", "/FAKE/profiles/a"]).is_err());
+    }
+
+    /// #2767: the talk key alone can be asked for.
+    #[test]
+    fn config_get_takes_the_talk_key_and_no_other() {
+        assert_eq!(
+            parse(["conch-voice", "config", "get", "keys.talk"]).unwrap(),
+            Invocation::ConfigGetTalk
+        );
+        for args in [
+            &["keys.mute"][..],
+            &["keys.device"],
+            &["audio.input"],
+            &["server"],
+            &[],
+            &["keys.talk", "97"],
+        ] {
+            let error = parse(["conch-voice", "config", "get"].iter().chain(args)).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{args:?}");
+        }
     }
 
     #[test]

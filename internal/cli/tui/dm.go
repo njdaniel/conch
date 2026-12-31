@@ -351,7 +351,7 @@ func (m Model) dmHistoryKey(key tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		m.dm.scroll = 0
 	default:
-		if m.dm.retry.ClientNonce == "" {
+		if m.dm.retry.ClientNonce == "" && !m.dmBlocked() {
 			m.dm.draft = editDMDraft(m.dm.draft, key)
 		}
 	}
@@ -516,7 +516,7 @@ func (m Model) dmPanes(l layout) string {
 func (m Model) dmRecipientPrompt() string {
 	width, height := m.size()
 	if width < minWidth || height < minHeight || m.help ||
-		m.dm.id == 0 || m.dm.conversation.ID != m.dm.id || m.dm.conversation.PeerID <= 0 {
+		m.dm.id == 0 || m.dm.conversation.ID != m.dm.id || m.dm.conversation.PeerID <= 0 || m.dmBlocked() {
 		return ""
 	}
 	action := "DM"
@@ -535,6 +535,8 @@ func (m Model) dmPrompt(width int, cursor string) string {
 	switch {
 	case m.dm.opening:
 		prompt = "Principal ID >"
+	case m.dmBlocked():
+		return fitCells(cannotMessage, width)
 	case prompt == "":
 		return ""
 	case m.dm.retry.ClientNonce != "":

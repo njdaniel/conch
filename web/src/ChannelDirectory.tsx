@@ -319,7 +319,7 @@ export function ChannelDirectory({
   }
 
   async function leave(row: ChannelListingV1): Promise<api.InviteResult<null>> {
-    const result = await api.leaveChannel(row.name);
+    const result = await api.leaveChannel({ name: row.name, id: row.id });
     if (result.ok) latest.current.onLeft(row.name);
     else if (live.current && result.failure === 'invalid') load();
     return result;

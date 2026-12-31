@@ -1086,6 +1086,7 @@ describe('the voice family (issue #1374)', () => {
     await f.ipc.invoke(f.event(), 'voiceSetTalkMode', ['push_to_talk']);
     await f.ipc.invoke(f.event(), 'voiceSetVolumes', [[]]);
     await f.ipc.invoke(f.event(), 'voiceSetVolumes', [[{ principal: 7, percent: 0 }, { principal: Number.MAX_SAFE_INTEGER, percent: 100 }]]);
+    await f.ipc.invoke(f.event(), 'voiceCallQuality', []);
     await f.ipc.invoke(f.event(), 'voiceDevices', []);
     await f.ipc.invoke(f.event(), 'voiceSaveDevice', [{ key: 'audio.output', value: 'default' }]);
     await f.ipc.invoke(f.event(), 'voiceSaveDevice', [{ key: 'audio.talk_mode', value: 'open' }]);
@@ -1109,6 +1110,7 @@ describe('the voice family (issue #1374)', () => {
       ['voice.setTalkMode', ['push_to_talk']],
       ['voice.setVolumes', [new Map()]],
       ['voice.setVolumes', [new Map([[7, 0], [Number.MAX_SAFE_INTEGER, 100]])]],
+      ['voice.callQuality', []],
       ['voice.devices', []],
       ['voice.saveDevice', [{ key: 'audio.output', value: 'default' }]],
       ['voice.saveDevice', [{ key: 'audio.talk_mode', value: 'open' }]],
@@ -1127,6 +1129,7 @@ describe('the voice family (issue #1374)', () => {
     ['voiceSaveTalkBinding', [{ windowsCode: 'private text', generation: 1 }]],
     ['voiceSaveTalkBinding', [{ windowsCode: 'KeyA' }]],
     ['voiceState', [1]],
+    ['voiceCallQuality', [7]],
     ['voiceLeave', ['x']],
     ['voiceRetry', [{}]],
     ['voiceRejoin', []],
@@ -1333,6 +1336,7 @@ describe('the voice family (issue #1374)', () => {
     const f = fixture();
     for (const [name, args] of [
       ['voiceState', []],
+      ['voiceCallQuality', []],
       ['voiceDevices', []],
       ['voiceKeyDevices', []],
       ['voiceLeave', []],
@@ -1373,7 +1377,7 @@ describe('the voice family (issue #1374)', () => {
     const calls: [string, unknown[]][] = [
       ['voiceState', []], ['voiceJoin', [join]], ['voiceLeave', []], ['voiceRetry', []], ['voiceRejoin', [2]], ['voiceSetMute', [true]],
       ['voiceSetDeafen', [true]], ['voiceSetDevices', [{ input: 'Mic' }]], ['voiceSetTalkMode', ['open']], ['voiceSetVolumes', [[{ principal: 7, percent: 0 }]]],
-      ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
+      ['voiceCallQuality', []], ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
       ['voiceKeyDevices', []], ['voiceSaveTalkBinding', [{ deviceId: 'abc', code: 275 }]],
       ['reportVoiceDiagnostic', ['encoder-cpu']],
       ['privateCall', [{ action: 'arm-answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg', permit: '0'.repeat(32), leaveChannel: true }]],
@@ -1398,6 +1402,7 @@ describe('the voice family (issue #1374)', () => {
 
   it.each([
     ['voiceState', [], 600],
+    ['voiceCallQuality', [], 120],
     ['voiceJoin', [join], 20],
     ['voiceLeave', [], 60],
     ['voiceRetry', [], 20],

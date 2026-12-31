@@ -639,16 +639,18 @@ Migration 71, `voice_volumes`: `(owner_id, principal_id)` is the key, with `volu
 
 ### The CLI
 
-`conch voice mute <principal-id>`, `conch voice unmute <principal-id>` and `conch voice mutes`, each with `--server` and `--json` (`internal/cli/voice_preferences.go`). They are clients of the two routes and nothing more. They send no `If-Match`, so a change another device makes in the moment between a command's read and its write is lost:
+`conch voice mute <principal-id>`, `conch voice unmute <principal-id>` and `conch voice mutes`, each with `--server` and `--json` (`internal/cli/voice_preferences.go`), use the two routes.
 
 - `mute` reads the document, sets that participant to 0 (keeping a turned-down volume as `unmute_percent`) and writes it back. Someone already muted is left as they are and nothing is written.
 - `unmute` reads it, returns a muted participant to `unmute_percent` or removes the entry, and writes it back. Someone who is not muted, a turned-down volume included, is left as they are, nothing is written, and the exit code is 0.
 - `mutes` prints one line per muted participant in id order, `<principal-id> muted unmute_percent=<n>`, or `you have not muted anyone in voice`. A participant who is only turned down is not listed.
-- `--json` prints the document as the server now holds it, turned-down entries included.
+- `--json` prints the document as the server now holds it, turned-down entries included. The tag stays in the HTTP exchange.
+
+A write sends the read's `ETag` as `If-Match` (#3663). On `412`, the command reads again and applies its change to that participant alone. The command tries at most three writes in total. If all three conflict, it prints one line to stderr and exits with an error. If the server supplies no usable tag, the command sends the write without a condition, as before.
 
 A participant is named by principal id, as in `conch voice kick`; the CLI has no name lookup of its own. A document from the server that does not validate is neither printed nor written back. Refusals are one line in the client's own words.
 
-The CLI saves the preference and plays nothing. The browser applies it; the desktop does not yet (#3576).
+The CLI saves the preference. The browser and desktop app apply it to playback.
 
 ### Tests
 
@@ -663,7 +665,7 @@ The CLI saves the preference and plays nothing. The browser applies it; the desk
 
 ADR-014 A4 and ADR-004 as amended: an agent may use a channel's voice as a member does, when its manifest says so. The design is [permissions-v2/03-design.md](permissions-v2/03-design.md) §5.2; this section is what the routes do.
 
-**Closed for now.** No server lets an agent into voice yet. `agentVoiceReady` (`internal/server/agent_voice.go`) is a constant and is false: every voice route answers an agent as it always has, `403 forbidden` audited `agents_no_voice`, and a stored voice grant does nothing. While it is, a pass removes every agent from a room for being one. One issue has to land before it goes. Until #3245, the terminal client draws no mark on an agent in voice, and the clients' mark is the one people see. The rest of this section holds once it is open.
+**Closed for now.** No server lets an agent into voice yet. `agentVoiceReady` (`internal/server/agent_voice.go`) is a constant and is false: every voice route answers an agent as it always has, `403 forbidden` audited `agents_no_voice`, and a stored voice grant does nothing. While it is, a pass removes every agent from a room for being one. The clients' mark, which is the one people see, landed with #3245. What is left before it goes is for the owner to look at which agents already hold voice grants, since those begin to count then (docs/manual.md, "Upgrading an existing instance"). The rest of this section holds once it is open. `e2e/voice/agentvoice.go` (#3248) checks both against a real LiveKit: the ordinary `conchd` refuses the fixture agent on every voice route, and a `conchd` built for that scenario alone, from a copy of that one line, lets it in.
 
 **Who is let in.** After the checks a person gets first (authentication, then membership, with the unknown-channel 404), an agent needs all of these, read from the community's own store on every request:
 

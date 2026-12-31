@@ -40,7 +40,7 @@ func TestNewRefusesBadSpecs(t *testing.T) {
 		{"slug too long", []CellSpec{good("x", strings.Repeat("a", 64))}, Options{}, "slug"},
 		{"no directory", []CellSpec{{ID: "x", Slug: "a"}}, Options{}, "no directory"},
 		{"duplicate id", []CellSpec{good("x", "a"), good("x", "b")}, Options{}, "given twice"},
-		{"duplicate slug", []CellSpec{good("x", "a"), good("y", "a")}, Options{}, "given twice"},
+		{"duplicate slug", []CellSpec{good("x", "a"), good("y", "a")}, Options{}, "same slug"},
 		{"negative concurrency", []CellSpec{good("x", "a")}, Options{OpenConcurrency: -1}, "negative"},
 		{"negative stop timeout", []CellSpec{good("x", "a")}, Options{StopTimeout: -1}, "negative"},
 	}
@@ -49,6 +49,23 @@ func TestNewRefusesBadSpecs(t *testing.T) {
 			_, err := New(tt.specs, tt.opts)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("New = %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+	// The caller logs New's error, and logs carry ids only (T19, issue
+	// #3323): a refusal over a slug does not quote it.
+	for _, tt := range []struct {
+		name  string
+		specs []CellSpec
+	}{
+		{"invalid slug", []CellSpec{{ID: "x", Slug: "Wombat", Dir: "/d"}}},
+		{"duplicate slug", []CellSpec{{ID: "x", Slug: "wombat", Dir: "/d"}, {ID: "y", Slug: "wombat", Dir: "/e"}}},
+		{"id containing the slug", []CellSpec{{ID: "c-wombat", Slug: "wombat", Dir: "/d"}}},
+	} {
+		t.Run("no slug in the error: "+tt.name, func(t *testing.T) {
+			_, err := New(tt.specs, Options{})
+			if err == nil || strings.Contains(strings.ToLower(err.Error()), "wombat") {
+				t.Fatalf("New = %v, want an error without the slug", err)
 			}
 		})
 	}

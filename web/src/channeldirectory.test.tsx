@@ -285,7 +285,7 @@ describe('Leave', () => {
     await opened();
     fireEvent.click(within(rowOf('general')).getByRole('button', { name: 'Leave general' }));
     await screen.findByText('Left #general');
-    expect(leave).toHaveBeenCalledWith('general');
+    expect(leave).toHaveBeenCalledWith({ name: 'general', id: 1 });
     expect(seen.left).toEqual(['general']);
   });
 
