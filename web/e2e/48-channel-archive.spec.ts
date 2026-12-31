@@ -80,7 +80,9 @@ for (const [size, options, phone] of sizes) {
       const row = channelRow(page, channel);
       const more = row.getByRole('button', { name: `Actions for ${channel}` });
       await expect(more).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Archived/ })).toHaveCount(0);
+      // Other specs may have left archived channels: this one adds to them.
+      const count = page.getByRole('button', { name: /^Archived \(\d+\)$/ });
+      const before = (await count.count()) === 0 ? 0 : Number(/\d+/.exec(await count.innerText())?.[0]);
 
       // Archive asks first, says what it does, and Cancel changes nothing.
       await press(more);
@@ -112,7 +114,7 @@ for (const [size, options, phone] of sizes) {
       await expect(group.getByRole('button', { name: channel, exact: true })).toBeVisible();
       await expect(nav(seen.page).locator('ul.channel-list').first().getByRole('button', { name: channel, exact: true })).toHaveCount(0);
       // The owner's page moved it too (collapsed: the owner is not in it).
-      await expect(page.getByRole('button', { name: /^Archived \(\d+\)$/ })).toBeVisible();
+      await expect(count).toHaveText(`Archived (${String(before + 1)})`);
 
       // The API refuses anything new in it, and history still reads.
       const refused = await call(world, token, 'POST', `/v2/channels/${encodeURIComponent(channel)}/messages`, { body: 'nope' });
@@ -123,7 +125,7 @@ for (const [size, options, phone] of sizes) {
       expect(JSON.stringify(read.body)).toContain(history);
 
       // Restore, from the Archived group on the owner's page.
-      await press(page.getByRole('button', { name: /^Archived \(\d+\)$/ }));
+      await press(count);
       const gone = archivedGroup(page).locator('li').filter({ has: page.getByRole('button', { name: channel, exact: true }) });
       const restoreMore = gone.getByRole('button', { name: `Actions for ${channel}` });
       await press(restoreMore);
