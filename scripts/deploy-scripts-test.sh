@@ -13,7 +13,9 @@
 #                     and by count for pre-upgrade ones; CONCH_BACKUP_OFFSITE=pulled
 #                     exits 0 with a recent pull login and 3 without one or when
 #                     the journal fails (ops/backup-pull.sh has its own test,
-#                     scripts/backup-pull-test.sh)
+#                     scripts/backup-pull-test.sh); a file deleted between the
+#                     database snapshot and tar makes one retry, while a really
+#                     missing file stops at three tries and is left for the drill
 #   conch-restore.sh  the drill: the message and the file are back and /healthz
 #                     answers ok; a missing or changed file of a channel or
 #                     a direct message fails it, a removed one does not; the
@@ -709,6 +711,67 @@ drill_case old-database "$work/bin/conchd-norestore" "sqlite3 conch.db 'DROP TAB
 grep -q '^files:  *1, ' "$work/case-old-database/out" && grep -q 'conchd restore failed' "$work/case-old-database/out" ||
     fail "the drill did not check a database without dm_files: $(cat "$work/case-old-database/out")"
 ok "a missing or changed file of a channel or a direct message fails the drill; a removed one does not"
+
+# A file can disappear after the database snapshot when its pending upload
+# expires or its room is purged (issue #3808). The tar stand-in deletes the
+# channel file and its live row once, between the snapshot and the archive.
+# A new snapshot no longer has the row, so the second archive passes the drill.
+# A clean backup takes one snapshot; a file whose row remains takes three and
+# is kept with a warning, but the drill still refuses it.
+mkdir "$work/backup-race-bin"
+cat >"$work/backup-race-bin/tar" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = -czf ]; then
+    printf 'create\n' >>"$CONCH_TEST_TAR_CALLS"
+    if [ -n "${CONCH_TEST_DELETE_ONCE:-}" ] && [ ! -e "$CONCH_TEST_DELETE_ONCE" ]; then
+        : >"$CONCH_TEST_DELETE_ONCE"
+        rm -- "$CONCH_TEST_DELETE_BLOB"
+        sqlite3 -cmd '.timeout 10000' "$CONCH_TEST_DELETE_DB" \
+            "DELETE FROM files WHERE sha256 = '$CONCH_TEST_DELETE_SUM'"
+    fi
+fi
+exec "$CONCH_TEST_REAL_TAR" "$@"
+STANDIN
+chmod +x "$work/backup-race-bin/tar"
+real_tar=$(command -v tar)
+PATH="$work/backup-race-bin:$PATH" CONCH_TEST_REAL_TAR="$real_tar" \
+    CONCH_TEST_TAR_CALLS="$work/clean-tar.calls" CONCH_BACKUP_DIR="$work/clean-backups" \
+    "$deploy/conch-backup.sh" alpha --local-only >"$work/clean-backup.out" 2>&1 ||
+    { cat "$work/clean-backup.out" >&2; fail "a clean backup with the tar stand-in failed"; }
+[ "$(wc -l <"$work/clean-tar.calls")" -eq 1 ] || fail "a clean backup did not take exactly one snapshot"
+ok "a backup with nothing missing takes one snapshot"
+
+PATH="$work/backup-race-bin:$PATH" CONCH_TEST_REAL_TAR="$real_tar" \
+    CONCH_TEST_TAR_CALLS="$work/race-tar.calls" CONCH_BACKUP_DIR="$work/race-backups" \
+    CONCH_TEST_DELETE_ONCE="$work/delete-once" CONCH_TEST_DELETE_BLOB="$data_root/alpha/$channel_blob" \
+    CONCH_TEST_DELETE_DB="$data_root/alpha/conch.db" CONCH_TEST_DELETE_SUM="$channel_sum" \
+    "$deploy/conch-backup.sh" alpha --local-only >"$work/race-backup.out" 2>&1 ||
+    { cat "$work/race-backup.out" >&2; fail "a backup with a file deleted during it failed"; }
+race_archive=$(ls -1 "$work/race-backups"/alpha/conch-alpha-*.tar.gz | head -n 1)
+CONCHD="$work/bin/conchd-v0.0.1" "$deploy/conch-restore.sh" "$race_archive" "$work/race-scratch" >"$work/race-restore.out" 2>&1 ||
+    { cat "$work/race-restore.out" >&2; fail "the drill refused an archive retried after a file was deleted"; }
+[ "$(wc -l <"$work/race-tar.calls")" -eq 2 ] || fail "a file deleted during backup did not cause exactly one retry"
+ok "a file and its row deleted between the database snapshot and tar: one retry, drill passes"
+
+rm "$data_root/alpha/$dm_blob"
+PATH="$work/backup-race-bin:$PATH" CONCH_TEST_REAL_TAR="$real_tar" \
+    CONCH_TEST_TAR_CALLS="$work/missing-tar.calls" CONCH_BACKUP_DIR="$work/missing-backups" \
+    "$deploy/conch-backup.sh" alpha --local-only >"$work/missing-backup.out" 2>"$work/missing-backup.err" ||
+    { cat "$work/missing-backup.out" "$work/missing-backup.err" >&2; fail "a backup with a really missing file failed"; }
+[ "$(wc -l <"$work/missing-tar.calls")" -eq 3 ] || fail "a really missing file did not stop after three snapshots"
+grep -q '1 file named by the database is missing from the archive' "$work/missing-backup.err" ||
+    fail "the backup did not name the number of missing files on stderr: $(cat "$work/missing-backup.err")"
+grep -q 'keeping the archive after 3 tries' "$work/missing-backup.err" ||
+    fail "the backup did not say it kept the archive after three tries: $(cat "$work/missing-backup.err")"
+missing_archive=$(ls -1 "$work/missing-backups"/alpha/conch-alpha-*.tar.gz | head -n 1)
+[ -f "$missing_archive" ] && [ -f "$missing_archive.sha256" ] || fail "a really missing file left no archive and checksum"
+if CONCHD="$work/bin/conchd-v0.0.1" "$deploy/conch-restore.sh" "$missing_archive" "$work/missing-scratch" >"$work/missing-restore.out" 2>&1; then
+    fail "the drill accepted an archive with a really missing file"
+fi
+grep -q '1 of 1 files are bad: 1 missing, 0 with the wrong size or SHA-256' "$work/missing-restore.out" ||
+    fail "the drill refused the really missing file for the wrong reason: $(cat "$work/missing-restore.out")"
+ok "a really missing file: three snapshots, archive kept with a warning, drill refuses it"
 
 # A tampered archive, a missing checksum and a used scratch directory are refused.
 cp "$latest" "$work/tampered.tar.gz"

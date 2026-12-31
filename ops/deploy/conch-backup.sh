@@ -10,10 +10,15 @@
 #
 # It is safe while conchd runs: the database is copied with SQLite's online
 # backup (`sqlite3 .backup`), which takes a consistent snapshot of a database
-# in WAL mode. The files come second, on purpose. A file's bytes are on disk
-# before the row that names it, and files are never deleted, so every row in
-# the snapshot has its file in the archive; the reverse order could archive a
-# row whose file was missing.
+# in WAL mode. The files come second, on purpose: a file's bytes are on disk
+# before the row that names it. A pending upload can expire or a room can be
+# purged after the snapshot, deleting both the row and its bytes
+# (removeBlobs in internal/server/files.go). Tar therefore records the names
+# it archives, and the snapshot compares them with the copied database's file
+# rows. If one is missing, the coordinating step takes a fresh snapshot, at
+# most three tries; the new database no longer has a row deleted with its
+# file. A file that is still missing is reported and left for the restore
+# drill to refuse (#3808).
 #
 # Who does what. Run as root (as conch-backup@.service does), the work is
 # split so that no user holds more than its step needs:
@@ -112,6 +117,10 @@ if [ -n "$pre_upgrade" ]; then
     local_only=1
 fi
 
+# What the snapshot step exits with when a file the copied database names is not
+# in the archive (EX_TEMPFAIL: worth another try). Nothing else here uses it.
+file_missing=75
+
 data=${CONCH_DATA_ROOT:-/var/lib/conch}/$instance
 db=$data/conch.db
 
@@ -134,8 +143,9 @@ snapshot() {
     # never holds it.
     : >"$stage/restore-pending"
     # Uploads are written to .upload-* first and renamed; a half-written one
-    # is not part of any row.
-    local tar_args=(--exclude='.upload-*' -C "$stage" conch.db restore-pending)
+    # is not part of any row. stdout is the archive, so -v writes the member
+    # names to the index file instead.
+    local tar_args=(-v --index-file="$stage/archived" --exclude='.upload-*' -C "$stage" conch.db restore-pending)
     if [ -d "$data/files" ]; then
         tar_args+=(-C "$data" files)
     fi
@@ -144,6 +154,35 @@ snapshot() {
     status=0
     tar -czf - "${tar_args[@]}" || status=$?
     [ "$status" -le 1 ] || die "tar failed (status $status)"
+
+    # The same rows as the restore drill's check (#3803), including a database
+    # from before direct messages. A row deleted with its bytes after this
+    # database copy names a member tar could not write. Only the small index
+    # is kept beside the database copy; files/ is never copied a second time.
+    # Both lists are sorted and compared at once: a server can have very many.
+    local names dm have_files missing
+    : >"$stage/named"
+    have_files=$(sqlite3 "$stage/conch.db" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'files'")
+    if [ "$have_files" != 0 ]; then
+        names='SELECT sha256 FROM files'
+        dm=$(sqlite3 "$stage/conch.db" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'dm_files'")
+        if [ "$dm" != 0 ]; then
+            names='SELECT sha256 FROM files UNION SELECT sha256 FROM dm_files'
+        fi
+        sqlite3 "$stage/conch.db" "$names" >"$stage/named"
+    fi
+    sed 's|^\(..\)|files/\1/\1|' "$stage/named" | sort -u >"$stage/wanted"
+    sort -u "$stage/archived" >"$stage/have"
+    comm -23 "$stage/wanted" "$stage/have" >"$stage/missing"
+    missing=$(wc -l <"$stage/missing")
+    if [ "$missing" -ne 0 ]; then
+        if [ "$missing" -eq 1 ]; then
+            echo "conch-backup: 1 file named by the database is missing from the archive" >&2
+        else
+            echo "conch-backup: $missing files named by the database are missing from the archive" >&2
+        fi
+        exit "$file_missing"
+    fi
 }
 
 # store: as conch-backup. Reads the snapshot on stdin; writes, keeps and
@@ -344,9 +383,31 @@ if [ "$(id -u)" = 0 ]; then
             env -i "${step_env[@]}" "$@"
     }
     cd /
-    as "conch-$instance" "$self" "$instance" --step=snapshot >"$snap" </dev/null
-    as conch-backup "$self" "${store_args[@]}" <"$snap"
+    run_snapshot() { as "conch-$instance" "$self" "$instance" --step=snapshot; }
+    run_store() { as conch-backup "$self" "${store_args[@]}"; }
 else
-    guarded "$self" "$instance" --step=snapshot >"$snap" </dev/null
-    guarded "$self" "${store_args[@]}" <"$snap"
+    run_snapshot() { guarded "$self" "$instance" --step=snapshot; }
+    run_store() { guarded "$self" "${store_args[@]}"; }
 fi
+
+# Status 75 (file_missing) means a file named by the copied database was not archived. Its row
+# may have been deleted with the bytes after that copy, so start with an empty
+# output and a new database copy. After three tries keep the last archive: a
+# really missing file must not stop the nightly archive or an upgrade, and the
+# restore drill must still refuse it (#3808).
+status=0
+for try in 1 2 3; do
+    : >"$snap"
+    if run_snapshot >"$snap" </dev/null; then status=0; else status=$?; fi
+    [ "$status" -eq "$file_missing" ] || break
+    if [ "$try" -lt 3 ]; then
+        echo "conch-backup: taking a fresh database snapshot (try $((try + 1)) of 3)" >&2
+        sleep 1
+    else
+        echo "conch-backup: keeping the archive after 3 tries; the missing files reported above are really gone, and the restore drill will refuse it" >&2
+    fi
+done
+if [ "$status" -ne 0 ] && [ "$status" -ne "$file_missing" ]; then
+    exit "$status"
+fi
+run_store <"$snap"
