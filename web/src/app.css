@@ -11424,6 +11424,16 @@ button.reaction-chip[aria-disabled="true"] {
 .dm-archived { margin: 0 var(--s3) var(--s1); }
 /* Keep the shared message line's absolutely positioned .vh text in this scroller. */
 .dm-log { position: relative; flex: 1; overflow-y: auto; padding-inline: var(--s3); }
+/* As a channel's .log (issue #3781): the messages never make the column taller,
+   the log scrolls instead. The wide page grows with what its columns need
+   (#1815), so without this a long conversation made the page as tall as itself
+   and took the composer out of the window. The least height is a channel's, or
+   less at large text, so that the composer still fits. The phone's page has a
+   height of its own. */
+.lobby:not(.phone) .dm-log { contain: size; min-height: min(6rem, 16vh); overscroll-behavior-y: contain; }
+@media (max-height: 560px) {
+  .lobby:not(.phone) .dm-log { min-height: 12rem; }
+}
 .dm-log ol { list-style: none; margin: 0; padding: 0; }
 .dm-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.15rem 0; }
 .dm-message .msg-head { flex-wrap: nowrap; }

@@ -22,6 +22,7 @@ import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
+import { useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
@@ -367,6 +368,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     const el = log.current;
     if (el !== null && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
   }, [newest, newestPending, state.status]);
+  useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
@@ -374,7 +376,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     pageOpener.current = null;
     if (opener === null || opener.isConnected || document.activeElement !== document.body) return;
     const target = log.current?.querySelector<HTMLElement>('ol > .dm-message') ?? log.current;
-    target?.focus();
+    // The reader's place is kept: the messages just loaded are above it.
+    target?.focus({ preventScroll: true });
   }, [state.loadingOlder, state.older]);
 
   if (state.status === 'gone' || state.status === 'own_sign_in_required') {

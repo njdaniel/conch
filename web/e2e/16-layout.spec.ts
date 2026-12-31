@@ -14,7 +14,10 @@ import { keepPageOpenNote } from '../src/calls/BrowserCallControls';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import type { NativeVoiceHelper } from '../src/platform/desktop/bridge';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { createCredentialResponseV1, createPrincipalResponse, loginResponseV1, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
+import {
+  createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, redeemInviteResponseV1,
+  type DMMessageV1, type ListDMMessagesResponseV1,
+} from '../src/schema/generated';
 import {
   accountPassword, channelButton, chooseMicrophone, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, fakeNativeVoice, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
@@ -5512,6 +5515,199 @@ for (const [size, options] of smallPhones) test(`P3646 at ${size} a direct messa
     await remove.last().scrollIntoViewIfNeeded();
     await expectUncovered(page, remove.last(), `${size}, ${font}, Remove, of the sixth file`);
   }
+});
+
+// ---------------------------------------------------------------- issue #3781
+
+// In a wide window a direct message conversation was as tall as its messages,
+// and so was the page: the box to write in was under the window, and the
+// conversation opened at its oldest message.
+//
+// longDm opens a conversation of 100 messages. The server takes 20 sends at
+// once from one person, so the history is answered here, a page at a time as
+// the server pages it; the conversation, its members and what the test sends
+// are real.
+async function longDm(page: Page, world: World, secrets: string[], tag: string) {
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+  secrets.push(code);
+  const redeem = (name: string) => ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name, password: accountPassword });
+  const me = await redeem(`${tag}-me`);
+  const peer = await redeem(`${tag}-peer`);
+  secrets.push(me.token, peer.token);
+  const { conversation } = await ok(world, me.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+  const all: DMMessageV1[] = Array.from({ length: 100 }, (_, i) => ({
+    schema: 'conch.dm_message.v1', id: i + 1, conversation_id: conversation.id, revision: i + 1,
+    author_id: (i % 3 === 0 ? me : peer).principal.id, created_at: new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString(),
+    body: `Message ${String(i + 1)} ${'words '.repeat(i % 7 === 0 ? 40 : 3)}`,
+  }));
+  await page.route(/\/v1\/dms\/\d+\/messages\?/, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const query = new URL(route.request().url()).searchParams;
+    const before = Number(query.get('before') ?? all.length + 1);
+    const messages = all.filter((m) => m.id < before).slice(-Number(query.get('limit'))).reverse();
+    const oldest = messages.at(-1)?.id ?? 1;
+    const answer: ListDMMessagesResponseV1 = { order: 'desc', messages, ...(oldest > 1 ? { next_before: oldest } : {}) };
+    expect(listDMMessagesResponseV1(answer), 'the faked history').toEqual([]);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
+  });
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, me.principal.name);
+  await expect(statusLine(page)).toContainText('Connected');
+  const open = async () => {
+    await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: new RegExp(`^${peer.principal.name}\\b`) }).click();
+    await expect(page.locator('.dm-log li[data-message]')).toHaveCount(50);
+  };
+  return { me, peer, open, log: page.locator('.dm-log') };
+}
+
+// expectDmHolds checks that the messages scroll and the page does not, that
+// the box to write in is in the window, and that the log is at its newest
+// message. Only where tight says so, at 200% text with the voice panel open,
+// may the page be taller than the window, and only once the header, the box
+// and the panel have left the log no more than its least height: by what they
+// need, never by the messages.
+async function expectDmHolds(page: Page, where: string, tight = false): Promise<void> {
+  await expect(async () => {
+    const at = await page.evaluate(() => {
+      const log = document.querySelector<HTMLElement>('.dm-log');
+      const composer = document.querySelector('.dm-composer');
+      const dock = document.querySelector('.dock');
+      if (log === null || composer === null || dock === null) throw new Error('no conversation');
+      const box = composer.getBoundingClientRect();
+      return {
+        page: document.documentElement.scrollHeight, window: window.innerHeight,
+        least: log.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(log).minHeight)),
+        scrolls: log.scrollHeight - log.clientHeight, toEnd: log.scrollHeight - log.clientHeight - log.scrollTop,
+        top: box.top, bottom: box.bottom, dock: dock.getBoundingClientRect().top,
+      };
+    });
+    if (!(tight && at.least)) expect(at.page, `${where}: the page is ${String(at.page)} px tall in a ${String(at.window)} px window`).toBeLessThanOrEqual(at.window + 1);
+    expect(at.scrolls, `${where}: the messages scroll`).toBeGreaterThan(500);
+    expect(at.toEnd, `${where}: px below the newest messages in view`).toBeLessThanOrEqual(1);
+    expect(at.top, `${where}: the box to write in starts in the window`).toBeGreaterThanOrEqual(0);
+    expect(at.bottom, `${where}: the box to write in ends in the window`).toBeLessThanOrEqual(at.window + 0.5);
+    expect(at.bottom, `${where}: the box to write in ends above the voice panel`).toBeLessThanOrEqual(at.dock + 1);
+  }).toPass({ timeout: 5000 });
+}
+
+const dmWindows = [[1440, 900], [1024, 700], [800, 600]] as const;
+
+test('P3781 a long direct message scrolls in the page, with the box to write in in the window', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  const tag = `p3781-${Date.now().toString(36)}`;
+  const { me, open } = await longDm(page, world, secrets, tag);
+  const eachSize = async (place: string, tight = false) => {
+    for (const [width, height] of dmWindows) {
+      await page.setViewportSize({ width, height });
+      await expectDmHolds(page, `${String(width)}×${String(height)}, ${place}`, tight);
+    }
+  };
+  await open();
+  await eachSize('in a browser');
+  for (const font of layoutFonts) {
+    await setText(page, font, '200%');
+    await eachSize(`200% text, ${font}`);
+  }
+  await setText(page, layoutFonts[0], '100%');
+  await drawDesktopStrip(page);
+  await eachSize("under the desktop app's strip");
+
+  // The session stays pending, so the panel is open without LiveKit (#2604).
+  await servePresence(page, world, me.token, tag, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await page.reload();
+    await expect(statusLine(page)).toContainText('Connected');
+    await openChannel(page, tag);
+    await page.getByRole('button', { name: 'Join voice' }).first().click();
+    await expect(page.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+    await open();
+    await eachSize('in voice');
+    for (const font of layoutFonts) {
+      await setText(page, font, '200%');
+      await eachSize(`in voice, ${font}, 200% text`, true);
+    }
+  } finally {
+    release();
+  }
+});
+
+test('P3781 what takes room in a direct message takes it from the messages, and older ones keep the place', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const { page } = await meet({ viewport: { width: 1024, height: 700 } });
+  const { me, peer, open, log } = await longDm(page, world, secrets, `p3781-room-${Date.now().toString(36)}`);
+  await open();
+  await expectDmHolds(page, 'opened');
+  const composer = page.locator('.dm-composer');
+  const text = composer.getByRole('textbox');
+
+  // A longer draft and files.
+  const files = composer.getByRole('button', { name: /^Remove/ });
+  await text.fill(draftOf(8));
+  for (const [i, file] of grownFiles.slice(0, 3).entries()) {
+    await composer.locator('input[type="file"]').setInputFiles(file);
+    await expect(files).toHaveCount(i + 1);
+  }
+  await expectDmHolds(page, 'a draft with three files');
+  while (await files.count() > 0) await files.first().click();
+
+  // A send that failed is a row of the list.
+  await page.route(/\/v1\/dms\/\d+\/messages$/, (route) => route.abort());
+  await text.fill('This one fails');
+  await text.press('Enter');
+  await expect(log.getByRole('button', { name: 'Discard' })).toBeVisible();
+  await expectDmHolds(page, 'a failed send');
+  await log.getByRole('button', { name: 'Discard' }).click();
+
+  // Message 100 is the reader's own: its editor is in the list.
+  const newest = log.locator('li[data-message]').last();
+  await newest.hover();
+  await newest.getByRole('button', { name: /^More actions/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  await expect(newest.getByLabel('Edit message')).toBeFocused();
+  await expectDmHolds(page, 'a message being edited');
+  await newest.getByRole('button', { name: 'Cancel' }).click();
+
+  // Older messages: the one at the top of the view stays where it was.
+  const first = log.locator('li[data-message$=":51"]');
+  await expect(newest.getByLabel('Edit message')).toHaveCount(0);
+  await log.hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, -10_000);
+    expect(await log.evaluate((el) => el.scrollTop)).toBe(0);
+  }).toPass({ timeout: 5000 });
+  const before = await boxOf(first, 'message 51');
+  await log.getByRole('button', { name: 'Load earlier messages' }).click();
+  await expect(log.locator('li[data-message]')).toHaveCount(100);
+  await expect.poll(async () => Math.abs((await boxOf(first, 'message 51')).y - before.y), { message: 'message 51 moved, in px' }).toBeLessThanOrEqual(1);
+  // And in a window of another height it still does.
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await expect.poll(async () => Math.abs((await boxOf(first, 'message 51')).y - before.y), { message: 'message 51 moved, in px' }).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 1024, height: 700 });
+
+  // The notice of a block stands over the list.
+  await expect(async () => {
+    await page.mouse.wheel(0, 20_000);
+    expect(await log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 5000 });
+  await must(world, me.token, 'PUT', `/v1/blocks/${String(peer.principal.id)}`);
+  const notice = page.locator('.dm-transcript > .banner');
+  await expect(notice).toBeVisible();
+  await expect(async () => {
+    const at = await boxOf(notice, 'the notice');
+    const list = await boxOf(log, 'the messages');
+    expect(at.y + at.height, 'the notice is over the messages').toBeLessThanOrEqual(list.y + 0.5);
+    const end = await log.evaluate((el) => ({ below: el.scrollHeight - el.clientHeight - el.scrollTop, page: document.documentElement.scrollHeight - window.innerHeight }));
+    expect(end.page, 'the page with a notice, px over the window').toBeLessThanOrEqual(1);
+    expect(end.below, 'px below the newest messages in view').toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 10_000 });
 });
 
 // At 200% text the top bar was wider than these phones: Settings and the voice
