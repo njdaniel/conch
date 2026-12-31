@@ -2991,6 +2991,8 @@ impl<T: Transport> Session<T> {
         // The deadline was taken by `begin_stopping`: the 500 ms capture and 500 ms gate
         // limits consume it too, leaving settle and close only what remains. Adding the
         // 250 ms final-state limit gives 2.25 s < 2.5 s; owner loss gives 1.25 s < 2.5 s.
+        // Only a computer that gives the writer thread no turn takes longer (#3713): up to
+        // FINAL_STATE_LONGEST more, and the watchdog still ends that at its bound.
         let room_deadline = leave_deadline;
         let left = async {
             if let Some(mut live) = live {
@@ -3032,14 +3034,16 @@ impl<T: Transport> Session<T> {
         // nothing captured.
         let stopping = self.snapshot_in(VoiceControlPhase::Stopping, Some(ending.reason), None);
         let mut owner = self.owner.take();
+        let mut said = None;
         if ending.reason == VoiceControlReason::ProtocolError
             && let Some(owner) = owner.take()
         {
             // A protocol_error is followed by the failed state and nothing else: it is
             // written now, with the gate shut and nothing captured, and what is left to do
-            // is done without a word to the owner.
+            // is done without a word to the owner. It is waited for once the room is left:
+            // waiting here would take the time from the room.
             let last = self.snapshot_in(VoiceControlPhase::Failed, Some(ending.reason), None);
-            owner.finish(&last).await;
+            said = Some(owner.say_last(&last));
         }
         // The events pipe can close before the control reader delivers an explicit leave.
         // Keep the owner-loss cutoff separate so that leave can clear it without restarting
@@ -3125,7 +3129,10 @@ impl<T: Transport> Session<T> {
         // not proof that a timed-out device acknowledged its close.
         last.capture = Capture::Off;
         if let Some(owner) = owner {
-            owner.finish(&last).await;
+            said = Some(owner.say_last(&last));
+        }
+        if let Some(said) = said {
+            said.written().await;
         }
         if ending.failed && result.is_ok() {
             result = Err(Error::Managed(PROTOCOL_ERROR));
@@ -3626,6 +3633,40 @@ mod tests {
 
         session.leave_managed().await.unwrap();
         room_closed.await.expect("the room close was cancelled");
+    }
+
+    /// After a line that cannot be acted on, waiting for the owner to be told takes nothing
+    /// from the time the room is given to be left, and the owner is told all the same
+    /// (#3713): the writer thread gets its turn only after the room was left.
+    #[tokio::test]
+    async fn a_protocol_error_that_cannot_be_written_yet_takes_no_time_from_the_room() {
+        use crate::lines::tests::Stallable;
+        use conch_voice_api::VoiceControlErrorCode;
+
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        let (joined, room_closed) = room_that_closes_after(500);
+        session.connected(joined);
+        // The owner is still there: its end of the control pipe is open.
+        let (_inputs, received) = mpsc::unbounded_channel();
+        session.inputs = received;
+        let writer = Stallable::default();
+        let (owner, held) = Owner::with_a_held_writer(Box::new(writer.clone()));
+        session.owner = Some(owner);
+        session.on_input(Some(Input::Control(Control::Fatal {
+            code: VoiceControlErrorCode::Malformed,
+        })));
+        let turn = async {
+            room_closed.await.expect("the room close was cancelled");
+            assert_eq!(writer.text(), "");
+            drop(held);
+        };
+        let (left, ()) = tokio::join!(session.leave_managed(), turn);
+        assert!(matches!(left, Err(Error::Managed(PROTOCOL_ERROR))));
+        let text = writer.text();
+        let events: Vec<&str> = text.lines().collect();
+        assert_eq!(events.len(), 2, "{text}");
+        assert!(events[0].contains(r#""kind":"protocol_error""#), "{text}");
+        assert!(events[1].contains(r#""phase":"failed""#), "{text}");
     }
 
     #[tokio::test]

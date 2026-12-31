@@ -1658,7 +1658,7 @@ async fn a_leave_or_a_bad_line_written_with_the_start_ends_the_helper_as_it_asks
         let at = events
             .iter()
             .position(|event| matches!(event, VoiceControlEvent::ProtocolError(_)))
-            .unwrap();
+            .unwrap_or_else(|| panic!("no protocol_error: {events:?}"));
         assert_eq!(at + 2, events.len(), "{events:?}");
         let last = rig.state().unwrap();
         assert_eq!(
@@ -1666,7 +1666,8 @@ async fn a_leave_or_a_bad_line_written_with_the_start_ends_the_helper_as_it_asks
             (
                 VoiceControlPhase::Failed,
                 Some(VoiceControlReason::ProtocolError)
-            )
+            ),
+            "{events:?}"
         );
     }
 }
