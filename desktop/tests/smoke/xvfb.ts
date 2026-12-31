@@ -13,11 +13,14 @@ const KEYCODES = { Escape: 9 } as const;
 const PRESS = 2;
 const RELEASE = 3;
 
+// The one place the tests press keys at, here or on Windows (windows-keys.ts).
 export interface VirtualDisplay {
   // What the app is started with to open its window here and nowhere else.
   readonly env: Readonly<Record<string, string>>;
   readonly args: readonly string[];
-  readonly press: (key: keyof typeof KEYCODES) => Promise<void>;
+  // pid is the app the key is for. This server has no other window to press it
+  // at, and does not look.
+  readonly press: (key: keyof typeof KEYCODES, pid: number | undefined) => Promise<void>;
   readonly stop: () => Promise<void>;
 }
 

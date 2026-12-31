@@ -3,6 +3,8 @@
 // malicious IPC; TLS; and the canary scans (no secret in the renderer, its
 // storage, or main's log). The server is a disposable conchd on loopback
 // built from this checkout; see conchd.ts.
+import { execFileSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -10,11 +12,11 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { makePki, sendJson, startHttps, type Fake, type Pki } from '../unit/support.ts';
 import { listedVersion, startConchd, type Disposable } from './conchd.ts';
-import { APP, credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { APP, credentialField, fillSecret, launch, livePage, windows, type Launched } from './launch.ts';
 
 // The helper electron-builder's step in scripts/desktop-voice-helper.sh puts
 // beside the app (issue #1377).
-const BUNDLED_HELPER = resolve(APP, '..', 'resources', 'conch-voice');
+const BUNDLED_HELPER = resolve(APP, '..', 'resources', windows ? 'conch-voice.exe' : 'conch-voice');
 
 // The helper's canonical path, as /proc/<pid>/exe names it.
 function helperPath(): string {
@@ -22,8 +24,14 @@ function helperPath(): string {
 }
 
 // The pids of processes running the bundled helper, by their executable: a
-// point-in-time check that none is running.
+// point-in-time check that none is running. Windows tells a process's name
+// without more ado, not its path: there it is any helper of this computer.
 function helperPids(): string[] {
+  if (windows) {
+    return execFileSync('tasklist', ['/FI', 'IMAGENAME eq conch-voice.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true })
+      .split('\n')
+      .filter((l) => l.startsWith('"conch-voice.exe"'));
+  }
   return readdirSync('/proc')
     .filter((d) => /^\d+$/.test(d))
     .filter((d) => {
@@ -163,7 +171,7 @@ test.describe('the packaged app against a real conchd', () => {
     if (existsSync(BUNDLED_HELPER)) {
       const st = lstatSync(BUNDLED_HELPER);
       expect(st.isFile()).toBe(true);
-      expect(st.mode & 0o777).toBe(0o755);
+      if (!windows) expect(st.mode & 0o777).toBe(0o755);
     }
     // No helper is running once the app is up and signed in: it runs only
     // on an explicit Join. (A point-in-time check: one that started and
@@ -407,6 +415,10 @@ test.describe('TLS in the packaged app', () => {
   });
 
   test('trusts it when the CA is in the trust store the app loads (the private-CA procedure)', async () => {
+    test.skip(windows && process.env['CI'] === undefined, 'it puts a CA into this computer’s own trust store, which is only for CI’s throwaway one');
+    // Windows has one store for the computer, and no variable that names
+    // another; the CA is taken out again below, by the hash that names it there.
+    if (windows) execFileSync('certutil', ['-f', '-addstore', 'Root', pki.caPath], { stdio: 'ignore', windowsHide: true });
     const app = launch({ debugPort: true, env: { SSL_CERT_FILE: pki.caPath } });
     const { browser, page: first } = await enter(app);
     try {
@@ -416,6 +428,7 @@ test.describe('TLS in the packaged app', () => {
       await expect(page.getByRole('banner', { name: 'Server' })).toContainText('localhost');
       await expect.poll(() => https.seen.some((s) => s.url === '/healthz')).toBe(true);
     } finally {
+      if (windows) execFileSync('certutil', ['-delstore', 'Root', new X509Certificate(pki.caPem).fingerprint.replaceAll(':', '')], { stdio: 'ignore', windowsHide: true });
       await browser.close();
       await app.stop();
     }

@@ -5,7 +5,8 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, fillSecret, launch, livePage } from './launch.ts';
+import { APP, fillSecret, launch, livePage, temporary } from './launch.ts';
+import { installStandIn } from './stand-in.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
 const waylandAt = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
@@ -42,12 +43,12 @@ function shareSandboxHelper(appDir: string): void {
 // desktop-smoke has. Not runnable on a machine without that build.
 test('switching servers while in voice asks first: Stay keeps the call, Leave ends it and opens the other server (#2726)', async () => {
   test.setTimeout(240_000);
-  const files = scratch('/tmp');
+  const files = scratch(temporary());
   try {
     const appDir = join(files.root, 'app');
     cpSync(dirname(APP), appDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
     files.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, devices: fixture('voice-devices/voice-devices-v1.json') });
-    cpSync(join(files.resources, 'conch-voice'), join(appDir, 'resources', 'conch-voice'));
+    installStandIn(files, appDir);
     const close = (dir: string): void => {
       chmodSync(dir, 0o755);
       for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) close(join(dir, e.name));

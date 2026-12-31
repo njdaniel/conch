@@ -12,7 +12,9 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { fixture, scratch, type Scratch } from '../unit/voice-support.ts';
 import { startConchd, type Disposable } from './conchd.ts';
-import { APP, fillSecret, launch, livePage } from './launch.ts';
+import { APP, fillSecret, launch, livePage, windows } from './launch.ts';
+
+test.skip(windows, 'Linux paths: the talk key here is a key device of /dev/input and its evdev code; the talk key on Windows stays with #903');
 
 // As voice-options.spec.ts: a relative Wayland display is passed absolute.
 const waylandAt = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
