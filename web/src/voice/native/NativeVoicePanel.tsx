@@ -20,6 +20,7 @@ import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
 import { RosterInList, useReportVoicePhase, VoiceStrip } from '../../phone';
 import { useSidebarRoom, type SidebarRoom } from '../../ChannelList';
+import { settingsBridge } from '../../platform/desktop/access';
 import type { NativeVoiceView } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError } from '../../platform/types';
 import type { ChannelV0 } from '../../schema/channel';
@@ -154,6 +155,21 @@ export function NativeVoicePanel({
   // The share's sound (issue #1854): main's view of it and the two moments the
   // page owes it; undefined unless main's switch is on.
   const sound = useShareSound(source, companion, view);
+  // Main's held integration state says before a press whether capture exists
+  // (#3807). Only capture-unsupported locks Share off here: Linux's portal
+  // reasons keep their existing grant-and-retry behavior.
+  const [captureUnsupported, setCaptureUnsupported] = useState(false);
+  useEffect(() => {
+    let current = true;
+    const integrations = settingsBridge()?.integrations;
+    if (integrations === undefined) return;
+    void integrations().then(({ rows }) => {
+      if (current) setCaptureUnsupported(rows.some((row) => row.id === 'capture' && row.state === 'unavailable' && row.why === 'capture-unsupported'));
+    }, () => undefined);
+    return () => {
+      current = false;
+    };
+  }, []);
   const session = hasSession(view);
   const phase = dockPhase(view, session);
   useReportVoicePhase(phase);
@@ -417,7 +433,7 @@ export function NativeVoicePanel({
     else if (snapshot.kind === 'gone') idle = 'Voice status could not be read.';
     else if (presence !== null && !presence.available) idle = 'Voice is unavailable right now; chat still works.';
   }
-  const shareReason = companion === null ? null : shareDisabledReason({ joined, shown: channel, live });
+  const shareReason = companion === null ? null : shareDisabledReason({ joined, shown: channel, live, captureUnsupported });
   const share = companion === null ? null : <ShareButton companion={companion} joined={joined} reason={shareReason} />;
   const canJoin = canStart && channel !== null && available && (viewed === undefined || presence.channel_id === viewed.id);
   const optionsButton = (

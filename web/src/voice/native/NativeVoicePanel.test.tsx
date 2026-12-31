@@ -7,6 +7,7 @@ import * as api from '../../api';
 import { ChannelList } from '../../ChannelList';
 import { RosterInList, VoicePhase, VoiceStrip } from '../../phone';
 import { setSoundAudience, sounds } from '../../sounds';
+import * as desktopAccess from '../../platform/desktop/access';
 import type { NativeVoiceHelper, NativeVoiceView, VoiceKeyDevicesResult, VoiceTalkBindingResult } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError, NativeVoiceOutcome } from '../../platform/types';
 import type { ChannelV0 } from '../../schema/channel';
@@ -18,7 +19,7 @@ import { confirmWithin, duplicateWarning, NativeVoicePanel } from './NativeVoice
 import { initialVoice, type VoiceState } from '../connection';
 import type { Companion, CompanionClient } from './useCompanion';
 import { usePresence } from './usePresence';
-import { shareDisabledWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyRefused, talkKeyUnreadable, words } from './words';
+import { shareDisabledWords, shareUnavailableWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyRefused, talkKeyUnreadable, words } from './words';
 
 const idle: NativeVoiceView = { status: 'idle', generation: 0, channel: null, retryable: false };
 const helper = (over: Partial<NativeVoiceHelper> = {}): NativeVoiceHelper => ({ version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready', ...over });
@@ -1106,6 +1107,39 @@ describe('NativeVoicePanel', () => {
       withCompanion(new Fake(running()), companionOf().companion, 'random');
       await frame(presence([1, '2026-01-01T00:00:00Z']));
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(true);
+    });
+
+    it('is disabled before a press when main reports capture-unsupported, with its reason and no quality choices, but watching stays on', async () => {
+      const integrations = vi.fn(() => Promise.resolve({ rows: [{ id: 'capture', state: 'unavailable', why: 'capture-unsupported' }] as const }));
+      vi.spyOn(desktopAccess, 'settingsBridge').mockReturnValue({ integrations });
+      const c = companionOf();
+      withCompanion(new Fake(running()), c.companion);
+      await frame(sharingPresence());
+      const share = screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' });
+      await waitFor(() => { expect(share.disabled).toBe(true); });
+      expect(integrations).toHaveBeenCalledOnce();
+      expect(screen.getByText(shareUnavailableWords['capture-unsupported'])).toBeTruthy();
+      expect(share.getAttribute('aria-describedby')).toBe('native-share-why');
+      expect(screen.queryByLabelText('Resolution')).toBeNull();
+      expect(screen.queryByLabelText('Frame rate')).toBeNull();
+      fireEvent.click(share);
+      expect(c.calls).toEqual([]);
+      fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch stream' }));
+      expect(c.calls).toEqual(['watch general 2']);
+    });
+
+    it('keeps Share as it was when main reports no-portal on Linux', async () => {
+      const integrations = vi.fn(() => Promise.resolve({ rows: [{ id: 'capture', state: 'unavailable', why: 'no-portal' }] as const }));
+      vi.spyOn(desktopAccess, 'settingsBridge').mockReturnValue({ integrations });
+      const c = companionOf();
+      withCompanion(new Fake(running()), c.companion);
+      await frame(presence([1, '2026-01-01T00:00:00Z']));
+      await waitFor(() => { expect(integrations).toHaveBeenCalledOnce(); });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(false);
+      expect(screen.getByLabelText('Resolution')).toBeTruthy();
+      expect(screen.getByLabelText('Frame rate')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Share screen' }));
+      expect(c.calls).toEqual(['share general']);
     });
 
     it('gives the companion the joined channel’s presence, and tiles for the others’ streams with Watch stream', async () => {
