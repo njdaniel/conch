@@ -427,14 +427,14 @@ func fileID(t *testing.T, got answer) int64 {
 
 // TestRowI10Files: I-10, P2 form. The same bytes uploaded to each community
 // are file 1 in each; bravo's credentials on alpha's file 1 are refused as a
-// never-issued credential is; and when bravo's copy expires (bravo's pending
-// uploads live a millisecond, and its sweep runs when the cell starts),
-// bravo's file 1 is gone and its blob removed while alpha's file 1 is still
+// never-issued credential is; and when bravo's copy expires (its row is made
+// two hours old while the cell is stopped, bravo's pending uploads live an
+// hour, and the sweep runs when the cell starts), bravo's file 1 is gone and its blob removed while alpha's file 1 is still
 // served, byte for byte.
 func TestRowI10Files(t *testing.T) {
 	w := newWorld(t, worldOptions{config: func(slug string, cfg *server.Config) {
 		if slug == bravoSeed.slug {
-			cfg.PendingUploadTTL = time.Millisecond
+			cfg.PendingUploadTTL = time.Hour
 		}
 	}})
 	a, b := w.alpha, w.bravo
@@ -470,6 +470,7 @@ func TestRowI10Files(t *testing.T) {
 	if err := w.Stop(ctx, b.id); err != nil {
 		t.Fatal(err)
 	}
+	backdateUpload(t, b.dir, 2*time.Hour)
 	if err := w.Start(ctx, b.id); err != nil {
 		t.Fatal(err)
 	}
@@ -483,6 +484,24 @@ func TestRowI10Files(t *testing.T) {
 	}
 	if blobs(a) != 1 {
 		t.Errorf("alpha has %d blobs after bravo's expiry, want 1", blobs(a))
+	}
+}
+
+// backdateUpload makes file 1 of the stopped cell in dir older by age. A short
+// lifetime instead would race the sweep of the cell's first start, which may
+// run after the upload.
+func backdateUpload(t *testing.T, dir string, age time.Duration) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "conch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Exec("UPDATE files SET created_at = created_at - ? WHERE id = 1", age.Milliseconds())
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("made %d uploads older (%v), want file 1", n, err)
 	}
 }
 
