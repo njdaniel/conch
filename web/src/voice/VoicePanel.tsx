@@ -1074,6 +1074,7 @@ export function VoicePanel({
               <VoiceDiagnostics
                 key={joined}
                 client={client}
+                shown={shown}
                 participants={others}
                 sharing={state.share.kind === 'sharing'}
                 watched={theirStreams
