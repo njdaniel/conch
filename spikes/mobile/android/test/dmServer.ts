@@ -1,0 +1,245 @@
+// A small stand-in for the server's direct message routes (#3332), behind the
+// real ApiClient: conversations with revisions, history, changes, blocks, the
+// ticket and the per-person socket. The tests write with write/edit/remove, as
+// the other person would.
+import type { Fetch, HttpInit } from '../src/app/client';
+import { ApiClient, type ClientOptions } from '../src/app/client';
+import { DmSession } from '../src/app/dm/session';
+import type { SocketEvents } from '../src/logic/personStream';
+import type { DMConversationV1, DMMessageV1 } from '../src/logic/schema/generated';
+import { FakeClock, settle } from './fakes';
+
+export const me = 3;
+export const at = (n: number): string => new Date(Date.UTC(2026, 10, 19, 10, 0, n)).toISOString();
+
+interface Row {
+  id: number;
+  peer: number;
+  name: string;
+  state: DMConversationV1['state'];
+  revision: number;
+  read: number;
+  messages: DMMessageV1[];
+}
+
+export interface Seen {
+  readonly method: string;
+  readonly path: string;
+  readonly url: string;
+  readonly init: HttpInit;
+}
+
+export interface FakeSocket {
+  readonly url: string;
+  readonly events: SocketEvents;
+  closed: boolean;
+}
+
+export class DmServer {
+  readonly rows: Row[] = [];
+  readonly seen: Seen[] = [];
+  readonly sockets: FakeSocket[] = [];
+  readonly blocked = new Set<number>();
+  members: Record<string, object[]> = { general: [] };
+  enabled = true;
+  more = false;
+  // What a request answers instead, by "METHOD /path"; a promise holds it back.
+  readonly instead = new Map<string, () => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>>();
+  private nextMessage = 100;
+  private time = 0;
+
+  add(id: number, peer: number, name: string, state: DMConversationV1['state'] = 'open'): Row {
+    const row: Row = { id, peer, name, state, revision: 0, read: 0, messages: [] };
+    this.rows.push(row);
+    return row;
+  }
+
+  row(id: number): Row {
+    const row = this.rows.find((r) => r.id === id);
+    if (row === undefined) throw new Error('no such conversation in the fake server');
+    return row;
+  }
+
+  write(id: number, author: number, body: string, nonce?: string): DMMessageV1 {
+    const row = this.row(id);
+    const message: DMMessageV1 = {
+      schema: 'conch.dm_message.v1',
+      id: this.nextMessage++,
+      conversation_id: id,
+      author_id: author,
+      created_at: at(this.time++),
+      revision: ++row.revision,
+      body,
+      ...(nonce === undefined ? {} : { client_nonce: nonce }),
+    };
+    row.messages.push(message);
+    if (author === me) row.read = message.id;
+    return message;
+  }
+
+  change(message: DMMessageV1, next: Partial<DMMessageV1>): DMMessageV1 {
+    const row = this.row(message.conversation_id);
+    const changed = { ...message, ...next, revision: ++row.revision };
+    row.messages = row.messages.map((m) => (m.id === message.id ? changed : m));
+    return changed;
+  }
+
+  conversation(row: Row): DMConversationV1 {
+    const last = row.messages.at(-1);
+    return {
+      schema: 'conch.dm_conversation.v1',
+      id: row.id,
+      participant_ids: [me, row.peer].sort((a, b) => a - b),
+      peer_id: row.peer,
+      peer_name: row.name,
+      state: row.state,
+      revision: row.revision,
+      last_message_id: last?.id ?? 0,
+      ...(last === undefined ? {} : { last_message_at: last.created_at }),
+      last_read_id: row.read,
+      unread: row.messages.filter((m) => m.author_id !== me && m.id > row.read && m.removed !== true).length,
+    };
+  }
+
+  snapshot(): object {
+    const listed = this.rows.filter((r) => r.state !== 'hidden').map((r) => this.conversation(r));
+    return { schema: 'conch.dm_snapshot.v1', conversations: this.more ? listed.slice(0, 1) : listed, more: this.more, taken_at: at(0), dms_enabled: this.enabled };
+  }
+
+  readonly fetch: Fetch = async (url, init) => {
+    const u = new URL(url);
+    this.seen.push({ method: init.method, path: u.pathname, url, init });
+    const other = this.instead.get(`${init.method} ${u.pathname}`);
+    const { status, body } = other === undefined ? this.answer(init.method, u, init) : await other();
+    return { status, json: () => (body === undefined ? Promise.reject(new Error('no body')) : Promise.resolve(body)) };
+  };
+
+  private answer(method: string, u: URL, init: HttpInit): { status: number; body: unknown } {
+    const ok = (body: unknown): { status: number; body: unknown } => ({ status: 200, body });
+    const sent = typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const path = u.pathname;
+    if (path === '/v1/dms/snapshot') return ok(this.snapshot());
+    if (path === '/v1/blocks') return ok({ blocks: [...this.blocked].map((principal_id) => ({ principal_id, name: 'x', kind: 'human', created_at: at(0) })), limit: 1000 });
+    if (path === '/v1/ws-tickets') return ok({ ticket: `conch_wst_${this.sockets.length}`, expires_at: at(30) });
+    if (path === '/v1/whoami') return ok({ id: me, kind: 'human', name: 'Ada', role: 'member' });
+    if (path === '/v1/channels') return ok({ channels: Object.keys(this.members).map((name, i) => ({ id: i + 1, name, created_at: at(0) })) });
+    const members = /^\/v1\/channels\/([^/]+)\/members$/.exec(path)?.[1];
+    if (members !== undefined) return ok({ members: this.members[members] });
+    if (path === '/v1/dms' && method === 'GET') {
+      const of = this.rows.filter((r) => r.state === u.searchParams.get('state'));
+      const from = Number(u.searchParams.get('cursor') ?? 0);
+      return ok({ conversations: of.slice(from, from + 1).map((r) => this.conversation(r)), ...(from + 1 < of.length ? { next_cursor: String(from + 1) } : {}) });
+    }
+    if (path === '/v1/dms') {
+      const row = this.rows.find((r) => r.peer === sent.peer_id) ?? this.add(50, Number(sent.peer_id), 'Someone');
+      row.state = 'open';
+      return ok({ conversation: this.conversation(row) });
+    }
+    const m = /^\/v1\/dms\/(\d+)(?:\/(.+))?$/.exec(path);
+    const row = this.rows.find((r) => r.id === Number(m?.[1]));
+    if (m === null || row === undefined) return { status: 404, body: { code: 'dm_not_found', message: 'conversation not found' } };
+    switch (`${method} ${m[2] ?? ''}`) {
+      case 'GET ':
+        return ok(this.conversation(row));
+      case 'GET messages': {
+        const before = Number(u.searchParams.get('before') ?? Infinity);
+        const all = row.messages.filter((x) => x.id < before).reverse();
+        const page = all.slice(0, 3);
+        return ok({ order: 'desc', messages: page, ...(all.length > 3 ? { next_before: page.at(-1)?.id } : {}) });
+      }
+      case 'GET changes': {
+        const after = Number(u.searchParams.get('after'));
+        const all = row.messages.filter((x) => x.revision > after).sort((a, b) => a.revision - b.revision);
+        const page = all.slice(0, 2);
+        return ok({ messages: page, ...(all.length > 2 ? { next_after: page.at(-1)?.revision } : {}) });
+      }
+      case 'PUT read-state':
+        row.read = Math.max(row.read, Number(sent.last_read_id));
+        return ok({ schema: 'conch.dm_read_state.v1', conversation_id: row.id, last_read_id: row.read, unread: this.conversation(row).unread });
+      case 'POST messages': {
+        const nonce = String(sent.client_nonce);
+        const message = row.messages.find((x) => x.client_nonce === nonce) ?? this.write(row.id, me, String(sent.body), nonce);
+        return ok({ message });
+      }
+      default:
+        throw new Error('the fake server has no such route');
+    }
+  }
+
+  // of counts the requests made of a route.
+  of(route: string): number {
+    return this.seen.filter((s) => `${s.method} ${s.path}` === route).length;
+  }
+
+  get socket(): FakeSocket {
+    const socket = this.sockets.at(-1);
+    if (socket === undefined) throw new Error('no socket');
+    return socket;
+  }
+
+  push(frame: object): void {
+    this.socket.events.onFrame(JSON.stringify(frame));
+  }
+
+  // accept opens the newest socket as the server does: the hello, then the inbox.
+  async accept(): Promise<void> {
+    this.socket.events.onOpen();
+    this.push({ schema: 'conch.person_stream_hello.v1', instance_id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0' });
+    this.push(this.snapshot());
+    await settle();
+    await settle();
+  }
+}
+
+export interface Setup {
+  readonly server: DmServer;
+  readonly api: ApiClient;
+  readonly dms: DmSession;
+  readonly clock: FakeClock;
+  readonly signals: string[];
+  readonly notes: string[];
+}
+
+export async function rest(): Promise<void> {
+  for (let i = 0; i < 12; i++) await settle();
+}
+
+// signedIn is a phone signed in as principal 3, in front, with the stream open.
+// Given a socket of the test's own, the test opens it and sends its frames.
+export async function signedIn(server: DmServer, note: (line: string) => void = () => undefined, socket?: ClientOptions['socket']): Promise<Setup> {
+  const clock = new FakeClock();
+  const signals: string[] = [];
+  const notes: string[] = [];
+  const api: ApiClient = new ApiClient({
+    fetch: server.fetch,
+    clock,
+    onSignal: (s) => signals.push(s),
+    onForgotten: () => {
+      dms.end();
+    },
+    note: (line) => {
+      notes.push(line);
+      note(line);
+    },
+    socket:
+      socket ??
+      ((url, events) => {
+        const fake: FakeSocket = { url, events, closed: false };
+        server.sockets.push(fake);
+        return {
+          close: () => {
+            fake.closed = true;
+          },
+        };
+      }),
+  });
+  let nonce = 0;
+  const dms: DmSession = new DmSession({ api, clock, nonce: () => `n-${++nonce}`, now: () => new Date(at(0)) });
+  api.restore('http://example.test:1', 'the-bearer');
+  dms.setFront(true);
+  dms.start(me);
+  await rest();
+  if (server.sockets.length > 0) await server.accept();
+  await rest();
+  return { server, api, dms, clock, signals, notes };
+}

@@ -153,7 +153,7 @@ export type TapDestination =
   | { readonly kind: 'channel'; readonly channel: ChannelV0 }
   // The channel is gone from the list: "You no longer have access to it."
   | { readonly kind: 'channel_lost' }
-  // A direct message: this app has no direct-message screen yet; the
+  // A direct message: a tap does not open the conversation yet; the
   // channel list says so.
   | { readonly kind: 'direct' }
   // The fresh check says the credential is gone, or is another person's:
@@ -179,6 +179,6 @@ export function tapDestination(tap: Tap, fresh: Fresh): TapDestination {
 
 export const tapWords = {
   channel_lost: 'You no longer have access to that channel.',
-  direct: 'That was a direct message. Direct messages open in Conch in the browser for now.',
+  direct: 'That was a direct message. Open Messages to read it.',
   unreachable: 'Could not reach the server to open that notification. Try again when you are online.',
 } as const;
