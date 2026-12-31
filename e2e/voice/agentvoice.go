@@ -321,15 +321,36 @@ func (s *agentScene) stopHolds() error {
 		"GET /v1/voice/preferences":                           {"/v1/voice/preferences", nil},
 		"PUT /v1/voice/preferences":                           {"/v1/voice/preferences", schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{}}},
 	}
+	mute := s.path(fmt.Sprintf("/participants/%d/mute", s.ann.id))
+	managers := map[string]string{
+		"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute":    mute,
+		"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute": mute,
+		"GET /v1/channels/{channel}/voice/mutes":                               s.path("/mutes"),
+	}
 	table, err := routetable.Read(s.h.repo)
 	if err != nil {
 		return err
 	}
-	asked := 0
+	asked, mutes := 0, 0
 	for _, r := range table {
 		// Removing somebody else from voice is a manager's, and never was an
 		// agent's; the stop has nothing to do with it.
 		if !strings.Contains(r.Text+"/", "/voice/") || r.Text == stopRoute {
+			continue
+		}
+		// So is muting somebody for everyone (#2631): the agent is refused
+		// there as on every manager's route, not for the stop's reason.
+		if path, ok := managers[r.Text]; ok {
+			status, data, err := s.agent.api.do(r.Method, path, nil)
+			if err != nil {
+				return err
+			}
+			var e schema.Error
+			_ = json.Unmarshal(data, &e)
+			if status != http.StatusForbidden || e.Code != "forbidden" {
+				return fmt.Errorf("%s answered the agent %d %q, want 403 forbidden: it is a manager's", r.Text, status, e.Code)
+			}
+			mutes++
 			continue
 		}
 		p, ok := probes[r.Text]
@@ -352,6 +373,9 @@ func (s *agentScene) stopHolds() error {
 	}
 	if asked != len(probes) {
 		return fmt.Errorf("asked %d voice routes, want all %d", asked, len(probes))
+	}
+	if mutes != len(managers) {
+		return fmt.Errorf("asked %d of the managers' mute routes, want all %d", mutes, len(managers))
 	}
 	// Control: voice itself works on this server, for a person.
 	if _, err := s.h.session(s.ann, agentVoiceChannel); err != nil {
