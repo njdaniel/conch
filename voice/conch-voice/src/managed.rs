@@ -171,8 +171,14 @@ pub const ROOM_LIMIT: Duration = Duration::from_secs(2);
 /// not apply to the room step after an explicit `leave`: the end of input that follows
 /// `leave` is the owner finishing, and that step keeps [`ROOM_LIMIT`] (#1685).
 pub const OWNER_LOST_STEP: Duration = Duration::from_secs(1);
-/// How long the final state is given to be written (§5, rule 11).
+/// How long the owner may keep the final state, and what waits before it, from being written
+/// (§5, rule 11).
 pub const FINAL_STATE_LIMIT: Duration = Duration::from_millis(250);
+/// How long the last events are waited for in all, when it is not the owner that keeps them
+/// from being written but this process's own writer thread that gets no turn (#3713). After
+/// a leave, [`ROOM_LIMIT`] and this end before the watchdog does; where its bound is sooner,
+/// it ends the process first, as it ends everything.
+pub const FINAL_STATE_LONGEST: Duration = Duration::from_secs(2);
 
 /// Why `managed` failed, in this program's words, where no other error says it.
 pub const PROTOCOL_ERROR: &str = "conch sent a line conch-voice cannot act on";
@@ -913,9 +919,12 @@ impl Events {
         }
     }
 
-    /// Waits until what was written so far has reached the pipe, or `limit` has passed.
-    pub async fn flush(&self, limit: Duration) -> bool {
-        self.queue.flush(limit).await
+    /// Waits until what was written so far has reached the pipe: [`FINAL_STATE_LIMIT`] for
+    /// an owner that does not read, [`FINAL_STATE_LONGEST`] in all.
+    pub async fn flush(&self) -> bool {
+        self.queue
+            .flush_to_reader(FINAL_STATE_LIMIT, FINAL_STATE_LONGEST)
+            .await
     }
 }
 
@@ -1042,10 +1051,16 @@ impl Owner {
         self.events.protocol_error(code);
     }
 
-    /// Tells the owner the final state, and gives it [`FINAL_STATE_LIMIT`] to be written.
+    /// Tells the owner the final state, and waits until it is written ([`Events::flush`]).
     /// Nothing is written after it: this is the end of the owner. Anything still held is
     /// answered first, as the session leaving answers every command it read.
-    pub async fn finish(mut self, last: &Snapshot) {
+    pub async fn finish(self, last: &Snapshot) {
+        self.say_last(last).written().await;
+    }
+
+    /// The first half of [`Owner::finish`]: the final state is on its way, and nothing waits
+    /// for it yet.
+    pub fn say_last(mut self, last: &Snapshot) -> LastWord {
         if self.holding() {
             // A `get_state` among them is answered as the session is: on its way out.
             let mut leaving = last.clone();
@@ -1055,7 +1070,18 @@ impl Owner {
         // In the owner's version, as every state is: a v1 owner's last reason is one v1 has.
         let last = last.seen_in(self.events.version);
         self.events.state(&last, Keep::Last);
-        if !self.events.flush(FINAL_STATE_LIMIT).await {
+        LastWord(self.events)
+    }
+}
+
+/// The final state, on its way to the owner. To be waited for before the process ends.
+#[must_use]
+pub struct LastWord(Events);
+
+impl LastWord {
+    /// Waits until the owner has been told, as long as [`Events::flush`] does.
+    pub async fn written(self) {
+        if !self.0.flush().await {
             log::warn!("managed: the final state was not read before leaving");
         }
     }
@@ -1973,7 +1999,7 @@ pub async fn run<T: Transport>(
         Begin::Start(start, early) => (start, early),
         Begin::Gone => {
             // Never started: nothing more is written (§5, rule 3).
-            events.flush(FINAL_STATE_LIMIT).await;
+            events.flush().await;
             return Ok(());
         }
         Begin::Bad(code, version) => {
@@ -3794,6 +3820,58 @@ mod tests {
             panic!("the last line is not a state: {text}");
         };
         assert_eq!(state.phase, VoiceControlPhase::Stopped);
+    }
+
+    impl Owner {
+        /// An owner of a v1 session whose events go to `out` once the sender given with it
+        /// is dropped: until then the writer thread gets no turn.
+        pub(crate) fn with_a_held_writer(
+            out: Box<dyn Write + Send>,
+        ) -> (Self, std::sync::mpsc::Sender<()>) {
+            let events = quiet_events(out);
+            let held = events.queue.hold_the_writer();
+            (Self::new(events, Watchdog::off()), held)
+        }
+    }
+
+    /// The helper does not leave before its owner has the reason, because the computer was
+    /// too busy to let the writer thread write it: the protocol_error and the failed state
+    /// are both there when `finish` returns (#3713).
+    #[tokio::test]
+    async fn the_last_events_are_written_although_the_writer_had_no_turn() {
+        use crate::lines::tests::Stallable;
+        use conch_voice_api::VoiceControlEvent;
+        let writer = Stallable::default();
+        let (mut owner, held) = Owner::with_a_held_writer(Box::new(writer.clone()));
+        owner.protocol_error(VoiceControlErrorCode::Malformed, &starting());
+        let last = Snapshot::new(
+            VoiceControlPhase::Failed,
+            Some(VoiceControlReason::ProtocolError),
+            None,
+            Capture::Off,
+            fresh_status(false, false),
+            KeyView::Unknown,
+        );
+        let turn = async {
+            tokio::time::sleep(FINAL_STATE_LIMIT * 2).await;
+            drop(held);
+        };
+        tokio::join!(owner.finish(&last), turn);
+        let text = writer.text();
+        let events: Vec<_> = text
+            .lines()
+            .map(|line| conch_voice_api::parse_event(line.as_bytes()).unwrap())
+            .collect();
+        assert!(
+            matches!(
+                events[..],
+                [
+                    VoiceControlEvent::ProtocolError(_),
+                    VoiceControlEvent::State(_)
+                ]
+            ),
+            "{events:?}"
+        );
     }
 
     /// With the queue full, an ack and the state that answers `get_state` are still

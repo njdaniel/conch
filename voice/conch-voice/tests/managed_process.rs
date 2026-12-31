@@ -604,7 +604,7 @@ async fn a_parent_that_dies_while_the_control_pipe_stays_open_is_noticed_and_it_
     assert!(took < bound, "ended {took:?} after its parent died");
     eprintln!("parent died: the helper ended {took:?} after");
     // The final state is best effort (`docs/design/tui-voice.md` §5, rule 11): the helper
-    // gives it 250 ms to be written, and on a machine so loaded that its writer thread
+    // gives it 2 s in all to be written, and on a machine so loaded that its writer thread
     // is not scheduled in that time it leaves without it, and says so. The owner side
     // takes the end of the pipe as the helper ending. So a missing final state passes
     // only with that line in standard error: a helper that left it out when it could

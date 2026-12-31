@@ -67,6 +67,8 @@ Deliver a removal frame to the other participant across a block when they can re
 
 For these signals and frames, the recipient's delivery checks are the same when the peer blocks them, they block the peer, the peer sets their contact preference to `nobody`, or the peer has DMs switched off.
 
+**Block list changes (#3710).** A block or unblock that took effect sends `conch.blocks_changed.v1` (no content) to the blocker's own person streams and to nobody else's. Changes that pile up before a socket writes send one frame. One made while a stream is opening is sent after its snapshots; one made while no stream was open is not replayed, so a client reads `GET /v1/blocks` each time the stream opens ([blocks.md](blocks.md)).
+
 The reconnect snapshot includes visible conversations across a block. An eligible socket that saw a call or uses its selected credential receives the terminal call update across a block under [the call transition rules](#41-transition-table).
 
 ### 2.4 Refusal codes
