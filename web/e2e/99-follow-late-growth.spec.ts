@@ -7,7 +7,7 @@
 // bytes is held until the test lets it go: by then the message is on screen.
 import type { BrowserContextOptions, Locator, Page } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse } from '../src/schema/credential';
-import { attach, makeChannel, memberOf, post, readState, type AttachmentSeed } from './api';
+import { attach, makeChannel, memberOf, post, readState, reply, type AttachmentSeed } from './api';
 import { expect, messages, openChannel, phones, signIn, test } from './fixtures';
 import { call, ok, type World } from './world';
 
@@ -308,35 +308,82 @@ test('P3809 a reader who has just scrolled away is not pulled back by a picture'
   let rest = NaN;
   await expect.poll(async () => { const was = rest; rest = await log.evaluate((el) => el.scrollTop); return rest === was; }).toBe(true);
   expect(rest, 'still where the wheel took them').toBeLessThan(start - 60);
+
+  // The same without wheel, touch or key: a screen reader puts the focus on an
+  // early message in the very frame in which the last one grows.
+  await cue(page).click();
+  await atEnd(page, 'at the end again');
+  await log.evaluate((el) => {
+    const rows = el.querySelectorAll<HTMLElement>(':scope > .messages > li[data-message-id]');
+    const [early, last] = [rows[2], rows[rows.length - 1]];
+    if (early === undefined || last === undefined) throw new Error('no rows');
+    last.style.minHeight = `${String(last.offsetHeight + 300)}px`;
+    early.focus();
+  });
+  await frames(page);
+  await expect(log.getByText('Earlier line 3', { exact: true })).toBeInViewport();
+  await expect(cue(page)).toBeVisible();
 });
 
-test('P3809 the editor of a message further up stays in view for a reader at the end', async ({ meet, secrets, world }) => {
-  const at = await room(world, secrets, 20);
+test('P3809 nothing moves under a reader who writes in the log', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const at = await room(world, secrets);
   const mine = await post(world, at.reader.token, at.channel, 'My message further up');
-  const { page } = await meet(desktop);
+  await reply(world, at.author.token, at.channel, mine.id, 'An answer to it');
+  await post(world, at.author.token, at.channel, 'A line after it');
+  const { page } = await meet({ viewport: { width: 1280, height: 960 } });
   await signIn(page, world, at.reader.token, at.reader.name);
   await openChannel(page, at.channel);
   const log = messages(page);
   const row = rowOf(log, mine.id);
-  await expect(row).toBeInViewport();
-  // Lines come in until the message is the one at the top of the view.
-  for (let i = 1; ; i++) {
-    const [r, l] = await Promise.all([row.boundingBox(), log.boundingBox()]);
-    if (r === null || l === null) throw new Error('no row');
-    if (r.y - l.y < 60) break;
-    const line = await post(world, at.author.token, at.channel, `Line ${String(i)} after it`);
-    await expect(rowOf(log, line.id)).toBeInViewport();
-    await atEnd(page, 'at the end');
+  const thread = log.getByRole('region', { name: /^Thread around / });
+  const file = await picture(page, 'late.png', 400, 150);
+  for (const where of ['a reply box', 'an editor']) {
+    let box: Locator;
+    if (where === 'a reply box') {
+      await row.getByRole('button', { name: '1 reply', exact: true }).click();
+      box = thread.getByRole('textbox', { name: /^Reply to / });
+    } else {
+      await thread.getByRole('button', { name: /^Close/ }).click();
+      await row.hover();
+      await row.getByRole('button', { name: /^More actions for / }).first().click();
+      await page.getByRole('menu').getByRole('menuitem', { name: 'Edit' }).click();
+      box = row.getByRole('textbox', { name: /^Edit / });
+    }
+    await box.fill('Half a thought');
+    const held = await holdPictures(page);
+    const before = await loaded(log);
+    await attach(world, at.author.token, at.channel, `A picture under ${where}`, [file]);
+    await expect.poll(held.waiting).toBe(1);
+    await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await atEnd(page, `at the end, writing in ${where}`);
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport({ ratio: 0.95 });
+    const from = await box.boundingBox();
+    held.release();
+    await expect.poll(() => loaded(log)).toBe(before + 1);
+    await frames(page);
+    const to = await box.boundingBox();
+    // The note of a picture that loads can go a frame before the picture is
+    // there, and the end of the log with it: that much and no more.
+    expect(Math.abs((to?.y ?? NaN) - (from?.y ?? NaN)), `${where} has not moved`).toBeLessThanOrEqual(24);
+    await expect(cue(page)).toBeVisible();
+    await page.unroute(/\/v2\/files\/\d+$/);
   }
-  await row.hover();
-  await row.getByRole('button', { name: /^More actions for / }).click();
-  await page.getByRole('menu').getByRole('menuitem', { name: 'Edit' }).click();
-  const box = row.getByRole('textbox', { name: /^Edit / });
-  await expect(box).toBeFocused();
-  await frames(page);
-  await expect(box).toBeInViewport({ ratio: 0.95 });
-  await expect(row.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 0.95 });
-  await box.fill(Array.from({ length: 6 }, (_, i) => `line ${String(i)}`).join('\n'));
-  await frames(page);
-  await expect(box).toBeInViewport({ ratio: 0.95 });
+});
+
+test('P3809 a tall blocked message is read from its start when it is shown at the end', async ({ meet, secrets, world }) => {
+  const at = await room(world, secrets);
+  const blocked = await person(world, secrets, at.channel, 'blocked');
+  expect((await call(world, at.reader.token, 'PUT', `/v1/blocks/${String(blocked.id)}`)).status).toBeLessThan(300);
+  const tall = await post(world, blocked.token, at.channel, Array.from({ length: 60 }, (_, i) => `Tall line ${String(i + 1)}`).join('\n'));
+  const { page } = await meet(desktop);
+  await signIn(page, world, at.reader.token, at.reader.name);
+  await openChannel(page, at.channel);
+  await atEnd(page, 'at the end to begin with');
+  const row = rowOf(messages(page), tall.id);
+  const from = await row.boundingBox();
+  await row.getByRole('button', { name: 'Show', exact: true }).click();
+  await expect(row).toContainText('Tall line 60');
+  await expect(cue(page)).toBeVisible();
+  expect(Math.abs(((await row.boundingBox())?.y ?? NaN) - (from?.y ?? NaN)), 'its start has not moved').toBeLessThanOrEqual(1);
 });

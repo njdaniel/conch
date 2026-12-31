@@ -751,7 +751,7 @@ function syncStops(list: HTMLElement, stop: number | null) {
 // How close to the bottom still counts as being at it, in pixels.
 const nearBottom = 24;
 const feedRows = ':scope > .messages > li[data-message-id]';
-type FeedPosition = { readonly id: string; readonly offset: number };
+type FeedPosition = { readonly id: string; readonly offset: number; readonly scrollTop: number };
 
 function nearEnd(log: HTMLElement): boolean {
   return log.scrollHeight - log.clientHeight - log.scrollTop <= nearBottom;
@@ -761,9 +761,10 @@ function endOfLog(log: HTMLElement): number {
   return Math.max(0, log.scrollHeight - log.clientHeight);
 }
 
-// The message at the top of the log's view and its offset below the log's
-// top. Only the log's own rows count: an expanded thread repeats ids inside
-// its root's row. Rows are in document order, so a binary search finds it.
+// The message at the top of the log's view, its offset below the log's top,
+// and how far the log is scrolled. Only the log's own rows count: an expanded
+// thread repeats ids inside its root's row. Rows are in document order, so a
+// binary search finds it.
 function topOfView(log: HTMLElement): FeedPosition | null {
   const rows = log.querySelectorAll<HTMLElement>(feedRows);
   const top = log.getBoundingClientRect().top;
@@ -776,15 +777,28 @@ function topOfView(log: HTMLElement): FeedPosition | null {
   }
   const row = rows[lo];
   if (row === undefined) return null;
-  return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top };
+  return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top, scrollTop: log.scrollTop };
+}
+
+// How far a message starts below the top of the view, or null without it.
+function offsetOf(log: HTMLElement, id: string | null): number | null {
+  const row = id === null ? null : log.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${id}"]`);
+  return row === null ? null : row.getBoundingClientRect().top - log.getBoundingClientRect().top;
 }
 
 function restoreView(log: HTMLElement, held: FeedPosition | null) {
-  const row = held === null ? null : log.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-  if (held !== null && row !== null) {
-    const shift = row.getBoundingClientRect().top - log.getBoundingClientRect().top - held.offset;
-    if (shift !== 0) log.scrollTop += shift;
-  }
+  const offset = held === null ? null : offsetOf(log, held.id);
+  if (held !== null && offset !== null && offset !== held.offset) log.scrollTop += offset - held.offset;
+}
+
+// Whether the reader is writing in the log: the focus is in the editor of a
+// message or in an open thread's reply box, and that is in view.
+function writingIn(log: HTMLElement): boolean {
+  const box = document.activeElement?.closest('.message-editor, .thread-view textarea');
+  if (box == null || !log.contains(box)) return false;
+  const { top, bottom } = box.getBoundingClientRect();
+  const view = log.getBoundingClientRect();
+  return bottom > view.top && top < view.bottom;
 }
 
 // Find the first message starting below the viewport. Day labels, pending
@@ -936,8 +950,8 @@ export function Conversation({
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
   // The height of the log's rows, as that observer last handled it.
   const sizedRows = useRef(0);
-  // When the reader last did something in the log that can scroll it.
-  const handled = useRef(-Infinity);
+  // The message the reader clicked in, until the frame after has been drawn.
+  const clicked = useRef<string | null>(null);
   // The reader's place in the open thread, and how far below the top of the
   // view it was when last looked at.
   const threadPlace = useRef<{ readonly place: ThreadPlace; readonly seen: number } | null>(null);
@@ -1749,16 +1763,26 @@ export function Conversation({
       }
       // Keep the visible rows steady when content grows above them. The
       // browser handles this when reading back. An opened thread stays below
-      // the view, so that it is read from its start. Anything else that grows
-      // (a picture that has loaded, a reaction, an edit) keeps a reader who
-      // was at the end there (issue #3809).
+      // the view, so that it is read from its start, and so does a message
+      // that a click has just made too tall to show its start at the end.
+      // Nothing moves under a reader who is writing in the log. Anything else
+      // that grows (a picture that has loaded, a reaction, an edit) keeps a
+      // reader who was at the end there (issue #3809).
       if (canFollow(el)) {
         restoreView(el, view.current);
-        if (threadHeight === heldThread && endOfLog(el) - el.scrollTop > 1) {
-          el.scrollTop = el.scrollHeight;
-          // Not past the message the reader is editing, further up.
-          const editor = document.activeElement?.closest('.message-editor');
-          if (editor != null && el.contains(editor)) editor.scrollIntoView({ block: 'nearest' });
+        const below = endOfLog(el) - el.scrollTop;
+        const start = offsetOf(el, clicked.current);
+        const opened = threadHeight !== heldThread || (start !== null && start >= 0 && start < below);
+        if (below > 1 && !opened) {
+          if (writingIn(el)) {
+            // Chrome puts back a place it noted before the reader came to the
+            // end, once following ends below. A scroll makes it forget that.
+            const { scrollTop } = el;
+            el.scrollTop = scrollTop - 1;
+            el.scrollTop = scrollTop;
+          } else {
+            el.scrollTop = el.scrollHeight;
+          }
         }
       }
       const following = nearEnd(el);
@@ -1771,8 +1795,17 @@ export function Conversation({
     watch.observe(el);
     // An attachment can resize the rows without changing the log's own box.
     if (list.current !== null) watch.observe(list.current);
+    // Rows can get shorter and taller again before the observer runs (a
+    // picture replaces its note and has its size only then), and the browser
+    // moves the scroll to the end there was in between. Remember that end: a
+    // scroll further up than it is the reader's own (issue #3809).
+    const changes = new MutationObserver(() => {
+      if (followedEnd.current !== null) followedEnd.current = Math.min(followedEnd.current, endOfLog(el));
+    });
+    changes.observe(el, { childList: true, subtree: true, characterData: true });
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
+      changes.disconnect();
       watch.disconnect();
       sized.current = null;
     };
@@ -1912,32 +1945,28 @@ export function Conversation({
         role="log"
         aria-label="Messages"
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
-        onWheel={() => { handled.current = performance.now(); }}
-        onTouchMove={() => { handled.current = performance.now(); }}
-        onKeyDown={() => { handled.current = performance.now(); }}
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
           const size = sized.current;
-          if (followedEnd.current !== null && size !== null && sizedRows.current !== (list.current?.offsetHeight ?? 0)) {
-            // The rows have another height and the observer runs later in this
-            // frame. Rows that got shorter for a moment let the browser move
-            // the scroll: that is not the reader leaving (issue #3809),
-            // unless they have just turned the wheel or the like.
-            if (performance.now() - handled.current > 200) followedEnd.current = Math.min(followedEnd.current, el.scrollTop);
-            else canFollow(el);
-          } else if (followedEnd.current !== null && size !== null
-            && (el.offsetWidth !== size.width || el.clientHeight !== size.height)) {
+          if (followedEnd.current !== null && size !== null
+            && (el.offsetWidth !== size.width || el.clientHeight !== size.height || sizedRows.current !== (list.current?.offsetHeight ?? 0))) {
+            // The log or its rows have a size the observer has yet to handle.
             // Remember a clamp to a taller log before another resize can
             // shorten it. A reader's scroll away still breaks following.
-            if (canFollow(el)) followedEnd.current = Math.min(followedEnd.current, endOfLog(el));
+            // The browser's own move up leaves the view as it was noted, to be
+            // put back. A move down (an editor opening) counts.
+            if (canFollow(el)) {
+              followedEnd.current = Math.min(followedEnd.current, endOfLog(el));
+              if (view.current === null || el.scrollTop >= view.current.scrollTop) view.current = topOfView(el);
+            }
           } else {
             const following = nearEnd(el);
             setFollowing(el, following);
             onBottom(following);
+            view.current = topOfView(el);
           }
           updateNewer(el);
-          view.current = topOfView(el);
           // A scroll at a width not yet handled can be the browser's own.
           if (size?.width === el.offsetWidth) followThread(el, false);
           if (el.scrollTop === 0 && hasOlder && !loadingOlder && chat.older !== 'error') showOlder();
@@ -1961,6 +1990,15 @@ export function Conversation({
         <ol
           ref={list}
           className="messages"
+          onClick={(event) => {
+            const id = itemOf(event.target)?.dataset.messageId ?? null;
+            clicked.current = id;
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                if (clicked.current === id) clicked.current = null;
+              });
+            });
+          }}
           onKeyDown={onItemKey}
           onFocus={(event) => {
             const item = itemOf(event.target);
