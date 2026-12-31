@@ -429,8 +429,8 @@ func fileID(t *testing.T, got answer) int64 {
 // are file 1 in each; bravo's credentials on alpha's file 1 are refused as a
 // never-issued credential is; and when bravo's copy expires (its row is made
 // two hours old while the cell is stopped, bravo's pending uploads live an
-// hour, and the sweep runs when the cell starts), bravo's file 1 is gone and its blob removed while alpha's file 1 is still
-// served, byte for byte.
+// hour, and the sweep runs when the cell starts), bravo's file 1 is gone and
+// its blob removed while alpha's file 1 is still served, byte for byte.
 func TestRowI10Files(t *testing.T) {
 	w := newWorld(t, worldOptions{config: func(slug string, cfg *server.Config) {
 		if slug == bravoSeed.slug {
