@@ -1555,7 +1555,8 @@ describe('the SDK adapter', () => {
   });
 
   // The SDK says a first publish is made before it answers it: what it says
-  // then takes nothing from the join's own mute.
+  // then takes nothing from the join's own mute. This held before #3565 too; it
+  // guards the first join against the assignment above.
   it('a publication told while the first publish is under way leaves the join as it was', async () => {
     const told = { source: 'microphone', track: undefined, mute: () => (state.calls.push('told mute'), Promise.resolve()), unmute: () => (state.calls.push('told unmute'), Promise.resolve()) };
     state.publish = deferred<StubPub>();
