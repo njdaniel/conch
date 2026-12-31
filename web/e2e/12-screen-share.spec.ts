@@ -530,6 +530,8 @@ test.describe('screen share with LiveKit', () => {
       // sending the larger one.
       await b.page.evaluate(() => document.exitFullscreen());
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+      // The browser drops the focus; it is back where it was (#3724).
+      await expect(view.getByRole('button', { name: 'Full screen' })).toBeFocused();
       await expect(view.getByRole('button', { name: "Focus alice's screen" })).toHaveCount(1);
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
