@@ -222,8 +222,10 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	if !host.Active() {
+		// Read before the stop: that makes a quarantined cell a stopped one.
+		failed := notActive(host.Status())
 		cancel()
-		return errors.Join(notActive(host.Status()), <-hostDone)
+		return errors.Join(failed, <-hostDone)
 	}
 
 	admin := http.NewServeMux()
