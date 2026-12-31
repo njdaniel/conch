@@ -577,8 +577,8 @@ type voicePoller struct {
 	roomCloseSeam func()
 	// roomOwners is Store.RoomOwners, a test seam like the reads above, and
 	// passOnSeam runs inside the transaction that passes a room on, before
-	// the poller is asked whether its owner is still away (issue #3237).
-	// Tests set it; nothing else may.
+	// the poller is asked whether its owner is still away and others are
+	// still there (issue #3237). Tests set it; nothing else may.
 	roomOwners func(ctx context.Context, ids []int64) (map[int64]int64, error)
 	passOnSeam func()
 }

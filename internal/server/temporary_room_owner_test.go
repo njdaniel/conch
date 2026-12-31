@@ -563,6 +563,68 @@ func TestTemporaryRoomOwnerReturnsAtTheCommit(t *testing.T) {
 	})
 }
 
+// TestTemporaryRoomOthersLeaveAtTheCommit: when the last other person goes
+// between the poller's look and the commit, there is nobody to pass the room
+// on to. It stays its owner's and closes as empty; an agent that is still
+// there is nobody either.
+func TestTemporaryRoomOthersLeaveAtTheCommit(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		agent bool
+	}{
+		{"nobody left", false},
+		{"only an agent left", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAgentRoomFixture(t)
+			f := ownerFixtureOf(t, a.closeFixture, "ann2")
+			with := func(people map[string]int64) map[string]int64 {
+				if tt.agent {
+					people["robo"] = 1
+				}
+				return people
+			}
+			if tt.agent {
+				a.mustJoin(t, f.ch)
+				if room, code := f.session(t, "robo", f.ch); room != f.room {
+					t.Fatalf("session of robo = %q, %d", room, code)
+				}
+			}
+			f.talking(with(map[string]int64{"ann": 5, "ann2": 20}))
+			f.after(time.Second)
+			f.talking(with(map[string]int64{"ann2": 20}))
+			f.after(time.Second)
+			f.after(testGrace - time.Second)
+			asked := 0
+			f.p.passOnSeam = func() {
+				asked++
+				// As a moderator's removal from voice does it.
+				f.p.mu.Lock()
+				defer f.p.mu.Unlock()
+				for _, r := range f.p.rooms {
+					if r.channelID == f.ch.ID {
+						delete(r.participants, f.ids["ann2"])
+						if _, there := r.participants[f.ids["robo"]]; there != tt.agent {
+							t.Errorf("robo is in the room: %t, want %t", there, tt.agent)
+						}
+					}
+				}
+			}
+			f.after(time.Second)
+			if asked != 1 {
+				t.Fatalf("the poller was asked %d times inside the transaction, want 1", asked)
+			}
+			f.p.passOnSeam = nil
+			f.wantOwner(t, "ann", "with nobody it could pass on to")
+			f.talking(with(map[string]int64{}))
+			f.after(time.Second)
+			f.after(testGrace)
+			f.wantClosed(t, f.ch, schema.TemporaryRoomCloseEmpty, f.room)
+			f.wantChanges(t)
+		})
+	}
+}
+
 // TestTemporaryRoomOwnerIsTold: a change of owner reaches the people in the
 // room as a channel and a member list, whether the poller made it or it came
 // with another write.

@@ -205,7 +205,9 @@ func (p *voicePoller) passOnRooms(ctx context.Context) {
 				defer p.mu.Unlock()
 				w := p.watches[a.id]
 				in, known := p.connectedLocked(a.id)
-				return w != nil && known && !containsPerson(in, a.owner) && w.tenure.sessions[a.owner].Equal(a.session)
+				// Both again: the owner may be back, and the last other person
+				// may have gone, which leaves an empty room to its owner.
+				return w != nil && known && len(in) > 0 && !containsPerson(in, a.owner) && w.tenure.sessions[a.owner].Equal(a.session)
 			})
 			changed = p.ownerMoved(ctx, changed, a.id, change, ok, err)
 		}

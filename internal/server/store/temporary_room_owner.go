@@ -319,9 +319,9 @@ func ownedRoomIDsTx(ctx context.Context, tx execer, owners []int64) ([]int64, er
 // not seen in it for the grace period (reason owner_left). ok is false, and
 // nothing is written, when that is no longer so: the room is closed, it has
 // another owner, or away, the caller's memory of the room asked under the
-// write lock, says that the owner is back or on their way. So a return that
-// comes before the commit keeps the room, and one that comes after does not
-// get it back. away must not use the store.
+// write lock, says that the owner is back or on their way, or that nobody else
+// is there any more. So a return that comes before the commit keeps the room,
+// and one that comes after does not get it back. away must not use the store.
 func (s *Store) PassOnTemporaryRoom(ctx context.Context, id, from int64, now time.Time, away func() bool) (change RoomOwnerChange, ok bool, err error) {
 	return s.serverRoomOwnerTx(ctx, id, func(tx execer, room Channel, o *roomOwners) (RoomOwnerChange, bool, error) {
 		if from == 0 || room.RoomOwnerID != from || !away() {
