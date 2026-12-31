@@ -5,6 +5,7 @@ import { ModerationConfirm, useMayModerate, useMayRemoveOwn, useTombstones } fro
 import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
+import { channelRef } from './channelTarget';
 import { archivedLine } from './archived';
 import { announcementLine } from './announcement';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
@@ -419,7 +420,7 @@ function ShownMessage({
           onOpenThread(message.id, event.currentTarget);
         }}>{replies === 1 ? '1 reply' : `${String(replies)} replies`}</button>}
       </ReactionBar>
-      {removing && mayRemove ? <ModerationConfirm op={mayRemoveOwn ? "removeOwnMessage" : "removeMessage"} id={message.id} name={who} channel={channel} onUnauthorized={onUnauthorized} onClose={() => { setRemoving(false); more.current?.focus(); }} /> : null}
+      {removing && mayRemove ? <ModerationConfirm op={mayRemoveOwn ? "removeOwnMessage" : "removeMessage"} id={message.id} name={who} channel={channel} channelId={message.channel_id} onUnauthorized={onUnauthorized} onClose={() => { setRemoving(false); more.current?.focus(); }} /> : null}
       {thread}
     </li>
   );
@@ -557,7 +558,7 @@ function focusThreadStart(heading: HTMLHeadingElement) {
   heading.focus({ preventScroll: true });
 }
 
-function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
+function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, channelId, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
   readonly notices: ReadonlyMap<number, string>;
@@ -567,6 +568,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   readonly root: MessageV2 | undefined;
   readonly chat: ChannelChat;
   readonly sentMark: number | null;
+  readonly channelId: number | undefined;
   readonly channel: string;
   readonly live: LiveStatus;
   // The channel is archived (issue #844): the thread reads, and takes no reply.
@@ -613,7 +615,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   const load = useCallback(async (after: number, append: boolean) => {
     const current = ++request.current;
     setStatus('loading');
-    const result = await api.loadThread(channel, rootId, after);
+    const result = await api.loadThread(channelRef(channel, channelId), rootId, after);
     if (current !== request.current) return;
     if (!result.ok) {
       if (result.failure === 'unauthorized' || result.code === 'thread_not_found') {
@@ -627,7 +629,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
     setFetched((previous) => append ? [...previous, ...result.value.messages.map(safe)] : result.value.messages.map(safe));
     setNextAfter(result.value.next_after);
     setStatus('ready');
-  }, [channel, rootId, safe]);
+  }, [channel, channelId, rootId, safe]);
 
   useEffect(() => {
     setFetched([]);
@@ -649,7 +651,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   }
   const messages = [...byId.values()].sort((a, b) => a.id - b.id);
   const threadAuthors = useMemo(() => [...new Set(messages.filter((m) => m.guest_author === undefined).map((m) => m.author_id))], [messages]);
-  const people = useAuthorNames(channel, threadAuthors, known, onUnauthorized);
+  const people = useAuthorNames(channel, threadAuthors, known, onUnauthorized, channelId);
   const rootMessage = byId.get(rootId);
   const me = people.get(viewer) ?? { name: `#${String(viewer)}`, kind: null };
   const pending = chat.pending.filter((send) => send.threadRootId === rootId);
@@ -905,7 +907,7 @@ export function Conversation({
   // channel's authors route (design §13.5); the composer's mention candidates
   // stay the member list alone.
   const authorIds = useMemo(() => [...new Set([...chat.byId.values()].filter((m) => m.guest_author === undefined).map((m) => m.author_id))], [chat.byId]);
-  const people = useAuthorNames(channel, authorIds, members, onUnauthorized);
+  const people = useAuthorNames(channel, authorIds, members, onUnauthorized, channelId);
   // A file name recorded later (an attachment's metadata loads) redraws the
   // reply excerpts that quote it.
   useKnownFileNames();
@@ -1521,6 +1523,7 @@ export function Conversation({
       chat={chat}
       sentMark={sentMark}
       channel={channel}
+      channelId={channelId}
       live={live}
       archived={archived}
       announcementOnly={announcementOnly}

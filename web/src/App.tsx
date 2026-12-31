@@ -21,6 +21,7 @@ import { Lobby } from './Lobby';
 import { ReportProblem } from './Report';
 import { OperatorWarning } from './OperatorWarning';
 import { archivedLine, channelArchived, isArchived } from './archived';
+import { channelMismatch, channelMoved, channelRef, nameMovedSendLine } from './channelTarget';
 import { announcementLine, channelAnnouncementOnly, postingRestricted } from './announcement';
 import { ChannelSettingsAsk } from './ChannelSettingsAsk';
 import { RenameChannel } from './RenameChannel';
@@ -28,7 +29,7 @@ import { SetTopic } from './SetTopic';
 import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './dm/DmContext';
 import { scopeKey } from './dm/keys';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
-import type { ChannelDocV1 } from './schema/channel';
+import type { ChannelDocV1, ChannelV0 } from './schema/channel';
 import type { ChannelNoticeV1 } from './schema/generated';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
@@ -67,6 +68,7 @@ import {
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { useLiveChannel } from './useLiveChannel';
+import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
 import { useNotifications } from './useNotifications';
 import { usePush } from './usePush';
@@ -457,10 +459,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
   }, [channels.selected]);
 
-  // A channel renamed (issue #728), however the page learned it: the
-  // operator's own answer, the events socket, or the list read again. The
-  // list, the open channel and everything kept by its name move to the new
-  // one; nothing is reloaded and no socket is reopened.
   const invalidateChannel = useCallback((id: number) => {
     channelEpochs.current.set(id, (channelEpochs.current.get(id) ?? 0) + 1);
     for (const [key, upload] of uploadControllers.current) {
@@ -469,43 +467,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       uploadControllers.current.delete(key);
     }
   }, []);
-
-  const renamed = useCallback(
-    (id: number, name: string) => {
-      const was = channelsNow.current.channels.find((c) => c.id === id);
-      if (was === undefined || was.name === name) return;
-      const pending = chatFor(chatNow.current, was.name).pending.filter((p) => p.phase === 'posting' || p.phase === 'reconciling');
-      const uploading = Object.entries(attachmentsNow.current.channels[was.name] ?? {}).flatMap(([scope, attachments]) =>
-        attachments.filter((attachment) => attachment.status === 'uploading').map((attachment) => ({ scope, attachment })),
-      );
-      invalidateChannel(id);
-      dispatchChannels({ type: 'renamed', id, name });
-      dispatchChat({ type: 'renamed', from: was.name, to: name });
-      for (const send of pending) {
-        dispatchChat({
-          type: 'sendFailed',
-          channel: name,
-          localId: send.localId,
-          outcome: 'unconfirmed',
-          ...(send.requestId === undefined ? {} : { requestId: send.requestId }),
-        });
-      }
-      dispatchDrafts({ type: 'renamed', from: was.name, to: name });
-      dispatchTargets({ type: 'renamed', from: was.name, to: name });
-      dispatchAttachments({ type: 'renamed', from: was.name, to: name });
-      for (const { scope, attachment } of uploading) {
-        dispatchAttachments({
-          type: 'cancelled',
-          channel: name,
-          audience: audienceForScope(scope),
-          clientId: attachment.clientId,
-          generation: attachmentsNow.current.generation,
-          attempt: attachment.attempt,
-        });
-      }
-    },
-    [invalidateChannel, dispatchChannels, dispatchChat, dispatchAttachments],
-  );
 
   // Everything the page keeps of a channel it can no longer open: its
   // messages, draft and audience go too, so a later channel given the same
@@ -542,11 +503,64 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchChannels({ type: 'lost', name });
   }, [dispatchChannels, dropChannel]);
 
+  // Everything kept by the name of a channel moves to its new one (issue
+  // #728); nothing is reloaded and no socket is reopened. All the renamed
+  // channels at once, by id: one may have the name another had, and two may
+  // have swapped theirs (issue #3723).
+  const moveNames = useCallback(
+    (now: ReadonlyMap<number, string>) => {
+      const names = new Map<string, string>();
+      const unsettled: (() => void)[] = [];
+      for (const { id, name: was } of channelsNow.current.channels) {
+        const name = now.get(id);
+        if (name === undefined || name === was) continue;
+        names.set(was, name);
+        for (const send of chatFor(chatNow.current, was).pending) {
+          if (send.phase !== 'posting' && send.phase !== 'reconciling') continue;
+          unsettled.push(() => {
+            dispatchChat({
+              type: 'sendFailed',
+              channel: name,
+              localId: send.localId,
+              outcome: 'unconfirmed',
+              ...(send.requestId === undefined ? {} : { requestId: send.requestId }),
+            });
+          });
+        }
+        for (const [scope, attachments] of Object.entries(attachmentsNow.current.channels[was] ?? {})) {
+          for (const attachment of attachments) {
+            if (attachment.status !== 'uploading') continue;
+            unsettled.push(() => {
+              dispatchAttachments({
+                type: 'cancelled',
+                channel: name,
+                audience: audienceForScope(scope),
+                clientId: attachment.clientId,
+                generation: attachmentsNow.current.generation,
+                attempt: attachment.attempt,
+              });
+            });
+          }
+        }
+        invalidateChannel(id);
+      }
+      dispatchChat({ type: 'renamed', names });
+      dispatchDrafts({ type: 'renamed', names });
+      dispatchTargets({ type: 'renamed', names });
+      dispatchAttachments({ type: 'renamed', names });
+      for (const settle of unsettled) settle();
+    },
+    [invalidateChannel, dispatchChat, dispatchAttachments],
+  );
+
   // The slow way (issue #728): a call for a channel answered
   // channel_not_found. The list is read again and the channel found by its
   // id: under a new name, the page applies the rename; not there at all, it
   // is lost, as after a 1008. It resolves to the channel's name now, or null.
   // One read at a time for a channel: calls that fail together share it.
+  //
+  // A channel whose new name another one has here takes that one along: it has
+  // a new name too, or is gone (issue #3723).
   const refinding = useRef(new Map<number, Promise<string | null>>());
   const refind = useCallback(
     (id: number): Promise<string | null> => {
@@ -558,20 +572,71 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
           return null;
         }
-        const found = result.value.find((c) => c.id === id);
-        const was = channelsNow.current.channels.find((c) => c.id === id);
-        if (found === undefined) {
-          if (was !== undefined) loseChannel(id, was.name);
-          return null;
+        const held = channelsNow.current.channels;
+        const names = new Map<number, string>();
+        let was = held.find((c) => c.id === id);
+        while (was !== undefined && !names.has(was.id)) {
+          const { id: at, name } = was;
+          const now = result.value.find((c) => c.id === at)?.name;
+          if (now === undefined) loseChannel(at, name);
+          if (now === undefined || now === name) break;
+          names.set(at, now);
+          was = held.find((c) => c.name === now);
         }
-        renamed(id, found.name);
-        return found.name;
+        if (names.size > 0) {
+          moveNames(names);
+          dispatchChannels({ type: 'renamed', names });
+        }
+        return result.value.find((c) => c.id === id)?.name ?? null;
       });
       refinding.current.set(id, reading);
       return reading;
     },
-    [loseChannel, renamed],
+    [loseChannel, moveNames, dispatchChannels],
   );
+  const refreshNow = useRef<() => void>(() => undefined);
+
+  // A channel renamed, as the operator's own answer or the events socket says.
+  // While another one here has that name, the list says what became of that.
+  const renamed = useCallback(
+    (id: number, name: string) => {
+      const held = channelsNow.current.channels;
+      if (!held.some((c) => c.id === id && c.name !== name)) return;
+      if (held.some((c) => c.name === name)) {
+        void refind(id).then(() => {
+          if (nameOf(id) !== name) refreshNow.current();
+        });
+        return;
+      }
+      const names = new Map([[id, name]]);
+      moveNames(names);
+      dispatchChannels({ type: 'renamed', names });
+    },
+    [refind, moveNames, nameOf, dispatchChannels],
+  );
+
+  // A channel the person made or joined, which is opened. Another one here may
+  // still have its name: that one has another name now, which the list tells
+  // (issue #3736). Until it does, nothing kept by the name goes to the new one.
+  const enterChannel = useCallback((channel: ChannelV0) => {
+    const enter = () => {
+      dispatchChannels({ type: 'created', channel });
+    };
+    const holder = () => channelsNow.current.channels.find((c) => c.name === channel.name && c.id !== channel.id);
+    const other = holder();
+    if (other === undefined) {
+      enter();
+      return;
+    }
+    const asked = principalNow.current;
+    void refind(other.id).then(() => {
+      // Signed out meanwhile, or in as somebody else.
+      if (!channelsNow.current.loaded || principalNow.current !== asked) return;
+      if (holder() === undefined) enter();
+      else refreshNow.current();
+    });
+  }, [refind, dispatchChannels]);
+
   const onMissing = useCallback(
     (id: number) => {
       void refind(id);
@@ -679,7 +744,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     channelsNow,
     empty: channels.loaded && channels.channels.length === 0,
     dispatchChannels,
-    renamed,
+    renamed: moveNames,
     forget: dropChannel,
     onUnauthorized,
     reloadReadState: reloadCounts,
@@ -689,6 +754,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     refreshOwnChannels();
     previewSignal();
   }, [refreshOwnChannels, previewSignal]);
+  refreshNow.current = refreshChannels;
   const { frames, push: pushFrame, clear: clearFrames } = useFrames();
   const onMessageFrame = useCallback((message: MessageV2) => { pushFrame({ kind: 'message', message }); }, [pushFrame]);
   const onReadStateFrame = useCallback((state: ReadStateV1) => { pushFrame({ kind: 'readState', state }); }, [pushFrame]);
@@ -968,6 +1034,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // Their names (issue #1103), from the channel's members; the page's own
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
+  // Their pictures, and those of the people in direct messages (issue #3763).
+  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick, reachable: connection === 'connected', onUnauthorized });
 
   // Go to message: run detail closes, and once the conversation is on screen
   // again it shows the message the run answers, with focus on it. A
@@ -1087,7 +1155,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // One POST per click. Nothing here sends a message a second time on its own.
   const post = useCallback((send: FrozenSend, localId: number) => {
     if (!activeSend(send)) return;
-    void api.postMessage(send.channel, send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
+    void api.postMessage(channelRef(send.channel, send.channelId), send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
       if (!activeSend(send)) return;
       const name = nameOf(send.channelId) ?? send.channel;
       if (result.ok) {
@@ -1113,9 +1181,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         // the list again so the composer gives way (issue #844).
         const archived = result.outcome === 'refused' && result.code === channelArchived;
         const announcement = result.outcome === 'refused' && result.code === channelAnnouncementOnly;
-        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.reason });
+        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.code === channelMismatch ? nameMovedSendLine : result.reason });
         if (archived || announcement) refreshChannels();
-        if (result.outcome === 'refused' && result.code === api.channelNotFound) onMissing(send.channelId);
+        if (result.outcome === 'refused' && channelMoved(result.code)) onMissing(send.channelId);
         const uncertainAttachment = result.outcome === 'refused' && result.code === 'invalid_file_attachment';
         dispatchChat({
           type: 'sendFailed',
@@ -1137,7 +1205,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const controller = new AbortController();
     const key = `${String(send.generation)}:${String(attachment.clientId)}`;
     uploadControllers.current.set(key, { controller, channelId: send.channelId });
-    const result = await api.uploadFile(send.channel, storedName(attachment), attachment.mediaType, attachment.bytes, controller.signal);
+    const result = await api.uploadFile(channelRef(send.channel, send.channelId), storedName(attachment), attachment.mediaType, attachment.bytes, controller.signal);
     if (uploadControllers.current.get(key)?.controller === controller) uploadControllers.current.delete(key);
     if (!activeSend(send)) return { ...attachment, status: 'cancelled', attempt };
     const currentChannel = nameOf(send.channelId) ?? send.channel;
@@ -1163,10 +1231,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchTargets({ type: 'refused', channel: currentChannel, line: announcementLine });
       refreshChannels();
     }
+    if ('code' in result && channelMoved(result.code)) onMissing(send.channelId);
     const error = 'reason' in result ? uploadRefusalLine(attachment.filename, result.code, result.reason) : 'The server refused the upload';
     dispatchAttachments({ ...action, type: 'uploadFailed', error });
     return { ...attachment, status: 'failed', attempt, error };
-  }, [activeSend, nameOf, dispatchAttachments, refreshChannels]);
+  }, [activeSend, nameOf, dispatchAttachments, onMissing, refreshChannels]);
 
   const beginSend = useCallback((send: FrozenSend) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -1223,13 +1292,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (!activeSend(send)) return;
     const name = nameOf(send.channelId) ?? send.channel;
     dispatchChat({ type: 'reconciling', channel: name, localId, requestId: send.requestId });
-    void api.loadMessagesAscending(send.channel, after).then((result) => {
+    void api.loadMessagesAscending(channelRef(send.channel, send.channelId), after).then((result) => {
       if (!activeSend(send)) return;
       const currentName = nameOf(send.channelId) ?? send.channel;
       const held = chatFor(chatNow.current, currentName);
       const pending = held.pending.find((p) => p.localId === localId && p.requestId === send.requestId);
       if (pending === undefined || pending.channelId !== send.channelId) return;
       if (!result.ok) {
+        if (channelMoved(result.code)) onMissing(send.channelId);
         if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
         else dispatchChat({ type: 'reconciliationFailed', channel: currentName, localId, requestId: send.requestId });
         return;
@@ -1248,7 +1318,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchChat({ type: 'retrying', channel: currentName, localId, requestId: send.requestId });
       post(send, localId);
     });
-  }, [activeSend, nameOf, dispatchChat, markSent, post]);
+  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, post]);
 
   const retrySend = useCallback((channelId: number, channel: string, localId: number) => {
     const pending = chatFor(chatNow.current, channel).pending.find((p) => p.localId === localId);
@@ -1967,6 +2037,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
       return (
         <AvatarUnauthorized.Provider value={onUnauthorized}>
+        <Pictures.Provider value={pictures}>
         <ManifestReads.Provider value={manifestReads}>
         <PreviewEntry.Provider value={previewEntry}>
         <ComposerAttachmentProvider value={composerAttachments}>
@@ -2322,7 +2393,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   onJoined={(channel) => {
                     setSearchOpen(false);
                     selectDm(null);
-                    dispatchChannels({ type: 'created', channel });
+                    enterChannel(channel);
                   }}
                   onLeft={leftChannel}
                   onOpen={onOpen}
@@ -2336,7 +2407,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                     canPrivate={canDo(auth.principal, 'create_private_channels')}
                     onCreated={(channel) => {
                       selectDm(null);
-                      dispatchChannels({ type: 'created', channel });
+                      enterChannel(channel);
                     }}
                     onUnauthorized={onUnauthorized}
                   />
@@ -2469,6 +2540,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         </ComposerAttachmentProvider>
         </PreviewEntry.Provider>
         </ManifestReads.Provider>
+        </Pictures.Provider>
         </AvatarUnauthorized.Provider>
       );
   }

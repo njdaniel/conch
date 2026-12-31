@@ -345,7 +345,7 @@ describe('an empty channel', () => {
     const real = globalThis.fetch;
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
       const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
-      if (path.endsWith('/members')) return Promise.resolve(json({}, 500));
+      if (path.split('?')[0]?.endsWith('/members') === true) return Promise.resolve(json({}, 500));
       return real(input, init);
     });
     try {
@@ -1895,7 +1895,7 @@ describe('a long channel', () => {
     const socket = await openChat();
     await screen.findByText('m500');
     expect(server.historyRequests).toHaveLength(1);
-    expect(server.historyRequests[0]?.search).toBe('?order=desc&limit=100');
+    expect(server.historyRequests[0]?.search).toBe('?order=desc&limit=100&channel_id=7');
     expect(lines().map((l) => l.match(/m\d+/)?.[0])).toEqual(Array.from({ length: 100 }, (_, i) => `m${String(401 + i)}`));
     expect(new URL(socket.url).searchParams.get('after')).toBe('500');
   });
@@ -1907,7 +1907,7 @@ describe('a long channel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
     await screen.findByText('m301');
     expect(server.historyRequests).toHaveLength(2);
-    expect(server.historyRequests[1]?.search).toBe('?order=desc&limit=100&before=401');
+    expect(server.historyRequests[1]?.search).toBe('?order=desc&limit=100&before=401&channel_id=7');
     expect(lines().map((l) => l.match(/m\d+/)?.[0])).toEqual(Array.from({ length: 200 }, (_, i) => `m${String(301 + i)}`));
   });
 
@@ -2050,7 +2050,7 @@ describe('a long channel', () => {
     expect(lines().map((l) => l.match(/m\d+/)?.[0])).toEqual(Array.from({ length: 100 }, (_, i) => `m${String(701 + i)}`));
     fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
     await screen.findByText('m601');
-    expect(server.historyRequests.at(-1)?.search).toBe('?order=desc&limit=100&before=701');
+    expect(server.historyRequests.at(-1)?.search).toBe('?order=desc&limit=100&before=701&channel_id=7');
   });
 
   it('drops an older page that lands after the channel was left and opened again', async () => {

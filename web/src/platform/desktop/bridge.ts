@@ -312,12 +312,15 @@ export type SignOutOutcome = 'ended' | 'unconfirmed' | 'unsent';
 //
 // The parameters each kind takes, and no others (main refuses anything else):
 // messages a channel and the cursor after; events a channel and the
-// renderer's session; voice a channel; occupancy none.
+// renderer's session; voice a channel; occupancy none. Messages and events may
+// also give the id of the channel they mean, which conchd checks against the
+// name (issue #3736).
 export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy' | 'person';
 
 export interface FeedRequest {
   readonly kind: FeedKind;
   readonly channel?: string;
+  readonly channelId?: number;
   readonly session?: number;
   readonly after?: number;
   readonly schema?: 'conch.voice_presence.v3';
@@ -339,8 +342,9 @@ export type ChannelName = string;
 // A file to upload: the bytes (base64, the bridge carries data, not binary
 // objects) with the name and media type the page declares. All of it is
 // untrusted data: main caps the size, shapes the type and the name, and sends
-// the operation itself for the named channel or DM conversation.
-export type UploadTarget = { readonly channel: ChannelName } | { readonly conversation: number };
+// the operation itself for the named channel or DM conversation. channelId, the
+// id of the channel meant, is checked by conchd against the name (issue #3736).
+export type UploadTarget = { readonly channel: ChannelName; readonly channelId?: number } | { readonly conversation: number };
 export type UploadRequest = UploadTarget & {
   readonly filename: string;
   readonly mediaType: string;
@@ -581,6 +585,17 @@ export interface ShareSoundView {
 
 export type VoiceKeyAction = 'talk' | 'mute';
 
+// The talk key by name, from the closed key tables (evdev.ts), as main knows
+// it for the whole computer (issue #2767): saved is the key the next session
+// has, session the one this running session has. A key without a name here is
+// "your talk key". state says why saved has none: the file with the keys is
+// refused, its key has no name in the tables, or the helper has not said yet.
+export interface NativeTalkKey {
+  readonly saved?: string;
+  readonly session?: string;
+  readonly state?: 'refused' | 'unnamed' | 'unknown';
+}
+
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
@@ -604,6 +619,8 @@ export interface NativeVoiceView {
   readonly keyBindings?: {
     readonly pending: readonly VoiceKeyAction[];
   };
+  // The computer's talk key (issue #2767). Absent when none is saved.
+  readonly talkKey?: NativeTalkKey;
   // Set while main's mute at a screen lock (issue #1588) is still in force:
   // the strip says "You were muted when your screen locked".
   readonly mutedByLock?: true;
@@ -738,6 +755,20 @@ export interface VoicePersonVolume {
   readonly percent: number;
 }
 
+// How another person's voice arrives here, as the helper measured it (issue
+// #2826), in the units the diagnostics show. A number it does not have is absent.
+export interface VoicePersonQuality {
+  readonly principal: number;
+  readonly lossPercent?: number;
+  readonly jitterMs?: number;
+  readonly rttMs?: number;
+}
+
+// 'unsupported': the helper is an older one, which has no such numbers.
+export type VoiceCallQualityResult =
+  | { readonly ok: true; readonly people: readonly VoicePersonQuality[] }
+  | Extract<VoiceCommandResult, { readonly ok: false }>;
+
 export interface DesktopVoiceBridge {
   privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;
   voiceState(): Promise<NativeVoiceView>;
@@ -753,6 +784,10 @@ export interface DesktopVoiceBridge {
   // is played as sent. Main holds it for the running helper and for the next
   // start, retry or rejoin, and answers once it has it. Not in an older app.
   voiceSetVolumes?(volumes: readonly VoicePersonVolume[]): Promise<void>;
+  // Every other person's call quality now. Main asks the helper only when this
+  // is called, so the page calls it only while it shows them. Not in an older
+  // app.
+  voiceCallQuality?(): Promise<VoiceCallQualityResult>;
   voiceDevices(): Promise<NativeVoiceDevicesResult>;
   // A fixed diagnostic from the renderer's voice or share code.
   reportVoiceDiagnostic(diagnostic: VoiceDiagnostic): Promise<void>;

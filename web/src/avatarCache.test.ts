@@ -98,4 +98,97 @@ describe('AvatarCache', () => {
     expect(cache.snapshot('3:c').url).toBe('blob:picture-3');
     expect(make).toHaveBeenCalledTimes(3);
   });
+
+  // Small faces: in voice and in the direct messages (issue #3763).
+  describe('small faces', () => {
+    // A cache whose loads the test answers, and what was asked for.
+    const held = (capacity = 200) => {
+      const waiting = new Map<number, () => void>();
+      const asked: number[] = [];
+      const cache = new AvatarCache((id) => {
+        asked.push(id);
+        return new Promise((resolve) => { waiting.set(id, () => { resolve(picture); }); });
+      }, capacity);
+      const show = (id: number, behind: boolean) => {
+        const key = `${String(id)}:a`;
+        const ask = () => { void cache.request(key, id, 'a', null, behind); };
+        let generation = 0;
+        // As useAvatar does: asks again when its generation moves on.
+        const stop = cache.subscribe(key, () => {
+          const now = cache.snapshot(key).generation;
+          if (now === generation) return;
+          generation = now;
+          ask();
+        }, behind);
+        ask();
+        return stop;
+      };
+      const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+      const answer = async (...ids: number[]) => {
+        for (const id of ids) {
+          waiting.get(id)?.();
+          waiting.delete(id);
+        }
+        await settle();
+      };
+      const shown = (...ids: number[]) => ids.filter((id) => cache.snapshot(`${String(id)}:a`).url !== null);
+      return { cache, asked, show, answer, shown, settle };
+    };
+
+    it('load four at a time, and a message\'s picture does not wait for them', async () => {
+      const { asked, show, answer, shown } = held();
+      for (let id = 1; id <= 10; id++) show(id, true);
+      expect(asked).toEqual([1, 2, 3, 4]);
+      show(50, false);
+      show(9, false);
+      expect(asked).toEqual([1, 2, 3, 4, 50, 9]);
+      await answer(1);
+      expect(asked).toEqual([1, 2, 3, 4, 50, 9, 5]);
+      await answer(2, 3, 4, 5, 9, 50);
+      await answer(6, 7, 8, 10);
+      expect([...asked].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 50]);
+      expect(shown(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 50)).toHaveLength(11);
+    });
+
+    it('that are gone before their turn are not loaded', async () => {
+      const { asked, show, answer } = held();
+      const stops = [1, 2, 3, 4, 5, 6].map((id) => show(id, true));
+      stops[4]?.();
+      await answer(1, 2, 3, 4);
+      expect(asked).toEqual([1, 2, 3, 4, 6]);
+    });
+
+    it('never take the place of a picture that is shown, and come in when one is free', async () => {
+      const { asked, show, answer, shown } = held(2);
+      const stop = show(1, false);
+      show(2, false);
+      await answer(1, 2);
+      show(3, true);
+      expect(asked).toEqual([1, 2]);
+      stop();
+      expect(asked).toEqual([1, 2, 3]);
+      await answer(3);
+      expect(shown(1, 2, 3)).toEqual([2, 3]);
+    });
+
+    it('give their place to a message\'s picture, before another message\'s', async () => {
+      const { asked, show, answer, shown } = held(2);
+      show(1, false);
+      show(2, true);
+      await answer(1, 2);
+      show(3, false);
+      await answer(3);
+      expect(shown(1, 2, 3)).toEqual([1, 3]);
+      // The face does not ask again while both places are in use.
+      expect(asked).toEqual([1, 2, 3]);
+    });
+
+    it('waiting when the session ends are not loaded for the next', async () => {
+      const { cache, asked, answer } = held();
+      for (let id = 1; id <= 6; id++) void cache.request(`${String(id)}:a`, id, 'a', null, true);
+      cache.revokeAll();
+      await answer(1, 2, 3, 4);
+      expect(asked).toEqual([1, 2, 3, 4]);
+    });
+  });
 });

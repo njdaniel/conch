@@ -398,7 +398,7 @@ describe('the actions send their requests', () => {
     fireEvent.click(submit);
     fireEvent.click(submit);
     await waitFor(() => {
-      expect(sent(calls, 'POST', /\/members$/)).toEqual([{ method: 'POST', path: '/v1/channels/channel-p/members', query: '', body: { name: 'member-1' } }]);
+      expect(sent(calls, 'POST', /\/members$/)).toEqual([{ method: 'POST', path: '/v1/channels/channel-p/members', query: '?channel_id=2', body: { name: 'member-1' } }]);
     });
     expect(await within(row).findByText('Added member-1 to channel-p.')).toBeTruthy();
   });

@@ -34,6 +34,7 @@ import { linuxShareAudioEnabled, registeredApplicationName, ShareSound } from '.
 import { PrivateCalls } from './voice/private-calls.ts';
 import { VoiceService } from './voice/service.ts';
 import { createKeysAdoption } from './voice/computer-keys.ts';
+import { TalkKeyName } from './voice/talk-key-name.ts';
 import { createVoiceIdentity } from './voice/identity.ts';
 import { Supervisor } from './voice/supervisor.ts';
 import { quitter } from './quit-action.ts';
@@ -556,7 +557,12 @@ export async function start(): Promise<void> {
   const oneShot = new OneShot({ resources: process.resourcesPath, env: process.env, log });
   // The computer's keys live in the data root's voice.toml (issue #2632).
   const adoptKeys = createKeysAdoption((from, current) => oneShot.adoptKeys(root, from, current));
+  // That key's name, for the dock of every server (issue #2767).
+  // Its reads have a runner of their own, so that none holds up a save.
+  const keyReader = new OneShot({ resources: process.resourcesPath, env: process.env, log });
+  const talkKey = new TalkKeyName(root, (dir) => keyReader.talkBinding(dir), log);
   const voice = new VoiceService({
+    talkKey,
     locked: () => screenLocked() || (hasMuteKey && unmuteBlocked()),
     supervisor: new Supervisor({ resources: process.resourcesPath, env: process.env, log, shareAudio }),
     ...(hasMuteKey ? {
@@ -599,6 +605,7 @@ export async function start(): Promise<void> {
     recheck: () => installed.check(),
     log,
   });
+  if (checked.ok) void talkKey.refresh();
   callActive = () => voice.state().status === 'running';
   // Main's share sound, made below once the companion exists; the companion
   // tells it of every end of a share (its soundEnded).
@@ -1062,6 +1069,7 @@ export async function start(): Promise<void> {
     // revoked at its server, waited for one revoke bound at most (issue #3019).
     void profiles.close().finally(async () => {
       await maximized?.flush();
+      await keyReader.cancel();
       app.quit();
     });
   });

@@ -20,10 +20,10 @@ export interface NativeVoiceState {
   readonly actions: Omit<NativeVoice, 'snapshot' | 'subscribe'> | undefined;
 }
 
-export function useNativeVoice(source: NativeVoice | undefined = platform.nativeVoice, binding?: string): NativeVoiceState {
+export function useNativeVoice(source: NativeVoice | undefined = platform.nativeVoice): NativeVoiceState {
   const store = source ?? absentStore;
   const view = useSyncExternalStore(store.subscribe, store.snapshot);
-  const w = useMemo(() => words(view, binding), [view, binding]);
+  const w = useMemo(() => words(view, view.talkKey?.session), [view]);
   return { present: source !== undefined, view, words: w, actions: source };
 }
 

@@ -110,9 +110,12 @@ export function parseUpload(value: unknown): ParsedUpload | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
-  if (keys.length !== 4 || !['filename', 'mediaType', 'data'].every((key) => keys.includes(key))) return null;
-  const { channel, conversation, filename, mediaType, data } = record;
-  const target = keys.includes('channel') && typeof channel === 'string' && paramOk(channel) ? { channel }
+  // A channel may come with its id (issue #3736); a conversation may not.
+  const byId = keys.includes('channel') && keys.includes('channelId');
+  if (keys.length !== (byId ? 5 : 4) || !['filename', 'mediaType', 'data'].every((key) => keys.includes(key))) return null;
+  const { channel, channelId, conversation, filename, mediaType, data } = record;
+  if (byId && !isFileId(channelId)) return null;
+  const target = keys.includes('channel') && typeof channel === 'string' && paramOk(channel) ? { channel, ...(isFileId(channelId) ? { channelId } : {}) }
     : keys.includes('conversation') && isFileId(conversation) ? { conversation }
     : null;
   if (target === null) return null;
@@ -122,7 +125,7 @@ export function parseUpload(value: unknown): ParsedUpload | null {
   return { ...target, filename: plainName(filename) || 'file', mediaType: mediaTypeOf(mediaType), bytes };
 }
 
-// File, conversation and principal IDs are positive safe integers.
+// File, conversation, channel and principal IDs are positive safe integers.
 export function isFileId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
@@ -166,7 +169,10 @@ export class Files {
   }
 
   async upload(request: ParsedUpload): Promise<BridgeReply> {
-    const target = 'channel' in request ? { op: 'uploadFile', params: { channel: request.channel } } as const
+    const target = 'channel' in request ? {
+        op: 'uploadFile', params: { channel: request.channel },
+        ...(request.channelId === undefined ? {} : { query: queryOf({ channel_id: String(request.channelId) }) }),
+      } as const
       : { op: 'uploadDmFile', params: { conversation: request.conversation } } as const;
     const exchange = await this.#deps.client.send({
       ...target,

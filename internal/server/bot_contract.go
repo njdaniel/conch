@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -460,11 +464,13 @@ const (
 // member removed or banned, a principal disabled or hidden, a manifest
 // written, a credential revoked or rotated, a message edited (a root's
 // mention) or removed, a principal renamed (the mention rule matches the
-// bot's current name). guarded runs each inside the bot gate generation, so
-// a frame gated before or during the change is never sent. The profile and
-// the channel bot policy writes run their own store write inside it
-// (putBotProfileGated, handlePutChannelBotPolicy). TestBotGateInputRoutes
-// pins the list against the route table.
+// bot's current name), and what lowers the ceiling of a bot's sponsor (issue
+// #3417): the sponsor moved, leaving or removed from the channel, its role
+// changed, or disabled, alone or in bulk. guarded runs the handler of each
+// inside the bot gate generation, so a frame gated before or during the change
+// is never sent. The profile and the channel bot policy writes run their own store
+// write inside it (putBotProfileGated, handlePutChannelBotPolicy).
+// TestBotGateInputRoutes pins the list against the route table.
 var botGateInputRoutes = map[string]botGateInput{
 	"PUT /v1/channels/{id}/settings":                          botInputAlways,
 	"DELETE /v1/channels/{channel}/members/{principal_id}":    botInputAlways,
@@ -484,14 +490,68 @@ var botGateInputRoutes = map[string]botGateInput{
 	"DELETE /v2/channels/{channel}/messages/{message_id}":     botInputWithBots,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/own": botInputWithBots,
 	"PUT /v1/principals/{id}/name":                            botInputWithBots,
-	"POST /v1/agents/scope-requests/{id}/apply":               botInputAlways, // a scope request's apply writes the manifest (issue #3151)
+	"POST /v1/channels/{channel}/leave":                       botInputWithBots, // the sponsor's leave suspends its bots' grants there (issue #3417)
+	"PUT /v1/principals/{id}/role":                            botInputAlways,   // the owner mark or operator role a sponsor's ceiling rests on (issue #3417)
+	"POST /v1/invites/{id}/disable-joiners":                   botInputAlways,   // disables principals in bulk, a bot or its sponsor among them (issue #3417)
+	"POST /v1/principals/{id}/disable-invitees":               botInputAlways,   // as disable-joiners (issue #3417)
+	"POST /v1/agents/scope-requests/{id}/apply":               botInputAlways,   // a scope request's apply writes the manifest (issue #3151)
 }
 
-// botGateInputStep runs next inside the bot gate generation: counted in
-// flight before the handler's transaction, and ended, by a defer, after it
+const (
+	// defaultBotGateBodyTimeout is how long the body of a request to a gate
+	// input route may take to arrive (issue #3691). No bot waits for it; the
+	// limit is so that none of these requests is held open for good.
+	defaultBotGateBodyTimeout = 30 * time.Second
+	// botGateUnusedBodyBytes bounds what is read, and thrown away, of a body
+	// sent to a gate input route that takes none. It is what net/http itself
+	// reads of a body its handler left, before it closes the connection.
+	botGateUnusedBodyBytes = 256 << 10
+)
+
+// botGateBodyLimit is the most bytes the handler of a gate input route reads
+// of its request body: the limit it decodes with. It is 0 for a handler that
+// reads none. A handler that reads more than is said here gets an error, or an
+// empty body where this says 0, never a wait inside the generation.
+// TestBotGateBodyLimits pins each one against the handler's own.
+func botGateBodyLimit(pattern string) int64 {
+	switch pattern {
+	case "PUT /v1/channels/{id}/settings",
+		"PUT /v1/principals/{id}/manifest",
+		"PUT /v1/principals/{id}/name",
+		"PUT /v2/channels/{channel}/messages/{message_id}/body":
+		return maxMessageBodyBytes
+	case "POST /v1/principals/hide",
+		"PUT /v1/principals/{id}/sponsor",
+		"PUT /v1/principals/{id}/role",
+		"POST /v1/invites/{id}/disable-joiners",
+		"POST /v1/principals/{id}/disable-invitees":
+		return inviteBodyMaxBytes
+	case "POST /v1/principals/{id}/credentials/revoke-all":
+		return revokeAllBodyMaxBytes
+	}
+	return 0
+}
+
+// botGateInputStep runs rt's handler inside the bot gate generation: counted
+// in flight before the handler's transaction, and ended, by a defer, after it
 // commits or rolls back, whatever the handler answers.
-func (s *Server) botGateInputStep(in botGateInput, next http.Handler) http.Handler {
+//
+// While a generation is open no bot gets a frame, so it must not wait for the
+// client (issue #3691). The request body is read first, in full, and the
+// handler is given what arrived. Its answer is collected, and written once the
+// generation has ended. The generation does not end at the handler's first
+// write instead: that would rest on no handler writing before it commits.
+//
+// The handler cannot reach the connection through the writer it gets, so a
+// route that streams its answer cannot be a gate input route. Whether bots
+// exist is asked after the body is in, because a profile may be attached while
+// it arrives.
+func (s *Server) botGateInputStep(in botGateInput, rt route) http.Handler {
+	limit := botGateBodyLimit(rt.pattern)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.readBotGateBody(w, r, limit) {
+			return
+		}
 		if in == botInputWithBots {
 			any, err := s.store.AnyBotProfiles(r.Context())
 			if err != nil {
@@ -500,13 +560,101 @@ func (s *Server) botGateInputStep(in botGateInput, next http.Handler) http.Handl
 				any = true
 			}
 			if !any {
-				next.ServeHTTP(w, r)
+				rt.handler.ServeHTTP(w, r)
 				return
 			}
 		}
-		defer s.bots.begin()()
-		next.ServeHTTP(w, r)
+		answer := newDispatchRecorder()
+		func() {
+			// A panic ends the generation too, and goes on as it was: nothing
+			// is written.
+			defer s.bots.begin()()
+			rt.handler.ServeHTTP(answer, r)
+		}()
+		maps.Copy(w.Header(), answer.header)
+		if answer.status != 0 {
+			w.WriteHeader(answer.status)
+		}
+		if answer.body.Len() > 0 {
+			_, _ = w.Write(answer.body.Bytes())
+		}
 	})
+}
+
+// readBotGateBody reads the body of a request to a gate input route, at most
+// limit bytes of it, and leaves it in r.Body for the handler, which decodes
+// and answers as it always did. A body over the limit is given to the handler
+// with one byte too many, so the refusal is the handler's own. For a handler
+// that reads no body (limit 0) what was sent is thrown away: net/http would
+// otherwise read it when the handler answers, inside the generation.
+//
+// A body that breaks off, or takes longer than the time limit, is answered
+// here with a 400, and the handler does not run: what it would do rests on a
+// credential last checked when the last bytes came (issue #3426). If the
+// credential had ended by then the answer is a 401 (credentialBodyWriter).
+//
+// It reports whether the handler may run. Once the body has been read to its
+// end the time limit is over. Otherwise it stays: net/http reads on to the end
+// of a body before or after it sends the answer, and then clears the deadline
+// before it waits for the connection's next request.
+func (s *Server) readBotGateBody(w http.ResponseWriter, r *http.Request, limit int64) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	timeout := s.botGateBodyTimeout
+	if timeout == 0 {
+		timeout = defaultBotGateBodyTimeout
+	}
+	// Not every ResponseWriter can set a deadline (a test's cannot, nor the
+	// admin door's, whose body is in memory); a real connection can, and that
+	// is the one a slow sender is on.
+	rc := http.NewResponseController(w)
+	timed := rc.SetReadDeadline(time.Now().Add(timeout)) == nil
+
+	var raw []byte
+	var err error
+	over := false
+	if limit > 0 {
+		raw, err = io.ReadAll(io.LimitReader(r.Body, limit+1))
+		over = int64(len(raw)) > limit
+	} else {
+		var n int64
+		n, err = io.Copy(io.Discard, io.LimitReader(r.Body, botGateUnusedBodyBytes+1))
+		over = n > botGateUnusedBodyBytes
+	}
+	if err != nil {
+		w.Header().Set("Connection", "close")
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body could not be read")
+		return false
+	}
+	body := &botGateBody{Closer: r.Body, data: bytes.NewReader(raw), end: io.EOF}
+	r.Body = body
+	if over {
+		body.end = &http.MaxBytesError{Limit: limit}
+		if limit == 0 {
+			// As net/http does with more than this left unread.
+			w.Header().Set("Connection", "close")
+		}
+		return true
+	}
+	if timed {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
+	return true
+}
+
+// botGateBody is a request body that has arrived: the bytes, then end.
+type botGateBody struct {
+	io.Closer
+	data *bytes.Reader
+	end  error
+}
+
+func (b *botGateBody) Read(p []byte) (int, error) {
+	if b.data.Len() == 0 {
+		return 0, b.end
+	}
+	return b.data.Read(p)
 }
 
 // botRefusalFor turns a store refusal of the bot contract into its answer and
@@ -528,6 +676,8 @@ func botRefusalFor(err error) (cerr *callError, reason string, ok bool) {
 		return refuseWith(http.StatusNotFound, errMessageNotFound), schema.ErrorCodeMessageNotFound, true
 	case errors.Is(err, store.ErrNotChannelMember):
 		return callChannelMissing, denyNotMember, true
+	case errors.Is(err, store.ErrBotReadSuspended): // before ErrBotNoReadGrant, which it matches
+		return callForbidden, schema.AccessDeniedReasonSponsorCeiling, true
 	case errors.Is(err, store.ErrBotNoReadGrant), errors.Is(err, store.ErrBotNoWriteGrant):
 		return callForbidden, denyChannelPermission, true
 	case errors.Is(err, store.ErrBotInvokerGone):
@@ -694,10 +844,12 @@ const botContextAttempts = 3
 // (design §2.2(4)): what a profiled bot may read to answer one trigger. It is
 // bot-only: anyone else is refused before anything is looked up. The store
 // decides it all in one read transaction (store.BotContext); the answer is
-// checked against the schema's validator before it is sent. 404 for a trigger
-// that is gone; 409 bot_not_invoked, bot_invoker_gone or bot_profile_changed
-// as design §2.2(4) lists; 403 bot_disabled or bot_hosted_unavailable. A 200
-// always holds the trigger.
+// checked against the schema's validator before it is sent. 404 for a channel
+// that does not exist or the bot is not in, the same for both, and for a
+// trigger that is gone; 409 bot_not_invoked, bot_invoker_gone or
+// bot_profile_changed as design §2.2(4) lists; 403 forbidden for a member
+// bot that may not read the channel, bot_disabled or bot_hosted_unavailable.
+// A 200 always holds the trigger.
 func (s *Server) handleGetBotContext(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
@@ -727,17 +879,10 @@ func (s *Server) handleGetBotContext(w http.ResponseWriter, r *http.Request) {
 			limit = -1
 		}
 	}
-	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeChannelNotFound(w)
-		return
-	}
-	if err != nil {
-		logStoreErr(ctx, "bots: find channel failed", err)
-		writeInternalError(w)
-		return
-	}
-	if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
+	// Membership before the manifest (issue #3417): a channel the bot is not
+	// in answers as one that does not exist.
+	channel, ok := s.channelForCaller(w, r, r.PathValue("channel"), schema.CapabilityMessagesRead, schema.ChannelPermissionRead)
+	if !ok {
 		return
 	}
 	var res store.BotContextResult

@@ -5,13 +5,14 @@
 // at every attempt, the same backoff.
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import * as api from '../api';
+import { channelMoved, channelRef } from '../channelTarget';
 import type { ChannelDocV1, ChannelMemberV1 } from '../schema/channel';
 import type { ChannelNoticeV1 } from '../schema/generated';
 import type { CreateInterventionRequestV1 } from '../schema/intervention';
 import type { MessageV2 } from '../schema/message';
 import type { ReadStateV1 } from '../schema/readstate';
 import type { RunV1 } from '../schema/run';
-import { Feed, firstDelay, maxDelay, type FeedStatus } from '../state/feed';
+import { Feed, firstDelay, maxDelay, whenRefused, type FeedStatus } from '../state/feed';
 import { parseEventFrame } from './frames';
 import { agentsReducer, initialAgents, maxRunPages, mergeRun, recentRuns, runsPageSize, type AgentsState, type RunFilter } from './state';
 
@@ -311,7 +312,7 @@ export function useAgents({
   readonly onChannel: (channel: ChannelDocV1) => void;
   // The accepted member list's word on the caller's grant in this channel.
   readonly onManages: (channelId: number, manages: boolean) => void;
-  // A read for the channel answered channel_not_found: it may have been
+  // A read for the channel says it is not the one under that name: it may have been
   // renamed under this page.
   readonly onMissing: (channelId: number) => void;
   readonly onReadState: (state: ReadStateV1) => void;
@@ -323,7 +324,8 @@ export function useAgents({
   // conch.channel_notice.v1). One for another channel is not passed on.
   readonly onChannelNotice?: (notice: ChannelNoticeV1) => void;
   // The person's channel list may have changed (issue #1027): the frame, and
-  // each reconnect of the socket, which may have missed one.
+  // each open of a socket, since one may have been missed before it. Not the
+  // first after sign-in, when the list has just been read (issue #3734).
   readonly onChannelsChanged?: () => void;
   // The permissions may have changed (conch.permissions_changed.v1), or the
   // socket was down and they may have meanwhile.
@@ -374,7 +376,7 @@ export function useAgents({
     if (name === null) return;
     let live = true;
     const asked = membersSent.current;
-    void api.listMembers(name).then((result) => {
+    void api.listMembers(channelRef(name, id)).then((result) => {
       if (!live) return;
       if (result.ok) {
         if (asked === membersSent.current) {
@@ -383,7 +385,7 @@ export function useAgents({
           onManages(id, result.value.some((member) => member.principal_id === viewer && member.manages === true));
         }
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else if (result.code === api.channelNotFound) onMissing(id);
+      else if (channelMoved(result.code)) onMissing(id);
     });
     return () => {
       live = false;
@@ -415,6 +417,13 @@ export function useAgents({
     askedFor.current = '';
   }, [channelId]);
 
+  // The channel whose socket is the first since sign-in, and 0, no channel's
+  // id, once one has opened.
+  const firstChannel = useRef<number | null>(null);
+  useEffect(() => {
+    if (!signedIn) firstChannel.current = null;
+  }, [signedIn]);
+
   useEffect(() => {
     if (sessionId === null) {
       // The session is being replaced or ended: the roster of its socket is
@@ -426,6 +435,7 @@ export function useAgents({
     const id = channelId;
     const name = nameOf(id);
     if (name === null) return;
+    firstChannel.current ??= id;
     let live = true;
     let reason = '';
     let denials = firstDelay;
@@ -437,9 +447,12 @@ export function useAgents({
       if (!live) return;
       switch (status) {
         case 'open':
+          // A signal sent since the last socket closed reached no one here,
+          // and the server does not send it again (issue #3734).
+          if (interrupted || firstChannel.current !== id) onChannelsChanged?.();
+          firstChannel.current = 0;
           if (interrupted) {
             interrupted = false;
-            onChannelsChanged?.();
             // The block list is read again only when this socket was down: a
             // block made on another device meanwhile sent its signal to no
             // one here. A feed's first open (a channel opened) reads nothing:
@@ -487,13 +500,15 @@ export function useAgents({
       after: () => 0,
       // Each attempt names the channel as it is called then.
       open: (_channel, _after, events) =>
-        api.openEventsSocket(nameOf(id) ?? name, sessionId, {
+        api.openEventsSocket(channelRef(nameOf(id) ?? name, id), sessionId, whenRefused({
           ...events,
           onClose: (code, why) => {
             reason = why ?? '';
             events.onClose(code, why);
           },
-        }),
+        }, () => {
+          if (live) onMissing(id);
+        })),
       onFrame: (data) => {
         const frame = parseEventFrame(data);
         if (frame === null) return;
@@ -566,7 +581,7 @@ export function useAgents({
       if (retry !== null) realClock.clearTimeout(retry);
       feed.stop();
     };
-  }, [open, channelId, nameOf, viewer, sessionId, onUnauthorized, onChannel, onManages, onReadState, onMessage, onMessageEdited, onChannelNotice, onChannelsChanged, onPermissionsChanged, onDirectoryChanged, onBlocksChanged, replace, healthy]);
+  }, [open, channelId, nameOf, viewer, sessionId, onUnauthorized, onChannel, onManages, onMissing, onReadState, onMessage, onMessageEdited, onChannelNotice, onChannelsChanged, onPermissionsChanged, onDirectoryChanged, onBlocksChanged, replace, healthy]);
 
   // The members line is read again each time the socket comes back.
   useEffect(() => {
@@ -579,10 +594,10 @@ export function useAgents({
       if (channel === null) return;
       const asked = channel;
       const id = channelId;
-      void api.listSessionRuns(asked, session, recentRuns).then((result) => {
+      void api.listSessionRuns(channelRef(asked, id), session, recentRuns).then((result) => {
         if (!result.ok) {
           if (result.failure === 'unauthorized') onUnauthorized();
-          else if (result.code === api.channelNotFound && id !== null) onMissing(id);
+          else if (channelMoved(result.code) && id !== null) onMissing(id);
           return;
         }
         dispatch({ type: 'sessionRuns', session, runs: result.value });
@@ -609,7 +624,7 @@ export function useAgents({
       const pending = pendingRunPages.current;
       pending.set(before, frames);
       const id = channelId;
-      void api.listChannelRuns(asked, runsPageSize, before).then((result) => {
+      void api.listChannelRuns(channelRef(asked, id), runsPageSize, before).then((result) => {
         if (pending.get(before) !== frames) return;
         pending.delete(before);
         if (result.ok) {
@@ -618,7 +633,7 @@ export function useAgents({
         } else if (result.failure === 'unauthorized') {
           onUnauthorized();
         } else {
-          if (result.code === api.channelNotFound && id !== null) onMissing(id);
+          if (channelMoved(result.code) && id !== null) onMissing(id);
           dispatch({ type: 'runsFailed', before, line: 'Could not list runs' });
         }
       });

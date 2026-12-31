@@ -390,13 +390,43 @@ test.describe('the call view in a small group, with LiveKit', () => {
       await expect(focused).toHaveText('Full screen');
       await c.page.keyboard.press('Enter');
       await expect.poll(() => c.page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)).toBe("bob's video is enlarged");
-      // The way out is inside it (#3661), the only stop there. Focus left Full
-      // screen, which comes after the picture, so the stop is the one before.
+      // The way out is inside it (#3661), the only stop in this frame,
+      // whichever way Tab goes.
       await c.page.keyboard.press('Shift+Tab');
       await expect(focused).toHaveText('Leave full screen (Esc)');
       await c.page.keyboard.press('Enter');
       await expect.poll(() => c.page.evaluate(() => document.fullscreenElement)).toBeNull();
       // Focus comes back to Full screen, so the next Escape is the view's.
+      await expect(focused).toHaveText('Full screen');
+      // Tab at any moment after Full screen was pressed (#3724). First while the
+      // page is full screen and nothing has told the client yet, which can be
+      // a frame or more: fullscreenchange is held back until release().
+      const isFull = () => c.page.evaluate(() => document.fullscreenElement !== null);
+      await c.page.evaluate(() => {
+        window.addEventListener('fullscreenchange', (e) => {
+          if (!e.isTrusted || document.fullscreenElement === null) return;
+          e.stopImmediatePropagation();
+          (window as unknown as { release: () => void }).release = () => { document.dispatchEvent(new Event('fullscreenchange')); };
+        }, true);
+      });
+      const release = () => c.page.evaluate(() => { (window as unknown as { release: () => void }).release(); });
+      for (const key of ['Tab', 'Shift+Tab']) {
+        await c.page.keyboard.press('Enter');
+        await expect.poll(isFull).toBe(true);
+        await c.page.keyboard.press(key);
+        await expect(focused, `${key} before the event`).toHaveText('Leave full screen (Esc)');
+        await release();
+        await expect(focused, `${key} before the event, afterwards`).toHaveText('Leave full screen (Esc)');
+        await c.page.keyboard.press('Enter');
+        await expect(focused).toHaveText('Full screen');
+      }
+      // Then while the request is on its way: Tab goes on to the next control,
+      // which is behind the picture a moment later.
+      await Promise.all([c.page.keyboard.press('Enter'), c.page.keyboard.press('Tab')]);
+      await expect.poll(isFull).toBe(true);
+      await release();
+      await expect(focused, 'Tab before full screen').toHaveText('Leave full screen (Esc)');
+      await c.page.keyboard.press('Enter');
       await expect(focused).toHaveText('Full screen');
       // Escape returns to the grid, with focus on bob's tile.
       await c.page.keyboard.press('Escape');

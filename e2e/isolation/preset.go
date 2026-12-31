@@ -99,7 +99,7 @@ func wantCreated(what string, status int, body []byte, err error) error {
 // presetPhase runs the personal-preset phase. It answers how many rows were
 // run.
 func (w *world) presetPhase() (int, error) {
-	tag := newTag(w.tag, w.btag, w.ptag, w.qtag)
+	tag := w.names.tag("pre-*-")
 	name := func(s string) string { return "pre-" + tag + "-" + s }
 	room := name("room")
 	if err := w.op.call(http.MethodPost, "/v0/channels", schema.CreateChannelRequest{Name: room}, nil); err != nil {
@@ -128,8 +128,8 @@ func (w *world) presetPhase() (int, error) {
 
 	// The hide-members world (hiderows.go), made while members still hold
 	// see_member_directory, with its sockets open.
-	mtag := newTag(w.tag, w.btag, w.ptag, w.qtag, tag)
-	hw, err := w.buildHideWorld(name, mtag, newTag(w.tag, w.btag, w.ptag, w.qtag, tag, mtag))
+	mtag := w.names.tag("bob-*", "zed-*")
+	hw, err := w.buildHideWorld(name, mtag, w.names.tag("alice*", "agent*", "carol*"))
 	if err != nil {
 		return 0, fmt.Errorf("the hide-members world: %w", err)
 	}

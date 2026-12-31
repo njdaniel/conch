@@ -14,6 +14,7 @@ use crate::control::{
     refused, typed,
 };
 use crate::control_v3::VoiceControlStateV3;
+use crate::control_v4::{CallQualityV4, call_quality_line};
 use crate::control_v5::{
     CommandV5, ShareAudioSelectionV5, VOICE_CONTROL_SCHEMA_V5, carried_event_v5, parse_command_v5,
     state_line_v5,
@@ -139,6 +140,15 @@ fn in_v6(line: &str) -> String {
 /// The v5 writer's validation or framing error.
 pub fn carried_event_v6(event: &impl VoiceControlMessage) -> Result<String, Error> {
     carried_event_v5(event).map(|line| in_v6(&line))
+}
+
+/// Writes a v6 `call_quality` event: v4's under v6's name.
+///
+/// # Errors
+///
+/// The v4 writer's error.
+pub fn call_quality_line_v6(seq: i64, quality: &CallQualityV4) -> Result<String, Error> {
+    call_quality_line(VOICE_CONTROL_SCHEMA_V6, seq, quality)
 }
 
 /// Writes a v6 state: the v5 state ([`state_line_v5`]) under v6's name.

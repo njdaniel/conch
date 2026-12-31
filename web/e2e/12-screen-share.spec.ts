@@ -22,7 +22,7 @@ import type { VoicePresenceV2 } from '../src/schema/voice';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { resumeLimit } from '../src/voice/share';
 import { drawDesktopStrip, expect, expectFits, inVoiceList, openChannel, phones, showView, test } from './fixtures';
-import { enter, expectClean as expectCleanPage, inbound, joinVoice, type Someone } from './people';
+import { enter, expectClean as expectCleanPage, inbound, joinVoice, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
@@ -86,6 +86,34 @@ const instrument = () => {
     return user(constraints);
   };
 };
+
+// What the page asks its encoder for on the shared screen's largest layer: the
+// size, and the most frames a second. It is what the choice became, and does
+// not depend on how fast the computer is, as the measured rate does.
+const askedOfEncoder = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __screen: MediaStream | null; __pcs?: RTCPeerConnection[] };
+    const captured = w.__screen?.getVideoTracks()[0];
+    const sender = (w.__pcs ?? []).flatMap((pc) => pc.getSenders()).find((s) => captured !== undefined && s.track?.id === captured.id);
+    // Smallest first, so the last is the largest.
+    const top = sender?.getParameters().encodings.at(-1);
+    const { width, height } = captured?.getSettings() ?? {};
+    if (top === undefined || width === undefined || height === undefined) return null;
+    const scale = top.scaleResolutionDownBy ?? 1;
+    return { width: Math.round(width / scale), height: Math.round(height / scale), maxFramerate: top.maxFramerate };
+  });
+
+// Waits until a measured readout matches five times in a row, a second apart. A
+// new picture size starts the measured rate again from nothing, so one reading
+// would match on the way up to a rate that is too high.
+async function settlesAt(line: Locator, readout: RegExp): Promise<void> {
+  await expect(async () => {
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) await line.page().waitForTimeout(1000);
+      expect(await line.textContent()).toMatch(readout);
+    }
+  }).toPass({ timeout: 30_000 });
+}
 
 // A switch for LiveKit's signal to a page: once on, every socket the page
 // opens to LiveKit from then gets its frames from the server 500 ms late, in
@@ -354,12 +382,20 @@ test.describe('screen share with LiveKit', () => {
       await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
       await expect(shareView(b.page)).toContainText(/\d+×\d+ · \d+ fps · \d+\.\d Mbps/, { timeout: 30_000 });
 
+      // The default is 1080p at 30 fps (#3127).
+      await expect.poll(() => askedOfEncoder(a.page)).toEqual({ width: 1920, height: 1080, maxFramerate: 30 });
+
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Voice options' }).click();
       await voice.getByLabel('Share resolution').selectOption('720p');
       await voice.getByLabel('Share frame rate').selectOption('15');
-      await expect(voice).toContainText('Sending: 1280×720 · 15 fps', { timeout: 30_000 });
-      await expect(shareView(b.page)).toContainText(/1280×720 · 15 fps · \d+\.\d Mbps/, { timeout: 30_000 });
+      // The choice reaches the encoder whole. The readouts then show the size
+      // and a rate that stays at 15 or less (16 now and then, as it is counted
+      // over a second): a busy computer sends fewer than the 15 asked for, so
+      // the number itself is not expected (#3727).
+      await expect.poll(() => askedOfEncoder(a.page), { message: 'the encoder is asked for the choice' }).toEqual({ width: 1280, height: 720, maxFramerate: 15 });
+      await settlesAt(voice, /Sending: 1280×720 · ([1-9]|1[0-6]) fps/);
+      await settlesAt(shareView(b.page), /1280×720 · ([1-9]|1[0-6]) fps · \d+\.\d Mbps/);
       expect(await picks(a.page), 'a quality change opens no new picker').toBe(1);
       await expect(voice).toContainText('You are sharing your screen with sound.');
 
@@ -530,6 +566,8 @@ test.describe('screen share with LiveKit', () => {
       // sending the larger one.
       await b.page.evaluate(() => document.exitFullscreen());
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+      // The browser drops the focus; it is back where it was (#3724).
+      await expect(view.getByRole('button', { name: 'Full screen' })).toBeFocused();
       await expect(view.getByRole('button', { name: "Focus alice's screen" })).toHaveCount(1);
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
@@ -647,13 +685,14 @@ test.describe('screen share with LiveKit', () => {
           sentVideo: sent.length,
           sentIsCapture: sent.every((track) => track?.id === captured?.id),
           receivedVideo: received.length,
-          playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+          playing: video.readyState >= 2 && video.videoWidth > 0,
           muted: video.muted,
           sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
         };
       }), { message: 'the preview plays the capture that is sent, and nothing more is sent or received', timeout: 30_000 }).toEqual({
         shownIsCapture: true, sentVideo: 1, sentIsCapture: true, receivedVideo: 0, playing: true, muted: true, sound: 0,
       });
+      expect(await nextPicture(preview(a.page)), 'the preview\'s pictures keep coming').toBe(true);
       // A small thumbnail, not a stage.
       const box = await preview(a.page).boundingBox();
       expect(box?.width ?? 0, 'the preview is a thumbnail').toBeLessThanOrEqual(200);
@@ -676,6 +715,78 @@ test.describe('screen share with LiveKit', () => {
       await expectClean(b);
     } finally {
       for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // Issue #2878: the preview shows about one picture a second, not each of the
+  // capture's, and what is sent is the same with it and without it.
+  test('P2878 the sharer\'s preview is drawn about once a second, and changes nothing that is sent', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const own = a.page.getByRole('region', { name: 'Your stream' });
+    const preview = a.page.getByLabel('Preview of your screen', { exact: true });
+    // What six seconds bring: the preview's pictures, how often it was played
+    // for one (at most once a second, however slow the machine is; a slow one
+    // may show a frame or two more before it is paused), and what is sent.
+    const sixSeconds = () => a.page.evaluate(async () => {
+      const w = window as unknown as { __screen: MediaStream | null; __pcs?: RTCPeerConnection[] };
+      const read = async () => {
+        let source = 0, sent = 0, streams = 0, size = '';
+        for (const pc of w.__pcs ?? []) {
+          if (pc.signalingState === 'closed') continue;
+          (await pc.getStats()).forEach((r: { type: string; kind?: string; frames?: number; framesSent?: number; width?: number; height?: number }) => {
+            if (r.kind !== 'video') return;
+            if (r.type === 'media-source') {
+              source += r.frames ?? 0;
+              size = `${String(r.width)}x${String(r.height)}`;
+            }
+            if (r.type === 'outbound-rtp') {
+              streams++;
+              sent += r.framesSent ?? 0;
+            }
+          });
+        }
+        const video = document.querySelector<HTMLVideoElement>('video[aria-label="Preview of your screen"]');
+        return { source, sent, streams, size, pictures: video?.getVideoPlaybackQuality().totalVideoFrames ?? 0 };
+      };
+      const before = await read();
+      let plays = 0;
+      const played = () => { plays++; };
+      document.addEventListener('play', played, true);
+      const from = performance.now();
+      await new Promise((done) => { window.setTimeout(done, 6000); });
+      const seconds = Math.ceil((performance.now() - from) / 1000);
+      document.removeEventListener('play', played, true);
+      const after = await read();
+      const track = w.__screen?.getVideoTracks()[0];
+      return {
+        seconds, plays, pictures: after.pictures - before.pictures, source: after.source - before.source, sent: after.sent - before.sent,
+        same: { streams: after.streams, size: after.size, track: track?.id, state: track?.readyState, asked: JSON.stringify(track?.getConstraints()), settings: JSON.stringify(track?.getSettings()) },
+      };
+    });
+    try {
+      await joinVoice(a, 'Join voice');
+      await share(a);
+      await expect(preview).toBeVisible({ timeout: 30_000 });
+      expect(await nextPicture(preview)).toBe(true);
+      const shown = await sixSeconds();
+      await own.getByRole('button', { name: 'Hide preview of your screen' }).click();
+      const hidden = await sixSeconds();
+      const told = JSON.stringify({ shown, hidden });
+      expect(shown.pictures, `the preview is not frozen: ${told}`).toBeGreaterThanOrEqual(2);
+      expect(shown.plays, `it is played again and again: ${told}`).toBeGreaterThanOrEqual(2);
+      expect(shown.plays, `and at most once a second: ${told}`).toBeLessThanOrEqual(shown.seconds);
+      expect(hidden, `hidden, it is not drawn: ${told}`).toMatchObject({ plays: 0, pictures: 0 });
+      expect(Math.min(shown.sent, hidden.sent), `frames are sent all along: ${told}`).toBeGreaterThan(0);
+      expect(shown.same, 'the capture and what is sent of it').toEqual(hidden.same);
+      expect(shown.same.state).toBe('live');
+      await own.getByRole('button', { name: 'Show preview of your screen' }).click();
+      expect(await nextPicture(preview), 'shown again, it lives').toBe(true);
+      test.info().annotations.push({ type: 'preview', description: told });
+      await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(own).toHaveCount(0, { timeout: 30_000 });
+      await expectClean(a);
+    } finally {
+      await a.close();
     }
   });
 

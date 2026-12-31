@@ -55,8 +55,10 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
+import type { ChannelRef } from '../channelTarget';
 import { useSidebarRoom, type SidebarRoom } from '../ChannelList';
-import { Avatar, Glyph, type IconName } from '../Icons';
+import { Glyph, type IconName } from '../Icons';
+import { Face } from '../pictures';
 import { AgentVoiceMark } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, RosterInList, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
@@ -76,7 +78,7 @@ import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import { occupants, qualityLabel, serverMutedIn, serverMutes, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { MuteForEveryone } from './MuteForEveryone';
-import { mutedByModerator, mutedByModeratorShort, mutedByModeratorTitle, mutedLine, liftedLine, useReadMutes, useRoomMutes, useServerMute, type ServerMute } from './serverMute';
+import { channelNamed, mutedByModerator, mutedByModeratorShort, mutedByModeratorTitle, mutedLine, liftedLine, useReadMutes, useRoomMutes, useServerMute, type ServerMute } from './serverMute';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
 import { SelfShareView, ShareCaptureWarning, ShareReadout, ShareView } from './ShareView';
 import { previewed, previewMode, useDataSaver } from './previews';
@@ -576,8 +578,8 @@ export function VoicePanel({
   const roomLive = presence?.available === true && presence.channel_id === rosterId;
   // Who may mute here is offered it once the server's list was read, and
   // presence keeps that list current for whoever is in voice (serverMute.ts).
-  useReadMutes(rosterChannel, mayModerateRoster);
-  useRoomMutes(roomLive ? rosterChannel : null, useMemo(() => serverMutes(presence), [presence]));
+  useReadMutes(channelNamed(rosterChannel, rosterId), mayModerateRoster);
+  useRoomMutes(roomLive ? rosterId : null, useMemo(() => serverMutes(presence), [presence]));
   const listRoom = useMemo((): SidebarRoom | null => {
     if (rosterId === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
@@ -913,7 +915,7 @@ export function VoicePanel({
           controls in one row (issue #1028). */}
       <div className="voice-bar" inert={covered}>
         {strip || inList ? null : (
-          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} scrollable={narrow && inVoice && watchingShare} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} onVolume={inVoice ? setVolume : undefined} onMute={inVoice ? setMuted : undefined} />
+          <Roster channel={rosterChannel ?? undefined} channelId={rosterId} mayModerate={mayModerateRoster} reserve={inVoice} scrollable={narrow && inVoice && watchingShare} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} onVolume={inVoice ? setVolume : undefined} onMute={inVoice ? setMuted : undefined} />
         )}
         {awayLine}
         {strip ? focusWarning : null}
@@ -1140,6 +1142,7 @@ export function VoicePanel({
               <VoiceDiagnostics
                 key={joined}
                 client={client}
+                shown={shown}
                 participants={others}
                 sharing={state.share.kind === 'sharing'}
                 watched={theirStreams
@@ -1550,10 +1553,12 @@ export function occupantState(o: Occupant, viewer: number, elsewhere: boolean, o
 // A moderator's roster is the same list, so nothing moves whenever their
 // standing arrives (#2832): a tap on a person opens PersonSheet, their menu,
 // which has Remove from voice, and a line beside the count says so.
-export function Roster({ channel, mayModerate: standing, reserve = false, scrollable = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes, onVolume, onMute }: {
+export function Roster({ channel, channelId = null, mayModerate: standing, reserve = false, scrollable = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes, onVolume, onMute }: {
   // The channel the roster belongs to, and whether the viewer may moderate it
   // (when not said, the standing in the channel on screen).
   readonly channel?: string;
+  // Its id in the page's list, by which a mute for everyone names it too.
+  readonly channelId?: number | null;
   readonly mayModerate?: boolean;
   readonly reserve?: boolean;
   readonly scrollable?: boolean;
@@ -1581,7 +1586,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
   // Whose menu is open, in which channel's roster, and whether it asks to
   // confirm the removal. The name it opened with is for someone who has gone
   // and is no longer known.
-  const [menu, setMenu] = useState<{ readonly id: number; readonly name: string; readonly channel: string; readonly confirming: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ readonly id: number; readonly name: string; readonly channel: string; readonly channelId: number | null; readonly confirming: boolean } | null>(null);
   const menuName = menu === null ? '' : people.has(menu.id) ? nameOf(people, menu.id, viewer, false, viewerName) : menu.name;
   const holder = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -1595,7 +1600,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
   // question about one room is never answered for another. A removal being
   // confirmed stays when they leave, to say how it went. Before paint: the
   // focused control is still there, so we can tell whose focus it was.
-  const stale = menu !== null && (!moderated || menu.channel !== channel || (!menu.confirming && !roster.some((o) => o.principal === menu.id)));
+  const stale = menu !== null && (!moderated || menu.channel !== channel || menu.channelId !== channelId || (!menu.confirming && !roster.some((o) => o.principal === menu.id)));
   useLayoutEffect(() => {
     if (!stale) return;
     if (sheet.current?.contains(document.activeElement) === true) closeMenu(menu.id);
@@ -1614,7 +1619,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
   const ownName = nameOf(people, viewer, viewer, false, viewerName);
   const placeholder = (
     <li key="held" className="me reserved" aria-hidden="true" inert>
-      <span className="face"><Avatar id={viewer} name={ownName} /></span>
+      <span className="face"><Face id={viewer} name={ownName} /></span>
       {/* The real chip's name carries the empty flag slot (#3124): held too, so the row is as tall now as then. */}
       <span className="named"><span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span><Flag text={undefined} own /></span>
       <AgentVoiceMark kind={people.get(viewer)?.kind} />
@@ -1650,7 +1655,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
           const flag = moderatedHere ? 'moderated' : own ? silence ?? (mark === undefined ? undefined : 'speaking') : silence ?? (mark === 'speaking' ? mark : undefined);
           const face = (
             <span className="face">
-              <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
+              <Face id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
               {/* One activity badge per chip (#2198, UI-talk-4). A remote
                   microphone the poller still sees sending keeps its dot in
                   the wide roster. A narrow roster shows mute or deafen in
@@ -1662,7 +1667,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
           const open = menu?.id === o.principal;
           const who = <RosterName name={name} menu={!moderated ? undefined : { open, toggle: () => {
             if (open) closeMenu(o.principal);
-            else setMenu({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName), channel, confirming: false });
+            else setMenu({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName), channel, channelId, confirming: false });
           } }} />;
           const named = <span className="named">{who}<Flag text={flag} own={own} /></span>;
           return [
@@ -1701,7 +1706,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
           boxRef={sheet}
           name={menuName}
           id={menu.id}
-          channel={menu.channel}
+          channel={channelNamed(menu.channel, menu.channelId)}
           mayNotMute={menu.id === viewer && !liftsOwn}
           onClose={() => { closeMenu(menu.id); }}
           // A press elsewhere closes it where the press was; one on its own
@@ -1738,7 +1743,7 @@ function PersonSheet({ boxRef, name, id, channel, mayNotMute, confirm, onClose, 
   readonly boxRef: RefObject<HTMLDivElement | null>;
   readonly name: string;
   readonly id: number;
-  readonly channel: string;
+  readonly channel: ChannelRef | null;
   // The viewer's own menu, who could not lift their own mute (issue #3609).
   readonly mayNotMute: boolean;
   readonly confirm: ReactNode;

@@ -10,6 +10,9 @@ use conch_voice_control::EXIT_STOPPED;
 
 use crate::keydev::Problem;
 
+/// The exit code of a `config get` with nothing to print: nothing is set.
+pub const EXIT_NOT_SET: u8 = 3;
+
 /// Everything that ends `conch-voice` other than `quit`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -101,6 +104,16 @@ pub enum Error {
     /// A Talk binding save failed. Its underlying error may contain paths or key values.
     #[error("config set-talk-binding: could not save the talk binding")]
     TalkBindingNotSaved,
+
+    /// `config get`: `voice.toml` has no talk key, or there is no `voice.toml`. The exit code
+    /// is [`EXIT_NOT_SET`].
+    #[error("config get: keys.talk is not set")]
+    TalkBindingNotSet,
+
+    /// `config get`: a session would refuse the `voice.toml`. Its underlying error may contain
+    /// paths or key values.
+    #[error("config get: voice.toml was refused or could not be read")]
+    TalkBindingRefused,
 
     /// Desktop voice configuration was refused. The underlying error stays private.
     #[error("voice configuration was refused")]
@@ -223,7 +236,8 @@ fn unsupported_note(path: &Option<PathBuf>) -> String {
 
 impl Error {
     /// The exit code `main` ends with: 2 for a mistake on the command line, a `managed`
-    /// with no event pipe or a facility the platform lacks, the policy's code for a stop, and 1 otherwise.
+    /// with no event pipe or a facility the platform lacks, [`EXIT_NOT_SET`] when `config get`
+    /// has nothing to print, the policy's code for a stop, and 1 otherwise.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
@@ -233,6 +247,7 @@ impl Error {
             | Error::EventPipe(_)
             | Error::Attach(_)
             | Error::Unsupported { .. } => 2,
+            Error::TalkBindingNotSet => EXIT_NOT_SET,
             Error::Stopped { exit_code, .. } => *exit_code,
             _ => EXIT_STOPPED,
         }

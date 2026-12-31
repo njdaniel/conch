@@ -29,17 +29,19 @@ function count(value: string | undefined): number | undefined {
 }
 
 // feedOf is the subscription the client's query names: the feed of the
-// operation, and its channel, session and cursor. The rest of the query is
+// operation, and its channel (by name, and by id when given), session and cursor. The rest of the query is
 // main's to add: the messages feed's heartbeat and the legacy voice version.
 export function feedOf(id: OperationId, query: Readonly<Record<string, string>>): FeedRequest | null {
   const kind = kinds[id];
   if (kind === undefined) return null;
   const channel = query['channel'];
+  const channelId = count(query['channel_id']);
   const session = count(query['session']);
   const after = count(query['after']);
   return {
     kind,
     ...(channel === undefined ? {} : { channel }),
+    ...(channelId === undefined ? {} : { channelId }),
     ...(session === undefined ? {} : { session }),
     ...(after === undefined ? {} : { after }),
     ...(kind === 'voice' && query['schema'] === voicePresenceV3Schema ? { schema: voicePresenceV3Schema } : {}),

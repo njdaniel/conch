@@ -71,7 +71,7 @@ describe('channel search', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load older results' }));
     await screen.findByText('match 1');
     expect(ids()).toEqual([3, 2, 1]);
-    expect(search).toHaveBeenLastCalledWith('general', 'match', 2);
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'match', 2);
     fireEvent.click(contextButton(2));
     await screen.findByRole('list', { name: 'Message context' });
     await waitFor(() => {
@@ -202,7 +202,7 @@ describe('channel search', () => {
       expect(search).toHaveBeenCalledTimes(3);
     });
     expect(screen.queryByText('stale')).toBeNull();
-    expect(search).toHaveBeenLastCalledWith('general', 'second', undefined);
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'second', undefined);
   });
 
   it('honors an unauthorized context response even when the other read has a network error', async () => {
@@ -253,7 +253,7 @@ describe('channel search', () => {
     await screen.findByRole('alert');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByText('No messages match “second”.');
-    expect(search).toHaveBeenLastCalledWith('general', 'second', undefined);
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'second', undefined);
   });
 
   it('focuses the query on entry', () => {

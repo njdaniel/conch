@@ -33,7 +33,8 @@ import (
 // whose one job is to carry channel documents, and "this socket never carries
 // a channel frame" would depend on a branch inside it. Here it is structural:
 // the only way a frame reaches a socket is through a registered DM frame, a
-// committed call revision, or a translation frame (below). It carries no
+// committed call revision, a translation frame (below), or the owner's own
+// block-list signal (notifyBlocksChanged). It carries no
 // channel's message, roster or event stream; the one exception is a reader's
 // own translation of a channel message, addressed to that reader and checked
 // against their current access before it is written.
@@ -52,6 +53,12 @@ import (
 // (DMSnapshotV1: the ordering is per conversation, by Revision; there is no
 // global high-water mark). What a socket missed while it was away is not
 // replayed here: the client reads it from GET /v1/dms/{c}/changes?after=.
+//
+// conch.blocks_changed.v1 (issue #3710) goes to the owner's sockets when a
+// block or unblock of theirs took effect, and to no one else's. It is owed as
+// a flag, so changes that pile up owe one frame. A change made while the
+// stream is opening is sent after the snapshots. One made while no socket was
+// open is not replayed: the client reads GET /v1/blocks when the stream opens.
 //
 // Delivery needs current access, decided when a frame is about to be written,
 // not when it was queued (direct-messages.md §3.2). The credential must be
@@ -251,6 +258,9 @@ type personSub struct {
 	// changes owe one re-read (as the events hub coalesces its own signals),
 	// and it carries no call: the socket's read decides what is sent.
 	resnapshot bool
+	// blocksChanged is owed one conch.blocks_changed.v1
+	// (notifyBlocksChanged, issue #3710): a flag, as resnapshot is.
+	blocksChanged bool
 }
 
 // newInstanceID is 128 random bits as lowercase hex.
@@ -379,6 +389,38 @@ func (sub *personSub) take() (frames []personFrame, live bool) {
 	}
 	frames, sub.queue = sub.queue, nil
 	return frames, true
+}
+
+// notifyBlocksChanged owes every person socket of ownerID one
+// conch.blocks_changed.v1 (issue #3710): their answer to GET /v1/blocks
+// changed. It is the owner's alone: no other principal's socket, the blocked
+// principal's least of all, is flagged or woken. It never blocks and never
+// reads the store. A zero id matches nothing.
+func (h *personHub) notifyBlocksChanged(ownerID int64) {
+	if ownerID == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.subs {
+		if sub.gone || sub.principalID != ownerID {
+			continue
+		}
+		sub.blocksChanged = true
+		select {
+		case sub.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// takeBlocks reports and clears an owed conch.blocks_changed.v1.
+func (sub *personSub) takeBlocks() bool {
+	sub.hub.mu.Lock()
+	defer sub.hub.mu.Unlock()
+	owed := sub.blocksChanged && !sub.gone
+	sub.blocksChanged = false
+	return owed
 }
 
 // dropPrincipalAll closes principalID's person sockets. A zero principal
@@ -670,6 +712,7 @@ func (p *personStream) stillAllowed(ctx context.Context) bool {
 // still read it: a socket sends nothing to someone who has lost access.
 func (p *personStream) flush(ctx context.Context) bool {
 	resync := p.sub.takeResnapshot()
+	blocks := p.sub.takeBlocks()
 	frames, live := p.sub.take()
 	if !live {
 		p.s.closePersonDropped(ctx, p.conn, p.principalID, p.credID)
@@ -725,7 +768,9 @@ func (p *personStream) flush(ctx context.Context) bool {
 			return false
 		}
 	}
-	return true
+	// After the queued frames: what a block ends (a ringing call) was
+	// published before the signal was owed, and is sent first.
+	return !blocks || p.sendDoc(ctx, schema.BlocksChangedV1{Schema: schema.BlocksChangedSchemaV1})
 }
 
 func (p *personStream) sendDoc(ctx context.Context, doc personDoc) bool {

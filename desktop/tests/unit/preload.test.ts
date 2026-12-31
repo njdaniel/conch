@@ -115,6 +115,7 @@ const named: Record<
   voiceSetDevices: true,
   voiceSetTalkMode: true,
   voiceSetVolumes: true,
+  voiceCallQuality: true,
   voiceDevices: true,
   voiceSaveDevice: true,
   voiceKeyDevices: true,
@@ -218,7 +219,9 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
     await bridge.voiceSetVolumes?.([{ principal: 7, percent: 0 }]);
     expect(invoke).toHaveBeenLastCalledWith('conch:voiceSetVolumes', [{ principal: 7, percent: 0 }]);
-    expect(INVOKED_FUNCTIONS).toHaveLength(86);
+    await bridge.voiceCallQuality?.();
+    expect(invoke).toHaveBeenLastCalledWith('conch:voiceCallQuality');
+    expect(INVOKED_FUNCTIONS).toHaveLength(87);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -473,6 +476,18 @@ describe('the preload’s voice family', () => {
     sendVoice({ ...keys, keyBindings: { pending: ['device'] } });
     sendVoice({ ...keys, keyBindings: { pending: [], device: '/dev/input/event0' } });
     expect(seen).toEqual([keys]);
+  });
+
+  it('delivers a talk key name only from the key tables (issue #2767)', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const named = [{}, { saved: 'Mouse 4' }, { session: 'Right Ctrl' }, { saved: 'F12', session: 'Mouse 5' }, { state: 'refused' }, { state: 'unnamed' }, { session: 'F12', state: 'unknown' }].map((talkKey) => ({ ...running, talkKey }));
+    for (const v of named) sendVoice(v);
+    for (const talkKey of [null, 'F12', ['F12'], { saved: '' }, { saved: 'press here to win' }, { saved: 'toString' }, { session: 97 }, { saved: 'F12', session: null }, { saved: 'F12', device: '/dev/input/event0' }, { state: 'press here' }, { saved: 'F12', state: 'refused' }]) {
+      sendVoice({ ...running, talkKey });
+    }
+    expect(seen).toEqual(named);
   });
 
   it.each([5, 6])('delivers the v%i connected state with its LiveKit participant SID', (version) => {

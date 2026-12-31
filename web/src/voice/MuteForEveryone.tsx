@@ -4,6 +4,7 @@
 // words and the state are serverMute.ts's; the member list has the same in its
 // own menu (Members.tsx).
 import { useEffect, type ReactNode } from 'react';
+import type { ChannelRef } from '../channelTarget';
 import { Glyph } from '../Icons';
 import { muteDoneLine, muteForEveryoneWords, useMuteButton } from './serverMute';
 
@@ -13,7 +14,8 @@ import { muteDoneLine, muteForEveryoneWords, useMuteButton } from './serverMute'
 // screen reader; a refusal is drawn. mayNot is for the viewer who could not
 // lift their own mute, and is offered neither.
 export function MuteForEveryone({ channel, id, name, mayNot = false, children }: {
-  readonly channel: string;
+  // null while the page does not know the channel's id: nothing is offered.
+  readonly channel: ChannelRef | null;
   readonly id: number;
   readonly name: string;
   readonly mayNot?: boolean;

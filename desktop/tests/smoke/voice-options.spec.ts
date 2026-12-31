@@ -216,8 +216,8 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           await expect(panel).toBeVisible();
           await expect(panel).toHaveCSS('position', 'fixed');
           // The helper's device list loads, so the panel is at its full height.
-          await expect(panel.getByLabel('Microphone')).toBeVisible();
-          await expect(panel.getByLabel('Speakers')).toBeVisible();
+          await expect(panel.getByLabel('Microphone', { exact: true })).toBeVisible();
+          await expect(panel.getByLabel('Speakers', { exact: true })).toBeVisible();
           await expect(panel.getByText('Listing devices…')).toBeHidden();
           // The talk key is a section of Voice options now, not a bar control
           // (#3185); its button is in reach inside the open panel.
@@ -253,8 +253,8 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           // panel's growth, and one that lost waited for good (#3203).
           await page.setViewportSize({ width: 1215, height: 1200 });
           await toggle.click();
-          await expect(panel.getByLabel('Microphone')).toBeVisible();
-          await expect(panel.getByLabel('Speakers')).toBeVisible();
+          await expect(panel.getByLabel('Microphone', { exact: true })).toBeVisible();
+          await expect(panel.getByLabel('Speakers', { exact: true })).toBeVisible();
           await heading.click();
           await expect(panel).toBeHidden();
           await expect(heading).toBeFocused();
@@ -275,7 +275,7 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           await expect(resolution).toHaveValue('source');
           await expect(rate).toHaveValue('60');
           await toggle.click();
-          await expect(panel.getByLabel('Microphone')).toBeVisible();
+          await expect(panel.getByLabel('Microphone', { exact: true })).toBeVisible();
           const box = await panel.boundingBox();
           const row = await page.locator('.voice-controls').boundingBox();
           if (box === null || row === null) throw new Error('Voice options or the dock controls are missing.');

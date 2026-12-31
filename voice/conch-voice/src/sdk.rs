@@ -33,6 +33,7 @@ use conch_voice_api::Secret;
 use conch_voice_audio::{Frame, GatedFrame, StereoFrame};
 
 use crate::livekit::Subscription;
+use crate::quality::TrackStats;
 use crate::transmit::TrackLock;
 use tokio::sync::mpsc;
 
@@ -213,6 +214,14 @@ pub trait RoomHandle: Send + 'static {
     /// The local participant ID assigned to this connection, when available.
     fn participant_sid(&self) -> Option<String> {
         None
+    }
+
+    /// What the media engine counts now for the published microphone and for each voice
+    /// received (`quality.rs`). It is asked only when this is called, and the future may be
+    /// waited for on any task: nothing blocks in it. It holds nothing of the caller's. A
+    /// track that cannot say is left out.
+    fn call_stats(&self) -> impl Future<Output = Vec<TrackStats>> + Send + 'static {
+        std::future::ready(Vec::new())
     }
 
     /// Leaves the room.

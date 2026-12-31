@@ -124,6 +124,8 @@ describe('the desktop feed request', () => {
   it.each<[Parameters<typeof feedOf>[0], Record<string, string>, FeedRequest | null]>([
     ['messagesSocket', { channel: 'general', after: '41', heartbeat: '1' }, { kind: 'messages', channel: 'general', after: 41 }],
     ['eventsSocket', { channel: 'general', session: '9' }, { kind: 'events', channel: 'general', session: 9 }],
+    ['messagesSocket', { channel: 'general', channel_id: '7', after: '41', heartbeat: '1' }, { kind: 'messages', channel: 'general', channelId: 7, after: 41 }],
+    ['eventsSocket', { channel: 'general', channel_id: '7', session: '9' }, { kind: 'events', channel: 'general', channelId: 7, session: 9 }],
     ['voiceSocket', { channel: 'general' }, { kind: 'voice', channel: 'general' }],
     ['voiceSocket', { channel: 'general', schema: 'conch.voice_presence.v3' }, { kind: 'voice', channel: 'general', schema: 'conch.voice_presence.v3' }],
     ['occupancySocket', {}, { kind: 'occupancy' }],

@@ -70,7 +70,7 @@ func (s *Server) handleVoiceCompanionAudio(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !voiceCompanionChannelMatches(w, r, channel.ID) {
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 
@@ -143,7 +143,7 @@ func (s *Server) handleVoiceCompanionAudioDelete(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	if !voiceCompanionChannelMatches(w, r, channel.ID) {
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	room, found, err := s.voiceChannelRoom(ctx, channel.ID)

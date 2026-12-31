@@ -416,6 +416,40 @@ fn the_desktops_key_commands_are_quiet_and_their_refusals_repeat_no_key_or_devic
     );
 }
 
+/// #2767: `config get keys.talk` prints the binding alone, and its two refusals are told
+/// apart by their exit codes and hold nothing of the file.
+#[test]
+fn config_get_prints_the_talk_key_and_exits_3_when_unset_and_1_when_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let private = tempfile::tempdir().unwrap();
+    let dir = private.path().join("config/conch");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Whatever the umask: a directory others can write is refused.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.join("voice.toml");
+    let get = || run(conch_voice(private.path()).args(["config", "get", "keys.talk"]));
+    let unset = "conch-voice: config get: keys.talk is not set\n";
+    let refused = "conch-voice: config get: voice.toml was refused or could not be read\n";
+    let not_set = (Some(3), String::new(), unset.to_owned());
+    assert_eq!(get(), not_set);
+    for (text, want) in [
+        (
+            "[keys]\ndevice = \"/dev/input/by-id/FAKE-event-kbd\"\ntalk = \"KEY_RIGHTCTRL\"\n",
+            (Some(0), "97\n".to_owned(), String::new()),
+        ),
+        ("[keys]\nmute = 30\n", not_set.clone()),
+        (
+            "[keys]\ntalk = \"KEY_FAKE_SECRET\"\n",
+            (Some(1), String::new(), refused.to_owned()),
+        ),
+    ] {
+        write_voice_toml(&path, text);
+        assert_eq!(get(), want, "{text}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
 #[test]
 fn rejected_key_directory_arguments_are_printed_in_fixed_words() {
     let private = tempfile::tempdir().unwrap();

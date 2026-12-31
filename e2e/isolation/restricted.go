@@ -213,7 +213,7 @@ func (w *world) auditRows(action string) ([]schema.AuditEventV1, error) {
 // restrictedPhase runs the restricted operator's rows. It answers how many
 // were run.
 func (w *world) restrictedPhase() (int, error) {
-	tag := newTag(w.tag, w.btag, w.ptag, w.qtag)
+	tag := w.names.tag("rho-*-", "no-such-channel-*")
 	name := func(s string) string { return "rho-" + tag + "-" + s }
 	var whoami schema.WhoAmIResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &whoami); err != nil {

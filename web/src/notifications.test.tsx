@@ -209,7 +209,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([3, 4]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 2);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 2);
     expect(FakeNotification.all).toHaveLength(3);
   });
 
@@ -234,7 +234,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 3);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 3);
   });
 
   it('keeps the cursor where it was for a message that arrives as the socket returns', async () => {
@@ -252,7 +252,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([3, 2]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 1);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 1);
   });
 
   it('delivers what a long absence read and continues from there when the page cap is hit', async () => {
@@ -276,7 +276,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 3);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 3);
   });
 
   const baseline = async () => {
@@ -309,7 +309,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(history).toHaveBeenCalledExactlyOnceWith('general', 2);
+    expect(history).toHaveBeenCalledExactlyOnceWith({ name: 'general', id: 7 }, 2);
     expect(ids(result.current.alerts)).toEqual(loadedOnReconnect ? [3] : [3, 4]);
     // An ordinary channel-list refresh must not repeat the reconciliation.
     rerender({ ...props(), channels: [...channels] });
@@ -332,7 +332,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 1);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 1);
   });
 
   it('continues from the end of a capped read even when a message arrives live before the next one', async () => {
@@ -351,7 +351,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 3);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 3);
   });
 
   it('does not move the cursor for a message that arrives live while a read is in flight', async () => {
@@ -374,7 +374,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(ids(result.current.alerts)).toEqual([4]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 3);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 3);
   });
 
   it('never moves the cursor from a live message after an incomplete first read', async () => {
@@ -387,7 +387,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(history).toHaveBeenCalledTimes(2);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 0);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 0);
   });
 
   it('keeps the cursor behind a reconnect that came while the channels were not loaded', async () => {
@@ -403,7 +403,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(ids(result.current.alerts)).toEqual([2, 3]);
     });
-    expect(history).toHaveBeenLastCalledWith('general', 1);
+    expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 1);
   });
 
   it('announces only the newest ten of a long backlog, capped or whole, and still moves the cursor over all of it', async () => {
@@ -425,7 +425,7 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: true, value: [message(32)] });
     rerender({ ...props(), eventsLive: true });
     await vi.waitFor(() => {
-      expect(history).toHaveBeenLastCalledWith('general', 31);
+      expect(history).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 31);
     });
   });
 
@@ -462,7 +462,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2]);
     });
-    expect(history).toHaveBeenLastCalledWith('renamed', 1);
+    expect(history).toHaveBeenLastCalledWith({ name: 'renamed', id: 7 }, 1);
   });
 
   it('does not restore alerts from a history read that finishes after revocation', async () => {

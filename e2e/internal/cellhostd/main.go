@@ -16,7 +16,9 @@
 //
 // It owns the data directories it makes under --dir (one per cell, each with
 // its own conch.db, as a standalone conchd's data directory), the two
-// listeners and the cell host. A cell that fails to open is quarantined by
+// listeners and the cell host. A cell's directory is named by the cell's id,
+// never by its slug (see cellDir), and nothing cellhostd writes to stderr
+// names a slug (T19, issue #3323). A cell that fails to open is quarantined by
 // the host; cellhostd then exits non-zero rather than serve a partial set.
 //
 // Seeding: with --seed (the default) each cell's operator is made before the
@@ -31,7 +33,7 @@
 //
 // Usage:
 //
-//	cellhostd --dir DIR [--cells N] [--listen ADDR] [--admin-listen ADDR]
+//	cellhostd --dir DIR [--cells N] [--slugs A,B,...] [--listen ADDR] [--admin-listen ADDR]
 //	          [--seed=true] [--admission on|off] [--livekit-url URL --livekit-api-url URL]
 //
 // The LiveKit key and secret come from CONCHD_LIVEKIT_API_KEY and
@@ -50,6 +52,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -73,6 +76,7 @@ func main() {
 type options struct {
 	dir         string
 	cells       int
+	slugs       []string // one per cell
 	listen      string
 	adminListen string
 	seed        bool
@@ -82,10 +86,14 @@ type options struct {
 }
 
 func parseFlags(args []string) (options, error) {
-	var o options
+	var (
+		o     options
+		slugs string
+	)
 	fs := flag.NewFlagSet("cellhostd", flag.ContinueOnError)
 	fs.StringVar(&o.dir, "dir", "", "data directory: one subdirectory per cell")
-	fs.IntVar(&o.cells, "cells", 2, "number of communities, served at /c/c00/, /c/c01/, ...")
+	fs.IntVar(&o.cells, "cells", 2, "number of communities, served at /c/<slug>/ each")
+	fs.StringVar(&slugs, "slugs", "", "the communities' slugs, comma-separated, one per cell (default c00,c01,...)")
 	fs.StringVar(&o.listen, "listen", "127.0.0.1:0", "front listener (loopback only)")
 	fs.StringVar(&o.adminListen, "admin-listen", "127.0.0.1:0", "admin listener for seeding (loopback only)")
 	fs.BoolVar(&o.seed, "seed", true, "make each cell's operator and serve the communities route on the admin listener")
@@ -102,6 +110,16 @@ func parseFlags(args []string) (options, error) {
 		return o, errors.New("--dir is required")
 	case o.cells < 1 || o.cells > 99:
 		return o, errors.New("--cells must be from 1 to 99")
+	}
+	if slugs != "" {
+		o.slugs = strings.Split(slugs, ",")
+		if len(o.slugs) != o.cells {
+			return o, fmt.Errorf("--slugs names %d communities, and --cells %d", len(o.slugs), o.cells)
+		}
+	} else {
+		for i := range o.cells {
+			o.slugs = append(o.slugs, fmt.Sprintf("c%02d", i))
+		}
 	}
 	switch o.admission {
 	case "off", "on":
@@ -150,21 +168,21 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		specs []cellhost.CellSpec
 		coms  []benchwire.Community
 	)
-	for i := 0; i < o.cells; i++ {
-		id, slug := fmt.Sprintf("c-%02d", i), fmt.Sprintf("c%02d", i)
-		dir := filepath.Join(o.dir, slug)
+	for i, slug := range o.slugs {
+		id := cellhost.CellID(fmt.Sprintf("c-%02d", i))
+		dir := cellDir(o.dir, id)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		com := benchwire.Community{ID: id, Slug: slug}
+		com := benchwire.Community{ID: string(id), Slug: slug}
 		if o.seed {
-			if com.OperatorID, com.OperatorToken, err = bootstrap(ctx, dir, slug, o.lkURL != ""); err != nil {
-				return fmt.Errorf("seed %s: %w", slug, err)
+			if com.OperatorID, com.OperatorToken, err = bootstrap(ctx, dir); err != nil {
+				return fmt.Errorf("seed cell %s: %w", id, err)
 			}
 		}
 		coms = append(coms, com)
 		specs = append(specs, cellhost.CellSpec{
-			ID: cellhost.CellID(id), Slug: slug, Dir: dir,
+			ID: id, Slug: slug, Dir: dir,
 			Config: server.Config{
 				AuthMode: server.AuthRequired, Version: "cellhostd",
 				LiveKit: lk, MaxUploadBytes: server.DefaultMaxUploadBytes,
@@ -204,9 +222,10 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	if !host.Active() {
+		// Read before the stop: that makes a quarantined cell a stopped one.
+		failed := notActive(host.Status())
 		cancel()
-		err := fmt.Errorf("a cell did not become active: %+v", host.Status())
-		return errors.Join(err, <-hostDone)
+		return errors.Join(failed, <-hostDone)
 	}
 
 	admin := http.NewServeMux()
@@ -234,6 +253,26 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	return <-hostDone
 }
 
+// cellDir is the data directory of the cell id under dir. It is named by the
+// cell's id, never by its slug: a cell's open error and several of the store's
+// log lines name the path, and logs carry ids only (T19). Renaming a slug then
+// moves nothing either, and no text a person chose is ever part of a path.
+func cellDir(dir string, id cellhost.CellID) string {
+	return filepath.Join(dir, string(id))
+}
+
+// notActive says which cells are not active, each by its id: the error ends
+// on stderr, and a Status holds the slug too.
+func notActive(cells []cellhost.Status) error {
+	var bad []string
+	for _, s := range cells {
+		if s.State != cellhost.StateActive {
+			bad = append(bad, fmt.Sprintf("%s is %s (%s)", s.ID, s.State, s.Reason))
+		}
+	}
+	return fmt.Errorf("not every cell became active: %s", strings.Join(bad, ", "))
+}
+
 // opened is true once every cell's first open has ended, in either state.
 func opened(h *cellhost.Host) bool {
 	for _, s := range h.Status() {
@@ -248,19 +287,13 @@ func opened(h *cellhost.Host) bool {
 // store of its own that is closed before the host opens the cell, and returns
 // the operator's id and credential. It runs before the host so the host's
 // open sequence (migrate, gate check) is the only one that serves the cell.
-func bootstrap(ctx context.Context, dir, slug string, voice bool) (int64, string, error) {
+// It makes no voice room; the host gives the cell its room prefix, from its id.
+func bootstrap(ctx context.Context, dir string) (int64, string, error) {
 	st, err := store.OpenWithOptions(ctx, filepath.Join(dir, "conch.db"), store.DefaultCellOpenOptions)
 	if err != nil {
 		return 0, "", err
 	}
 	defer func() { _ = st.Close() }()
-	if voice {
-		// Every cell shares one LiveKit: each names its rooms with a prefix of
-		// its own, as a second conchd on one LiveKit must.
-		if err := st.SetVoiceRoomPrefix(slug + "-"); err != nil {
-			return 0, "", err
-		}
-	}
 	res, err := st.BootstrapOperatorWith(ctx, "bench-op", store.BootstrapOptions{})
 	if err != nil {
 		return 0, "", err

@@ -265,6 +265,8 @@ func TestPrivateCallStreamBlockDiscardsQueuedRing(t *testing.T) {
 	laptop.expectCall(schema.PrivateCallStateSchemaV1, call.ID, 2, schema.PrivateCallStateCancelled, false)
 	close(gate)
 	phone.expectChanged(9001)
+	// The callee's block and unblock owe this device one signal (#3710).
+	phone.expectBlocks()
 	callStreamMarker(t, f, bob.ID, phone)
 }
 
