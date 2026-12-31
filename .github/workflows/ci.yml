@@ -1101,7 +1101,7 @@ jobs:
           npx playwright install --only-shell chromium
 
       - name: smoke tests with the installed app
-        timeout-minutes: 15
+        timeout-minutes: 12
         env:
           DESKTOP_REQUIRE_VOICE: "1"
           CONCH_SMOKE_TRIAL: "1" # TRIAL (#3784): remove before the merge
@@ -1109,8 +1109,7 @@ jobs:
           CONCH_SMOKE_APP="$(cygpath -m "$LOCALAPPDATA")/Programs/Conch/Conch.exe"
           export CONCH_SMOKE_APP
           cd desktop
-          trial() { find test-results -name error-context.md -print -exec sed -E 's/conch_[A-Za-z0-9_-]+/REDACTED/g' {} \;; } # TRIAL (#3784): remove before the merge
-          npx playwright test || { trial; echo "::warning::TRIAL (#3784): smoke tests failed, and the job goes on"; } # TRIAL (#3784): before the merge this line is only: npx playwright test
+          npx playwright test
 
       # A user's data, seeded where the app keeps it: Electron's userData,
       # %APPDATA%\<package name> (conch-desktop, from desktop/package.json, as

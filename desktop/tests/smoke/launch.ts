@@ -48,7 +48,8 @@ export function removeDir(dir: string): void {
 // there Node's kill() ends the process at once, and what Chromium writes late
 // (the key of the protected storage, in Local State) could be missing at the
 // next start. taskkill without /F asks the app's windows to close instead, as
-// the person does. false: nothing could be asked, for want of a window.
+// the person does. A window that is not shown yet does not hear it, so stop()
+// asks again. false: nothing could be asked, for want of a window.
 export function askToQuit(child: ChildProcess): boolean {
   if (!windows) return child.kill('SIGTERM');
   return spawnSync('taskkill', ['/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 10_000 }).status === 0;
@@ -148,12 +149,19 @@ export function launch(options: LaunchOptions = {}): Launched {
 
   const stop = async (): Promise<void> => {
     let timer: NodeJS.Timeout | undefined;
+    let again: NodeJS.Timeout | undefined;
     if (child.exitCode === null && child.signalCode === null) {
-      if (askToQuit(child)) timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
-      else child.kill('SIGKILL');
+      if (askToQuit(child)) {
+        timer = setTimeout(() => {
+          if (windows) console.log('the app did not end within 5 s of being asked to; it is killed');
+          child.kill('SIGKILL');
+        }, 5_000);
+        if (windows) again = setInterval(() => askToQuit(child), 500);
+      } else child.kill('SIGKILL');
     }
     await closed;
     clearTimeout(timer);
+    clearInterval(again);
     if (process.env['CONCH_SMOKE_TRIAL'] === '1') console.log(`TRIAL app output:\n${output().slice(-6_000)}`); // TRIAL (#3784): remove before the merge
     if (options.userData === undefined) removeDir(userData);
     checkOutput();

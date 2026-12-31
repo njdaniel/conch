@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, fillSecret, launch, livePage, temporary, windows } from './launch.ts';
+import { APP, fillSecret, launch, livePage, temporary } from './launch.ts';
 import { installStandIn } from './stand-in.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
@@ -173,17 +173,11 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           await expect(mute).toBeVisible();
         }, { page });
 
-        // The Windows app cannot share a screen yet (#903): it says so at the
-        // button and has no quality controls, so there is no caution to look at.
-        if (windows) {
-          await step('Share screen says why it is off', async () => {
-            await expect(share).toBeDisabled();
-            await expect(share).toHaveAccessibleDescription(/^Screen sharing is not available in this desktop app yet\./);
-            await expect(resolution).toHaveCount(0);
-          }, { page });
-        } else await step('the caution on focus and on hover', async () => {
+        await step('the caution on focus and on hover', async () => {
           // The Source 60 caution appears at either quality control without
           // taking room in the dock or covering Share screen (#2604).
+          // On Windows Share screen is on as well, though that app cannot share
+          // yet: it says so only once it is pressed.
           await expect(share).toBeEnabled();
           await expect(resolution).toHaveValue('source');
           await expect(rate).toHaveValue('60');
@@ -281,10 +275,8 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           // Keep the caution available while exercising the short, narrow dock.
           await page.setViewportSize({ width: 360, height: 480 });
           await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Voice', exact: true }).click();
-          if (!windows) {
-            await expect(resolution).toHaveValue('source');
-            await expect(rate).toHaveValue('60');
-          }
+          await expect(resolution).toHaveValue('source');
+          await expect(rate).toHaveValue('60');
           await toggle.click();
           await expect(panel.getByLabel('Microphone', { exact: true })).toBeVisible();
           const box = await panel.boundingBox();
@@ -306,7 +298,7 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           await expect(toggle).toBeFocused();
         }, { page });
 
-        if (!windows) await step('the caution on hover in the narrow dock', async () => {
+        await step('the caution on hover in the narrow dock', async () => {
           await resolution.hover();
           await expect(caution).toBeInViewport({ ratio: 1 });
         }, { page });

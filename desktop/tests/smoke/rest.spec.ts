@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
@@ -28,9 +28,10 @@ function helperPath(): string {
 // without more ado, not its path: there it is any helper of this computer.
 function helperPids(): string[] {
   if (windows) {
-    return execFileSync('tasklist', ['/FI', 'IMAGENAME eq conch-voice.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true })
-      .split('\n')
-      .filter((l) => l.startsWith('"conch-voice.exe"'));
+    const running = execFileSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true }).split('\n');
+    // The list must hold the app itself, or an empty answer would say nothing.
+    expect(running.some((l) => l.startsWith(`"${basename(APP)}"`)), 'the list of processes names the app').toBe(true);
+    return running.filter((l) => l.startsWith('"conch-voice.exe"'));
   }
   return readdirSync('/proc')
     .filter((d) => /^\d+$/.test(d))
@@ -419,7 +420,7 @@ test.describe('TLS in the packaged app', () => {
     // Windows has one store for the computer, and no variable that names
     // another; the CA is taken out again below, by the hash that names it there.
     if (windows) execFileSync('certutil', ['-f', '-addstore', 'Root', pki.caPath], { stdio: 'ignore', windowsHide: true });
-    const app = launch({ debugPort: true, env: { SSL_CERT_FILE: pki.caPath } });
+    const app = launch({ debugPort: true, env: windows ? {} : { SSL_CERT_FILE: pki.caPath } });
     const { browser, page: first } = await enter(app);
     try {
       // The address was good: the saved server is now the active one, in a new window.

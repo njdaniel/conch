@@ -102,26 +102,29 @@ test.describe('full screen', () => {
   }
 
   test('a page that asks again as Escape leaves does not get it back, on a click made in full screen', async () => {
-    await button().click();
-    await expect.poll(full).toBe('share-frame');
+    // Listening starts before the first entry: the page has its full screen
+    // element a moment before the event of it, and a listener added between
+    // the two would take the first entry for a return.
     await page.evaluate(() => {
-      const seen = { left: 0, back: 0 };
-      (window as unknown as { __seen: typeof seen }).__seen = seen;
+      const changes: string[] = [];
+      (window as unknown as { __changes: string[] }).__changes = changes;
       document.addEventListener('fullscreenchange', () => {
         if (document.fullscreenElement !== null) {
-          seen.back += 1;
+          changes.push('in');
           return;
         }
-        seen.left += 1;
+        changes.push('out');
         void document.querySelector('.share-frame')?.requestFullscreen().catch(() => undefined);
       });
     });
+    const changes = () => page.evaluate(() => (window as unknown as { __changes: string[] }).__changes);
+    await button().click();
+    await expect.poll(changes).toEqual(['in']);
     await page.mouse.click(200, 200);
     await display.press('Escape', app.child.pid);
-    const seen = () => page.evaluate(() => (window as unknown as { __seen: { left: number; back: number } }).__seen);
-    await expect.poll(async () => (await seen()).left).toBe(1);
+    await expect.poll(changes).toContain('out');
     await page.waitForTimeout(1_000);
-    expect(await seen()).toEqual({ left: 1, back: 0 });
+    expect(await changes()).toEqual(['in', 'out']);
     // The refused request is still waiting for its answer (above).
     await page.reload();
   });

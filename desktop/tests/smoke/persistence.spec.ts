@@ -309,6 +309,37 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
   });
 
+  // TRIAL (#3784): remove before the merge, to the line END TRIAL. Does a kept
+  // sign-in outlive an app that is killed right after it, when Chromium may not
+  // have written the key of the seal yet? It reports and does not judge.
+  for (const wait of [0, 12_000]) {
+    test(`TRIAL killed ${String(wait)} ms after the sign-in was kept`, async () => {
+      test.skip(process.env['CONCH_SMOKE_TRIAL'] !== '1', 'trial only');
+      test.setTimeout(120_000);
+      bus = await startSecretBus({ keyring: 'unlocked' });
+      const began = Date.now();
+      run = await start(userData, bus);
+      const page = await addServer(run, server.origin);
+      await signIn(page, server.member.name, server.member.password);
+      await expect(bar(page)).toContainText(server.member.name);
+      await expect.poll(() => vaultFiles(userData).length).toBe(1);
+      await new Promise((r) => setTimeout(r, wait));
+      const age = Date.now() - began;
+      run.app.child.kill('SIGKILL');
+      await run.app.exited;
+      await run.browser.close();
+      const state = join(userData, 'Local State');
+      const key = existsSync(state) && readFileSync(state, 'utf8').includes('"encrypted_key"');
+      run = await start(userData, bus);
+      const inside = run.page.getByRole('heading', { name: 'general' });
+      await expect(inside.or(signInForm(run.page))).toBeVisible();
+      const words = await bar(run.page).textContent();
+      console.log(`TRIAL kill: ${String(age)} ms after the start; Local State ${existsSync(state) ? 'exists' : 'missing'}, key ${key ? 'written' : 'not written'}; the relaunch is ${(await inside.count()) > 0 ? 'signed in' : 'signed out'}; the bar says: ${words ?? ''}`);
+      console.log(run.app.output().split('\n').filter((l) => /sign-in|keyring|storage/u.test(l)).join('\n'));
+    });
+  }
+  // END TRIAL
+
   test('with the choice off: nothing is written, and the relaunch asks again', async () => {
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'unlocked' });

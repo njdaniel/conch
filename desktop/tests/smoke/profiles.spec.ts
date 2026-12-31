@@ -354,7 +354,7 @@ test.describe('one instance per data root', () => {
     const link = (code: string): string => `conch://invite?server=${encodeURIComponent('https://chat.canary-host.example')}&code=${code}`;
     const first = launch({ userData: root, args: [...SESSION_ONLY, link('CANARYcold1')] });
     let second: Launched | undefined;
-    let hostile: Launched | undefined;
+    const hostiles: Launched[] = [];
     try {
       await expect.poll(() => first.output(), { timeout: 30_000 }).toContain('conch-desktop: a conch: invite link arrived');
       second = launch({ userData: root, args: [...SESSION_ONLY, link('CANARYsecond2')] });
@@ -362,16 +362,22 @@ test.describe('one instance per data root', () => {
       await expect.poll(() => (first.output().match(/a conch: invite link arrived/g) ?? []).length, { timeout: 30_000 }).toBe(2);
       // A hostile link is refused with its reason alone, and a switch is never read as a link.
       // On Windows Electron itself ends a start that has anything after a URL, so
-      // there the link is the only one.
-      hostile = launch({ args: [...SESSION_ONLY, '--url=' + link('CANARYswitch3'), ...(windows ? [] : ['conch://--inspect']), `conch://invite?server=${encodeURIComponent('http://2130706433')}&code=CANARYhost4`] });
-      await expect.poll(() => hostile?.output() ?? '', { timeout: 30_000 }).toContain('conch-desktop: refused a conch: link (malformed)');
-      expect(hostile.output()).not.toContain('a conch: invite link arrived');
-      for (const app of [first, second, hostile]) {
+      // there each link has a start of its own.
+      const malformed = 'conch://--inspect';
+      const badHost = `conch://invite?server=${encodeURIComponent('http://2130706433')}&code=CANARYhost4`;
+      const starts = windows ? [{ links: [malformed], why: 'malformed' }, { links: [badHost], why: 'host' }] : [{ links: [malformed, badHost], why: 'malformed' }];
+      for (const { links, why } of starts) {
+        const hostile = launch({ args: [...SESSION_ONLY, '--url=' + link('CANARYswitch3'), ...links] });
+        hostiles.push(hostile);
+        await expect.poll(() => hostile.output(), { timeout: 30_000 }).toContain(`conch-desktop: refused a conch: link (${why})`);
+        expect(hostile.output()).not.toContain('a conch: invite link arrived');
+      }
+      for (const app of [first, second, ...hostiles]) {
         for (const secret of ['CANARY', 'canary-host', 'conch://invite', '2130706433']) expect(app.output().includes(secret), `app output contains ${secret}`).toBe(false);
       }
       expect(first.child.exitCode).toBeNull();
     } finally {
-      await hostile?.stop();
+      for (const hostile of hostiles) await hostile.stop();
       await first.stop();
       removeDir(root);
     }
