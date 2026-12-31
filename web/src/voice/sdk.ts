@@ -1817,8 +1817,13 @@ class LiveKitAdapter implements Room {
         this.reportPlayback();
       })
       .on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
-        // Published again by the SDK after a full reconnect: muted again.
-        if (pub.source === Track.Source.Microphone && !this.wantSending) void pub.mute().catch(() => undefined);
+        if (pub.source !== Track.Source.Microphone) return;
+        // Published again by the SDK after a full reconnect: muted again. The
+        // SDK makes a new publication for the same track and empties the old
+        // one, so it is the new one that a press unmutes from here on (issue
+        // #3565).
+        if (this.publication !== null && pub.track === this.track) this.publication = pub;
+        if (!this.wantSending) void pub.mute().catch(() => undefined);
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
         // The camera went without this adapter taking it down: LiveKit took

@@ -1522,6 +1522,54 @@ describe('the SDK adapter', () => {
     expect(state.calls.filter((c) => c === 'republish-mute')).toHaveLength(1);
   });
 
+  // Issue #3565: a full reconnect (LiveKit restarted, say) makes a new
+  // publication of the same track and empties the old one, whose mute and
+  // unmute then do nothing. A press has to reach the new one, every time.
+  it.each([
+    ['one full reconnect', 1],
+    ['two full reconnects', 2],
+  ])('after %s, sending and muting act on the publication the SDK made last', async (_what, reconnects) => {
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', true, events);
+    const track = state.tracks[0];
+    const remade = (name: string, of: unknown) => ({
+      source: 'microphone',
+      track: of,
+      mute: () => (state.calls.push(`${name} mute`), Promise.resolve()),
+      unmute: () => (state.calls.push(`${name} unmute`), Promise.resolve()),
+    });
+    // Sending as the connection goes: the client shuts the gate first.
+    await room.setSending(true);
+    await room.setSending(false);
+    for (let i = 1; i <= reconnects; i++) state.handlers.get('ltp')?.(remade(`new ${String(i)}`, track));
+    const last = `new ${String(reconnects)}`;
+    expect(state.calls.at(-1)).toBe(`${last} mute`);
+    state.calls.length = 0;
+    await room.setSending(true);
+    await room.setSending(false);
+    // Another track's publication is not the one a press acts on.
+    state.handlers.get('ltp')?.(remade('other', {}));
+    await room.setSending(true);
+    expect(state.calls).toEqual([`${last} unmute`, `${last} mute`, 'other mute', `${last} unmute`]);
+    await room.close();
+  });
+
+  // The SDK says a first publish is made before it answers it: what it says
+  // then takes nothing from the join's own mute.
+  it('a publication told while the first publish is under way leaves the join as it was', async () => {
+    const told = { source: 'microphone', track: undefined, mute: () => (state.calls.push('told mute'), Promise.resolve()), unmute: () => (state.calls.push('told unmute'), Promise.resolve()) };
+    state.publish = deferred<StubPub>();
+    const room = newLiveKitRoom();
+    const joined = room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', true, events);
+    await settle();
+    state.handlers.get('ltp')?.({ ...told, track: state.tracks[0] });
+    state.publish.resolve({ source: 'microphone', mute: () => (state.calls.push('mute'), Promise.resolve()), unmute: () => (state.calls.push('unmute'), Promise.resolve()) });
+    await joined;
+    await room.setSending(true);
+    expect(state.calls).toEqual(['connect', 'capture', 'premute', 'publish', 'told mute', 'mute', 'unmute']);
+    await room.close();
+  });
+
   it('reports the local participant apart from the remote speakers (UI-talk-1)', async () => {
     const seen: [readonly number[], boolean][] = [];
     const room = newLiveKitRoom();
