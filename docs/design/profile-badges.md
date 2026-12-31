@@ -1,6 +1,6 @@
 # Design: profile badges
 
-- **Status:** Proposed, 2026-12-31, for Nick's review. Issue [#2600](https://github.com/njdaniel/conch/issues/2600). Nothing here may be built until he accepts it.
+- **Status:** Accepted by Nick, 2026-12-31, with a yes to all seven points of §13. Issue [#2600](https://github.com/njdaniel/conch/issues/2600).
 - **Baseline:** `main` at `92409609`. Every "today" below was read in that code.
 - **Builds on:** [avatars.md](avatars.md), [community-model.md](community-model.md) §13, [admin-roles.md](admin-roles.md), [moderation.md](moderation.md) §3, [ADR-001](../adr/ADR-001-mcp-native-architecture.md), [ADR-014](../adr/ADR-014-fixed-roles-configurable-permissions.md).
 
@@ -211,7 +211,7 @@ Slices 1 to 4 are the first release. Slice 5 may ship with it. Each PR also runs
   - [ ] A create or change request with an unknown icon or colour, or a bad name, is refused.
   - [ ] Every existing fixture is byte-identical.
 - **Tests:** golden fixtures; a table test for each rule; `scripts/schema-compat.sh`; `scripts/schema-ts-check.sh`.
-- **Blocked by:** Nick's acceptance of this note.
+- **Blocked by:** nothing.
 
 ### Slice 2. Server: store, routes, audit, signals (M, security review)
 
@@ -286,14 +286,14 @@ Slices 1 to 4 are the first release. Slice 5 may ship with it. Each PR also runs
 - **Tests:** the row's text for a person, an agent, one with a badge and one without.
 - **Blocked by:** slice 2.
 
-## 13. For Nick to decide
+## 13. Decided by Nick
 
-Yes or no to each. "Yes to all" is enough.
+He said yes to each of these on 2026-12-31.
 
-1. **Badges are a small thing of their own**, not part of roles or groups, because Conch has no groups. OK?
-2. **Whoever holds `manage_members`** (owners, and operators by default) makes, gives and removes them, with no new permission. OK?
-3. **Words that sound like authority are refused**, including "Moderator" and "Staff". OK?
-4. **20 drawn icons in six colours**, with no emoji and no uploads for now. OK?
-5. **The newest badge shows beside the name** and anyone can take off their own. Choosing which one comes next. OK?
-6. **No banner and no accent colour** for now. OK?
-7. **The wire shapes of §8**: additive, no version bump. OK?
+1. **Badges are a small thing of their own**, not part of roles or groups, because Conch has no groups.
+2. **Whoever holds `manage_members`** (owners, and operators by default) makes, gives and removes them, with no new permission.
+3. **Words that sound like authority are refused**, including "Moderator" and "Staff".
+4. **20 drawn icons in six colours**, with no emoji and no uploads for now.
+5. **The newest badge shows beside the name** and anyone can take off their own. Choosing which one comes next.
+6. **No banner and no accent colour** for now.
+7. **The wire shapes of §8**: additive, no version bump.
