@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -192,6 +193,9 @@ func TestExpirePendingUploads(t *testing.T) {
 	if err != nil || rows != 1 || len(hashes) != 1 {
 		t.Fatalf("expiry = %v, %d, %v; want one pending row", hashes, rows, err)
 	}
+	if notes, err := f.s.BlobNotes(ctx, "", 10); err != nil || !slices.Equal(notes, hashes) {
+		t.Errorf("notes = %v, %v; want %v", notes, err, hashes)
+	}
 	// The pending row's bytes are the sent file's too, so they are not free.
 	if free, err := f.s.UnreferencedBlobs(ctx, hashes); err != nil || len(free) != 0 {
 		t.Errorf("free = %v, %v; want none", free, err)
@@ -215,6 +219,44 @@ func TestExpirePendingUploads(t *testing.T) {
 	if count, _, err := f.s.PendingUploads(ctx, f.alice.ID); err != nil || count != 0 {
 		t.Errorf("pending after expiry = %d, %v", count, err)
 	}
+}
+
+// TestBlobNoteAndRowGoTogether: when the note cannot be written, the rows of
+// expired uploads and of a purged room stay.
+func TestBlobNoteAndRowGoTogether(t *testing.T) {
+	const refuse = `CREATE TRIGGER no_notes BEFORE INSERT ON server_settings WHEN NEW.key LIKE 'blob_delete/%' BEGIN SELECT RAISE(ABORT, 'injected'); END`
+	t.Run("expired uploads", func(t *testing.T) {
+		f := newDMFixture(t)
+		ctx := context.Background()
+		f.upload(t, f.openPair(t, f.alice, f.bob), f.alice, "pending.png")
+		if _, err := f.s.db.Exec(refuse); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.s.ExpirePendingUploads(ctx, f.now.Add(time.Hour)); err == nil {
+			t.Fatal("the expiry did not fail")
+		}
+		if n := countRows(t, f.s, "dm_files"); n != 1 {
+			t.Errorf("%d rows are left, want 1", n)
+		}
+	})
+	t.Run("a purged room", func(t *testing.T) {
+		f := newRoomFixture(t)
+		room := f.room(f.alice, "den")
+		_, file := f.chat(room)
+		f.close(room)
+		f.exec(refuse)
+		at := f.now.Add(TemporaryRoomRetention)
+		if _, n, _, err := f.s.PurgeTemporaryRooms(f.ctx, at); err == nil || n != 0 || countRows(t, f.s, "files") != 1 {
+			t.Fatalf("purge = %d rooms, %v, %d files left", n, err, countRows(t, f.s, "files"))
+		}
+		f.exec("DROP TRIGGER no_notes")
+		if _, n, _, err := f.s.PurgeTemporaryRooms(f.ctx, at); err != nil || n != 1 {
+			t.Fatalf("purge = %d rooms, %v", n, err)
+		}
+		if notes, err := f.s.BlobNotes(f.ctx, "", 10); err != nil || !slices.Equal(notes, []string{file.SHA256}) {
+			t.Errorf("notes = %v, %v; want %s", notes, err, file.SHA256)
+		}
+	})
 }
 
 func TestChannelFileIDNotReusedAfterExpiryAndAudited(t *testing.T) {
