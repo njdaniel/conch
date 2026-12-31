@@ -33,6 +33,18 @@ export function isHeartbeat(data: unknown): boolean {
 export const firstDelay = 1000;
 export const maxDelay = 30_000;
 
+// spread shortens a wait by up to half, at random, so that the many pages that
+// lost one server do not all ask it again at the same moment (issue #3810).
+export function spread(ms: number, random: () => number = Math.random): number {
+  return Math.round(ms * (0.5 + random() * 0.5));
+}
+
+// backoff is the wait before a read that failed is asked again: the sockets'
+// 1 s, twice as long each time up to 30 s, spread.
+export function backoff(tries: number, random?: () => number): number {
+  return spread(Math.min(firstDelay * 2 ** tries, maxDelay), random);
+}
+
 export interface SocketEvents {
   readonly onOpen: () => void;
   readonly onFrame: (data: unknown) => void;
@@ -71,6 +83,8 @@ export interface FeedOptions {
   readonly silence?: number;
   // A host can shorten the wait based on the view it holds when a retry is scheduled.
   readonly reconnectDelayLimit?: () => number;
+  // Spreads the waits (see spread); without it they are exact.
+  readonly random?: () => number;
 }
 
 export class Feed {
@@ -198,7 +212,8 @@ export class Feed {
     this.attempt++;
     this.clearWatchdog();
     this.options.onStatus('waiting');
-    const delay = Math.min(this.delay, this.options.reconnectDelayLimit?.() ?? maxDelay);
+    const wait = Math.min(this.delay, this.options.reconnectDelayLimit?.() ?? maxDelay);
+    const delay = this.options.random === undefined ? wait : spread(wait, this.options.random);
     this.delay = Math.min(this.delay * 2, maxDelay);
     this.timer = this.options.clock.setTimeout(() => {
       this.timer = null;

@@ -934,6 +934,8 @@ describe('sign-in', () => {
     window.sessionStorage.setItem('conch.web.token', 'conch_stored_operator');
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('failed'))));
     render(<App origin={origin} />);
+    // The page tries by itself (issue #3810); the form is the person's choice.
+    fireEvent.click(await screen.findByRole('button', { name: 'Use another sign-in' }));
     await screen.findByText('Cannot reach the server');
     let revoked: string | null = null;
     serve({

@@ -1671,7 +1671,7 @@ describe('drafts', () => {
     };
     window.sessionStorage.setItem('conch.web.token', secret);
     render(<App origin={origin} />);
-    await screen.findByText('Cannot reach the server');
+    await screen.findByText('Cannot reach the server. Trying again…');
     expect(JSON.parse(window.sessionStorage.getItem('conch.web.drafts') ?? '{}')).toMatchObject({ drafts: { '7': 'kept offline' } });
     cleanup();
     server.whoami = () => json(member);
@@ -1851,7 +1851,10 @@ describe('reconnecting', () => {
     expect(screen.getByRole('button', { name: 'general' })).toBeDefined();
   });
 
-  it('makes one further attempt, not many, when whoami fails after a 1008', async () => {
+  it('makes one further attempt, not many, when whoami fails after a 1008', async ({ onTestFinished }) => {
+    // The longest wait of the spread ones (issue #3810): 1 s, then 2 s.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+    onTestFinished(() => { random.mockRestore(); });
     const socket = await openChat();
     await connect(socket);
     server.whoami = () => json({}, 500);

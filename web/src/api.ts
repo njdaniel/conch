@@ -900,19 +900,31 @@ export interface Restored {
 // operators_as_members: the shape alone is not enough, because a script's
 // credential with an expiry has it too (issue #3161). A /healthz that cannot
 // be reached, or that lacks the field, leaves the warning.
-export async function restore(): Promise<ApiResult<Restored>> {
+//
+// signal ends a check the page no longer waits for (issue #3810: it asked
+// again, or shows the sign-in form): a late answer then changes nothing, and
+// the credential stays one that could not be checked, which signing in does
+// not overwrite.
+export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>> {
   pending = null;
   pin(null);
-  unchecked = null;
   let held = platform.credentials.read();
+  unchecked = held;
   if (held === null) return { ok: false, failure: 'unauthorized' };
-  const result = await get(call('whoami'), held.token, whoAmIResponseV1);
+  // The status tells a server that failed from an answer that makes no sense.
+  const result = await get(call('whoami'), held.token, whoAmIResponseV1, true, signal);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
   if (!result.ok) {
-    if (result.failure === 'unauthorized') platform.credentials.drop(held);
-    else unchecked = held;
+    if (result.failure === 'unauthorized') {
+      platform.credentials.drop(held);
+      unchecked = null;
+    }
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value))) {
+  const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  unchecked = null;
+  if (warn) {
     platform.credentials.drop(held);
     // A member made an operator keeps the sign-in, and its registration: but
     // it is no longer a lasting one, which is the only kind push is offered.
