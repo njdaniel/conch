@@ -107,6 +107,16 @@ Without agents or extra operators, you can skip the notes on them.
 - **Known issues.** A call open in a browser tab, Conch's own web page included, a call app that Conch doesn't recognise, or call sound passed on by another audio program can go out with a share. In a Conch call, people may then hear themselves ([#1999](https://github.com/njdaniel/conch/issues/1999)). Now that a share carries all apps by default, this can happen without choosing anything; narrow the share to one app to avoid it. Conch can lose its connection to PipeWire although PipeWire is still running, and your microphone then drops out for a second or two ([#3419](https://github.com/njdaniel/conch/issues/3419)). A share whose picture freezes later on may still show no warning ([#3451](https://github.com/njdaniel/conch/issues/3451)).
 - **Verify the download.** Run `sha256sum -c --ignore-missing checksums.txt` and look for `conch-desktop_0.1.0.alpha.34_amd64.deb: OK`. Then verify the attestation for `v0.1.0-alpha.34` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
 
+### Known issues
+- **Private calls** (#3821, #3822, #3823, #3824). A call can be silent for you if you muted somebody or turned them down in a voice channel before; reload the page. If your microphone is unplugged, the call doesn't say so. If the other side loses the network, "Call in progress" can stay for about 40 seconds. Calls play on the system's default speakers, not on the ones you chose for voice.
+- **After the server's LiveKit restarts, the browser can show you in voice while nobody hears you.** Reload the page and join again.
+- **In the desktop app, you still hear somebody you blocked in a voice channel** (#3576). In the browser you don't.
+- **In the desktop app, Full screen on a shared screen does nothing** (#3661).
+- **Firefox can join a call and hear nothing** (#3501), on a computer with several network addresses, such as with a VPN. This is a fault in LiveKit 1.14, and we haven't seen it with Conch. Joining again can help. The upgrade to 1.14.1 is still right: it closes security holes.
+- **Posting gets slow, and can fail, with about 200 people connected at once** (#3801).
+- **A channel that was just added or renamed can be missing from your list, or keep its old name, until you reload** (#3734). It happens when the change comes while the page is changing channel.
+- **An older Android app shows operators and channel managers as "Unknown person" in a voice room** (#3798). Update the app.
+
 ## [0.1.0-alpha.33.3] - 2026-12-25
 
 A hotfix on top of alpha.33: channel names typed with a space at the end (as phone keyboards add) were refused. Upgrade the server and the desktop app together: a release desktop build signs in only to the server version it was built with, so an alpha.33 desktop app refuses an alpha.33.3 server until it is upgraded to the alpha.33.3 build. The browser app comes with the server.
