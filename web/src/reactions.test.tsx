@@ -171,7 +171,7 @@ describe('reaction controls', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'red heart' } });
     await screen.findByRole('button', { name: 'red heart' });
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' });
-    expect(api.writeReaction).toHaveBeenCalledWith('general', 4, '❤️', true);
+    expect(api.writeReaction).toHaveBeenCalledWith({ name: 'general', id: 2 }, 4, '❤️', true);
   });
   it('keeps the picker opener focused while saving, and blocks another picker', async () => {
     let finish!: (result: api.ApiResult<ReactionSummaryV1>) => void;
@@ -219,7 +219,7 @@ describe('reaction controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next reactors' }));
     await screen.findByText('Ada');
     expect(screen.queryByText('Guest: Visitor · abcd')).toBeNull();
-    expect(api.listReactors).toHaveBeenLastCalledWith('general', 4, '👍', 22, 50);
+    expect(api.listReactors).toHaveBeenLastCalledWith({ name: 'general', id: 2 }, 4, '👍', 22, 50);
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Who reacted with thumbs up' }));
   });
@@ -277,7 +277,7 @@ it('only offers moderation to a server-authorized manager and requires confirmat
   expect(api.moderateReaction).not.toHaveBeenCalled();
   expect(screen.getByText(/the person may react again/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
-  await waitFor(() => { expect(api.moderateReaction).toHaveBeenCalledWith('general', 4, 7, undefined); });
+  await waitFor(() => { expect(api.moderateReaction).toHaveBeenCalledWith({ name: 'general', id: 2 }, 4, 7, undefined); });
   await waitFor(() => { expect(screen.queryByRole('button', { name: /thumbs up:/ })).toBeNull(); });
 });
 

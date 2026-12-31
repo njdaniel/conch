@@ -43,7 +43,7 @@ it('captures only explicitly, ignores repeat and text, translates Mouse 5, and s
   await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ windowsCode: 'Mouse5', generation: 7 }); });
   expect(JSON.stringify(f.saveTalkBinding.mock.calls)).not.toContain('private text');
   expect(await screen.findByText(/Saved: hold Mouse 5/)).toBeTruthy();
-  expect(f.saved).toHaveBeenCalledWith('Mouse 5', true);
+  expect(f.saved).toHaveBeenCalledWith('Mouse 5');
 });
 it('cancels on blur, Escape, and a session change', () => {
   const f = setup();

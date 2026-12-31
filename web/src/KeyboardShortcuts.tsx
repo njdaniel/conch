@@ -11,6 +11,7 @@
 import { useId, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Glyph } from './Icons';
+import { yourTalkKey } from './voice/native/words';
 
 // One key and its modifiers. primary is Ctrl, or ⌘ on macOS: either one is
 // taken on every platform, as Ctrl+K always was.
@@ -93,7 +94,8 @@ export function shortcutLabel({ key, primary, alt, shift }: Shortcut, mac: boole
 
 export function KeyboardShortcuts({ formatting, talkKey, desktop = false, onClose }: {
   readonly formatting: readonly ShortcutRow[];
-  // The talk key's name ("` (backtick)", "Mouse 4"), or undefined: not set.
+  // The talk key's name ("` (backtick)", "Mouse 4"), yourTalkKey
+  // where only its name is unknown, or undefined: not set.
   readonly talkKey: string | undefined;
   // The desktop app's server rail is drawn: its keys are listed.
   readonly desktop?: boolean;
@@ -155,7 +157,7 @@ export function KeyboardShortcuts({ formatting, talkKey, desktop = false, onClos
           {group('Messages', named(Object.values(messageShortcuts)))}
           <section aria-labelledby={`${heading}-Voice`}>
             <h3 id={`${heading}-Voice`}>Voice</h3>
-            <dl><div><dt>Hold to talk</dt><dd>{talkKey === undefined ? 'not set' : <kbd>{talkKey}</kbd>}</dd></div></dl>
+            <dl><div><dt>Hold to talk</dt><dd>{talkKey === undefined ? 'not set' : talkKey === yourTalkKey ? talkKey : <kbd>{talkKey}</kbd>}</dd></div></dl>
           </section>
           {group('Formatting', named(formatting))}
         </div>

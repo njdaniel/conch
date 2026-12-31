@@ -16,7 +16,7 @@ import { snapshotVoiceKeys } from '../../main/profiles/files.ts';
 import { trayModel } from '../../main/tray.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
 import { PrivateCalls } from '../../main/voice/private-calls.ts';
-import { Supervisor, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
+import { Supervisor, type CallQualityResult, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
 import { CEILING_ARGS, DESKTOP_MISSED_RELEASE_SECS, ECHO_ARGS, HELPER_ARGS, MUTE_OWNER_ARGS, SHARE_AUDIO_ARGS, VoiceService, type VoiceIdentity, type VoiceSupervisor } from '../../main/voice/service.ts';
 import type { BridgeReply, NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { VOICE_EVENTS } from '../../shared/bridge-names.ts';
@@ -80,6 +80,11 @@ class FakeSupervisor implements VoiceSupervisor {
   setTalkMode(mode: VoiceControlTalkMode): Promise<CommandResult> {
     this.calls.push(`talk:${mode}`);
     return Promise.resolve(this.ack);
+  }
+  quality: Promise<CallQualityResult> = Promise.resolve({ ok: true, people: [] });
+  callQuality(): Promise<CallQualityResult> {
+    this.calls.push('quality');
+    return this.quality;
   }
   setVolumes(volumes: ReadonlyMap<number, number>): void {
     this.calls.push(`volumes:${JSON.stringify([...volumes])}`);
@@ -795,6 +800,35 @@ describe('retry', () => {
     await join();
     await svc.retry();
     expect(fake.starts.length).toBe(1);
+  });
+});
+
+describe('the call quality (issue #2826)', () => {
+  const answer: CallQualityResult = { ok: true, people: [{ principal: 2, lossPercent: 1.2, jitterMs: 3, rttMs: 20 }] };
+
+  it('is asked once for each time the page asks, and by nothing else', async () => {
+    vi.useFakeTimers();
+    await join();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.calls).not.toContain('quality');
+    fake.quality = Promise.resolve(answer);
+    expect(await svc.callQuality()).toEqual(answer);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.calls.filter((c) => c === 'quality')).toHaveLength(1);
+    expect(logs.join('\n')).not.toMatch(/quality/);
+  });
+
+  it.each([
+    ['the person left', () => svc.leave()],
+    ['the server was switched or signed out of', () => svc.teardown()],
+  ] as const)('is nobody\'s once %s', async (_what, go) => {
+    await join();
+    let release: (r: CallQualityResult) => void = () => undefined;
+    fake.quality = new Promise((resolve) => { release = resolve; });
+    const asked = svc.callQuality();
+    await go();
+    release(answer);
+    expect(await asked).toEqual({ ok: false, error: 'not-running' });
   });
 });
 

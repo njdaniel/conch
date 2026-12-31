@@ -97,6 +97,9 @@ const minBodyCells = 8
 // kept; control characters are removed as for one line.
 func (m Model) messageBlock(channel string, message schema.MessageV2, width int) []string {
 	inner := width - 2
+	if m.collapsed(message) {
+		return []string{statusStyle.Render(fitCells(blockedRow, inner))}
+	}
 	h := m.head(channel, message, width)
 	paras := blockParagraphs(message.Body)
 	if h.fits && len(paras) == 1 && cellWidth(paras[0]) <= inner-h.cells && paras[0] == escapeBadge(sanitize(message.Body)) {

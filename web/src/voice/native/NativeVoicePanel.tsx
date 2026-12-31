@@ -113,7 +113,6 @@ function hasSession(view: NativeVoiceView): boolean {
 
 export function NativeVoicePanel({
   source,
-  binding,
   signedIn,
   channel,
   viewer,
@@ -125,13 +124,10 @@ export function NativeVoicePanel({
   volumesKept = 'server',
   onUnauthorized,
   onOpen,
-  onBound,
   companion = null,
   soundRoute = false,
 }: {
   readonly source: NativeVoice;
-  // The talk key as the person knows it, when known.
-  readonly binding?: string;
   readonly signedIn: boolean;
   readonly channel: string | null;
   readonly viewer: number;
@@ -145,8 +141,6 @@ export function NativeVoicePanel({
   readonly volumesKept?: VolumesKept;
   readonly onUnauthorized: () => void;
   readonly onOpen: (name: string) => void;
-  // The talk key's name once the setup saved it.
-  readonly onBound?: (label: string) => void;
   // The screen companion (#1581), or none where the bridge has none: then the
   // strip offers no share and no watch.
   readonly companion?: Companion | null;
@@ -154,13 +148,7 @@ export function NativeVoicePanel({
   // Linux yet, so the silent-share notes are said.
   readonly soundRoute?: boolean;
 }) {
-  // A config save is for the next helper. Persist its readable label
-  // through onBound, while this generation continues to show its old key.
-  const [previousBinding, setPreviousBinding] = useState<{ readonly generation: number; readonly label: string | undefined } | null>(null);
-  const { view, words, actions } = useNativeVoice(source, previousBinding === null ? binding : previousBinding.label);
-  useEffect(() => {
-    if (previousBinding !== null && previousBinding.generation !== view.generation) setPreviousBinding(null);
-  }, [previousBinding, view.generation]);
+  const { view, words, actions } = useNativeVoice(source);
   // The share's sound (issue #1854): main's view of it and the two moments the
   // page owes it; undefined unless main's switch is on.
   const sound = useShareSound(source, companion, view);
@@ -541,7 +529,6 @@ export function NativeVoicePanel({
             view={view}
             open={options && !hideOptions}
             panel={panel}
-            binding={binding}
             lockMuted={view.mutedByLock === true && muted}
             idle={idle}
             volumes={onVolume === null || onMute === null ? null : (
@@ -560,6 +547,11 @@ export function NativeVoicePanel({
                 key={joined}
                 desktop
                 client={companionClient}
+                shown={optionsShown}
+                helper={{ source, generation: view.generation }}
+                participants={roster
+                  .filter(({ principal }) => principal !== viewer)
+                  .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer) }))}
                 sharing={companion?.state.share.kind === 'sharing'}
                 watched={streams
                   .filter(({ principal }) => principal !== viewer && companion?.state.watched.has(principal))
@@ -602,14 +594,8 @@ export function NativeVoicePanel({
             openRequest={setupRequest}
             source={source}
             joined={session}
-            onSaved={(label, nextJoinOnly) => {
+            onSaved={(label) => {
               const currentView = source.snapshot();
-              if (setup.binding === 'talk') {
-                if (nextJoinOnly === true && hasSession(currentView)) {
-                  setPreviousBinding((old) => old?.generation === currentView.generation ? old : { generation: currentView.generation, label: binding });
-                }
-                onBound?.(label);
-              }
               setNote(currentView.keyBindings?.pending.includes(setup.binding) === true
                 ? null : savedBindingWords(setup.binding, label, hasSession(currentView)));
               // An earlier setup can finish after another binding was opened.

@@ -10,7 +10,8 @@ import { Diagnostics } from '../src/logic/diagnostics';
 import { advance, canRetry, dmWords, failureOf, matching, merge, mergeRow, mergeRows, openLine, ordered, peerName, pendingLine, peopleOf, settle as settleSends, whenOf, type DmFailure, type Pending } from '../src/logic/dm';
 import type { DMConversationV1, DMMessageV1 } from '../src/logic/schema/generated';
 import { blocksEvery, pollEvery, retryAfter, type Conversation } from '../src/app/dm/session';
-import { DmServer, me, rest, signedIn, type Setup } from './dmServer';
+import { firstDelay } from '../src/logic/personStream';
+import { DmServer, held, me, rest, signedIn, type Setup } from './dmServer';
 import { FakeClock, settle } from './fakes';
 
 const grace = 5;
@@ -538,7 +539,7 @@ test("a blocked person's conversation is not in the inbox, and its composer is c
   assert.deepEqual([c.state.closed, c.state.canWrite, c.send('x')], ['blocked', false, false]);
 });
 
-test('a block made in the browser applies while a direct message screen is up, and only then is it asked for', async () => {
+test('a server without the block signal: a block made in the browser applies within a minute while a direct message screen is up, and only then is it asked for', async () => {
   const { conversation, server, dms, clock } = await withGrace(1);
   const reads = (): number => server.of('GET /v1/blocks');
   const before = reads();
@@ -574,9 +575,60 @@ test('a block made in the browser applies while a direct message screen is up, a
 test('a server that sends the block signal on the stream is heard at once', async () => {
   const { server, dms } = await withGrace(1);
   server.blocked.add(grace);
+  const before = server.of('GET /v1/blocks');
   server.push({ schema: 'conch.blocks_changed.v1' });
   await rest();
-  assert.equal(dms.state.conversations.length, 0);
+  assert.deepEqual([dms.state.conversations.length, server.of('GET /v1/blocks') - before], [0, 1]);
+});
+
+test('block signals that come during a read lead to one more read after it, not one each', async () => {
+  const { server } = await withGrace(1);
+  const before = server.of('GET /v1/blocks');
+  const give = held(server, 'GET /v1/blocks');
+  for (let i = 0; i < 4; i++) server.push({ schema: 'conch.blocks_changed.v1' });
+  await rest();
+  assert.equal(server.of('GET /v1/blocks') - before, 1);
+  server.instead.clear();
+  give({ status: 200, body: { blocks: [], limit: 1000 } });
+  await rest();
+  assert.equal(server.of('GET /v1/blocks') - before, 2);
+});
+
+test('who is blocked comes from the list alone, whatever a block signal carries', async () => {
+  const { server, dms } = await withGrace(1);
+  server.push({ schema: 'conch.blocks_changed.v1', principal_id: grace, blocks: [{ principal_id: grace }] });
+  await rest();
+  assert.deepEqual([dms.state.conversations.length, dms.blocks.state.list], [1, []]);
+});
+
+test('the block list is read when the stream opens, since a change before that is not sent again', async () => {
+  const { server, dms, clock } = await withGrace(1);
+  server.socket.events.onClose(1006, '');
+  server.blocked.add(grace);
+  await rest();
+  assert.equal(dms.state.conversations.length, 1);
+  clock.advance(firstDelay);
+  await rest();
+  const before = server.of('GET /v1/blocks');
+  server.socket.events.onOpen();
+  await rest();
+  assert.deepEqual([dms.state.conversations.length, server.of('GET /v1/blocks') - before], [0, 1]);
+});
+
+test('with a direct message screen up the block list is read once a minute, not more often', async () => {
+  const { server, dms, clock } = await withGrace(1);
+  dms.screenShown();
+  await rest();
+  const before = server.of('GET /v1/blocks');
+  for (let s = 0; s < 55; s += 5) {
+    clock.advance(5_000);
+    server.push({ schema: 'conch.heartbeat.v1' });
+    await rest();
+  }
+  assert.equal(server.of('GET /v1/blocks') - before, 0);
+  clock.advance(5_000);
+  await rest();
+  assert.equal(server.of('GET /v1/blocks') - before, 1);
 });
 
 // ---- people

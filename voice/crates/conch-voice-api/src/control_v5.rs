@@ -19,7 +19,9 @@ use crate::control_v3::{
     VOICE_CONTROL_SCHEMA_V3, VoiceControlCommandV3, VoiceControlShareAudio, VoiceControlStateV3,
     VoiceShareAudioScope,
 };
-use crate::control_v4::{CommandV4, StartV4, VOICE_CONTROL_SCHEMA_V4, parse_command_v4};
+use crate::control_v4::{
+    CallQualityV4, CommandV4, StartV4, VOICE_CONTROL_SCHEMA_V4, call_quality_line, parse_command_v4,
+};
 use crate::{Error, to_line};
 
 /// The schema carried by every v5 line except the hello.
@@ -98,6 +100,11 @@ pub enum CommandV5 {
     Start(StartV4),
     /// A `set_share_audio`.
     SetShareAudio(SetShareAudioV5),
+    /// `get_call_quality`, as v4 reads it.
+    GetCallQuality {
+        /// The command's id.
+        id: i64,
+    },
     /// Any other command, whose fields and rules are v3's (as v4 carries them).
     Carried(VoiceControlCommandV3),
 }
@@ -135,6 +142,7 @@ pub fn parse_command_v5(line: &[u8]) -> Result<CommandV5, VoiceControlRefusal> {
     let carried = serde_json::to_vec(&fields).map_err(|_| invalid)?;
     let command = match parse_command_v4(&carried)? {
         CommandV4::Start(start) => CommandV5::Start(start),
+        CommandV4::GetCallQuality { id } => CommandV5::GetCallQuality { id },
         CommandV4::Carried(VoiceControlCommandV3::SetShareAudio(c)) => {
             // Read only once the kind is known to be set_share_audio, as Go's reader does:
             // any other command, or an unknown kind, never looks at them.
@@ -184,6 +192,15 @@ pub fn carried_event_v5(event: &impl VoiceControlMessage) -> Result<String, Erro
         &format!("\"schema\":\"{VOICE_CONTROL_SCHEMA_V5}\""),
         1,
     ))
+}
+
+/// Writes a v5 `call_quality` event: v4's under v5's name.
+///
+/// # Errors
+///
+/// The v4 writer's error.
+pub fn call_quality_line_v5(seq: i64, quality: &CallQualityV4) -> Result<String, Error> {
+    call_quality_line(VOICE_CONTROL_SCHEMA_V5, seq, quality)
 }
 
 /// What the share's sound is now, as a v5 state says it.

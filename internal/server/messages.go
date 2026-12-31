@@ -150,6 +150,11 @@ func (s *Server) storeAndBroadcastMessage(
 		return store.Message{}, false
 	}
 
+	if s.beforeMessageInsert != nil {
+		s.beforeMessageInsert()
+	}
+	// By the id checked above, never by the name again: a rename that commits
+	// here leaves the message in the channel its author meant (issue #3736).
 	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload, origin)
 	if s.writeAgentActRefusal(w, r, err, authorID, schema.CapabilityMessagesPost, channel.ID) {
 		// An agent that lost its sponsor, or was disabled, after the gate:
@@ -626,6 +631,9 @@ func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req s
 		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	if strings.TrimSpace(req.Body) == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "body must not be empty")
 		return
@@ -782,7 +790,10 @@ func (s *Server) postReply(w http.ResponseWriter, r *http.Request, req schema.Po
 	}
 	root, err := s.store.ReplyRootMessage(ctx, channel.ID, readerFor(r, apiV2), req.ThreadRootID)
 	if errors.Is(err, store.ErrThreadNotFound) {
-		writeThreadNotFound(w)
+		// A root of the channel the caller meant is not in this one.
+		if channelIDMatches(w, r, channel.ID) {
+			writeThreadNotFound(w)
+		}
 		return
 	}
 	if err != nil {
@@ -817,6 +828,9 @@ func (s *Server) postReply(w http.ResponseWriter, r *http.Request, req schema.Po
 			writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
 			return
 		}
+	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
 	}
 
 	if req.Payload != nil && req.Payload.Schema == schema.FileAttachmentV1Name {
@@ -900,6 +914,9 @@ func scopedPostStatus(code string) int {
 // unknown-channel and non-member answers, but the agent's manifest is decided
 // by authorizeScopedPost, because posting to a net or a whisper needs its own
 // grant and the channel permission "post" (channel-wide) grants none of them.
+//
+// So an agent's channel_id (issue #3736) is not compared here either: the
+// caller compares it once the manifest has decided, whose refusal is audited.
 func (s *Server) channelForScopedPost(w http.ResponseWriter, r *http.Request) (store.Channel, bool) {
 	ctx := r.Context()
 	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
@@ -921,6 +938,9 @@ func (s *Server) channelForScopedPost(w http.ResponseWriter, r *http.Request) (s
 	if !member {
 		s.auditAgentNonMember(r, schema.CapabilityMessagesPost, channel.ID)
 		writeChannelNotFound(w)
+		return store.Channel{}, false
+	}
+	if caller, _ := callerFrom(ctx); caller.Kind != store.PrincipalAgent && !channelIDMatches(w, r, channel.ID) {
 		return store.Channel{}, false
 	}
 	return channel, true

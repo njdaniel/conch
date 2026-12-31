@@ -56,6 +56,10 @@ func (s *Server) callerIsMember(r *http.Request, channelID int64) (bool, error) 
 // and permission say what the request does, and a member agent whose manifest
 // does not allow it gets 403. Membership is checked first, so a non-member
 // agent still learns nothing.
+//
+// The caller's own id for the channel (channel_id, issue #3736) is compared
+// last, for the same reason: someone who may not see the channel that holds
+// the name now gets the 404 above, never the mismatch.
 func (s *Server) channelForCaller(w http.ResponseWriter, r *http.Request, name string, capability schema.Capability, permission schema.ChannelPermission) (store.Channel, bool) {
 	ctx := r.Context()
 	channel, err := s.store.ChannelByName(ctx, name)
@@ -80,6 +84,9 @@ func (s *Server) channelForCaller(w http.ResponseWriter, r *http.Request, name s
 		return store.Channel{}, false
 	}
 	if !s.agentCallerAllowed(w, r, capability, channel.ID, permission) {
+		return store.Channel{}, false
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return store.Channel{}, false
 	}
 	return channel, true
@@ -134,6 +141,9 @@ func (s *Server) channelMembersGate(w http.ResponseWriter, r *http.Request) (cha
 	// The admin door's dispatch is judged by manage_channels above, not by
 	// the agent's channel grants (ai-administrators §3.3, list_channel_members).
 	if _, dispatched := dispatchedHere(r); !dispatched && !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
+		return channel, false, false
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return channel, false, false
 	}
 	return channel, seesAll, true
@@ -341,6 +351,9 @@ func (s *Server) handlePutChannelMember(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	now := s.now()
 	if manager {
 		if err := s.store.CheckMemberAddLimit(ctx, caller.ID, renameAttemptsPerDay, now); err != nil {
@@ -451,6 +464,22 @@ func (s *Server) handleAgentAddOwnedChannelMember(w http.ResponseWriter, r *http
 		s.writeMemberAddLimitError(w, r, err, now)
 		return
 	}
+	// The caller's own id for the channel (issue #3736) is compared only where
+	// the agent is in a channel it made: any other gets the store's refusal
+	// below, which says no more of the channel than it did.
+	in, err := s.store.IsChannelMember(ctx, channel.ID, caller.ID)
+	owns := false
+	if err == nil && in {
+		owns, err = s.store.AgentOwnsChannel(ctx, channel.ID, caller.ID)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "members: check the agent's own channel failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	if owns && !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	added, err := s.store.AddAgentToOwnedChannel(ctx, channel.ID, caller.ID, principalID, now)
 	if s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, capability, channel.ID) {
 		return
@@ -508,6 +537,9 @@ func (s *Server) handleAddChannelMemberByName(w http.ResponseWriter, r *http.Req
 	caller, authed := callerFrom(ctx)
 	manager, refused, ok := s.memberWriteAsManager(w, r, caller, authed)
 	if !ok {
+		return
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	now := s.now()
@@ -586,6 +618,9 @@ func (s *Server) handleDeleteChannelMember(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		logStoreErr(ctx, "members: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	var callerID int64

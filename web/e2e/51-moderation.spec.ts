@@ -197,7 +197,7 @@ test('LiveKit: a manager confirms a voice-only removal with retry, a member cann
     await occupantRow(rows(mgr), target.name).click();
     const kick = menuOf(mgr).getByRole('button', { name: 'Remove from voice', exact: true });
     const failure: ErrorV0 = { code: 'voice_unavailable', message: 'voice is temporarily unavailable; retry' };
-    await mgr.route(`**/v1/channels/${vw.channel}/voice/participants/${String(target.id)}`, async (route) => {
+    await mgr.route(`**/v1/channels/${vw.channel}/voice/participants/${String(target.id)}*`, async (route) => {
       expect(route.request().method()).toBe('DELETE');
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify(failure) });
     }, { times: 1 });

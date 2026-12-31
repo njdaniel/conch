@@ -258,15 +258,15 @@ import {
   type UpdateProblemReportRequestV1,
 } from './schema/report';
 import { fromServer, type Validator } from './schema/validate';
-import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
+import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId, type Params } from './platform/operations';
 import { previewResponseV1, type PreviewResponseV1 } from './schema/preview';
 import { platform } from './platform';
 import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './platform/types';
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
+import { channelNotFound, type ChannelTarget } from './channelTarget';
 import { forget as forgetDiagnostics, record } from './diagnostics';
 import { visitOf } from './guestName';
 import { memberSession, operatorSession } from './state/auth';
-import { keyboardKeys, mouseKeys } from './platform/desktop/evdev';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
 // Why a call failed. unauthorized is a 401: the server does not accept the
@@ -2419,8 +2419,8 @@ export async function joinChannel(name: string, confirmOperatorStanding = false)
 
 // leaveChannel leaves a channel (POST /v1/channels/{channel}/leave). The last
 // member of a private channel is refused with channel_last_member.
-export async function leaveChannel(name: string): Promise<InviteResult<null>> {
-  return readDone(await authedPost(call('leaveChannel', { channel: name })));
+export async function leaveChannel(channel: ChannelTarget): Promise<InviteResult<null>> {
+  return readDone(await authedPost(channelCall('leaveChannel', channel)));
 }
 
 const directoryLimit = 100;
@@ -2577,10 +2577,22 @@ export async function channelSettings(id: number, request: ChannelSettingsReques
   return readSent(await authedSend(call('channelSettings', { id }), request), channelSettingsResponseV1);
 }
 
-// How every channel-addressed route answers a name that is not a channel of
-// the caller's: unknown, not theirs, or renamed since the page read the list
-// (issue #728). The page then reads the list again to tell which.
-export const channelNotFound = 'channel_not_found';
+// Its place and the page's words are in channelTarget.ts.
+export { channelNotFound };
+
+const nameIn = (channel: ChannelTarget) => (typeof channel === 'string' ? channel : channel.name);
+
+// withId adds the id of the channel meant to a query, when the caller gave it.
+function withId(channel: ChannelTarget, query?: string): string | undefined {
+  if (typeof channel === 'string') return query;
+  const id = queryOf({ channel_id: String(channel.id) });
+  return query === undefined ? id : `${query}&${id}`;
+}
+
+// channelCall is call for an operation on a channel.
+function channelCall(id: OperationId, channel: ChannelTarget, params: Params = {}, query?: string): Call {
+  return call(id, { channel: nameIn(channel), ...params }, withId(channel, query));
+}
 
 // A channel name goes in the path as one segment.
 
@@ -2591,24 +2603,24 @@ const maxHistoryPages = 100;
 
 // Batches are bounded here as well as on the server; callers never issue one
 // request per message. An omitted id is handled by the reaction reducer.
-export function readReactions(channel: string, ids: readonly number[]): Promise<ApiResult<ReactionSummariesResponseV1>> {
+export function readReactions(channel: ChannelTarget, ids: readonly number[]): Promise<ApiResult<ReactionSummariesResponseV1>> {
   if (ids.length === 0 || ids.length > MAX_REACTION_BATCH_MESSAGES || new Set(ids).size !== ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
     return Promise.resolve({ ok: false, failure: 'invalid', code: 'invalid_request' });
   }
-  return authed(call('readReactions', { channel }, queryOf({ messages: ids.join(',') })), reactionSummariesResponseV1);
+  return authed(channelCall('readReactions', channel, {}, queryOf({ messages: ids.join(',') })), reactionSummariesResponseV1);
 }
 
-export function listReactors(channel: string, id: number, emoji: string, after = 0, limit = DEFAULT_REACTOR_LIMIT): Promise<ApiResult<ListReactorsResponseV1>> {
-  return authed(call('listReactors', { channel, id, emoji }, queryOf({ after: String(after), limit: String(limit) })), listReactorsResponseV1);
+export function listReactors(channel: ChannelTarget, id: number, emoji: string, after = 0, limit = DEFAULT_REACTOR_LIMIT): Promise<ApiResult<ListReactorsResponseV1>> {
+  return authed(channelCall('listReactors', channel, { id, emoji }, queryOf({ after: String(after), limit: String(limit) })), listReactorsResponseV1);
 }
 
 // Retrying this request repeats an explicit intention, never a toggle.
-export async function writeReaction(channel: string, id: number, emoji: string, set: boolean): Promise<ApiResult<ReactionSummaryV1>> {
-  return reactionWrite(call(set ? 'setReaction' : 'removeReaction', { channel, id, emoji }));
+export async function writeReaction(channel: ChannelTarget, id: number, emoji: string, set: boolean): Promise<ApiResult<ReactionSummaryV1>> {
+  return reactionWrite(channelCall(set ? 'setReaction' : 'removeReaction', channel, { id, emoji }));
 }
 
-export function moderateReaction(channel: string, id: number, principal: number, emoji?: string): Promise<ApiResult<ReactionSummaryV1>> {
-  return reactionWrite(emoji === undefined ? call('removeReactor', { channel, id, principal }) : call('moderateReaction', { channel, id, principal, emoji }));
+export function moderateReaction(channel: ChannelTarget, id: number, principal: number, emoji?: string): Promise<ApiResult<ReactionSummaryV1>> {
+  return reactionWrite(emoji === undefined ? channelCall('removeReactor', channel, { id, principal }) : channelCall('moderateReaction', channel, { id, principal, emoji }));
 }
 
 async function reactionWrite(request: Call): Promise<ApiResult<ReactionSummaryV1>> {
@@ -2636,27 +2648,27 @@ async function reactionWrite(request: Call): Promise<ApiResult<ReactionSummaryV1
 // `before` the page just below that id. The server answers newest first
 // (`order=desc`; #334) and this hands it back in id order, so opening a channel
 // is one request however long its history is.
-export async function loadMessages(channel: string, before?: number): Promise<ApiResult<MessageV2[]>> {
+export async function loadMessages(channel: ChannelTarget, before?: number): Promise<ApiResult<MessageV2[]>> {
   const cursor = before === undefined ? '' : `&before=${String(before)}`;
-  const request = call('listMessages', { channel }, `order=desc&limit=${String(historyLimit)}${cursor}`);
+  const request = channelCall('listMessages', channel, {}, `order=desc&limit=${String(historyLimit)}${cursor}`);
   const result = await authed(request, listMessagesResponseV2);
   if (!result.ok) return result;
   return { ok: true, value: [...result.value.messages].reverse() };
 }
 
-export async function loadMessagesAfter(channel: string, after: number): Promise<ApiResult<MessageV2[]>> {
-  const result = await authed(call('listMessages', { channel }, queryOf({ order: 'asc', limit: String(historyLimit), after: String(after) })), listMessagesResponseV2);
+export async function loadMessagesAfter(channel: ChannelTarget, after: number): Promise<ApiResult<MessageV2[]>> {
+  const result = await authed(channelCall('listMessages', channel, {}, queryOf({ order: 'asc', limit: String(historyLimit), after: String(after) })), listMessagesResponseV2);
   return result.ok ? { ok: true, value: result.value.messages } : result;
 }
 
-export async function loadThread(channel: string, root: number, after = 0): Promise<ApiResult<ListMessagesResponseV2>> {
-  return authed(call('listMessages', { channel }, queryOf({ thread: String(root), after: String(after), limit: String(historyLimit) })), listMessagesResponseV2);
+export async function loadThread(channel: ChannelTarget, root: number, after = 0): Promise<ApiResult<ListMessagesResponseV2>> {
+  return authed(channelCall('listMessages', channel, {}, queryOf({ thread: String(root), after: String(after), limit: String(historyLimit) })), listMessagesResponseV2);
 }
 
-export async function searchMessages(channel: string, words: string, before?: number): Promise<ApiResult<SearchMessagesResponseV2>> {
+export async function searchMessages(channel: ChannelTarget, words: string, before?: number): Promise<ApiResult<SearchMessagesResponseV2>> {
   const query = new URLSearchParams({ q: words, limit: String(historyLimit) });
   if (before !== undefined) query.set('before', String(before));
-  return authed(call('searchMessages', { channel }, query.toString()), searchMessagesResponseV2);
+  return authed(channelCall('searchMessages', channel, {}, query.toString()), searchMessagesResponseV2);
 }
 
 // What an edit of one's own message came to (issue #845,
@@ -2671,9 +2683,9 @@ export type EditResult =
 
 // editMessage replaces the text of one's own message. It is never repeated
 // here: Save again is the person's.
-export async function editMessage(channel: string, id: number, body: string): Promise<EditResult> {
+export async function editMessage(channel: ChannelTarget, id: number, body: string): Promise<EditResult> {
   const request: EditMessageRequestV1 = { body };
-  const reply = await authedSend(call('editMessage', { channel, id }), request);
+  const reply = await authedSend(channelCall('editMessage', channel, { id }), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
@@ -2701,8 +2713,8 @@ export async function editMessage(channel: string, id: number, body: string): Pr
 
 // messageRevisions reads one's own message's earlier versions, oldest first.
 // Only the author is answered; anyone else is message_not_found.
-export async function messageRevisions(channel: string, id: number): Promise<ApiResult<MessageRevisionV1[]>> {
-  const result = await authed(call('messageRevisions', { channel, id }), listMessageRevisionsResponseV1);
+export async function messageRevisions(channel: ChannelTarget, id: number): Promise<ApiResult<MessageRevisionV1[]>> {
+  const result = await authed(channelCall('messageRevisions', channel, { id }), listMessageRevisionsResponseV1);
   return result.ok ? { ok: true, value: result.value.revisions } : result;
 }
 
@@ -2715,11 +2727,11 @@ export type AscendingMessagesResult =
 // audience and attachment ids before deciding whether a retry is safe. An
 // incomplete result is partial evidence only: absence from value is not proof
 // that a retry is safe. The walk is complete only at a cursor-less final page.
-export async function loadMessagesAscending(channel: string, after = 0): Promise<AscendingMessagesResult> {
+export async function loadMessagesAscending(channel: ChannelTarget, after = 0): Promise<AscendingMessagesResult> {
   const all: MessageV2[] = [];
   let from = after;
   for (let page = 0; page < maxHistoryPages; page++) {
-    const request = call('listMessages', { channel }, queryOf({ order: 'asc', limit: String(historyLimit), after: String(from) }));
+    const request = channelCall('listMessages', channel, {}, queryOf({ order: 'asc', limit: String(historyLimit), after: String(from) }));
     const result = await authed(request, listMessagesResponseV2);
     if (!result.ok) return result;
     all.push(...result.value.messages);
@@ -2742,11 +2754,11 @@ export const maxNoticePages = 20;
 // loadChannelNotices reads a channel's notices (issue #3189), oldest first,
 // following next_after until the server has no more. A next_after that does
 // not move forward ends the read with what came.
-export async function loadChannelNotices(channel: string): Promise<ApiResult<ChannelNoticeV1[]>> {
+export async function loadChannelNotices(channel: ChannelTarget): Promise<ApiResult<ChannelNoticeV1[]>> {
   const all: ChannelNoticeV1[] = [];
   let after = 0;
   for (let page = 0; page < maxNoticePages; page++) {
-    const request = call('listChannelNotices', { channel }, queryOf({ after: String(after), limit: String(noticesLimit) }));
+    const request = channelCall('listChannelNotices', channel, {}, queryOf({ after: String(after), limit: String(noticesLimit) }));
     const result = await authed(request, listChannelNoticesResponseV1);
     if (!result.ok) return result;
     all.push(...result.value.notices);
@@ -2757,8 +2769,8 @@ export async function loadChannelNotices(channel: string): Promise<ApiResult<Cha
   return { ok: true, value: all };
 }
 
-export async function listMembers(channel: string): Promise<ApiResult<ChannelMemberV1[]>> {
-  const result = await authed(call('listMembers', { channel }), listChannelMembersResponseV1);
+export async function listMembers(channel: ChannelTarget): Promise<ApiResult<ChannelMemberV1[]>> {
+  const result = await authed(channelCall('listMembers', channel), listChannelMembersResponseV1);
   return result.ok ? { ok: true, value: result.value.members } : result;
 }
 
@@ -2773,12 +2785,12 @@ export const authorBatch = 100;
 // server named for an id that was asked: another id in an answer is dropped,
 // and a batch that did not answer names nobody (those ids read #<id>). A 401
 // is the whole call's failure, so the page signs out.
-export async function channelAuthors(channel: string, ids: readonly number[]): Promise<ApiResult<ChannelAuthorV1[]>> {
+export async function channelAuthors(channel: ChannelTarget, ids: readonly number[]): Promise<ApiResult<ChannelAuthorV1[]>> {
   const wanted = [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && id > 0);
   const named = new Map<number, ChannelAuthorV1>();
   for (let from = 0; from < wanted.length; from += authorBatch) {
     const batch = wanted.slice(from, from + authorBatch);
-    const result = await authed(call('channelAuthors', { channel }, queryOf({ ids: batch.join(',') })), channelAuthorsResponseV1);
+    const result = await authed(channelCall('channelAuthors', channel, {}, queryOf({ ids: batch.join(',') })), channelAuthorsResponseV1);
     if (!result.ok) {
       if (result.failure === 'unauthorized') return result;
       continue;
@@ -2795,9 +2807,9 @@ export async function channelAuthors(channel: string, ids: readonly number[]): P
 // repeats the call once the person has agreed (issue #3160).
 export const operatorJoinNeedsConfirmation = 'operator_join_needs_confirmation';
 
-export async function addChannelMember(channel: string, name: string, confirmOperatorStanding = false): Promise<InviteResult<ChannelMemberV1>> {
+export async function addChannelMember(channel: ChannelTarget, name: string, confirmOperatorStanding = false): Promise<InviteResult<ChannelMemberV1>> {
   const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { name, confirm_operator_standing: true } : { name };
-  return readSent(await authedPost(call('addMember', { channel }), request), channelMemberV1);
+  return readSent(await authedPost(channelCall('addMember', channel), request), channelMemberV1);
 }
 
 // What adding a person by id gave: added is a 201 (a new member), not added a
@@ -2818,16 +2830,16 @@ export async function addChannelMemberById(channel: string, id: number, canDecid
   return { ok: true, value: { added: reply.kind === 'reply' && reply.res.status === 201, member: result.value } };
 }
 
-export async function putChannelMember(channel: string, principal: number, request: PutChannelMemberRequestV1): Promise<InviteResult<null>> {
-  return readDone(await authedSend(call('putMember', { channel, principal }), request));
+export async function putChannelMember(channel: ChannelTarget, principal: number, request: PutChannelMemberRequestV1): Promise<InviteResult<null>> {
+  return readDone(await authedSend(channelCall('putMember', channel, { principal }), request));
 }
 
-export async function removeChannelMember(channel: string, principal: number): Promise<InviteResult<null>> {
-  return readDone(await authedSend(call('removeMember', { channel, principal })));
+export async function removeChannelMember(channel: ChannelTarget, principal: number): Promise<InviteResult<null>> {
+  return readDone(await authedSend(channelCall('removeMember', channel, { principal })));
 }
 
-export async function listNets(channel: string): Promise<ApiResult<NetV1[]>> {
-  const result = await authed(call('listNets', { channel }), listNetsResponseV1);
+export async function listNets(channel: ChannelTarget): Promise<ApiResult<NetV1[]>> {
+  const result = await authed(channelCall('listNets', channel), listNetsResponseV1);
   return result.ok ? { ok: true, value: result.value.nets } : result;
 }
 
@@ -2865,14 +2877,14 @@ const postRefusal = (res: Response) => requestRefusal(res, 'The server refused t
 // a net or a list of principals, with a payload (an attachment's file ids, say)
 // when it carries one. It is never repeated here: sending again is the
 // caller's, on a click.
-export async function postMessage(channel: string, body: string, audience?: Audience, payload?: Payload, threadRootId?: number): Promise<PostResult> {
+export async function postMessage(channel: ChannelTarget, body: string, audience?: Audience, payload?: Payload, threadRootId?: number): Promise<PostResult> {
   const request: PostMessageRequestV2 = {
     body,
     ...(audience === undefined ? {} : { audience }),
     ...(payload === undefined ? {} : { payload }),
     ...(threadRootId === undefined ? {} : { thread_root_id: threadRootId }),
   };
-  const reply = await authedPost(call('postMessage', { channel }), request);
+  const reply = await authedPost(channelCall('postMessage', channel), request);
   if (reply.kind === 'none') return { ok: false, outcome: 'unconfirmed' };
   if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
   const res = reply.res;
@@ -2916,8 +2928,8 @@ export type UploadResult =
 // request body portably (Chrome-only, and a streamed body would defeat the
 // server's early 413, which answers before reading), so a byte counter would
 // be a lie. A 401 signs out, as everywhere.
-export async function uploadFile(channel: string, name: string, mediaType: string, bytes: Blob, signal: AbortSignal): Promise<UploadResult> {
-  const reply = await authedFile((token) => platform.http.upload(call('uploadFile', { channel }, fileQuery(name)), token, mediaType, bytes, signal), signal);
+export async function uploadFile(channel: ChannelTarget, name: string, mediaType: string, bytes: Blob, signal: AbortSignal): Promise<UploadResult> {
+  const reply = await authedFile((token) => platform.http.upload(channelCall('uploadFile', channel, {}, fileQuery(name)), token, mediaType, bytes, signal), signal);
   if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
   if (reply.kind === 'none') return { ok: false, outcome: signal.aborted ? 'cancelled' : 'network' };
   const { res } = reply;
@@ -3044,9 +3056,9 @@ export async function listReadState(): Promise<ApiResult<ReadStateV1[]>> {
 // markRead asks for the caller's mark in a channel to move to message `id`. The
 // answer is the state as stored: the mark only moves forward, so it may be
 // ahead of `id`.
-export async function markRead(channel: string, id: number): Promise<ApiResult<ReadStateV1>> {
+export async function markRead(channel: ChannelTarget, id: number): Promise<ApiResult<ReadStateV1>> {
   const request: MarkReadRequestV1 = { last_read_id: id };
-  const reply = await authedSend(call('markRead', { channel }), request);
+  const reply = await authedSend(channelCall('markRead', channel), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   if (!reply.res.ok) return refused(reply.res);
@@ -3483,31 +3495,6 @@ export function writeShareQuality(quality: ShareQuality): void {
   }
 }
 
-// The talk key's name as the person knows it ("Mouse 4", "Caps Lock"): a
-// non-secret preference for the strip's "hold <key> to talk" (issue #1382).
-const talkKeyLabelKey = 'conch.desktop.voice.talk-key-label.v1';
-
-export function readTalkKeyLabel(): string | undefined {
-  try {
-    const kept = platform.credentials.readPreference(talkKeyLabelKey);
-    // Only a label from the key table is shown: anything else kept under the
-    // key reads as no key named.
-    if (kept === null) return undefined;
-    const known = keyboardKeys().some(([, k]) => k.label === kept) || mouseKeys().some((k) => k.label === kept);
-    return known ? kept : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function writeTalkKeyLabel(label: string): void {
-  try {
-    platform.credentials.writePreference(talkKeyLabelKey, label);
-  } catch {
-    // Storage can be unavailable; the name lasts until the page reloads.
-  }
-}
-
 // The setup card's "Decide later" (ADR-014 design §10.2): a per-browser,
 // per-account, non-secret mark that keeps the card from showing again.
 const setupCardKey = (origin: string, account: number) => `conch.web.setup-card.v1.${origin}.${String(account)}`;
@@ -3629,11 +3616,16 @@ async function connect(name: SocketName, id: OperationId, query: SocketQuery | (
   return { ok: true, value: handle };
 }
 
+// socketChannel is how a socket's address names its channel.
+function socketChannel(channel: ChannelTarget): Readonly<Record<string, string>> {
+  return typeof channel === 'string' ? { channel } : { channel: channel.name, channel_id: String(channel.id) };
+}
+
 // openSocket opens the message stream, replaying everything after `after`.
 // heartbeat=1 asks for the server's heartbeat frames, which the feed's silence
 // watchdog lives on; without it /v2/ws sends messages and nothing else.
 export const openSocket: OpenSocket = (channel, after, events) =>
-  connect('messages', 'messagesSocket', { channel, after: String(after), heartbeat: '1' }, events);
+  connect('messages', 'messagesSocket', { ...socketChannel(channel), after: String(after), heartbeat: '1' }, events);
 
 // openPersonSocket opens the per-person stream (issue #2040): the signed-in
 // person's own DM and private call frames, with no channel. It is not the channel events
@@ -3661,10 +3653,11 @@ function publishReaction(channel: string, event: ReactionEvent, channelId?: numb
 // openEventsSocket opens the events stream of a channel (roster, runs,
 // activity, interventions) with the browser's own session, which the server
 // then keeps online while the socket is open.
-export function openEventsSocket(channel: string, session: number, events: SocketEvents): Promise<ApiResult<FeedSocket>> {
+export function openEventsSocket(target: ChannelTarget, session: number, events: SocketEvents): Promise<ApiResult<FeedSocket>> {
+  const channel = nameIn(target);
   const owner = current();
   let socketChannelId: number | undefined;
-  return connect('events', 'eventsSocket', { channel, session: String(session) }, {
+  return connect('events', 'eventsSocket', { ...socketChannel(target), session: String(session) }, {
     ...events,
     onOpen: () => {
       if (current() === owner) publishReaction(channel, { kind: 'open' });
@@ -3724,19 +3717,19 @@ export function endSession(id: number): Promise<void> {
 
 // listSessionRuns reads the newest runs of one session in a channel, newest
 // first, with one request (the server's order=desc, issue #317).
-export async function listSessionRuns(channel: string, session: number, limit: number): Promise<ApiResult<RunV1[]>> {
-  const query = new URLSearchParams({ channel, session: String(session), order: 'desc', limit: String(limit) });
-  const result = await authed(call('listRuns', undefined, query.toString()), listRunsResponseV1);
+export async function listSessionRuns(channel: ChannelTarget, session: number, limit: number): Promise<ApiResult<RunV1[]>> {
+  const query = new URLSearchParams({ channel: nameIn(channel), session: String(session), order: 'desc', limit: String(limit) });
+  const result = await authed(call('listRuns', undefined, withId(channel, query.toString())), listRunsResponseV1);
   return result.ok ? { ok: true, value: result.value.runs } : result;
 }
 
 // listChannelRuns reads one page of a channel's runs, newest first: without
 // `before` the newest, with it the page just below that id (the server's
 // order=desc and before, issue #317). Every run the caller may see is listed.
-export async function listChannelRuns(channel: string, limit: number, before?: number): Promise<ApiResult<RunV1[]>> {
-  const query = new URLSearchParams({ channel, order: 'desc', limit: String(limit) });
+export async function listChannelRuns(channel: ChannelTarget, limit: number, before?: number): Promise<ApiResult<RunV1[]>> {
+  const query = new URLSearchParams({ channel: nameIn(channel), order: 'desc', limit: String(limit) });
   if (before !== undefined && before > 0) query.set('before', String(before));
-  const result = await authed(call('listRuns', undefined, query.toString()), listRunsResponseV1);
+  const result = await authed(call('listRuns', undefined, withId(channel, query.toString())), listRunsResponseV1);
   return result.ok ? { ok: true, value: result.value.runs } : result;
 }
 
@@ -4119,8 +4112,8 @@ export async function stopVoiceShare(channel: string, startedAt?: string): Promi
   return { ok: true, value: null };
 }
 
-export async function listChannelBans(channel: string) {
-  return readSent(await authedSend(call('listBans', { channel })), listChannelBansResponseV1);
+export async function listChannelBans(channel: ChannelTarget) {
+  return readSent(await authedSend(channelCall('listBans', channel)), listChannelBansResponseV1);
 }
 // Personal blocks (issue #1832, docs/design/blocks.md): the caller's own list.
 // A block is a preference of the caller's, stored on the server so it reaches
@@ -4163,8 +4156,8 @@ export async function blockPrincipal(id: number) {
 export async function unblockPrincipal(id: number): Promise<InviteResult<null>> {
   return readDone(await authedSend(call('deleteBlock', { principal: id })));
 }
-export async function moderate(channel: string, op: 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage', id: number): Promise<InviteResult<null>> {
-  return readDone(await authedSend(call(op, { channel, principal: id, id })));
+export async function moderate(channel: ChannelTarget, op: 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage', id: number): Promise<InviteResult<null>> {
+  return readDone(await authedSend(channelCall(op, channel, { principal: id, id })));
 }
 const removalWatchers = new Set<(message: MessageV2) => void>();
 export function watchRemovals(receive: (message: MessageV2) => void): () => void {

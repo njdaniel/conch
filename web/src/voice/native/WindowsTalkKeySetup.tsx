@@ -15,7 +15,7 @@ import { focusMayMove } from './setupFocus';
 export function WindowsTalkKeySetup({ source, binding = 'talk', onSaved, onDetachedSaveError, onClose }: {
   readonly source: NativeVoice;
   readonly binding?: 'talk' | 'mute';
-  readonly onSaved: (label: string, nextJoinOnly?: boolean) => void;
+  readonly onSaved: (label: string) => void;
   readonly onDetachedSaveError?: (message: string) => void;
   readonly onClose: () => void;
 }) {
@@ -105,7 +105,7 @@ export function WindowsTalkKeySetup({ source, binding = 'talk', onSaved, onDetac
     }
     // Main validates the write against its generation. Report its result
     // even if the setup or active session has since changed.
-    if (result.ok) onSaved(key.label, view.status !== 'idle' && view.status !== 'ended');
+    if (result.ok) onSaved(key.label);
     const message = result.ok ? savedBindingWords(binding, key.label, true) : failedWords(result);
     const root = section.current;
     if (root === null) {

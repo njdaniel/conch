@@ -60,16 +60,16 @@ import {
   signOutEverywhere,
   readHideNonVideo,
   readSharePreviewHidden,
-  readTalkKeyLabel,
   readVoiceMode,
   stopVoiceShare,
   uploadFile,
   whoAmI,
   writeHideNonVideo,
   writeSharePreviewHidden,
-  writeTalkKeyLabel,
   writeVoiceMode,
 } from './api';
+import * as api from './api';
+import type { ChannelTarget } from './channelTarget';
 import { privateCallAPI } from './calls/api';
 import { PrivateCalls } from './calls/controller';
 import { createDmSession, dmApi } from './dm/api';
@@ -2656,25 +2656,6 @@ describe('Hide preview of your screen kept in the browser (#2864)', () => {
   });
 });
 
-// The talk key's name is shown in the voice status (issue #1382). Only a
-// label from the key table is ever read back.
-describe('the talk key name kept for the voice status', () => {
-  it('reads a label from the key table back', () => {
-    expect(readTalkKeyLabel()).toBeUndefined();
-    writeTalkKeyLabel('F13');
-    expect(readTalkKeyLabel()).toBe('F13');
-    writeTalkKeyLabel('Mouse 4');
-    expect(readTalkKeyLabel()).toBe('Mouse 4');
-  });
-
-  it('reads anything else as no key named', () => {
-    writeTalkKeyLabel('press here to win');
-    expect(readTalkKeyLabel()).toBeUndefined();
-    writeTalkKeyLabel('');
-    expect(readTalkKeyLabel()).toBeUndefined();
-  });
-});
-
 describe('channelAuthors (design §13.5)', () => {
   const author = (id: number) => ({ principal_id: id, name: `p${String(id)}`, kind: 'human' });
 
@@ -2725,5 +2706,60 @@ describe('channelAuthors (design §13.5)', () => {
     const calls = serve(() => json({ authors: [] }));
     expect(await channelAuthors('general', [])).toEqual({ ok: true, value: [] });
     expect(calls).toEqual([]);
+  });
+});
+
+// A request that names a channel sends the id of the channel meant with the
+// name when it is given one, always in the query: an older conchd refuses a
+// body field it does not know, and ignores a query parameter (issue #3736).
+describe('the id that goes with a channel name', () => {
+  const none = new AbortController().signal;
+  const calls: readonly (readonly [string, (channel: ChannelTarget) => Promise<unknown>])[] = [
+    ['postMessage', (c) => api.postMessage(c, 'x')],
+    ['editMessage', (c) => api.editMessage(c, 4, 'x')],
+    ['moderate', (c) => api.moderate(c, 'removeOwnMessage', 4)],
+    ['messageRevisions', (c) => api.messageRevisions(c, 4)],
+    ['loadMessages', (c) => api.loadMessages(c, 9)],
+    ['loadMessagesAfter', (c) => api.loadMessagesAfter(c, 9)],
+    ['loadMessagesAscending', (c) => api.loadMessagesAscending(c, 9)],
+    ['loadThread', (c) => api.loadThread(c, 4)],
+    ['searchMessages', (c) => api.searchMessages(c, 'a&b')],
+    ['loadChannelNotices', (c) => api.loadChannelNotices(c)],
+    ['uploadFile', (c) => api.uploadFile(c, 'a b.png', 'image/png', new Blob(['x']), none)],
+    ['markRead', (c) => api.markRead(c, 4)],
+    ['readReactions', (c) => api.readReactions(c, [4])],
+    ['listReactors', (c) => api.listReactors(c, 4, '👍')],
+    ['writeReaction, set', (c) => api.writeReaction(c, 4, '👍', true)],
+    ['writeReaction, removed', (c) => api.writeReaction(c, 4, '👍', false)],
+    ['moderateReaction', (c) => api.moderateReaction(c, 4, 5, '👍')],
+    ['moderateReaction, all', (c) => api.moderateReaction(c, 4, 5)],
+    ['listMembers', (c) => api.listMembers(c)],
+    ['channelAuthors', (c) => api.channelAuthors(c, [5])],
+    ['listNets', (c) => api.listNets(c)],
+    ['listSessionRuns', (c) => api.listSessionRuns(c, 3, 10)],
+    ['listChannelRuns', (c) => api.listChannelRuns(c, 10)],
+    ['listChannelBans', (c) => api.listChannelBans(c)],
+    ['addChannelMember', (c) => api.addChannelMember(c, 'ada')],
+    ['putChannelMember', (c) => api.putChannelMember(c, 5, {})],
+    ['removeChannelMember', (c) => api.removeChannelMember(c, 5)],
+    ['leaveChannel', (c) => api.leaveChannel(c)],
+  ];
+  it.each(calls)('%s sends it in the query, and nothing without it', async (_name, run) => {
+    await signedInFrom(window.localStorage, memberToken);
+    const asked: { url: URL; body: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      asked.push({ url: new URL(input as string, 'http://127.0.0.1'), body: init?.body });
+      return Promise.resolve(json({ code: 'channel_mismatch', message: 'moved' }, 409));
+    }));
+    await run({ name: 'red team', id: 7 });
+    await run('red team');
+    expect(asked).toHaveLength(2);
+    const [byId, byName] = asked;
+    expect(byId?.url.searchParams.getAll('channel_id')).toEqual(['7']);
+    expect(byName?.url.searchParams.has('channel_id')).toBe(false);
+    expect(byId?.url.pathname).toBe(byName?.url.pathname);
+    byId?.url.searchParams.delete('channel_id');
+    expect(byId?.url.searchParams.toString()).toBe(byName?.url.searchParams.toString());
+    expect(byId?.body).toEqual(byName?.body);
   });
 });

@@ -7,11 +7,12 @@ import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { formattingControls } from './Composer';
 import { useArrangement } from './useArrangement';
-import { onCredentialReplacing, readTalkKeyLabel, type CredentialMark } from './api';
+import { onCredentialReplacing, type CredentialMark } from './api';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { channelVoiceBusy, leaveVoiceForCall, readKey } from './voice/useVoice';
 import { keyLabel } from './voice/keys';
+import { talkKeyInUse } from './voice/native/words';
 import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
@@ -64,7 +65,7 @@ function focusLandmark(target: HTMLElement, options?: FocusOptions): void {
 // The talk key as the person knows it: the browser's key for this tab, or the
 // desktop app's native one (undefined when none is set there).
 function talkKeyName(): string | undefined {
-  return platform.nativeVoice === undefined ? keyLabel(readKey()) : readTalkKeyLabel();
+  return platform.nativeVoice === undefined ? keyLabel(readKey()) : talkKeyInUse(platform.nativeVoice.snapshot());
 }
 
 // useWide follows the window across the breakpoint. Only classes and focus

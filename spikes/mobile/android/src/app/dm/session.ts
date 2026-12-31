@@ -124,9 +124,9 @@ export interface PeopleResult {
 // everything is asked again this often.
 export const retryAfter = 5_000;
 export const pollEvery = 15_000;
-// How often the block list is asked while a direct message screen is shown
-// (logic/blocks.ts says why).
-export const blocksEvery = 10_000;
+// How often the block list is asked while a direct message screen is shown,
+// beside the signal on the person stream (logic/blocks.ts says why).
+export const blocksEvery = 60_000;
 
 const emptyInbox: InboxState = { status: 'loading', conversations: [], unread: 0, enabled: true, lost: false };
 

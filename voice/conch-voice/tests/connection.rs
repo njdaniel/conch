@@ -135,8 +135,11 @@ async fn a_session_naming_the_callers_own_identity_as_the_companion_joins_nothin
     let conchd = Stub::start().await;
     conchd.companion_identity(Some(support::stub::OWN_IDENTITY));
     let rig = Rig::start_with(conchd, Setup::default(), |_| {}).await;
-    support::several_frames().await;
-    assert!(rig.conchd.session_requests() >= 1);
+    // Asked again: the first answer was read and refused.
+    rig.until("the session to be asked for again", |rig| {
+        rig.conchd.session_requests() >= 2
+    })
+    .await;
     assert!(rig.sdk.subscriptions().is_empty());
     assert!(rig.sdk.tokens().is_empty());
 }

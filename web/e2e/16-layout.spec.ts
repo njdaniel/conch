@@ -593,7 +593,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       return el.scrollTop;
     });
     expect(callScroll, 'the call view scrolls to reveal playback controls').toBeGreaterThan(0);
-    await expect(view.getByRole('button', { name: 'Full screen' })).toBeInViewport({ ratio: 0.99 });
+    await expect(view.getByRole('button', { name: 'Full screen', exact: true })).toBeInViewport({ ratio: 0.99 });
     expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
     await expectFits(page, '568×320 lone landscape grid');
   });
@@ -3702,7 +3702,7 @@ for (const trigger of ['a pending send', 'a removed message'] as const) {
 
     if (trigger === 'a pending send') {
       // Hold the send, so its row stays pending.
-      await page.route('**/v2/channels/*/messages', (route) => (route.request().method() === 'POST' ? new Promise<void>(() => undefined) : route.fallback()));
+      await page.route('**/v2/channels/*/messages*', (route) => (route.request().method() === 'POST' ? new Promise<void>(() => undefined) : route.fallback()));
       await page.getByRole('textbox', { name: `Message #${channel}` }).fill('still sending');
       await page.keyboard.press('Enter');
       await expect(log.locator('.message.pending')).toHaveCount(1);

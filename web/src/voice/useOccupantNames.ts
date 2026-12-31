@@ -90,7 +90,7 @@ export function useOccupantNames({
       if (fresh.length === 0) continue;
       for (const id of fresh) held.add(id);
       inFlight.current.add(channelId);
-      void api.listMembers(channel.name).then((result) => {
+      void api.listMembers({ name: channel.name, id: channel.id }).then((result) => {
         if (!live.current) return;
         inFlight.current.delete(channelId);
         if (!result.ok) {

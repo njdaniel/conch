@@ -11,6 +11,7 @@ import { Lobby } from './Lobby';
 import { initialChannels } from './state/channels';
 import { longPressMs } from './MessageMenu';
 import type { ChannelMemberV1 } from './schema/channel';
+import type { ChannelTarget } from './channelTarget';
 
 vi.mock('./api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api')>();
@@ -25,6 +26,7 @@ vi.mock('./api', async (importOriginal) => {
 });
 
 const at = '2026-10-25T00:00:00.000Z';
+const nameOf = (target: ChannelTarget) => (typeof target === 'string' ? target : target.name);
 const channel = { id: 1, name: 'general', created_at: at, manages: true };
 const channels = [channel, { id: 2, name: 'ops', created_at: at }, { id: 3, name: 'dev', created_at: at }];
 const memberList: ChannelMemberV1[] = [
@@ -255,7 +257,7 @@ describe('removing someone from a channel asks first (issue #1083)', () => {
       expect(refreshMembers).toHaveBeenCalledTimes(1);
     });
     expect(api.removeChannelMember).toHaveBeenCalledTimes(1);
-    expect(api.removeChannelMember).toHaveBeenCalledWith('general', id);
+    expect(api.removeChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, id);
     expect(within(row(target)).queryByRole('group')).toBeNull();
   });
 
@@ -473,7 +475,7 @@ describe('add by exact name', () => {
     fireEvent.change(screen.getByLabelText('Exact name'), { target: { value: '  exact <name>  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add by name' }));
     await waitFor(() => {
-      expect(api.addChannelMember).toHaveBeenCalledWith('general', '  exact <name>  ');
+      expect(api.addChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, '  exact <name>  ');
     });
     await waitFor(() => {
       expect(refreshMembers).toHaveBeenCalledTimes(1);
@@ -506,7 +508,7 @@ describe('joining a private channel on operator standing (issue #3160)', () => {
     expect(refreshMembers).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Join anyway' }));
     await waitFor(() => {
-      expect(api.addChannelMember).toHaveBeenLastCalledWith('general', 'olivia', true);
+      expect(api.addChannelMember).toHaveBeenLastCalledWith({ name: 'general', id: 1 }, 'olivia', true);
     });
     await waitFor(() => {
       expect(refreshMembers).toHaveBeenCalledTimes(1);
@@ -524,7 +526,7 @@ describe('joining a private channel on operator standing (issue #3160)', () => {
     fireEvent.change(field, { target: { value: '' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Join anyway' }));
     await waitFor(() => {
-      expect(api.addChannelMember).toHaveBeenLastCalledWith('general', 'olivia', true);
+      expect(api.addChannelMember).toHaveBeenLastCalledWith({ name: 'general', id: 1 }, 'olivia', true);
     });
     await waitFor(() => {
       expect(screen.queryByRole('group', { name: /operator standing/ })).toBeNull();
@@ -555,7 +557,7 @@ describe('joining a private channel on operator standing (issue #3160)', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Add selected person' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Join anyway' }));
     await waitFor(() => {
-      expect(api.putChannelMember).toHaveBeenLastCalledWith('general', 6, { confirm_operator_standing: true });
+      expect(api.putChannelMember).toHaveBeenLastCalledWith({ name: 'general', id: 1 }, 6, { confirm_operator_standing: true });
     });
   });
 });
@@ -565,7 +567,8 @@ describe('the shared-channel picker', () => {
     const cara: ChannelMemberV1 = { principal_id: 6, created_at: at, name: 'cara', kind: 'human', can_decide: false };
     const dan: ChannelMemberV1 = { principal_id: 7, created_at: at, name: 'dan', kind: 'human', can_decide: false };
     const visitor: ChannelMemberV1 = { principal_id: 8, created_at: at, kind: 'human', guest: { handle: 'guest-z7k4m2q9x3h5t8wz', tag: 'z7k4' } };
-    vi.mocked(api.listMembers).mockImplementation((name) => {
+    vi.mocked(api.listMembers).mockImplementation((target) => {
+      const name = nameOf(target);
       if (name === 'ops') return Promise.resolve({ ok: true, value: [memberList[0] as ChannelMemberV1, cara, memberList[1] as ChannelMemberV1, memberList[3] as ChannelMemberV1, visitor] });
       if (name === 'dev') return Promise.resolve({ ok: true, value: [cara, dan] });
       throw new Error(`the current channel must not be read: ${name}`);
@@ -576,12 +579,12 @@ describe('the shared-channel picker', () => {
     const form = await screen.findByRole('form', { name: 'Add person from another channel' });
     await within(form).findByRole('option', { name: 'cara' });
     expect(api.listMembers).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(api.listMembers).mock.calls.map(([name]) => name).sort()).toEqual(['dev', 'ops']);
+    expect(vi.mocked(api.listMembers).mock.calls.map(([target]) => nameOf(target)).sort()).toEqual(['dev', 'ops']);
     expect(within(form).getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a person', 'cara', 'dan']);
     fireEvent.change(within(form).getByLabelText('Person from another channel'), { target: { value: '6' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Add selected person' }));
     await waitFor(() => {
-      expect(api.putChannelMember).toHaveBeenCalledWith('general', 6, {});
+      expect(api.putChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 6, {});
     });
     expect(refreshMembers).toHaveBeenCalledTimes(1);
   });
@@ -593,7 +596,7 @@ describe('the shared-channel picker offers by permission (issue #1701)', () => {
   const viewing = (permissions: string[]): MemberControlsProps => ({ ...props('operator'), viewer: { role: 'operator', owner: false, permissions, guest: false } });
 
   async function options(controls: MemberControlsProps): Promise<(string | null)[]> {
-    vi.mocked(api.listMembers).mockImplementation((name) => Promise.resolve({ ok: true, value: name === 'ops' ? [cara, helper] : [] }));
+    vi.mocked(api.listMembers).mockImplementation((target) => Promise.resolve({ ok: true, value: nameOf(target) === 'ops' ? [cara, helper] : [] }));
     draw(controls);
     fireEvent.click(screen.getByRole('button', { name: 'Add from another channel' }));
     const form = await screen.findByRole('form', { name: 'Add person from another channel' });
@@ -615,7 +618,7 @@ describe('the shared-channel picker follows the directory (issue #993)', () => {
     const cara: ChannelMemberV1 = { principal_id: 6, created_at: at, name: 'cara', kind: 'human', can_decide: false };
     const dan: ChannelMemberV1 = { principal_id: 7, created_at: at, name: 'dan', kind: 'human', can_decide: false };
     let ops: ChannelMemberV1[] = [cara, dan];
-    vi.mocked(api.listMembers).mockImplementation((name) => Promise.resolve({ ok: true, value: name === 'ops' ? ops : [] }));
+    vi.mocked(api.listMembers).mockImplementation((target) => Promise.resolve({ ok: true, value: nameOf(target) === 'ops' ? ops : [] }));
     const view = draw(props('member'));
     fireEvent.click(screen.getByRole('button', { name: 'Add from another channel' }));
     const form = await screen.findByRole('form', { name: 'Add person from another channel' });
@@ -644,24 +647,24 @@ describe('membership writes', () => {
     draw(props('operator'));
     choose('ada', 'Remove as manager');
     await waitFor(() => {
-      expect(api.putChannelMember).toHaveBeenCalledWith('general', 2, { manages: false });
+      expect(api.putChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 2, { manages: false });
     });
     choose('avery', 'Stop deciding approvals');
     await waitFor(() => {
-      expect(api.putChannelMember).toHaveBeenCalledWith('general', 3, { can_decide: false });
+      expect(api.putChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 3, { can_decide: false });
     });
     choose('ada', 'Let decide approvals');
     await waitFor(() => {
-      expect(api.putChannelMember).toHaveBeenCalledWith('general', 2, { can_decide: true });
+      expect(api.putChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 2, { can_decide: true });
     });
     choose('avery', 'Make manager');
     await waitFor(() => {
-      expect(api.putChannelMember).toHaveBeenCalledWith('general', 3, { manages: true });
+      expect(api.putChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 3, { manages: true });
     });
     choose('bot', 'Remove from channel');
     confirmRemoval('bot');
     await waitFor(() => {
-      expect(api.removeChannelMember).toHaveBeenCalledWith('general', 4);
+      expect(api.removeChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 4);
     });
     expect(refreshMembers).toHaveBeenCalledTimes(5);
     expect(screen.queryByRole('menu')).toBeNull();
@@ -729,7 +732,7 @@ describe('a pending action', () => {
     fireEvent.click(within(screen.getByRole('menu', { name: 'Actions for avery' })).getByRole('menuitem', { name: 'Remove from channel' }));
     confirmRemoval('avery');
     await waitFor(() => {
-      expect(api.removeChannelMember).toHaveBeenCalledWith('general', 3);
+      expect(api.removeChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 3);
     });
   });
 });
@@ -817,7 +820,7 @@ describe('a person changing presence keeps their open menu and question (issue #
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove from channel' }));
     confirmRemoval('avery');
     await waitFor(() => {
-      expect(api.removeChannelMember).toHaveBeenCalledWith('general', 3);
+      expect(api.removeChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 3);
     });
   });
 
@@ -831,7 +834,7 @@ describe('a person changing presence keeps their open menu and question (issue #
     expect(document.activeElement).toBe(within(group).getByRole('button', { name: 'Cancel' }));
     confirmRemoval('avery');
     await waitFor(() => {
-      expect(api.removeChannelMember).toHaveBeenCalledWith('general', 3);
+      expect(api.removeChannelMember).toHaveBeenCalledWith({ name: 'general', id: 1 }, 3);
     });
   });
 

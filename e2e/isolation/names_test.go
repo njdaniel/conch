@@ -40,8 +40,12 @@ func TestNamesDrawAgain(t *testing.T) {
 			{forms: []string{"pva*"}, want: "lojuqo"}, {forms: []string{"pvb*"}, want: "lojuqu"}}},
 		{"a run of the fixed text and the start of the tag", []string{"lojuqo", "lohovo", "uhokov"}, []step{
 			{forms: []string{"bob-*"}, want: "lojuqo"}, {forms: []string{"bob-*y"}, want: "uhokov"}}},
-		{"a run of the tag and what follows it", []string{"lojuqo", "uvujuqo", "uhokov"}, []step{
-			{forms: []string{"pre-*-"}, want: "lojuqo"}, {forms: []string{"rho-*-"}, want: "uvujuqo"}}},
+		{"a run of the tag and what follows it", []string{"lojuqo", "uojuqo", "uhokov"}, []step{
+			{forms: []string{"pre-*-"}, want: "lojuqo"}, {forms: []string{"rho-*-x"}, want: "uhokov"}}},
+		{"the end of a tag that goes on", []string{"uhokov", "lvlkov", "lojuqo"}, []step{
+			{forms: []string{"alpha-*-"}, want: "uhokov"}, {forms: []string{"early-*-"}, want: "lojuqo"}}},
+		{"the end of a tag that nothing follows", []string{"uhokov", "lvlkov"}, []step{
+			{forms: []string{"alpha-*-"}, want: "uhokov"}, {forms: []string{"pva*"}, want: "lvlkov"}}},
 		{"any of the forms clashes", []string{"lojuqo", "lohovo", "uhokov"}, []step{
 			{forms: []string{"zed-*", "bob-*"}, want: "lojuqo"}, {forms: []string{"pvx*", "bob-*"}, want: "uhokov"}}},
 		{"a private string clashes with a tag", []string{"lojuqo", "uhokov", "xxlojuqo", "ovovovov"}, []step{

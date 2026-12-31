@@ -277,18 +277,26 @@ func (m Model) reactionLines(channel string, messageID int64, width int) []strin
 	return lines
 }
 
+// reactionTarget is the message a command without an id acts on: the bottom
+// one on screen. A collapsed message (blocks.go) is passed over, because
+// neither its author nor its text has been seen.
 func (m Model) reactionTarget() (int64, bool) {
 	messages := m.messages[m.current()]
 	owners := m.historyOwners(m.chatLayout().rightW)
-	at := len(owners) - 1 - m.scroll
-	if at < 0 || at >= len(owners) {
+	bottom := len(owners) - 1 - m.scroll
+	if bottom >= len(owners) {
 		return 0, false
 	}
-	index := owners[at]
-	if index < 0 || index >= len(messages) {
-		return 0, false
+	for at := bottom; at >= 0 && at > bottom-m.chatLayout().messageRows(); at-- {
+		index := owners[at]
+		if index < 0 || index >= len(messages) {
+			return 0, false
+		}
+		if !m.collapsed(messages[index]) {
+			return messages[index].ID, true
+		}
 	}
-	return messages[index].ID, true
+	return 0, false
 }
 
 func (m Model) reactionKeyCommand(command string) Model {

@@ -9,7 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { platform } from './platform';
+import type { NativeVoiceHelper, NativeVoiceView } from './platform/desktop/bridge';
 import { DesktopOS } from './platform/os';
+import type { NativeVoice } from './platform/types';
 import { VoicePhase, VoiceSheet, VoiceWatching } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
 import { initialChannels } from './state/channels';
@@ -124,6 +126,38 @@ describe('Keyboard shortcuts', () => {
   });
 });
 
+// native stands in for the desktop app's voice, with what main says of its talk key.
+function native(view: Partial<NativeVoiceView>) {
+  const now: NativeVoiceView = { status: 'idle', generation: 1, channel: null, retryable: false, ...view };
+  Object.assign(platform, { nativeVoice: { snapshot: () => now, subscribe: () => () => undefined } as unknown as NativeVoice });
+}
+afterEach(() => { Object.assign(platform, { nativeVoice: undefined }); });
+const session = (ptt: NativeVoiceHelper['ptt'] = 'ready'): Partial<NativeVoiceView> => ({
+  status: 'running', channel: 'general',
+  helper: { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt },
+});
+
+describe('the desktop app’s talk key in Keyboard shortcuts (issue #2767)', () => {
+  it.each<[string, Partial<NativeVoiceView>, string]>([
+    ['saved, not in voice', { talkKey: { saved: 'Mouse 5' } }, 'Mouse 5'],
+    ['the session’s, not the one saved since', { ...session(), talkKey: { saved: 'Mouse 5', session: 'Right Ctrl' } }, 'Right Ctrl'],
+    ['the session’s, changed outside the app', { ...session(), talkKey: { session: 'Right Ctrl', state: 'unknown' } }, 'Right Ctrl'],
+    ['the session’s has no name, the saved one has', { ...session(), talkKey: { saved: 'Mouse 5' } }, 'your talk key'],
+    ['the session’s has no name, and none is saved now', session(), 'your talk key'],
+    ['not known yet', { talkKey: { state: 'unknown' } }, 'your talk key'],
+    ['without a name', { talkKey: { state: 'unnamed' } }, 'your talk key'],
+    ['in a refused file', { talkKey: { state: 'refused' } }, 'your talk key'],
+    ['none', {}, 'not set'],
+    ['none, in voice', session('not_configured'), 'not set'],
+  ])('%s', (_name, view, want) => {
+    native(view);
+    render(lobbyTree(null, null));
+    fireEvent.keyDown(document.body, { key: '/', ctrlKey: true });
+    const voice = within(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).getByRole('region', { name: 'Voice' });
+    expect(within(voice).getByText('Hold to talk').nextElementSibling?.textContent).toBe(want);
+  });
+});
+
 describe('F6 region cycling', () => {
   // jsdom lays nothing out: every element is given a box, so only hidden and
   // inert decide which regions are shown.
@@ -168,6 +202,15 @@ describe('F6 region cycling', () => {
     window.sessionStorage.setItem('conch.web.voice.key', 'F6');
     expect(fireEvent.keyDown(conversation, { key: 'F6' })).toBe(true);
     expect(document.activeElement).toBe(conversation);
+  });
+
+  it.each<[string, NativeVoiceView['talkKey'], boolean]>([
+    ['leaves F6 to the session’s talk key', { saved: 'Mouse 5', session: 'F6' }, true],
+    ['takes F6 while only the next session has it', { saved: 'F6', session: 'Mouse 5' }, false],
+  ])('%s in the desktop app', (_name, talkKey, left) => {
+    native({ ...session(), ...(talkKey === undefined ? {} : { talkKey }) });
+    render(lobbyTree(null, null, undefined, { loaded: true }));
+    expect(fireEvent.keyDown(document.body, { key: 'F6' })).toBe(left);
   });
 });
 
