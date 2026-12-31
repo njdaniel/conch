@@ -10,7 +10,7 @@ default. The suites that need a server start their own throwaway `conchd`.
 
 | Suite (CI job) | Lane | What it proves | What it does not | Local command | Artifacts |
 | --- | --- | --- | --- | --- | --- |
-| `web/e2e` in Chromium (`web-e2e`, three shards) | every pull request, and pushes to `main` (see below), with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
+| `web/e2e` in Chromium (`web-e2e`, five shards) | every pull request, and pushes to `main` (see below), with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
 | `web/e2e` heavy lane (`e2e-heavy.yml`) | daily on `main`, and on demand for any branch | the tests tagged `@heavy`: those over the pull request budget, and deliberate fault or blackhole tests | the same limits as the row above | `make web-e2e-heavy` | traces of failed tests, `e2e-heavy-test-results`, 7 days |
 | `voice-check` | every pull request | the voice control plane: a real `conchd`, the real `conch` CLI, three `conch-voice` clients and a real LiveKit; the core unaffected with LiveKit down; an agent in voice, on a `conchd` built for that scenario, and refused by the ordinary one (`go run ./e2e/voice agents` runs it alone) | a human's ears; real audio devices; PipeWire | `go run ./e2e/voice` (Docker) | the log |
 | `desktop-voice-check` | every pull request | the Linux desktop shell's voice and screen companion against the web client and LiveKit | a real display or sound card; a second machine (#1584) | `make desktop-voice-e2e` (Docker) | the log |
@@ -432,7 +432,7 @@ expression over titles and tags, so a tag that merely contains `@heavy` (say
 
 ## Lanes and cost
 
-- **Pull request lane:** `web-e2e`, three shards on `ubuntu-latest`, bounded at
+- **Pull request lane:** `web-e2e`, five shards on `ubuntu-latest`, bounded at
   30 minutes. Budget: a new LiveKit spec file adds at most about 2 minutes to
   its shard, and a shard stays under about 20 minutes. A spec over that is
   `@heavy`.

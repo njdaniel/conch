@@ -189,8 +189,8 @@ web-check: web-node
 # (CI installs its system packages with scripts/ci-apt.sh playwright-deps,
 # which needs root; do not here). The suite starts and removes its own server
 # and root, and leaves nothing running.
-# E2E_ARGS goes to Playwright as is: CI runs a third of the spec files in each
-# of three jobs with E2E_ARGS=--shard=1/3, 2/3 and 3/3 (#1290, #1305). Empty
+# E2E_ARGS goes to Playwright as is: CI runs a part of the spec files in each
+# of five jobs with E2E_ARGS=--shard=1/5 to 5/5 (#1290, #1305, #3827). Empty
 # locally.
 E2E_ARGS ?=
 

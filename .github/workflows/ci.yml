@@ -2257,14 +2257,16 @@ jobs:
     # work for one machine's CPU. check stays self-hosted for its build cache.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Three jobs, each with its own conchd, fixture community and LiveKit, each
-    # running a third of the spec files one at a time (#1290, #1305): 250 tests
-    # took 17-19 minutes in one.
-    name: web-e2e (${{ matrix.shard }}/3)
+    # Five jobs, each with its own conchd, fixture community and LiveKit, each
+    # running its part of the spec files one at a time (#1290, #1305, #3827).
+    # Playwright cuts by the number of tests and never inside a file, so more
+    # jobs are not always faster: 834 tests (66 minutes) in three took 27, 12
+    # and 27 minutes, in four the slowest still 27, in five 10 to 16.
+    name: web-e2e (${{ matrix.shard }}/5)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     env:
       # Labels this shard's LiveKit container, so the clean-up step below
       # removes only its own (web/e2e/voice-world.ts reads it).
@@ -2323,7 +2325,7 @@ jobs:
         run: |
           CONCH_QUARANTINE_PLAYWRIGHT=$(./scripts/quarantine.sh skip playwright)
           export CONCH_QUARANTINE_PLAYWRIGHT
-          make web-e2e E2E_ARGS="--shard=${{ matrix.shard }}/3 --grep-invert @heavy"
+          make web-e2e E2E_ARGS="--shard=${{ matrix.shard }}/5 --grep-invert @heavy"
 
       # The spec removes its own container on every path; this is for the case
       # where the runner killed it. Only the container of this run.
