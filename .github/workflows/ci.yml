@@ -1104,7 +1104,6 @@ jobs:
         timeout-minutes: 12
         env:
           DESKTOP_REQUIRE_VOICE: "1"
-          CONCH_SMOKE_TRIAL: "1" # TRIAL (#3784): remove before the merge
         run: |
           CONCH_SMOKE_APP="$(cygpath -m "$LOCALAPPDATA")/Programs/Conch/Conch.exe"
           export CONCH_SMOKE_APP

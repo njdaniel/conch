@@ -162,7 +162,6 @@ export function launch(options: LaunchOptions = {}): Launched {
     await closed;
     clearTimeout(timer);
     clearInterval(again);
-    if (process.env['CONCH_SMOKE_TRIAL'] === '1') console.log(`TRIAL app output:\n${output().slice(-6_000)}`); // TRIAL (#3784): remove before the merge
     if (options.userData === undefined) removeDir(userData);
     checkOutput();
   };
