@@ -2376,12 +2376,21 @@ describe('scrolling', () => {
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
-  // A row grows while the log's own box stays the same (an image loading
-  // late, a thread opening under the newest message): the reader is not moved
-  // past the start of what grew, and the cue says the newest runs below.
+  // Opens the thread of message 1 in the feed, in the row it belongs to.
+  // jsdom gives it no height, so the test says how tall it is.
+  async function openThread(height: number) {
+    fireEvent.click(screen.getByRole('button', { name: '1 reply' }));
+    const thread = await screen.findByRole('region', { name: /^Thread around / });
+    expect(screen.getByRole('log').contains(thread)).toBe(true);
+    Object.defineProperty(thread, 'offsetHeight', { configurable: true, get: () => height });
+  }
+
+  // A row grows while the log's own box stays the same (a thread opening
+  // under its message): the reader is not moved past the start of what grew,
+  // and the cue says the newest is below.
   it('leaves a reader in place when a row grows, and offers Jump to latest', async () => {
     stubObserver();
-    server.history.general = [message(1, 'one')];
+    server.history.general = [message(1, 'one'), message(2, 'a reply', { thread_root_id: 1 })];
     const socket = await openChat();
     await connect(socket);
     const log = screen.getByRole('log');
@@ -2390,18 +2399,122 @@ describe('scrolling', () => {
     const geo = { height: 1000, top: 700, client: 300 };
     geometry(log, geo);
     const heights = new Map([[1, 100]]);
-    rowPositions(log, geo, new Map([[1, 900]]), heights);
+    const offsets = new Map([[1, 800], [2, 900]]);
+    rowPositions(log, geo, offsets, heights);
     resized(log);
     geo.top = 700;
     fireEvent.scroll(log);
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+    await openThread(400);
     geo.height = 1400;
     heights.set(1, 500);
+    offsets.set(2, 1300);
     act(() => {
       for (const o of FakeObserver.all.filter((x) => !x.disconnected && x.watched.includes(rows))) o.callback([], o);
     });
     expect(geo.top).toBe(700);
     expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
+  });
+
+  // Anything else that makes a row taller (a picture that has loaded, a
+  // reaction, a longer edit) keeps a reader who was at the end there, however
+  // tall it is (issue #3809). One who reads further up keeps their place.
+  it.each([
+    { reader: 'at the end', from: 700, grown: 1040, to: 1040 },
+    { reader: 'at the end, by a line', from: 700, grown: 1015, to: 1015 },
+    { reader: 'at the end, by more than the view', from: 700, grown: 1900, to: 1900 },
+    { reader: 'a few pixels above the end', from: 685, grown: 1200, to: 1200 },
+    { reader: 'further up', from: 600, grown: 1200, to: 600 },
+  ])('follows a row that grows for a reader $reader only', async ({ from, grown, to }) => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    const socket = await openChat();
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    const heights = new Map([[1, 500]]);
+    rowPositions(log, geo, new Map([[1, 500]]), heights);
+    resized(log);
+    geo.top = from;
+    fireEvent.scroll(log);
+    geo.height = grown;
+    heights.set(1, grown - 500);
+    resized(log);
+    expect(geo.top).toBe(to);
+    if (to === from) expect(screen.getByRole('button', { name: /^Jump to latest/ })).toBeDefined();
+    else expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+  });
+
+  // The browser says that the log has scrolled before the observer runs. With
+  // rows of another height that is not the reader's doing: it reports the
+  // scroll to the last end, or it moved the log while a row was shorter for a
+  // moment.
+  it.each([
+    { what: 'the rows have grown again', top: 700 },
+    { what: 'the browser has moved the log', top: 640 },
+  ])('still follows when a scroll event comes before the observer and $what', async ({ top }) => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    const socket = await openChat();
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const rows = log.querySelector('ol.messages');
+    if (rows === null) throw new Error('no message list');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, get: () => geo.height });
+    const heights = new Map([[1, 500]]);
+    rowPositions(log, geo, new Map([[1, 500]]), heights);
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+    geo.height = 1260;
+    heights.set(1, 760);
+    geo.top = top;
+    fireEvent.scroll(log);
+    resized(log);
+    expect(geo.top).toBe(1260);
+    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+    // The reader's own scroll counts, and nothing that grows then pulls them
+    // back.
+    geo.top = 800;
+    fireEvent.scroll(log);
+    expect(screen.getByRole('button', { name: /^Jump to latest/ })).toBeDefined();
+    geo.height = 1500;
+    heights.set(1, 1000);
+    resized(log);
+    expect(geo.top).toBe(800);
+  });
+
+  it.each([
+    { how: 'the wheel', act: (log: HTMLElement) => fireEvent.wheel(log, { deltaY: -120 }) },
+    { how: 'a finger', act: (log: HTMLElement) => fireEvent.touchMove(log) },
+    { how: 'a key', act: (log: HTMLElement) => fireEvent.keyDown(log, { key: 'PageUp' }) },
+  ])('lets a reader leave by $how in the frame in which a row grows', async ({ act: move }) => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    const socket = await openChat();
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const rows = log.querySelector('ol.messages');
+    if (rows === null) throw new Error('no message list');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, get: () => geo.height });
+    const heights = new Map([[1, 500]]);
+    rowPositions(log, geo, new Map([[1, 500]]), heights);
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+    geo.height = 1260;
+    heights.set(1, 760);
+    move(log);
+    geo.top = 580;
+    fireEvent.scroll(log);
+    resized(log);
+    expect(geo.top).toBe(580);
+    expect(screen.getByRole('button', { name: /^Jump to latest/ })).toBeDefined();
   });
 
   it('keeps the same rows in view when content above a reader at the end grows', async () => {
@@ -2430,7 +2543,7 @@ describe('scrolling', () => {
   // the reader is not moved to the end past the thread's start.
   it('does not follow to the end when only a scrollbar narrows the log', async () => {
     stubObserver();
-    server.history.general = [message(1, 'one')];
+    server.history.general = [message(1, 'one'), message(2, 'a reply', { thread_root_id: 1 })];
     const socket = await openChat();
     await connect(socket);
     const log = screen.getByRole('log');
@@ -2442,6 +2555,7 @@ describe('scrolling', () => {
     resized(log);
     geo.top = 0;
     fireEvent.scroll(log);
+    await openThread(600);
     geo.height = 900;
     size.content = 385;
     resized(log);
@@ -2565,6 +2679,40 @@ describe('scrolling', () => {
       });
     });
     expect(geo.top).toBe(1000);
+  });
+
+  // The rows wrap anew as the log gets another width, and the reader starts
+  // to scroll in that very moment: the frame the observer waits tells.
+  it('keeps a scroll that starts as a resize wraps the rows', async () => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    await openChat();
+    await screen.findByText('one');
+    const log = screen.getByRole('log');
+    const rows = log.querySelector('ol.messages');
+    if (rows === null) throw new Error('no message list');
+    const geo = { height: 1000, top: 700, client: 300, width: 320 };
+    geometry(log, geo);
+    Object.defineProperty(log, 'offsetWidth', { configurable: true, get: () => geo.width });
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, get: () => geo.height });
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+
+    geo.width = 300;
+    geo.height = 1100;
+    geo.top = 690;
+    fireEvent.scroll(log);
+    geo.top = 685;
+    resized(log);
+    geo.top = 600;
+    fireEvent.scroll(log);
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => { resolve(); });
+      });
+    });
+    expect(geo.top).toBe(600);
   });
 
   it.each([true, false])('keeps a scroll up during a resize (scroll event first: %s)', async (eventFirst) => {

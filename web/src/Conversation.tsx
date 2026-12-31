@@ -927,6 +927,10 @@ export function Conversation({
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
+  // The height of the log's rows, as that observer last handled it.
+  const sizedRows = useRef(0);
+  // When the reader last did something in the log that can scroll it.
+  const handled = useRef(-Infinity);
   // The reader's place in the open thread, and how far below the top of the
   // view it was when last looked at.
   const threadPlace = useRef<{ readonly place: ThreadPlace; readonly seen: number } | null>(null);
@@ -1700,6 +1704,8 @@ export function Conversation({
     if (el === null || threadPage || typeof ResizeObserver !== 'function') return;
     sized.current = null;
     let frame: number | null = null;
+    // The height of the thread open in the feed, as last handled.
+    let threadHeight = 0;
     const followResize = () => {
       frame = null;
       const rewrapped = sized.current?.width !== el.offsetWidth;
@@ -1717,6 +1723,9 @@ export function Conversation({
       // without the log being resized.
       const { offsetWidth: width, clientHeight: height } = el;
       const size = sized.current;
+      const heldThread = threadHeight;
+      threadHeight = el.querySelector<HTMLElement>('.thread-view')?.offsetHeight ?? 0;
+      sizedRows.current = list.current?.offsetHeight ?? 0;
       if (size?.width !== width || size.height !== height) {
         const previous = followedEnd.current;
         if (previous !== null && !nearEnd(el)) {
@@ -1732,9 +1741,19 @@ export function Conversation({
         return;
       }
       // Keep the visible rows steady when content grows above them. The
-      // browser handles this when reading back. Growth further down (such
-      // as an opened thread) stays below the view.
-      if (canFollow(el)) restoreView(el, view.current);
+      // browser handles this when reading back. An opened thread stays below
+      // the view, so that it is read from its start. Anything else that grows
+      // (a picture that has loaded, a reaction, an edit) keeps a reader who
+      // was at the end there (issue #3809).
+      if (canFollow(el)) {
+        restoreView(el, view.current);
+        if (threadHeight === heldThread && endOfLog(el) - el.scrollTop > 1) {
+          el.scrollTop = el.scrollHeight;
+          // Not past the message the reader is editing, further up.
+          const editor = document.activeElement?.closest('.message-editor');
+          if (editor != null && el.contains(editor)) editor.scrollIntoView({ block: 'nearest' });
+        }
+      }
       const following = nearEnd(el);
       setFollowing(el, following);
       reportBottom.current(following);
@@ -1886,11 +1905,21 @@ export function Conversation({
         role="log"
         aria-label="Messages"
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
+        onWheel={() => { handled.current = performance.now(); }}
+        onTouchMove={() => { handled.current = performance.now(); }}
+        onKeyDown={() => { handled.current = performance.now(); }}
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
           const size = sized.current;
-          if (followedEnd.current !== null && size !== null
+          if (followedEnd.current !== null && size !== null && sizedRows.current !== (list.current?.offsetHeight ?? 0)) {
+            // The rows have another height and the observer runs later in this
+            // frame. Rows that got shorter for a moment let the browser move
+            // the scroll: that is not the reader leaving (issue #3809),
+            // unless they have just turned the wheel or the like.
+            if (performance.now() - handled.current > 200) followedEnd.current = Math.min(followedEnd.current, el.scrollTop);
+            else canFollow(el);
+          } else if (followedEnd.current !== null && size !== null
             && (el.offsetWidth !== size.width || el.clientHeight !== size.height)) {
             // Remember a clamp to a taller log before another resize can
             // shorten it. A reader's scroll away still breaks following.
