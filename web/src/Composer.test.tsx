@@ -460,6 +460,30 @@ describe('while sending is paused', () => {
     expect(onSend).not.toHaveBeenCalled();
     fireEvent.keyDown(box(), { key: 'Enter' });
     expect(onSend).toHaveBeenCalledExactlyOnceWith('hello', undefined, []);
+    // The text is still in the box here, as while files are uploaded: it goes.
+    expect(box().value).toBe('hello');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('sends nothing for a key held down from the break into the time after it', () => {
+    const onSend = vi.fn();
+    const { rerender } = render(<Harness onSend={onSend} paused />);
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    rerender(<Harness onSend={onSend} />);
+    fireEvent.keyDown(box(), { key: 'Enter', repeat: true });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe(heldOverText);
+  });
+
+  it('forgets a held message when a file is added to it', async () => {
+    render(<Harness onSend={vi.fn()} paused />);
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    fireEvent.paste(box(), { clipboardData: { files: [image('late.png')] } });
+    await screen.findByText('late.png');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('takes a pasted, dropped and picked file into the draft, and sends none', async () => {

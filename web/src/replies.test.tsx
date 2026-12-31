@@ -6,7 +6,7 @@ import { BlocksProvider } from './blocks';
 import { heldOverText, heldText } from './Composer';
 import { clock, Conversation } from './Conversation';
 import { ModerationScope } from './Moderation';
-import { replyPausedText } from './ReplyBox';
+import { replyPausedText, replyWaitsText } from './ReplyBox';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { Audience, MessageV2 } from './schema/message';
 import type { ChannelChat, PendingSend } from './state/messages';
@@ -217,13 +217,51 @@ describe('one-level replies', () => {
     rerender(conversation(shown, [], send));
     expect(document.activeElement).toBe(box);
     expect(box.value).toBe('half a reply');
+    if (!shown.some((message) => message.id === 1)) {
+      expect(within(thread).getByRole('alert').textContent).toBe(`${heldText} ${replyWaitsText}`);
+      fireEvent.keyDown(box, { key: 'Enter' });
+      fireEvent.submit(box.closest('form') as HTMLFormElement);
+      expect(send).not.toHaveBeenCalled();
+    }
     await act(async () => { answer({ ok: true, value: { messages: [root(), reply(2)] } }); await Promise.resolve(); });
     expect(within(thread).getByRole('alert').textContent).toBe(heldOverText);
+    fireEvent.keyDown(box, { key: 'Enter', repeat: true });
     expect(send).not.toHaveBeenCalled();
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(send).toHaveBeenCalledExactlyOnceWith('half a reply', 1, undefined);
     expect(box.value).toBe('');
     expect(within(thread).queryByRole('alert')).toBeNull();
+  });
+
+  it('reads a long thread from its root again after a break, also by Try again', async () => {
+    const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)], next_after: 2 } });
+    const send = vi.fn();
+    const { rerender } = view([reply(3)], [], send);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'kept' } });
+    rerender(conversation([reply(3)], [], send, 'reconnecting'));
+    load.mockClear();
+    load.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    rerender(conversation([reply(3)], [], send));
+    await screen.findByText('Cannot load this thread.');
+    // The page is connected: it doesn't say that it is reconnecting.
+    expect(screen.queryByText(replyPausedText)).toBeNull();
+    expect(screen.getByText(replyWaitsText)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => { expect(screen.queryByText(replyWaitsText)).toBeNull(); });
+    expect(load.mock.calls.map((call) => call[2])).toEqual([0, 0]);
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('kept', 1, undefined);
+  });
+
+  it('shows the archived line in place of the box when the channel is archived in the break', async () => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const { rerender } = view([root(), reply(2)]);
+    openReply();
+    await screen.findByRole('textbox', { name: 'Reply to bea' });
+    rerender(cloneElement(conversation([root(), reply(2)], [], vi.fn(), 'reconnecting'), { archived: true }));
+    expect(screen.queryByRole('textbox', { name: 'Reply to bea' })).toBeNull();
   });
 
   it('takes the box away when the root was removed during the break', async () => {

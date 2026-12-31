@@ -28,6 +28,8 @@ export interface HeldSend {
   // How often Send was asked for and held back with this text; 0 is never.
   readonly count: number;
   readonly hold: () => void;
+  // It goes now: a text with files stays in the box until they are uploaded.
+  readonly forget: () => void;
 }
 
 // useHeldSend remembers that Send was asked for in a break, for as long as the
@@ -40,7 +42,7 @@ export function useHeldSend(draft: string, scope: string): HeldSend {
     if (held !== null && !current) setHeld(null);
   }, [held, current]);
   const count = current ? held.count : 0;
-  return { count, hold: () => { setHeld({ count: count + 1, draft, scope }); } };
+  return { count, hold: () => { setHeld({ count: count + 1, draft, scope }); }, forget: () => { setHeld(null); } };
 }
 
 // PausedLine is the line under a box while sending waits. A held send makes it
@@ -426,6 +428,7 @@ export function Composer({
   function submit() {
     if (complete && paused) held.hold();
     if (!canSend) return;
+    held.forget();
     atBottom();
     const body = draft.trim() === '' && attachments.length > 0 ? attachments.map(storedName).join(', ') : draft;
     if (attachments.length > 0) setSending(true);
@@ -446,8 +449,8 @@ export function Composer({
     // method choosing a character) is not a send.
     if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    // A key held down asks once.
-    if (paused && event.repeat) return;
+    // A key held down asks once, also when the break ends under it.
+    if (event.repeat && (paused || held.count > 0)) return;
     submit();
   }
 
