@@ -101,6 +101,7 @@ test('a watched stream goes full screen in the packaged desktop, and every way o
       await expect(leave).toBeFocused();
       await desktop.keyboard.press('Enter');
       await isBack();
+      await expect(full).toBeFocused();
       // The share ends.
       await activateDesktopControl(full, 'Space');
       await isFull();

@@ -193,6 +193,7 @@ export function ShareView({
 }) {
   const browserPhone = usePhone() && platform.services.browserVoice;
   const box = useRef<HTMLDivElement>(null);
+  const fullButton = useRef<HTMLButtonElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const sound = useRef<HTMLAudioElement>(null);
   const pip = usePictureInPicture(video);
@@ -405,7 +406,7 @@ export function ShareView({
         {/* The tap that starts the sound is the picture's, centred on it; the
             compact row keeps it among its controls. */}
         {!compact && blocked && hasSound ? <button type="button" className="primary share-tap" onClick={tapToPlay}>Tap to play sound</button> : null}
-        <LeaveFullScreen frame={box} />
+        <LeaveFullScreen frame={box} back={fullButton} />
       </div>
       <audio ref={sound} autoPlay aria-label={`${name}'s stream audio`} />
       <div ref={controls} className="share-controls">
@@ -423,7 +424,7 @@ export function ShareView({
                 onVolumeChange?.(next);
               }} />
             </label>
-            <button type="button" onClick={fullscreen}>
+            <button ref={fullButton} type="button" onClick={fullscreen}>
               <Glyph name="fullscreen" />
               <span className="label">Full screen</span>
             </button>
