@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -1723,6 +1724,8 @@ type Store struct {
 	// the longest any of them waits (write_queue.go).
 	writeTurn     chan struct{}
 	writeTurnWait time.Duration
+	// writesFull is set while writes fail for want of space (write_full.go).
+	writesFull atomic.Bool
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
