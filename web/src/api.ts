@@ -258,7 +258,7 @@ import {
   type UpdateProblemReportRequestV1,
 } from './schema/report';
 import { fromServer, type Validator } from './schema/validate';
-import { call, fileQuery, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
+import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
 import { previewResponseV1, type PreviewResponseV1 } from './schema/preview';
 import { platform } from './platform';
 import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './platform/types';
@@ -276,7 +276,8 @@ import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppear
 export type ApiFailure = 'unauthorized' | 'network' | 'invalid';
 
 export type ApiResult<T> =
-  | { readonly ok: true; readonly value: T }
+  // tag is the document's ETag, of a tagged read (platform/operations.ts).
+  | { readonly ok: true; readonly value: T; readonly tag?: string }
   | { readonly ok: false; readonly failure: ApiFailure; readonly status?: number; readonly code?: string; readonly permission?: string; readonly retryAfter?: number };
 
 // Where a credential is kept is the platform's (platform.credentials): 'tab'
@@ -612,7 +613,8 @@ async function get<T>(request: Call, token: string, check: Validator<T>, withSta
     return { ok: false, failure: 'invalid' };
   }
   if (fromServer(check)(body).length > 0) return { ok: false, failure: 'invalid' };
-  return { ok: true, value: body as T };
+  const tag = operations[request.op].tagged === true ? documentTag(res.headers.get('ETag')) : undefined;
+  return { ok: true, value: body as T, ...(tag === undefined ? {} : { tag }) };
 }
 
 // authed is every call made with the signed-in credential: it takes the pinned
@@ -4129,11 +4131,13 @@ export async function listBlocks() {
 // How loud each other person in voice plays for the signed-in person, 0 being a
 // mute (issue #3575; voice-control-plane.md §14): their own document, replaced
 // whole. A refusal carries its status, and a write's the server's Retry-After.
+// The read gives the document's tag, where the server has one; a write that
+// names it is refused with 412 when the document has changed since (#3581).
 export function readVoicePreferences(): Promise<ApiResult<VoicePreferencesV1>> {
   return authed(call('getVoicePreferences'), voicePreferencesV1, true);
 }
-export async function writeVoicePreferences(preferences: VoicePreferencesV1): Promise<ApiResult<VoicePreferencesV1>> {
-  const reply = await authedSend(call('putVoicePreferences'), preferences);
+export async function writeVoicePreferences(preferences: VoicePreferencesV1, tag?: string): Promise<ApiResult<VoicePreferencesV1>> {
+  const reply = await authedSend(ifMatchCall('putVoicePreferences', tag), preferences);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const { status } = reply.res;

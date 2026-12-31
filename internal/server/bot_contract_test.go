@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -50,6 +51,21 @@ func newBotWorld(t *testing.T) *botWorld {
 		t.Fatal(err)
 	}
 	return w
+}
+
+// sponsoredByOperator moves the helper to a sponsor with a ceiling: an
+// operator who is an ordinary member of #general, so every grant the helper
+// has is within it. The move ended the helper's credential, so it gets a new
+// one.
+func (w *botWorld) sponsoredByOperator(t *testing.T) store.Principal {
+	t.Helper()
+	sponsor, _ := newOperator(t, w.authFixture)
+	seatOrdinary(t, w.srv, w.general.ID, sponsor.ID)
+	if _, err := w.srv.store.SetAgentSponsor(context.Background(), auditPrincipal(w.root.ID), w.root.ID, w.helper.ID, sponsor.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.helperTok = newAgentToken(t, w.srv, w.helper.ID)
+	return sponsor
 }
 
 // post is POST /v2/channels/general/messages as the bearer of tok.
@@ -270,6 +286,24 @@ func TestBotGateInputRoutes(t *testing.T) {
 			t.Errorf("%s is not a gate input while bots exist", pattern)
 		}
 	}
+	// Each act that lowers the ceiling of a bot's sponsor is listed (issue
+	// #3417): the frame gate reads the manifest within it.
+	for _, pattern := range []string{
+		"PUT /v1/principals/{id}/sponsor",
+		"PUT /v1/principals/{id}/role",
+		"POST /v1/channels/{channel}/leave",
+		"DELETE /v1/channels/{channel}/members/{principal_id}",
+		"PUT /v1/channels/{channel}/bans/{principal_id}",
+		"POST /v1/principals/{id}/disable",
+		"POST /v1/principals/{id}/hide",
+		"POST /v1/principals/hide",
+		"POST /v1/invites/{id}/disable-joiners",
+		"POST /v1/principals/{id}/disable-invitees",
+	} {
+		if _, ok := botGateInputRoutes[pattern]; !ok {
+			t.Errorf("%s can lower a sponsor's ceiling and is not a gate input", pattern)
+		}
+	}
 	// With no profiled bot, a botInputWithBots route moves nothing.
 	for pattern, in := range botGateInputRoutes {
 		if in != botInputWithBots {
@@ -434,6 +468,158 @@ func TestBotContextRoute(t *testing.T) {
 			t.Fatal("not audited")
 		}
 	})
+}
+
+// A channel the bot is not in answers as one that does not exist (issue
+// #3417): the same status, body and headers (but the request id, which is
+// random for each request), at the context route, the post and the socket,
+// whatever the channel's visibility, the bot's manifest or its locality, and
+// however often it asks. The trail alone tells them apart: a channel that
+// exists leaves a not_a_member row, an unknown name none.
+func TestBotUnknownAndForeignChannelAlike(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name       string
+		visibility schema.ChannelVisibility
+		granted    bool
+		hosted     bool
+	}{
+		{"private, no grant", schema.ChannelPrivate, false, false},
+		{"private, a grant", schema.ChannelPrivate, true, false},
+		{"public, no grant", schema.ChannelPublic, false, false},
+		{"public, a grant", schema.ChannelPublic, true, false},
+		{"private, a hosted bot", schema.ChannelPrivate, false, true},
+		{"private, a hosted bot with a grant", schema.ChannelPrivate, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newBotWorld(t)
+			other, err := w.srv.store.CreateChannelV1(ctx, store.ChannelCreate{CallerID: w.root.ID, Name: "elsewhere", Visibility: tt.visibility}, w.srv.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			trigger, err := w.srv.store.InsertMessageV1(ctx, other.ID, w.root.ID, "@helper hello", nil, store.PostingAuthenticated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := botTestManifest(w.general.ID)
+			if tt.granted {
+				manifest = botTestManifest(w.general.ID, other.ID)
+			}
+			// One read a minute: a refused request must spend nothing, or the
+			// second one would be answered 429 in one case and not the other.
+			manifest.RateLimits = append(manifest.RateLimits, schema.RateLimit{Capability: schema.CapabilityMessagesRead, Max: 1, WindowSeconds: 60})
+			if _, _, err := w.srv.store.PutAgentManifest(ctx, "system", w.helper.ID, manifest); err != nil {
+				t.Fatal(err)
+			}
+			if tt.hosted {
+				hosted := botTestProfile(true)
+				hosted.ProviderLocality = schema.BotLocalityHosted
+				hosted.ProviderEndpoint = "https://api.example.com"
+				hosted.ProviderRetention = "kept 30 days"
+				res, err := w.srv.store.PutBotProfile(ctx, "system", w.helper.ID, hosted, w.srv.now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.rev = res.Profile.Revision
+			}
+			ask := map[string]func(channel string) *httptest.ResponseRecorder{
+				"context": func(channel string) *httptest.ResponseRecorder {
+					return w.do(t, http.MethodGet, fmt.Sprintf("/v2/channels/%s/messages/%d/context?revision=%d", channel, trigger.ID, w.rev), w.helperTok, "")
+				},
+				"post": func(channel string) *httptest.ResponseRecorder {
+					return w.do(t, http.MethodPost, "/v2/channels/"+channel+"/messages", w.helperTok,
+						inviteJSON(t, schema.PostMessageRequestV2{Body: "an answer", InReplyTo: trigger.ID, BotRevision: w.rev}))
+				},
+				"socket": func(channel string) *httptest.ResponseRecorder {
+					return w.do(t, http.MethodGet, "/v2/ws?resume=1&channel="+channel, w.helperTok, "")
+				},
+			}
+			unknown := map[string]*httptest.ResponseRecorder{}
+			headers := func(rec *httptest.ResponseRecorder) http.Header {
+				h := rec.Header().Clone()
+				h.Del("X-Request-Id")
+				return h
+			}
+			for route, do := range ask {
+				unknown[route] = do("never-was")
+				assertErrorBody(t, unknown[route], http.StatusNotFound, "channel_not_found")
+			}
+			if w.denied(t, denyNotMember) {
+				t.Error("an unknown name left a not_a_member row")
+			}
+			for route, do := range ask {
+				want := unknown[route]
+				for i := range 2 {
+					got := do("elsewhere")
+					if got.Code != want.Code || got.Body.String() != want.Body.String() || !maps.EqualFunc(headers(got), headers(want), slices.Equal) {
+						t.Errorf("%s, request %d: a channel the bot is not in = %d %v %s, an unknown one = %d %v %s", route, i+1,
+							got.Code, got.Header(), got.Body, want.Code, want.Header(), want.Body)
+					}
+				}
+			}
+			if !w.denied(t, denyNotMember) {
+				t.Error("the refusals were not audited not_a_member")
+			}
+		})
+	}
+}
+
+// In a channel the bot is in, a read grant it lacks, or one its sponsor's
+// ceiling suspends, is 403 forbidden at the context route and the post,
+// and the bot is told no more (issue #3417): the audit row alone says which.
+// The ceiling's refusal is the same whether the sponsor's membership ended
+// before the request or between the route's check and the store's.
+func TestBotReadGrantRefusals(t *testing.T) {
+	ctx := context.Background()
+	unsponsor := func(t *testing.T, w *botWorld, sponsor store.Principal) {
+		t.Helper()
+		if _, err := w.srv.store.RemoveChannelMember(ctx, "system", w.general.ID, sponsor.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, w *botWorld, sponsor store.Principal)
+		reason string
+	}{
+		{"no read grant", func(t *testing.T, w *botWorld, _ store.Principal) {
+			m := botTestManifest(w.general.ID)
+			m.Channels[0].Permissions = []schema.ChannelPermission{schema.ChannelPermissionPost}
+			if _, _, err := w.srv.store.PutAgentManifest(ctx, "system", w.helper.ID, m); err != nil {
+				t.Fatal(err)
+			}
+		}, denyChannelPermission},
+		{"suspended before the request", unsponsor, schema.AccessDeniedReasonSponsorCeiling},
+		{"suspended after the route's check", func(t *testing.T, w *botWorld, sponsor store.Principal) {
+			w.srv.afterAgentGate = func(int64) { unsponsor(t, w, sponsor) }
+		}, schema.AccessDeniedReasonSponsorCeiling},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, route := range []string{"context", "post"} {
+				w := newBotWorld(t)
+				sponsor := w.sponsoredByOperator(t)
+				trigger := w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "@helper hello"})
+				query := fmt.Sprintf("revision=%d", w.rev)
+				if rec := w.context(t, trigger.ID, query); rec.Code != http.StatusOK {
+					t.Fatalf("context before the change = %d %s", rec.Code, rec.Body)
+				}
+				tt.change(t, w, sponsor)
+				var rec *httptest.ResponseRecorder
+				if route == "context" {
+					rec = w.context(t, trigger.ID, query)
+				} else {
+					rec = w.reply(t, trigger.ID, "an answer")
+				}
+				assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
+				if got := decodeBody[schema.Error](t, rec); got.Message != errForbidden.Message {
+					t.Errorf("%s: the refusal says %q, want %q", route, got.Message, errForbidden.Message)
+				}
+				if !w.denied(t, tt.reason) {
+					t.Errorf("%s: the refusal was not audited %s", route, tt.reason)
+				}
+			}
+		})
+	}
 }
 
 // The context holds only messages in the trigger's scope that the bot and

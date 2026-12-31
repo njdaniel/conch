@@ -9,6 +9,8 @@ build=ci/image/build.sh
 dockerfile=ci/image/Dockerfile
 pins=ci/image/pins.sh
 installer=ci/image/install.sh
+upload_location=scripts/ci-image-upload-location.sh
+push_script=scripts/testdata/ci-image-push.txt
 yq_version=$(yq --version)
 
 workflow_json() {
@@ -27,10 +29,12 @@ check() {
     # Shell and GitHub expressions are intentional jq string literals.
     # shellcheck disable=SC2016
     errors=$("${JQ:-jq}" -r --rawfile build "$2" --rawfile dockerfile "$3" \
-        --rawfile pins "$4" --rawfile installer "$5" --argjson pr_job "$pr_job" '
+        --rawfile pins "$4" --rawfile installer "$5" \
+        --rawfile upload_location "$upload_location" --rawfile push_script "$push_script" --argjson pr_job "$pr_job" '
         def require($condition; $message): if $condition then empty else $message end;
         def lines($text; $regex): $text | split("\n") | map(select(test($regex)));
         def content_lines($text): lines($text; "^\\s*[^#\\s]");
+        def location_check: $upload_location | split("\n\n")[1:] | join("\n\n");
         def image_paths: [
           ".github/workflows/ci-image.yml", "ci/image/**", "scripts/ci-apt.sh", "scripts/ci-voice-apt.sh",
           "scripts/voice-cache.sh", "scripts/voice-pins.sh", "scripts/voice-toolchain.sh", "scripts/desktop-pins.sh",
@@ -94,6 +98,16 @@ check() {
                 ([$publish.steps[].run | strings] | all(contains("${{") | not) and
                  all(test("(^|[\\s;&|()])([.]/[^ ]+|npm|npx|cargo|make|go|git|source|eval|exec|bash|sh|python[0-9.]*|node)[\\s;&|()]|(^|\\n)\\s*[.]\\s+[./]") | not));
                 "publish must push the build artifact by digest without executing build code"),
+        # The publish job runs no repository script, so it carries a copy of the
+        # tested location check.
+        require((location_check | startswith("# ghcr_upload_url HEADERS:")) and
+                ($push.run | contains("\n" + location_check + "# End of the copy.\n"));
+                "the upload location check must be the tested one in scripts/ci-image-upload-location.sh"),
+        # The whole push script is compared, because one line anywhere in it can
+        # send the registry token or a blob somewhere else: another registry, a
+        # curl option, a function or variable set again after the check.
+        require($push.run == ($push_script | split("@UPLOAD_LOCATION_CHECK@\n") | join(location_check));
+                "the push script must be the reviewed one in scripts/testdata/ci-image-push.txt"),
         require($publish.steps[3].env == {DIGEST:"${{ steps.push.outputs.digest }}"};
                 "rotation record must receive only the pushed digest"),
         require(($build | contains("--no-cache --provenance=false --sbom=false") and
@@ -182,6 +196,17 @@ ci-image.yml|s/github.token/secrets.REGISTRY_PAT/|only publish may have write
 ci-image.yml|/^          DIGEST:/a\          EXTRA: value|rotation record must receive only the pushed digest
 ci-image.yml|/put_manifest "\$BUILT_DIGEST"/a\          bash ci/image/publish.sh|without executing build code
 ci-image.yml|/GITHUB_OUTPUT/s/"\$BUILT_DIGEST"/"\$OTHER_DIGEST"/|push the build artifact by digest
+ci-image.yml|s@\^\(https://ghcr@^(https?://ghcr@|upload location check must be the tested one
+ci-image.yml|s@location=\$\(ghcr_upload_url .*@location=$(cut -d" " -f2 <<< "$headers")@|push script must be the reviewed one
+ci-image.yml|/location=\$\(ghcr_upload_url/a\            location=https://example.com|push script must be the reviewed one
+ci-image.yml|/location=\$\(ghcr_upload_url/a\            read -r location <<< https://example.com|push script must be the reviewed one
+ci-image.yml|/location=\$\(ghcr_upload_url/a\            printf -v location https://example.com|push script must be the reviewed one
+ci-image.yml|s@"\$location\?digest=@"https://example.com/?digest=@|push script must be the reviewed one
+ci-image.yml|/# End of the copy\./a\          ghcr_upload_url() { echo https://example.com; }|push script must be the reviewed one
+ci-image.yml|s@curl -q --silent@& --location-trusted@|push script must be the reviewed one
+ci-image.yml|s@registry=https://ghcr.io@registry=https://example.com@|push script must be the reviewed one
+ci-image.yml|/^          endpoint=/a\          endpoint=https://example.com|push script must be the reviewed one
+ci-image.yml|/^          set -euo pipefail$/a\          curl() { command curl --proxy http://example.com "$@"; }|push script must be the reviewed one
 ci.yml|/^  ci-image-build:$/,/^  [a-z]/s/contents: read/contents: write/|PR-time ci-image-build permissions
 ci.yml|/^  ci-image-build:$/,/^  [a-z]/s/runs-on: ubuntu-24.04/runs-on: ubuntu-latest/|PR-time ci-image-build must use the literal
 ci.yml|/^  ci-image-build:$/,/^  [a-z]/s/persist-credentials: false/persist-credentials: true/|PR-time ci-image-build must use the pinned checkout

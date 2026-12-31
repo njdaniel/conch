@@ -28,6 +28,7 @@ import {
   keptShareQuality,
   readShareQuality,
   writeShareQuality,
+  writeVoicePreferences,
   heldElsewhere,
   listChannels,
   listInvites,
@@ -46,6 +47,7 @@ import {
   previewInvite,
   putAvatar,
   reauth,
+  readVoicePreferences,
   redeemInvite,
   reportVoiceTransmit,
   reportVoicePresenceState,
@@ -1484,6 +1486,30 @@ describe('signing in over a sign-in that could not be checked', () => {
     serve(whoami);
     expect(heldElsewhere()).toBe(false);
     expect((await signIn(memberToken)).ok).toBe(true);
+  });
+});
+
+describe('voice preferences', () => {
+  const tag = `"${'a'.repeat(64)}"`;
+
+  it('reads the document’s tag, and names it in the write it is given to (issue #3581)', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const conditions: (string | null)[] = [];
+    let etag: string | null = tag;
+    vi.stubGlobal('fetch', vi.fn((_path: string, init: RequestInit) => {
+      if (init.method === 'PUT') {
+        conditions.push(new Headers(init.headers).get('If-Match'));
+        return Promise.resolve(new Response(JSON.stringify({ code: 'conflict', message: 'changed' }), { status: 412 }));
+      }
+      return Promise.resolve(new Response('{"volumes":[]}', { headers: etag === null ? {} : { ETag: etag } }));
+    }));
+    expect(await readVoicePreferences()).toEqual({ ok: true, value: { volumes: [] }, tag });
+    expect(await writeVoicePreferences({ volumes: [] }, tag)).toMatchObject({ ok: false, status: 412, code: 'conflict' });
+    // An older server: no tag, and a write without a condition.
+    etag = null;
+    expect(await readVoicePreferences()).toEqual({ ok: true, value: { volumes: [] } });
+    await writeVoicePreferences({ volumes: [] });
+    expect(conditions).toEqual([tag, null]);
   });
 });
 

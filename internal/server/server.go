@@ -363,6 +363,10 @@ type Server struct {
 	// before serving.
 	botSweepInterval time.Duration
 	botHooks         botStreamHooks
+	// botGateBodyTimeout is how long the body of a request to a gate input
+	// route may take to arrive (readBotGateBody); zero means
+	// defaultBotGateBodyTimeout. Tests set it before serving.
+	botGateBodyTimeout time.Duration
 	// beforeDecide, when a test sets it, runs between the decision handler's
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
@@ -417,6 +421,9 @@ type Server struct {
 	// (voice_preference_limits.go), in memory only; its clock is now. Tests
 	// replace it with setVoicePreferenceLimits before serving.
 	voicePreferenceLimits *voicePreferenceLimiter
+	// voicePreferencesTagKey keys the ETag of a voice preferences document
+	// (voicePreferencesTag).
+	voicePreferencesTagKey [32]byte
 	// agentUploadLimits is each agent's upload budget (agent_uploads.go), in
 	// memory only; its clock is now. Tests replace it with
 	// setAgentUploadsPerHour before serving.
@@ -526,7 +533,7 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
+	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), voicePreferencesTagKey: newVoicePreferencesTagKey(), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),

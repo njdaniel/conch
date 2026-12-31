@@ -4,8 +4,9 @@ import { palette } from '../../logic/theme';
 
 export const colours = palette;
 
-// Every control is at least 44 dp (M-A2).
-export function Button(props: { label: string; onPress: () => void; disabled?: boolean; busy?: boolean; kind?: 'primary' | 'plain' | 'danger'; hint?: string }) {
+// Every control is at least 44 dp (M-A2). spoken is what a screen reader says
+// instead of the label, where the label alone does not say about whom.
+export function Button(props: { label: string; onPress: () => void; disabled?: boolean; busy?: boolean; kind?: 'primary' | 'plain' | 'danger'; hint?: string; spoken?: string }) {
   const kind = props.kind ?? 'plain';
   // A disabled primary button drops its fill, as the browser app's does: the
   // opacity alone would leave a green button that looks live. A busy one is
@@ -15,7 +16,7 @@ export function Button(props: { label: string; onPress: () => void; disabled?: b
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={props.label}
+      accessibilityLabel={props.spoken ?? props.label}
       accessibilityHint={props.hint}
       accessibilityState={{ disabled: props.disabled === true, busy: props.busy === true }}
       disabled={props.disabled}

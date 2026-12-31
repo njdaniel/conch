@@ -2267,6 +2267,11 @@ for (const [size, options] of phoneSizes.slice(0, 3)) {
 // person's own mute, deafen and talking, each status is measured against the
 // first. Both fonts, since a line that wraps in one fits in the other.
 const layoutFonts = ['Noto Sans', 'DejaVu Sans'] as const;
+const smallPhones = [
+  ['360×640', { viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+  ['320×568', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
+
 for (const [size, options] of phoneSizes.slice(0, 3)) {
   test(`P2846 at ${size} no status in the desktop app moves a voice control`, async ({ meet, world }) => {
     const { page } = await meet({ viewport: options.viewport });
@@ -2384,6 +2389,28 @@ test.describe('P2846 the browser voice bar', () => {
       }
       expect(moved, 'the states that move a control').toEqual([]);
       await expectFits(page, `the voice bar at ${size}`);
+    });
+  }
+
+  for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+    test(`P3655 at ${size} the viewer's talking label fits its chip (${font})`, async ({ meet, world }) => {
+      const { page } = await meet(options);
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+      await page.goto(world.appUrl);
+      await showView(page, 'Voice');
+      const chip = page.locator('.voice-roster li.me');
+      await expect(chip).toHaveAttribute('data-principal', /\d+/);
+      const viewer = Number(await chip.getAttribute('data-principal'));
+      await page.evaluate((id) => {
+        if (window.showVoice === undefined) throw new Error('no voice bar fixture');
+        window.showVoice({ phase: 'connected', channel: 'general', mode: 'open', transmitting: true, speaking: new Set([id]) }, 'general');
+      }, viewer);
+      const label = chip.locator('.flag');
+      await expect(label).toHaveText('you · talking');
+      for (const scale of ['130%', '150%', '200%'] as const) {
+        await setText(page, font, scale);
+        await expectWords(page, label, `you · talking at ${size}, ${font}, ${scale}`, chip);
+      }
     });
   }
 });
@@ -5063,18 +5090,13 @@ test.describe('P3506 chat layout through voice and channel access changes', () =
 // tabs, scrolling inside itself when it must. In both layout fonts, since a
 // line that wraps in one fits in the other. At 100% the composer is the one
 // row it was, with 3.25rem kept for the log (6rem before issue #3646).
-const smallPhones = [
-  ['360×640', { viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
-  ['320×568', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
-] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
-
 // Playwright takes a file's bytes as a Node Buffer, which web/ has no types for.
 const nodeBuffer = (globalThis as unknown as { Buffer: { from(value: string): Uint8Array<ArrayBuffer> } }).Buffer;
 const smallNote = { name: 'a-long-file-name-for-a-note-on-a-phone.txt', mimeType: 'text/plain', buffer: nodeBuffer.from('x') };
 
 // setText sets the page's font, and its text size as a share of 16 px.
 // Through a constructed stylesheet, which style-src 'self' allows.
-async function setText(page: Page, font: string, size: '100%' | '200%'): Promise<void> {
+async function setText(page: Page, font: string, size: '100%' | '130%' | '150%' | '200%'): Promise<void> {
   const css = `html:root { --font: '${font}', sans-serif; font-size: ${size}; }`;
   const apply = (text: string) => {
     const sheet = new CSSStyleSheet();
@@ -5518,14 +5540,26 @@ async function expectWhole(page: Page, control: Locator, what: string): Promise<
   }).toPass({ timeout: 10_000 });
 }
 
-// expectWords checks that a part of the bar's status line is on the screen
-// with all of its words.
-async function expectWords(page: Page, part: Locator, what: string): Promise<void> {
+// expectWords checks that text is on screen and fits inside its box.
+async function expectWords(page: Page, part: Locator, what: string, inside?: Locator, inset = 0): Promise<void> {
   await expect(async () => {
     const box = await boxOf(part, what);
     expect(box.x, `${what} starts on the screen`).toBeGreaterThanOrEqual(-0.5);
     expect(box.x + box.width, `${what} ends on the screen`).toBeLessThanOrEqual((page.viewportSize()?.width ?? 0) + 0.5);
     expect(await part.evaluate((el) => el.scrollWidth - el.clientWidth), `${what} is not cut short`).toBeLessThanOrEqual(1);
+    if (inside !== undefined) {
+      const boundary = await boxOf(inside, `the box around ${what}`);
+      const text = await part.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const { left, right, top, bottom } = range.getBoundingClientRect();
+        return { left, right, top, bottom };
+      });
+      expect(text.left - boundary.x, `${what} fits at the left`).toBeGreaterThanOrEqual(inset - 0.5);
+      expect(boundary.x + boundary.width - text.right, `${what} fits at the right`).toBeGreaterThanOrEqual(inset - 0.5);
+      expect(text.top, `${what} fits at the top`).toBeGreaterThanOrEqual(boundary.y - 0.5);
+      expect(text.bottom, `${what} fits at the bottom`).toBeLessThanOrEqual(boundary.y + boundary.height + 0.5);
+    }
   }).toPass({ timeout: 10_000 });
 }
 
@@ -5657,7 +5691,7 @@ async function expectInReach(page: Page, control: Locator, what: string): Promis
 // Watch only, and ended under the view tabs. In voice, the send phrase and the
 // microphone's level ran past the edge.
 for (const [size, options] of smallPhones) for (const font of layoutFonts) {
-  test(`P3651 at ${size} and 200% text the Voice view's controls are in reach (${font})`, async ({ meet, secrets, world }) => {
+  test(`P3651 and P3655 at ${size} the Voice controls are in reach and the tabs and views fit (${font})`, async ({ meet, secrets, world }) => {
     const channel = `p3651-a-long-name-${Date.now().toString(36)}`;
     await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
     const me = await member(world, channel, `${channel}-reader`);
@@ -5687,11 +5721,30 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
       const join = button(/^Join voice/);
       const watchOnly = button(/^Watch only/);
       const dock = page.locator('.dock');
+      // The dock can scroll separately while the document still fits (#3655).
+      const expectViewsFit = async (state: string) => {
+        for (const scale of ['100%', '130%', '150%', '200%'] as const) {
+          await setText(page, font, scale);
+          for (const view of ['Chat', 'Channels', 'Voice'] as const) {
+            await showView(page, view);
+            const where = at(`${view}, ${scale}, ${state}`);
+            await expectFits(page, where);
+            for (const [name, part] of [['lobby', page.locator('.lobby')], ['dock', dock]] as const) {
+              const [scroll, client] = await part.evaluate((el) => [el.scrollWidth, el.clientWidth] as const);
+              expect(scroll, `${where}: the ${name} fits its ${String(client)} px width`).toBeLessThanOrEqual(client);
+            }
+            if (scale === '200%') {
+              const tab = mainNav(page).getByRole('button', { name: view, exact: true });
+              await expectWords(page, tab.locator('.nav-label'), where, tab, 4);
+            }
+          }
+        }
+      };
 
       await setText(page, font, '100%');
       expect((await boxOf(join, 'Join voice')).y, at('at 100% Join voice and Watch only share a row')).toBeCloseTo((await boxOf(watchOnly, 'Watch only')).y, 0);
 
-      await setText(page, font, '200%');
+      await expectViewsFit('out of voice');
       await expect(page.locator('html')).toHaveCSS('font-size', '32px');
 
       // expectSides checks that nothing drawn in the view is past its sides.
@@ -5751,6 +5804,7 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
       expect(Math.max(...row) - Math.min(...row), at('the icon buttons share a row')).toBeLessThanOrEqual(1);
       expect((await boxOf(button('Mute'), 'Mute')).height, at('Mute is one button tall')).toBeLessThanOrEqual(64);
       for (const name of ['Open mic', 'Mute', 'Deafen', 'Voice options', 'Leave voice']) await expectInReach(page, button(name), at(`${name}, push to talk`));
+      await expectViewsFit('in voice');
     } finally {
       release();
     }
@@ -5832,3 +5886,102 @@ for (const [size, options, phone] of [
     }
   });
 }
+
+// Issue #3698: the phone drawers fit at large text, including the download
+// link in Settings and a long name with several badges in Members.
+test.describe('P3698 phone panels at 200% text', () => {
+  async function expectNoSidewaysScroll(panel: Locator): Promise<void> {
+    const widths = await panel.evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }));
+    expect(widths.scroll, 'the panel contents fit its width').toBe(widths.client);
+  }
+
+  async function expectControlsInReach(page: Page, panel: Locator): Promise<void> {
+    const controls = panel.locator('button, a[href], input:not([type="file"]), select, textarea, summary, .avatar-picker-label')
+      .filter({ visible: true });
+    for (const control of await controls.all()) {
+      const label = await control.evaluate((el) => el.getAttribute('aria-label') ?? (el.textContent.trim() || el.localName));
+      await control.evaluate((el) => { el.scrollIntoView({ block: 'center', inline: 'nearest' }); });
+      await expect(control, label).toBeInViewport({ ratio: 1 });
+      await expectUncovered(page, control, label);
+    }
+  }
+
+  for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+    test(`Settings fits at ${size} (${font})`, async ({ meet, secrets, world }) => {
+      const tag = `p3698-${Date.now().toString(36)}`;
+      await makeChannel(world, tag);
+      const viewer = await member(world, tag, `${tag}-${'LongName'.repeat(7)}`);
+      secrets.push(viewer.token);
+      const { page } = await meet(options);
+      await page.route('**/healthz', async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: { ...body, download_page: true } });
+      });
+      await signIn(page, world, viewer.token, viewer.name);
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      await page.getByRole('button', { name: /^Settings/ }).click();
+      const drawer = page.getByRole('dialog', { name: 'Settings' });
+      const download = drawer.getByRole('link', { name: 'Get the apps' });
+      await expect(download).toBeVisible();
+      await expectNoSidewaysScroll(drawer);
+
+      const close = drawer.getByRole('button', { name: 'Close' });
+      await expectWords(page, close.locator('.label'), 'Close label', close);
+      await expectWords(page, download, 'download link');
+      await expect(drawer.getByRole('region', { name: 'Account', exact: true })).toContainText(viewer.name);
+      for (const name of ['Change your name', 'Password', 'Copy or paste a list']) {
+        await drawer.getByRole('button', { name, exact: true }).click();
+      }
+      await expectNoSidewaysScroll(drawer);
+      await expectControlsInReach(page, drawer);
+      await close.click();
+      await expect(drawer).toBeHidden();
+    });
+
+    test(`Members fits at ${size} (${font})`, async ({ meet, secrets, world }) => {
+      const tag = `p3698-${Date.now().toString(36)}`;
+      await makeChannel(world, tag);
+      const viewer = await member(world, tag, `${tag}-${'LongName'.repeat(7)}`, { manages: true, can_decide: true });
+      secrets.push(viewer.token);
+      await must(world, world.tokens.operator, 'PUT', `/v1/principals/${String(viewer.id)}/role`, { role: 'operator' });
+      const { principal: agent } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
+        kind: 'agent', name: `${tag}-agent`,
+      });
+      await memberOf(world, tag, agent.id, true);
+
+      const { page } = await meet(options);
+      await page.goto(world.appUrl);
+      await (await credentialField(page)).fill(viewer.token);
+      await page.getByRole('button', { name: 'Use credential' }).click();
+      await page.getByRole('button', { name: 'Continue anyway' }).click();
+      await expect(statusLine(page)).toContainText('Connected');
+      await openChannel(page, tag);
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      await page.getByRole('button', { name: 'Members', exact: true }).click();
+      const panel = page.getByRole('complementary', { name: 'Members panel' });
+      const name = panel.getByRole('button', { name: viewer.name, exact: true });
+      const row = panel.locator('.ag-person').filter({ has: page.getByRole('button', { name: viewer.name, exact: true }) });
+      const details = row.locator('.member-details');
+      const badges = details.locator('.identity-label');
+      await expect(badges).toHaveText(['You', 'Operator', 'Manager', 'Approver']);
+      await expectNoSidewaysScroll(panel);
+
+      await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+      expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth), 'the long name is shortened').toBe(true);
+      await row.scrollIntoViewIfNeeded();
+      for (const badge of await badges.all()) {
+        await expectWords(page, badge, await badge.innerText(), details);
+      }
+      const agentRow = panel.locator('.ag-agent').filter({ has: page.getByRole('button', { name: agent.name, exact: true }) });
+      const agentBadge = agentRow.getByText('Agent', { exact: true });
+      await agentBadge.scrollIntoViewIfNeeded();
+      await expectWords(page, agentBadge, 'Agent badge', agentRow);
+      await expectControlsInReach(page, panel);
+      await panel.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(panel).toBeHidden();
+    });
+  }
+});

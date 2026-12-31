@@ -65,3 +65,54 @@ for (const c of signals) {
     assert.deepEqual(afterAuthSignal(c.signal), c.steps);
   });
 }
+
+// Direct messages, blocks and calls (#3332): every route of the issue, by its
+// method and address.
+const directRoutes: readonly [RequestName, string][] = [
+  ['openDm', 'POST /v1/dms'],
+  ['listDms', 'GET /v1/dms'],
+  ['dmSnapshot', 'GET /v1/dms/snapshot'],
+  ['dmPreferences', 'GET /v1/dms/preferences'],
+  ['putDmPreferences', 'PUT /v1/dms/preferences'],
+  ['getDm', 'GET /v1/dms/{conversation}'],
+  ['setDmState', 'PUT /v1/dms/{conversation}/state'],
+  ['listDmChanges', 'GET /v1/dms/{conversation}/changes'],
+  ['markDmRead', 'PUT /v1/dms/{conversation}/read-state'],
+  ['listDmMessages', 'GET /v1/dms/{conversation}/messages'],
+  ['postDmMessage', 'POST /v1/dms/{conversation}/messages'],
+  ['editDmMessage', 'PATCH /v1/dms/{conversation}/messages/{message}'],
+  ['removeDmMessage', 'DELETE /v1/dms/{conversation}/messages/{message}'],
+  ['uploadDmFile', 'POST /v1/dms/{conversation}/files'],
+  ['dmFile', 'GET /v1/dms/{conversation}/files/{file}'],
+  ['dmFileContent', 'GET /v1/dms/{conversation}/files/{file}/content'],
+  ['searchDmMessages', 'GET /v1/dms/{conversation}/search'],
+  ['listBlocks', 'GET /v1/blocks'],
+  ['putBlock', 'PUT /v1/blocks/{principal_id}'],
+  ['deleteBlock', 'DELETE /v1/blocks/{principal_id}'],
+  ['invitePrivateCall', 'POST /v1/dms/{conversation}/calls'],
+  ['listPrivateCalls', 'GET /v1/dms/{conversation}/calls'],
+  ['currentPrivateCall', 'GET /v1/calls/current'],
+  ['acceptPrivateCall', 'POST /v1/calls/{call}/accept'],
+  ['declinePrivateCall', 'POST /v1/calls/{call}/decline'],
+  ['cancelPrivateCall', 'POST /v1/calls/{call}/cancel'],
+  ['hangupPrivateCall', 'POST /v1/calls/{call}/hangup'],
+  ['privateCallSession', 'POST /v1/calls/{call}/session'],
+  ['personSocket', 'GET /v1/events/person/ws'],
+];
+
+test('every direct message, block and call route is in the list, and no other', () => {
+  for (const [name, route] of directRoutes) assert.equal(`${requests[name].method} ${requests[name].path}`, route);
+  const listed = names.filter((n) => /^\/v1\/(dms|blocks|calls|events)\b/.test(requests[n].path));
+  assert.deepEqual([...listed].sort(), directRoutes.map(([n]) => n).sort());
+});
+
+test("the operator's switch, /v1/dms/settings, is not in the list and cannot be built", () => {
+  for (const name of names) assert.doesNotMatch(requests[name].path, /settings/, name);
+  // A conversation is a number, so the one route shaped like it cannot stand in.
+  assert.ok(!names.some((n) => n.toLowerCase().includes('settings')));
+});
+
+test('the person stream takes a ticket and nothing else', () => {
+  assert.equal(build('personSocket', {}, { ticket: 't' }).url, '/v1/events/person/ws?ticket=t');
+  assert.throws(() => build('personSocket', {}, { token: 't' }), /not allowed/);
+});

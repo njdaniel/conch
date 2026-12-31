@@ -65,6 +65,7 @@ import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
 import { fullscreenVideo } from './fullscreen';
+import { LeaveFullScreen } from './LeaveFullScreen';
 import { AgentVoiceMark } from '../Identity';
 import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, sharingLabel } from './LiveBadge';
@@ -675,26 +676,13 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
     return () => { client.attachCamera(principal, null); };
   }, [client, on, me, principal]);
 
-  // Leaving full screen, the browser drops focus: it comes back to Full
-  // screen, so that the next Escape is the view's, and returns to the grid.
+  // LeaveFullScreen gives this button the focus again after full screen, so
+  // that the next Escape is the view's, and returns to the grid.
   const fullButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!main) return;
     const el = frame.current;
-    let full = false;
-    const onChange = () => {
-      if (document.fullscreenElement === frame.current && frame.current !== null) {
-        full = true;
-        return;
-      }
-      if (!full) return;
-      full = false;
-      const at = document.activeElement;
-      if (at === null || at === document.body) fullButton.current?.focus();
-    };
-    document.addEventListener('fullscreenchange', onChange);
     return () => {
-      document.removeEventListener('fullscreenchange', onChange);
       // No longer enlarged (its camera went, or its person) while full
       // screen: the browser would go on showing it. It leaves full screen.
       if (el !== null && document.fullscreenElement === el) void document.exitFullscreen().catch(() => undefined);
@@ -747,6 +735,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
             over it and comes after it by Tab. */}
         {main ? null : popOut('call-pip', 'vh')}
         {main ? null : mute}
+        {main ? <LeaveFullScreen frame={frame} back={fullButton} /> : null}
       </figure>
       {main ? <div className="call-tile-controls"><button ref={fullButton} type="button" onClick={fullscreen}><Glyph name="fullscreen" /><span className="label">Full screen</span></button>{popOut(undefined, 'label')}{mute}</div> : null}
       {pip.failed && on && !me ? <p role="status" className="hint">Picture-in-picture could not open. Try again when the picture is playing.</p> : null}

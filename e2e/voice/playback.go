@@ -70,12 +70,12 @@ func stopPlaybackVoice(ctx context.Context, c *voiceClient) error {
 	return nil
 }
 
-// publishPlaybackShare connects p's B2 companion, claims the share, consents
+// publishPlaybackShare connects p's B2 companion in channel, claims the share, consents
 // to its sound, and releases the held lk publish only after LiveKit has both
 // permissions. It returns the two published track IDs.
-func (l *live) publishPlaybackShare(p *person, room, audioPath string) (*lkit.Headless, string, string, error) {
+func (l *live) publishPlaybackShare(p *person, channel, room, audioPath string) (*lkit.Headless, string, string, error) {
 	h := l.h
-	comp, err := h.mustCompanion(p, schema.VoiceCompanionRequestV1{Publish: schema.VoiceCompanionPublishScreen, Subscribe: true}, playbackChannel)
+	comp, err := h.mustCompanion(p, schema.VoiceCompanionRequestV1{Publish: schema.VoiceCompanionPublishScreen, Subscribe: true}, channel)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -99,7 +99,7 @@ func (l *live) publishPlaybackShare(p *person, room, audioPath string) (*lkit.He
 	}
 
 	before := len(hl.Relay.IssuedTokens())
-	share, status, code, err := claimShare(p, playbackChannel)
+	share, status, code, err := claimShare(p, channel)
 	if err != nil {
 		hl.Stop()
 		return nil, "", "", err
@@ -110,7 +110,7 @@ func (l *live) publishPlaybackShare(p *person, room, audioPath string) (*lkit.He
 	}
 	var audio schema.VoiceCompanionAudioV1
 	if err := waitForOrFail(p.name+"'s playback audio consent", 20*time.Second, func() (bool, string, error) {
-		a, status, code, err := requestCompanionAudio(p, schema.VoiceShareAudioScopeApplication, playbackChannel)
+		a, status, code, err := requestCompanionAudio(p, schema.VoiceShareAudioScopeApplication, channel)
 		if err != nil {
 			return false, "", err
 		}
@@ -437,7 +437,7 @@ func (l *live) companionPlayback(ctx context.Context) error {
 	// conch-voice's stats use its display-safe speaker_label, not the raw
 	// LiveKit identity: '.' becomes '?'.
 	shareLabel := strings.ReplaceAll(shareID, ".", "?")
-	c7, screenSID, audioSID, err := l.publishPlaybackShare(h7, room, shareAudio)
+	c7, screenSID, audioSID, err := l.publishPlaybackShare(h7, playbackChannel, room, shareAudio)
 	if err != nil {
 		return err
 	}
@@ -591,7 +591,7 @@ func (l *live) companionPlayback(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c7, _, _, err = l.publishPlaybackShare(h7, room, shareAudio)
+	c7, _, _, err = l.publishPlaybackShare(h7, playbackChannel, room, shareAudio)
 	if err != nil {
 		return err
 	}

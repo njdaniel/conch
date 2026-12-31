@@ -1,8 +1,9 @@
 // The Android spike's app (#1109, M4-C): sign in, the channel list, the voice
-// screen, the diagnostics and the notification settings (#2866). A state
-// switch, no navigation library.
+// screen, the diagnostics, the notification settings (#2866) and direct
+// messages (#3332). A state switch, no navigation library.
 import { useCallback, useEffect, useState } from 'react';
 import { AppState, BackHandler } from 'react-native';
+import { DmScreens } from './src/app/dm/DmScreens';
 import { Channels } from './src/app/ui/Channels';
 import { Diagnostics } from './src/app/ui/Diagnostics';
 import { Notifications } from './src/app/ui/Notifications';
@@ -20,7 +21,8 @@ type Screen =
   | { kind: 'channels'; notice?: string }
   | { kind: 'voice'; channel: string }
   | { kind: 'diagnostics' }
-  | { kind: 'notifications' };
+  | { kind: 'notifications' }
+  | { kind: 'dms' };
 
 // restore takes back the sign-in the push module kept while notifications
 // were on, and checks it with the server before it is used (#2866).
@@ -107,6 +109,7 @@ function App() {
     };
   }, [handleTap]);
 
+  // The direct message screens go back among themselves (DmScreens.tsx).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (screen.kind === 'voice' || screen.kind === 'diagnostics' || screen.kind === 'notifications') {
@@ -130,6 +133,7 @@ function App() {
         <Channels
           notice={screen.notice ?? null}
           onOpen={(channel) => setScreen({ kind: 'voice', channel })}
+          onMessages={() => setScreen({ kind: 'dms' })}
           onDiagnostics={() => setScreen({ kind: 'diagnostics' })}
           onNotifications={() => setScreen({ kind: 'notifications' })}
           onSignOut={() => {
@@ -145,6 +149,8 @@ function App() {
       return <Diagnostics onBack={() => setScreen({ kind: 'channels' })} />;
     case 'notifications':
       return <Notifications onBack={() => setScreen({ kind: 'channels' })} />;
+    case 'dms':
+      return <DmScreens onBack={() => setScreen({ kind: 'channels' })} />;
   }
 }
 
