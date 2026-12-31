@@ -16,6 +16,22 @@ export const dmStyles = StyleSheet.create({
   body: { fontSize: 16, color: colours.text, marginTop: 2 },
   removed: { fontStyle: 'italic', color: colours.muted },
   failed: { fontSize: 14, color: colours.danger, marginTop: 4 },
+  // A message, with the button for what can be done to one's own beside it.
+  own: { flexDirection: 'row', alignItems: 'flex-start', gap: 4 },
+  actions: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 6 },
+  actionsText: { fontSize: 22, color: colours.muted },
+  fileLine: { fontSize: 14, color: colours.muted, marginTop: 4 },
+  picture: { width: '100%', maxHeight: 320, marginTop: 6, borderRadius: 6, backgroundColor: colours.surface },
+  // The dialog about one message. In the middle, so clear of the bars.
+  veil: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: 'rgba(0, 0, 0, 0.6)' },
+  dialog: { flexGrow: 0, backgroundColor: colours.surface, borderRadius: 6, borderWidth: 1, borderColor: colours.borderStrong },
+  dialogInner: { padding: 16 },
+  dialogTitle: { fontSize: 18, fontWeight: '700', color: colours.text },
+  // The pictures of the message being written.
+  attachments: { flexGrow: 0, maxHeight: 200, marginTop: 8 },
+  attachment: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 4 },
+  thumb: { width: 56, height: 56, borderRadius: 6, backgroundColor: colours.raised },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 8 },
+  add: { paddingHorizontal: 0 },
   composerInput: { flex: 1, marginTop: 8, maxHeight: 160, paddingVertical: 10 },
 });

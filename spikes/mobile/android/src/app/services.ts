@@ -16,6 +16,7 @@ import { cameraStore } from './camera/store';
 import type { AuthSignal, AuthStep } from '../logic/auth';
 import { push } from './push';
 import { signOutAll } from './notifications';
+import { picturePort } from './dm/picturePort';
 import { DmSession } from './dm/session';
 import { socketOpener } from './socket';
 
@@ -97,6 +98,7 @@ export const dms = new DmSession({
   clock,
   nonce: () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`,
   now: () => new Date(),
+  pictures: picturePort,
 });
 
 const peopleSession = new PeopleSession(client, clock);

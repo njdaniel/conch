@@ -22,27 +22,42 @@ import type { Clock } from '../../logic/clock';
 import { BlockList, withoutBlocked } from '../../logic/blocks';
 import {
   advance,
+  bodyOf,
   byRecent,
   canRetry,
+  canSave,
+  canSend,
+  changeLine,
+  dmWords,
   fitOf,
+  maxAttached,
   merge,
   mergeRow,
   mergeRows,
   mixedAxes,
+  nothingAttached,
   ordered,
   peopleOf,
   readRow,
   revisionOf,
   settle,
+  uploading,
+  uploadLine,
+  type Attachment,
+  type Change,
+  type Composing,
   type DmFailure,
+  type DmRefusal,
   type DmResult,
   type Held,
   type Pending,
   type Person,
+  type Picture,
 } from '../../logic/dm';
 import { maxDelay, PersonStream, type PersonEvent } from '../../logic/personStream';
 import type { ChannelMemberV1, DMConversationV1, DMMessageV1, DMReadStateV1, DMSnapshotV1 } from '../../logic/schema/generated';
 import type { ApiClient } from '../client';
+import { PictureViewer, type PicturePort } from './pictures';
 
 export type DmClient = Pick<
   ApiClient,
@@ -56,6 +71,11 @@ export type DmClient = Pick<
   | 'listDmMessages'
   | 'listDmChanges'
   | 'postDmMessage'
+  | 'editDmMessage'
+  | 'removeDmMessage'
+  | 'uploadDmFile'
+  | 'dmFile'
+  | 'dmFileContent'
   | 'markDmRead'
   | 'listBlocks'
   | 'openPersonSocket'
@@ -68,6 +88,7 @@ export interface DmSessionOptions {
   // once per nonce).
   readonly nonce: () => string;
   readonly now: () => Date;
+  readonly pictures: PicturePort;
 }
 
 // Why this sign-in has no direct messages. All are final for it.
@@ -128,6 +149,7 @@ export class DmSession {
   private readonly clock: Clock;
   private readonly nonce: () => string;
   private readonly now: () => Date;
+  private readonly pictures: PicturePort;
   private readonly listeners = new Listeners();
   // Each sign-in is a run of its own; null is signed out. What an older run
   // asked for is dropped when it answers.
@@ -148,6 +170,13 @@ export class DmSession {
   // Sends and drafts by conversation, kept while the person is elsewhere.
   private readonly sends = new Map<number, readonly Pending[]>();
   private readonly drafts = new Map<number, string>();
+  // The pictures attached to a message not sent yet, kept as the drafts are.
+  private readonly composing = new Map<number, Composing>();
+  private readonly uploads = new Map<string, AbortController>();
+  private picking = false;
+  // The line about location data has been up beside a picture that could be
+  // sent. Once per sign-in: the app stores nothing to remember it longer.
+  private toldLocation = false;
   private readonly timers = new Map<string, unknown>();
 
   constructor(options: DmSessionOptions) {
@@ -155,6 +184,7 @@ export class DmSession {
     this.clock = options.clock;
     this.nonce = options.nonce;
     this.now = options.now;
+    this.pictures = options.pictures;
     this.subscribe = this.listeners.subscribe;
     this.blocks = new BlockList(
       () => this.api.listBlocks(),
@@ -194,6 +224,12 @@ export class DmSession {
     this.inbox = emptyInbox;
     this.sends.clear();
     this.drafts.clear();
+    this.composing.clear();
+    for (const upload of this.uploads.values()) upload.abort();
+    this.uploads.clear();
+    if (this.picking) this.pictures.cancel();
+    this.picking = false;
+    this.toldLocation = false;
     const { open } = this;
     this.open = null;
     open?.forget();
@@ -298,6 +334,7 @@ export class DmSession {
         return;
       case 'open':
         this.set({ lost: false });
+        this.open?.connected();
         // It may have changed while nobody was told.
         void this.blocks.refresh();
         return;
@@ -538,6 +575,11 @@ export class DmSession {
     this.open?.forget();
     const conversation: Conversation = new Conversation(id, {
       api: this.api,
+      pictures: this.pictures,
+      composing: () => this.composing.get(id) ?? nothingAttached,
+      setComposing: (next) => {
+        this.setComposing(id, next);
+      },
       viewer: this.viewer,
       now: this.now,
       nonce: this.nonce,
@@ -559,10 +601,7 @@ export class DmSession {
         this.setRows(readRow(this.rows, mark));
       },
       refused: (failure) => {
-        if (failure === 'own_sign_in_required') this.finish(failure);
-        // Whether this is one's own block, or the switch, the server's lists say.
-        else if (failure === 'unavailable') void this.blocks.refresh();
-        else if (failure === 'dms_off') void this.refresh();
+        this.refused(failure);
       },
       stored: (message) => {
         this.onMessage(message);
@@ -584,10 +623,90 @@ export class DmSession {
     if (this.run === null || text === '') this.drafts.delete(id);
     else this.drafts.set(id, text);
   }
+
+  // ---- attaching a picture (#3334)
+
+  // attach lets the person choose a picture and uploads it at once. It stays
+  // with the conversation's draft, whatever screen is up; the text of the
+  // draft is never touched, whatever becomes of the picture.
+  async attach(id: number): Promise<void> {
+    const { run } = this;
+    const before = this.composing.get(id) ?? nothingAttached;
+    if (run === null || this.picking || uploading(before) || before.attached.length >= maxAttached) return;
+    this.picking = true;
+    this.change(id, (c) => ({ ...c, choosing: true, problem: null }));
+    const picked = await this.pictures.pick();
+    if (run !== this.run) {
+      if (picked.status === 'picked') this.pictures.release(picked.bytes);
+      return;
+    }
+    this.picking = false;
+    this.change(id, (c) => ({ ...c, choosing: false }));
+    if (picked.status !== 'picked') {
+      this.change(id, (c) => ({ ...c, problem: picked.status === 'none' ? null : dmWords[picked.status] }));
+      return;
+    }
+    const { name, type, bytes } = picked;
+    const key = this.nonce();
+    const upload = new AbortController();
+    this.uploads.set(key, upload);
+    this.change(id, (c) => ({ ...c, attached: [...c.attached, { key, name }], problem: null, location: c.location || !this.toldLocation }));
+    // The small copy and the upload read the same bytes, and neither waits for
+    // the other.
+    const [, result] = await Promise.all([
+      this.pictures.preview(bytes).then((preview) => {
+        if (run === this.run && preview !== null) this.attachment(id, key, { preview });
+      }),
+      this.api.uploadDmFile(id, name, type, bytes, upload.signal),
+    ]);
+    this.pictures.release(bytes);
+    // Signed out, or taken off again while it was on its way.
+    if (run !== this.run || !this.uploads.delete(key)) return;
+    if (result.ok) {
+      this.toldLocation = true;
+      this.attachment(id, key, { file: result.value.id });
+      return;
+    }
+    this.change(id, (c) => ({ ...c, attached: c.attached.filter((a) => a.key !== key), problem: uploadLine(name, result) }));
+    this.refused(result.failure);
+  }
+
+  // detach takes a picture off the draft again, uploaded or not. The server
+  // deletes an upload nobody sent.
+  detach(id: number, key: string): void {
+    this.uploads.get(key)?.abort();
+    this.uploads.delete(key);
+    this.change(id, (c) => ({ ...c, attached: c.attached.filter((a) => a.key !== key), problem: null }));
+  }
+
+  private attachment(id: number, key: string, more: Partial<Attachment>): void {
+    this.change(id, (c) => ({ ...c, attached: c.attached.map((a) => (a.key === key ? { ...a, ...more } : a)) }));
+  }
+
+  private change(id: number, next: (c: Composing) => Composing): void {
+    this.setComposing(id, next(this.composing.get(id) ?? nothingAttached));
+  }
+
+  private setComposing(id: number, next: Composing): void {
+    if (next.attached.length > 0 || next.problem !== null || next.choosing) this.composing.set(id, next.attached.length > 0 ? next : { ...next, location: false });
+    else this.composing.delete(id);
+    if (this.open?.id === id) this.open.changed();
+  }
+
+  // refused is what a refusal says about more than the request refused.
+  private refused(failure: DmFailure): void {
+    if (failure === 'own_sign_in_required') this.finish(failure);
+    // Whether this is one's own block, or the switch, the server's lists say.
+    else if (failure === 'unavailable') void this.blocks.refresh();
+    else if (failure === 'dms_off') void this.refresh();
+  }
 }
 
 interface ConversationPorts {
   readonly api: DmClient;
+  readonly pictures: PicturePort;
+  readonly composing: () => Composing;
+  readonly setComposing: (next: Composing) => void;
   readonly viewer: number;
   readonly now: () => Date;
   readonly nonce: () => string;
@@ -613,6 +732,11 @@ export interface ConversationState {
   // Oldest first.
   readonly messages: readonly DMMessageV1[];
   readonly pending: readonly Pending[];
+  // The pictures of the message being written, and those of the messages.
+  readonly composing: Composing;
+  readonly pictures: ReadonlyMap<number, Picture>;
+  // One's own message being edited or removed.
+  readonly change: Change | null;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
   readonly olderFailed: boolean;
@@ -626,6 +750,9 @@ const emptyConversation: ConversationState = {
   conversation: null,
   messages: [],
   pending: [],
+  composing: nothingAttached,
+  pictures: new Map(),
+  change: null,
   hasOlder: false,
   loadingOlder: false,
   olderFailed: false,
@@ -656,12 +783,22 @@ export class Conversation {
   private marked = 0;
   private forgotten = false;
   private shown: ConversationState = emptyConversation;
+  private readonly viewer: PictureViewer;
+  private changing: Change | null = null;
 
   constructor(
     readonly id: number,
     private readonly ports: ConversationPorts,
   ) {
     this.subscribe = this.listeners.subscribe;
+    this.viewer = new PictureViewer(id, {
+      api: ports.api,
+      port: ports.pictures,
+      refused: (refusal) => this.fail(refusal.failure),
+      changed: () => {
+        this.changed();
+      },
+    });
     this.changed();
   }
 
@@ -680,6 +817,8 @@ export class Conversation {
     this.forgotten = true;
     this.held = new Map();
     this.info = null;
+    this.viewer.close();
+    this.changing = null;
     this.status = 'gone';
     this.shown = { ...emptyConversation, status: 'gone' };
     this.listeners.tell();
@@ -690,11 +829,16 @@ export class Conversation {
     const { info } = this;
     const blocked = info !== null && this.ports.blocked(info.peer_id);
     const closed = blocked ? 'blocked' : this.ports.inbox().enabled ? null : 'off';
+    // An edit is a write; a removal is always allowed (as in the browser).
+    if (closed !== null && this.changing?.kind === 'edit') this.changing = null;
     this.shown = {
       status: this.status,
       conversation: info,
       messages: this.status === 'ready' ? ordered(this.held) : [],
       pending: this.ports.sends(),
+      composing: this.ports.composing(),
+      pictures: this.viewer.all,
+      change: this.changing,
       hasOlder: this.older !== null,
       loadingOlder: this.loadingOlder,
       olderFailed: this.olderFailed,
@@ -718,6 +862,22 @@ export class Conversation {
   resume(): void {
     this.sync();
     this.markRead();
+    this.viewer.again();
+  }
+
+  // connected: the live connection is back, so what failed without one is
+  // tried again.
+  connected(): void {
+    this.viewer.again();
+  }
+
+  // showPicture says a row shows the file; what it returns, that it is gone.
+  showPicture(file: number): () => void {
+    return this.viewer.show(file);
+  }
+
+  retryPicture(file: number): void {
+    this.viewer.retry(file);
   }
 
   // sync asks for whatever is missing.
@@ -784,6 +944,10 @@ export class Conversation {
   private take(messages: readonly DMMessageV1[]): void {
     const mine = messages.filter((m) => m.conversation_id === this.id);
     this.held = merge(this.held, mine);
+    this.viewer.keep(new Set([...this.held.values()].flatMap((m) => m.file_ids ?? [])));
+    // Removed on another device: there is nothing left to change.
+    const { changing } = this;
+    if (changing !== null && this.held.get(changing.message)?.removed === true) this.changing = null;
     const sends = this.ports.sends();
     const left = settle(sends, mine);
     // setSends draws; without a change there, draw here.
@@ -887,11 +1051,22 @@ export class Conversation {
 
   // ---- sending
 
-  // send takes the text over: it stands under the messages until it is stored
-  // or the person discards it. false: it cannot be sent, and stays typed.
+  // send takes the text and the pictures over: they stand under the messages
+  // until the message is stored or the person discards it. false: it cannot be
+  // sent (a picture is still being uploaded, say), and stays as it is.
   send(text: string): boolean {
-    if (!this.shown.canWrite || text.trim() === '') return false;
-    const entry: Pending = { nonce: this.ports.nonce(), at: this.ports.now().toISOString(), body: text, status: 'sending' };
+    const composing = this.ports.composing();
+    if (!this.shown.canWrite || !canSend(text, composing)) return false;
+    const files = composing.attached.flatMap((a) => (a.file === undefined ? [] : [a.file]));
+    const entry: Pending = {
+      nonce: this.ports.nonce(),
+      at: this.ports.now().toISOString(),
+      body: bodyOf(text, composing),
+      ...(files.length === 0 ? {} : { files }),
+      status: 'sending',
+    };
+    // A picture that is still being read goes with the next message.
+    this.ports.setComposing({ ...nothingAttached, choosing: composing.choosing });
     this.ports.setSends([...this.ports.sends(), entry]);
     void this.transmit(entry);
     return true;
@@ -909,11 +1084,11 @@ export class Conversation {
   }
 
   private mark(nonce: string, status: Pending['status'], failure?: DmFailure): void {
-    this.ports.setSends(this.ports.sends().map((p) => (p.nonce === nonce ? { nonce, at: p.at, body: p.body, status, ...(failure === undefined ? {} : { failure }) } : p)));
+    this.ports.setSends(this.ports.sends().map((p) => (p.nonce === nonce ? { nonce, at: p.at, body: p.body, ...(p.files === undefined ? {} : { files: p.files }), status, ...(failure === undefined ? {} : { failure }) } : p)));
   }
 
   private async transmit(entry: Pending): Promise<void> {
-    const result = await this.ports.api.postDmMessage(this.id, { body: entry.body, client_nonce: entry.nonce });
+    const result = await this.ports.api.postDmMessage(this.id, { body: entry.body, ...(entry.files === undefined ? {} : { file_ids: [...entry.files] }), client_nonce: entry.nonce });
     // The person may have left the screen: the entry is kept for the
     // conversation (DmSession.sends), so it is settled there all the same.
     if (!this.ports.sends().some((p) => p.nonce === entry.nonce)) return;
@@ -925,5 +1100,68 @@ export class Conversation {
     if (result.failure === 'network') this.mark(entry.nonce, 'unconfirmed');
     else this.mark(entry.nonce, 'failed', result.failure);
     if (!this.forgotten) this.fail(result.failure);
+  }
+
+  // ---- changing one's own message (#3334)
+
+  // begin starts an edit or asks about a removal. Only the author's own
+  // messages, and only while they stand: the server decides the same again.
+  begin(kind: Change['kind'], message: number): void {
+    const held = this.held.get(message);
+    if (this.forgotten || this.changing?.busy === true || held?.author_id !== this.ports.viewer || held.removed === true) return;
+    if (kind === 'edit' && !this.shown.canWrite) return;
+    this.setChange({ kind, message, was: held.body, text: held.body, busy: false, problem: null });
+  }
+
+  type(text: string): void {
+    if (this.changing !== null && !this.changing.busy) this.setChange({ ...this.changing, text });
+  }
+
+  // stop leaves the message as it is.
+  stop(): void {
+    if (this.changing?.busy !== true) this.setChange(null);
+  }
+
+  // confirm saves the edit, or removes the message. The server's copy is what
+  // is drawn: its answer to an edit, and the change a removal made.
+  async confirm(): Promise<void> {
+    const change = this.changing;
+    if (change === null || change.busy || (change.kind === 'edit' && !canSave(change))) return;
+    const asked: Change = { ...change, busy: true, problem: null };
+    this.setChange(asked);
+    const { api } = this.ports;
+    let refusal: DmRefusal | null;
+    if (change.kind === 'edit') {
+      const result = await api.editDmMessage(this.id, change.message, change.text);
+      if (this.forgotten) return;
+      if (result.ok) this.onMessage(result.value);
+      refusal = result.ok ? null : result;
+    } else {
+      const result = await api.removeDmMessage(this.id, change.message);
+      if (this.forgotten) return;
+      if (result.ok) await this.catchUp();
+      refusal = result.ok ? null : result;
+    }
+    if (this.forgotten) return;
+    // Something else can have ended it meanwhile: the removal itself does,
+    // when it arrives live before the answer.
+    const mine = this.changing === asked;
+    if (refusal === null) {
+      if (mine) this.setChange(null);
+      return;
+    }
+    // Only these say something about more than this one message: it may just
+    // have been removed on another device, or be too old to edit.
+    if (['unauthorized', 'own_sign_in_required', 'unavailable', 'dms_off'].includes(refusal.failure) || refusal.code === 'dm_not_found') {
+      if (this.fail(refusal.failure)) return;
+    }
+    if (mine && this.changing === asked) this.setChange({ ...asked, busy: false, problem: changeLine(change.kind, refusal) });
+    this.sync();
+  }
+
+  private setChange(next: Change | null): void {
+    if (this.forgotten) return;
+    this.changing = next;
+    this.changed();
   }
 }

@@ -158,6 +158,8 @@ interface DmRequest {
   readonly file?: { readonly name: string; readonly type: string; readonly bytes: Blob };
   // Told a file's bytes.
   readonly bytes?: (bytes: Blob) => void;
+  // The caller no longer wants it.
+  readonly abort?: AbortSignal;
 }
 
 interface SessionAuth {
@@ -372,7 +374,7 @@ export class ApiClient {
     signal: AuthSignal | null = 'ticket_401',
     auth: SessionAuth = { origin: this.origin, bearer: this.bearer },
     file?: { readonly name: string; readonly type: string; readonly bytes: Blob },
-  ): Promise<{ ok: true; value: HttpResponse } | { ok: false; failure: ApiFailure; status?: number; code?: string; refused?: unknown }> {
+  ): Promise<{ ok: true; value: HttpResponse } | { ok: false; failure: ApiFailure; status?: number; code?: string; refused?: unknown; said?: string }> {
     const built: Built = build(name, params, query);
     const headers: Record<string, string> = { Accept: 'application/json', 'Cache-Control': 'no-store' };
     const { origin, bearer } = auth;
@@ -383,7 +385,13 @@ export class ApiClient {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (file !== undefined) {
       headers['Content-Type'] = file.type;
-      headers[fileNameHeader] = encodeURIComponent(file.name);
+      // Another app chose the name, and half a surrogate pair in it would make
+      // encodeURIComponent throw.
+      headers[fileNameHeader] = encodeURIComponent(file.name.replace(/[\ud800-\udfff]/gu, '\ufffd'));
+      // The server says yes before the bytes go out. Without this, one that
+      // refuses (too large, switched off) answers and closes the connection
+      // while the phone still sends, and the phone never sees the answer.
+      headers.Expect = '100-continue';
     }
     let res: HttpResponse;
     try {
@@ -409,8 +417,8 @@ export class ApiClient {
       }
       return { ok: false, failure: 'unauthorized', status: 401 };
     }
-    const { code, refused } = await refusalOf(res);
-    return { ok: false, failure: 'invalid', status: res.status, ...(code === undefined ? {} : { code }), refused };
+    const { code, refused, said } = await refusalOf(res);
+    return { ok: false, failure: 'invalid', status: res.status, ...(code === undefined ? {} : { code }), refused, ...(said === undefined ? {} : { said }) };
   }
 
   // ---- direct messages, blocks and calls (#3332)
@@ -441,9 +449,9 @@ export class ApiClient {
       }
       const failure = reply.failure === 'unauthorized' ? 'unauthorized' : reply.status === undefined ? 'network' : failureOf(reply.status, reply.code);
       if (failure === 'own_sign_in_required' && bearer !== null && bearer === this.bearer) this.dmRefused = bearer;
-      return { ok: false, failure, ...(reply.code === undefined ? {} : { code: reply.code }), ...(reply.refused === undefined ? {} : { refused: reply.refused }) };
+      return { ok: false, failure, ...(reply.code === undefined ? {} : { code: reply.code }), ...(reply.refused === undefined ? {} : { refused: reply.refused }), ...(reply.said === undefined ? {} : { said: reply.said }) };
     };
-    return withDeadline(this.options.clock, run, { ok: false, failure: 'network' });
+    return withDeadline(this.options.clock, run, { ok: false, failure: 'network' }, more.file === undefined && more.bytes === undefined ? dmDeadline : fileDeadline, more.abort);
   }
 
   // The inbox.
@@ -504,8 +512,8 @@ export class ApiClient {
   }
 
   // Files.
-  uploadDmFile(conversation: number, name: string, type: string, bytes: Blob): Promise<DmResult<DMFileV1>> {
-    return this.dm('uploadDmFile', { conversation }, dmFileV1, { file: { name, type, bytes } });
+  uploadDmFile(conversation: number, name: string, type: string, bytes: Blob, abort?: AbortSignal): Promise<DmResult<DMFileV1>> {
+    return this.dm('uploadDmFile', { conversation }, dmFileV1, { file: { name, type, bytes }, ...(abort === undefined ? {} : { abort }) });
   }
 
   dmFile(conversation: number, file: number): Promise<DmResult<DMFileV1>> {
@@ -607,11 +615,15 @@ export class ApiClient {
 
 // refusalOf reads a refusal's document: its code, and the document itself for
 // the one route whose refusal says more (callNow below).
-async function refusalOf(res: HttpResponse): Promise<{ readonly code?: string; readonly refused?: unknown }> {
+async function refusalOf(res: HttpResponse): Promise<{ readonly code?: string; readonly refused?: unknown; readonly said?: string }> {
   try {
     const body: unknown = await res.json();
     if (privateCallConflictV1(body).length === 0) return { code: (body as PrivateCallConflictV1).code, refused: body };
-    if (errorV0(body).length === 0) return { code: (body as { code: string }).code };
+    if (errorV0(body).length === 0) {
+      const { code, message } = body as { code: string; message: string };
+      // For the screen alone (logic/dm.ts refusalLine), and never for the note.
+      return { code, said: message.slice(0, 300) };
+    }
   } catch {
     // No document, or not one.
   }
@@ -633,16 +645,21 @@ export function callNow(refusal: DmRefusal): PrivateCallV1 | null {
 // sets no limit of its own, so without one a server that never answers would
 // leave "Sending…" up for good.
 export const dmDeadline = 10_000;
+// A file's bytes take longer on a phone's connection (#3334): 10 MB at
+// 0.5 Mbit/s fit in this.
+export const fileDeadline = 180_000;
 
-async function withDeadline<T>(clock: Clock | undefined, run: (abort: AbortSignal) => Promise<T>, late: T): Promise<T> {
+async function withDeadline<T>(clock: Clock | undefined, run: (abort: AbortSignal) => Promise<T>, late: T, ms: number, given?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   if (clock === undefined) return run(controller.signal);
   let timer: unknown;
   const over = new Promise<T>((resolve) => {
-    timer = clock.setTimeout(() => {
+    const end = (): void => {
       resolve(late);
       controller.abort();
-    }, dmDeadline);
+    };
+    timer = clock.setTimeout(end, ms);
+    given?.addEventListener('abort', end);
   });
   try {
     return await Promise.race([run(controller.signal), over]);

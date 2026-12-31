@@ -24,6 +24,8 @@ class MainApplication : Application(), ReactApplication {
           // The spike's own native bridge: the foreground service, audio focus,
           // the lock broadcast and the route (ConchVoiceModule).
           add(ConchVoicePackage())
+          // The system picker, for pictures in direct messages (#3334).
+          add(ConchPickerPackage())
         },
     )
   }
