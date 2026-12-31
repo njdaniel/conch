@@ -88,9 +88,8 @@ func (e *ChannelNotFoundError) Error() string {
 // *DelegationExceedsSponsorError (an element added above the sponsor's
 // ceiling; issue #3150), ErrAgentScopeRequestNeeded or
 // ErrAgentScopeRequestsOff (a widening held for approval, issue #3151), or
-// the request's validation error without writing anything. An added voice
-// grant is a *DelegationExceedsSponsorError for anybody but the host and an
-// owner acting for themselves (checkVoiceGrantTx, issue #3241).
+// the request's validation error without writing anything. A voice grant is an
+// element like any other (issue #3247).
 func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID int64, req schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, bool, error) {
 	m, created, _, err := s.PutAgentManifestRevoking(ctx, actor, principalID, req)
 	return m, created, err
@@ -284,12 +283,6 @@ func prepareManifestWriteTx(ctx context.Context, tx execer, actor string, princi
 		prev = &stored
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidManifest):
 	default:
-		return nil, err
-	}
-	// A voice grant is an owner's to add, by their own act, or the host's
-	// (issue #3241): asked first, so everyone else gets one answer, and
-	// before the caller could hold the write for approval.
-	if err := checkVoiceGrantTx(ctx, tx, actor, prev, req); err != nil {
 		return nil, err
 	}
 	if err := checkManifestCeilingTx(ctx, tx, actor, principalID, prev, req); err != nil {

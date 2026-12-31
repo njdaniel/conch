@@ -116,8 +116,8 @@ const (
 	// joins nothing: what the agent may do in a room is the channel grant
 	// (voice_listen to receive it, voice_talk to publish), and the member
 	// column's use_voice, use_camera and share_screen cells and the agent's
-	// voice brake apply to it as they do to a member. In B4 only an owner
-	// may write it, as for Permissions.
+	// voice brake apply to it as they do to a member. An owner may give it,
+	// and the agent's sponsor within what they may do in voice themselves.
 	//
 	// It has no MCP tool and no row in mcpToolCapabilities: an agent calls
 	// the REST voice routes with its credential, as it does for uploads, and

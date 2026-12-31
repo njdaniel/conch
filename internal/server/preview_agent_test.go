@@ -295,7 +295,10 @@ func TestPreviewAgentReads(t *testing.T) {
 		t.Run(fmt.Sprintf("member-like grants %t", granted), func(t *testing.T) {
 			w := newAgentPreviewWorld(t, "")
 			if !granted {
-				setAgentManifest(t, w.srv, w.bot.ID, nil, w.general.ID)
+				// Nor voice.join, which its sponsor, an operator, delegates
+				// only beside a voice grant (issue #3247).
+				setAgentManifest(t, w.srv, w.bot.ID, slices.DeleteFunc(withoutMemberLike(schema.Capabilities()),
+					func(c schema.Capability) bool { return c == schema.CapabilityVoiceJoin }), w.general.ID)
 			}
 			for _, path := range paths {
 				previewed := w.preview(t, path, w.rootTok, id(w.bot))

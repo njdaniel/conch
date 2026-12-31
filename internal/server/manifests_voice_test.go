@@ -191,10 +191,10 @@ func auditHasDenial(t *testing.T, f *authFixture, reason string) bool {
 
 // TestManifestVoiceGrantWriters is who may write an agent's voice grants over
 // REST (issue #3241; 03-design.md §5.2 "Who grants"): writer by change, the
-// answer and its code. Only an owner adds one; anybody else who may write the
-// manifest is refused 409 delegation_exceeds_sponsor, naming the grant and
-// nothing of the sponsor, with no approval raised; each of them removes one
-// at once. Authentication off is the host.
+// answer and its code. An owner adds one directly; the sponsor's write is held,
+// 202, one approval each (issue #3247); any other manage_members holder is
+// refused 403, with no approval raised; each of them removes one at once.
+// Authentication off is the host.
 func TestManifestVoiceGrantWriters(t *testing.T) {
 	listen, talk := schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk
 	manifest := func(ch schema.ChannelV0, join bool, perms ...schema.ChannelPermission) schema.PutAgentManifestRequestV1 {
@@ -212,32 +212,31 @@ func TestManifestVoiceGrantWriters(t *testing.T) {
 	type change struct {
 		name     string
 		was, req schema.PutAgentManifestRequestV1
-		// names is the grant a refusal names; "" for a removal.
-		names string
+		adds     bool
 	}
 	changes := func(c schema.ChannelV0) []change {
-		in := fmt.Sprintf("channel %d permission ", c.ID)
 		return []change{
-			{"add listen", manifest(c, false), manifest(c, false, listen), in + "voice_listen"},
-			{"add talk", manifest(c, true, listen), manifest(c, true, listen, talk), in + "voice_talk"},
-			{"add voice.join", manifest(c, false, listen), manifest(c, true, listen), "capability voice.join"},
-			{"swap", manifest(c, false, listen), manifest(c, false, talk), in + "voice_talk"},
-			{"remove listen", manifest(c, true, listen, talk), manifest(c, true, talk), ""},
-			{"remove talk", manifest(c, true, listen, talk), manifest(c, true, listen), ""},
-			{"remove voice.join", manifest(c, true, listen, talk), manifest(c, false, listen, talk), ""},
+			{"add listen", manifest(c, false), manifest(c, false, listen), true},
+			{"add talk", manifest(c, true, listen), manifest(c, true, listen, talk), true},
+			{"add voice.join", manifest(c, false, listen), manifest(c, true, listen), true},
+			{"swap", manifest(c, false, listen), manifest(c, false, talk), true},
+			{"remove listen", manifest(c, true, listen, talk), manifest(c, true, talk), false},
+			{"remove talk", manifest(c, true, listen, talk), manifest(c, true, listen), false},
+			{"remove voice.join", manifest(c, true, listen, talk), manifest(c, false, listen, talk), false},
 		}
 	}
 	for _, w := range []struct {
 		name  string
 		token func(f *scopeChain) string
-		adds  bool
+		// adding is the answer to a write that adds.
+		adding int
 		// never: refused every write, 403 forbidden.
 		never bool
 	}{
-		{name: "owner", token: func(f *scopeChain) string { return f.rootTok }, adds: true},
-		{name: "sponsor", token: func(f *scopeChain) string { return f.sponsorTok }},
-		{name: "manage_members holder", token: func(f *scopeChain) string { return f.ritaTok }},
-		{name: "AI administrator", token: func(f *scopeChain) string { return f.agentTok }, never: true},
+		{name: "owner", token: func(f *scopeChain) string { return f.rootTok }, adding: http.StatusOK},
+		{name: "sponsor", token: func(f *scopeChain) string { return f.sponsorTok }, adding: http.StatusAccepted},
+		{name: "manage_members holder", token: func(f *scopeChain) string { return f.ritaTok }, adding: http.StatusForbidden},
+		{name: "AI administrator", token: func(f *scopeChain) string { return f.agentTok }, adding: http.StatusForbidden, never: true},
 	} {
 		t.Run(w.name, func(t *testing.T) {
 			f := newScopeChain(t)
@@ -258,10 +257,11 @@ func TestManifestVoiceGrantWriters(t *testing.T) {
 				switch {
 				case w.never:
 					assertErrorBody(t, rec, http.StatusForbidden, errForbidden.Code)
-				case c.names != "" && !w.adds:
-					assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor)
-					if msg := decodeBody[schema.Error](t, rec).Message; !strings.Contains(msg, "("+c.names+")") || strings.Contains(msg, "sponsor") {
-						t.Errorf("%s: message %q, want it to name %q and not the sponsor", c.name, msg, c.names)
+				case c.adds && w.adding == http.StatusForbidden:
+					assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
+				case c.adds && w.adding == http.StatusAccepted:
+					if got := decodeBody[schema.PutAgentManifestResponseV1](t, rec); rec.Code != w.adding || got.ScopeRequest == nil {
+						t.Errorf("%s = %d %s, want held", c.name, rec.Code, rec.Body)
 					}
 				default:
 					if rec.Code != http.StatusOK || !reflect.DeepEqual(after.Channels, c.req.Channels) || !reflect.DeepEqual(after.Capabilities, c.req.Capabilities) {
@@ -270,25 +270,16 @@ func TestManifestVoiceGrantWriters(t *testing.T) {
 					continue
 				}
 				if !reflect.DeepEqual(after, before) {
-					t.Errorf("%s: a refused write changed the manifest: %+v -> %+v", c.name, before, after)
-				}
-			}
-			refused := 0
-			for _, e := range f.audit(t) {
-				if e.Action == "access_denied" && e.Subject == "PUT /v1/principals/{id}/manifest" &&
-					e.Detail == "delegation_exceeds_sponsor reason=voice_owner_only" {
-					refused++
-				}
-				if e.Action == store.AuditApprovalCreated || e.Action == schema.AuditActionAgentScopeRequested {
-					t.Errorf("an approval was raised: %+v", e)
+					t.Errorf("%s: a write that was not applied changed the manifest: %+v -> %+v", c.name, before, after)
 				}
 			}
 			want := 0
-			if !w.adds && !w.never {
+			if w.adding == http.StatusAccepted {
 				want = 4 // the changes that add
 			}
-			if refused != want {
-				t.Errorf("%d access_denied rows for the owner-only refusal, want %d: one a refused request", refused, want)
+			events := f.audit(t)
+			if n, m := countAction(events, store.AuditApprovalCreated), countAction(events, schema.AuditActionAgentScopeRequested); n != want || m != want {
+				t.Errorf("%d approvals and %d scope requests raised, want %d", n, m, want)
 			}
 		})
 	}

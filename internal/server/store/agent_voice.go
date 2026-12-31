@@ -16,9 +16,10 @@ import (
 // stays so: none of them is an agent-grantable permission. The voice routes
 // ask the two questions here instead, and nothing else does:
 //
-//   - AgentMediaHeld: may a member do this act on this server, and is this
-//     agent's own voice switch on? It is the ceiling: what is taken from
-//     every member is taken from every agent.
+//   - AgentMediaHeld: may a member do this act on this server, is this
+//     agent's own voice switch on, and may its sponsor do it (issue #3247)?
+//     What is taken from every member is taken from every agent, and what is
+//     taken from a sponsor from the agents it sponsors.
 //   - AgentVoiceIn: does this agent's manifest give it voice in this
 //     channel, and may everybody behind the credential it came with stand
 //     behind an agent with voice there?
@@ -33,11 +34,17 @@ func agentMediaPermission(perm schema.Permission) bool {
 
 // agentMediaHeldTx reports whether agent agentID holds perm, which must be
 // use_voice, share_screen or use_camera: the member column's cell, and what
-// perm requires, and the agent's own voice_allowed, now. The operator column
-// is never read, whatever role the agent has. It asks principalHolds about a
-// member with the agent's switch, so an agent's answer is a member's by
-// construction. Any other permission, a principal that is not an agent, and
-// a disabled or hidden agent answer false.
+// perm requires, and the agent's own voice_allowed, and that its sponsor holds
+// perm too (mediaWithinCeilingTx; an owner who sponsors has no ceiling), all
+// now and from tx. The operator column is never read for the agent, whatever
+// role it has. It asks principalHolds about a member with the agent's switch,
+// so an agent's answer is a member's by construction, within its sponsor's.
+// Any other permission, a principal that is not an agent, a disabled or hidden
+// agent, and one without a sponsor who may sponsor it answer false.
+//
+// Members never hold one of the three that operators do not (roleHolds), so
+// today only the sponsor's own switch makes the two answers differ. The cells
+// are asked of the sponsor all the same: the ceiling does not rest on that rule.
 func agentMediaHeldTx(ctx context.Context, tx execer, agentID int64, perm schema.Permission) (bool, error) {
 	if !agentMediaPermission(perm) {
 		return false, nil
@@ -50,7 +57,7 @@ func agentMediaHeldTx(ctx context.Context, tx execer, agentID int64, perm schema
 }
 
 // agentMediaTx is agentMediaHeldTx for every one of the three permissions,
-// answered from one read of the agent and the document.
+// answered from one read of the agent, the document and the sponsor.
 func agentMediaTx(ctx context.Context, tx execer, agentID int64) (held func(schema.Permission) bool, err error) {
 	none := func(schema.Permission) bool { return false }
 	p, found, err := queryPrincipal(ctx, tx, agentID)
@@ -65,9 +72,24 @@ func agentMediaTx(ctx context.Context, tx execer, agentID int64) (held func(sche
 		return none, err
 	}
 	member := Principal{ID: p.ID, Kind: PrincipalHuman, Role: RoleMember, VoiceAllowed: p.VoiceAllowed}
-	return func(perm schema.Permission) bool {
-		return agentMediaPermission(perm) && principalHolds(member, d, perm)
-	}, nil
+	sp, err := agentCeilingSponsorTx(ctx, tx, agentID)
+	if err != nil {
+		return none, err
+	}
+	var may []schema.Permission
+	for _, perm := range []schema.Permission{schema.PermUseVoice, schema.PermShareScreen, schema.PermUseCamera} {
+		if !principalHolds(member, d, perm) {
+			continue
+		}
+		within, _, err := mediaWithinCeilingTx(ctx, tx, sp, perm)
+		if err != nil {
+			return none, err
+		}
+		if within {
+			may = append(may, perm)
+		}
+	}
+	return func(perm schema.Permission) bool { return slices.Contains(may, perm) }, nil
 }
 
 // AgentMediaHeld is agentMediaHeldTx in a read of its own.
@@ -97,8 +119,9 @@ type AgentVoice struct {
 	// on voice.join. Empty when the agent has nothing here.
 	Manifest schema.AgentManifestV1
 	// Held is use_voice as AgentMediaHeld answers it: what every member
-	// holds, and the agent's own switch. It does not change Listen or Talk,
-	// because a route answers its loss with another refusal.
+	// holds, the agent's own switch and what its sponsor holds. It does not
+	// change Listen or Talk, because a route answers its loss with another
+	// refusal.
 	Held bool
 	// Share is share_screen and Camera use_camera, as AgentMediaHeld answers
 	// them. Neither is a condition of being in voice: a loss counts only for
@@ -265,7 +288,9 @@ func agentVoiceManifestTx(ctx context.Context, tx execer, agentID int64) (schema
 //
 // When more than one thing is wrong, Loss names the manifest first, then
 // what members hold and the agent's switch, then the makers: a cell switched
-// off for everybody is what happened, also to whoever made the credential.
+// off for everybody is what happened, also to whoever made the credential. A
+// sponsor who lost use_voice, or the channel, took the grant out of the
+// manifest as the ceiling leaves it, so that is the manifest's.
 func agentVoiceRulingTx(ctx context.Context, tx execer, agentID, channelID, credID int64) (AgentVoice, error) {
 	rule, err := agentVoiceRuleTx(ctx, tx, agentID, credID)
 	if err != nil {
@@ -365,10 +390,11 @@ func agentVoiceInTx(ctx context.Context, tx execer, agentID, channelID int64, m 
 // grant on. The agent must be in the lobby, and whoever stands behind its
 // credential must be one who could stand behind an agent in the lobby's voice.
 //
-// The room itself counts for bans only. In a channel somebody banned is no
+// The room itself counts for two things. In a channel somebody banned is no
 // member, so an agent of theirs has no voice there; the lobby's membership
 // says nothing of a ban from the room, which is therefore asked here, of the
 // agent's sponsor and of the makers. The agent's own is the caller's to ask.
+// And the sponsor could be in the room by its own rules (roomWithinCeilingTx).
 func agentVoiceFromLobbyTx(ctx context.Context, tx execer, agentID, roomID, lobbyID int64, m schema.AgentManifestV1, makers credentialMakers) (AgentVoice, error) {
 	none := AgentVoice{Loss: VoiceRotateAgentManifest}
 	if in, err := isChannelMemberTx(ctx, tx, lobbyID, agentID); err != nil || !in {
@@ -378,7 +404,7 @@ func agentVoiceFromLobbyTx(ctx context.Context, tx execer, agentID, roomID, lobb
 	if err != nil {
 		return none, err
 	}
-	if ok, err := agentJoinCeilingTx(ctx, tx, sponsor, roomID); err != nil || !ok {
+	if ok, err := roomWithinCeilingTx(ctx, tx, sponsor, roomID); err != nil || !ok {
 		return none, err
 	}
 	return agentVoiceByGrants(lobbyID, m, makers, func(id int64) (bool, error) {

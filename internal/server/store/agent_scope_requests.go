@@ -541,6 +541,16 @@ type ScopeElement struct {
 	Text, Key string
 }
 
+// Voice reports whether the element is a voice grant: voice.join, or
+// voice_listen or voice_talk in a channel.
+func (e ScopeElement) Voice() bool {
+	if e.Key == "capability:"+string(schema.CapabilityVoiceJoin) {
+		return true
+	}
+	channel, perm, _ := strings.Cut(e.Key, "/")
+	return strings.HasPrefix(channel, "channel:") && isVoiceChannelPermission(schema.ChannelPermission(perm))
+}
+
 // elementKeys is the audit detail's list of added elements.
 func elementKeys(added []ScopeElement) string {
 	keys := make([]string, len(added))
@@ -826,8 +836,8 @@ type AgentScopeApplyResult struct {
 //     option, still holds manage_members (ErrAgentScopeAuthorityLost);
 //   - the agent is enabled, its sponsor is the one the request was raised
 //     under and may sponsor now, the manifest is the one the request was
-//     computed against, the request adds no voice grant (issue #3543), and
-//     every element it adds is within the sponsor's ceiling now. If any of
+//     computed against, and every element it adds, a voice grant included
+//     (issue #3247), is within the sponsor's ceiling now. If any of
 //     these fails the request is voided, with its reason, and committed so;
 //     nothing applies and the answer is *AgentScopeRequestVoidedError.
 //
@@ -929,13 +939,6 @@ func (s *Store) ApplyAgentScopeRequest(ctx context.Context, actor string, caller
 		if base != r.base {
 			return void(schema.AgentScopeVoidStale)
 		}
-		// A voice grant is never given through a request, whoever sponsors
-		// the agent, approved it or applies it (issue #3543): the write's
-		// rule (checkVoiceGrantTx) refuses one before it could be held. A
-		// request stored by a version without that rule ends here, whole.
-		if len(addedVoiceGrants(prev, req)) > 0 {
-			return void(schema.AgentScopeVoidOverCeiling)
-		}
 		sp, err := agentCeilingSponsorTx(ctx, tx, r.agentID)
 		if err != nil {
 			return err
@@ -943,7 +946,9 @@ func (s *Store) ApplyAgentScopeRequest(ctx context.Context, actor string, caller
 		if !sp.found || !sp.eligible {
 			return void(schema.AgentScopeVoidOverCeiling)
 		}
-		// The ceiling, as the sponsor's own write would be held to it.
+		// The ceiling, as the sponsor's own write would be held to it. It is
+		// also what ends a request that adds voice the sponsor could not
+		// give (issue #3543): such a request is voided whole.
 		var exceeds *DelegationExceedsSponsorError
 		switch err := checkManifestCeilingTx(ctx, tx, principalActor(r.sponsorID), r.agentID, prev, req); {
 		case errors.As(err, &exceeds), errors.Is(err, ErrManifestWidenNotPermitted):

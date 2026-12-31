@@ -177,7 +177,8 @@ func TestAgentVoiceDisclosureWording(t *testing.T) {
 }
 
 // TestManifestPutVoiceAgainstConchd: the write as conchd answers it. The
-// owner's is stored; an operator who isn't one is told who may.
+// owner's is stored; an operator who is neither one nor the sponsor is told who
+// may.
 func TestManifestPutVoiceAgainstConchd(t *testing.T) {
 	e := newAdminEnv(t)
 	for _, args := range [][]string{
@@ -191,12 +192,43 @@ func TestManifestPutVoiceAgainstConchd(t *testing.T) {
 	}
 	manifest := strings.ReplaceAll(voiceTestManifest, `"channel_id":9`, `"channel_id":1`)
 	_, _, err := e.admin(t, e.memberToken, manifest, "manifest", "put", "3", "--yes")
-	if err == nil || !strings.Contains(err.Error(), "only an owner, signed in themselves, may give an agent voice") {
-		t.Errorf("an operator's write = %v, want the owner-only refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "only an owner or the agent's sponsor may widen its manifest") {
+		t.Errorf("an operator's write = %v, want it told who may", err)
 	}
 	stdout, stderr, err := e.admin(t, e.operatorToken, manifest, "manifest", "put", "3", "--yes")
 	if err != nil || stdout != "stored manifest for principal 3\n" || !strings.Contains(stderr, agentVoiceDisclosure) {
 		t.Errorf("the owner's write = %q, %q, %v", stdout, stderr, err)
+	}
+}
+
+// TestManifestGetShowsSuspendedVoice: the camera and the screen share of one
+// voice_talk are suspended each for itself (issue #3247), and each is shown
+// with its reason, beside what is suspended whole.
+func TestManifestGetShowsSuspendedVoice(t *testing.T) {
+	talk := schema.SuspendedGrantV1{ChannelID: 9, ChannelPermission: schema.ChannelPermissionVoiceTalk}
+	because := func(g schema.SuspendedGrantV1, r schema.SuspendedGrantReason) schema.SuspendedGrantV1 {
+		g.Reason = r
+		return g
+	}
+	for _, tt := range []struct {
+		name string
+		list []schema.SuspendedGrantV1
+		want string
+	}{
+		{"the camera", []schema.SuspendedGrantV1{because(talk, schema.SuspendedGrantSponsorLacksUseCamera)},
+			"channel:9/voice_talk(sponsor_lacks_use_camera)"},
+		{"the camera and the share", []schema.SuspendedGrantV1{
+			because(talk, schema.SuspendedGrantSponsorLacksUseCamera), because(talk, schema.SuspendedGrantSponsorLacksShareScreen)},
+			"channel:9/voice_talk(sponsor_lacks_use_camera),channel:9/voice_talk(sponsor_lacks_share_screen)"},
+		{"voice", []schema.SuspendedGrantV1{
+			because(talk, schema.SuspendedGrantSponsorLacksUseVoice), {Capability: schema.CapabilityVoiceJoin, Reason: schema.SuspendedGrantSponsorLacksUseVoice}},
+			"channel:9/voice_talk(sponsor_lacks_use_voice),capability:voice.join(sponsor_lacks_use_voice)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := suspendedNames(tt.list); got != tt.want {
+				t.Errorf("suspended %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

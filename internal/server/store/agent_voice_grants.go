@@ -15,13 +15,19 @@ import (
 // B4c, issue #3241; docs/design/permissions-v2/03-design.md §5.2 "Who grants"
 // and "Act-as and agent voice"; ADR-014 A4). The voice grants of a manifest
 // are the capability voice.join and the channel permissions voice_listen and
-// voice_talk. Until the sponsor's delegation (#3247):
+// voice_talk. Since the sponsor's delegation (issue #3247) they follow the
+// rules of every other element of a manifest:
 //
-//   - only an owner, by their own act, or the host adds one
-//     (checkVoiceGrantTx). Anyone else is refused before the write could be
-//     held, so a voice grant never becomes an agent scope request, and one
-//     stored before that rule is voided when it is applied
-//     (ApplyAgentScopeRequest, issue #3543);
+//   - nobody adds one above the ceiling of the agent's sponsor
+//     (voiceGrantWithinCeilingTx, checkManifestCeilingTx);
+//   - an owner, by their own act, or the host adds one directly. Added by the
+//     sponsor, or by an owner on a credential that somebody who is not an owner
+//     made, it is held for approval (widenDirectlyTx) and the ceiling is read
+//     again when the approved request is applied (ApplyAgentScopeRequest).
+//     Anyone else is refused (ErrManifestWidenNotPermitted);
+//   - being the sponsor gives no right over the agent's voice, and an agent
+//     gives voice to nobody: only a person writes a manifest
+//     (ErrManifestActorNotHuman);
 //   - anyone who may narrow the manifest removes one, at once: that is the
 //     ordinary narrowing write;
 //   - a write that adds one ends, in its own transaction, the agent's
@@ -66,28 +72,6 @@ func voiceGrantChannels(req schema.PutAgentManifestRequestV1) []int64 {
 		}
 	}
 	return out
-}
-
-// checkVoiceGrantTx refuses, with an OwnerOnly *DelegationExceedsSponsorError
-// naming the first of them, a write of req over prev that adds a voice grant,
-// unless it is one that applies directly: the host's, or an owner's own act
-// (widenDirectlyTx). An owner acting with a credential that somebody who is
-// not an owner made is refused too: any other widening of theirs is held for
-// approval, and a voice grant is never held (#3247 will change that). The
-// answer names only what the writer wrote and says nothing of the sponsor.
-func checkVoiceGrantTx(ctx context.Context, tx execer, actor string, prev *schema.AgentManifestV1, req schema.PutAgentManifestRequestV1) error {
-	added := addedVoiceGrants(prev, req)
-	if len(added) == 0 {
-		return nil
-	}
-	mode, err := widenDirectlyTx(ctx, tx, actor, prev, req)
-	if err != nil {
-		return err
-	}
-	if mode == widenOwner || mode == widenHost {
-		return nil
-	}
-	return &DelegationExceedsSponsorError{Grant: added[0], OwnerOnly: true}
 }
 
 // revokeVoiceForeignAccessTx revokes agentID's live credentials and hooks

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,11 @@ func writeAgentScopeRequestStale(w http.ResponseWriter, reason schema.AgentScope
 		"the request was voided ("+string(reason)+"): nothing was applied; write the manifest again")
 }
 
+// agentScopeVoiceNote is the card's one line about voice, there when a voice
+// grant is among what the agent would gain (issue #3247).
+const agentScopeVoiceNote = "Voice: with voice_listen the agent hears and sees everything in the channel's voice, cameras and screen shares too, and may keep it. " +
+	"With voice_talk it speaks there and can show a camera and a screen share. On a lobby, both also cover the temporary rooms started from it."
+
 // composeAgentScopeApproval writes a scope request's approval title and body
 // from what the request's transaction read (store.AgentScopeRequestFacts).
 // Every line is the server's; names, which people chose, are quoted, so none
@@ -73,6 +79,10 @@ func composeAgentScopeApproval(at time.Time) func(store.AgentScopeRequestFacts) 
 		}
 		sb.WriteString(".\n")
 		fmt.Fprintf(&sb, "Sponsor: %q (#%d).\n", f.SponsorName, f.SponsorID)
+		if slices.ContainsFunc(f.Added, store.ScopeElement.Voice) {
+			// Before the list, which a notification may cut short.
+			sb.WriteString(agentScopeVoiceNote + "\n")
+		}
 		sb.WriteString("It would gain:\n")
 		for _, e := range f.Added {
 			fmt.Fprintf(&sb, "  - %s\n", e.Text)

@@ -148,7 +148,7 @@ func TestAgentVoiceInGrants(t *testing.T) {
 		{name: "talk only", talk: true, req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
 			return withVoiceJoin(voiceReq(f.c.ID, talk))
 		}},
-		{name: "neither", req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(voiceReq(f.c.ID)) }},
+		{name: "neither", req: both, after: func(t *testing.T, f *scopeFixture) { f.hostWrites(t, withVoiceJoin(voiceReq(f.c.ID))) }},
 		{name: "no voice.join", req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, listen, talk) }},
 		{name: "granted in another channel", req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
 			return withVoiceJoin(voiceReq(f.d.ID, listen, talk))
