@@ -59,6 +59,26 @@ func newBotWorld(t *testing.T) *botWorld {
 	return w
 }
 
+// sponsored gives the bot an owner for its sponsor, as every bot of a running
+// server has one, so what its manifest grants is within the ceiling: the
+// frame gate reads it so (issue #3417), and an agent no one sponsors holds
+// nothing. The move ended the bot's credential (issue #3416); it gets
+// another.
+func (w *botWorld) sponsored(t *testing.T) *botWorld {
+	t.Helper()
+	ctx := context.Background()
+	owner := seedSponsorOwner(t, w.s)
+	if _, err := w.s.SetAgentSponsor(ctx, "system", 0, w.bot.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := w.s.CreateCredential(ctx, "system", w.bot.ID, "bot, sponsored", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.botCred = c.ID
+	return w
+}
+
 // botManifestRequest is a manifest the server bot rules admit: every allowed
 // capability, read and post in the channels, and each write capability
 // limited to its cap per minute.
@@ -462,7 +482,7 @@ func TestBotProfileWriteEndsSessions(t *testing.T) {
 		}
 	})
 	t.Run("disable", func(t *testing.T) {
-		w := newBotWorld(t)
+		w := newBotWorld(t).sponsored(t)
 		on := w.put(t, botProfileRequest())
 		sess, err := w.s.CreateSession(ctx, "system", SessionParams{PrincipalID: w.bot.ID, CredentialID: w.botCred}, botT0)
 		if err != nil {

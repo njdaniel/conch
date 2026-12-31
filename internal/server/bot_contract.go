@@ -457,11 +457,13 @@ const (
 // member removed or banned, a principal disabled or hidden, a manifest
 // written, a credential revoked or rotated, a message edited (a root's
 // mention) or removed, a principal renamed (the mention rule matches the
-// bot's current name). guarded runs each inside the bot gate generation, so
-// a frame gated before or during the change is never sent. The profile and
-// the channel bot policy writes run their own store write inside it
-// (putBotProfileGated, handlePutChannelBotPolicy). TestBotGateInputRoutes
-// pins the list against the route table.
+// bot's current name), and what lowers the ceiling of a bot's sponsor (issue
+// #3417): the sponsor moved, leaving or removed from the channel, its role
+// changed, or disabled, alone or in bulk. guarded runs each inside the bot
+// gate generation, so a frame gated before or during the change is never
+// sent. The profile and the channel bot policy writes run their own store
+// write inside it (putBotProfileGated, handlePutChannelBotPolicy).
+// TestBotGateInputRoutes pins the list against the route table.
 var botGateInputRoutes = map[string]botGateInput{
 	"PUT /v1/channels/{id}/settings":                          botInputAlways,
 	"DELETE /v1/channels/{channel}/members/{principal_id}":    botInputAlways,
@@ -481,7 +483,11 @@ var botGateInputRoutes = map[string]botGateInput{
 	"DELETE /v2/channels/{channel}/messages/{message_id}":     botInputWithBots,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/own": botInputWithBots,
 	"PUT /v1/principals/{id}/name":                            botInputWithBots,
-	"POST /v1/agents/scope-requests/{id}/apply":               botInputAlways, // a scope request's apply writes the manifest (issue #3151)
+	"POST /v1/channels/{channel}/leave":                       botInputWithBots, // the sponsor's leave suspends its bots' grants there (issue #3417)
+	"PUT /v1/principals/{id}/role":                            botInputAlways,   // the owner mark or operator role a sponsor's ceiling rests on (issue #3417)
+	"POST /v1/invites/{id}/disable-joiners":                   botInputAlways,   // disables principals in bulk, a bot or its sponsor among them (issue #3417)
+	"POST /v1/principals/{id}/disable-invitees":               botInputAlways,   // as disable-joiners (issue #3417)
+	"POST /v1/agents/scope-requests/{id}/apply":               botInputAlways,   // a scope request's apply writes the manifest (issue #3151)
 }
 
 // botGateInputStep runs next inside the bot gate generation: counted in
@@ -525,6 +531,8 @@ func botRefusalFor(err error) (cerr *callError, reason string, ok bool) {
 		return refuseWith(http.StatusNotFound, errMessageNotFound), schema.ErrorCodeMessageNotFound, true
 	case errors.Is(err, store.ErrNotChannelMember):
 		return callChannelMissing, denyNotMember, true
+	case errors.Is(err, store.ErrBotReadSuspended): // before ErrBotNoReadGrant, which it matches
+		return callForbidden, schema.AccessDeniedReasonSponsorCeiling, true
 	case errors.Is(err, store.ErrBotNoReadGrant), errors.Is(err, store.ErrBotNoWriteGrant):
 		return callForbidden, denyChannelPermission, true
 	case errors.Is(err, store.ErrBotInvokerGone):
@@ -691,10 +699,12 @@ const botContextAttempts = 3
 // (design §2.2(4)): what a profiled bot may read to answer one trigger. It is
 // bot-only: anyone else is refused before anything is looked up. The store
 // decides it all in one read transaction (store.BotContext); the answer is
-// checked against the schema's validator before it is sent. 404 for a trigger
-// that is gone; 409 bot_not_invoked, bot_invoker_gone or bot_profile_changed
-// as design §2.2(4) lists; 403 bot_disabled or bot_hosted_unavailable. A 200
-// always holds the trigger.
+// checked against the schema's validator before it is sent. 404 for a channel
+// that does not exist or the bot is not in, the same for both, and for a
+// trigger that is gone; 409 bot_not_invoked, bot_invoker_gone or
+// bot_profile_changed as design §2.2(4) lists; 403 forbidden for a member
+// bot that may not read the channel, bot_disabled or bot_hosted_unavailable.
+// A 200 always holds the trigger.
 func (s *Server) handleGetBotContext(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
@@ -724,17 +734,10 @@ func (s *Server) handleGetBotContext(w http.ResponseWriter, r *http.Request) {
 			limit = -1
 		}
 	}
-	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeChannelNotFound(w)
-		return
-	}
-	if err != nil {
-		logStoreErr(ctx, "bots: find channel failed", err)
-		writeInternalError(w)
-		return
-	}
-	if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
+	// Membership before the manifest (issue #3417): a channel the bot is not
+	// in answers as one that does not exist.
+	channel, ok := s.channelForCaller(w, r, r.PathValue("channel"), schema.CapabilityMessagesRead, schema.ChannelPermissionRead)
+	if !ok {
 		return
 	}
 	var res store.BotContextResult

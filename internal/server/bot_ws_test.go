@@ -413,6 +413,34 @@ func TestBotStreamRemovalWritesNothing(t *testing.T) {
 	}
 }
 
+// A read grant the sponsor's ceiling suspends stops the frames at the gate
+// itself (issue #3417): the sponsor's membership ends in the store alone, so
+// no route closes the socket and no generation moves, and the next trigger is
+// not written. The gate's refusal closes the socket.
+func TestBotStreamSuspendedReadWritesNothing(t *testing.T) {
+	w := newBotWorld(t)
+	sponsor := w.sponsoredByOperator(t)
+	base := wsTestServer(t, w.srv)
+	conn := dialBot(t, base+"/v2/ws?channel=general&resume=1", w.helperTok)
+	frames := readFrames(conn)
+	first := w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "@helper within the ceiling"})
+	if got := frameIDs(collect(frames, 50*time.Millisecond, first.ID)); got[first.ID] != 1 {
+		t.Fatalf("frames %v before the change, want %d once", got, first.ID)
+	}
+	if _, err := w.srv.store.RemoveChannelMember(context.Background(), "system", w.general.ID, sponsor.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.post(t, w.aliceTok, schema.PostMessageRequestV2{Body: "@helper above the ceiling"})
+	select {
+	case m, open := <-frames:
+		if open {
+			t.Fatalf("frame %d written under a suspended read grant", m.ID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the socket stayed open under a suspended read grant")
+	}
+}
+
 // Disabling the bot closes its socket and refuses it everywhere with
 // bot_disabled, as the dispositions walk checks route by route.
 func TestBotStreamDisableCloses(t *testing.T) {

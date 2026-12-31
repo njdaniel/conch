@@ -252,6 +252,7 @@ store.dmVisibleCond immutable constant lookup table or value built at init; neve
 store.ErrAgentDisabled immutable error value or refusal built once at init; read-only
 store.ErrAgentOverCeiling immutable error value or refusal built once at init; read-only
 store.ErrAgentSponsorIneligible immutable error value or refusal built once at init; read-only
+store.ErrBotReadSuspended immutable error value or refusal built once at init; read-only
 store.ErrGuestNameReserved immutable error value or refusal built once at init; read-only
 store.ErrNotAddable immutable error value or refusal built once at init; read-only
 store.ErrOwnerProtected immutable error value or refusal built once at init; read-only
