@@ -139,8 +139,8 @@ type resubscribeDue struct{ channel string }
 const statusReconnecting = "live updates: reconnecting…"
 
 const (
-	minResubscribeDelay = time.Second
-	maxResubscribeDelay = 30 * time.Second
+	minResubscribeDelay = cli.MinResubscribeDelay
+	maxResubscribeDelay = cli.MaxResubscribeDelay
 )
 
 // messageSent is the result of one post. raw is the text as typed, so the input

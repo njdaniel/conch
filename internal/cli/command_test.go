@@ -351,6 +351,7 @@ func runCLI(t *testing.T, stdin string, args ...string) (stdout, stderr string, 
 }
 
 func TestSubcommandsSendCredential(t *testing.T) {
+	stopTailAtFirstRetry(t)
 	subcommands := []struct {
 		name string
 		args []string // --server is appended after the verb
@@ -996,6 +997,7 @@ func TestSendScopes(t *testing.T) {
 }
 
 func TestTailMarkers(t *testing.T) {
+	stopTailAtFirstRetry(t)
 	ts := schema.NewTimestamp(time.Date(2026, time.July, 13, 12, 0, 0, 0, time.UTC))
 	stamp := "2026-07-13T12:00:00Z"
 	msg := func(id int64, body string, a *schema.Audience) schema.MessageV2 {
@@ -1047,6 +1049,7 @@ func TestTailMarkers(t *testing.T) {
 }
 
 func TestSendAndTailNeverUseV0OrV1MessageRoutes(t *testing.T) {
+	stopTailAtFirstRetry(t)
 	isolateConfig(t)
 	fake := newNetsFake(t)
 	runs := [][]string{
