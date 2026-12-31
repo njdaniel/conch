@@ -253,9 +253,11 @@ function read(): Stored | null {
   }
 }
 
-// write keeps the snapshot. If it cannot (refused, or the quota is full) the
-// old one is removed rather than left: it would bring back text that has
-// since been sent or deleted, and the page goes on in memory.
+// write keeps the snapshot. If it cannot (refused, or the quota is full) it
+// tries once without the pending sends, which can be large, so that they don't
+// take the drafts with them. If that fails too the old one is removed rather
+// than left: it would bring back text that has since been sent or deleted, and
+// the page goes on in memory.
 function write(stored: Stored): void {
   try {
     if (Object.keys(stored.drafts).length === 0 && Object.keys(stored.targets).length === 0 && Object.keys(stored.edits).length === 0 && Object.keys(stored.replies).length === 0 && Object.keys(stored.pending).length === 0) {
@@ -270,6 +272,7 @@ function write(stored: Stored): void {
     window.sessionStorage.setItem(key, JSON.stringify(snapshot));
   } catch {
     clearStored();
+    if (Object.keys(stored.pending).length > 0) write({ ...stored, pending: {} });
   }
 }
 

@@ -1110,6 +1110,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [origin, principalId]);
   const principalNow = useRef(principalId);
   principalNow.current = principalId;
+  // Sends come back after a reload with the ids they had (issue #3813), so the
+  // ids of this page must not repeat them: an answer to one would then act on
+  // the other, and could widen a draft's audience (issue #1066).
+  const [pageNonce] = useState(api.newClientNonce);
   const nextRequest = useRef(1);
 
   const activeSend = useCallback((send: FrozenSend): boolean => {
@@ -1130,14 +1134,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       channel,
       channelEpoch: channelEpochs.current.get(channelId) ?? 0,
       generation: attachmentsNow.current.generation,
-      requestId: `browser-send-${String(nextRequest.current++)}`,
+      requestId: `browser-send-${pageNonce}-${String(nextRequest.current++)}`,
       body,
       ...(normalized === undefined ? {} : { audience: normalized }),
       ...(threadRootId === undefined ? {} : { threadRootId }),
       attachments: frozen,
       ...(frozen.length === 0 ? {} : { payload: attachmentPayload(frozen) }),
     };
-  }, [principalId, origin]);
+  }, [principalId, origin, pageNonce]);
 
   const markSent = useCallback((send: FrozenSend, localId: number, message: MessageV2) => {
     const name = nameOf(send.channelId) ?? send.channel;
