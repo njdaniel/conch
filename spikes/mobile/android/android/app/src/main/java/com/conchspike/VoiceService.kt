@@ -62,6 +62,7 @@ class VoiceService : Service() {
 
   override fun onDestroy() {
     running = false
+    report("destroyed")
     super.onDestroy()
   }
 
@@ -95,7 +96,8 @@ class VoiceService : Service() {
     private const val CHANNEL_ID = "voice"
     private const val NOTIFICATION_ID = 1
 
-    // The module's callback for "started", "stopped" and "failed:<class>".
+    // The module's callback for "started", "stopped", "failed:<class>",
+    // "task_removed" and "destroyed".
     @Volatile var listener: ((String) -> Unit)? = null
 
     @Volatile var running = false

@@ -135,6 +135,61 @@ eye: write what you saw, and the operator compares timestamps. Fill **Who ran
 it** with your name. Nick's runs are the device evidence; other testers send
 their notes to Nick.
 
+## Call mode, by itself: about 10 minutes (#3743)
+
+Do this before the change for
+[#3743](https://github.com/njdaniel/conch/issues/3743) is merged. It tells
+Android that voice is a call, and phones differ in what they do then: which
+speaker they use, how they cancel echo, what the volume buttons change. You need
+the phone, the listener on another device in another room, a wired headset (or a
+USB-C one), a Bluetooth headset, and a music app.
+
+[What to have ready](#what-to-have-ready) says how to set up the accounts and the
+sign-in. Install the standalone APK of the pull request:
+[download it from CI](README.md#download-from-ci-2007), from the run of the pull
+request's branch. It is called "Conch (test)" and sits beside the ordinary Conch.
+If something sounds wrong, do the same step with the ordinary Conch and write
+down whether it is the same there.
+
+1. **Music before.** Play music on the phone's speaker for a moment and notice
+   how loud it is. Pause it. In Conch, open the test channel and tap **Join
+   voice**.
+2. **Loudspeaker.** Lay the phone on the table and let the listener talk. Expect
+   to hear them from the **loudspeaker**, loud and clear, not only with the phone
+   at your ear. Hold **Hold to talk** and speak. Expect the listener to hear you
+   clearly, the first word too.
+3. **Echo.** Set the volume high. Hold **Hold to talk** without speaking while
+   the listener counts to ten. Expect the listener **not** to hear their own
+   voice coming back. Then count together. Expect both to understand each other.
+   A short echo in the first second is worth a note, one that stays is a **fail**.
+4. **Volume buttons.** While the listener talks, press volume down three times,
+   then up. Expect the **voice** to get quieter and louder, and Android's slider
+   to show the call's volume (often a telephone symbol), not the music's. Then
+   ask the listener to be silent, wait ten seconds and press again. Expect the
+   same slider.
+5. **Wired headset.** Plug it in while the listener talks. Expect them in the
+   headset at once. Hold to talk: expect the listener to hear you. Pull it out.
+   Expect the listener's voice from the **loudspeaker** again, not from the
+   earpiece at the top of the phone.
+6. **Bluetooth headset.** Connect it. Expect the listener in the headset within
+   a few seconds. Walk a few steps away from the phone, hold to talk (or use the
+   open microphone) and speak. Expect the listener to hear you close by, through
+   the headset. Turn the headset off. Expect the **loudspeaker** again.
+7. **Phone call.** Let somebody call you. Expect the ring as usual. Answer and
+   talk for a few seconds: expect an ordinary phone call that Conch does not
+   disturb. Hang up and open Conch. Expect the listener from the loudspeaker
+   again, and to be heard after a fresh press.
+8. **Leaving.** Tap **Leave voice** and go straight to the home screen. Press a
+   volume button: expect the **media** slider. Play the music. Expect it from the
+   loudspeaker, as loud and as full as in step 1. Thin, telephone-like sound, or
+   music from the earpiece, is a **fail**.
+9. **Swiping away.** Join voice again, then swipe Conch away in Recents. Play the
+   music once more and expect the same as in step 8.
+
+Write down the phone's model, its Android version, and pass or fail for each step.
+Every step but the first must pass before the merge. Step 7 may be left out if
+nobody can call you: write **not run** then.
+
 ## Run 1: about 45 minutes
 
 Do the sections in this order. The minutes are a guide. If time runs short,

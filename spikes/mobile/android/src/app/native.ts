@@ -8,6 +8,7 @@ import type { NativePort } from './controller';
 
 interface Raw {
   startService(): Promise<string>;
+  callAudio(on: boolean): void;
   stopService(): Promise<void>;
   serviceRunning(): Promise<boolean>;
   requestFocus(): Promise<boolean>;
@@ -49,6 +50,12 @@ export function isLocked(): Promise<boolean> {
 
 export function routes(): Promise<string[]> {
   return raw.routes();
+}
+
+// setCallMode says that voice's audio is on or off. While it is on and the
+// focus is held, the phone is in call mode (#3743, CallMode.kt).
+export function setCallMode(on: boolean): void {
+  raw.callAudio(on);
 }
 
 // onNativeEvent subscribes to the module's events; it returns the way to stop.

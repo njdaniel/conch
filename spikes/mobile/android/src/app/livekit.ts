@@ -12,7 +12,8 @@
 //  - a deafened phone plays nothing: remote audio tracks go to volume 0.
 // What it does differently: the SDK's audio session is told NOT to manage audio
 // focus. The Kotlin module owns focus so that its loss reaches the lifecycle
-// (ConchVoiceModule.kt). The SDK still sets the call audio mode and routes.
+// (ConchVoiceModule.kt). The SDK sets the call mode only while it takes the
+// focus, so the module sets that too (#3743). The SDK still chooses the route.
 import { AudioSession, type AndroidAudioTypeOptions } from '@livekit/react-native';
 import {
   ConnectionState,
@@ -29,6 +30,7 @@ import {
   TrackEvent,
   createLocalAudioTrack,
 } from 'livekit-client';
+import { setCallMode } from './native';
 import { CallAudio } from '../logic/callAudio';
 import type { DisconnectCause } from '../logic/disconnect';
 import { publishMicrophone, type Mutable } from '../logic/mic';
@@ -40,7 +42,6 @@ import type { RoomEvents, RoomPort } from './controller';
 const audioOptions: AndroidAudioTypeOptions = {
   // The Kotlin module owns focus (see the header).
   manageAudioFocus: false,
-  audioMode: 'inCommunication',
   audioFocusMode: 'gain',
   audioStreamType: 'voiceCall',
   audioAttributesUsageType: 'voiceCommunication',
@@ -48,8 +49,8 @@ const audioOptions: AndroidAudioTypeOptions = {
   forceHandleAudioRouting: true,
 };
 
-// startAudio configures and starts the SDK's audio session: the call mode and
-// the routing between earpiece, speaker, wired and Bluetooth.
+// startAudio configures and starts the SDK's audio session: the routing between
+// earpiece, speaker, wired and Bluetooth.
 export async function startAudio(): Promise<void> {
   await AudioSession.configureAudio({
     android: { preferredOutputList: ['bluetooth', 'headset', 'speaker', 'earpiece'], audioTypeOptions: audioOptions },
@@ -62,7 +63,7 @@ export async function stopAudio(): Promise<void> {
 }
 
 // The phone has one call audio, and connections can overlap (callAudio.ts).
-const callAudio = new CallAudio({ start: startAudio, stop: stopAudio });
+const callAudio = new CallAudio({ start: startAudio, stop: stopAudio, setMode: setCallMode });
 
 function causeOf(reason: DisconnectReason | undefined): DisconnectCause {
   switch (reason) {

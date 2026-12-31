@@ -332,10 +332,22 @@ tasks.register("pictureCoreTest", JavaExec) {
     ) + configurations.pushCoreRuntime
     mainClass = "com.conchspike.picture.core.PictureCoreTestsKt"
 }
+// The call mode's JVM tests (#3743), made and run the same way: the core is
+// src/main/java/com/conchspike/voice/core, ./gradlew voiceCoreTest.
+tasks.register("voiceCoreTest", JavaExec) {
+    group = "verification"
+    description = "Runs the call mode's JVM tests (#3743)."
+    dependsOn "compileDebugUnitTestKotlin"
+    classpath = files(
+        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
+        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+    ) + configurations.pushCoreRuntime
+    mainClass = "com.conchspike.voice.core.VoiceCoreTestsKt"
+}
 // CI's spike build (assembleSpike) runs them, so a failing core test fails
 // the job that builds the APK.
 tasks.matching { it.name == "assembleSpike" }.configureEach {
-    dependsOn "pushCoreTest", "pictureCoreTest"
+    dependsOn "pushCoreTest", "pictureCoreTest", "voiceCoreTest"
 }
 
 // The app reads no one's photos or storage (#3334, ADR-016's amendment, item

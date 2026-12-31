@@ -88,6 +88,16 @@ Text direct messages while the app is in front (ADR-017, and ADR-016's amendment
 - **Editing and removing** one's own messages: "⋮" beside the message, or TalkBack's actions on it. A removal asks first. Changes by the other person arrive over the socket, and after a time in the background with the changes since the last revision.
 - **Not here yet:** other files than pictures, a picture in full size, search, calls, and opening a conversation from a notification. `client.ts` already has the routes for them.
 
+## Call mode (#3743)
+
+In voice the phone is in `MODE_IN_COMMUNICATION`, with the microphone shut too. `ConchVoiceModule.kt` sets it together with the audio focus; the rules are `android/.../voice/core/CallMode.kt` (pure Kotlin, `./gradlew voiceCoreTest`, also in every `assembleSpike`).
+
+- **Not by the SDK.** Its audio library sets the mode only while it takes the focus, and the focus is ours (`manageAudioFocus: false`). It still saves the mode when its audio starts and puts it back when that stops. So our mode is set after its start and cleared after its stop (`src/logic/callAudio.ts`).
+- **Given back** when the focus is lost (a phone call, another app), at every end of voice, and by the native side alone when the service ends or the app is swiped away. Android drops it itself when the process dies.
+- **The route is the SDK's**, as before: Bluetooth, a wired headset, the loudspeaker, then the earpiece.
+- **Android sets the mode aside** after about 6 s in which the app neither plays nor records, as for somebody alone in a room with the microphone shut. `dumpsys audio` then says `MODE_NORMAL`. The mode and the loudspeaker come back with the first sound. The volume buttons keep changing the call's volume (`volumeControlStream`).
+- By hand, on a real phone: [DEVICE-RUN.md](DEVICE-RUN.md#call-mode-by-itself-about-10-minutes-3743).
+
 ## Look (#3005)
 
 The app is dark whatever the phone's own setting, as the browser app is by default, and has no theme setting. `src/logic/theme.ts` holds the browser app's dark palette (`web/src/app.css`, `:root`), and `res/values/colors.xml` the few colours Android draws before React Native does (the launch screen, the window behind it, the bars). `test/theme.test.ts` fails when either differs from `app.css`. The window is drawn edge to edge, so `MainActivity` pads it by the bars, the cutout and the keyboard.

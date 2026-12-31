@@ -131,6 +131,14 @@ if [ ! -d "$here/android/app/src/main/java/com/conchspike/picture/core" ] ||
 fi
 echo "check: picture core is pure Kotlin"
 
+# And so is the call mode (#3743, ./gradlew voiceCoreTest).
+if [ ! -d "$here/android/app/src/main/java/com/conchspike/voice/core" ] ||
+    grep -rlE '^import (android|androidx|com\.facebook)\.' "$here/android/app/src/main/java/com/conchspike/voice/core" >/dev/null; then
+    echo "check: FAIL: voice/core is missing or imports a platform class; it must stay pure Kotlin" >&2
+    exit 1
+fi
+echo "check: voice core is pure Kotlin"
+
 # No permission to read photos or storage (#3334, ADR-016's amendment, item
 # 7). This reads the app's own manifests; app/build.gradle's
 # CheckPicturePermissions reads the merged one in every build, so that a
