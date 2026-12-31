@@ -36,6 +36,9 @@ export interface PersonSubscriber {
   // than the connection's replaces it; one without a scope joins any.
   readonly scope?: string;
   readonly needsSnapshot?: boolean;
+  // Hears the connection others hold, and neither opens nor keeps one: for a
+  // subscriber that also learns what it needs in another way (blocks.tsx).
+  readonly passive?: boolean;
   // True while the subscriber needs a snapshot quickly (a call is unsettled),
   // which shortens the reconnect wait.
   readonly urgent?: () => boolean;
@@ -58,6 +61,8 @@ export function createPersonHub(options: PersonHubOptions): PersonHub {
   let phase: Phase = 'idle';
   let seen = false;
   let scope: string | undefined;
+
+  const held = () => [...subscribers].some((s) => s.passive !== true);
 
   const tell = (event: PersonEvent, only?: PersonSubscriber) => {
     for (const subscriber of only === undefined ? [...subscribers] : [only]) {
@@ -116,8 +121,9 @@ export function createPersonHub(options: PersonHubOptions): PersonHub {
       }
       if (subscriber.scope !== undefined) scope = subscriber.scope;
       subscribers.add(subscriber);
-      if (phase === 'idle' || phase === 'denied' || phase === 'unauthorized') {
-        feed.start();
+      const idle = phase === 'idle' || phase === 'denied' || phase === 'unauthorized';
+      if (idle) {
+        if (subscriber.passive !== true) feed.start();
       } else if (phase === 'waiting') {
         tell({ connection, disconnected: true }, subscriber);
       } else if (seen && subscriber.needsSnapshot === true) {
@@ -129,7 +135,7 @@ export function createPersonHub(options: PersonHubOptions): PersonHub {
         if (phase === 'open') tell({ connection, open: true }, subscriber);
       }
       return () => {
-        if (!subscribers.delete(subscriber) || subscribers.size > 0) return;
+        if (!subscribers.delete(subscriber) || held()) return;
         feed.stop();
         phase = 'idle';
         seen = false;

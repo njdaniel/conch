@@ -8,6 +8,8 @@
 // schema this client does not know, one that fails its validator, and anything
 // that is not JSON, is null so future frames can be skipped.
 import {
+  blocksChangedV1,
+  blocksChangedV1Schema,
   dmChangedV1,
   dmChangedV1Schema,
   dmMessageEditedV1,
@@ -60,6 +62,9 @@ export type PersonFrame =
   | { readonly kind: 'dm_message_removed'; readonly removed: DMMessageRemovedV1 }
   | { readonly kind: 'dm_changed'; readonly changed: DMChangedV1 }
   | { readonly kind: 'call'; readonly frame: PrivateCallFrame }
+  // The person's own block list changed (#3710). It has no content: who is
+  // blocked is read from GET /v1/blocks and nowhere else (blocks.tsx).
+  | { readonly kind: 'blocks_changed' }
   // Chat translation (issue #2837, design §4.5): a completion for one of this
   // person's requests, and the reset that drops translations in a scope.
   | { readonly kind: 'translation_ready'; readonly ready: TranslationReadyV1 }
@@ -113,6 +118,8 @@ export function parsePersonFrame(data: unknown): PersonFrame | null {
       const changed = checked(dmChangedV1, body);
       return changed === null ? null : { kind: 'dm_changed', changed };
     }
+    case blocksChangedV1Schema:
+      return checked(blocksChangedV1, body) === null ? null : { kind: 'blocks_changed' };
     case privateCallRingingV1Schema:
     case privateCallSnapshotV1Schema:
     case privateCallStateV1Schema:

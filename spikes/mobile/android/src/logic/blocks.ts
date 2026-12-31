@@ -6,10 +6,13 @@
 // boundary: the server refuses what a block refuses, whatever is shown here.
 //
 // The list is read again when something says it may have changed. The server
-// says so (conch.blocks_changed.v1) on the person stream since #3710. An older
-// one does so only on a channel's events socket, which this app does not open,
-// so while the direct message screens are shown the app also asks at an
-// interval (app/dm/session.ts).
+// says so (conch.blocks_changed.v1) on the person stream since #3710, without
+// saying who: that is only in this list. A change made while the stream was
+// not open is not sent again, so the list is also read each time it opens. An
+// older server sends the signal only to a channel's events socket, which this
+// app does not open. The app does not ask which kind of server it talks to:
+// while the direct message screens are shown it reads the list once a minute
+// with either (app/dm/session.ts, blocksEvery).
 //
 // Blocking and unblocking (#3336) change what is held only with the server's
 // answer. Without an answer the list is read again, and what it says is shown.
