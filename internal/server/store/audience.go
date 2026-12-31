@@ -4470,6 +4470,9 @@ func purgeRoomMessagesTx(ctx context.Context, tx execer, channelID int64, held [
 		if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE `+goneFiles, channelID, ids); err != nil {
 			return fail(err)
 		}
+		if err := noteBlobsTx(ctx, tx, out.hashes); err != nil {
+			return fail(err)
+		}
 	}
 	if len(gone) == 0 {
 		return out, nil
