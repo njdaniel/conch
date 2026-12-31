@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"errors"
 	"log/slog"
+	"time"
 )
 
 // WritesFull reports whether a write failed for want of space and no later
@@ -35,31 +35,31 @@ func totalChanges(ctx context.Context, db execer) (int64, error) {
 	return n, err
 }
 
-var errWriteProbeTakenBack = errors.New("store: health write probe taken back")
+const writeProbeKey = "healthz_write_probe"
 
-// ProbeWrite proves that the database can allocate more space, then rolls
-// back its multi-page test row. It does nothing when WritesFull is false.
+// ProbeWrite writes one small row and deletes it again, to learn whether the
+// database has space again. It does nothing when WritesFull is false.
+//
+// The row is committed, not rolled back: in WAL mode the pages of a
+// transaction stay in memory until its commit, so a row that is taken back
+// proves nothing about the disk. A row that could not be deleted is
+// overwritten and deleted by the next probe; nothing reads it.
 func (s *Store) ProbeWrite(ctx context.Context) error {
-	if !s.WritesFull() {
-		return nil
-	}
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		if !s.WritesFull() {
-			return errWriteProbeTakenBack
+			return nil
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO server_settings (key, value, updated_at)
-			VALUES ('healthz_write_probe', zeroblob(16384), 0)
-			ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
-		if err != nil {
-			return err
-		}
-		return errWriteProbeTakenBack
+			VALUES (?, zeroblob(16384), 0)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, writeProbeKey)
+		return err
 	})
-	if errors.Is(err, errWriteProbeTakenBack) {
-		// withImmediateTx has rolled the row back (or discarded a connection
-		// whose rollback failed), so success here leaves no table content.
-		s.noteWriteResult(nil, true)
-		return nil
+	if err != nil {
+		return err
 	}
+	// Also when the caller has left by now.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_, err = s.execWrite(ctx, "DELETE FROM server_settings WHERE key = ?", writeProbeKey)
 	return err
 }

@@ -1034,19 +1034,32 @@ type writeProbe struct {
 
 // probeFullStore gives a store whose writes need space one chance to show
 // that they work again, at most once in writeProbeEvery and never two at once.
-// A request that finds one running uses the state it already has rather than
-// waiting.
+// It waits for the answer until ctx ends: a write can stand in line for longer
+// than a health check may take, and then the state already known is the answer
+// and a later request sees what the write found. A request that finds one
+// running doesn't wait at all.
 func (s *Server) probeFullStore(ctx context.Context) {
 	if !s.writeProbe.mu.TryLock() {
 		return
 	}
-	defer s.writeProbe.mu.Unlock()
 	now := s.now()
 	if !s.writeProbe.last.IsZero() && now.Sub(s.writeProbe.last) < writeProbeEvery {
+		s.writeProbe.mu.Unlock()
 		return
 	}
 	s.writeProbe.last = now
-	_ = s.store.ProbeWrite(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer s.writeProbe.mu.Unlock()
+		own, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeProbeEvery)
+		defer cancel()
+		_ = s.store.ProbeWrite(own)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // handleHealth serves GET /healthz: 200 with a schema.Health body when the
@@ -1079,7 +1092,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	full := s.store.WritesFull()
 	if full {
-		s.probeFullStore(ctx)
+		probe, stop := context.WithTimeout(ctx, time.Second)
+		s.probeFullStore(probe)
+		stop()
 		full = s.store.WritesFull()
 	}
 	pingErr := s.store.Ping(ctx)

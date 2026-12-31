@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
 	"net/http"
@@ -236,7 +237,7 @@ func TestHealthzFullDiskProbesAndRecovers(t *testing.T) {
 		t.Errorf("a healthy server kept probing: %d probes", got)
 	}
 	if after := db.tableCounts(t); after != before {
-		t.Errorf("rolled-back probes changed table contents: before %v, after %v", before, after)
+		t.Errorf("the probes changed table contents: before %v, after %v", before, after)
 	}
 	if got := len(logs.lines("store: database writes need space")); got != 1 {
 		t.Errorf("full-disk start log lines = %d, want 1:\n%s", got, logs.String())
@@ -271,5 +272,39 @@ func TestHealthzFullDiskRecoversAfterOrdinaryWrite(t *testing.T) {
 	}
 	if got := len(logs.lines("store: database writes have space again")); got != 1 {
 		t.Errorf("full-disk recovery log lines = %d, want 1", got)
+	}
+}
+
+// TestHealthzDoesNotWaitForABusyDatabase: another program that holds the
+// database's write lock delays the test write, not the answer.
+func TestHealthzDoesNotWaitForABusyDatabase(t *testing.T) {
+	srv, db := newFullHealthServer(t)
+	db.setPageLimit(t, 0)
+	refuseOrdinaryWrite(t, srv)
+	db.setPageLimit(t, 100)
+	other, err := sql.Open("sqlite", db.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = other.Close() })
+	if _, err := other.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	asked := time.Now()
+	requireHealth(t, requestHealth(srv), http.StatusServiceUnavailable, schema.HealthDegraded)
+	if took := time.Since(asked); took > 3500*time.Millisecond {
+		t.Errorf("healthz took %v beside a held write lock", took)
+	}
+	if _, err := other.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	// The write that was waiting goes through and ends the state by itself.
+	deadline := time.Now().Add(10 * time.Second)
+	for srv.store.WritesFull() {
+		if time.Now().After(deadline) {
+			t.Fatal("the waiting test write never ended the full state")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
