@@ -604,6 +604,10 @@ label {
   height: 100%;
   object-fit: cover;
   border-radius: inherit;
+  /* A hairline inside the edge, so a dark picture on a dark ground, or a
+     white one on a white ground, keeps its circle (#3763). */
+  outline: 1px solid rgb(128 128 128 / 0.55);
+  outline-offset: -1px;
 }
 
 /* Keep the diamond inside the avatar and leave room below it for wide
