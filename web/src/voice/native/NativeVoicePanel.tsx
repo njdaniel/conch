@@ -547,7 +547,8 @@ export function NativeVoicePanel({
                 key={joined}
                 desktop
                 client={companionClient}
-                helper={{ source, generation: view.generation, shown: options && !hideOptions }}
+                shown={optionsShown}
+                helper={{ source, generation: view.generation }}
                 participants={roster
                   .filter(({ principal }) => principal !== viewer)
                   .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer) }))}

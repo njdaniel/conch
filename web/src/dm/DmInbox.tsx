@@ -4,7 +4,8 @@
 // The gear next to the heading opens the contact preference above the list.
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { DMAcceptPolicy, DMConversationV1 } from '../schema/generated';
-import { Avatar, Glyph } from '../Icons';
+import { Glyph } from '../Icons';
+import { Face } from '../pictures';
 import { timeOf } from '../time';
 import type { DmApi } from './api';
 import { DmContext, type DmUnavailable, type DmValue } from './DmContext';
@@ -43,7 +44,7 @@ function Row({ conversation, selected, onOpen, onHide }: {
   const name = peerName(conversation);
   return (
     <li className={selected ? 'dm-row selected' : 'dm-row'}>
-      <Avatar id={conversation.peer_id} name={name} />
+      <Face id={conversation.peer_id} name={name} />
       <button type="button" className={conversation.unread > 0 ? 'dm-open has-unread' : 'dm-open'} aria-current={selected ? 'true' : undefined} onClick={(event) => { onOpen(event.currentTarget); }}>
         <span className="dm-name">{name}</span>
         {conversation.last_message_at === undefined ? null : <time className="hint" dateTime={conversation.last_message_at}>{timeOf(conversation.last_message_at)}</time>}

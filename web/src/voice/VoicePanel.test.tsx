@@ -129,9 +129,24 @@ it('reads browser call quality from Voice options only while diagnostics is open
   fireEvent.click(button);
   expect(await screen.findByText(/Ada · Packet loss — · Jitter 17 ms/)).toBeTruthy();
   expect(screen.queryByText(/private-track-id/)).toBeNull();
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  // The options closed around the open diagnostics: they stay, hidden, and
+  // nothing is read (issue #3776).
+  vi.useFakeTimers();
+  try {
+    const options = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
   fireEvent.click(button);
   expect(screen.queryByRole('region', { name: 'Call quality' })).toBeNull();
-  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
   redraw(initialVoice);
   expect(screen.queryByRole('button', { name: 'Voice diagnostics' })).toBeNull();
 });

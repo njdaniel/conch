@@ -56,7 +56,8 @@ import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
 import { useSidebarRoom, type SidebarRoom } from '../ChannelList';
-import { Avatar, Glyph, type IconName } from '../Icons';
+import { Glyph, type IconName } from '../Icons';
+import { Face } from '../pictures';
 import { AgentVoiceMark } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, RosterInList, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
@@ -1073,6 +1074,7 @@ export function VoicePanel({
               <VoiceDiagnostics
                 key={joined}
                 client={client}
+                shown={shown}
                 participants={others}
                 sharing={state.share.kind === 'sharing'}
                 watched={theirStreams
@@ -1524,7 +1526,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
   const ownName = nameOf(people, viewer, viewer, false, viewerName);
   const placeholder = (
     <li key="held" className="me reserved" aria-hidden="true" inert>
-      <span className="face"><Avatar id={viewer} name={ownName} /></span>
+      <span className="face"><Face id={viewer} name={ownName} /></span>
       {/* The real chip's name carries the empty flag slot (#3124): held too, so the row is as tall now as then. */}
       <span className="named"><span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span><Flag text={undefined} own /></span>
       <AgentVoiceMark kind={people.get(viewer)?.kind} />
@@ -1559,7 +1561,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, scroll
           const flag = own ? silence ?? (mark === undefined ? undefined : 'speaking') : silence ?? (mark === 'speaking' ? mark : undefined);
           const face = (
             <span className="face">
-              <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
+              <Face id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
               {/* One activity badge per chip (#2198, UI-talk-4). A remote
                   microphone the poller still sees sending keeps its dot in
                   the wide roster. A narrow roster shows mute or deafen in
