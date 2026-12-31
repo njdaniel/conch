@@ -218,6 +218,12 @@ function filenameOf(call: Call): string | null {
   return name === null || name === '' ? null : name;
 }
 
+// The id of the channel an upload is meant for, when its query gives one.
+function channelIdOf(call: Call): number | null {
+  const id = new URLSearchParams(call.query ?? '').get('channel_id');
+  return id !== null && /^[1-9]\d{0,14}$/.test(id) ? Number(id) : null;
+}
+
 export const http: HttpTransport = {
   async get(call, token, signal) {
     const b = await need();
@@ -300,7 +306,8 @@ export const http: HttpTransport = {
     const channel = call.params?.['channel'];
     const conversation = call.params?.['conversation'];
     const filename = filenameOf(call);
-    const target = call.op === 'uploadFile' && typeof channel === 'string' ? { channel }
+    const channelId = channelIdOf(call);
+    const target = call.op === 'uploadFile' && typeof channel === 'string' ? { channel, ...(channelId === null ? {} : { channelId }) }
       : call.op === 'uploadDmFile' && typeof conversation === 'number' ? { conversation }
       : null;
     if (target === null || filename === null) return noAnswer('unsupported');

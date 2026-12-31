@@ -238,7 +238,7 @@ async fn a_microphone_that_stalls_in_the_release_tail_ends_the_transmission() {
     rig.line(Up);
     // The source stalls as the key is let go: none of the tail's frames can arrive.
     source.stall(true);
-    let stalled_at = std::time::Instant::now();
+    let stalled_at = tokio::time::Instant::now();
     rig.not_talking().await;
     // When the client muted the track, not when this test noticed: a test thread starved
     // by a loaded machine notices late, and that is not the client stopping late.
@@ -666,18 +666,20 @@ use conch_voice::session::Timings;
 use conch_voice_audio::FRAME_MS;
 use conch_voice_control::{DEFAULT_OPEN_HANG_MS, Key, KeyAction, KeyEvent, TalkMode};
 use support::MakeMic;
-use support::script::{After, Played, Script, Switch, frame_number};
+use support::script::{After, Played, Script, Switch, openings, play, script_over};
 
 /// The hang, in frames.
 const HANG: u64 = (DEFAULT_OPEN_HANG_MS / FRAME_MS) as u64;
+/// The hang, as time.
+const HANG_TIME: Duration = Duration::from_millis(DEFAULT_OPEN_HANG_MS as u64);
 /// The four loud frames used for the 40 ms attack, before the gate can send audio.
 const ATTACK: u64 = 4;
 /// The release tail, in frames.
 const TAIL: u64 = 2;
-/// Frames the gate may forward past the hang and tail while the session tells it quiet has
-/// come: the detector's word goes to the session loop and the shut back to the transmit
-/// task, between two frames of 10 ms.
-const SLACK: u64 = 2;
+/// The longest the gate stays open once sound has stopped and too few frames come to end the
+/// tail by their count: the hang, the tail, the 50 ms a stalled microphone's tail is given
+/// before it is cut, and one look at the microphone.
+const SHUT_BY: Duration = Duration::from_millis((HANG + TAIL + 1) * FRAME_MS as u64 + 50);
 
 fn open_mode(microphone: MakeMic) -> Setup {
     Setup {
@@ -700,15 +702,6 @@ fn scripted(microphone: MakeMic, played: &Arc<Played>) -> Setup {
     }
 }
 
-/// The numbers of the scripted frames the track was handed, in order.
-fn sent(rig: &Rig) -> Vec<u64> {
-    rig.sdk
-        .middle_samples()
-        .into_iter()
-        .map(frame_number)
-        .collect()
-}
-
 /// Waits for `pairs` transmissions to be over and reported.
 async fn transmissions(rig: &Rig, pairs: usize) {
     rig.until("the transmissions reported", |rig| {
@@ -726,38 +719,23 @@ async fn in_open_mode_two_utterances_are_two_transmissions_sent_from_onset_to_ha
         &[(100, false), (100, true), (100, false), (50, true)],
         After::Quiet,
     );
-    let rig = Rig::start_with(Stub::start().await, scripted(mic, &played), |_| {}).await;
-    rig.connected(1).await;
+    let rig = play(scripted(mic, &played), &played).await;
+    script_over(&rig, &played, 350 + HANG + 20).await;
     transmissions(&rig, 2).await;
-    several_frames().await;
-    assert!(played.frames.load(std::sync::atomic::Ordering::SeqCst) > 350 + HANG);
 
     assert_eq!(
         rig.conchd.reported(),
         ["started", "stopped", "started", "stopped"]
     );
-    let sent = sent(&rig);
-    // (start, end): the frames of each tone.
-    let tones = [(100, 200), (300, 350)];
-    for &(start, end) in &tones {
-        let last = end - 1 + HANG + TAIL;
-        // The first frame sent follows the four attack frames.
-        assert_eq!(
-            sent.iter().find(|&&n| n >= start),
-            Some(&(start + ATTACK)),
-            "{sent:?}"
-        );
-        // The tone to its end, and the hang and tail after it, reached the track.
-        for n in [end - 1, end - 1 + HANG, last] {
-            assert!(sent.contains(&n), "frame {n} is missing: {sent:?}");
-        }
-    }
-    for n in &sent {
-        let inside = tones
-            .iter()
-            .any(|&(start, end)| (start + ATTACK..=end - 1 + HANG + TAIL + SLACK).contains(n));
-        assert!(inside, "frame {n} outside every transmission: {sent:?}");
-    }
+    // Each tone from the frame after its attack to its end, and the hang and the tail after
+    // it: not a frame less, and not one more.
+    assert_eq!(
+        openings(&rig),
+        [
+            (100 + ATTACK, 199 + HANG + TAIL),
+            (300 + ATTACK, 349 + HANG + TAIL)
+        ]
+    );
     assert_frames_only_while_unmuted(&rig.sdk.calls());
     assert_eq!(rig.sdk.frames_while_muted(), 0);
     assert_eq!(
@@ -843,7 +821,7 @@ async fn in_open_mode_the_limit_cuts_a_long_tone_and_stands_until_quiet_and_a_ne
             (FIRST_TONE, false),
             (300, true),
             (HANG + 20, false),
-            (30, true),
+            (15, true),
         ],
         After::Quiet,
     );
@@ -851,35 +829,26 @@ async fn in_open_mode_the_limit_cuts_a_long_tone_and_stands_until_quiet_and_a_ne
         max_transmit: Duration::from_secs(1),
         ..scripted(mic, &played)
     };
-    let rig = Rig::start_with(Stub::start().await, setup, |_| {}).await;
-    rig.connected(1).await;
+    let rig = play(setup, &played).await;
     rig.until("the limit", |rig| {
         rig.own()["blocked"] == json!(["max_transmit"]) && rig.own()["transmitting"] == false
     })
     .await;
+    script_over(&rig, &played, SECOND_TONE + 15 + HANG + 20).await;
     transmissions(&rig, 2).await;
-    several_frames().await;
 
     assert_eq!(
         rig.conchd.reported(),
         ["started", "stopped", "started", "stopped"]
     );
-    let sent = sent(&rig);
-    let (first, second): (Vec<u64>, Vec<u64>) = sent.iter().partition(|n| **n < SECOND_TONE);
-    // One second of the tone at most, and none of the rest of it.
-    assert!(first.len() <= 100, "{} frames in the first", first.len());
-    assert_eq!(first.first(), Some(&(FIRST_TONE + ATTACK)), "{sent:?}");
-    assert!(first.iter().all(|n| *n >= FIRST_TONE + ATTACK), "{sent:?}");
-    let (lo, hi) = (first[0], first[first.len() - 1]);
-    assert!(hi - lo < 100, "the first opening ran from {lo} to {hi}");
-    assert!(hi < FIRST_TONE + 299, "the tone was not cut: {sent:?}");
-    // The second opening: from the new onset to its hang and tail.
-    assert_eq!(second.first(), Some(&(SECOND_TONE + ATTACK)), "{sent:?}");
-    assert!(
-        second
-            .iter()
-            .all(|n| (SECOND_TONE + ATTACK..=SECOND_TONE + 29 + HANG + TAIL + SLACK).contains(n)),
-        "{sent:?}"
+    assert_eq!(
+        openings(&rig),
+        [
+            // One second of the tone, and none of the rest of it.
+            (FIRST_TONE + ATTACK, FIRST_TONE + ATTACK + 99),
+            // From the new onset to its hang and tail, which is less than the limit.
+            (SECOND_TONE + ATTACK, SECOND_TONE + 14 + HANG + TAIL),
+        ]
     );
     assert_frames_only_while_unmuted(&rig.sdk.calls());
     assert_eq!(rig.sdk.frames_while_muted(), 0);
@@ -896,7 +865,7 @@ async fn in_open_mode_a_trickling_microphone_shuts_the_gate_within_hang_and_tail
         &[(START, false), (END - START, true)],
         After::Trickle(Duration::from_millis(200)),
     );
-    let rig = Rig::start_with(Stub::start().await, open_mode(mic), |_| {}).await;
+    let rig = play(open_mode(mic), &played).await;
     rig.talking().await;
     rig.until("the last loud frame", |_| {
         played.frames.load(std::sync::atomic::Ordering::SeqCst) > END
@@ -905,16 +874,11 @@ async fn in_open_mode_a_trickling_microphone_shuts_the_gate_within_hang_and_tail
     rig.not_talking().await;
     let last_loud = played.last_loud_at.lock().unwrap().unwrap();
     let after = rig.sdk.last_mute_at().unwrap().duration_since(last_loud);
-    let hang = Duration::from_millis(u64::from(DEFAULT_OPEN_HANG_MS));
-    let tail = Duration::from_millis(TAIL * u64::from(FRAME_MS));
     assert!(
-        after >= hang - Duration::from_millis(20),
-        "shut before the hang: {after:?}"
-    );
-    assert!(
-        after <= hang + tail + Duration::from_millis(300),
+        (HANG_TIME..=SHUT_BY).contains(&after),
         "shut {after:?} after the last loud frame"
     );
+    tokio::time::resume();
     transmissions(&rig, 1).await;
     assert_eq!(rig.conchd.reported(), ["started", "stopped"]);
     assert!(rig.sdk.is_muted());
@@ -928,7 +892,7 @@ async fn in_open_mode_a_microphone_that_stops_delivering_shuts_the_gate_within_h
     const START: u64 = HANG + 20;
     const END: u64 = START + 60;
     let (mic, played) = Script::make(&[(START, false), (END - START, true)], After::Stop);
-    let rig = Rig::start_with(Stub::start().await, open_mode(mic), |_| {}).await;
+    let rig = play(open_mode(mic), &played).await;
     rig.talking().await;
     rig.until("the script's end", |_| {
         played.frames.load(std::sync::atomic::Ordering::SeqCst) == END
@@ -937,24 +901,14 @@ async fn in_open_mode_a_microphone_that_stops_delivering_shuts_the_gate_within_h
     rig.not_talking().await;
     let last = played.last_at.lock().unwrap().unwrap();
     let after = rig.sdk.last_mute_at().unwrap().duration_since(last);
-    // The configured hang and tail, with room for the loop to handle the shut.
-    let hang = Duration::from_millis(u64::from(DEFAULT_OPEN_HANG_MS));
-    let tail = Duration::from_millis(TAIL * u64::from(FRAME_MS));
     assert!(
-        after >= hang - Duration::from_millis(20),
-        "shut before the hang: {after:?}"
-    );
-    assert!(
-        after <= hang + tail + Duration::from_millis(300),
+        (HANG_TIME..=SHUT_BY).contains(&after),
         "shut {after:?} after the last frame"
     );
+    tokio::time::resume();
     transmissions(&rig, 1).await;
     assert_eq!(rig.conchd.reported(), ["started", "stopped"]);
-    let sent = sent(&rig);
-    assert!(
-        sent.iter().all(|n| (START + ATTACK..END).contains(n)),
-        "{sent:?}"
-    );
+    assert_eq!(openings(&rig), [(START + ATTACK, END - 1)]);
     assert!(rig.sdk.is_muted());
     assert_eq!(rig.sdk.frames_while_muted(), 0);
 }

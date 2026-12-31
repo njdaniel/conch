@@ -109,6 +109,17 @@ type reactionCall struct {
 	// reader is the caller as the store's visibility condition knows it:
 	// readerFor(r, apiV2) for REST, the scope's reader() for MCP.
 	reader store.Reader
+	// channelRefusal compares the caller's own id for the channel (issue
+	// #3736) once an agent's manifest has decided; nil where there is none.
+	channelRefusal func(channelID int64) *schema.Error
+}
+
+// meantChannel is channelRefusal's answer, nil where nothing is compared.
+func (c reactionCall) meantChannel(channelID int64) *schema.Error {
+	if c.channelRefusal == nil {
+		return nil
+	}
+	return c.channelRefusal(channelID)
 }
 
 func (c reactionCall) isAgent() bool { return c.principal.Kind == store.PrincipalAgent }
@@ -274,9 +285,19 @@ func (s *Server) writeReaction(ctx context.Context, c reactionCall, channel stor
 	if c.isAgent() {
 		target, err := s.store.ReactionTargetOf(ctx, channel.ID, c.reader, messageID)
 		if err != nil {
-			return schema.ReactionSummaryV1{}, reactionStoreError(ctx, err)
+			serr := reactionStoreError(ctx, err)
+			if serr != nil && serr.Code == errMessageNotFound.Code {
+				// A message of the channel the caller meant is not in this one.
+				if moved := c.meantChannel(channel.ID); moved != nil {
+					serr = moved
+				}
+			}
+			return schema.ReactionSummaryV1{}, serr
 		}
 		if serr := s.agentReactionGate(ctx, c, channel.ID, target); serr != nil {
+			return schema.ReactionSummaryV1{}, serr
+		}
+		if serr := c.meantChannel(channel.ID); serr != nil {
 			return schema.ReactionSummaryV1{}, serr
 		}
 	}
@@ -424,7 +445,7 @@ func writeReactionError(w http.ResponseWriter, serr *schema.Error) {
 		status = http.StatusNotFound
 	case errForbidden.Code, errReactionNotPermitted.Code, schema.ErrorCodeGuestNotAllowed:
 		status = http.StatusForbidden
-	case errTooManyReactions.Code, errChannelArchived.Code:
+	case errTooManyReactions.Code, errChannelArchived.Code, schema.ErrorCodeChannelMismatch:
 		status = http.StatusConflict
 	case errInvalidReaction.Code, errReactionsRequireAuth.Code, "invalid_request":
 		status = http.StatusBadRequest
@@ -476,6 +497,7 @@ func (s *Server) handleWriteReaction(w http.ResponseWriter, r *http.Request, set
 	if !ok {
 		return
 	}
+	c.channelRefusal = func(channelID int64) *schema.Error { return channelIDRefusal(r, channelID) }
 	doc, serr := s.writeReaction(r.Context(), c, channel, r.PathValue("message_id"), r.PathValue("emoji"), set)
 	if serr != nil {
 		writeReactionError(w, serr)
@@ -588,6 +610,9 @@ func (s *Server) moderationChannel(w http.ResponseWriter, r *http.Request) (stor
 	}
 	if !member {
 		writeChannelNotFound(w)
+		return store.Channel{}, false
+	}
+	if !channelIDMatches(w, r, channel.ID) {
 		return store.Channel{}, false
 	}
 	return channel, true

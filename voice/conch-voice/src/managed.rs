@@ -87,6 +87,13 @@
 //!   order the commands were read in, while those commands are carried out at once. A v1 or
 //!   v2 session never reads either share command, never sees a share field, and is byte for
 //!   byte what it was but for the hello, which offers v3 as well.
+//! - **`get_call_quality` is v4's** and later versions' (`quality.rs`, issue #2826). It takes
+//!   a sample of the call's quality for the owner's diagnostics, and asks for nothing by
+//!   itself: a session never asked never looks. One `call_quality` for each participant
+//!   sampled, then the ack; an empty sample is the ack alone. The sample is taken off the
+//!   session loop, within [`crate::quality::READ_LIMIT`], and the ack is held meanwhile, as a
+//!   share's is. A second one before the first is answered is `invalid`. While starting there
+//!   is no call, so it is answered with the ack alone.
 //! - **v6 is v5 and how loud each person is played** (`set_volumes`, issue #3576). Such a
 //!   session plays nobody until the owner has said all of it: one read while starting is
 //!   kept, and the mix has it before the first connection. No state says it, and nothing
@@ -113,16 +120,17 @@ use std::time::Duration;
 
 pub use conch_voice_api::VoiceControlCapture as Capture;
 use conch_voice_api::{
-    CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, carried_event_v4, parse_command_v4,
-    state_line_v4,
+    CallQualityV4, CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, call_quality_line_v4,
+    carried_event_v4, parse_command_v4, state_line_v4,
 };
 use conch_voice_api::{
     CommandV5, SetShareAudioV5, ShareAudioSelectionV5, ShareAudioTarget, VOICE_CONTROL_SCHEMA_V5,
-    VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
+    VoiceControlShareAudioSelectionV5, call_quality_line_v5, carried_event_v5, parse_command_v5,
+    state_line_v5,
 };
 use conch_voice_api::{
-    CommandV6, SetVolumesV6, VOICE_CONTROL_SCHEMA_V6, carried_event_v6, parse_command_v6,
-    state_line_v6,
+    CommandV6, SetVolumesV6, VOICE_CONTROL_SCHEMA_V6, call_quality_line_v6, carried_event_v6,
+    parse_command_v6, state_line_v6,
 };
 use conch_voice_api::{
     Error as ApiError, ServerAddress, VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_LEAVE_EXIT_MS,
@@ -296,6 +304,11 @@ pub enum Control {
     /// `set_volumes` (v6): how loud the people it names are played. Its `Debug` shows
     /// nobody.
     SetVolumes(SetVolumesV6),
+    /// `get_call_quality` (v4): how good the call is now, one participant after another.
+    GetCallQuality {
+        /// The command's id.
+        id: i64,
+    },
     /// A command refused with an ack, after which the helper goes on: of a kind it does
     /// not know, invalid, or a second start.
     Refused {
@@ -896,6 +909,18 @@ impl Events {
         }
     }
 
+    /// One participant's `call_quality`, which v4 and later have: dropped for an owner that
+    /// does not read, as any event is that nobody waits for. The ack after it is not.
+    fn quality(&mut self, quality: &CallQualityV4) {
+        let line = match self.version {
+            Version::V1 | Version::V2 | Version::V3 => return,
+            Version::V4 => call_quality_line_v4,
+            Version::V5 => call_quality_line_v5,
+            Version::V6 => call_quality_line_v6,
+        };
+        self.write(Keep::IfThereIsRoom, |seq| line(seq, quality));
+    }
+
     fn protocol_error(&mut self, code: VoiceControlErrorCode) {
         match self.version {
             Version::V1 => self.write(Keep::IfThereIsRoom, |seq| {
@@ -929,7 +954,7 @@ impl Events {
 }
 
 /// An answer that waits behind a held one ([`Owner::hold`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Held {
     /// A command whose outcome is not known yet.
     Waiting(i64),
@@ -937,6 +962,8 @@ enum Held {
     Ack(i64, Option<VoiceControlErrorCode>),
     /// The answer to `get_state`: the state when it is written, and the ack.
     State(i64),
+    /// The answer to `get_call_quality`: the sample, once it is taken, and the ack.
+    Quality(i64, Option<Vec<CallQualityV4>>),
 }
 
 /// The owner, as the helper tells it things: the events, and the last state it was told,
@@ -990,27 +1017,74 @@ impl Owner {
     /// The outcome of the first `resolved` held commands is known, and the state that says
     /// it has been written: their acks, carried out, and every answer behind them up to the
     /// next command still held, are written now, in order. `now` answers a `get_state`.
+    ///
+    /// `usize::MAX` answers everything: a `get_call_quality` still held, with an empty sample.
     pub fn release(&mut self, mut resolved: usize, now: &Snapshot) {
+        let everything = resolved == usize::MAX;
         for held in &mut self.held {
             if resolved == 0 {
                 break;
             }
-            if let Held::Waiting(id) = *held {
-                *held = Held::Ack(id, None);
-                resolved -= 1;
+            match held {
+                Held::Waiting(id) => {
+                    *held = Held::Ack(*id, None);
+                    resolved -= 1;
+                }
+                Held::Quality(_, sample @ None) if everything => *sample = Some(Vec::new()),
+                Held::Quality(..) | Held::Ack(..) | Held::State(_) => {}
             }
         }
-        while let Some(held) = self.held.front().copied() {
+        self.write_known(now);
+    }
+
+    /// Writes the held answers that are known, in order, up to the first that is not.
+    fn write_known(&mut self, now: &Snapshot) {
+        while let Some(held) = self.held.pop_front() {
             match held {
-                Held::Waiting(_) => break,
+                Held::Waiting(_) | Held::Quality(_, None) => {
+                    self.held.push_front(held);
+                    break;
+                }
                 Held::Ack(id, refusal) => self.events.ack(id, refusal),
                 Held::State(id) => {
                     self.state(now, true);
                     self.events.ack(id, None);
                 }
+                Held::Quality(id, Some(sample)) => {
+                    for quality in &sample {
+                        self.events.quality(quality);
+                    }
+                    self.events.ack(id, None);
+                }
             }
-            self.held.pop_front();
         }
+    }
+
+    /// Whether a `get_call_quality` is held: one more now overlaps it, and is refused.
+    #[must_use]
+    pub fn sampling(&self) -> bool {
+        self.held
+            .iter()
+            .any(|held| matches!(held, Held::Quality(..)))
+    }
+
+    /// Holds the answer to `get_call_quality` `id` until [`Owner::sampled`] gives the sample.
+    /// As for [`Owner::hold`], every answer after it waits behind it.
+    pub fn hold_quality(&mut self, id: i64) {
+        self.held.push_back(Held::Quality(id, None));
+    }
+
+    /// The sample of the `get_call_quality` that is held: written in its turn, one event a
+    /// participant and then the ack, with every answer that waited only for it. One that is
+    /// no longer held, as the session is ending, says nothing. `now` answers a `get_state`.
+    pub fn sampled(&mut self, taken: Vec<CallQualityV4>, now: &Snapshot) {
+        for held in &mut self.held {
+            if let Held::Quality(_, sample @ None) = held {
+                *sample = Some(taken);
+                break;
+            }
+        }
+        self.write_known(now);
     }
 
     /// Tells the owner the state if it differs from the last one it was told, or whatever
@@ -1488,6 +1562,7 @@ enum Command {
     SetShareAudio(ShareRequest),
     SetShareAudioMute(bool),
     SetVolumes(SetVolumesV6),
+    GetCallQuality,
 }
 
 /// A v5 command, which v6 carries over, with its id.
@@ -1495,6 +1570,7 @@ fn command_v5(command: CommandV5) -> (i64, Command) {
     match command {
         CommandV5::Start(start) => (start.id, Command::Start),
         CommandV5::SetShareAudio(c) => (c.id, Command::from(c)),
+        CommandV5::GetCallQuality { id } => (id, Command::GetCallQuality),
         CommandV5::Carried(command) => (command.id(), Command::from(command)),
     }
 }
@@ -1636,6 +1712,7 @@ impl Later {
             }
             Version::V4 => parse_command_v4(bytes).map(|command| match command {
                 CommandV4::Start(start) => (start.id, Command::Start),
+                CommandV4::GetCallQuality { id } => (id, Command::GetCallQuality),
                 CommandV4::Carried(command) => (command.id(), Command::from(command)),
             }),
             Version::V5 => parse_command_v5(bytes).map(command_v5),
@@ -1675,6 +1752,7 @@ impl Later {
             Ok(Command::SetShareAudio(request)) => Control::SetShareAudio { id, request },
             Ok(Command::SetShareAudioMute(muted)) => Control::SetShareAudioMute { id, muted },
             Ok(Command::SetVolumes(set)) => Control::SetVolumes(set),
+            Ok(Command::GetCallQuality) => Control::GetCallQuality { id },
         }
     }
 }
@@ -2273,7 +2351,8 @@ impl Boot {
                     | Control::SetTalkMode { id, .. }
                     | Control::SetShareAudio { id, .. }
                     | Control::SetShareAudioMute { id, .. }
-                    | Control::SetVolumes(SetVolumesV6 { id, .. }) => {
+                    | Control::SetVolumes(SetVolumesV6 { id, .. })
+                    | Control::GetCallQuality { id } => {
                         self.owner.ack(id, Some(VoiceControlErrorCode::Stopping));
                     }
                     Control::GetState { id } => {
@@ -2369,6 +2448,11 @@ impl Boot {
                 Control::SetVolumes(set) => {
                     crate::receive::apply_volumes(&mut self.volumes, &set);
                     self.owner.ack(set.id, None);
+                    None
+                }
+                // There is no call yet, and nobody in it: the ack alone.
+                Control::GetCallQuality { id } => {
+                    self.owner.ack(id, None);
                     None
                 }
                 // The share's mute is a desired state, said in any phase, and kept.

@@ -27,12 +27,22 @@ import (
 //     piece of a word.
 //   - By drawing again. No name shares a run of window characters with a name
 //     that has another tag. Letters that would make it do so are drawn again.
+//     So that some are left to draw for a private string (text), no two tags
+//     that such strings go on after end alike (tagEnd).
 const (
 	tagVowels     = "lou"
 	tagConsonants = "hjkqvwxyz"
 
 	tagLetters  = 6 // of a tag
 	textLetters = 8 // of what follows the tag in a private string (text)
+
+	// tagEnd is how many characters at the end of a form that goes on after its
+	// tag, the "-" included, are in no other such form. A run that begins there
+	// ends in the first letters of a text. With one character more in common
+	// only 3 first letters could follow, and with this many 27: the texts of
+	// one tag can have them all, and the next tag has none left. With fewer
+	// there are 81, too many for the texts of the other tags to have them all.
+	tagEnd = window - 2
 
 	// drawTries bounds the drawing: forms that share a run whatever the tag
 	// is can never be satisfied, which is a mistake in the program.
@@ -79,14 +89,20 @@ func runs(s string) []string {
 // tag draws a tag for names of the given forms, in each of which "*" stands
 // for the tag ("pvb*", "alice*x"). A form of names that go on after the tag
 // ends in the character that follows it ("folk-*-"). No run of window
-// characters of the filled forms is in a name drawn before.
+// characters of the filled forms is in a name drawn before, and no two forms
+// that go on have the same end.
 func (n *names) tag(forms ...string) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.free(tagLetters, strings.Join(forms, ", "), "", func(t string) []string {
 		var rs []string
 		for _, f := range forms {
-			rs = append(rs, runs(strings.ReplaceAll(f, "*", t))...)
+			filled := strings.ReplaceAll(f, "*", t)
+			rs = append(rs, runs(filled)...)
+			if strings.HasSuffix(f, "*-") {
+				// Shorter than a run, so no run is ever equal to it.
+				rs = append(rs, filled[len(filled)-tagEnd:])
+			}
 		}
 		return rs
 	})

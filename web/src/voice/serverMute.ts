@@ -8,6 +8,7 @@
 // microphone there.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as api from '../api';
+import { channelMismatch, channelMovedLine, type ChannelRef } from '../channelTarget';
 
 // ---- the words
 
@@ -28,8 +29,10 @@ export const muteDoneLine = (name: string, muted: boolean): string => (muted ? `
 
 function muteFailedLine(name: string, muted: boolean, result: api.InviteRefusal): string {
   if (result.failure === 'unauthorized') return 'Your sign-in has expired. Sign in again.';
+  const undone = `${name} was not ${muted ? 'muted' : 'unmuted'}.`;
+  if (result.code === channelMismatch) return `${channelMovedLine} ${undone}`;
   const why = result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : 'The server refused the change.');
-  return `${name} was not ${muted ? 'muted' : 'unmuted'}. ${why}`;
+  return `${undone} ${why}`;
 }
 
 // ---- what the muted person is shown
@@ -111,17 +114,28 @@ export function useServerMute({ room, muted, closed, talking }: { readonly room:
 //
 // That read is also what says the server can mute at all. One from before the
 // mutes has no such route: nothing is offered then, and it is not asked again.
+//
+// What is known is kept by the channel's id, and every request names the
+// channel by its id too (issue #3736): when another channel takes a name,
+// neither a mute nor what is said of anybody passes to it. Without the id
+// nothing is asked or offered.
 interface Mutes {
-  readonly lists: ReadonlyMap<string, ReadonlySet<number>>;
-  readonly room: { readonly channel: string; readonly muted: ReadonlyMap<number, boolean> } | null;
+  readonly lists: ReadonlyMap<number, ReadonlySet<number>>;
+  readonly room: { readonly channel: number; readonly muted: ReadonlyMap<number, boolean> } | null;
+}
+
+// channelNamed is the channel called name with its id in the page's list, or
+// null without either.
+export function channelNamed(name: string | null | undefined, id: number | null | undefined): ChannelRef | null {
+  return name === null || name === undefined || id === null || id === undefined ? null : { name, id };
 }
 
 const nothing: Mutes = { lists: new Map(), room: null };
 let mutes = nothing;
 let unsupported = false;
-// The read under way for each channel, by its turn: one that a mute of this
-// page's or a reset overtook is not used.
-const reads = new Map<string, number>();
+// The read under way for each channel, by its turn and the name it asked by:
+// one that a mute of this page's, a reset or a new name overtook is not used.
+const reads = new Map<number, { readonly turn: number; readonly name: string }>();
 let turn = 0;
 const listeners = new Set<() => void>();
 
@@ -148,21 +162,21 @@ function useKept(): void {
   useEffect(() => subscribe(() => undefined), []);
 }
 
-function withList(channel: string, list: ReadonlySet<number> | null): Mutes {
+function withList(channel: number, list: ReadonlySet<number> | null): Mutes {
   const lists = new Map(mutes.lists);
   if (list === null) lists.delete(channel);
   else lists.set(channel, list);
   return { ...mutes, lists };
 }
 
-// readMutes reads a channel's list, unless a read of it is under way.
-export async function readMutes(channel: string): Promise<void> {
-  if (unsupported || reads.has(channel)) return;
+// readMutes reads a channel's list, unless a read of it by its name is under way.
+export async function readMutes({ name, id: channel }: ChannelRef): Promise<void> {
+  if (unsupported || reads.get(channel)?.name === name) return;
   const mine = ++turn;
-  reads.set(channel, mine);
+  reads.set(channel, { turn: mine, name });
   const before = mutes.room;
-  const result = await api.listVoiceMutes(channel);
-  if (reads.get(channel) !== mine) return;
+  const result = await api.listVoiceMutes({ name, id: channel });
+  if (reads.get(channel)?.turn !== mine) return;
   reads.delete(channel);
   if (result.ok) {
     const list = new Set(result.value);
@@ -176,14 +190,14 @@ export async function readMutes(channel: string): Promise<void> {
   else if (result.status === 404 && result.code === undefined) {
     unsupported = true;
     publish({ ...mutes, lists: new Map() });
-  } else if (result.status === 403 || result.status === 404) publish(withList(channel, null));
+  } else if (result.status === 403 || result.status === 404 || result.code === channelMismatch) publish(withList(channel, null));
   // Out of reach, or busy: what is known stays, and the next menu asks again.
 }
 
-const isMuted = (held: Mutes, channel: string, id: number): boolean =>
+const isMuted = (held: Mutes, channel: number, id: number): boolean =>
   (held.room?.channel === channel ? held.room.muted.get(id) : undefined) ?? held.lists.get(channel)?.has(id) === true;
 
-function noted(channel: string, id: number, muted: boolean): void {
+function noted(channel: number, id: number, muted: boolean): void {
   const list = new Set(mutes.lists.get(channel));
   if (muted) list.add(id);
   else list.delete(id);
@@ -197,7 +211,7 @@ function noted(channel: string, id: number, muted: boolean): void {
 // useRoomMutes gives presence's word on everybody in the room on screen; null
 // while there is none. A moderator's list follows it, so somebody who leaves
 // the call muted is still known to be.
-export function useRoomMutes(channel: string | null, muted: ReadonlyMap<number, boolean> | null): void {
+export function useRoomMutes(channel: number | null, muted: ReadonlyMap<number, boolean> | null): void {
   useKept();
   const key = muted === null ? null : [...muted].map(([id, on]) => `${String(id)}:${on ? '1' : '0'}`).join(',');
   const latest = useRef(muted);
@@ -224,21 +238,30 @@ export function useRoomMutes(channel: string | null, muted: ReadonlyMap<number, 
   }, [channel, known]);
 }
 
+// useRead is the read of a channel's list for whoever may see it: another
+// function only when the channel or its name is another.
+function useRead(channel: ChannelRef | null, may: boolean): () => void {
+  const name = channel?.name;
+  const id = channel?.id;
+  return useCallback(() => {
+    if (may && name !== undefined && id !== undefined) void readMutes({ name, id });
+  }, [name, id, may]);
+}
+
 // useReadMutes reads the list when a moderator's view of the channel opens. may
 // is whether the viewer may remove people from the channel's voice: nobody else
 // asks for it.
-export function useReadMutes(channel: string | null, may: boolean): void {
+export function useReadMutes(channel: ChannelRef | null, may: boolean): void {
   useKept();
-  useEffect(() => {
-    if (may && channel !== null) void readMutes(channel);
-  }, [channel, may]);
+  const read = useRead(channel, may);
+  useEffect(read, [read]);
 }
 
 // useMuted is whether one person is muted for everyone in a channel's voice,
 // or null where the viewer is not told or offered anything: without the
 // standing, before the list is read, and against an older server.
-export function useMuted(channel: string | null, id: number, may = true): boolean | null {
-  return useSyncExternalStore(subscribe, () => (may && channel !== null && mutes.lists.has(channel) ? isMuted(mutes, channel, id) : null));
+export function useMuted(channel: ChannelRef | null, id: number, may = true): boolean | null {
+  return useSyncExternalStore(subscribe, () => (may && channel !== null && mutes.lists.has(channel.id) ? isMuted(mutes, channel.id, id) : null));
 }
 
 export interface MuteButton {
@@ -255,23 +278,23 @@ export interface MuteButton {
 
 // useMuteButton is one person's Mute for everyone, or Unmute. Nothing changes
 // before the server has agreed, so a refusal leaves the button as it was.
-export function useMuteButton(channel: string | null, id: number, name: string, may = true): MuteButton {
+export function useMuteButton(channel: ChannelRef | null, id: number, name: string, may = true): MuteButton {
   const now = useMuted(channel, id, may);
   const [{ busy, failed, done }, setState] = useState<Pick<MuteButton, 'busy' | 'failed' | 'done'>>({ busy: false, failed: null, done: null });
   const lock = useRef(false);
   const muted = now === true;
+  const channelName = channel?.name;
+  const channelId = channel?.id;
   const press = useCallback(() => {
-    if (channel === null || lock.current) return;
+    if (channelName === undefined || channelId === undefined || lock.current) return;
     lock.current = true;
     setState({ busy: true, failed: null, done: null });
-    void api.muteForEveryone(channel, id, !muted).then((result) => {
+    void api.muteForEveryone({ name: channelName, id: channelId }, id, !muted).then((result) => {
       lock.current = false;
-      if (result.ok) noted(channel, id, !muted);
+      if (result.ok) noted(channelId, id, !muted);
       setState({ busy: false, failed: result.ok ? null : muteFailedLine(name, !muted, result), done: result.ok ? !muted : null });
     });
-  }, [channel, id, name, muted]);
-  const read = useCallback(() => {
-    if (may && channel !== null) void readMutes(channel);
-  }, [channel, may]);
+  }, [channelName, channelId, id, name, muted]);
+  const read = useRead(channel, may);
   return { offered: now !== null, muted, busy, failed, done, press, read };
 }

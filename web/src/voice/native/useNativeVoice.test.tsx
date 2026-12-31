@@ -22,8 +22,8 @@ function store(initial: NativeVoiceView) {
     } };
 }
 
-function Probe({ source, binding }: { source: NativeVoice | undefined; binding?: string }) {
-  const s = useNativeVoice(source, binding);
+function Probe({ source }: { source: NativeVoice | undefined }) {
+  const s = useNativeVoice(source);
   return <p>{`${s.present ? 'present' : 'absent'}|${s.words.text}|${s.words.retry ? 'retry' : ''}`}</p>;
 }
 

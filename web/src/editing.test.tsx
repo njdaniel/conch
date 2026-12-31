@@ -260,7 +260,7 @@ describe('the inline editor', () => {
     const editor = openEditor(1);
     fireEvent.change(editor, { target: { value: 'hello, conch' } });
     fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(edit).toHaveBeenCalledWith('general', 1, 'hello, conch');
+    expect(edit).toHaveBeenCalledWith({ name: 'general', id: 7 }, 1, 'hello, conch');
     expect(screen.getByRole('button', { name: 'Saving…' })).toHaveProperty('disabled', true);
     expect(editor.readOnly).toBe(true);
     await waitFor(() => {
@@ -338,6 +338,7 @@ describe('refusals', () => {
     ['the edit limit', { ok: false, failure: 'refused', code: 'message_edit_limit_reached' }, 'This message has been edited the most times allowed.', true],
     ['a message that cannot be edited', { ok: false, failure: 'refused', code: 'message_not_editable' }, "This message can't be edited.", true],
     ['an archived channel (issue #844)', { ok: false, failure: 'refused', code: 'channel_archived' }, 'This channel is archived.', true],
+    ['the channel renamed and its name taken (issue #3736)', { ok: false, failure: 'refused', code: 'channel_mismatch' }, "This channel's name changed. Nothing was saved; your text is kept.", false],
     ['no answer', { ok: false, failure: 'network' }, "Couldn't save. Your text is kept.", false],
     ['a refusal of no known code', { ok: false, failure: 'refused', code: 'invalid_request' }, "Couldn't save. Your text is kept.", false],
   ];
@@ -400,7 +401,7 @@ describe('refusals', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(edit).toHaveBeenCalledWith('general', 1, 'too late');
+    expect(edit).toHaveBeenCalledWith({ name: 'general', id: 7 }, 1, 'too late');
     expect(screen.getByRole('alert').textContent).toBe('This message can no longer be edited: it is more than an hour old.');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(noBox(1)).toBeNull();
@@ -556,7 +557,7 @@ describe('the (edited) marker', () => {
     expect(marker.querySelector('time')).not.toBeNull();
     fireEvent.click(marker);
     const dialog = screen.getByRole('dialog', { name: 'Earlier versions' });
-    expect(revisions).toHaveBeenCalledWith('general', 1);
+    expect(revisions).toHaveBeenCalledWith({ name: 'general', id: 7 }, 1);
     expect(within(dialog).getByText('Only you can see earlier versions. They are kept on the server.')).toBeTruthy();
     const list = await within(dialog).findByRole('list', { name: 'Versions, newest first' });
     const entries = within(list).getAllByRole('listitem');

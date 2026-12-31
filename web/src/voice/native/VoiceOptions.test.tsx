@@ -7,7 +7,7 @@ import type { NativeVoiceDevicesResult, NativeVoiceHelper, NativeVoiceView, Voic
 import { DesktopOS } from '../../platform/os';
 import type { NativeVoice } from '../../platform/types';
 import type { VoiceControlPTT, VoiceControlPTTProblem, VoiceDevice } from '../../schema/generated';
-import { VoiceDiagnostics } from '../VoiceDiagnostics';
+import { helperWithoutQuality, VoiceDiagnostics } from '../VoiceDiagnostics';
 import { pttProblemWords, pttWords, talkKeyNotSetUp } from './words';
 import { micMissing, nextTime, noPipeWire, openMeans, speakersMissing, VoiceOptions } from './VoiceOptions';
 
@@ -256,17 +256,16 @@ describe('VoiceOptions moved sections', () => {
   it('renders Talk key, diagnostics and About talking after the existing settings', async () => {
     const fake = new Fake();
     const onKeySetup = vi.fn();
-    const draw = (view: NativeVoiceView, binding?: string) => (
+    const draw = (view: NativeVoiceView) => (
       <OptionsUnderTest
         source={fake.nv}
         view={view}
         open
         onKeySetup={onKeySetup}
-        binding={binding}
         diagnostics={<VoiceDiagnostics desktop client={undefined} sharing={false} watched={[]} />}
       />
     );
-    const ui = render(draw(running(), 'F9'));
+    const ui = render(draw({ ...running(), talkKey: { saved: 'F9' } }));
     await waitFor(() => { expect(screen.queryByText('Listing devices…')).toBeNull(); });
     expect(screen.getByText('Talk key: F9.')).toBeTruthy();
     expect(screen.getByText('Talk key ready.')).toBeTruthy();
@@ -274,7 +273,7 @@ describe('VoiceOptions moved sections', () => {
     expect(onKeySetup).toHaveBeenCalledWith('talk');
 
     fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
-    expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Call quality' })).getByText(helperWithoutQuality)).toBeTruthy();
     expect(screen.getByRole('region', { name: 'About talking' })).toBeTruthy();
     const mode = screen.getByRole('group', { name: 'Talk mode' });
     const talk = screen.getByRole('region', { name: 'Talk key' });

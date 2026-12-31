@@ -23,7 +23,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, 
 import type { NativeVoiceDevicesResult, NativeVoiceView, VoiceDeviceKey, VoiceOneShotError, VoiceSaveResult } from '../../platform/desktop/bridge';
 import { DesktopOS } from '../../platform/os';
 import type { NativeVoice } from '../../platform/types';
-import { lockMutedNote, pttWords, talkKeyProblem, updatePendingWords } from './words';
+import { lockMutedNote, pttWords, talkKeyProblem, talkKeyRefused, updatePendingWords } from './words';
 import type { VoiceControlTalkMode, VoiceDevice } from '../../schema/generated';
 import { focusOptionsControl } from '../VoicePanel';
 
@@ -96,7 +96,6 @@ export function VoiceOptions({
   open,
   panel,
   onKeySetup,
-  binding,
   lockMuted = false,
   idle = null,
   volumes = null,
@@ -107,7 +106,6 @@ export function VoiceOptions({
   readonly open: boolean;
   readonly panel: RefObject<HTMLDivElement | null>;
   readonly onKeySetup?: (binding: 'talk' | 'mute') => void;
-  readonly binding?: string;
   readonly lockMuted?: boolean;
   readonly idle?: string | null;
   // How loud each other person is played, where the helper can (issue #3576).
@@ -165,6 +163,13 @@ export function VoiceOptions({
   const live = session && h.version >= 2;
   const talkProblem = talkKeyProblem(h);
   const talkStatus = talkProblem?.text ?? (h?.talkMode === 'open' ? 'Open microphone needs no talk key.' : h?.ptt === 'ready' ? 'Talk key ready.' : pttWords[h?.ptt ?? 'unknown']);
+  // The computer's talk key, and what is true of one without a name (issue #2767).
+  const binding = view.talkKey?.saved;
+  const keyState = view.talkKey?.state;
+  const keyLine = binding !== undefined ? `Talk key: ${binding}.`
+    : keyState === 'refused' ? talkKeyRefused
+      : keyState === 'unnamed' ? 'A talk key is set. Its name isn’t known here.'
+        : keyState === 'unknown' ? 'Your talk key isn’t known yet.' : 'No talk key chosen.';
   const saveNote = 'Could not keep that choice for next time.';
 
   const choose = async (side: Side, value: string) => {
@@ -305,7 +310,7 @@ export function VoiceOptions({
       {onKeySetup === undefined ? null : (
         <section id="voice-talk-key-options" className="voice-option-section" aria-labelledby="voice-talk-key-title">
           <h3 id="voice-talk-key-title" tabIndex={-1}>Talk key</h3>
-          <p className="hint">{binding === undefined || binding === '' ? 'No talk key chosen.' : `Talk key: ${binding}.`}</p>
+          <p className="hint">{keyLine}</p>
           <p role="status" className="hint talk-key-status">{talkStatus}</p>
           <button
             type="button"
@@ -313,7 +318,7 @@ export function VoiceOptions({
             aria-label={talkProblem?.label}
             onClick={() => { onKeySetup('talk'); }}
           >
-            {talkProblem?.action ?? (binding === undefined || binding === '' ? 'Set talk key' : 'Change talk key')}
+            {talkProblem?.action ?? (binding === undefined && keyState !== 'unnamed' ? 'Set talk key' : 'Change talk key')}
           </button>
         </section>
       )}

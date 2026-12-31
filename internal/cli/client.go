@@ -1401,6 +1401,9 @@ type EventHandler struct {
 	// ChannelsChanged is called when the caller's channel list may have
 	// changed; the document carries nothing else, so the caller re-reads it.
 	ChannelsChanged func(schema.ChannelsChangedV1) error
+	// BlocksChanged is called when the caller's block list may have changed;
+	// the document carries nothing else, so the caller re-reads it.
+	BlocksChanged func(schema.BlocksChangedV1) error
 }
 
 // SubscribeEvents follows channel's events socket and calls the handler with
@@ -1513,6 +1516,15 @@ func dispatchEvent(frame json.RawMessage, handler EventHandler) error {
 			return err
 		}
 		return receiveEvent(handler.ChannelsChanged(doc))
+	case schema.BlocksChangedSchemaV1:
+		if handler.BlocksChanged == nil {
+			return nil
+		}
+		var doc schema.BlocksChangedV1
+		if err := decodeEvent(frame, &doc, "blocks changed"); err != nil {
+			return err
+		}
+		return receiveEvent(handler.BlocksChanged(doc))
 	case schema.ReactionSummarySchemaV1:
 		if handler.Reaction == nil {
 			return nil

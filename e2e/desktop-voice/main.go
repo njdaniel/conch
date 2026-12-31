@@ -27,6 +27,8 @@
 //
 // A fifth, D, listens through the desktop's own helper (issue #3576):
 // volumes-live.test.ts mutes A for D alone and reads what D's helper mixed.
+// quality-live.test.ts holds the call quality D's helper reads of A and C
+// against what V's browser shows of them (issue #2826).
 //
 // Everything is synthetic: microphones are `--mic tone:<hz>`, the key is a
 // named pipe of hand-built input_event records (`--test-key-device`), the

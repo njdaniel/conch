@@ -161,9 +161,9 @@ export type ChatAction =
   | { readonly type: 'olderLoading'; readonly channel: string }
   | { readonly type: 'olderLoaded'; readonly channel: string; readonly messages: readonly MessageV2[]; readonly more: boolean }
   | { readonly type: 'olderFailed'; readonly channel: string }
-  // The channel held under `from` is now called `to` (issue #728): what is
-  // held moves with it, history, pending sends and all.
-  | { readonly type: 'renamed'; readonly from: string; readonly to: string }
+  // Channels renamed (issue #728), from the old name to the new: what is held
+  // moves with each, history, pending sends and all.
+  | { readonly type: 'renamed'; readonly names: ReadonlyMap<string, string> }
   // The channel held under this name was lost (issue #1027): nothing of it is
   // kept, so a later channel given the same name starts empty.
   | { readonly type: 'forget'; readonly channel: string }
@@ -447,7 +447,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'olderFailed':
       return known(state, action.channel, (c) => ({ ...c, older: 'error' }));
     case 'renamed':
-      return { channels: rekey(state.channels, action.from, action.to) };
+      return { channels: rekey(state.channels, action.names) };
     case 'forget':
       return Object.hasOwn(state.channels, action.channel) ? { channels: without(state.channels, action.channel) } : state;
     case 'restored':
@@ -473,17 +473,17 @@ export function without<T>(held: Readonly<Record<string, T>>, name: string): Rea
   return next;
 }
 
-// rekey moves what is held under one channel name to another (issue #728).
-// Names are unique, so nothing else is held under the new one; should
-// anything be, the renamed channel's own replaces it. Nothing held under the
-// old name, nothing changes.
-export function rekey<T>(held: Readonly<Record<string, T>>, from: string, to: string): Readonly<Record<string, T>> {
-  const moved = Object.hasOwn(held, from) ? held[from] : undefined;
-  if (from === to || moved === undefined) return held;
-  const next: Record<string, T> = {};
-  for (const [name, value] of Object.entries(held)) if (name !== from) next[name] = value;
-  next[to] = moved;
-  return next;
+// rekey moves what is held under channel names to their new ones (issue #728),
+// all at once: a name may go from one channel to another, or two channels swap
+// theirs (issue #3723). Names are unique, so nothing else is held under a new
+// one; should anything be, the renamed channel's own replaces it. Nothing held
+// under an old name, nothing changes.
+export function rekey<T>(held: Readonly<Record<string, T>>, names: ReadonlyMap<string, string>): Readonly<Record<string, T>> {
+  const moves = (name: string) => (names.get(name) ?? name) !== name;
+  const all = Object.entries(held);
+  const moved = all.filter(([name]) => moves(name));
+  if (moved.length === 0) return held;
+  return Object.fromEntries([...all.filter(([name]) => !moves(name)), ...moved.map(([name, value]): [string, T] => [names.get(name) ?? name, value])]);
 }
 
 export function chatFor(state: ChatState, channel: string | null): ChannelChat {

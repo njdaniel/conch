@@ -2549,7 +2549,7 @@ test.describe('P3609 a mute for everyone', () => {
       const presence = await servePresence(page, world, me.token, tag, [me.id, other.id], { occupancy: true });
       let reads = 0;
       let muted: readonly number[] = [];
-      await page.route(/\/v1\/channels\/[^/]+\/voice\/mutes$/, (route) => {
+      await page.route(/\/v1\/channels\/[^/]+\/voice\/mutes(\?|$)/, (route) => {
         reads += 1;
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ mutes: muted.map((id) => ({ principal_id: id, name: 'somebody', muted_by: me.id, created_at: '2026-10-18T00:00:00Z' })) }) });
       });
@@ -3901,7 +3901,7 @@ for (const trigger of ['a pending send', 'a removed message'] as const) {
 
     if (trigger === 'a pending send') {
       // Hold the send, so its row stays pending.
-      await page.route('**/v2/channels/*/messages', (route) => (route.request().method() === 'POST' ? new Promise<void>(() => undefined) : route.fallback()));
+      await page.route('**/v2/channels/*/messages*', (route) => (route.request().method() === 'POST' ? new Promise<void>(() => undefined) : route.fallback()));
       await page.getByRole('textbox', { name: `Message #${channel}` }).fill('still sending');
       await page.keyboard.press('Enter');
       await expect(log.locator('.message.pending')).toHaveCount(1);
@@ -5905,7 +5905,7 @@ test.describe('P3609 a mute for everyone at large text', () => {
       // The list of the muted, which the person's menu reads: as presence says.
       let muted: readonly number[] = [];
       await page.route('**/v1/whoami', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ id: alice, kind: 'human', name: 'Alice', role: 'member' }) }));
-      await page.route('**/voice/mutes', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ mutes: muted.map((id) => ({ principal_id: id, name: 'somebody', muted_by: alice, created_at: '2026-10-18T00:00:00Z' })) }) }));
+      await page.route('**/voice/mutes*', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ mutes: muted.map((id) => ({ principal_id: id, name: 'somebody', muted_by: alice, created_at: '2026-10-18T00:00:00Z' })) }) }));
       await page.goto(world.appUrl);
       await setText(page, font, '200%');
       await expect(page.locator('html')).toHaveCSS('font-size', '32px');
@@ -6026,7 +6026,7 @@ test.describe('P3609 a mute for everyone at large text', () => {
       secrets.push(me.token, other.token);
       const all = [me.id, other.id];
       const { page } = await meet(options);
-      await page.route(/\/v1\/channels\/[^/]+\/voice\/mutes$/, (route) => route.fulfill({
+      await page.route(/\/v1\/channels\/[^/]+\/voice\/mutes(\?|$)/, (route) => route.fulfill({
         contentType: 'application/json', body: JSON.stringify({ mutes: all.map((id) => ({ principal_id: id, name: 'somebody', muted_by: me.id, created_at: '2026-10-18T00:00:00Z' })) }),
       }));
       const presence = await servePresence(page, world, me.token, tag, all, { occupancy: true });

@@ -74,6 +74,8 @@
 //! - [`echo_measurement`]: echo levels from a known sweep and synthetic or captured frames.
 //! - [`share_audio`], [`share_capture`] and [`share_eligibility`]: the sound of a v3 owner's
 //!   screen share: its state and track, its captures and mix, and what is left out of them.
+//! - [`quality`]: packets lost, jitter and round trip of each person, for a managed owner's
+//!   diagnostics.
 //! - [`livekit`]: those traits over LiveKit's SDK, kept thin.
 //! - [`signalling`]: the SDK's signalling socket, kept open until Leave has arrived.
 //! - [`secrets`] and [`logger`]: what keeps tokens and room names out of the output.
@@ -111,6 +113,7 @@ pub mod managed;
 pub mod output;
 pub mod pace;
 pub mod presence;
+pub mod quality;
 pub mod receive;
 pub mod reports;
 pub mod sdk;
@@ -122,6 +125,7 @@ pub mod share_eligibility;
 pub mod share_match;
 pub mod signalling;
 pub mod status;
+pub mod stops;
 pub mod transmit;
 
 use std::io::{IsTerminal, Read, Write};
@@ -586,6 +590,19 @@ pub fn config_set_talk_binding(
     value: &str,
 ) -> Result<(), Error> {
     config_cmd::set_talk_binding(environment, device, value)
+}
+
+/// `conch-voice config get keys.talk`: writes the saved talk key to `out` as one line, in the
+/// spelling `config set keys.talk` takes, and nothing else (issue #2767).
+///
+/// # Errors
+///
+/// What [`config_cmd::talk_binding`] says, with nothing written; [`Error::Output`] if `out`
+/// cannot be written to.
+pub fn config_get_talk(environment: &Environment, out: &mut dyn Write) -> Result<(), Error> {
+    let binding = config_cmd::talk_binding(environment)?;
+    writeln!(out, "{binding}").map_err(Error::Output)?;
+    out.flush().map_err(Error::Output)
 }
 
 /// `conch-voice config adopt-keys`: writes the `[keys]` of the first complete Talk binding

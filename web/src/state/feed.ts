@@ -4,6 +4,7 @@
 // It owns no timer, socket or ticket itself: the host gives it the clock and
 // `open`, so the tests drive it with a fake of each.
 import type { ApiResult } from '../api';
+import type { ChannelTarget } from '../channelTarget';
 import { heartbeatV1Schema } from '../schema/generated';
 
 // A close the server meant: policy violation, which conchd uses for lost
@@ -40,13 +41,33 @@ export interface SocketEvents {
   readonly onClose: (code: number, reason?: string) => void;
 }
 
+// whenRefused is events that also call refused when the socket closes without
+// ever having opened. A page cannot read why the server refused a socket (the
+// close is 1006 for every reason), but a ticket was given just before, so the
+// server answers: the channel may no longer have the name in the address
+// (issue #3736), and its list says so.
+export function whenRefused(events: SocketEvents, refused: () => void): SocketEvents {
+  let opened = false;
+  return {
+    ...events,
+    onOpen: () => {
+      opened = true;
+      events.onOpen();
+    },
+    onClose: (code, reason) => {
+      events.onClose(code, reason);
+      if (!opened) refused();
+    },
+  };
+}
+
 export interface FeedSocket {
   close: () => void;
 }
 
 // open asks for a ticket and opens the socket (src/api.ts openSocket). A
 // failure is the ticket call's.
-export type OpenSocket = (channel: string, after: number, events: SocketEvents) => Promise<ApiResult<FeedSocket>>;
+export type OpenSocket = (channel: ChannelTarget, after: number, events: SocketEvents) => Promise<ApiResult<FeedSocket>>;
 
 export interface Clock {
   setTimeout: (run: () => void, ms: number) => unknown;

@@ -357,6 +357,10 @@ func TestBotContextRoute(t *testing.T) {
 		rec := w.do(t, http.MethodGet, fmt.Sprintf("/v2/channels/general/messages/%d/context?revision=1", trigger.ID), w.botTok, "")
 		assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
 	})
+	t.Run("the id of another channel is refused", func(t *testing.T) {
+		rec := w.context(t, trigger.ID, fmt.Sprintf("revision=%d&channel_id=999999", w.rev))
+		assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodeChannelMismatch)
+	})
 	t.Run("the trigger and the context before it", func(t *testing.T) {
 		rec := w.context(t, trigger.ID, fmt.Sprintf("revision=%d&limit=5", w.rev))
 		if rec.Code != http.StatusOK {

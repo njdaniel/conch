@@ -18,9 +18,9 @@ interface Read {
 const fake = vi.hoisted(() => ({ reads: [] as Read[] }));
 
 vi.mock("../api", () => ({
-  listMembers: (channel: string) =>
+  listMembers: (channel: { readonly name: string; readonly id: number }) =>
     new Promise<ApiResult<ChannelMemberV1[]>>((resolve) => {
-      fake.reads.push({ channel, answer: resolve });
+      fake.reads.push({ channel: channel.name, answer: resolve });
     }),
 }));
 

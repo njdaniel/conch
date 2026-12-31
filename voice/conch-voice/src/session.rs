@@ -48,6 +48,19 @@
 //!     (`transmit::TrackLock`).
 //!
 //!   So the track is unmuted for the whole of a transmission's audio and for nothing else.
+//! - **What ends a transmission does not wait for this loop** (issue #3750). A step can take
+//!   long, and a release, a mute, a deafen, a change of talk mode, a leave, the permission
+//!   taken back or the connection lost would wait behind it. The transmit task therefore
+//!   learns of each as it arrives (`stops.rs`) and stops the frames itself: after the release
+//!   tail, or at once where there is none. This loop still carries each out, in the order it
+//!   was sent, and only then is the track muted, the status changed and `stopped` reported, so
+//!   the order above holds. While the loop is busy the track can be unmuted with nothing sent
+//!   on it. What opens the gate does wait for this loop, and a press that was released before
+//!   the loop got to it sends nothing.
+//! - **A sound device is opened on this loop**, which waits for it. With PipeWire a switch
+//!   took 0.2 ms, and up to 12 ms with its server gone or just back. On Windows each open
+//!   waits up to 250 ms for the device's first answer (`audio_windows.rs`). A device is closed
+//!   on the task that reads or plays it, never here.
 //! - **No other wait for a report.** Reports are queued, in the order the machine produced
 //!   them, for the task in `reports.rs`; nothing but a press's wait for its `started` is
 //!   held up by one.
@@ -106,8 +119,9 @@ use std::time::Duration;
 
 use conch_voice_api::Destination;
 use conch_voice_api::{
-    Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6, VoiceControlErrorCode,
-    VoiceControlPhase, VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
+    CallQualityV4, Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6,
+    VoiceControlErrorCode, VoiceControlPhase, VoiceControlPlayback, VoiceControlReason,
+    VoiceTransmitState,
 };
 use conch_voice_audio::{LevelConfig, MicState, MicWatch};
 use conch_voice_control::{
@@ -127,12 +141,14 @@ use crate::managed::{
 };
 use crate::output::{Connection, Event, Output, Stats, speaker_label};
 use crate::presence::{self, Presence, PresenceTimings};
+use crate::quality::{Asked, CallQuality};
 use crate::receive::{self, BoxedSink, MixCommand, MixStats, Playing};
 use crate::reports::{Answer, MakeClient, ReportEvent, ReportTimings, Reports};
 use crate::sdk::{DisconnectReason, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent, Transport};
 use crate::secrets::Scrubber;
 use crate::share_audio::{Answer as ShareAnswer, Link, STOP_LIMIT, ShareAudio};
 use crate::share_capture::ShareSource;
+use crate::stops::{self, Stop, Watched};
 use crate::transmit::{self, BoxedMic, Transmitter, TxCommand, TxEvent};
 
 /// Opens the microphone source with this name, a PipeWire `node.name`, or PipeWire's default
@@ -872,7 +888,7 @@ fn share_link<T: Transport>(live: Option<&Live<T>>, connected: bool) -> Link<'_,
 /// A connection in use.
 struct Live<T: Transport> {
     room: T::Room,
-    events: mpsc::UnboundedReceiver<SdkEvent>,
+    events: Watched<SdkEvent>,
     /// `None` when the grant does not allow publishing, and while the track is unpublished
     /// or published again ([`Session::mend_microphone`]).
     track: Option<Track<T>>,
@@ -943,7 +959,12 @@ async fn progress<T: Transport>(phase: &mut Phase<T>) -> Progress<T> {
 
 /// The next event of the live connection; never, if there is none. `None` means the SDK
 /// stopped reporting without saying that the connection ended.
-async fn sdk_event<T: Transport>(live: &mut Option<Live<T>>) -> Option<SdkEvent> {
+///
+/// What comes with an event is the stop it is to the transmit task, until it is dropped
+/// (`stops.rs`): once the event has been carried out.
+async fn sdk_event<T: Transport>(
+    live: &mut Option<Live<T>>,
+) -> Option<(SdkEvent, Option<stops::Waiting>)> {
     match live {
         Some(live) => live.events.recv().await,
         None => std::future::pending().await,
@@ -1016,14 +1037,14 @@ async fn reconnect_settled<T: Transport>(live: &mut Live<T>, deadline: Instant) 
     loop {
         let event = if live.reconnecting_since.is_none() && live.room.is_connected() {
             // Even a settled SDK can have a republish waiting in its event queue.
-            live.events.try_recv().ok()
+            live.events.try_recv()
         } else {
             tokio::time::timeout_at(deadline, live.events.recv())
                 .await
                 .ok()
                 .flatten()
         };
-        match event {
+        match event.map(|(event, _)| event) {
             Some(SdkEvent::Reconnected) => {
                 live.reconnecting_since = None;
             }
@@ -1075,7 +1096,7 @@ struct Session<T: Transport> {
     test_stats: Option<Output>,
     key_device: Option<String>,
     unreachable_note: Option<String>,
-    inputs: mpsc::UnboundedReceiver<Input>,
+    inputs: Watched<Input>,
     inputs_open: bool,
     /// The origin of the times the machine and the policy are given.
     start: Instant,
@@ -1123,6 +1144,8 @@ struct Session<T: Transport> {
     playback: Playback,
     /// The owner's screen share's sound (v3): its track, its captures and its state.
     share: ShareAudio<T::Room>,
+    /// The call's quality, when a managed owner asks for it.
+    quality: CallQuality,
 }
 
 /// Where the microphone is, as a managed helper's owner is told it.
@@ -1243,7 +1266,7 @@ pub async fn serve<T: Transport>(
 
 /// The principal an identity names: `p` and the id as `conchd` writes it. Anything else (a
 /// companion's `p7.screen`) is no person whose volume could be set.
-fn principal_of(identity: &str) -> Option<i64> {
+pub(crate) fn principal_of(identity: &str) -> Option<i64> {
     let digits = identity.strip_prefix('p')?;
     if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -1312,6 +1335,11 @@ impl<T: Transport> Session<T> {
             timings.transmit_clock.clone(),
             echo,
         )?;
+        let inputs = Watched::new(
+            inputs,
+            transmitter.stops.clone(),
+            stops::of_input(talk_mode),
+        );
         let output = Device::configured(output.as_deref());
         let speakers = match output.opened_as() {
             Some(name) => open_sink(name)?,
@@ -1384,6 +1412,7 @@ impl<T: Transport> Session<T> {
             mic_lines: MicLines::default(),
             playback,
             share: ShareAudio::new(share_audio),
+            quality: CallQuality::default(),
         };
         // The machine's first words: the gate is told why it is shut, and the first status.
         session.obey(first);
@@ -1417,13 +1446,20 @@ impl<T: Transport> Session<T> {
                 // What the SDK says about the connection comes first, so a republished
                 // track is muted before anything else is done; then what the gate says.
                 biased;
-                event = sdk_event(&mut self.live) => self.on_sdk(event),
+                // What ends a transmission stops waiting only once it has been carried out.
+                event = sdk_event(&mut self.live) => {
+                    let (event, _stop) = event.unzip();
+                    self.on_sdk(event);
+                }
                 // After every permission change that is waiting: one that says no is never
                 // overtaken by the publish it is about.
                 published = mended(&mut self.mending) => self.on_mended(published),
                 Some(event) = self.transmitter.events.recv() => self.on_transmit(event),
                 progress = progress(&mut self.phase) => self.on_progress(progress),
-                input = self.inputs.recv(), if self.inputs_open => self.on_input(input),
+                input = self.inputs.recv(), if self.inputs_open => {
+                    let (input, _stop) = input.unzip();
+                    self.on_input(input);
+                }
                 // After the inputs: a release that is already waiting ends the press before
                 // its track would open.
                 answer = answered(&mut self.opening) => self.on_answer(answer),
@@ -1434,6 +1470,8 @@ impl<T: Transport> Session<T> {
                     let link = share_link::<T>(self.live.as_ref(), connected);
                     self.share.on_wake(wake, &link);
                 }
+                // What the owner's diagnostics asked for, read on a task of its own.
+                sample = self.quality.sample() => self.sampled(sample),
                 // The machine's own deadline: a press that has reached the transmit limit.
                 () = sleep_until(tick_at) => self.tell(PttInput::Tick),
                 () = sleep_until(mic_retry_at) => self.retry_microphone(),
@@ -1468,6 +1506,14 @@ impl<T: Transport> Session<T> {
         self.ending.is_none() && self.managed_phase().0 == VoiceControlPhase::Connected
     }
 
+    /// Answers the owner's `get_call_quality` with the sample it waits for.
+    fn sampled(&mut self, sample: Vec<CallQualityV4>) {
+        let now = self.snapshot();
+        if let Some(owner) = self.owner.as_mut() {
+            owner.sampled(sample, &now);
+        }
+    }
+
     /// Answers the commands whose acks waited for the share's sound to settle, now that the
     /// state that says how it settled has been written.
     fn release_held(&mut self) {
@@ -1496,7 +1542,14 @@ impl<T: Transport> Session<T> {
                     // is unmuted before the gate opens, so that no frame meets a muted track.
                     self.with_track(MicTrack::unmute);
                     self.transmitter.track_lock.reopen();
-                    self.transmitter.send(TxCommand::Gate(GateCommand::Open));
+                    // A press that was released before this loop got to it is a transmission
+                    // like any other, but with nothing in it (issue #3750).
+                    let released = self.transmitter.stops.waits(Stop::Release);
+                    self.transmitter.send(if released {
+                        TxCommand::OpenedTooLate
+                    } else {
+                        TxCommand::Gate(GateCommand::Open)
+                    });
                     if matches!(self.destination, Destination::Channel(_)) {
                         self.opening = Some(Opening {
                             answer: None,
@@ -1699,7 +1752,7 @@ impl<T: Transport> Session<T> {
         self.policy.connected(self.now());
         self.live = Some(Live {
             room,
-            events,
+            events: Watched::new(events, self.transmitter.stops.clone(), stops::of_sdk),
             track,
             mic_allowed: can_publish,
             withdrawn: false,
@@ -2369,6 +2422,25 @@ impl<T: Transport> Session<T> {
                 let _ = self.receiver.commands.send(MixCommand::SetVolumes(set));
                 self.ack(id, None);
             }
+            Control::GetCallQuality { id } => {
+                if self.stopping() {
+                    self.ack(id, Some(VoiceControlErrorCode::Stopping));
+                    return;
+                }
+                if self.owner.as_ref().is_some_and(Owner::sampling) {
+                    self.ack(id, Some(VoiceControlErrorCode::Invalid));
+                    return;
+                }
+                let read = self.live.as_ref().map(|live| || live.room.call_stats());
+                match self.quality.ask(read) {
+                    Asked::Reading => {
+                        if let Some(owner) = self.owner.as_mut() {
+                            owner.hold_quality(id);
+                        }
+                    }
+                    Asked::Nothing => self.ack(id, None),
+                }
+            }
             Control::Refused { id, code } => self.ack(id, Some(code)),
             Control::Fatal { code } => {
                 let now = self.snapshot();
@@ -2899,6 +2971,9 @@ impl<T: Transport> Session<T> {
         let leave_deadline = self
             .leave_deadline
             .unwrap_or_else(|| Instant::now() + ROOM_LIMIT);
+        // Nobody waits for a sample any more: what it held is answered without it.
+        self.quality.give_up();
+        self.sampled(Vec::new());
         let mut result = self.exit.take().unwrap_or(Ok(()));
         let mut ending = self.ending.unwrap_or(match result {
             Ok(()) => Ending::stopped(VoiceControlReason::Left),
@@ -3082,7 +3157,7 @@ impl<T: Transport> Session<T> {
                         }
                         break;
                     }
-                    input = self.inputs.recv(), if self.inputs_open => match input {
+                    input = self.inputs.recv(), if self.inputs_open => match input.map(|(input, _)| input) {
                         Some(Input::Control(control)) => {
                             if matches!(control, Control::Leave { .. }) {
                                 leave_asked = true;
@@ -3096,8 +3171,8 @@ impl<T: Transport> Session<T> {
                             &mut result,
                             );
                         }
-                        Some(Input::OwnerLost | Input::Eof) | None => {
-                            if input.is_none() {
+                        ended @ (Some(Input::OwnerLost | Input::Eof) | None) => {
+                            if ended.is_none() {
                                 self.inputs_open = false;
                             }
                             // After explicit leave, closing the pipes is part of stopping.
@@ -3114,7 +3189,7 @@ impl<T: Transport> Session<T> {
         }
         crate::managed::set_room_leave_under_way(false);
         // Commands already read are answered before the last state, which nothing follows.
-        while let Ok(input) = self.inputs.try_recv() {
+        while let Some((input, _)) = self.inputs.try_recv() {
             if let Input::Control(control) = input {
                 answer_while_stopping(owner.as_mut(), control, &stopping, &mut ending, &mut result);
             }
@@ -3160,7 +3235,8 @@ fn answer_while_stopping(
         | Control::SetTalkMode { id, .. }
         | Control::SetShareAudio { id, .. }
         | Control::SetShareAudioMute { id, .. }
-        | Control::SetVolumes(SetVolumesV6 { id, .. }) => {
+        | Control::SetVolumes(SetVolumesV6 { id, .. })
+        | Control::GetCallQuality { id } => {
             owner.ack(id, Some(VoiceControlErrorCode::Stopping));
         }
         Control::GetState { id } => {
@@ -3316,6 +3392,15 @@ mod tests {
         }
     }
 
+    /// `inputs` as a session takes them, in place of the ones it was made with.
+    fn watched(
+        session: &Session<Nowhere>,
+        inputs: mpsc::UnboundedReceiver<Input>,
+    ) -> Watched<Input> {
+        let stops = session.transmitter.stops.clone();
+        Watched::new(inputs, stops, stops::of_input(session.ptt.talk_mode()))
+    }
+
     /// A session as `join` makes it, with speakers opened by `open_sink`, not yet running.
     fn session(open_sink: OpenSink) -> Session<Nowhere> {
         session_for(Destination::Channel("ops".to_owned()), open_sink)
@@ -3378,7 +3463,7 @@ mod tests {
             let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
             session.reports = Reports::disabled();
             let (inputs, received) = mpsc::unbounded_channel();
-            session.inputs = received;
+            session.inputs = watched(&session, received);
             let (muting, at_mute) = std::sync::mpsc::channel();
             let (queued, wait_for_press) = std::sync::mpsc::channel();
             let wait_for_press = Mutex::new(Some(wait_for_press));
@@ -3441,7 +3526,7 @@ mod tests {
             assert!(buffer.lock().unwrap().is_empty());
 
             for _ in 0..2 {
-                let input = session.inputs.try_recv().unwrap();
+                let (input, _stop) = session.inputs.try_recv().unwrap();
                 session.on_input(Some(input));
             }
             if timer_first {
@@ -3621,7 +3706,7 @@ mod tests {
         let (joined, room_closed) = room_that_closes_after(1500);
         session.connected(joined);
         let (inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         // Closing the events pipe can be noticed before the control reader
         // handles Leave and EOF, even when the owner wrote Leave first.
         session.on_input(Some(Input::OwnerLost));
@@ -3648,7 +3733,7 @@ mod tests {
         session.connected(joined);
         // The owner is still there: its end of the control pipe is open.
         let (_inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         let writer = Stallable::default();
         let (owner, held) = Owner::with_a_held_writer(Box::new(writer.clone()));
         session.owner = Some(owner);
@@ -3743,7 +3828,7 @@ mod tests {
             Ok(joined)
         }));
         let (_inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         let asked = Instant::now();
         session.on_input(Some(Input::OwnerLost));
 
@@ -3762,7 +3847,7 @@ mod tests {
         session.connected(joined);
         session.on_answer(Some(Answer::Unauthorized));
         let (_inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         // The control reader sends one OwnerLost at EOF. The events pipe stays open.
         session.on_input(Some(Input::OwnerLost));
         assert_eq!(
@@ -3927,7 +4012,7 @@ mod tests {
         let mut session = session_for(Destination::Call("test".to_owned()), open_sink);
         session.phase = Phase::Settled;
         let (inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         let (frames, received) = mpsc::channel(16);
         session
             .receiver
@@ -3997,7 +4082,7 @@ mod tests {
         );
         session.phase = Phase::Settled;
         let (inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
 
         switch_speakers(&mut session, "broken");
         switch_speakers(&mut session, "absent");
@@ -4208,7 +4293,7 @@ mod tests {
         session.test_stats = Some(Output::new(true, Box::new(stats.clone())));
         session.timings.stats_every = Duration::from_millis(10);
         let (_stdin, inputs) = mpsc::unbounded_channel();
-        session.inputs = inputs;
+        session.inputs = watched(&session, inputs);
         let (mut joined, _closed) = room_that_closes_after(0);
         let (_sdk, events) = mpsc::unbounded_channel();
         joined.events = events;

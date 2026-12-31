@@ -26,8 +26,9 @@ export type ChannelsAction =
   // A channel renamed (issue #728), by its id: the operator's own answer, the
   // events socket's conch.channel.v1, or the list read again after a
   // channel_not_found. It stays where it is in the list, and stays open if it
-  // was.
-  | { readonly type: 'renamed'; readonly id: number; readonly name: string }
+  // was. Several at once, since one may have the name another had until now
+  // (issue #3723).
+  | { readonly type: 'renamed'; readonly names: ReadonlyMap<number, string> }
   | { readonly type: 'topic'; readonly id: number; readonly topic: string | undefined }
   // A channel's visibility and default mark (issue #1183), by its id: the
   // operator's own answer, or the events socket's conch.channel.v1. What the
@@ -105,11 +106,11 @@ export function channelsReducer(state: ChannelsState, action: ChannelsAction): C
       return { ...state, channels, selected: channel.name };
     }
     case 'renamed': {
-      const was = state.channels.find((c) => c.id === action.id);
-      if (was === undefined || was.name === action.name) return state;
-      const channels = state.channels.map((c) => (c.id === action.id ? { ...c, name: action.name } : c));
-      const selected = state.selected === was.name ? action.name : state.selected;
-      return { ...state, channels, selected };
+      const nameNow = (c: ChannelV0) => action.names.get(c.id) ?? c.name;
+      if (state.channels.every((c) => nameNow(c) === c.name)) return state;
+      const open = state.channels.find((c) => c.name === state.selected);
+      const channels = state.channels.map((c) => (nameNow(c) === c.name ? c : { ...c, name: nameNow(c) }));
+      return { ...state, channels, selected: open === undefined ? state.selected : nameNow(open) };
     }
     case 'topic': {
       const held = state.channels.find((channel) => channel.id === action.id);
@@ -159,6 +160,10 @@ export function channelsReducer(state: ChannelsState, action: ChannelsAction): C
     case 'refreshed': {
       const { channels } = action;
       if (state.loaded && JSON.stringify(channels) === JSON.stringify(state.channels) && (state.selected === null) === (channels.length === 0)) return state;
+      const open = state.channels.find((c) => c.name === state.selected);
+      // By its id: it may have another name now, and another channel its own.
+      const still = channels.find((c) => c.id === open?.id);
+      if (still !== undefined) return { ...state, channels, loaded: true, selected: still.name };
       if (state.selected === null || has(channels, state.selected)) {
         // Nothing open (a person who was in no channel) lands on the default.
         return { ...state, channels, loaded: true, selected: state.selected ?? fallback(channels) };
