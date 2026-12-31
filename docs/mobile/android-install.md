@@ -12,6 +12,9 @@ Other files open in the browser. Conch asks for no access to your photos: you
 choose each one in Android's own picker. Photos keep their location data when
 sent.
 
+**Settings** in Messages is where you choose who can message you and unblock
+people. **⋮** beside a conversation hides it or blocks the person.
+
 You need Android 12 or newer and a compatible Conch server over
 `https://`. Start with the APK from the same published release your server
 runs.

@@ -311,7 +311,7 @@ export const dmWords = {
   forbidden: 'This sign-in cannot use direct messages.',
   unsupported: 'This server does not have direct messages.',
   gone: 'This conversation is no longer available to you.',
-  blocked: 'You blocked this person, so you cannot write to them. Unblock them in Conch in the browser first.',
+  blocked: 'You blocked this person, so you cannot write to them. To unblock them, go back to Messages, then Settings and Blocked people.',
   // The words of the issue (#3334; ADR-016's amendment, item 7).
   location: 'Photos keep their location data when sent.',
   too_large: 'This picture is larger than 32 MB, the most this app can send.',

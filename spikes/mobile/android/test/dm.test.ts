@@ -185,6 +185,7 @@ test('the block list: loading, failing, trying again, clearing', async () => {
     clock,
     () => undefined,
     () => live,
+    { block: () => Promise.reject(new Error('not asked')), unblock: () => Promise.reject(new Error('not asked')) },
   );
   await list.refresh();
   assert.deepEqual([list.state.loaded, list.state.failed], [false, true]);
