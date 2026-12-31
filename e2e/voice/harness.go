@@ -331,6 +331,8 @@ type conchdProc struct {
 	// args and env are what serve was started with, so that restart starts
 	// the same conchd again on the same data and address.
 	args, env []string
+	// bin is the conchd serve runs; "" is the ordinary one.
+	bin string
 }
 
 // startConchd bootstraps an operator into a fresh data directory and starts
@@ -406,7 +408,11 @@ func (p *conchdProc) serve(mode int) error {
 	if err != nil {
 		return err
 	}
-	cmd := lkit.GroupStart(p.h.bin.conchd, p.args...)
+	bin := p.bin
+	if bin == "" {
+		bin = p.h.bin.conchd
+	}
+	cmd := lkit.GroupStart(bin, p.args...)
 	cmd.Env = p.env
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
@@ -605,6 +611,8 @@ type person struct {
 	d      *conchdProc
 	api    api
 	cli    *conchUser
+	// agent is true for an agent: its voice tokens must be marked (marks).
+	agent bool
 }
 
 // personOpts varies how a principal is made.
@@ -637,7 +645,7 @@ func (h *harness) newPersonWith(d *conchdProc, name string, o personOpts, channe
 		return nil, fmt.Errorf("issue credential for %s: %w", name, err)
 	}
 	h.secret(name+"'s conch credential", cred.Token)
-	p := &person{name: name, id: created.Principal.ID, token: cred.Token, credID: cred.Credential.ID, d: d, api: d.as(cred.Token)}
+	p := &person{name: name, id: created.Principal.ID, token: cred.Token, credID: cred.Credential.ID, d: d, api: d.as(cred.Token), agent: kind == schema.PrincipalAgent}
 	for _, ch := range channels {
 		if err := d.operator.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", ch, p.id), nil, nil); err != nil {
 			return nil, fmt.Errorf("add %s to %s: %w", name, ch, err)
@@ -712,7 +720,7 @@ func (h *harness) session(p *person, channel string) (schema.VoiceSessionRespons
 	}
 	if p.d.lk != nil {
 		for _, g := range resp.Rooms {
-			if err := h.checkJoinToken(g.Token, p.d.lk, identity(p.id), g.Room, g.CanPublish, g.ExpiresAt.Time()); err != nil {
+			if err := h.checkJoinToken(g.Token, p.d.lk, identity(p.id), g.Room, g.CanPublish, g.ExpiresAt.Time(), p.marks()); err != nil {
 				return resp, fmt.Errorf("%s's join token for %s: %w", p.name, channel, err)
 			}
 		}
