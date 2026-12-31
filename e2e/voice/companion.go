@@ -64,7 +64,7 @@ func (h *harness) requestCompanion(p *person, req schema.VoiceCompanionRequestV1
 			return resp, status, "", fmt.Errorf("the companion response names %s publish=%s subscribe=%v, want %s publish=%s subscribe=%v",
 				resp.Identity, resp.Publish, resp.Subscribe, wantID, req.Publish, req.Subscribe)
 		}
-		if err := h.checkCompanionToken(resp.Token, p.d.lk, resp.Identity, resp.Room, req.Publish == schema.VoiceCompanionPublishScreen, req.Subscribe, resp.ExpiresAt.Time()); err != nil {
+		if err := h.checkCompanionToken(resp.Token, p.d.lk, resp.Identity, resp.Room, req.Publish == schema.VoiceCompanionPublishScreen, req.Subscribe, resp.ExpiresAt.Time(), p.marks()); err != nil {
 			return resp, status, "", fmt.Errorf("%s's companion token: %w", p.name, err)
 		}
 	}
