@@ -10,7 +10,8 @@ import (
 
 // Issue #1165: a demoted operator's member links that a member could not hold
 // are closed at demotion, so turning the brake on later never revives them,
-// and the close names link=member.
+// and the close names link=member. Issue #3556: the ones a colleague made with
+// a credential of theirs all close, and the answer doesn't count them.
 func TestDemotionClosesMemberLinksAMemberCannotHold(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -34,6 +35,15 @@ func TestDemotionClosesMemberLinksAMemberCannotHold(t *testing.T) {
 			never.NeverExpires = true
 			forever := f.mustLink(op2, never)
 			plain := f.mustLink(op2, memberLink())
+			acting, xena := colleagueOf(t, f.s, f.op.ID, op2.ID, "xena")
+			var others []schema.CreateInviteResponseV2
+			for _, req := range []schema.CreateInviteRequestV2{never, memberLink()} {
+				l, err := f.s.CreateMemberLink(acting, principalActor(xena.ID), xena.ID, req, InviteOptions{}, f.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				others = append(others, l)
+			}
 
 			res, err := f.s.SetRole(f.ctx, "system", f.op.ID, op2.ID, RoleMember, nil)
 			if err != nil {
@@ -53,6 +63,11 @@ func TestDemotionClosesMemberLinksAMemberCannotHold(t *testing.T) {
 			}
 			if res.InvitesClosed != wantClosed {
 				t.Errorf("InvitesClosed = %d, want %d", res.InvitesClosed, wantClosed)
+			}
+			for _, l := range others {
+				if !f.closedAt(l.Invite.ID) {
+					t.Errorf("invite %d, made by xena with their credential, stayed open", l.Invite.ID)
+				}
 			}
 
 			// The brake going on (or staying on) must not bring the link back.
@@ -80,8 +95,8 @@ func TestDemotionClosesMemberLinksAMemberCannotHold(t *testing.T) {
 					named++
 				}
 			}
-			if named != wantClosed {
-				t.Errorf("invite_closed rows naming link=member = %d, want %d", named, wantClosed)
+			if want := wantClosed + len(others); named != want {
+				t.Errorf("invite_closed rows naming link=member = %d, want %d", named, want)
 			}
 		})
 	}

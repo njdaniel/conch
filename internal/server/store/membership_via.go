@@ -209,9 +209,23 @@ func membershipViaTx(ctx context.Context, tx execer, path membershipPath, channe
 // of one a single other person stands behind; 0 for one whose makers cannot
 // be told. The column holds one id, so a credential several people stand
 // behind (issue #3415) is recorded as 0 too: its landings are judged as
-// standing, never as ordinary on the word of one of them.
+// standing, never as ordinary on the word of one of them. What they are is
+// then found from invite_credentials (invite_credentials.go).
 // landingViaTx judges the invite's landings by it as well as by its maker.
+//
+// A credential that has ended since the request was authenticated makes no
+// invite: ErrCredentialInvalid (issue #3556). A disable or an owner's sweep may
+// have come in between, and it has closed the invites it could see. The three
+// writers ask here under the write lock, before they write anything, so an
+// invite is either there for the sweep to close or never made.
 func inviteCredentialIssuerTx(ctx context.Context, tx execer, creatorID int64) (int64, error) {
+	if credID, ok := actingCredential(ctx); ok {
+		if live, err := credentialLiveTx(ctx, tx, credID, currentAuthSQL); err != nil {
+			return 0, err
+		} else if !live {
+			return 0, ErrCredentialInvalid
+		}
+	}
 	makers, err := actingMakersTx(ctx, tx, creatorID)
 	switch {
 	case err != nil:
