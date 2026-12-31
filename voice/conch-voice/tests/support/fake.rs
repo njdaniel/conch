@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use conch_voice::livekit::Subscription;
 use conch_voice::sdk::{
@@ -22,6 +22,7 @@ use conch_voice_api::Secret;
 use conch_voice_audio::{FRAME_LEN, Frame, GatedFrame, StereoFrame};
 use tokio::runtime::RuntimeFlavor;
 use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 
 /// One thing the client did to the SDK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,7 +535,7 @@ impl FakeSdk {
         self.lock().subscriptions.clone()
     }
 
-    /// When the track was last muted.
+    /// When the track was last muted, by tokio's clock, which a test can pause.
     pub fn last_mute_at(&self) -> Option<Instant> {
         self.lock().last_mute_at
     }
