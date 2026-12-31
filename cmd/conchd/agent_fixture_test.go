@@ -63,11 +63,22 @@ func (w *aiWorld) fixture(t *testing.T, args ...string) (string, string, error) 
 // #1607 would, without the command's code.
 func checkedInManifest(t *testing.T) schema.PutAgentManifestRequestV1 {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "e2e", "fixtures", "fixture-agent-manifest.json"))
+	return checkedInFile(t, "fixture-agent-manifest.json", fixtures.FixtureAgentManifest)
+}
+
+// checkedInVoiceManifest is checkedInManifest for the voice fixture's file.
+func checkedInVoiceManifest(t *testing.T) schema.PutAgentManifestRequestV1 {
+	t.Helper()
+	return checkedInFile(t, "fixture-agent-voice-manifest.json", fixtures.FixtureAgentVoiceManifest)
+}
+
+func checkedInFile(t *testing.T, name string, embedded []byte) schema.PutAgentManifestRequestV1 {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "e2e", "fixtures", name)) // #nosec G304 -- one of the two checked-in files
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(raw, fixtures.FixtureAgentManifest) {
+	if !bytes.Equal(raw, embedded) {
 		t.Fatal("the embedded fixture manifest is not the checked-in file")
 	}
 	var m schema.PutAgentManifestRequestV1
@@ -84,7 +95,17 @@ func checkedInManifest(t *testing.T) schema.PutAgentManifestRequestV1 {
 // nothing else.
 func assertExactManifest(t *testing.T, st *store.Store, agentID int64, name string, channelIDs ...int64) {
 	t.Helper()
-	want := checkedInManifest(t)
+	var grants []schema.ChannelGrant
+	for _, id := range channelIDs {
+		grants = append(grants, schema.ChannelGrant{ChannelID: id, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}})
+	}
+	assertManifestIs(t, st, agentID, name, checkedInManifest(t), grants)
+}
+
+// assertManifestIs checks that the server holds want, named name, with
+// exactly grants.
+func assertManifestIs(t *testing.T, st *store.Store, agentID int64, name string, want schema.PutAgentManifestRequestV1, grants []schema.ChannelGrant) {
+	t.Helper()
 	got, err := st.AgentManifestByPrincipal(context.Background(), agentID)
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +115,6 @@ func assertExactManifest(t *testing.T, st *store.Store, agentID int64, name stri
 		len(got.RateLimits) != len(want.RateLimits) || (len(want.RateLimits) > 0 && !reflect.DeepEqual(got.RateLimits, want.RateLimits)) ||
 		len(got.Permissions) != 0 || got.Admin != nil {
 		t.Errorf("manifest = %+v, want the checked-in %+v named %q", got, want, name)
-	}
-	var grants []schema.ChannelGrant
-	for _, id := range channelIDs {
-		grants = append(grants, schema.ChannelGrant{ChannelID: id, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}})
 	}
 	if !reflect.DeepEqual(got.Channels, grants) {
 		t.Errorf("channel grants = %+v, want %+v", got.Channels, grants)
@@ -116,6 +133,7 @@ func TestFixtureManifestIsNarrow(t *testing.T) {
 		name, raw, wantErr string
 	}{
 		{"the file", string(fixtures.FixtureAgentManifest), ""},
+		{"the voice file", string(fixtures.FixtureAgentVoiceManifest), `"voice.join"`},
 		{"a grant", `{"display_name":"f","tier":"A","capabilities":["messages.read"],"channels":[{"channel_id":1,"permissions":["read"]}]}`, "may list none"},
 		{"permissions", `{"display_name":"f","tier":"A","capabilities":["messages.read"],"permissions":["manage_members"]}`, "may list none"},
 		{"an admin block", `{"display_name":"f","tier":"A","capabilities":["messages.read"],"admin":{"approval_channel_id":1}}`, "may list none"},
@@ -125,7 +143,7 @@ func TestFixtureManifestIsNarrow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := fixtureAgentManifest([]byte(tt.raw), "fx", []int64{7})
+			got, err := fixtureAgentManifest([]byte(tt.raw), "fx", []int64{7}, 0)
 			if tt.wantErr == "" {
 				if err != nil || got.DisplayName != "fx" || len(got.Channels) != 1 || got.Channels[0].ChannelID != 7 {
 					t.Errorf("got %+v, %v", got, err)
@@ -134,6 +152,47 @@ func TestFixtureManifestIsNarrow(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// The voice file is the narrow one plus voice.join and nothing else, and the
+// command's reading of it gives voice in the one channel asked for.
+func TestFixtureVoiceManifestIsNarrow(t *testing.T) {
+	narrow, m := checkedInManifest(t), checkedInVoiceManifest(t)
+	narrow.Capabilities = append(narrow.Capabilities, schema.CapabilityVoiceJoin)
+	if !reflect.DeepEqual(m, narrow) {
+		t.Errorf("checked-in voice manifest = %+v, want the narrow one plus voice.join: %+v", m, narrow)
+	}
+	tests := []struct {
+		name, raw    string
+		voiceChannel int64
+		wantErr      string
+	}{
+		{"the file", string(fixtures.FixtureAgentVoiceManifest), 8, ""},
+		{"the narrow file", string(fixtures.FixtureAgentManifest), 8, "does not list voice.join"},
+		{"voice in a channel not granted", string(fixtures.FixtureAgentVoiceManifest), 9, "channel 9"},
+		{"a grant", `{"display_name":"f","tier":"A","capabilities":["messages.read","voice.join"],"channels":[{"channel_id":8,"permissions":["voice_talk"]}]}`, 8, "may list none"},
+		{"permissions", `{"display_name":"f","tier":"A","capabilities":["messages.read","voice.join"],"permissions":["manage_members"]}`, 8, "may list none"},
+		{"another capability", `{"display_name":"f","tier":"A","capabilities":["messages.read","voice.join","files.upload"]}`, 8, `"files.upload"`},
+		{"voice alone", `{"display_name":"f","tier":"A","capabilities":["voice.join"]}`, 8, "no capability"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := fixtureAgentManifest([]byte(tt.raw), "fx", []int64{7, 8}, tt.voiceChannel)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			want := []schema.ChannelGrant{
+				{ChannelID: 7, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}},
+				{ChannelID: 8, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost, schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk}},
+			}
+			if err != nil || !reflect.DeepEqual(got.Channels, want) {
+				t.Errorf("got %+v, %v; want the grants %+v", got, err, want)
 			}
 		})
 	}
@@ -276,6 +335,107 @@ func TestAgentFixtureCredentialFile(t *testing.T) {
 	}
 }
 
+// --voice-channel provisions exactly the checked-in voice manifest: voice in
+// the one channel named by its id, read and post there and in --channels, and
+// nothing in any other. Without the flag the command writes and says what it
+// did before the flag existed.
+func TestAgentFixtureVoiceChannel(t *testing.T) {
+	text := []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}
+	withVoice := append(slices.Clone(text), schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk)
+	type grant struct {
+		channel string
+		perms   []schema.ChannelPermission
+	}
+	tests := []struct {
+		name string
+		// args may name a channel's id as {alpha}.
+		args   []string
+		voice  bool
+		grants []grant
+		// stderr is all of it, the agent's id as {id}.
+		stderr string
+	}{
+		{"no flag", []string{"--channels", "alpha,beta"}, false, []grant{{"alpha", text}, {"beta", text}},
+			"Fixture agent \"fixture-agent\" (principal {id}) created. It may read and post in: alpha, beta.\n" +
+				"Its credential is on stdout and will not be shown again; it renews on use and lasts 90 days idle. A running server accepts it already.\n"},
+		{"voice alone", []string{"--voice-channel", "{beta}"}, true, []grant{{"beta", withVoice}},
+			"Fixture agent \"fixture-agent\" (principal {id}) created. It may read and post in: beta.\n" +
+				"Its manifest gives it voice in: beta. No server lets an agent into voice yet. The grant starts to count by itself with the version that does: the agent then hears and sees everything in that channel's voice, including cameras and screen shares, and may keep it. Remove the agent before then if you no longer need it.\n" +
+				"Its credential is on stdout and will not be shown again; it renews on use and lasts 90 days idle. A running server accepts it already.\n"},
+		{"voice beside a text channel", []string{"--channels", "alpha", "--voice-channel", "{beta}"}, true, []grant{{"alpha", text}, {"beta", withVoice}}, ""},
+		{"voice in a channel of --channels", []string{"--channels", "beta,alpha", "--voice-channel={beta}"}, true, []grant{{"beta", withVoice}, {"alpha", text}}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, chs := fixtureWorld(t)
+			ctx := context.Background()
+			ids := strings.NewReplacer("{beta}", fmt.Sprint(chs["beta"].ID))
+			var args []string
+			for _, a := range tt.args {
+				args = append(args, ids.Replace(a))
+			}
+			stdout, stderr, err := w.fixture(t, args...)
+			if err != nil {
+				t.Fatalf("fixture: %v\n%s", err, stderr)
+			}
+			token := strings.TrimSuffix(stdout, "\n")
+			who, err := w.st.ResolveCredential(ctx, token)
+			if err != nil {
+				t.Fatalf("stdout is not one credential line: %v", err)
+			}
+			if strings.Contains(stderr, token) {
+				t.Error("stderr holds the token")
+			}
+			if want := strings.ReplaceAll(tt.stderr, "{id}", fmt.Sprint(who.ID)); want != "" && stderr != want {
+				t.Errorf("stderr = %q\nwant %q", stderr, want)
+			}
+			want := checkedInManifest(t)
+			if tt.voice {
+				want = checkedInVoiceManifest(t)
+			}
+			var grants []schema.ChannelGrant
+			for _, g := range tt.grants {
+				grants = append(grants, schema.ChannelGrant{ChannelID: chs[g.channel].ID, Permissions: g.perms})
+				if ok, err := w.st.IsChannelMember(ctx, chs[g.channel].ID, who.ID); err != nil || !ok {
+					t.Errorf("agent seated in %s = %v, %v", g.channel, ok, err)
+				}
+			}
+			assertManifestIs(t, w.st, who.ID, agentFixtureDefaultName, want, grants)
+			for _, e := range w.audit(t) {
+				if strings.Contains(e.Detail, token) {
+					t.Errorf("audit row %d holds the token", e.ID)
+				}
+			}
+			// --replace without the flag takes the voice away again.
+			if _, _, err := w.fixture(t, "--channels", "alpha", "--replace"); err != nil {
+				t.Fatal(err)
+			}
+			assertExactManifest(t, w.st, who.ID, agentFixtureDefaultName, chs["alpha"].ID)
+		})
+	}
+}
+
+// temporaryRoom makes a temporary room called name, from a lobby of its own.
+func temporaryRoom(t *testing.T, w *aiWorld, lobby store.Channel, name string) store.Channel {
+	t.Helper()
+	ctx, now, yes := context.Background(), time.Now(), true
+	owner := fmt.Sprintf("principal:%d", w.root.ID)
+	if _, err := w.st.PutTemporaryRoomSettings(ctx, owner, w.root.ID, schema.PutTemporaryRoomSettingsRequestV1{Enabled: &yes}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.st.ChannelSettings(ctx, owner, w.root.ID, lobby.ID, store.ChannelSettingsChange{TemporaryRoomLobby: &yes}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.st.CreateTemporaryRoom(ctx, w.root.ID, lobby.Name, schema.CreateTemporaryRoomRequestV1{Name: name}, now); err != nil {
+		t.Fatal(err)
+	}
+	room, err := w.st.ChannelByName(ctx, name)
+	if err != nil || !room.Temporary {
+		t.Fatalf("room = %+v, %v", room, err)
+	}
+	return room
+}
+
 // Each refusal writes nothing, prints nothing on stdout and says why.
 func TestAgentFixtureRefusals(t *testing.T) {
 	w, chs := fixtureWorld(t)
@@ -326,6 +486,7 @@ func TestAgentFixtureRefusals(t *testing.T) {
 	if _, _, err := w.st.CreateCredential(ctx, "system", bot.ID, agentFixtureCredentialLabel, nil); err != nil {
 		t.Fatal(err)
 	}
+	room := temporaryRoom(t, w, chs["beta"], "attic")
 	disabled, err := w.st.CreatePrincipalAs(ctx, "system", store.PrincipalAgent, "sleepy")
 	if err != nil {
 		t.Fatal(err)
@@ -342,6 +503,14 @@ func TestAgentFixtureRefusals(t *testing.T) {
 		{"no channels", nil, "--channels"},
 		{"unknown channel", []string{"--channels", "alpha,nosuch", "--name", "fx2"}, `no channel is named "nosuch"`},
 		{"archived channel", []string{"--channels", "gamma", "--name", "fx2"}, "archived"},
+		{"an unknown voice channel", []string{"--channels", "alpha", "--name", "fx2", "--voice-channel", "999999"}, "--voice-channel 999999: no channel has that id"},
+		{"an archived voice channel", []string{"--name", "fx2", "--voice-channel", fmt.Sprint(chs["gamma"].ID)}, `"gamma" is archived and has no voice`},
+		{"a temporary room", []string{"--name", "fx2", "--voice-channel", fmt.Sprint(room.ID)}, `"attic" is a temporary room`},
+		{"a lobby", []string{"--name", "fx2", "--voice-channel", fmt.Sprint(chs["beta"].ID)}, `"beta" is a lobby for temporary rooms`},
+		{"voice channel zero", []string{"--channels", "alpha", "--name", "fx2", "--voice-channel", "0"}, "is no channel id"},
+		{"a negative voice channel", []string{"--channels", "alpha", "--name", "fx2", "--voice-channel=-1"}, "is no channel id"},
+		{"a voice channel by name", []string{"--channels", "alpha", "--name", "fx2", "--voice-channel", "alpha"}, "invalid value"},
+		{"voice for an agent with a non-fixture credential", []string{"--name", "prod", "--replace", "--voice-channel", fmt.Sprint(chs["alpha"].ID)}, `labelled "deploy"`},
 		{"existing name", []string{"--channels", "alpha"}, "give --replace"},
 		{"a person's name", []string{"--channels", "alpha", "--name", "mia", "--replace"}, "is a person"},
 		{"an AI administrator", []string{"--channels", "alpha", "--name", "boss", "--replace"}, "AI administrator"},

@@ -259,8 +259,8 @@ func mustRefuse(what string, got result, want answer) (schema.Error, error) {
 // previewRegister is the markers of the other side: the person's name and id,
 // the room's name and id. people is false where the directory shows people by
 // design (hiding off), so that the person is not a marker there.
-func previewRegister(other *member, room string, roomID int64, people bool) *markers {
-	m := newMarkers()
+func (w *world) previewRegister(other *member, room string, roomID int64, people bool) *markers {
+	m := newMarkers(w.h.redact)
 	m.str("the room's name", room)
 	m.id("channel", "the room's id", roomID)
 	if people {
@@ -294,13 +294,11 @@ func (w *world) previewPhase(table []routetable.Route) (int, error) {
 		return 0, err
 	}
 	p := &preview{w: w}
-	ta := newTag(w.tag, w.btag, w.ptag, w.qtag)
-	tb := newTag(w.tag, w.btag, w.ptag, w.qtag, ta)
-	tx := newTag(w.tag, w.btag, w.ptag, w.qtag, ta, tb)
+	ta, tb := w.names.tag("pva*"), w.names.tag("pvb*")
+	tx := w.names.tag("pvx*", "pvadmin-*", "pvgone-*")
 	// The people's names carry tags of their own: a run of six characters of
-	// a room's name must be that room's alone (markers.go).
-	tAlice := newTag(w.tag, w.btag, w.ptag, w.qtag, ta, tb, tx)
-	tBob := newTag(w.tag, w.btag, w.ptag, w.qtag, ta, tb, tx, tAlice)
+	// a room's name must be that room's alone (markers.go, names.go).
+	tAlice, tBob := w.names.tag("alice*x"), w.names.tag("bob-*y")
 	pp := &previewPeople{roomA: "pva" + ta, roomB: "pvb" + tb, goneTag: tx}
 
 	var me schema.WhoAmIResponseV1
@@ -467,7 +465,7 @@ func (p *preview) aliceAndBob(pp *previewPeople, hiding bool) error {
 		if has := slices.Contains(pv.Permissions, schema.PermSeeMemberDirectory); has == hiding {
 			return fmt.Errorf("%s: see_member_directory in the preview is %v with hiding %v: %v", what, has, hiding, pv.Permissions)
 		}
-		if leaks := previewRegister(t.other, t.other_, t.otherID, true).leaks(res.body, asked{}); len(leaks) > 0 {
+		if leaks := w.previewRegister(t.other, t.other_, t.otherID, true).leaks(res.body, asked{}); len(leaks) > 0 {
 			return fmt.Errorf("%s: GET /v1/preview holds %s", what, strings.Join(leaks, "; "))
 		}
 
@@ -487,7 +485,7 @@ func (p *preview) aliceAndBob(pp *previewPeople, hiding bool) error {
 			// Under hiding off the directory lists everyone, by design;
 			// that response alone may hold the other person.
 			people := hiding || path != "/v1/directory/members"
-			if leaks := previewRegister(t.other, t.other_, t.otherID, people).leaks(prev.body, asked{}); len(leaks) > 0 {
+			if leaks := w.previewRegister(t.other, t.other_, t.otherID, people).leaks(prev.body, asked{}); len(leaks) > 0 {
 				return fmt.Errorf("%s: previewed %s holds %s", what, path, strings.Join(leaks, "; "))
 			}
 			if err := p.within(pp, path, prev.body); err != nil {
@@ -545,7 +543,7 @@ func (p *preview) aliceAndBob(pp *previewPeople, hiding bool) error {
 				}
 			}
 			people := hiding || !strings.HasPrefix(v.path, "/v1/directory/members")
-			if leaks := previewRegister(t.other, t.other_, t.otherID, people).leaks(prev.body, asked{}); len(leaks) > 0 {
+			if leaks := w.previewRegister(t.other, t.other_, t.otherID, people).leaks(prev.body, asked{}); len(leaks) > 0 {
 				return fmt.Errorf("%s: previewed %s holds %s", what, v.path, strings.Join(leaks, "; "))
 			}
 		}
@@ -825,7 +823,7 @@ func (p *preview) agentTarget(pp *previewPeople) error {
 	w := p.w
 	agent := w.b.agent
 	register := func() *markers {
-		m := previewRegister(pp.alice, pp.roomA, pp.idA, true)
+		m := w.previewRegister(pp.alice, pp.roomA, pp.idA, true)
 		m.str("the other room's name", pp.roomB)
 		m.id("channel", "the other room's id", pp.idB)
 		m.str("the other person's name", pp.bob.name)

@@ -45,8 +45,8 @@
 // its own; world_test.go describes it. Most rows run the host in-process
 // over internal/cellhost, as e2e/internal/cellhostd does, since they need
 // its lifecycle calls, its admission options or its metrics; the
-// cross-community credential rows also run against the cellhostd binary
-// itself.
+// cross-community credential rows and I-24's log check also run against the
+// cellhostd binary itself, the latter over the directories cellhostd makes.
 //
 // The suite needs no network beyond loopback, no LiveKit and no browser, and
 // runs in the go-test job with the rest of the Go packages.

@@ -156,13 +156,13 @@ Net messages are never delivered. Edits, removals and reactions aren't delivered
 - the bot removed from the channel, or banned from it;
 - the bot principal disabled;
 - an edit that changes whether a thread root invokes a bot (a mention added to or removed from the root);
-- the manifest's read grant revoked;
+- the manifest's read grant revoked, or suspended by the sponsor's ceiling (#3417): the bot's sponsor moved, gone from the channel, disabled, or its role changed;
 - the credential revoked.
 
 SB10 will add the author veto. A later change that adds an input to the predicate adds it to this list in the same PR, and the structural test lists the inputs.
 
 **The generation protocol (a seqlock).** There is **one server-wide** bot gate state: a generation G and a count of in-flight changes N, updated together under one small mutex. A single server-wide state means a channel-wide change needs no list of affected bots, and overlapping changes compose.
-- **Change.** Before its transaction commits, a change increments N and bumps G. After it commits or rolls back, it bumps G again and decrements N. The second step sits in a `defer`.
+- **Change.** Before its transaction commits, a change increments N and bumps G. After it commits or rolls back, it bumps G again and decrements N. The second step sits in a `defer`. The two steps enclose only the server's own work, so no bot waits for a client (issue #3691): the request body is read in full before the first, and the answer is written after the second. The body is read within the route's own size limit and for at most 30 seconds; one that doesn't arrive in that time is refused with a 400.
 - **Gate.** The gate reads (G, N) **before** its store read, evaluates the predicate against the store, and stamps the frame with the G it read, marked **stable** only if N was 0.
 - **Send check.** A frame is sent only if its stamp is stable, equals the current G, and N is 0 now.
 
@@ -202,7 +202,9 @@ The schema's validator for `conch.message_context.v1` (SB1) checks only what the
 
 Responses:
 - `200 conch.message_context.v1`: the trigger, the context, and an `authors` map of `{id, name, kind, guest}` keyed by the author's id. An author whose every message here carries `guest_author` (a guest, or a guest since converted to an account) is a **guest entry**: `guest: true`, `kind: human`, and `name` is the guest handle those messages carry, never the account's current name. Any other author has `guest: false` and their current name; the route looks up a current name only for an author with at least one message here that has no `guest_author` [S]. In a mixed history the worker labels each guest-attributed message from that message's own `guest_author`, not from the map [W].
-- `404`: the trigger was removed.
+- `404 message_not_found`: the trigger was removed.
+- `404 channel_not_found`: the channel doesn't exist, or the bot isn't in it. The two answers are the same (#3417).
+- `403 forbidden`: the bot is in the channel, and its manifest, within its sponsor's ceiling, doesn't grant the read.
 - `409 bot_not_invoked`: the trigger no longer passes the gate.
 - `409 bot_invoker_gone`: the author has left, or is disabled.
 - `409 bot_profile_changed`: `revision` isn't current (§2.3).

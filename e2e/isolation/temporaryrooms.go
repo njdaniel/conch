@@ -43,7 +43,7 @@ type roomsWorld struct {
 
 func (w *world) buildRoomsWorld() (*roomsWorld, error) {
 	rw := &roomsWorld{}
-	tag := newTag(w.tag, w.btag, w.ptag, w.qtag)
+	tag := w.names.tag("room-*-")
 	name := func(s string) string { return "room-" + tag + "-" + s }
 	var who schema.WhoAmIResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {

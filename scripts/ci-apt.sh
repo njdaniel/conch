@@ -205,7 +205,12 @@ ci_apt_index_sha256() {
 # ci_apt_cache_verify <dir>: checks a restored cache before anything is
 # installed from it (above). apt names a cached .deb
 # <name>_<version>_<arch>.deb, with characters such as the epoch's colon
-# %-quoted. Run after the update, so the indexes are current and verified.
+# %-quoted. <arch> is the index's Architecture, except for a package built for
+# an architecture variant (Ubuntu 26.04, #3705): apt puts the variant, amd64v3,
+# in the name, while the index's Architecture stays amd64. Only that name is
+# mapped; any other architecture the index does not have is deleted. If the
+# index has a version in both variants, the SHA-256 of either is accepted.
+# Run after the update, so the indexes are current and verified.
 ci_apt_cache_verify() {
     local dir=$1 f base name version arch want got kept=0 dropped=0 bad=0
     # A partial download resumes from what is there; start partials afresh.
@@ -218,6 +223,7 @@ ci_apt_cache_verify() {
             name=${BASH_REMATCH[1]}
             version=$(printf '%b' "${BASH_REMATCH[2]//%/\\x}")
             arch=${BASH_REMATCH[3]}
+            [ "$arch" != amd64v3 ] || arch=amd64
             want=$(ci_apt_index_sha256 "$name" "$version" "$arch")
         fi
         if [ -n "$want" ] && [ -f "$f" ] && [ ! -L "$f" ]; then
