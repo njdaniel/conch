@@ -608,6 +608,11 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 		if err := closeCreatorInvitesTx(ctx, tx, actor, targetID, sel, InviteClosePermissionRevoked, now); err != nil {
 			return RoleChangeResult{}, err
 		}
+		// Every invite somebody else made with a credential of theirs goes,
+		// whatever its kind (issue #3556). invitesClosed counts their own.
+		if _, err := closeInvitesBehindTx(ctx, tx, actor, targetID, InviteClosePermissionRevoked, now); err != nil {
+			return RoleChangeResult{}, err
+		}
 		if err := closeOpenSignInLinksTx(ctx, tx, actor, targetID, true, SignInLinkCloseOperator, now); err != nil {
 			return RoleChangeResult{}, err
 		}

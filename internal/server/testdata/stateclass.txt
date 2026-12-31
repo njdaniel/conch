@@ -263,6 +263,7 @@ store.freezeB1Snapshot immutable constant lookup table or value built at init; n
 store.guestActivityStep test_hook guest activity granularity; tests shorten it
 store.guestKeys immutable constant lookup table or value built at init; never written
 store.hiddenKeys immutable constant lookup table or value built at init; never written
+store.inviteCredentialsMigration immutable schema migration statements; read-only
 store.joinSettingKeys immutable constant lookup table or value built at init; never written
 store.limitCompiled immutable compiled limit bounds; read through one function (04-multi-community 6 rule 3), never written
 store.madeWithMigration immutable schema migration statements; read-only
