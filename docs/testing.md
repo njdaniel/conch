@@ -63,6 +63,7 @@ Not run on Windows, each with its reason where it is skipped:
 | file modes, and a removal that fails | Windows has no such modes; the data directory must lie in the user's profile | `tests/unit/data-root.test.ts` |
 | the renderer's sandbox | read from Linux's `/proc` | nothing automatic |
 | the talk key's setup | a device of `/dev/input` | #903 |
+| the caution at the screen share's quality | the Windows app cannot share a screen yet, and that it says so is checked | #903 |
 
 Real sound devices, talk keys in games and screen sharing stay with #903.
 
