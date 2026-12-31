@@ -5,6 +5,7 @@ import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
 import type { CallScope, NativePrivateCallMedia, PrivateCallMediaHandle, PrivateCallAPI, PrivateCallMedia } from './api';
+import { CallSpeech } from './BrowserCallControls';
 import { incoming, PrivateCalls, type CallNotice } from './controller';
 
 export interface PrivateCallOptions {
@@ -158,7 +159,7 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
   return (
     <>
       {/* Keep the live region mounted before a ring and across DM navigation. */}
-      <p className="vh" role="status">{show && invitation !== undefined ? invitation : showNotice ? describeOutcome(notice) : ''}</p>
+      <CallSpeech text={show && invitation !== undefined ? invitation : showNotice ? describeOutcome(notice) : ''} handle={context.calls.mediaHandle()} />
       {show ? (
         <CallBanner key={`${current.id}/${current.state === 'ringing' ? 'ringing' : 'connected'}`} restoreFocus={restoreFocus}>
           <AttemptControls context={context} call={current} invitation={invitation} />

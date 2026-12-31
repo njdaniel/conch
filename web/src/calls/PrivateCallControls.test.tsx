@@ -1821,6 +1821,22 @@ ${JSON.stringify(examples, null, 2)}`)
     vi.unstubAllGlobals();
   });
 
+  // Issue #3822: the words are channel voice's.
+  it.each([
+    ['NotAllowedError', 'Your browser blocked the microphone. Allow it for this site in the address bar, then join again.'],
+    ['NotFoundError', 'No microphone was found. Connect one and join again.'],
+    ['NotReadableError', 'The microphone is in use by another program, or could not be opened. Close it and join again.'],
+    ['AbortError', 'Could not join call audio. Try again.'],
+  ])('names why the audio could not be joined: %s', async (name, words) => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockRejectedValue(new DOMException('refused', name));
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
+    click('Join call');
+    expect((await screen.findByRole('alert')).textContent).toBe(words);
+    expect(button('Join call').disabled).toBe(false);
+  });
+
   it('recovers from denied capture and aborts joined audio when call access is lost', async () => {
     const { api, emit } = fakeAPI();
     const connect = vi.fn<PrivateCallMedia['connect']>()

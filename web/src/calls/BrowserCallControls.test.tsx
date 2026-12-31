@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallMicrophone, PrivateCallMediaHandle } from './api';
 import { readVoiceMode, writeVoiceMode } from '../api';
-import { BrowserCallControls, browserCallStart, keepPageOpenNote } from './BrowserCallControls';
+import { BrowserCallControls, browserCallStart, CallSpeech, keepPageOpenNote } from './BrowserCallControls';
 import { hiddenMuteNote } from '../voice/phoneHide';
 
 // fakeHandle holds the state as the real handle does: the person's mute and
@@ -12,23 +12,24 @@ import { hiddenMuteNote } from '../voice/phoneHide';
 // page would with the microphone sending. sends() is whether the room hears
 // the page.
 function fakeHandle(start: { readonly pushToTalk?: boolean } = {}) {
-  let mic: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: start.pushToTalk === true };
+  let mic: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: start.pushToTalk === true, problem: null, note: null };
   let talking = false;
   const listeners = new Set<() => void>();
   const set = (next: Partial<CallMicrophone>) => {
     mic = { ...mic, ...next };
     for (const l of [...listeners]) l();
   };
-  const sends = () => !mic.muted && !mic.mutedOnHide && (!mic.pushToTalk || talking);
+  const sends = () => mic.problem === null && !mic.muted && !mic.mutedOnHide && (!mic.pushToTalk || talking);
   const h = {
     setMuted: vi.fn((muted: boolean) => { set({ muted, mutedOnHide: false }); }),
     setPushToTalk: vi.fn((pushToTalk: boolean) => { talking = false; set({ pushToTalk }); }),
     setTalking: vi.fn((value: boolean) => { talking = value; }),
+    openMicrophone: vi.fn(() => { set({ problem: null }); return Promise.resolve(); }),
     close: vi.fn(() => Promise.resolve()),
     microphone: () => mic,
     subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
   } satisfies PrivateCallMediaHandle;
-  return { h, sends, hide: () => { act(() => { if (sends()) set({ mutedOnHide: true }); }); } };
+  return { h, sends, set: (next: Partial<CallMicrophone>) => { act(() => { set(next); }); }, hide: () => { act(() => { if (sends()) set({ mutedOnHide: true }); }); } };
 }
 
 afterEach(() => {
@@ -131,6 +132,58 @@ describe('browser call controls', () => {
   });
 });
 
+// A microphone lost in a call (issue #3822): said in every place the controls
+// are drawn and spoken once, and opened again only by a click.
+describe('a call microphone that went away', () => {
+  it('is said in words, and is opened again as the one chosen by the button alone', () => {
+    const { h, set } = fakeHandle();
+    render(<><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" handle={h} /></>);
+    expect(screen.getByRole('status').textContent).toBe('');
+    set({ problem: 'Your microphone was disconnected.' });
+    expect(screen.getAllByText('Your microphone was disconnected.')).toHaveLength(2);
+    expect(screen.getByRole('status').textContent).toBe('Your microphone was disconnected.');
+    expect(h.openMicrophone).not.toHaveBeenCalled();
+    window.sessionStorage.setItem('conch.web.voice.microphone', 'usb');
+    window.sessionStorage.setItem('conch.web.voice.microphone.name', 'USB');
+    fireEvent.click(screen.getByRole('button', { name: 'Use a microphone' }));
+    expect(h.openMicrophone).toHaveBeenCalledExactlyOnceWith({ id: 'usb', label: 'USB' });
+    expect(screen.queryByRole('button', { name: 'Use a microphone' })).toBeNull();
+    set({ note: 'The call uses Built-in.' });
+    expect(screen.getByRole('status').textContent).toBe('The call uses Built-in.');
+  });
+
+  // The button goes once it has worked, and the focus must not go with it.
+  it.each<{ name: string; mouse?: boolean; meanwhile?: string; opens: boolean; focus: string | null }>([
+    { name: 'goes to Mute once it worked', opens: true, focus: 'Mute' },
+    { name: 'stays for another try when it did not', opens: false, focus: 'Use a microphone' },
+    { name: 'is left where the person put it meanwhile', meanwhile: 'Use push-to-talk', opens: true, focus: 'Use push-to-talk' },
+    // Safari gives a button clicked with the mouse no focus.
+    { name: 'is not given where there was none', mouse: true, opens: true, focus: null },
+  ])('keeps the keyboard focus: it $name', async ({ mouse = false, meanwhile, opens, focus }) => {
+    const { h, set } = fakeHandle();
+    const control = (name: string) => within(screen.getByTestId('second')).getByRole('button', { name });
+    // Drawn twice: the focus stays with the one used.
+    render(<><BrowserCallControls call="c1" handle={h} /><div data-testid="second"><BrowserCallControls call="c1" handle={h} /></div></>);
+    set({ problem: 'Your microphone was disconnected.' });
+    let opened: () => void = () => undefined;
+    h.openMicrophone.mockImplementationOnce(() => new Promise<void>((resolve) => { opened = resolve; }));
+    if (!mouse) control('Use a microphone').focus();
+    fireEvent.click(control('Use a microphone'));
+    if (meanwhile !== undefined) control(meanwhile).focus();
+    set({ problem: opens ? null : 'No microphone was found.' });
+    await act(async () => { opened(); await Promise.resolve(); });
+    expect(document.activeElement).toBe(focus === null ? document.body : control(focus));
+  });
+
+  it('is spoken once with the controls drawn twice', () => {
+    const { h, set } = fakeHandle();
+    render(<><BrowserCallControls call="c1" handle={h} /><BrowserCallControls call="c1" handle={h} /><CallSpeech text="" handle={h} /></>);
+    set({ problem: 'Your microphone was disconnected.' });
+    expect(screen.getAllByRole('status').filter((region) => region.textContent !== '')).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('browser call controls on a hidden phone page', () => {
   function visibility(value: 'visible' | 'hidden') {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
@@ -195,6 +248,7 @@ describe('browserCallStart', () => {
   it('uses the saved microphone, and is live unless the saved mode is push-to-talk', () => {
     expect(browserCallStart()).toEqual({ microphone: null, transmit: true });
     window.sessionStorage.setItem('conch.web.voice.microphone', 'usb-mic');
-    expect(browserCallStart().microphone).toBe('usb-mic');
+    window.sessionStorage.setItem('conch.web.voice.microphone.name', 'USB');
+    expect(browserCallStart().microphone).toEqual({ id: 'usb-mic', label: 'USB' });
   });
 });

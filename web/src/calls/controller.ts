@@ -4,6 +4,7 @@ import {
   privateCallSessionV1,
   type PrivateCallSnapshotV1, type PrivateCallStopRingingV1, type PrivateCallV1,
 } from '../schema/generated';
+import { deviceReason, errorName } from '../voice/devices';
 import type { CallAlert } from './alerts';
 import type {
   CallAction, CallEvent, PrivateCallMediaHandle, CallReply, CallScope, NativeCallTarget, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia,
@@ -602,8 +603,9 @@ export class PrivateCalls {
         this.handle = handle;
         this.update({ media: 'joined' });
       }
-    } catch {
-      if (!capture.signal.aborted) this.update({ problems: this.problemsWith(call.id, joinProblem) });
+    } catch (error) {
+      // A microphone that cannot be used is named, as channel voice does.
+      if (!capture.signal.aborted) this.update({ problems: this.problemsWith(call.id, deviceReason(errorName(error), true) ?? joinProblem) });
     } finally {
       if (this.capture === capture && this.view.media !== 'joined') {
         this.stopCapture();

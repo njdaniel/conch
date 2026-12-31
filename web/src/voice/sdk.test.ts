@@ -24,7 +24,7 @@ import acceptedCall from '../../../pkg/schema/testdata/private-call-response-v1-
 import activeCall from '../../../pkg/schema/testdata/private-call-state-v1.json';
 import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
 import type { VoiceSessionResult } from '../api';
-import type { CallEvent, CallReply, PrivateCallAPI } from '../calls/api';
+import type { CallEvent, CallReply, PrivateCallAPI, PrivateCallMediaHandle } from '../calls/api';
 import { PrivateCalls } from '../calls/controller';
 import { platform } from '../platform';
 import type { PrivateCallSessionV1, PrivateCallV1 } from '../schema/generated';
@@ -41,6 +41,7 @@ interface Deferred<T> {
 // the clones the tap made of it.
 interface StubMedia {
   deviceId: string;
+  label: string;
   readyState: string;
   stopped: number;
   clones: { enabled: boolean; stopped: number; stop: () => void }[];
@@ -149,6 +150,9 @@ interface Stub {
   restarts: unknown[];
   restart: Deferred<undefined> | null;
   restartFails: Error | null;
+  // What the browser says to a capture of a device ('default' for none
+  // named), first or by a restart: null captures it.
+  refuses: ((device: string) => Error | null) | null;
   devices: StubDevice[];
   listed: unknown[][];
   contexts: StubAudio[];
@@ -292,6 +296,7 @@ const state = vi.hoisted((): Stub => {
     restarts: [],
     restart: null,
     restartFails: null,
+    refuses: null,
     devices: [],
     listed: [],
     contexts: [],
@@ -414,6 +419,9 @@ vi.mock('livekit-client', () => {
     }
     const m: StubMedia = {
       deviceId: exact,
+      get label() {
+        return state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === exact)?.label ?? '';
+      },
       filters,
       readyState: 'live',
       stopped: 0,
@@ -474,6 +482,8 @@ vi.mock('livekit-client', () => {
       state.restart = null;
       if (held !== null) await held.promise;
       if (state.restartFails !== null) throw state.restartFails;
+      const refused = state.refuses?.(media(options).deviceId) ?? null;
+      if (refused !== null) throw refused;
       this.mediaStreamTrack = media(options);
     };
     // The browser's own change of a live capture's filters, which Chromium
@@ -751,8 +761,13 @@ vi.mock('livekit-client', () => {
     createLocalAudioTrack: (options: unknown) => {
       state.captureOptions = options;
       state.calls.push('capture');
-      const captured = () => ({ mediaStreamTrack: media(options), constraints: options });
-      if (state.capture === null) return Promise.resolve(captured());
+      const captured = () => {
+        const m = media(options);
+        const refused = state.refuses?.(m.deviceId) ?? null;
+        if (refused !== null) throw refused;
+        return { mediaStreamTrack: m, constraints: options };
+      };
+      if (state.capture === null) return new Promise((resolve) => { resolve(captured()); });
       const pending = state.capture;
       return pending.promise.then(captured);
     },
@@ -766,7 +781,7 @@ vi.mock('livekit-client', () => {
   };
 });
 
-import { cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
+import { callMicrophoneInstead, callMicrophoneLost, cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
 import type { Room, RoomEvents } from './connection';
 import { CameraClient } from './camera';
 import { DisconnectReason, RoomEvent, Track, type RoomOptions } from 'livekit-client';
@@ -866,6 +881,7 @@ beforeEach(() => {
   state.restarts.length = 0;
   state.restart = null;
   state.restartFails = null;
+  state.refuses = null;
   state.devices = [];
   state.listed.length = 0;
   state.contexts.length = 0;
@@ -993,7 +1009,7 @@ describe('a private call microphone', () => {
 
   it('captures the saved device, and starts live in open mic', async () => {
     const abort = new AbortController();
-    await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: 'usb-mic', transmit: true });
+    await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: { id: 'usb-mic', label: 'USB' }, transmit: true });
     expect(state.captureOptions).toEqual(expect.objectContaining({ deviceId: { exact: 'usb-mic' } }));
     expect(state.calls).toEqual(['connect', 'capture', 'publish']);
     abort.abort();
@@ -1022,6 +1038,187 @@ describe('a private call microphone', () => {
     state.calls.length = 0;
     handle.setMuted(true);
     expect(state.calls).toEqual([]);
+  });
+
+  // Which microphone a call captures (issue #3822), as the browser lists them
+  // and as it refuses a device that is not there.
+  const mic = (id: string, label: string): StubDevice => ({ kind: 'audioinput', deviceId: id, label });
+  const system = mic('default', 'Built-in');
+  const headset = { id: 'headset', label: 'Headset' };
+  const onlyListed = (device: string): Error | null =>
+    state.devices.some((d) => d.deviceId === device) ? null : new DOMException('gone', device === 'default' ? 'NotFoundError' : 'OverconstrainedError');
+  const instead = callMicrophoneInstead('Built-in');
+
+  it.each<{ name: string; devices: StubDevice[]; chosen: typeof headset | null; used: string; note: string | null }>([
+    { name: 'the one chosen, by its id', devices: [system, mic('headset', 'Headset')], chosen: headset, used: 'headset', note: null },
+    { name: 'the one chosen, under a new id', devices: [system, mic('new-id', 'Headset')], chosen: headset, used: 'new-id', note: null },
+    { name: 'the default where the one chosen is not there', devices: [system], chosen: headset, used: 'default', note: instead },
+    { name: 'the default where two have the name', devices: [system, mic('x', 'Headset'), mic('y', 'Headset')], chosen: headset, used: 'default', note: instead },
+    { name: 'the default with none chosen', devices: [system, mic('headset', 'Headset')], chosen: null, used: 'default', note: null },
+  ])('captures $name', async ({ devices, chosen, used, note }) => {
+    state.devices = devices;
+    state.refuses = onlyListed;
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: chosen, transmit: true });
+    expect(state.tracks).toHaveLength(1);
+    expect(state.tracks[0]?.mediaStreamTrack.deviceId).toBe(used);
+    // Found before it is captured: no other device is opened on the way.
+    expect(state.restarts).toEqual([]);
+    expect(handle.microphone()).toMatchObject({ problem: null, note });
+    abort.abort();
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+  });
+
+  it('finds the one chosen by its name once the browser names its devices', async () => {
+    state.devices = [mic('default', ''), mic('new-id', '')];
+    state.refuses = (device) => {
+      const refused = onlyListed(device);
+      // Allowed a microphone, the browser names them all.
+      if (refused === null) state.devices = [system, mic('new-id', 'Headset')];
+      return refused;
+    };
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: headset, transmit: true });
+    expect(state.tracks).toHaveLength(1);
+    expect(state.tracks[0]?.mediaStreamTrack.deviceId).toBe('new-id');
+    expect(handle.microphone().note).toBeNull();
+    abort.abort();
+  });
+
+  it.each(['NotAllowedError', 'NotFoundError', 'NotReadableError'])('joins with no microphone on %s: the error is the caller\'s', async (name) => {
+    state.refuses = () => new DOMException('refused', name);
+    const abort = new AbortController();
+    await expect(connectPrivateCall(grant(), abort.signal, () => undefined)).rejects.toMatchObject({ name });
+    expect(state.calls).toEqual(['connect', 'capture', 'disconnect']);
+  });
+
+  // The two ways a microphone goes: its capture ends, or its device is no
+  // longer listed while the capture runs on (Linux).
+  const gone = {
+    'its capture ends': () => { state.tracks[0]?.ended(); return Promise.resolve(); },
+    'its device goes': async () => {
+      state.devices = [system];
+      state.handlers.get('mdc')?.();
+      await vi.waitFor(() => { expect(state.tracks[0]?.stopped).toBe(1); });
+    },
+  };
+  type Hold = (handle: PrivateCallMediaHandle) => void;
+  const live: Hold = () => undefined;
+  const muted: Hold = (handle) => { handle.setMuted(true); };
+  const keyUp: Hold = (handle) => { handle.setPushToTalk(true); };
+  it.each<{ way: keyof typeof gone; how: string; hold: Hold; sends: boolean }>([
+    { way: 'its capture ends', how: 'live', hold: live, sends: true },
+    { way: 'its capture ends', how: 'muted', hold: muted, sends: false },
+    { way: 'its capture ends', how: 'in push to talk with the key up', hold: keyUp, sends: false },
+    { way: 'its device goes', how: 'live', hold: live, sends: true },
+    { way: 'its device goes', how: 'muted', hold: muted, sends: false },
+    { way: 'its device goes', how: 'in push to talk with the key up', hold: keyUp, sends: false },
+  ])('$how when $way: says so, captures nothing by itself, and comes back as it was', async ({ way, hold, sends }) => {
+    state.devices = [system, mic('headset', 'Headset')];
+    state.refuses = onlyListed;
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: headset, transmit: true });
+    hold(handle);
+    const told = vi.fn();
+    handle.subscribe(told);
+    state.calls.length = 0;
+    await gone[way]();
+    expect(handle.microphone().problem).toBe(callMicrophoneLost);
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(state.calls).toEqual(['premute']);
+    // Neither the devices changing, nor the talk key, nor an unmute captures.
+    state.devices = [system, mic('headset', 'Headset')];
+    state.handlers.get('mdc')?.();
+    handle.setTalking(true);
+    handle.setTalking(false);
+    await Promise.resolve();
+    expect(state.calls).not.toContain('track-unmute');
+    expect(state.restarts).toEqual([]);
+
+    state.devices = [system];
+    state.calls.length = 0;
+    await handle.openMicrophone(headset);
+    expect(handle.microphone()).toMatchObject({ problem: null, note: instead });
+    // Silent before the new capture, and after it only what may be sent.
+    expect(state.calls.slice(0, 2)).toEqual(['premute', 'restart']);
+    expect(state.calls.at(-1)).toBe(sends ? 'track-unmute' : 'premute');
+    expect(state.calls.filter((c) => c === 'track-unmute')).toHaveLength(sends ? 1 : 0);
+    abort.abort();
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+  });
+
+  it('says why a microphone could not be opened again, and opens none after the call', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    // With a microphone in use there is nothing to open.
+    await handle.openMicrophone(null);
+    expect(state.restarts).toEqual([]);
+    state.tracks[0]?.ended();
+    state.refuses = () => new DOMException('refused', 'NotFoundError');
+    await handle.openMicrophone(null);
+    expect(handle.microphone().problem).toBe('No microphone was found. Connect one and try again.');
+    // The call ends while the browser opens one: it is stopped.
+    state.refuses = null;
+    const opened = deferred<undefined>();
+    state.restart = opened;
+    const opening = handle.openMicrophone(null);
+    abort.abort();
+    opened.resolve(undefined);
+    await opening;
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+    expect(state.calls.at(-1)).not.toBe('track-unmute');
+  });
+
+  it('says so again when the one opened goes while it is being opened', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.tracks[0]?.ended();
+    // It ends as soon as the browser has it, before the call goes on.
+    state.refuses = () => {
+      queueMicrotask(() => { state.tracks[0]?.ended(); });
+      return null;
+    };
+    await handle.openMicrophone(null);
+    expect(state.restarts).toHaveLength(1);
+    expect(handle.microphone().problem).toBe(callMicrophoneLost);
+    expect(state.calls.at(-1)).toBe('premute');
+    state.refuses = null;
+    await handle.openMicrophone(null);
+    expect(handle.microphone().problem).toBeNull();
+    abort.abort();
+  });
+
+  // The chosen one fails only after the call ended: the default is not opened
+  // for it.
+  it('opens no other microphone after the call: at Join', async () => {
+    const held = deferred<undefined>();
+    state.capture = held;
+    state.refuses = onlyListed;
+    const abort = new AbortController();
+    const joining = connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: headset, transmit: true });
+    const refused = expect(joining).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => { expect(state.calls).toEqual(['connect', 'capture']); });
+    state.capture = null;
+    abort.abort();
+    held.resolve(undefined);
+    await refused;
+    expect(state.calls).toEqual(['connect', 'capture', 'disconnect']);
+  });
+
+  it('opens no other microphone after the call: asked for in it', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.tracks[0]?.ended();
+    const held = deferred<undefined>();
+    state.restart = held;
+    state.refuses = onlyListed;
+    const opening = handle.openMicrophone(headset);
+    await vi.waitFor(() => { expect(state.restarts).toHaveLength(1); });
+    abort.abort();
+    held.resolve(undefined);
+    await opening;
+    expect(state.calls.filter((c) => c === 'capture' || c === 'restart')).toEqual(['capture', 'restart']);
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
   });
 });
 
@@ -1177,6 +1374,32 @@ describe('a private call on a hidden phone page', () => {
     abort.abort();
   });
 
+  // The phone locks while the browser is still opening a microphone again.
+  it.each([
+    { how: 'and says so', hide: () => { visibility('hidden'); } },
+    { how: 'by an event this page missed', hide: () => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); } },
+  ])('sends nothing on a microphone opened again when the page is hidden meanwhile, $how', async ({ hide }) => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.tracks[0]?.ended();
+    const held = deferred<undefined>();
+    state.restart = held;
+    const opening = handle.openMicrophone(null);
+    await vi.waitFor(() => { expect(state.restarts).toHaveLength(1); });
+    hide();
+    held.resolve(undefined);
+    await opening;
+    expect(state.calls).not.toContain('track-unmute');
+    expect(sending()).toBe(false);
+    expect(handle.microphone()).toMatchObject({ problem: null, mutedOnHide: true });
+    visibility('visible');
+    expect(sending()).toBe(false);
+    handle.setMuted(false);
+    expect(sending()).toBe(true);
+    abort.abort();
+  });
+
   it('leaves the person\'s own mute alone, and shows no reason for it', async () => {
     device(true);
     const abort = new AbortController();
@@ -1204,13 +1427,13 @@ describe('a private call on a hidden phone page', () => {
     const heard = vi.fn();
     handle.subscribe(heard);
     const first = handle.microphone();
-    expect(first).toEqual({ muted: false, mutedOnHide: false, pushToTalk: false });
+    expect(first).toEqual({ muted: false, mutedOnHide: false, pushToTalk: false, problem: null, note: null });
     // The same object until something changes (useSyncExternalStore).
     expect(handle.microphone()).toBe(first);
     handle.setMuted(true);
-    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: false });
+    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: false, problem: null, note: null });
     handle.setPushToTalk(true);
-    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: true });
+    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: true, problem: null, note: null });
     handle.setMuted(false);
     expect(heard).toHaveBeenCalledTimes(3);
     // Holding the key changes no state the controls show.

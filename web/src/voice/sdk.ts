@@ -140,6 +140,7 @@ import {
 import { platform } from '../platform';
 import type { PrivateCallSessionV1 } from '../schema/generated';
 import type { CallMicrophone, PrivateCallMediaHandle } from '../calls/api';
+import { deviceReason, errorName, findDevice, goneErrors } from './devices';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
 import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
@@ -212,9 +213,22 @@ quietSdk();
 // answer that completes then, or the mode switched to open mic). That lasts
 // until the person mutes or unmutes; showing the page unmutes nothing. The
 // desktop browser never gets here, and the desktop app's calls are its own.
+//
+// The microphone chosen is found as channel voice finds it (issue #3822): by
+// its id, or by its name under a new one. Where it is not there, the call is
+// joined on the system default and says which that is. A microphone that goes
+// away during the call stops there and the call says so: nothing captures
+// again until the person asks (openMicrophone), and what comes back keeps
+// their mute, push to talk and the hidden page's mute.
 export interface PrivateCallStart {
-  readonly microphone: string | null;
+  readonly microphone: Microphone | null;
   readonly transmit: boolean;
+}
+
+export const callMicrophoneLost = "Your microphone was disconnected. The other person can't hear you.";
+
+export function callMicrophoneInstead(label: string): string {
+  return `The microphone you chose is not connected. The call uses ${label === '' ? 'the system default' : label}.`;
 }
 
 export async function connectPrivateCall(
@@ -268,15 +282,22 @@ export async function connectPrivateCall(
   // made, until the person mutes or unmutes.
   let hidden = pageHiddenOnTouchPhone();
   let mutedOnHide = false;
-  let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk };
+  // The microphone: why there is none, or what to know of the one in use;
+  // and its device id, if it was captured as the one chosen.
+  let problem: string | null = null;
+  let note: string | null = null;
+  let device: string | null = null;
+  let opening = false;
+  let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk, problem, note };
   const listeners = new Set<() => void>();
   // changed tells every control of a new state, if it is one.
   const changed = () => {
-    if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk) return;
-    shown = { muted, mutedOnHide, pushToTalk };
+    if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk &&
+      shown.problem === problem && shown.note === note) return;
+    shown = { muted, mutedOnHide, pushToTalk, problem, note };
     for (const listener of [...listeners]) listener();
   };
-  const sends = () => !muted && !mutedOnHide && (!pushToTalk || talking);
+  const sends = () => problem === null && !muted && !mutedOnHide && (!pushToTalk || talking);
   const apply = () => {
     const track = microphone;
     if (track === undefined || lifetime.signal.aborted) return;
@@ -300,11 +321,81 @@ export async function connectPrivateCall(
     if (participant !== room.localParticipant || pub.source !== Track.Source.Microphone || sends() || lifetime.signal.aborted) return;
     void (pub as LocalTrackPublication).mute().catch(() => undefined);
   });
+  const isOver = () => lifetime.signal.aborted;
+  // lost stops a capture that ended or whose device went, once, and says so.
+  const lost = () => {
+    if (lifetime.signal.aborted || problem !== null) return;
+    problem = callMicrophoneLost;
+    note = null;
+    device = null;
+    microphone?.stop();
+    apply();
+    changed();
+  };
+  // capture captures one device (null: the system default), into the call's
+  // one track. One that arrives after the call ended is stopped, and none is
+  // opened after it: not the default either, for a chosen one that failed.
+  const capture = async (id: string | null): Promise<void> => {
+    lifetime.signal.throwIfAborted();
+    let track = microphone;
+    if (track === undefined) {
+      track = await captureMicrophone(id);
+      track.on(TrackEvent.Ended, lost);
+    } else {
+      await track.restartTrack(microphoneOptions(id));
+    }
+    if (lifetime.signal.aborted) {
+      track.stop();
+      lifetime.signal.throwIfAborted();
+    }
+    microphone = track;
+    device = id;
+  };
+  // captureChosen captures the microphone chosen, or the system default where
+  // it is not there, and returns what the person should know of it. A browser
+  // that names its devices only once a microphone is allowed is asked for the
+  // name again then.
+  const captureChosen = async (chosen: Microphone | null): Promise<string | null> => {
+    if (chosen === null) {
+      await capture(null);
+      return null;
+    }
+    const find = async () => findDevice(await testMicrophones().catch(() => null) ?? [], chosen);
+    const captured = async (id: string): Promise<boolean> => {
+      try {
+        await capture(id);
+        return true;
+      } catch (error) {
+        if (!goneErrors.has(errorName(error))) throw error;
+        return false;
+      }
+    };
+    const first = (await find())?.id ?? chosen.id;
+    lifetime.signal.throwIfAborted();
+    if (await captured(first)) return null;
+    await capture(null);
+    const named = await find();
+    if (named !== null && named.id !== first) {
+      if (await captured(named.id)) return null;
+      await capture(null);
+    }
+    return callMicrophoneInstead(microphone?.mediaStreamTrack.label ?? '');
+  };
+  // A device chosen that is no longer listed is lost, whether or not its
+  // capture has ended, as in channel voice (devicesChanged).
+  room.on(RoomEvent.MediaDevicesChanged, () => {
+    const used = device;
+    if (used === null) return;
+    void testMicrophones().then((list) => {
+      if (list !== null && used === device && !list.some((d) => d.id === used)) lost();
+    }, () => undefined);
+  });
   try {
     await room.connect(grant.livekit_url, grant.token);
     lifetime.signal.throwIfAborted();
-    microphone = await captureMicrophone(start.microphone);
+    note = await captureChosen(start.microphone);
     lifetime.signal.throwIfAborted();
+    if (microphone === undefined) throw new Error('no microphone was captured');
     // Read again: a hide whose event this page missed still counts.
     hidden ||= pageHiddenOnTouchPhone();
     muteIfHidden();
@@ -339,6 +430,28 @@ export async function connectPrivateCall(
       muteIfHidden();
       apply();
       changed();
+    },
+    openMicrophone: async (chosen) => {
+      if (problem === null || opening || lifetime.signal.aborted) return;
+      opening = true;
+      try {
+        // Silent until it is known what may be sent on the new capture.
+        await microphone?.mute();
+        note = await captureChosen(chosen);
+        problem = null;
+      } catch (error) {
+        microphone?.stop();
+        problem = deviceReason(errorName(error), true, 'try again') ?? 'The microphone could not be used. Try again.';
+      } finally {
+        opening = false;
+      }
+      if (isOver()) return;
+      hidden ||= pageHiddenOnTouchPhone();
+      muteIfHidden();
+      apply();
+      changed();
+      // Gone again while it was being opened.
+      if (microphone?.mediaStreamTrack.readyState === 'ended') lost();
     },
     close: () => { stop(); return Promise.resolve(); },
     microphone: () => shown,

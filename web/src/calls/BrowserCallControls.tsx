@@ -7,8 +7,9 @@
 // on a touch phone the page's own mute when it is hidden: sdk.ts
 // connectPrivateCall, issue #2869); these controls show it and say why, and
 // only the person's Unmute ends the page's mute.
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { readVoiceMode, writeVoiceMode } from '../api';
+import type { Microphone } from '../voice/devices';
 import { hiddenMuteNote, onTouchPhone } from '../voice/phoneHide';
 import { useTalkKeys } from '../voice/talkKeys';
 import { readKey, readMicrophone } from '../voice/useVoice';
@@ -16,12 +17,12 @@ import type { CallMicrophone, PrivateCallMediaHandle } from './api';
 
 // How a browser call starts: the saved microphone, and live unless the
 // person's saved mode is push-to-talk (nothing is sent until the key is held).
-export function browserCallStart(): { readonly microphone: string | null; readonly transmit: boolean } {
-  return { microphone: readMicrophone()?.id ?? null, transmit: readVoiceMode() !== 'ptt' };
+export function browserCallStart(): { readonly microphone: Microphone | null; readonly transmit: boolean } {
+  return { microphone: readMicrophone(), transmit: readVoiceMode() !== 'ptt' };
 }
 
 // What the controls show before a handle: nothing is drawn then.
-const noMicrophone: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: false };
+const noMicrophone: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: false, problem: null, note: null };
 const noSubscribe = () => () => undefined;
 const readNoMicrophone = () => noMicrophone;
 
@@ -49,14 +50,36 @@ export function BrowserCallControls({ handle }: { readonly call: string; readonl
       document.removeEventListener('visibilitychange', hidden);
     };
   }, [release]);
+  const mute = useRef<HTMLButtonElement>(null);
   if (handle === undefined) return null;
   const silent = mic.muted || mic.mutedOnHide;
+  // The button goes once it has worked: the focus it had goes to Mute, unless
+  // the person moved it meanwhile, and is not lost to the page.
+  const openMicrophone = async (button: HTMLButtonElement) => {
+    const focused = document.activeElement === button;
+    await handle.openMicrophone(readMicrophone());
+    const now = document.activeElement;
+    if (focused && handle.microphone().problem === null && (now === button || now === null || now === document.body)) mute.current?.focus();
+  };
   return <>
-    <button type="button" aria-pressed={silent} onClick={() => { handle.setMuted(!silent); }}>{silent ? 'Unmute' : 'Mute'}</button>
+    <button ref={mute} type="button" aria-pressed={silent} onClick={() => { handle.setMuted(!silent); }}>{silent ? 'Unmute' : 'Mute'}</button>
     <button type="button" onClick={() => { writeVoiceMode(mic.pushToTalk ? 'open' : 'ptt'); handle.setPushToTalk(!mic.pushToTalk); }}>
       {mic.pushToTalk ? 'Use open mic' : 'Use push-to-talk'}
     </button>
     {mic.mutedOnHide ? <p role="status" className="hint call-mic-note">{hiddenMuteNote}</p>
       : phone ? <p className="hint call-mic-note">{keepPageOpenNote}</p> : null}
+    {mic.problem === null ? mic.note === null ? null : <p className="hint call-mic-note">{mic.note}</p> : <>
+      <p className="call-mic-note">{mic.problem}</p>
+      <button type="button" onClick={(event) => { void openMicrophone(event.currentTarget); }}>Use a microphone</button>
+    </>}
   </>;
+}
+
+// What the app says of calls to a screen reader: text, or, with none, what a
+// joined call has to say. A call's controls can be drawn twice at once, so
+// their own words are plain text and are spoken from here, which the app draws
+// once (PrivateCallBanner) and keeps mounted.
+export function CallSpeech({ text, handle }: { readonly text: string; readonly handle?: PrivateCallMediaHandle }) {
+  const mic = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.microphone ?? readNoMicrophone);
+  return <p className="vh" role="status">{text === '' ? mic.problem ?? mic.note ?? '' : text}</p>;
 }

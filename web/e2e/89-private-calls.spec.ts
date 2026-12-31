@@ -124,14 +124,18 @@ test.describe('private calls over real LiveKit', () => {
 
   // Records what capture the page asks for, before its own scripts run.
   const recordCapture = () => {
-    const w = window as unknown as { __capture?: string[] };
+    const w = window as unknown as { __capture?: string[]; __microphones?: MediaStreamTrack[] };
     w.__capture = [];
+    const microphones: MediaStreamTrack[] = w.__microphones = [];
     const devices = navigator.mediaDevices as MediaDevices | undefined;
     if (devices === undefined) return;
     const gum = devices.getUserMedia.bind(devices);
     devices.getUserMedia = (constraints) => {
       w.__capture?.push(`getUserMedia ${JSON.stringify(constraints)}`);
-      return gum(constraints);
+      return gum(constraints).then((stream) => {
+        microphones.push(...stream.getAudioTracks());
+        return stream;
+      });
     };
     const gdm = (devices as { getDisplayMedia?: MediaDevices['getDisplayMedia'] }).getDisplayMedia?.bind(devices);
     if (gdm !== undefined) {
@@ -142,6 +146,15 @@ test.describe('private calls over real LiveKit', () => {
     }
   };
   const captured = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as { __capture?: string[] }).__capture ?? []);
+
+  // loseMicrophone ends the page's latest capture as a browser does when its
+  // device goes: the track is over, and says so.
+  const loseMicrophone = (page: Page): Promise<void> => page.evaluate(() => {
+    const track = (window as unknown as { __microphones?: MediaStreamTrack[] }).__microphones?.at(-1);
+    if (track === undefined) throw new Error('nothing was captured');
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+  });
 
   // Keeps every element given a stream to play, before the page's own scripts
   // run: a call's are never put in the document.
@@ -658,6 +671,48 @@ test.describe('private calls over real LiveKit', () => {
       }));
       await expect.poll(() => loudness(b.page), { message: 'both are in the channel again', timeout: 15_000 }).toBeGreaterThan(audible);
       expect(await loudness(a.page)).toBe(0);
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  // Issue #3822: the page says so, captures nothing by itself, and the call
+  // goes on with a microphone the person asks for, keeping their mute.
+  test('a microphone that goes away in a call is said, and comes back only when asked for (#3822)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const [alice, bob] = await people('mic', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice);
+    const b = await device(browser, bob);
+    try {
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      const heard = (loud: boolean, message: string) => {
+        const level = expect.poll(() => loudness(b.page), { message, timeout: 10_000 });
+        return loud ? level.toBeGreaterThan(audible) : level.toBeLessThan(0.001);
+      };
+      await heard(true, 'heard before');
+      const lost = ctl(a.page).getByText("Your microphone was disconnected. The other person can't hear you.");
+      await expect(lost).toHaveCount(0);
+      await loseMicrophone(a.page);
+      await expect(lost).toBeVisible({ timeout: 2_000 });
+      await heard(false, 'nothing is heard without one');
+      expect(await captured(a.page), 'none is captured by itself').toHaveLength(1);
+      await button(a.page, 'Use a microphone').press('Enter');
+      await expect(lost).toHaveCount(0);
+      await expect(button(a.page, 'Mute'), 'the keyboard focus is kept').toBeFocused();
+      await heard(true, 'heard on the new one');
+
+      // Muted when it goes: still muted on the next one.
+      await button(a.page, 'Mute').click();
+      await heard(false, 'muted');
+      await loseMicrophone(a.page);
+      await button(a.page, 'Use a microphone').click();
+      await expect(lost).toHaveCount(0);
+      expect(await captured(a.page)).toHaveLength(3);
+      expect(await loudness(b.page), 'the new one is muted').toBeLessThan(0.001);
+      await button(a.page, 'Unmute').click();
+      await heard(true, 'heard after Unmute');
     } finally {
       await Promise.all([a.close(), b.close()]);
     }
