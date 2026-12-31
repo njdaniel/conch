@@ -110,7 +110,7 @@ function isShareAudio(value: unknown, version: unknown): boolean {
     (absent(a['problem']) || isVocab(voiceControlShareAudioProblem, a['problem'])) &&
     isCount(a['sources']) &&
     a['sources'] <= 1024 &&
-    (!selected || (version === 5 && a['state'] === 'on' && isShareAudioSelection({ selection: a['selection'], ...(absent(a['app']) ? {} : { app: a['app'] }), apps: a['apps'] }, a['sources'])))
+    (!selected || ((version === 5 || version === 6) && a['state'] === 'on' && isShareAudioSelection({ selection: a['selection'], ...(absent(a['app']) ? {} : { app: a['app'] }), apps: a['apps'] }, a['sources'])))
   );
 }
 
@@ -130,10 +130,10 @@ function isHelper(value: unknown): boolean {
   const sid = h['participantSid'];
   return (
     only(h, keys) &&
-    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5) &&
+    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5 || h['version'] === 6) &&
     (h['version'] >= 3 ? isShareAudio(h['shareAudio'], h['version']) : absent(h['shareAudio'])) &&
     isVocab(voiceControlPhase, h['phase']) &&
-    (sid === undefined || (h['version'] === 5 && h['phase'] === 'connected' && typeof sid === 'string' && sid.length > 0)) &&
+    (sid === undefined || ((h['version'] === 5 || h['version'] === 6) && h['phase'] === 'connected' && typeof sid === 'string' && sid.length > 0)) &&
     (absent(h['reason']) || isVocab(voiceControlReason, h['reason'])) &&
     (absent(h['retryInMs']) || isCount(h['retryInMs'])) &&
     isVocab(voiceControlCapture, h['capture']) &&
@@ -149,12 +149,22 @@ function isHelper(value: unknown): boolean {
   );
 }
 
+function isKeyBindings(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = value as Record<string, unknown>;
+  const pending: unknown = keys['pending'];
+  return only(keys, ['pending']) &&
+    Array.isArray(pending) && pending.length <= 2 &&
+    Array.from<unknown>(pending).every((key) => key === 'talk' || key === 'mute') &&
+    new Set<unknown>(pending).size === pending.length;
+}
+
 // Check the voice view before sanitizing its optional stream list.
 function isNativeVoiceView(value: unknown): value is NativeVoiceView {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   return (
-    only(v, ['status', 'generation', 'channel', 'call', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound']) &&
+    only(v, ['status', 'generation', 'channel', 'call', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound', 'keyBindings']) &&
     STATUSES.has(v['status']) &&
     isCount(v['generation']) &&
     (v['channel'] === null || (typeof v['channel'] === 'string' && v['channel'].length <= 1024)) &&
@@ -164,6 +174,7 @@ function isNativeVoiceView(value: unknown): value is NativeVoiceView {
     (absent(v['detail']) || (typeof v['detail'] === 'string' && v['detail'].length <= 201 && /^[\x20-\x7e…]*$/.test(v['detail']))) &&
     typeof v['retryable'] === 'boolean' &&
     (absent(v['helper']) || isHelper(v['helper'])) &&
+    (absent(v['keyBindings']) || (v['status'] === 'running' && typeof v['channel'] === 'string' && absent(v['call']) && isKeyBindings(v['keyBindings']))) &&
     (absent(v['mutedByLock']) || v['mutedByLock'] === true) &&
     (absent(v['shareSound']) || isShareSound(v['shareSound']))
   );
@@ -537,10 +548,12 @@ export function createBridge(
     privateCall: call('privateCall'),
     voiceLeave: call('voiceLeave'),
     voiceRetry: call('voiceRetry'),
+    voiceRejoin: call('voiceRejoin'),
     voiceSetMute: call('voiceSetMute'),
     voiceSetDeafen: call('voiceSetDeafen'),
     voiceSetDevices: call('voiceSetDevices'),
     voiceSetTalkMode: call('voiceSetTalkMode'),
+    voiceSetVolumes: call('voiceSetVolumes'),
     voiceDevices: call('voiceDevices'),
     voiceSaveDevice: call('voiceSaveDevice'),
     voiceKeyDevices: call('voiceKeyDevices'),

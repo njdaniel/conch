@@ -76,6 +76,9 @@ type adminOpts struct {
 	permissionAudit permissionAuditOpts
 	reactionYes     bool
 	moderationYes   bool
+	// agentVoiceYes gives an agent voice without asking (`manifest put
+	// --yes`, issue #3241), in admin_agent_voice.go.
+	agentVoiceYes bool
 }
 
 // principalOpts holds the flags of the principal list, hide and sign-in-link
@@ -216,9 +219,10 @@ var adminCommands = []adminCommand{
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.BoolVar(&o.moderationYes, "yes", false, "remove without asking")
 		}, run: adminMessageRemove},
-	{group: "manifest", verb: "put", args: []string{"principal-id"}, idAt: 1, flags: "[--file <path>] ",
+	{group: "manifest", verb: "put", args: []string{"principal-id"}, idAt: 1, flags: "[--file <path>] [--yes] ",
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.StringVar(&o.file, "file", "", "read the manifest from this file instead of standard input")
+			fs.BoolVar(&o.agentVoiceYes, "yes", false, "give the agent voice without asking")
 		},
 		run: adminManifestPut},
 	{group: "manifest", verb: "get", args: []string{"principal-id"}, idAt: 1, run: adminManifestGet},
@@ -532,11 +536,12 @@ var issuedRefusals = refusalLines{
 
 // adminPrincipalRevokeIssued revokes every live credential and hook the
 // principal issued to others, or stands behind through a credential they
-// made. Without --yes it changes nothing.
+// made, and closes the open sign-in links behind which they stand; the answer
+// has no count of those. Without --yes it changes nothing.
 func adminPrincipalRevokeIssued(ctx context.Context, r *adminRun) error {
 	if !r.opts.invite.yes {
 		return r.say("would revoke every live credential and hook principal %d issued to others. "+
-			"This also ends what other people made while using a credential principal %d gave them, including credentials and hooks of agents. Sign-ins of their own stay. Run again with --yes to do it\n", r.id, r.id)
+			"This also ends what other people made while using a credential principal %d gave them, including credentials and hooks of agents, and closes the sign-in links from any of these that nobody has used yet. Sign-ins of their own stay. Run again with --yes to do it\n", r.id, r.id)
 	}
 	resp, err := r.client.RevokeIssued(ctx, r.id)
 	if err != nil {
@@ -960,6 +965,10 @@ func adminManifestPut(ctx context.Context, r *adminRun) error {
 	}
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("cli: admin manifest put: invalid manifest: %w", err)
+	}
+	// Giving an agent voice is said and asked first (issue #3241).
+	if err := confirmAgentVoice(ctx, r, req, nil); err != nil {
+		return err
 	}
 	answer, err := r.client.PutManifestAnswer(ctx, r.id, req)
 	if err != nil {

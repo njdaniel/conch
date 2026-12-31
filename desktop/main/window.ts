@@ -136,3 +136,30 @@ export function createWindow(packaged: boolean, appPath: string, gate: DocumentG
   void window.loadURL(INITIAL_URL);
   return window;
 }
+
+// The longest hideWindow waits for the window to leave full screen, and how
+// long after that the window manager gets to give it its size back.
+const LEAVE_FULLSCREEN_MS = 1_000;
+const FULLSCREEN_SETTLE_MS = 200;
+
+// hideWindow hides the window for a close to the tray, out of full screen
+// first (#3661): a window hidden while full screen comes back at the size of
+// the screen. On X11 Electron says it left at once, before the window manager
+// has resized the window, and a window hidden then keeps the wrong size too
+// (measured with Electron 44.10.0 and xfwm4; 50 ms were enough there). The
+// page leaves as well, or its picture would go on filling the window.
+export async function hideWindow(window: BrowserWindow): Promise<void> {
+  if (window.isFullScreen()) {
+    await new Promise<void>((done) => {
+      const timer = setTimeout(done, LEAVE_FULLSCREEN_MS);
+      window.once('leave-full-screen', () => {
+        clearTimeout(timer);
+        setTimeout(done, FULLSCREEN_SETTLE_MS);
+      });
+      window.webContents.executeJavaScript('document.fullscreenElement === null ? undefined : document.exitFullscreen()').catch(() => undefined);
+      window.setFullScreen(false);
+    });
+    if (window.isDestroyed()) return;
+  }
+  window.hide();
+}

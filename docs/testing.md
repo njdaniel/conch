@@ -10,7 +10,7 @@ default. The suites that need a server start their own throwaway `conchd`.
 
 | Suite (CI job) | Lane | What it proves | What it does not | Local command | Artifacts |
 | --- | --- | --- | --- | --- | --- |
-| `web/e2e` in Chromium (`web-e2e`, three shards) | every pull request and push to `main`, with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
+| `web/e2e` in Chromium (`web-e2e`, three shards) | every pull request, and pushes to `main` (see below), with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
 | `web/e2e` heavy lane (`e2e-heavy.yml`) | daily on `main`, and on demand for any branch | the tests tagged `@heavy`: those over the pull request budget, and deliberate fault or blackhole tests | the same limits as the row above | `make web-e2e-heavy` | traces of failed tests, `e2e-heavy-test-results`, 7 days |
 | `voice-check` | every pull request | the voice control plane: a real `conchd`, the real `conch` CLI, three `conch-voice` clients and a real LiveKit; the core unaffected with LiveKit down | a human's ears; real audio devices; PipeWire | `go run ./e2e/voice` (Docker) | the log |
 | `desktop-voice-check` | every pull request | the Linux desktop shell's voice and screen companion against the web client and LiveKit | a real display or sound card; a second machine (#1584) | `make desktop-voice-e2e` (Docker) | the log |
@@ -25,8 +25,13 @@ default. The suites that need a server start their own throwaway `conchd`.
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs
-`dogfood-check`, which has no `changes` gate. Every suite here also runs on
-every push to `main`.
+`dogfood-check`, which has no `changes` gate.
+
+On a push to `main`, `dogfood-check` always runs. The other suites run too,
+unless the push is the merge of a pull request whose own run has just passed
+them on exactly the same files (`scripts/ci-same-tree.sh`, #3571): then they
+are skipped, and the run's summary links the run it reuses. Once a day, and
+when all jobs of a run are re-run, everything here runs on `main`.
 
 Two limits hold for every row. Principals in these suites are separate
 principals or sessions of one principal as each suite says, but all run on one
@@ -310,7 +315,7 @@ browser test of their own. The browser voice specs use plain members.
 | `Ig` | `e2e/isolation`: `guestrows.go` | refusal rows for a guest: invites, channel creation, voice, camera, screen share, the permissions document, credentials (seeded visits) |
 | `Idm` | `e2e/isolation`: `dmrows.go`, `personrows.go`, `agents.go` and `revoke.go` (#2035) | third-party members and an operator with `manage_channels` see their own inbox and person snapshot, and get the missing-conversation response for the other pair. An outsider's open person stream stays clear of the pair's DM while the recipient gets it. Opening a DM to a hidden principal gets the same 404 as an unknown ID. Agents and act-as credentials are refused, and agent denial details name no counterparty. Revoked or disabled credentials lose the DM routes, the person stream and its unspent ticket |
 | `Co` | `e2e/community`: `scenario.go` steps 1 to 6 | owner's link, redemption, public channel, voice off removes within the bound, closed link, no guest |
-| `Vo` | `e2e/voice`: `kicked.go`, `banned.go`, `camera.go` | an operator removes from voice and bans; camera claims and stops; a member's claim with the cell off is 403 |
+| `Vo` | `e2e/voice`: `kicked.go`, `servermute.go`, `banned.go`, `camera.go` | an operator removes from voice, mutes for everyone (a listener hears it stop, and the camera goes on) and bans; camera claims and stops; a member's claim with the cell off is 403 |
 | `Do` | `e2e/dogfood`: `main.go` | an agent over MCP is refused `post_message` with no manifest, then posts once provisioned |
 
 ### Local DM release coverage (alpha.24)
@@ -502,9 +507,12 @@ check what LiveKit itself reports, not only what the pages show (#1608).
 |---|---|---|
 | `63-multi-user-smoke` | `@smoke`, pull request | three principals send one message each to #general and every page shows each once; three join voice, see each other, and LiveKit's own participant list holds exactly them until they leave |
 | `64-five-people` | `@heavy` | five principals join voice and chat; LiveKit lists five, then three, then none |
+| `96-mute-for-me` | pull request | bob mutes alice for himself: the element playing alice's tone on bob's page is silent from the moment it first plays, while carol's plays and carol hears alice; the same after a reload, in another browser and when alice returns; unmute brings back the earlier volume. The words and the layout on the tile and in Voice options, on a phone and at 200 % text. Does not prove: what a speaker puts out, or iPhone Safari |
+| `102-mute-for-everyone` | pull request | a manager outside the call mutes alice from the channel list as she speaks with her camera on: her tone ends at bob and carol, both see the mark on her name and tile, her camera's frames go on, and her page says the line and never that it sends; the lift from the member list, a key held through both that sends nothing, and a fresh press that is heard with no new join; the same from inside the call, and a lift after alice left (#3609). Does not prove: a real microphone, the desktop app's helper, another browser |
 | `65-who-hears-whom` | pull request, `@cross` | three separate principals in one room, where only the talker is heard, by per-track tone analysis (each person on their own tone), through push to talk, the open microphone with mute, and deafen; nobody hears themselves. Does not prove: real microphones, echo cancellation, speakers, other machines or the desktop helper |
 | `66-share-permission-and-pixels` | `@smoke`, pull request | `share_screen` off before a share (refused, 403 `voice_not_allowed`) and during one (ended, `access_lost`), checked in the audit and in LiveKit's own track list; a viewer's picture is not flat and animates; a stopped share started again is a new LiveKit publication. Does not prove: real displays, GPUs, Wayland, Firefox or Safari capture, other machines |
 | `67-voice-recovery` | pull request, except one `@heavy` test | voice recovery on one machine: one person's LiveKit signal socket dropped (`routeWebSocket` on `/rtc`) while two others stay, a page offline for 5 s or more (`setOffline`), LiveKit frozen for 8 s (`docker pause`, the `@heavy` test), a page that vanishes without leaving, and a person who leaves and joins again; each checks LiveKit's own list for no ghost and no duplicate. Does not prove: any per-participant media cut (none exists with a same-machine host-network LiveKit; `setOffline` leaves WebRTC UDP alone in Chromium), real network loss, NAT rebinding, Wi-Fi roaming, a mobile background kill, or a TURN path; those are by hand on a real network |
+| `75-microphone-permission` | pull request | two people, one speaking with a camera on, while the operator mutes her for everyone and lifts it (#3565, #3607): without the microphone her tone ends at the other page, her camera's frames go on, her page says a moderator muted her and holds no capture of the microphone; given back, a key held throughout sends nothing and a fresh press is heard with no new join; a change that only concerns a share does not break into her speech. Does not prove: a real microphone, the browser's own indicator, another browser |
 
 Helpers for multi-user specs (use these; a spec that needs a second copy of
 one of them should change the helper). All are in `web/e2e/`:
@@ -532,6 +540,11 @@ one of them should change the helper). All are in `web/e2e/`:
   socket's frames live to a trace file and `context.close()` zips that file
   while it is still growing (found in #1660, seen under load). A page closed
   first has closed its sockets, and its `pagehide` ends its voice session.
+  `closeAll` waits until each page is gone. `page.close({ runBeforeUnload: true })`
+  on its own does not: it returns with the page still open, which is how `leave`
+  still met this race (#3072). `101-close-all` pins the order. A spec that calls
+  `page.close({ runBeforeUnload: true })` itself still closes its context with
+  `closeAll` or `leave`.
 - `voice-world.ts` (the `vw` of a voice world):
   - `vw.members(n)`: n more principals, each in the channel.
   - `vw.participants()`: LiveKit's own list of who is connected, as identities

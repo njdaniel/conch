@@ -369,6 +369,9 @@ func (s *Server) permissionsWritten(ctx context.Context, changes []store.Permiss
 	// and role cells its channel grants (issue #3150). Every sponsored
 	// agent's subscriptions are checked again, before the answer.
 	s.ceilingMoved(ctx, 0)
+	// And its voice, or that of whoever stands behind its credential: an
+	// agent that lost it leaves its room, which is rotated (issue #3243).
+	s.agentVoiceMoved(ctx)
 	if turnedOff(changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
 		issued, err := s.store.IssuedToOthers(ctx, s.now())
 		if err != nil {
@@ -543,7 +546,7 @@ func (s *Server) endShareIfWithheld(ctx context.Context, principalID int64) {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	holds, err := s.store.Permitted(ctx, principalID, schema.PermShareScreen)
+	holds, err := s.mediaHeldBy(ctx, principalID, schema.PermShareScreen)
 	if err != nil {
 		slog.ErrorContext(ctx, "permissions: read share_screen failed; ending the share", "principal", principalID, "error", err)
 	} else if holds {
@@ -563,7 +566,7 @@ func (s *Server) endWithheldShares(ctx context.Context) {
 	}
 	ctx = context.WithoutCancel(ctx)
 	for _, pid := range s.voice.sharingPrincipals() {
-		holds, err := s.store.Permitted(ctx, pid, schema.PermShareScreen)
+		holds, err := s.mediaHeldBy(ctx, pid, schema.PermShareScreen)
 		if err != nil {
 			// Fail closed: a share whose right cannot be read is ended.
 			slog.ErrorContext(ctx, "permissions: read share_screen failed; ending the share", "principal", pid, "error", err)
@@ -590,7 +593,7 @@ func (s *Server) endCameraIfWithheld(ctx context.Context, principalID int64) {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	holds, err := s.store.Permitted(ctx, principalID, schema.PermUseCamera)
+	holds, err := s.mediaHeldBy(ctx, principalID, schema.PermUseCamera)
 	if err != nil {
 		slog.ErrorContext(ctx, "permissions: read use_camera failed; ending the camera", "principal", principalID, "error", err)
 	} else if holds {
@@ -610,7 +613,7 @@ func (s *Server) endWithheldCameras(ctx context.Context) {
 	}
 	ctx = context.WithoutCancel(ctx)
 	for _, pid := range s.voice.cameraPrincipals() {
-		holds, err := s.store.Permitted(ctx, pid, schema.PermUseCamera)
+		holds, err := s.mediaHeldBy(ctx, pid, schema.PermUseCamera)
 		if err != nil {
 			slog.ErrorContext(ctx, "permissions: read use_camera failed; ending the camera", "principal", pid, "error", err)
 		} else if holds {

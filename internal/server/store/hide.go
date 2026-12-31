@@ -80,7 +80,8 @@ type HideResult struct {
 //     sessions ended, its invites closed, each audited), unless it already
 //     is. The last operator able to sign in is refused with ErrLastOperator.
 //  2. It is removed from every channel, and so from every net, each removal
-//     audited as member_removed and net_member_removed.
+//     audited as member_removed and net_member_removed, and its voice mutes
+//     end, each audited as voice_server_unmuted.
 //  3. Every webhook that posts as it is revoked, audited as hook_revoked.
 //  4. hidden_at is set.
 //  5. Its name becomes "hidden-<id>" (with "-2", "-3"... after it should that
@@ -142,6 +143,11 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 			return err
 		}
 		if err := removeAllMembershipsTx(ctx, tx, actor, id, now); err != nil {
+			return err
+		}
+		// The account is gone: should it ever be enabled again, it starts
+		// without the voice mutes it had (issue #3607).
+		if _, err := endVoiceMutesTx(ctx, tx, actor, 0, id, now); err != nil {
 			return err
 		}
 		if _, err := revokePrincipalHooksTx(ctx, tx, actor, id, "principal hidden", now); err != nil {

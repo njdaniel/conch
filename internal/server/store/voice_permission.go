@@ -11,20 +11,21 @@ import (
 )
 
 // AuditVoicePermissionChanged is the audit action of a change to a person's
-// voice switch (ADR-013 decision 4, issue #984): subject principal:<id>,
-// detail voice_allowed=<bool>.
+// or an agent's voice switch (ADR-013 decision 4, issue #984; agents: ADR-014
+// A4, issue #3241): subject principal:<id>, detail voice_allowed=<bool>.
 const AuditVoicePermissionChanged = "voice_permission_changed"
 
-// ErrNotAPerson is returned by SetVoiceAllowed for an agent target: an agent
-// never holds voice.
+// ErrNotAPerson is returned for an agent target by a switch that only people
+// have (SetDMAllowed). An agent has a voice switch (SetVoiceAllowed).
 var ErrNotAPerson = errors.New("store: not a person")
 
-// SetVoiceAllowed switches a person's voice on or off, the brake under the
-// role's use_voice cell (ADR-014 design §5). It audits voice_permission_changed
+// SetVoiceAllowed switches a person's or an agent's voice on or off, the
+// brake under the role's use_voice cell (ADR-014 design §5; an agent's is the
+// member cell, ADR-014 A4). It audits voice_permission_changed
 // in the same transaction and does nothing, and writes nothing, when the value
 // already stands. callerID is the writer whose manage_members is rechecked in
 // the transaction (ErrPermissionDenied); 0 means no caller (authentication off). A hidden or unknown id is ErrPrincipalNotFound (one answer,
-// so the route does not tell them apart), an agent is ErrNotAPerson, and
+// so the route does not tell them apart).
 // A caller who is not an owner gets ErrOwnerProtected for an owner target
 // (ADR-010); whether the caller is an owner is read here, under the write
 // lock, from callerID, never from the request's snapshot of them. Losing voice
@@ -85,7 +86,7 @@ func setVoiceAllowedTx(ctx context.Context, tx execer, actor string, callerID, p
 		}
 		if !held {
 			return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermManageMembers,
-				Reason: "switching a person's voice needs manage_members"}
+				Reason: "switching a person's or an agent's voice needs manage_members"}
 		}
 		var role string
 		var owner bool
@@ -95,11 +96,10 @@ func setVoiceAllowedTx(ctx context.Context, tx execer, actor string, callerID, p
 		forbidOwner = Role(role) != RoleOperator || !owner
 	}
 	var (
-		kind   string
 		cur    bool
 		hidden sql.NullInt64
 	)
-	switch err := tx.QueryRowContext(ctx, "SELECT kind, voice_allowed, hidden_at FROM principals WHERE id = ?", principalID).Scan(&kind, &cur, &hidden); {
+	switch err := tx.QueryRowContext(ctx, "SELECT voice_allowed, hidden_at FROM principals WHERE id = ?", principalID).Scan(&cur, &hidden); {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrPrincipalNotFound
 	case err != nil:
@@ -110,9 +110,6 @@ func setVoiceAllowedTx(ctx context.Context, tx execer, actor string, callerID, p
 	}
 	if err := ownerProtectedTx(ctx, tx, principalID, forbidOwner); err != nil {
 		return err
-	}
-	if PrincipalKind(kind) != PrincipalHuman {
-		return ErrNotAPerson
 	}
 	if cur == allowed {
 		return nil

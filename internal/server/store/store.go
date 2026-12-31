@@ -1670,6 +1670,24 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// and nothing is backfilled. The statements are in
 	// temporary_room_lifecycle.go.
 	{name: "temporary_room_lifecycle", stmts: temporaryRoomLifecycleMigration},
+	// 96: channel_voice_mutes (issue #3607, docs/design/moderation.md §12.6,
+	// signed off 2026-12-29): whose microphone a moderator muted for everyone
+	// in a channel, on the pattern of channel_bans (migration 45): keyed by
+	// id, no name stored, created_by NULL for a write with authentication
+	// off. Unlike a removed message's row it may be deleted: a mute is
+	// lifted. Nothing is backfilled and no existing row changes.
+	{
+		name: "channel_voice_mutes",
+		stmts: []string{
+			`CREATE TABLE channel_voice_mutes (
+	channel_id   INTEGER NOT NULL REFERENCES channels (id),
+	principal_id INTEGER NOT NULL REFERENCES principals (id),
+	created_by   INTEGER REFERENCES principals (id),
+	created_at   INTEGER NOT NULL,
+	PRIMARY KEY (channel_id, principal_id)
+)`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1719,6 +1737,10 @@ type Store struct {
 	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
 	// before they acquire a database connection.
 	avatarAttemptSlot chan struct{}
+	// writeTurn is the line this store's writers stand in, and writeTurnWait
+	// the longest any of them waits (write_queue.go).
+	writeTurn     chan struct{}
+	writeTurnWait time.Duration
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1886,7 +1908,7 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	// caches during quiet periods.
 	db.SetConnMaxIdleTime(time.Minute)
 
-	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1), writeTurn: newWriteTurn(), writeTurnWait: writeTurnWait}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1924,7 +1946,7 @@ func securePermissions(path string) error {
 	// Only world-writable is flagged. Group-writable is the normal result of
 	// a umask of 002 where each user has a private group, and warning about
 	// it on every start would teach operators to ignore the line.
-	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 {
+	if info, err := os.Stat(filepath.Dir(path)); err == nil && info.Mode().Perm()&0o002 != 0 { // #nosec G703 -- operator-configured data directory
 		slog.Warn("store: the data directory is writable by other users, who could replace the database; restrict it to its owner",
 			"dir", filepath.Dir(path), "mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	}
@@ -1952,7 +1974,7 @@ func securePermissions(path string) error {
 // other permission bit set, makes it 0600. It reports the previous mode and
 // whether it changed anything. A missing file is not an error.
 func restrictToOwner(p string, flags int) (was os.FileMode, changed bool, err error) {
-	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304 -- operator-configured data directory
+	f, err := os.OpenFile(p, flags, 0o600) // #nosec G304,G703 -- operator-configured data directory
 	if os.IsNotExist(err) {
 		return 0, false, nil
 	}

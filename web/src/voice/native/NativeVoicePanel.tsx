@@ -10,7 +10,12 @@
 // the helper's: NativeShare draws the control, the indicator, the notes and
 // the others' streams and leaves voice alone. Room presence marks live
 // sharers in the roster and on the stream tiles (#2555).
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+//
+// How loud each other person is played, and Mute for me, are the browser's own
+// settings and controls (issue #3576), given to the helper (useHelperVolumes).
+// They are offered only while a helper that can do it runs (version 6); an
+// older one plays everyone as they send, and nothing here says otherwise.
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
 import { RosterInList, useReportVoicePhase, VoiceStrip } from '../../phone';
@@ -22,15 +27,20 @@ import type { VoicePresence } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
 import { useChannelJoin } from '../channelJoin';
 import type { Phase } from '../connection';
-import { occupants, sharers } from '../presence';
+import { useLiftsOwnMute, useMayModerateIn } from '../../Moderation';
+import { occupants, serverMutedIn, serverMutes, sharers } from '../presence';
+import { useReadMutes, useRoomMutes, useServerMute } from '../serverMute';
 import { nameOf, occupantState, Options, Roster, useOptionsDisclosure, VoiceIconLabel } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
 import { voiceSilence, type Silence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
+import { VolumeList } from '../PersonVolume';
+import type { VolumesKept } from '../volumes';
+import { useHelperVolumes } from './useHelperVolumes';
 import { usePresence } from './usePresence';
 import { usePresenceState } from '../usePresenceState';
-import { useNativeVoice } from './useNativeVoice';
-import { lockMutedNote, talkKeyProblem, updatePendingWords } from './words';
+import { useNativeVoice, useServerWords } from './useNativeVoice';
+import { lockMutedNote, rejoinKeyWords, talkKeyProblem, updatePendingWords } from './words';
 import { VoiceOptions } from './VoiceOptions';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
 import type { Companion } from './useCompanion';
@@ -114,6 +124,7 @@ export function NativeVoicePanel({
   voiceAllowed,
   reachable = true,
   channels,
+  volumesKept = 'server',
   onUnauthorized,
   onOpen,
   onBound,
@@ -132,6 +143,8 @@ export function NativeVoicePanel({
   readonly voiceAllowed: boolean;
   readonly reachable?: boolean;
   readonly channels: readonly ChannelV0[];
+  // Where the viewer's volumes and mutes are kept (volumes.ts).
+  readonly volumesKept?: VolumesKept;
   readonly onUnauthorized: () => void;
   readonly onOpen: (name: string) => void;
   // The talk key's name once the setup saved it.
@@ -146,7 +159,8 @@ export function NativeVoicePanel({
   // A config save is for the next helper. Persist its readable label
   // through onBound, while this generation continues to show its old key.
   const [previousBinding, setPreviousBinding] = useState<{ readonly generation: number; readonly label: string | undefined } | null>(null);
-  const { view, words, actions } = useNativeVoice(source, previousBinding === null ? binding : previousBinding.label);
+  const shownBinding = previousBinding === null ? binding : previousBinding.label;
+  const { view, words: helperWords, actions } = useNativeVoice(source, shownBinding);
   useEffect(() => {
     if (previousBinding !== null && previousBinding.generation !== view.generation) setPreviousBinding(null);
   }, [previousBinding, view.generation]);
@@ -187,6 +201,12 @@ export function NativeVoicePanel({
 
   const helper = view.helper;
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
+  // The viewer's volumes, and whether the helper that runs plays people at them.
+  const heard = useHelperVolumes(source, signedIn && voiceAllowed ? viewer : null, volumesKept);
+  const setsVolumes = helper !== undefined && view.status === 'running' && helper.version >= 6;
+  const volumes = setsVolumes ? heard.volumes : noVolumes;
+  const onVolume = setsVolumes ? heard.setVolume : null;
+  const onMute = setsVolumes ? heard.setMuted : null;
   // The person's last mute and deafen, as the helper confirmed them: what the
   // next Join asks for.
   const last = useRef({ muted: false, deafened: false });
@@ -195,10 +215,24 @@ export function NativeVoicePanel({
   // Remember the roster join time for the duplicate-device hint (#558).
   // Presence can take a pass to drop this app's connection after a leave.
   const own = useRef<{ readonly channel: string; readonly joinedAt: string } | null>(null);
-  const room = occupants(presence);
+  const reported = occupants(presence);
   const streams = sharers(presence);
   const liveStreams = new Set(streams.map((s) => s.principal));
-  const mine = room.find((o) => o.principal === viewer);
+  const mine = reported.find((o) => o.principal === viewer);
+  // A moderator's mute of the viewer (issue #3609). Presence says it is one, and
+  // the helper that the microphone has no permission, so the line and the talk
+  // key say what they say in the browser.
+  const joinedId = channels.find((c) => c.name === joined)?.id;
+  const serverMute = useServerMute({
+    room: joined,
+    muted: joinedId === undefined || presence?.channel_id === joinedId ? serverMutedIn(presence, viewer) : null,
+    closed: live ? helper.blocked.includes('no_publish_grant') : null,
+    talking: live && helper.transmitting,
+  });
+  const serverMuted = serverMute.says === 'muted';
+  const words = useServerWords(helperWords, view, shownBinding, serverMute.says);
+  // Their own chip says what the line says, not presence a moment behind it.
+  const room = serverMute.says === null ? reported : reported.map((o) => (o.principal === viewer ? { ...o, serverMuted } : o));
   if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, joinedAt: mine.joinedAt };
 
   // Presence has no participant SID. If the first entry arrives after Leave,
@@ -234,6 +268,7 @@ export function NativeVoicePanel({
 
   // A command waits for its answer: shown as "muting…" until then.
   const [pending, setPending] = useState<'mute' | 'deafen' | null>(null);
+  const [rejoining, setRejoining] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const openVoiceView = useContext(VoiceStrip);
   const outsideVoiceView = openVoiceView !== null;
@@ -271,10 +306,27 @@ export function NativeVoicePanel({
     if (!out.ok) setNote(out.error === undefined ? errorWords.lost : errorWords[out.error]);
   };
 
+  const rejoin = actions?.rejoin;
+  const pendingKeys = view.keyBindings?.pending ?? [];
+  const rejoinNote = session && rejoin !== undefined ? rejoinKeyWords(pendingKeys) : null;
+  const rejoinVoice = async () => {
+    if (rejoin === undefined || rejoining) return;
+    setOptions(false);
+    setRejoining(true);
+    try {
+      await outcome(() => rejoin(view.generation));
+    } finally {
+      setRejoining(false);
+      if (focusMayMove(null)) optionButton.ref.current?.focus();
+    }
+  };
+
   const viewed = channels.find((c) => c.name === channel);
   const archived = isArchived(viewed);
   const canStart = signedIn && voiceAllowed && reachable && !session && !archived && view.status !== 'unavailable' && view.status !== 'stopping';
   const joining = useRef(false);
+  // Join waits for the saved volumes, so that nobody muted is heard first.
+  const [waiting, setWaiting] = useState(false);
   const join = (current: VoicePresence) => {
     if (!canStart || actions === undefined || channel === null || joining.current) return;
     if (!current.available || !current.configured || (viewed !== undefined && current.channel_id !== viewed.id)) return;
@@ -285,8 +337,11 @@ export function NativeVoicePanel({
     setWarned(null);
     joining.current = true;
     localJoin.current = { channel, viewer, requestedAt: Date.now(), connectedAt: null };
-    void outcome(() => actions.join({ channel, muted: last.current.muted, deafened: last.current.deafened })).finally(() => {
+    const start = () => outcome(() => actions.join({ channel, muted: last.current.muted, deafened: last.current.deafened }));
+    setWaiting(heard.ready !== null);
+    void (heard.ready === null ? start() : heard.ready().then(start)).finally(() => {
       joining.current = false;
+      setWaiting(false);
     });
   };
   useChannelJoin(viewed, canStart && actions !== undefined, snapshot, join);
@@ -298,7 +353,7 @@ export function NativeVoicePanel({
   const unavailable = view.status === 'unavailable';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
-  const transmitting = live && helper.transmitting && !muted && !deafened;
+  const transmitting = live && helper.transmitting && !muted && !deafened && !serverMuted;
   // The helper confirms the local microphone state before presence catches
   // up. Other people's transmission comes from room presence.
   const roster = cutOff ? [] : room.map((o) => session && o.principal === viewer ? { ...o, transmitting } : o).sort((a, b) => a.principal - b.principal);
@@ -314,33 +369,42 @@ export function NativeVoicePanel({
   // (issue #3365): sending, mute or deafen, someone else's camera, and the
   // viewer's place on another device. Where the list is beside the strip
   // (RosterInList), the strip has no roster and those rows are who is in
-  // voice. This app plays no one at another volume and moderates nothing
-  // from the strip, so the rows offer no menu. The room is published again
-  // only when what it says changes.
+  // voice. A row's menu holds the person's volume and Mute for me where the
+  // helper can play them so, and for a moderator Mute for everyone and Remove
+  // from voice, as in the browser (issue #3609). The room
+  // is published again only when what it says changes.
   const inList = useContext(RosterInList);
   const listChannel = presence !== null && presence.available ? presence.channel_id : null;
-  const listed = roster.map((o) => ({ principal: o.principal, camera: o.camera && o.principal !== viewer, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
-  const listKey = `${String(listChannel)}|${String(duplicate)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}${o.camera ? ':camera' : ''}`).join(',')}`;
+  const listed = roster.map((o) => ({ principal: o.principal, serverMuted: o.serverMuted === true, camera: o.camera && o.principal !== viewer, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
+  const mayModerate = useMayModerateIn(shown, channel, channels);
+  const liftsOwn = useLiftsOwnMute();
+  const listShown = presence !== null && channels.find((c) => c.id === presence.channel_id)?.name === shown;
+  useReadMutes(shown, mayModerate);
+  useRoomMutes(listShown ? shown : null, useMemo(() => serverMutes(presence), [presence]));
+  const moderate = mayModerate && listShown ? shown : null;
+  const listKey = `${String(listChannel)}|${String(duplicate)}|${moderate ?? ''}|${String(liftsOwn)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}${o.serverMuted ? ':moderated' : ''}${o.camera ? ':camera' : ''}`).join(',')}`;
   const buildRoom = (): SidebarRoom | null => {
     if (listChannel === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
     const silences = new Map<number, Silence>();
     const cameras = new Set<number>();
+    const moderated = new Set<number>();
     for (const o of listed) {
+      if (o.serverMuted) moderated.add(o.principal);
       if (o.silence !== undefined) silences.set(o.principal, o.silence);
       else if (o.mark !== undefined) marks.set(o.principal, o.mark);
       if (o.camera) cameras.add(o.principal);
     }
-    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes: noVolumes, onVolume: null, moderate: null };
+    return { channel: listChannel, viewer, marks, silences, serverMuted: moderated, cameras, elsewhere: duplicate, volumes, onVolume, onMute, moderate, liftsOwn };
   };
-  const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, room: buildRoom() }));
-  if (held.key !== `${String(viewer)}/${listKey}`) setHeld({ key: `${String(viewer)}/${listKey}`, room: buildRoom() });
+  const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, volumes, setsVolumes, room: buildRoom() }));
+  if (held.key !== `${String(viewer)}/${listKey}` || held.volumes !== volumes || held.setsVolumes !== setsVolumes) setHeld({ key: `${String(viewer)}/${listKey}`, volumes, setsVolumes, room: buildRoom() });
   const listRoom = held.room;
   useSidebarRoom(listRoom);
   // Push-to-talk that cannot work is never silent (issue #2632): from the
   // helper's report, on join and whenever it changes, whatever else the
   // status line says (muted, connecting).
-  const talkProblem = session ? talkKeyProblem(helper) : null;
+  const talkProblem = session && !(rejoinNote !== null && pendingKeys.includes('talk')) ? talkKeyProblem(helper) : null;
   const offerTalkKey = view.status !== 'unavailable' && source.keyDevices !== undefined && setup === null;
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
   const where =
@@ -409,7 +473,10 @@ export function NativeVoicePanel({
   return (
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
-        {roster.length === 0 || inList ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
+        {/* In voice, the roster holds the viewer's place until presence lists them,
+            as the browser's does, so the controls under it do not move (#2846).
+            A moderator's menu of a person is the Voice view's, as there. */}
+        {inList ? null : <Roster channel={shown ?? undefined} mayModerate={mayModerate && !outsideVoiceView} reserve={session} roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={volumes} onVolume={onVolume ?? undefined} onMute={onMute ?? undefined} />}
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">
@@ -473,7 +540,7 @@ export function NativeVoicePanel({
               <>
                 {share}
                 {optionsButton}
-                <button type="button" className="primary" onClick={() => { if (presence !== null) join(presence); }} disabled={!canJoin || actions === undefined}>
+                <button type="button" className="primary" onClick={() => { if (presence !== null) join(presence); }} disabled={!canJoin || actions === undefined || waiting}>
                   <Glyph name="headphones" />
                   <span className="btn-text">Join voice {dest}</span>
                 </button>
@@ -489,6 +556,10 @@ export function NativeVoicePanel({
           {warning === null ? null : <span className="voice-warning-text">{warning.text}</span>}
           {warningAction === null ? null : <>{' '}<button type="button" className="more" aria-controls={warningAction.controls} onClick={() => { wantTalkKey.current = warningAction.controls === 'voice-talk-key-options'; setOptions(true); openVoiceView?.(); }}>{warningAction.label}</button></>}
         </p>
+        <div className="voice-key-changes">
+          <p role="status" className="hint">{rejoinNote}</p>
+          {rejoinNote === null ? null : <button type="button" disabled={rejoining} onClick={() => { void rejoinVoice(); }}>Rejoin</button>}
+        </div>
       </div>
       {unavailable || actions === undefined ? null : (
         <Options panel={panel} anchor={optionButton.ref} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !hideOptions}>
@@ -500,6 +571,17 @@ export function NativeVoicePanel({
             binding={binding}
             lockMuted={view.mutedByLock === true && muted}
             idle={idle}
+            volumes={onVolume === null || onMute === null ? null : (
+              <VolumeList
+                others={roster
+                  .filter(({ principal }) => principal !== viewer)
+                  .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer), sharing: liveStreams.has(principal) }))}
+                volumes={volumes}
+                note={heard.note}
+                onVolume={onVolume}
+                onMute={onMute}
+              />
+            )}
             diagnostics={joined === null ? null : (
               <VoiceDiagnostics
                 key={joined}
@@ -534,6 +616,7 @@ export function NativeVoicePanel({
         )}
         {companion === null || unavailable ? null : <ShareNotes companion={companion} joined={joined} reason={shareReason} soundRoute={soundRoute} sound={sound} />}
         {note === null ? null : <p role="status" className="hint">{note}</p>}
+        {!setsVolumes || heard.note === null ? null : <p role="status" className="hint">{heard.note}</p>}
         {!session && warned !== null && warned === channel ? <p role="status" className="hint">{duplicateWarning}</p> : null}
         {!session && !unavailable && channel !== null && presence === null && idle === null ? <p className="hint">Checking whether voice is available.</p> : null}
       </div>
@@ -554,7 +637,8 @@ export function NativeVoicePanel({
                 }
                 onBound?.(label);
               }
-              setNote(savedBindingWords(setup.binding, label, hasSession(currentView)));
+              setNote(currentView.keyBindings?.pending.includes(setup.binding) === true
+                ? null : savedBindingWords(setup.binding, label, hasSession(currentView)));
               // An earlier setup can finish after another binding was opened.
               setSetup((current) => current === setup ? null : current);
             }}

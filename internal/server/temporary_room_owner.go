@@ -46,7 +46,9 @@ type roomTenure struct {
 }
 
 // connectedLocked is who is in the voice of channelID as the last pass saw it,
-// with LiveKit's own time of each connection. known is false when that is not
+// with LiveKit's own time of each connection. Agents are left out: one never
+// owns a room, and a room with only agents in it is empty (03 §6.4), so nobody
+// stayed whom it could pass on to. known is false when who is there is not
 // known: LiveKit is not answering, or a voice room of the channel was not read
 // since it was made or since it last failed.
 func (p *voicePoller) connectedLocked(channelID int64) (in []store.RoomParticipant, known bool) {
@@ -62,6 +64,9 @@ func (p *voicePoller) connectedLocked(channelID int64) (in []store.RoomParticipa
 		}
 		known = true
 		for id, seen := range r.participants {
+			if seen.agent {
+				continue
+			}
 			in = append(in, store.RoomParticipant{PrincipalID: id, JoinedAt: seen.reportedJoin})
 		}
 	}

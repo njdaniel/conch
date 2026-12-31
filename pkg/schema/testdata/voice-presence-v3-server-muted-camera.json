@@ -1,0 +1,29 @@
+{
+  "schema": "conch.voice_presence.v3",
+  "channel_id": 7,
+  "configured": true,
+  "available": true,
+  "rooms": [
+    {
+      "participants": [
+        {
+          "principal_id": 3,
+          "can_publish": true,
+          "transmitting": false,
+          "joined_at": "2026-12-29T10:00:03.000Z",
+          "camera": true,
+          "server_muted": true
+        },
+        {
+          "principal_id": 5,
+          "can_publish": true,
+          "transmitting": false,
+          "joined_at": "2026-12-29T10:00:05.000Z",
+          "camera": true,
+          "muted": true,
+          "server_muted": true
+        }
+      ]
+    }
+  ]
+}

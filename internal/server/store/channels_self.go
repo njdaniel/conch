@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -239,7 +240,10 @@ func selfJoinTx(ctx context.Context, tx execer, ch Channel, principalID int64, c
 // An agent leaves on channels.join_public (issue #3152), and only a
 // membership it made itself: one it joined, or the channel it created
 // (ErrAgentNotOwnMembership for any other, after the uniform not-found). A
-// membership a person gave it is theirs to end.
+// membership a person gave it is theirs to end. A temporary room it is in it
+// always may leave (issue #3662), whatever its grants are and whoever put it
+// there, since it holds a place there; only an agent that may not act at all is
+// refused (agentMayLeaveTx). A room it is not in is answered as no channel is.
 func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, now time.Time) error {
 	now = now.Truncate(time.Millisecond)
 	var moved []RoomOwnerChange
@@ -249,23 +253,29 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 		if err != nil {
 			return err
 		}
-		if agent {
-			if _, err := agentMemberGrantTx(ctx, tx, principalID, schema.CapabilityChannelsJoinPublic); err != nil {
-				return err
-			}
-		}
-		ch, err := channelByIDTx(ctx, tx, channelID)
+		in, err := isChannelMemberTx(ctx, tx, channelID, principalID)
 		if err != nil {
 			return err
 		}
-		in, err := isChannelMemberTx(ctx, tx, channelID, principalID)
+		ch, err := channelByIDTx(ctx, tx, channelID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		inRoom := err == nil && in && ch.Temporary
+		// Before a channel that is not there is told, so that an agent
+		// without the grant gets one answer for it and for a room.
+		if agent {
+			if err := agentMayLeaveTx(ctx, tx, principalID, inRoom); err != nil {
+				return err
+			}
+		}
 		if err != nil {
 			return err
 		}
 		if !in {
 			return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
 		}
-		if agent {
+		if agent && !inRoom {
 			made, _, err := agentMadeMembershipTx(ctx, tx, channelID, principalID)
 			if err != nil {
 				return err
@@ -296,6 +306,25 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 	}
 	s.announceRoomOwners(moved)
 	return nil
+}
+
+// agentMayLeaveTx is whether agentID may leave a channel now. A temporary room
+// it is in (inRoom) asks no grant, only that it may act: enabled, with an
+// eligible sponsor and a manifest that can be read. Anything else asks
+// channels.join_public (agentMemberGrantTx).
+func agentMayLeaveTx(ctx context.Context, tx execer, agentID int64, inRoom bool) error {
+	if !inRoom {
+		_, err := agentMemberGrantTx(ctx, tx, agentID, schema.CapabilityChannelsJoinPublic)
+		return err
+	}
+	if err := agentMayActTx(ctx, tx, agentID); err != nil {
+		return err
+	}
+	_, err := agentManifestTx(ctx, tx, agentID)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidManifest) {
+		return ErrAgentGrantMissing
+	}
+	return err
 }
 
 // ChannelListing is one row of the channel directory (GET
@@ -341,20 +370,59 @@ func (s *Store) ChannelDirectory(ctx context.Context, viewerID int64, all bool) 
 // (agentMemberGrantTx: ErrAgentGrantMissing, ErrAgentOverCeiling,
 // ErrAgentMayNotAct). It lists what a member sees, every public channel and
 // the private channels the agent is in, and never the scope=all listing.
-func (s *Store) ChannelDirectoryForAgent(ctx context.Context, agentID int64) ([]ChannelListing, error) {
+//
+// A temporary room the agent is not in is listed only when it could join it
+// (issue #3664): by the join's own rule, asked for the credential the request
+// came with (agentRoomEntryTx), since to any other agent the join says that
+// there is no such room. A full room is listed, as to a person. voiceCredID is
+// that credential, or 0 while agents are not let into voice: then no room can
+// be joined and none is listed but those the agent is in. The caller has asked
+// whether the credential is live. The rows left out are left out of the whole
+// answer, which has no count and no pages.
+func (s *Store) ChannelDirectoryForAgent(ctx context.Context, agentID, voiceCredID int64) ([]ChannelListing, error) {
 	var listing []ChannelListing
 	err := s.withReadTx(ctx, func(tx execer) error {
 		if _, err := agentMemberGrantTx(ctx, tx, agentID, schema.CapabilityChannelsJoinPublic); err != nil {
 			return err
 		}
 		var err error
-		listing, err = channelDirectoryTx(ctx, tx, agentID)
+		if listing, err = channelDirectoryTx(ctx, tx, agentID); err != nil {
+			return err
+		}
+		listing, err = agentListedRoomsTx(ctx, tx, agentID, voiceCredID, listing)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return listing, nil
+}
+
+// agentListedRoomsTx is listing without the temporary rooms that agentID is
+// neither in nor able to join with voiceCredID.
+func agentListedRoomsTx(ctx context.Context, tx execer, agentID, voiceCredID int64, listing []ChannelListing) ([]ChannelListing, error) {
+	outside := func(l ChannelListing) bool { return l.Temporary && !l.Joined }
+	if voiceCredID <= 0 || !slices.ContainsFunc(listing, outside) {
+		return slices.DeleteFunc(listing, outside), nil
+	}
+	enter, err := agentRoomEntryTx(ctx, tx, agentID, voiceCredID)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]ChannelListing, 0, len(listing))
+	for _, l := range listing {
+		if outside(l) {
+			err := enter(l.Channel)
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrChannelNotJoinable) || errors.Is(err, ErrPermissionDenied) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		kept = append(kept, l)
+	}
+	return kept, nil
 }
 
 // channelDirectoryTx is ChannelDirectory's member view read through q.

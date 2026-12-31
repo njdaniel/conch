@@ -52,9 +52,35 @@ func TestPublishPermission(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := publishPermission(tt.role, tt.in, tt.camera); !reflect.DeepEqual(got, tt.want) {
+			if got := publishPermission(tt.role, tt.in, tt.camera, false); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("publishPermission(%v, %+v, camera=%v) = %+v, want %+v", tt.role, tt.in, tt.camera, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestPublishPermissionOfTheMuted: somebody muted for everyone (issue #3607)
+// gets the same without the microphone, and never a permission to publish that
+// names no source, which LiveKit reads as every source. A companion and a
+// viewer are as they were.
+func TestPublishPermissionOfTheMuted(t *testing.T) {
+	for _, canPublish := range []bool{false, true} {
+		for _, share := range []bool{false, true} {
+			for _, camera := range []bool{false, true} {
+				in := publishInput{canPublish: canPublish, share: share}
+				want := livekit.Permission{}
+				if canPublish && (share || camera) {
+					want = livekit.Permission{CanPublish: true, ScreenShare: share, Camera: camera, NoMicrophone: true}
+				}
+				if got := publishPermission(voiceRolePerson, in, camera, true); !reflect.DeepEqual(got, want) {
+					t.Errorf("person %+v camera %v = %+v, want %+v", in, camera, got, want)
+				}
+				for _, role := range []voiceRole{voiceRoleScreen, voiceRoleView} {
+					if got, want := publishPermission(role, in, camera, true), publishPermission(role, in, camera, false); !reflect.DeepEqual(got, want) {
+						t.Errorf("role %v %+v camera %v = %+v muted, %+v not", role, in, camera, got, want)
+					}
+				}
+			}
+		}
 	}
 }

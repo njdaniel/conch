@@ -40,7 +40,7 @@ func TestApplyAgentPolicy(t *testing.T) {
 		// refuses, not the table.
 		{"refused by class agent", agentsRefusedByClass, &agent, "", http.StatusNoContent, "", ""},
 		{"refused by guard agent", agentsRefusedByDMGuard, &agent, "", http.StatusNoContent, "", ""},
-		{"refused by handler agent", agentsRefusedByHandler(denyAgentVoice), &agent, "", http.StatusNoContent, "", ""},
+		{"refused by handler agent", agentsRefusedByHandler("human_required"), &agent, "", http.StatusNoContent, "", ""},
 		{"refused agent", agentPolicy{kind: agentRefused, refusal: refusal}, &agent, "", http.StatusForbidden, "forbidden", "capability=n/a target=none reason=agents_probe"},
 		{"refused human", agentPolicy{kind: agentRefused, refusal: refusal}, &human, "", http.StatusNoContent, "", ""},
 		{"refused no caller", agentPolicy{kind: agentRefused, refusal: refusal}, nil, "", http.StatusNoContent, "", ""},
@@ -108,6 +108,7 @@ func TestApplyAgentPolicy(t *testing.T) {
 var agentDenialFiles = map[string]string{
 	"admin_handlers.go":     "the admin door: no grant, a lesser issuer, a static token",
 	"agent_uploads.go":      "the upload grant (files.upload in the channel)",
+	"agent_voice.go":        "voice, by the manifest's voice grants (agents_no_voice)",
 	"authz.go":              "the manifest gates and auditAgentDenial itself",
 	"bot_contract.go":       "a profiled bot's dispositions and bound writes (bot_route, bot_disabled and the contract's refusals; issue #2926)",
 	"bot_profiles.go":       "a profiled bot refused (bot_route, bot_disabled; issue #2925)",
@@ -120,9 +121,6 @@ var agentDenialFiles = map[string]string{
 	"route_agent_policy.go": "the table's refusal (refuseAgentCaller)",
 	"runs.go":               "the runs gate",
 	"sponsors.go":           "an act its own write transaction refused (agentActRefusal: sponsor_ceiling, agent_disabled; issue #3148)",
-	"voice.go":              "voice, before B4 (agents_no_voice)",
-	"voice_occupancy.go":    "voice occupancy, before B4 (agents_no_voice)",
-	"voice_preferences.go":  "voice preferences, before B4 (agents_no_voice)",
 }
 
 // TestAgentRefusalOnlyFromTheTable pins where agents are refused (issue

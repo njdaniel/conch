@@ -390,7 +390,11 @@ test.describe('the call view in a small group, with LiveKit', () => {
       await expect(focused).toHaveText('Full screen');
       await c.page.keyboard.press('Enter');
       await expect.poll(() => c.page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)).toBe("bob's video is enlarged");
-      await c.page.evaluate(() => document.exitFullscreen());
+      // The way out is inside it (#3661), the only stop there. Focus left Full
+      // screen, which comes after the picture, so the stop is the one before.
+      await c.page.keyboard.press('Shift+Tab');
+      await expect(focused).toHaveText('Leave full screen (Esc)');
+      await c.page.keyboard.press('Enter');
       await expect.poll(() => c.page.evaluate(() => document.fullscreenElement)).toBeNull();
       // Focus comes back to Full screen, so the next Escape is the view's.
       await expect(focused).toHaveText('Full screen');

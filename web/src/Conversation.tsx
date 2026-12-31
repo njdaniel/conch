@@ -2,7 +2,7 @@ import { BlockedRow, isCollapsedFor, useBlocksContext } from './blocks';
 import { platform } from './platform';
 import { hashForMessage } from './route';
 import { ModerationConfirm, useMayModerate, useMayRemoveOwn, useTombstones } from './Moderation';
-import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
 import { archivedLine } from './archived';
@@ -15,6 +15,7 @@ import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
 import { ProfileCard } from './ProfileCard';
 import { usePhone } from './phone';
+import { placeOffset, readThreadPlace, restoreThreadPlace, type ThreadPlace } from './threadPlace';
 import type { IdentityKey } from './identityMarks';
 import { Linkified, previewText } from './Linkified';
 import { displayBody, useKnownFileNames } from './spoilerFiles';
@@ -556,32 +557,6 @@ function focusThreadStart(heading: HTMLHeadingElement) {
   heading.focus({ preventScroll: true });
 }
 
-// Where a thread's scroller starts showing content: below the phone view's
-// sticky header, which covers what scrolls under it.
-function viewTop(scroller: HTMLElement): number {
-  const top = scroller.getBoundingClientRect().top + scroller.clientTop;
-  const head = scroller.closest('.thread-page') === null ? null : scroller.querySelector<HTMLElement>(':scope > .thread-head');
-  return head === null ? top : Math.max(top, head.getBoundingClientRect().bottom);
-}
-
-// The first part of a thread that reaches into its scroller's view, and how
-// far below the view's top it starts. The header is left out: on a phone it
-// sticks to the top. A reply whose name line is cut off counts as read from
-// its start: the browser keeps the text in place as a window is resized, so
-// a name line that wraps at the new width would otherwise end up hidden
-// (seen with the wider DejaVu Sans; #2743).
-function threadInView(pane: HTMLElement, scroller: HTMLElement): { readonly part: HTMLElement; readonly offset: number } | null {
-  const top = viewTop(scroller);
-  for (const part of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .messages > li, :scope > :not(.thread-head, .messages)'))) {
-    const box = part.getBoundingClientRect();
-    // Less than a pixel of a part is not in view.
-    if (box.bottom - top < 1) continue;
-    const name = box.top < top ? part.querySelector<HTMLElement>('.msg-head') : null;
-    return { part, offset: name !== null && name.getBoundingClientRect().bottom > top ? 0 : box.top - top };
-  }
-  return null;
-}
-
 function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
@@ -767,11 +742,20 @@ function syncStops(list: HTMLElement, stop: number | null) {
 // How close to the bottom still counts as being at it, in pixels.
 const nearBottom = 24;
 const feedRows = ':scope > .messages > li[data-message-id]';
+type FeedPosition = { readonly id: string; readonly offset: number };
+
+function nearEnd(log: HTMLElement): boolean {
+  return log.scrollHeight - log.clientHeight - log.scrollTop <= nearBottom;
+}
+
+function endOfLog(log: HTMLElement): number {
+  return Math.max(0, log.scrollHeight - log.clientHeight);
+}
 
 // The message at the top of the log's view and its offset below the log's
 // top. Only the log's own rows count: an expanded thread repeats ids inside
 // its root's row. Rows are in document order, so a binary search finds it.
-function topOfView(log: HTMLElement): { readonly id: string; readonly offset: number } | null {
+function topOfView(log: HTMLElement): FeedPosition | null {
   const rows = log.querySelectorAll<HTMLElement>(feedRows);
   const top = log.getBoundingClientRect().top;
   let lo = 0;
@@ -784,6 +768,14 @@ function topOfView(log: HTMLElement): { readonly id: string; readonly offset: nu
   const row = rows[lo];
   if (row === undefined) return null;
   return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top };
+}
+
+function restoreView(log: HTMLElement, held: FeedPosition | null) {
+  const row = held === null ? null : log.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
+  if (held !== null && row !== null) {
+    const shift = row.getBoundingClientRect().top - log.getBoundingClientRect().top - held.offset;
+    if (shift !== 0) log.scrollTop += shift;
+  }
 }
 
 // Find the first message starting below the viewport. Day labels, pending
@@ -825,6 +817,7 @@ function newestEnd(log: HTMLElement): number | null {
 
 // The open channel: its messages in id order, and the box to write in.
 export function Conversation({
+  feedRef,
   highlightedId = null,
   highlightRequest = 0,
   channelId,
@@ -899,6 +892,7 @@ export function Conversation({
   readonly onReload: () => void;
   // Told whether the reader is at the newest message, whenever that changes.
   readonly onBottom: (atBottom: boolean) => void;
+  readonly feedRef?: Ref<HTMLDivElement>;
   readonly onUnauthorized?: () => void;
   readonly onSearch?: () => void;
   // An edit of the viewer's own message saved (issue #845): the server's copy,
@@ -916,8 +910,8 @@ export function Conversation({
   // reply excerpts that quote it.
   useKnownFileNames();
   const log = useRef<HTMLDivElement>(null);
-  // Whether the reader is at the bottom, so new messages follow them.
-  const atBottom = useRef(true);
+  // The last measured end while following, or null when reading back.
+  const followedEnd = useRef<number | null>(0);
   // Where the reader was before older messages were drawn above them, and the
   // oldest id then: the anchor is spent when the oldest changes, not on the
   // renders in between (the request starting).
@@ -926,17 +920,43 @@ export function Conversation({
   // The message at the top of the view and how far below the log's top it
   // sits, kept as the reader scrolls, so a change of chat density (which
   // changes every message's height) can put that message back.
-  const view = useRef<{ readonly id: string; readonly offset: number } | null>(null);
+  const view = useRef<FeedPosition | null>(null);
   const shownDensity = useRef(density);
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
+  // The reader's place in the open thread, and how far below the top of the
+  // view it was when last looked at.
+  const threadPlace = useRef<{ readonly place: ThreadPlace; readonly seen: number } | null>(null);
   const [newer, setNewer] = useState(0);
   // onBottom as of the last render, for the resize observer.
   const reportBottom = useRef(onBottom);
   useLayoutEffect(() => {
     reportBottom.current = onBottom;
   });
+  const setFollowing = useCallback((el: HTMLDivElement, following: boolean) => {
+    followedEnd.current = following ? endOfLog(el) : null;
+    el.toggleAttribute('data-following', following);
+  }, []);
+  const canFollow = useCallback((el: HTMLDivElement) => {
+    const previous = followedEnd.current;
+    if (previous === null) return false;
+    // The browser can clamp to the end of a taller log before a second
+    // resize makes it shorter again. Use the near-end distance at the old
+    // or new size, even if the scroll event has yet to fire.
+    if (Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom) return true;
+    view.current = topOfView(el);
+    setFollowing(el, false);
+    reportBottom.current(false);
+    return false;
+  }, [setFollowing]);
+  const followEnd = useCallback((el: HTMLDivElement) => {
+    if (!canFollow(el)) return false;
+    el.scrollTop = el.scrollHeight;
+    setFollowing(el, true);
+    view.current = topOfView(el);
+    return true;
+  }, [canFollow, setFollowing]);
   // The cue takes its own space below the log, so taking it away moves the
   // rows. While any press is down in the feed (the log, the cue and an
   // inline thread) it stays, and goes once the last of them, and the click it
@@ -948,7 +968,7 @@ export function Conversation({
   const heldCue = useRef(false);
   const feedWrap = useRef<HTMLDivElement>(null);
   const updateNewer = useCallback((el: HTMLDivElement) => {
-    const next = atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el);
+    const next = followedEnd.current !== null || el.clientHeight === 0 ? 0 : messagesBelow(el);
     heldCue.current = next === 0 && presses.current.size > 0;
     if (!heldCue.current) setNewer(next);
   }, []);
@@ -1015,6 +1035,25 @@ export function Conversation({
   const inlineThreadSlot = useRef<HTMLDivElement>(null);
   const pageThreadSlot = useRef<HTMLDivElement>(null);
   const placedThread = useRef<number | null>(null);
+  // Follow the reader's place in the thread as they scroll and as its rows
+  // change (issue #3134). A place that has not moved is kept as it was read,
+  // so the browser's own scroll anchoring, and going back and forth between
+  // the layouts, add up to nothing. When the width changed it is kept even if
+  // it moved: that was the rows wrapping anew, not the reader. A change of
+  // height alone wraps nothing, and a phone's address bar makes one as the
+  // reader scrolls.
+  const followThread = useCallback((scroller: HTMLElement, rewrapped: boolean) => {
+    const pane = threadHost.querySelector<HTMLElement>('.thread-view');
+    const held = threadPlace.current;
+    const now = held === null ? null : placeOffset(held.place, scroller);
+    if (held !== null && now !== null) {
+      if (rewrapped) threadPlace.current = { place: held.place, seen: now };
+      if (rewrapped || Math.abs(now - held.seen) < 1) return;
+    }
+    const place = pane === null || !scroller.contains(pane) ? null : readThreadPlace(pane, scroller);
+    const seen = place === null ? null : placeOffset(place, scroller);
+    threadPlace.current = place === null || seen === null ? null : { place, seen };
+  }, [threadHost]);
   const threadReturn = useRef<{ readonly root: number; readonly anchor: number | null; readonly opener: HTMLElement | null } | null>(null);
   // The replies half-typed in this channel come back from the tab's kept
   // drafts (issue #1080): text by thread root, nothing else.
@@ -1466,10 +1505,12 @@ export function Conversation({
   const settleJump = useCallback(() => {
     const el = log.current;
     if (el === null || threadPage) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-    reportBottom.current(atBottom.current);
+    const following = nearEnd(el);
+    setFollowing(el, following);
+    reportBottom.current(following);
+    view.current = topOfView(el);
     updateNewer(el);
-  }, [threadPage, updateNewer]);
+  }, [setFollowing, threadPage, updateNewer]);
   const thread = openThread === null || threadAnchor === null ? null : (
     <ThreadView
       highlightedId={highlightedId !== null && chat.byId.get(highlightedId)?.thread_root_id === openThread ? highlightedId : null}
@@ -1503,9 +1544,12 @@ export function Conversation({
   const feedTopBeforeThread = useRef<number | null>(null);
   const hasOlder = canLoadOlder(chat);
   const loadingOlder = chat.older === 'loading';
+  const olderHint = chat.trimmed || (!chat.exhausted && !hasOlder && shown.length > 0);
+  const olderError = chat.older === 'error';
   const me = people.get(viewer) ?? { name: `#${String(viewer)}`, kind: null };
   const oldest = oldestId(chat);
-  const extent = `${String(oldest)}/${String(lastId(chat))}/${String(chat.pending.length)}`;
+  // Older history controls can grow the log without resizing the message list.
+  const extent = `${String(oldest)}/${String(lastId(chat))}/${String(chat.pending.length)}/${String(hasOlder)}/${String(olderHint)}/${String(olderError)}`;
 
   useLayoutEffect(() => {
     const el = log.current;
@@ -1533,6 +1577,7 @@ export function Conversation({
     if (slot === null) {
       threadHost.remove();
       placedThread.current = null;
+      threadPlace.current = null;
       return;
     }
     if (threadHost.parentElement === slot) {
@@ -1542,17 +1587,25 @@ export function Conversation({
     const el = log.current;
     const pane = threadHost.querySelector<HTMLElement>('.thread-view');
     if (el === null || pane === null || !threadHost.isConnected || placedThread.current !== openThread) {
+      threadPlace.current = null;
       slot.append(threadHost);
     } else {
-      // Keep the part of the thread the reader was at the same distance
-      // below the top of whichever view now scrolls it.
-      const seen = threadInView(pane, threadPage ? el : pane);
+      // Keep the line the reader was at the same distance below the top of
+      // whichever view now scrolls the thread. The one read before the window
+      // changed counts: by now the browser has wrapped and moved the rows.
+      const from = threadPage ? el : pane;
+      const held = threadPlace.current;
+      const place = held !== null && placeOffset(held.place, from) !== null ? held.place : readThreadPlace(pane, from);
       const active = document.activeElement;
       slot.append(threadHost);
       if (active instanceof HTMLElement && pane.contains(active)) active.focus({ preventScroll: true });
       else if (threadPage && active === document.body) pane.querySelector<HTMLElement>('.thread-head > h3')?.focus({ preventScroll: true });
       const scroller = threadPage ? pane : el;
-      if (seen !== null) scroller.scrollTop += seen.part.getBoundingClientRect().top - viewTop(scroller) - seen.offset;
+      if (place !== null) {
+        restoreThreadPlace(place, scroller);
+        const seen = placeOffset(place, scroller);
+        threadPlace.current = seen === null ? null : { place, seen };
+      }
       if (!threadPage) settleJump();
     }
     placedThread.current = openThread;
@@ -1582,7 +1635,7 @@ export function Conversation({
     }
     if (extent === seen.current) return;
     seen.current = extent;
-    if (atBottom.current) el.scrollTop = el.scrollHeight;
+    followEnd(el);
   });
 
   // A change of chat density makes every message taller or shorter without
@@ -1593,14 +1646,9 @@ export function Conversation({
     shownDensity.current = density;
     const el = log.current;
     if (el === null) return;
-    if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const held = view.current;
-    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [density, threadPage]);
+    if (followEnd(el)) return;
+    restoreView(el, view.current);
+  }, [density, followEnd, threadPage]);
 
   // A translation swapping a row's text (chat translation design §6.2) keeps
   // the reader's place as the density change above does: one at the newest
@@ -1611,14 +1659,9 @@ export function Conversation({
   const keepView = useCallback(() => {
     const el = log.current;
     if (el === null || threadPage) return;
-    if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const held = view.current;
-    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [threadPage]);
+    if (followEnd(el)) return;
+    restoreView(el, view.current);
+  }, [followEnd, threadPage]);
 
   // The New messages divider is usually placed after the log has settled at
   // the newest message: the opening read mark arrives after the history, or
@@ -1633,14 +1676,9 @@ export function Conversation({
     placedUnread.current = unreadId;
     const el = log.current;
     if (el === null) return;
-    if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const held = view.current;
-    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
-    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [unreadId, threadPage]);
+    if (followEnd(el)) return;
+    restoreView(el, view.current);
+  }, [followEnd, unreadId, threadPage]);
 
   // Measure after history, live arrivals and other renders have settled the scroll.
   // Not while a phone's thread view covers the feed (issue #2685): the cue
@@ -1658,32 +1696,83 @@ export function Conversation({
     const el = log.current;
     if (el === null || threadPage || typeof ResizeObserver !== 'function') return;
     sized.current = null;
+    let frame: number | null = null;
+    const followResize = () => {
+      frame = null;
+      const rewrapped = sized.current?.width !== el.offsetWidth;
+      sized.current = { width: el.offsetWidth, height: el.clientHeight };
+      followEnd(el);
+      view.current = topOfView(el);
+      followThread(el, rewrapped);
+      updateNewer(el);
+    };
     const watch = new ResizeObserver(() => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
       // The box's width, not the content's: a classic scrollbar coming as
       // rows grow past the log's end (a thread opening) narrows clientWidth
       // without the log being resized.
       const { offsetWidth: width, clientHeight: height } = el;
       const size = sized.current;
       if (size?.width !== width || size.height !== height) {
-        sized.current = { width, height };
-        if (atBottom.current) el.scrollTop = el.scrollHeight;
-      } else {
-        // Only the rows changed size (an image loading late, a thread
-        // opening): the reader is left where they are, and whether they are
-        // still at the newest message is read again.
-        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-        reportBottom.current(atBottom.current);
+        const previous = followedEnd.current;
+        if (previous !== null && !nearEnd(el)) {
+          const moved = Math.min(previous, endOfLog(el)) - el.scrollTop;
+          // A small move could be a clamp or the start of a scroll. Give
+          // native scrolling another frame before writing to the log.
+          if (moved > 0 && moved <= nearBottom) {
+            frame = requestAnimationFrame(followResize);
+            return;
+          }
+        }
+        followResize();
+        return;
       }
+      // Keep the visible rows steady when content grows above them. The
+      // browser handles this when reading back. Growth further down (such
+      // as an opened thread) stays below the view.
+      if (canFollow(el)) restoreView(el, view.current);
+      const following = nearEnd(el);
+      setFollowing(el, following);
+      reportBottom.current(following);
+      view.current = topOfView(el);
+      followThread(el, false);
       updateNewer(el);
     });
     watch.observe(el);
     // An attachment can resize the rows without changing the log's own box.
     if (list.current !== null) watch.observe(list.current);
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       watch.disconnect();
       sized.current = null;
     };
-  }, [threadPage, updateNewer]);
+  }, [canFollow, followEnd, followThread, setFollowing, threadPage, updateNewer]);
+
+  // The phone's thread view scrolls by itself; its place is followed as the
+  // log's is, by the width last handled.
+  useEffect(() => {
+    const pane = threadHost.querySelector<HTMLElement>('.thread-view');
+    if (!threadPage || pane === null || typeof ResizeObserver !== 'function') return;
+    sized.current = null;
+    const scrolled = () => {
+      if (sized.current?.width === pane.offsetWidth) followThread(pane, false);
+    };
+    const watch = new ResizeObserver(() => {
+      const rewrapped = sized.current?.width !== pane.offsetWidth;
+      sized.current = { width: pane.offsetWidth, height: pane.clientHeight };
+      followThread(pane, rewrapped);
+    });
+    watch.observe(pane);
+    const rows = pane.querySelector(':scope > .messages');
+    if (rows !== null) watch.observe(rows);
+    pane.addEventListener('scroll', scrolled, { passive: true });
+    return () => {
+      pane.removeEventListener('scroll', scrolled);
+      watch.disconnect();
+      sized.current = null;
+    };
+  }, [followThread, openThread, threadHost, threadPage]);
 
   function showOlder() {
     const el = log.current;
@@ -1708,9 +1797,10 @@ export function Conversation({
   useEffect(() => {
     if (threadPage || !jumpUnread || loadingOlder || chat.history !== 'ready') return;
     if (unreadId !== null && chat.byId.has(unreadId)) {
+      const el = log.current;
       const row = list.current?.querySelector<HTMLElement>(`:scope > [data-message-id="${String(unreadId)}"]`);
-      if (row !== null && row !== undefined) {
-        atBottom.current = false;
+      if (el !== null && row !== null && row !== undefined) {
+        setFollowing(el, false);
         onBottom(false);
         row.scrollIntoView({ block: 'center' });
         row.focus({ preventScroll: true });
@@ -1739,18 +1829,19 @@ export function Conversation({
     // on the bottom edge. The log is then not at its end: it does not
     // follow (the cue going, the log growing, does not move it again), and
     // nothing arriving below is taken as read.
-    atBottom.current = true;
+    let following = true;
     if (el !== null) {
       el.scrollTop = el.scrollHeight;
       const end = newestEnd(el);
       const top = el.getBoundingClientRect().top + el.clientTop;
       if (end !== null && end < top) {
         el.scrollTop -= top + el.clientHeight - end;
-        atBottom.current = false;
+        following = false;
       }
+      setFollowing(el, following);
     }
     setNewer(0);
-    onBottom(atBottom.current);
+    onBottom(following);
   }
 
   return (
@@ -1773,7 +1864,7 @@ export function Conversation({
         </div>
         {onSearch === undefined ? null : <button id="channel-search-open" type="button" onClick={onSearch}>Search</button>}
       </header>
-      <div className="conversation-feed" inert={threadPage}>
+      <div ref={feedRef} className="conversation-feed" inert={threadPage}>
       {live === 'reconnecting' ? <p className="stale banner">This conversation may be out of date</p> : null}
       <TranslationNotes channelId={channelId} />
       {chat.history === 'error' ? (
@@ -1795,26 +1886,26 @@ export function Conversation({
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
-          // Chrome's scroll anchoring can move the log before the observer
-          // handles its new size. When the log shrinks or its messages wrap
-          // onto more lines, that scroll can leave a reader more than
-          // nearBottom above the end. Keep their previous at-bottom state
-          // for the observer.
-          // This assumes the log's box is never animated: during a width or
-          // height transition every scroll would land at an unhandled size
-          // and a reader's own scrolling would be ignored until it ends.
           const size = sized.current;
-          if (size === null || (el.offsetWidth === size.width && el.clientHeight === size.height)) {
-            atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-            onBottom(atBottom.current);
-            updateNewer(el);
+          if (followedEnd.current !== null && size !== null
+            && (el.offsetWidth !== size.width || el.clientHeight !== size.height)) {
+            // Remember a clamp to a taller log before another resize can
+            // shorten it. A reader's scroll away still breaks following.
+            if (canFollow(el)) followedEnd.current = Math.min(followedEnd.current, endOfLog(el));
+          } else {
+            const following = nearEnd(el);
+            setFollowing(el, following);
+            onBottom(following);
           }
+          updateNewer(el);
           view.current = topOfView(el);
+          // A scroll at a width not yet handled can be the browser's own.
+          if (size?.width === el.offsetWidth) followThread(el, false);
           if (el.scrollTop === 0 && hasOlder && !loadingOlder && chat.older !== 'error') showOlder();
         }}
       >
-        {chat.trimmed || (!chat.exhausted && !hasOlder && shown.length > 0) ? <p className="hint">older history is not loaded</p> : null}
-        {chat.older === 'error' ? <p role="alert">Cannot load older messages</p> : null}
+        {olderHint ? <p className="hint">older history is not loaded</p> : null}
+        {olderError ? <p role="alert">Cannot load older messages</p> : null}
         {hasOlder ? (
           <button type="button" className="quiet older" disabled={loadingOlder} onClick={showOlder}>
             Load older messages
@@ -1930,7 +2021,12 @@ export function Conversation({
         onSend={onSend}
         onEditLast={(composer) => editLast(shown, composer)}
         atBottom={() => {
-          atBottom.current = true;
+          const el = log.current;
+          if (el !== null) {
+            el.scrollTop = el.scrollHeight;
+            setFollowing(el, true);
+            view.current = topOfView(el);
+          }
           onBottom(true);
         }}
       />

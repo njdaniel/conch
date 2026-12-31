@@ -13,8 +13,13 @@ import { decisionsText } from './useOpenApprovals';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 import { useVisibleOccupancy } from './voice/departure';
-import { percent, PersonVolume, volumeWords } from './voice/PersonVolume';
-import { VoiceSilence, type Silence } from './voice/VoiceSilence';
+import { AgentVoiceMark } from './Identity';
+import type { OccupantNames } from './voice/useOccupantNames';
+import { mutedForYou, percent, PersonVolume, volumeWords } from './voice/PersonVolume';
+import type { SetMuted, SetVolume } from './voice/volumes';
+import { MuteForEveryone } from './voice/MuteForEveryone';
+import { mutedByModerator } from './voice/serverMute';
+import { ServerMuted, VoiceSilence, type Silence } from './voice/VoiceSilence';
 import { ModerationConfirm } from './Moderation';
 import { usePhone } from './phone';
 import { ChannelNotificationMenu, muteLine } from './ChannelNotificationMenu';
@@ -26,7 +31,7 @@ import type { ChannelSettingsFailure } from './useNotifications';
 // "+M more" (issue #1103).
 export const shownInVoice = 5;
 
-const noNames: ReadonlyMap<number, string> = new Map();
+const noNames: OccupantNames = new Map();
 const noDecisions: ReadonlyMap<number, number> = new Map();
 
 const badgeId = (channel: number) => `unread-${String(channel)}`;
@@ -133,17 +138,24 @@ export interface SidebarRoom {
   // chip would say it (occupantState): never both at once in a row.
   readonly marks: ReadonlyMap<number, 'speaking' | 'sending'>;
   readonly silences: ReadonlyMap<number, Silence>;
+  // Whom a moderator muted for everyone (issue #3609): said beside their own
+  // mute or deafen.
+  readonly serverMuted: ReadonlySet<number>;
   // Who else has a camera on, as their chip said "camera" (ADR-015): the
   // viewer's own is said by the voice section's state line.
   readonly cameras: ReadonlySet<number>;
   // The viewer listed is in voice on another device, not on this page.
   readonly elsewhere: boolean;
-  // How loud this page plays each person not at full volume (issue #661),
-  // and the way to change it: null while this page is not in the room.
+  // How loud this page plays each person not at full volume (issue #661), 0
+  // being a mute of the viewer's (issue #3575), and the ways to change it: null
+  // while this page is not in the room.
   readonly volumes: ReadonlyMap<number, number>;
-  readonly onVolume: ((principal: number, volume: number) => void) | null;
+  readonly onVolume: SetVolume | null;
+  readonly onMute: SetMuted | null;
   // The channel's name where the viewer may remove people from its voice.
   readonly moderate: string | null;
+  // Whether the viewer could lift a moderator's mute of themselves.
+  readonly liftsOwn: boolean;
 }
 
 const roomListeners = new Set<() => void>();
@@ -182,13 +194,15 @@ type PersonState = Silence | 'speaking' | 'sending';
 // rows say what its roster's chips did (#2692, #3365): speaking or sending,
 // a ring around the person's avatar, and muted or deafened, a badge after the
 // name, each with the word in the row's name; someone else's camera, a glyph
-// and the word "camera"; a volume that is not 100%; the
-// viewer's place on another device; and the folded rows' speakers are
+// and the word "camera"; a volume that is not 100%, or "muted by you" with a
+// crossed speaker, never the crossed microphone of their own mute; the viewer's
+// place on another device; a moderator's mute for everyone, a shield on the
+// avatar and its words (issue #3609); and the folded rows' speakers are
 // counted. Every row has the person's avatar beside the name.
 // Where the list is beside the voice section (not on a phone), and the row
 // has something to offer, its row opens a small menu instead (issue #3365):
-// the person's volume while this page is in the room, and Remove from voice
-// for a moderator, with the roster's confirmation. Those rows are in the tab
+// the person's volume and Mute for me while this page is in the room, and Mute
+// for everyone and Remove from voice for a moderator, the latter with the roster's confirmation. Those rows are in the tab
 // order, and "+M more" there shows everyone. Any other row opens the channel,
 // as the channel's own button does on a single click, and is outside the tab
 // order, since the channel's button, which is in it, does what it does.
@@ -212,7 +226,7 @@ function VoicePeople({
   readonly channel: ChannelV0;
   readonly people: readonly number[];
   readonly sharing: readonly number[];
-  readonly names: ReadonlyMap<number, string>;
+  readonly names: OccupantNames;
   readonly viewer: number;
   readonly onOpen: (name: string) => void;
   readonly kick: VoiceKick | null;
@@ -258,17 +272,19 @@ function VoicePeople({
         const state = stateOf(id);
         const level = id === viewer ? undefined : room?.volumes.get(id);
         const volume = volumeWords(level);
+        const moderated = room?.serverMuted.has(id) === true;
         const camera = id !== viewer && room?.cameras.has(id) === true;
-        const label = [name, ...(live ? [sharingLabel] : []), ...(state === undefined ? [] : [state]), ...(camera ? ['camera'] : []), ...(volume === null ? [] : [volume])].join(', ');
-        const setVolume = menus && id !== viewer ? room.onVolume : null;
+        const label = [name, ...(live ? [sharingLabel] : []), ...(state === undefined ? [] : [state]), ...(moderated ? [mutedByModerator] : []), ...(camera ? ['camera'] : []), ...(volume === null ? [] : [volume])].join(', ');
+        const sound = menus && id !== viewer && room.onVolume !== null && room.onMute !== null ? { value: level, sharing: live, set: room.onVolume, mute: room.onMute } : null;
         const moderate = menus ? room.moderate : null;
-        const menu = setVolume !== null || moderate !== null;
+        const menu = sound !== null || moderate !== null;
+        const agent = names.agents?.has(id) === true;
         const content = (
           <>
             {/* The one light for voice on desktop (issue #3365): a ring around
                 the avatar, for someone's voice coming through and for the
                 viewer's own sending, told apart by its shape and the word. */}
-            <span className="voice-person-face"><Avatar id={id} name={own} /></span>
+            <span className="voice-person-face"><Avatar id={id} name={own} />{moderated ? <ServerMuted decorative /> : null}</span>
             {live ? (
               <span className="live-name">
                 <span>{name}</span>
@@ -279,11 +295,12 @@ function VoicePeople({
             )}
             {state === 'muted' || state === 'deafened' ? <VoiceSilence silence={state} decorative /> : null}
             {camera ? <span className="voice-person-camera" aria-hidden="true"><Glyph name="camera" /></span> : null}
-            {volume === null || level === undefined ? null : <span className="voice-person-volume" aria-hidden="true"><Glyph name="speaker" />{`${String(percent(level))}%`}</span>}
+            {volume === null || level === undefined ? null : mutedForYou(level) ? <span className="voice-person-volume" aria-hidden="true" title="Muted by you"><Glyph name="speakerOff" /></span>
+              : <span className="voice-person-volume" aria-hidden="true"><Glyph name="speaker" />{`${String(percent(level))}%`}</span>}
           </>
         );
         return (
-          <li key={id} className={[live ? 'live' : '', state ?? '', id === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          <li key={id} className={[live ? 'live' : '', state ?? '', id === viewer ? 'me' : '', agent ? 'agent' : ''].filter((c) => c !== '').join(' ') || undefined}>
             {menu ? (
               <OccupantMenu
                 id={id}
@@ -291,7 +308,9 @@ function VoicePeople({
                 label={label}
                 open={menuFor === id}
                 onOpenChange={(next) => { setMenuFor(next ? id : null); }}
-                volume={setVolume === null ? null : { value: level, set: setVolume }}
+                volume={sound}
+                moderate={moderate}
+                mayNotMute={id === viewer && !(room?.liftsOwn === true)}
                 onRemove={moderate === null ? null : () => { setMenuFor(null); setKick({ id, name: own, channel: moderate }); }}
                 channelId={channel.id}
               >
@@ -302,6 +321,9 @@ function VoicePeople({
                 {content}
               </button>
             )}
+            {/* Beside the row's button, never in it: the mark is a button of
+                its own (issue #3245). */}
+            <AgentVoiceMark kind={agent ? 'agent' : undefined} />
           </li>
         );
       })}
@@ -344,17 +366,21 @@ interface VoiceKick {
 }
 
 // OccupantMenu is an occupant row that opens a small menu under it (issue
-// #3365): the person's volume, with the same slider as Voice options, and for
-// a moderator Remove from voice, which asks the roster's confirmation under
+// #3365): the person's volume and mute, the same as in Voice options, and for
+// a moderator Mute for everyone (issue #3609) and Remove from voice, which asks the roster's confirmation under
 // the rows (onRemove) and makes its call.
 // Escape, or a press outside, closes it; Escape puts focus back on the row.
-function OccupantMenu({ id, name, label, open, onOpenChange, volume, onRemove, channelId, children }: {
+function OccupantMenu({ id, name, label, open, onOpenChange, volume, moderate, mayNotMute, onRemove, channelId, children }: {
   readonly id: number;
   readonly name: string;
   readonly label: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly volume: { readonly value: number | undefined; readonly set: (principal: number, volume: number) => void } | null;
+  readonly volume: { readonly value: number | undefined; readonly sharing: boolean; readonly set: SetVolume; readonly mute: SetMuted } | null;
+  // The channel's name for a moderator, else null, and whether this is the
+  // viewer's own row, who could not lift their own mute.
+  readonly moderate: string | null;
+  readonly mayNotMute: boolean;
   readonly onRemove: (() => void) | null;
   readonly channelId: number;
   readonly children: ReactNode;
@@ -399,12 +425,14 @@ function OccupantMenu({ id, name, label, open, onOpenChange, volume, onRemove, c
           }}
         >
           {volume === null ? null : (
-            <PersonVolume id={`in-voice-volume-${String(channelId)}-${String(id)}`} principal={id} name={name} volume={volume.value} onVolume={volume.set} />
+            <PersonVolume id={`in-voice-volume-${String(channelId)}-${String(id)}`} principal={id} name={name} volume={volume.value} sharing={volume.sharing} onVolume={volume.set} onMute={volume.mute} />
           )}
-          {onRemove === null ? null : (
-            <button type="button" className="danger" onClick={onRemove}>
-              Remove from voice
-            </button>
+          {onRemove === null || moderate === null ? null : (
+            <MuteForEveryone channel={moderate} id={id} name={name} mayNot={mayNotMute}>
+              <button type="button" className="danger" onClick={onRemove}>
+                Remove from voice
+              </button>
+            </MuteForEveryone>
           )}
         </div>
       ) : null}
@@ -466,7 +494,7 @@ function ChannelRow({
   readonly unread: number;
   readonly deciding: number;
   readonly voiced: Voices | undefined;
-  readonly voiceNames: ReadonlyMap<number, string>;
+  readonly voiceNames: OccupantNames;
   readonly viewer: number;
   readonly mayRename: boolean;
   readonly renderRename: ((channel: ChannelV0, close: () => void) => ReactNode) | undefined;
@@ -940,7 +968,7 @@ export function ChannelList({
   readonly occupancy?: InVoice;
   // The names the page has for people, by principal id (issue #1103): the
   // people listed under a channel are named from it, "Member N" otherwise.
-  readonly voiceNames?: ReadonlyMap<number, string>;
+  readonly voiceNames?: OccupantNames;
   // The viewer's principal id: in a list they are "You".
   readonly viewer?: number;
   // What an empty list says: by default, who can change that. Someone who can

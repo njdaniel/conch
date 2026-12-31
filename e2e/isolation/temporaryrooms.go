@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,8 @@ import (
 // permanent channel, on somebody else's room, on the community, and on the
 // people in their own room who stand above them. And who gets into a room
 // (B3f, issue #3235; §6.4): what an outsider is told of an invite-only room,
-// before and after a switch, and what a ban reaches. And who owns one next
+// before and after a switch, and what a ban reaches. An agent (B4, issue
+// #3249): who adds one, and what being in a room gives it. And who owns one next
 // (B3h, issue #3237; §6.5), with a LiveKit and people who talk and go.
 //
 // The world: hall, a lobby that mara manages; annex, a second lobby; yard, a
@@ -142,6 +144,7 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 		{"removes the server's owner from their room", http.MethodDelete, byName(rw.den.Name) + "/members/" + owner, nil, 403, forbidden},
 		{"bans the server's owner from their room", http.MethodPut, byName(rw.den.Name) + "/bans/" + owner, nil, 403, forbidden},
 		{"stops the owner's voice in their room", http.MethodDelete, byName(rw.den.Name) + "/voice/participants/" + owner, nil, 403, forbidden},
+		{"mutes the server's owner in their room", http.MethodPut, byName(rw.den.Name) + "/voice/participants/" + owner + "/mute", nil, 403, forbidden},
 		{"lets a member of their room decide", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
 		{"makes a member of their room a manager", http.MethodPut, byName(rw.den.Name) + "/members/" + wren, schema.PutChannelMemberRequestV1{Manages: &yes}, 403, forbidden},
 		// They do not say who owns it next, nor who owns another.
@@ -165,6 +168,9 @@ func temporaryRoomRows(rw *roomsWorld) []roomRow {
 			roomRow{"bans a member of " + c.what, http.MethodPut, byName(c.name) + "/bans/" + wren, nil, 403, forbidden},
 			roomRow{"reads the bans of " + c.what, http.MethodGet, byName(c.name) + "/bans", nil, 403, forbidden},
 			roomRow{"stops a voice in " + c.what, http.MethodDelete, byName(c.name) + "/voice/participants/" + wren, nil, 403, forbidden},
+			roomRow{"mutes a member of " + c.what, http.MethodPut, byName(c.name) + "/voice/participants/" + wren + "/mute", nil, 403, forbidden},
+			roomRow{"lifts a mute in " + c.what, http.MethodDelete, byName(c.name) + "/voice/participants/" + wren + "/mute", nil, 403, forbidden},
+			roomRow{"reads the mutes of " + c.what, http.MethodGet, byName(c.name) + "/voice/mutes", nil, 403, forbidden},
 			roomRow{"lets a member of " + c.what + " decide", http.MethodPut, byName(c.name) + "/members/" + wren, schema.PutChannelMemberRequestV1{CanDecide: &yes}, 403, forbidden},
 			roomRow{"makes " + c.what + " private", http.MethodPut, "/v1/channels/" + itoa(c.id) + "/settings", schema.ChannelSettingsRequestV1{Visibility: &private}, 403, forbidden},
 		)
@@ -369,7 +375,8 @@ func (w *world) temporaryRoomPhase() (int, error) {
 	}
 
 	// To those who are not in den it does not exist, the manager of its lobby
-	// included, whose one act there is to stop a voice.
+	// included, whose acts there are to stop a voice and to mute one.
+	lobbyActs := []string{"stops a voice in den", "mutes wren in den", "lifts wren's mute in den", "reads den's mutes"}
 	for _, m := range []*member{rw.stranger, rw.mara} {
 		for _, r := range []roomRow{
 			{what: "reads den's members", method: http.MethodGet, path: "/v1/channels/%s/members"},
@@ -377,9 +384,12 @@ func (w *world) temporaryRoomPhase() (int, error) {
 			{what: "removes rook from den", method: http.MethodDelete, path: "/v1/channels/%s/members/" + itoa(rw.rook.id)},
 			{what: "bans rook from den", method: http.MethodPut, path: "/v1/channels/%s/bans/" + itoa(rw.rook.id)},
 			{what: "stops a voice in den", method: http.MethodDelete, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id)},
+			{what: "mutes wren in den", method: http.MethodPut, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id) + "/mute"},
+			{what: "lifts wren's mute in den", method: http.MethodDelete, path: "/v1/channels/%s/voice/participants/" + itoa(rw.wren.id) + "/mute"},
+			{what: "reads den's mutes", method: http.MethodGet, path: "/v1/channels/%s/voice/mutes"},
 			{what: "puts themselves in den", method: http.MethodPut, path: "/v1/channels/%s/members/" + itoa(m.id)},
 		} {
-			if m == rw.mara && r.what == "stops a voice in den" {
+			if m == rw.mara && slices.Contains(lobbyActs, r.what) {
 				continue
 			}
 			n++
@@ -400,10 +410,36 @@ func (w *world) temporaryRoomPhase() (int, error) {
 		}
 	}
 
+	// The lobby's manager and the room's owner do mute wren there (issue
+	// #3607), and either lifts what the other made.
+	mute, list := "/v1/channels/"+url.PathEscape(rw.den.Name)+"/voice/participants/"+itoa(rw.wren.id)+"/mute", "/v1/channels/"+url.PathEscape(rw.den.Name)+"/voice/mutes"
+	for _, by := range [][2]*member{{rw.mara, rw.rook}, {rw.rook, rw.mara}} {
+		n++
+		var mutes schema.ListChannelVoiceMutesResponseV1
+		if err := by[0].api.call(http.MethodPut, mute, nil, nil); err != nil {
+			return n, fmt.Errorf("%s mutes wren in den: %w", by[0].name, err)
+		}
+		if err := by[1].api.call(http.MethodGet, list, nil, &mutes); err != nil {
+			return n, err
+		}
+		if len(mutes.Mutes) != 1 || mutes.Mutes[0].PrincipalID != rw.wren.id || mutes.Mutes[0].CreatedBy != by[0].id {
+			return n, fmt.Errorf("%s reads den's mutes as %+v, want wren's by %s", by[1].name, mutes, by[0].name)
+		}
+		if err := by[1].api.call(http.MethodDelete, mute, nil, nil); err != nil {
+			return n, fmt.Errorf("%s lifts wren's mute in den: %w", by[1].name, err)
+		}
+	}
+
 	more, err := w.roomAccessRows(rw)
 	n += more
 	if err != nil {
 		return n, err
+	}
+
+	more, err = w.roomAgentRows(rw)
+	n += more
+	if err != nil {
+		return n, fmt.Errorf("an agent and the rooms: %w", err)
 	}
 
 	// With a LiveKit, rook and wren talk in den when he ends it.
@@ -480,6 +516,183 @@ func (w *world) setRoomCell(doc schema.PermissionsResponseV1) error {
 		}
 	}
 	return nil
+}
+
+// roomAgentRows is an agent and the two rooms (issue #3249): it is in the
+// lobby, whose voice grants it holds, and they are all it can ever hold in a
+// room. No server lets an agent into voice yet (agentVoiceReady in
+// internal/server/agent_voice.go), so its join and its voice are refused here,
+// and the change that removes that constant turns those rows into what the
+// lobby's grants give. It answers how many requests it made.
+func (w *world) roomAgentRows(rw *roomsWorld) (int, error) {
+	n := 0
+	agent, err := w.newAgent(w.bName("room-agent"), w.b)
+	if err != nil {
+		return n, err
+	}
+	if err := w.op.call(http.MethodPut, "/v1/channels/"+url.PathEscape(rw.hall)+"/members/"+itoa(agent.id), nil, nil); err != nil {
+		return n, err
+	}
+	manifest := func(channelID int64) roomRow {
+		return roomRow{"puts voice grants in a manifest", http.MethodPut, "/v1/principals/" + itoa(agent.id) + "/manifest", schema.PutAgentManifestRequestV1{
+			DisplayName: agent.name, Tier: schema.AgentTierA,
+			Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityVoiceJoin, schema.CapabilitySessionsManage, schema.CapabilityRunsManage, schema.CapabilityChannelsJoinPublic},
+			Channels: []schema.ChannelGrant{{ChannelID: channelID, Permissions: []schema.ChannelPermission{
+				schema.ChannelPermissionRead, schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk}}},
+		}, 409, schema.ErrorCodeTemporaryRoomNotAllowed}
+	}
+	want := func(m *member, r roomRow) ([]byte, error) {
+		n++
+		status, body, err := m.api.do(r.method, r.path, r.body)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", m.name, r.what, err)
+		}
+		if status != r.status {
+			return nil, fmt.Errorf("%s %s = %d %s, want %d", m.name, r.what, status, w.h.redact(string(body)), r.status)
+		}
+		if r.code != "" {
+			if e, derr := errorOf(body); derr != nil || e.Code != r.code {
+				return nil, fmt.Errorf("%s %s = %d %s, want %s", m.name, r.what, status, w.h.redact(string(body)), r.code)
+			}
+		}
+		return body, nil
+	}
+	owner := &member{name: "the owner", api: w.op}
+	lobby := manifest(rw.hallID)
+	lobby.status, lobby.code = 200, ""
+	loft, den := "/v1/channels/"+url.PathEscape(rw.loft.Name), "/v1/channels/"+url.PathEscape(rw.den.Name)
+	add := func(what, room string, status int, code string) roomRow {
+		return roomRow{what, http.MethodPut, room + "/members/" + itoa(agent.id), schema.PutChannelMemberRequestV1{CanDecide: ptr(false)}, status, code}
+	}
+	byOwner := func(r roomRow) roomRow { r.body = nil; return r }
+	const refused = schema.ErrorCodeTemporaryRoomNotAllowed
+	for _, s := range []struct {
+		as *member
+		roomRow
+	}{
+		// A grant is on a lasting channel: the lobby's, never the room's.
+		{owner, manifest(rw.loft.ID)},
+		{owner, manifest(rw.den.ID)},
+		{owner, lobby},
+		// Nobody adds an agent to a room anyone may join, and a room's owner
+		// adds none to either.
+		{owner, add("adds an agent to a member-visible room", loft, 409, refused)},
+		{rw.wren, byOwner(add("adds an agent to their member-visible room", loft, 409, refused))},
+		{rw.rook, byOwner(add("adds an agent to their invite-only room", den, 409, refused))},
+	} {
+		if _, err := want(s.as, s.roomRow); err != nil {
+			return n, err
+		}
+	}
+
+	// From outside, a room anyone may join, one nobody sees and none at all are
+	// the same.
+	ghost := w.ghost()
+	outside := func(what, method string, path func(room string, id int64) string, body func(room string) any, status int) error {
+		none, err := want(agent, roomRow{what + " that was never made", method, path(ghost.name, ghost.id), body(ghost.name), status, ""})
+		if err != nil {
+			return err
+		}
+		for _, room := range []schema.ChannelV0{rw.loft, rw.den} {
+			got, err := want(agent, roomRow{what, method, path(url.PathEscape(room.Name), room.ID), body(room.Name), status, ""})
+			if err != nil {
+				return err
+			}
+			if err := sameAnswer(agent.name+" "+what, status, got, status, none); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	empty := func(string) any { return nil }
+	var session schema.SessionV1
+	if err := agent.api.call(http.MethodPost, "/v1/sessions", schema.CreateSessionRequestV1{Client: "isolation"}, &session); err != nil {
+		return n, fmt.Errorf("the agent's session: %w", err)
+	}
+	runs := func(string, int64) string { return "/v1/sessions/" + itoa(session.ID) + "/runs" }
+	run := func(room string) any { return schema.CreateRunRequestV1{Channel: room, Task: "t"} }
+	leave := func(room string, _ int64) string { return "/v1/channels/" + room + "/leave" }
+	for _, err := range []error{
+		outside("joins a room", http.MethodPost, func(_ string, id int64) string { return "/v1/temporary-rooms/" + itoa(id) + "/join" }, empty, 403),
+		outside("asks for a room's voice", http.MethodPost, func(room string, _ int64) string { return "/v1/channels/" + room + "/voice/session" }, empty, 404),
+		outside("reads a room", http.MethodGet, func(room string, _ int64) string { return "/v2/channels/" + room + "/messages" }, empty, 404),
+		outside("starts a run in a room", http.MethodPost, runs, run, 404),
+		outside("leaves a room", http.MethodPost, leave, empty, 404),
+	} {
+		if err != nil {
+			return n, err
+		}
+	}
+
+	// The channel directory (issue #3664): an agent finds a room there only when
+	// it could join it, which none can yet, whether it is in the lobby or not.
+	outsider, err := w.newAgent(w.bName("lobby-stranger"), w.b)
+	if err != nil {
+		return n, err
+	}
+	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(outsider.id)+"/manifest", schema.PutAgentManifestRequestV1{
+		DisplayName: outsider.name, Tier: schema.AgentTierA, Capabilities: []schema.Capability{schema.CapabilityChannelsJoinPublic},
+		Channels: []schema.ChannelGrant{}}, nil); err != nil {
+		return n, fmt.Errorf("give an agent the channel directory: %w", err)
+	}
+	listed := func(m *member, rooms ...int64) error {
+		n++
+		var doc schema.ChannelDirectoryResponseV1
+		if err := m.api.call(http.MethodGet, "/v1/directory/channels", nil, &doc); err != nil {
+			return fmt.Errorf("%s reads the channel directory: %w", m.name, err)
+		}
+		got, lobby := []int64{}, false
+		for _, ch := range doc.Channels {
+			lobby = lobby || ch.ID == rw.hallID
+			if ch.Temporary {
+				got = append(got, ch.ID)
+			}
+		}
+		if !lobby || !slices.Equal(got, rooms) {
+			return fmt.Errorf("%s is listed the rooms %v and the lobby %v, want %v and the lobby", m.name, got, lobby, rooms)
+		}
+		return nil
+	}
+	for _, m := range []*member{agent, outsider} {
+		if err := listed(m); err != nil {
+			return n, err
+		}
+	}
+
+	// A holder of manage_channels puts it in the invite-only one. There it has
+	// no voice while no agent has, no run, and no word in the chat, for which
+	// nothing can be granted.
+	if err := w.op.call(http.MethodPut, den+"/members/"+itoa(agent.id), schema.PutChannelMemberRequestV1{CanDecide: ptr(false)}, nil); err != nil {
+		return n, fmt.Errorf("the server's owner adds an agent to an invite-only room: %w", err)
+	}
+	n++
+	for _, r := range []roomRow{
+		{"asks for the voice of the room it is in", http.MethodPost, den + "/voice/session", nil, 403, "forbidden"},
+		{"reads the voice of the room it is in", http.MethodGet, den + "/voice", nil, 403, "forbidden"},
+		{"starts a run in the room it is in", http.MethodPost, runs("", 0), run(rw.den.Name), 404, "channel_not_found"},
+		{"reads the room it is in", http.MethodGet, "/v2/channels/" + url.PathEscape(rw.den.Name) + "/messages", nil, 403, "forbidden"},
+	} {
+		if _, err := want(agent, r); err != nil {
+			return n, err
+		}
+	}
+	if err := listed(agent, rw.den.ID); err != nil {
+		return n, fmt.Errorf("in a room: %w", err)
+	}
+
+	// Without the grant for a leave it always may leave the room it is in, and
+	// any other room is still the same as none (issue #3662).
+	lobby.body = withoutCapability(lobby.body.(schema.PutAgentManifestRequestV1), schema.CapabilityChannelsJoinPublic)
+	if _, err := want(owner, lobby); err != nil {
+		return n, err
+	}
+	if _, err := want(agent, roomRow{"leaves the room it is in", http.MethodPost, den + "/leave", nil, 204, ""}); err != nil {
+		return n, err
+	}
+	if err := outside("leaves a room, without the grant,", http.MethodPost, leave, empty, 403); err != nil {
+		return n, err
+	}
+	return n, w.agentVoiceDenied(agent, "POST /v1/channels/{channel}/voice/session")
 }
 
 // roomAccessRows is who gets into loft, which anyone may join until wren, its
@@ -599,4 +812,10 @@ func (w *world) roomAccessRows(rw *roomsWorld) (int, error) {
 		{rw.rook, roomRow{"reads loft after a ban on it", http.MethodGet, loft + "/members", nil, 404, "channel_not_found"}},
 		{rw.rook, roomRow{"reads the lobby after a ban on a room", http.MethodGet, hall + "/members", nil, 200, ""}},
 	})
+}
+
+// withoutCapability is m without the capability c.
+func withoutCapability(m schema.PutAgentManifestRequestV1, c schema.Capability) schema.PutAgentManifestRequestV1 {
+	m.Capabilities = slices.DeleteFunc(slices.Clone(m.Capabilities), func(have schema.Capability) bool { return have == c })
+	return m
 }

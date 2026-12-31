@@ -185,6 +185,9 @@ function setup(claims: ShareClaimResult[] = [], features: ShareFeatures = chrome
       secure: true,
       features,
       client,
+      setVolume: () => undefined,
+      setMuted: () => undefined,
+      volumesNote: null,
       setTalkKey: () => undefined,
       setReleaseDelay: () => undefined,
       capture: () => undefined,
@@ -922,6 +925,15 @@ describe('watching', () => {
     frame.requestFullscreen = requested;
     fireEvent.click(within(view).getByRole('button', { name: 'Full screen' }));
     expect(requested).toHaveBeenCalledTimes(1);
+    // Everything outside the frame is out of reach then: the way out is in it.
+    Object.defineProperty(document, 'fullscreenElement', { value: frame, configurable: true });
+    try {
+      act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+      expect(within(frame).getByRole('button', { name: 'Leave full screen (Esc)' })).toBeTruthy();
+    } finally {
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });
+      act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+    }
   });
 
   it('focuses and returns without restarting the tile or losing its sound, volume and mute', async () => {
@@ -1299,12 +1311,14 @@ describe('removing someone from voice', () => {
 
   it('offers it only where the viewer manages the channel voice is joined in, not the one on screen', async () => {
     await joinedInGeneralViewingOps(false);
-    expect(within(voice()).queryByRole('button', { name: 'Remove bea from voice' })).toBeNull();
+    expect(within(voice()).getByText('bea', { selector: '.who' })).toBeTruthy();
+    expect(within(voice()).queryByRole('button', { name: 'bea' })).toBeNull();
   });
 
   it('sends the removal, and asks the question, for the channel voice is joined in', async () => {
     vi.mocked(api.moderate).mockResolvedValue({ ok: true, value: null });
     await joinedInGeneralViewingOps(true);
+    fireEvent.click(within(voice()).getByRole('button', { name: 'bea' }));
     fireEvent.click(within(voice()).getByRole('button', { name: 'Remove bea from voice' }));
     expect(screen.getByText(/Remove bea from voice in #general now/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Remove from voice' }));

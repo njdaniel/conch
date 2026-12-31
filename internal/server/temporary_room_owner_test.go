@@ -253,6 +253,159 @@ func TestTemporaryRoomPassesOn(t *testing.T) {
 	})
 }
 
+// TestAgentsNeverOwnARoom: an agent that is in a room by the lobby's grants
+// (issue #3249) is passed over however long it has been there, by every way a
+// room changes hands, and it is nobody a room could pass on to: with only
+// agents left a room is empty, and it stays its owner's until it closes.
+func TestAgentsNeverOwnARoom(t *testing.T) {
+	setup := func(t *testing.T) *ownerFixture {
+		t.Helper()
+		a := newAgentRoomFixture(t)
+		f := ownerFixtureOf(t, a.closeFixture, "ann2")
+		a.mustJoin(t, f.ch)
+		for _, who := range []string{"robo", "ann2"} {
+			if room, code := f.session(t, who, f.ch); room != f.room {
+				t.Fatalf("session of %s = %q, %d", who, room, code)
+			}
+		}
+		// robo came first, before the owner.
+		f.talking(map[string]int64{"robo": 1, "ann": 5, "ann2": 20})
+		f.after(time.Second)
+		return f
+	}
+	hasRobo := func(t *testing.T, f *ownerFixture) {
+		t.Helper()
+		if !f.lk.in(f.room, f.identity("robo")) {
+			t.Error("robo is out of the room's voice")
+		}
+	}
+	t.Run("the earliest-joined agent is skipped", func(t *testing.T) {
+		f := setup(t)
+		f.talking(map[string]int64{"robo": 1, "ann2": 20})
+		f.after(time.Second)
+		f.after(testGrace)
+		f.wantOwner(t, "ann2", "ann being gone")
+		f.wantChanges(t, "ann ann2 owner_left")
+		hasRobo(t, f)
+	})
+	t.Run("by a ban too", func(t *testing.T) {
+		f := setup(t)
+		if rec := f.do(t, http.MethodPut, fmt.Sprintf("/v1/channels/ops2/bans/%d", f.ids["ann"]), f.rootTok, ""); rec.Code != http.StatusNoContent {
+			t.Fatalf("ban = %d %s", rec.Code, rec.Body)
+		}
+		// The ban gave the room a new voice room (docs/design/moderation.md
+		// §6), so LiveKit's old one is not looked at.
+		f.wantOwner(t, "ann2", "ann being banned")
+	})
+	t.Run("nor by hand", func(t *testing.T) {
+		f := setup(t)
+		put := func(id int64) string {
+			rec := f.do(t, http.MethodPut, fmt.Sprintf("/v1/temporary-rooms/%d/owner", f.ch.ID), f.tokens["mo"], fmt.Sprintf(`{"principal_id":%d}`, id))
+			return fmt.Sprint(rec.Code, rec.Body)
+		}
+		if robo, nobody := put(f.ids["robo"]), put(987654); robo != nobody || !strings.HasPrefix(robo, "409") {
+			t.Errorf("robo as the owner = %s, nobody = %s", robo, nobody)
+		}
+		f.wantOwner(t, "ann", "after it")
+		f.wantChanges(t)
+	})
+	t.Run("a room without an owner waits for a person", func(t *testing.T) {
+		f := setup(t)
+		letMembersMakeRooms(t, f.authFixture, false)
+		f.wantOwner(t, "", "the cell is off")
+		letMembersMakeRooms(t, f.authFixture, true)
+		f.talking(map[string]int64{"robo": 1})
+		f.after(roomFillRetry)
+		f.after(roomFillRetry)
+		f.wantOwner(t, "", "with only robo there")
+		f.talking(map[string]int64{"robo": 1, "ann2": 90})
+		f.after(time.Second)
+		f.wantOwner(t, "ann2", "with ann2 back")
+		f.wantChanges(t, "ann none none_eligible", "none ann2 filled")
+	})
+	t.Run("only agents left", func(t *testing.T) {
+		f := setup(t)
+		f.talking(map[string]int64{"robo": 1, "ann2": 20})
+		f.after(time.Second)
+		f.after(testGrace - 2*time.Second)
+		f.talking(map[string]int64{"robo": 1})
+		f.after(time.Second)
+		// ann was out for the grace period, and robo is all that is left.
+		f.after(5 * time.Second)
+		f.wantOwner(t, "ann", "with nobody it could pass on to")
+		hasRobo(t, f)
+		f.talking(map[string]int64{"robo": 1, "ann": 99})
+		f.after(time.Second)
+		f.wantOwner(t, "ann", "back in time")
+		f.talking(map[string]int64{"robo": 1})
+		f.after(time.Second)
+		f.after(testGrace)
+		f.wantClosed(t, f.ch, schema.TemporaryRoomCloseEmpty, f.room)
+		f.wantChanges(t)
+	})
+}
+
+// TestNewRoomOwnerMutes: who may mute in a room goes with the room (issue
+// #3607, docs/design/moderation.md §12.2). The new owner may, the former one
+// may not any more, and a mute the new owner has stays and is not theirs to
+// lift.
+func TestNewRoomOwnerMutes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		take func(t *testing.T, f *ownerFixture)
+	}{
+		{"by the grace period", func(_ *testing.T, f *ownerFixture) {
+			f.talking(map[string]int64{"ann2": 20, "cat": 30})
+			f.after(time.Second)
+			f.after(testGrace)
+		}},
+		{"by hand", func(t *testing.T, f *ownerFixture) {
+			if rec := f.do(t, http.MethodPut, fmt.Sprintf("/v1/temporary-rooms/%d/owner", f.ch.ID), f.tokens["mo"], fmt.Sprintf(`{"principal_id":%d}`, f.ids["ann2"])); rec.Code != http.StatusNoContent {
+				t.Fatalf("owner = %d %s", rec.Code, rec.Body)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newOwnerFixture(t, "ann2", "cat")
+			f.talking(map[string]int64{"ann": 5, "ann2": 20, "cat": 30})
+			f.after(time.Second)
+			call := func(as, method, target string, want int) {
+				t.Helper()
+				if res := f.callREST(t, method, mutePath("den", f.ids[target]), f.tokens[as], ""); res.status != want {
+					t.Errorf("%s: %s mute of %s = %d %s, want %d", as, method, target, res.status, res.body, want)
+				}
+			}
+			const mute, lift = http.MethodPut, http.MethodDelete
+			call("ann2", mute, "cat", 403)
+			call("ann", mute, "cat", 204)
+			call("ann", mute, "ann2", 204)
+			f.requireMic(t, "muted by the owner", f.room, "ann2", false)
+			tt.take(t, f)
+			f.wantOwner(t, "ann2", "after it")
+			f.after(testPassGap)
+			f.requireMic(t, "owning the room", f.room, "ann2", false)
+
+			call("ann2", lift, "ann2", 403)
+			call("ann2", lift, "cat", 204)
+			call("ann2", mute, "cat", 204)
+			for _, target := range []string{"ann", "ann2", "cat"} {
+				call("ann", mute, target, 403)
+				call("ann", lift, target, 403)
+			}
+			if res := f.callREST(t, http.MethodGet, "/v1/channels/den/voice/mutes", f.tokens["ann"], ""); res.status != 403 {
+				t.Errorf("the former owner reads the mutes: %d %s", res.status, res.body)
+			}
+			f.requireMic(t, "after all that", f.room, "ann2", false)
+			call("mo", lift, "ann2", 204)
+			f.requireMic(t, "lifted by the lobby's manager", f.room, "ann2", true)
+			want := []string{"ann muted cat", "ann muted ann2", "ann2 unmuted cat", "ann2 muted cat", "mo unmuted ann2"}
+			if got := f.muteRowsOf(t); !slices.Equal(got, want) {
+				t.Errorf("rows = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestTemporaryRoomOwnerOutage: when LiveKit does not say who is in the room,
 // no owner is found away and nobody is given a room, however long it lasts;
 // the grace period starts again with the first whole answer.

@@ -197,6 +197,10 @@ func TestChannelContentLeak(t *testing.T) {
 		// channel's 404, and the operator (voice is not configured here, and the
 		// target is not in voice) a 204.
 		{"voice participant removal", "DELETE", "/v1/channels/%s/voice/participants/9999", "", false, [4]int{http.StatusForbidden, notFound, http.StatusForbidden, http.StatusNoContent}},
+		// Refused for the id only after the standing is known (issue #3607).
+		{"voice mute", "PUT", "/v1/channels/%s/voice/participants/0/mute", "", false, [4]int{http.StatusForbidden, notFound, http.StatusForbidden, http.StatusBadRequest}},
+		{"voice unmute", "DELETE", "/v1/channels/%s/voice/participants/0/mute", "", false, [4]int{http.StatusForbidden, notFound, http.StatusForbidden, http.StatusBadRequest}},
+		{"voice mutes", "GET", "/v1/channels/%s/voice/mutes", "", false, [4]int{http.StatusForbidden, notFound, http.StatusForbidden, ok}},
 		// Bans (issue #851) are a manager's routes, behind the same gate: a
 		// member who does not manage gets 403, an agent is refused before any
 		// lookup, a non-member the unknown channel's 404. The operator lists
@@ -229,23 +233,25 @@ func TestChannelContentLeak(t *testing.T) {
 	// a row above or be listed here with the reason it is not a content path.
 	// A new channel route added without a decision fails this test.
 	notContent := map[string]string{
-		"POST /v2/channels/{channel}/files":                               "humans-only upload: an agent is refused before the channel is looked up; covered by TestFileUploadRefusals and the file visibility matrix",
-		"POST /v1/channels/{channel}/nets":                                "operator-only net write; covered by the role matrix and TestNetEndpoints",
-		"PUT /v1/channels/{channel}/read-state":                           "humans-only: an agent is refused 403 before the channel is looked up, whichever channel it names, and a human non-member gets the unknown-channel 404; covered by TestReadStatePut",
-		"POST /v1/channels/{channel}/leave":                               "a member's leave ends their membership, which later rows need; a non-member's leave is the unknown channel's 404 and an agent is refused before any lookup, covered by TestLeaveChannelRefusals (byte-identical per caller class) and e2e/isolation",
-		"POST /v1/ws-tickets":                                             "names no channel (it only matches the \"/ws\" test above by its spelling); a ticket opens the same v2 socket, which is checked per channel at the upgrade by the row above and by TestWSTicketOpensSocket",
-		"DELETE /v1/channels/{channel}/nets/{net}":                        "operator-only net write; covered by the role matrix and TestNetEndpoints",
-		"PUT /v1/channels/{channel}/members/{principal_id}":               "a membership write (operator or manager, issue #790); covered by the \"member put\" row above, whose path names a principal id",
-		"DELETE /v1/channels/{channel}/members/{principal_id}":            "a membership write (operator or manager, issue #790); covered by the \"member delete\" row above, whose path names a principal id",
-		"DELETE /v1/channels/{channel}/voice/participants/{principal_id}": "a voice-only removal (issue #850); covered by the \"voice participant removal\" row above, whose path names a principal id",
-		"GET /v1/channels/{channel}/bans":                                 "the ban list (issue #851); covered by the \"ban list\" row above",
-		"GET /v1/channels/{channel}/bot-policy":                           "the channel bot policy (issue #2926): the channel-manager class, as the ban list; covered by the role matrix and e2e/isolation botrows.go",
-		"PUT /v1/channels/{channel}/bot-policy":                           "the channel bot policy (issue #2926): the channel-manager class; covered by the role matrix, TestChannelBotPolicyRoute and e2e/isolation botrows.go",
-		"GET /v2/channels/{channel}/messages/{message_id}/context":        "a server bot's only (issue #2926): every other caller is refused 403 before the channel is looked up; a bot's reads are TestBotContextRoute's",
-		"PUT /v1/channels/{channel}/bans/{principal_id}":                  "a ban (issue #851); covered by the \"ban put\" row above, whose path names a principal id",
-		"DELETE /v1/channels/{channel}/bans/{principal_id}":               "a ban lifted (issue #851); covered by the \"ban delete\" row above, whose path names a principal id",
-		"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":    "operator-only net write; covered by the role matrix and TestNetEndpoints",
-		"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": "operator-only net write; covered by the role matrix and TestNetEndpoints",
+		"POST /v2/channels/{channel}/files":                                    "humans-only upload: an agent is refused before the channel is looked up; covered by TestFileUploadRefusals and the file visibility matrix",
+		"POST /v1/channels/{channel}/nets":                                     "operator-only net write; covered by the role matrix and TestNetEndpoints",
+		"PUT /v1/channels/{channel}/read-state":                                "humans-only: an agent is refused 403 before the channel is looked up, whichever channel it names, and a human non-member gets the unknown-channel 404; covered by TestReadStatePut",
+		"POST /v1/channels/{channel}/leave":                                    "a member's leave ends their membership, which later rows need; a non-member's leave is the unknown channel's 404 and an agent is refused before any lookup, covered by TestLeaveChannelRefusals (byte-identical per caller class) and e2e/isolation",
+		"POST /v1/ws-tickets":                                                  "names no channel (it only matches the \"/ws\" test above by its spelling); a ticket opens the same v2 socket, which is checked per channel at the upgrade by the row above and by TestWSTicketOpensSocket",
+		"DELETE /v1/channels/{channel}/nets/{net}":                             "operator-only net write; covered by the role matrix and TestNetEndpoints",
+		"PUT /v1/channels/{channel}/members/{principal_id}":                    "a membership write (operator or manager, issue #790); covered by the \"member put\" row above, whose path names a principal id",
+		"DELETE /v1/channels/{channel}/members/{principal_id}":                 "a membership write (operator or manager, issue #790); covered by the \"member delete\" row above, whose path names a principal id",
+		"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":      "a voice-only removal (issue #850); covered by the \"voice participant removal\" row above, whose path names a principal id",
+		"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute":    "a moderator's mute (issue #3607); covered by the \"voice mute\" row above, whose path names a principal id",
+		"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute": "a lifted mute (issue #3607); covered by the \"voice unmute\" row above, whose path names a principal id",
+		"GET /v1/channels/{channel}/bans":                                      "the ban list (issue #851); covered by the \"ban list\" row above",
+		"GET /v1/channels/{channel}/bot-policy":                                "the channel bot policy (issue #2926): the channel-manager class, as the ban list; covered by the role matrix and e2e/isolation botrows.go",
+		"PUT /v1/channels/{channel}/bot-policy":                                "the channel bot policy (issue #2926): the channel-manager class; covered by the role matrix, TestChannelBotPolicyRoute and e2e/isolation botrows.go",
+		"GET /v2/channels/{channel}/messages/{message_id}/context":             "a server bot's only (issue #2926): every other caller is refused 403 before the channel is looked up; a bot's reads are TestBotContextRoute's",
+		"PUT /v1/channels/{channel}/bans/{principal_id}":                       "a ban (issue #851); covered by the \"ban put\" row above, whose path names a principal id",
+		"DELETE /v1/channels/{channel}/bans/{principal_id}":                    "a ban lifted (issue #851); covered by the \"ban delete\" row above, whose path names a principal id",
+		"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":         "operator-only net write; covered by the role matrix and TestNetEndpoints",
+		"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}":      "operator-only net write; covered by the role matrix and TestNetEndpoints",
 		// Reactions (issue #765) need a real message id for a member's row to
 		// mean anything, which this table's rows do not have: TestReactionChannelGate
 		// runs all seven routes as three non-members (a person, an agent and an
@@ -749,6 +755,14 @@ func TestRemovalRacesBroadcast(t *testing.T) {
 		postRemoval := map[int64]bool{}
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
+		// The posters end before the round does, also when the removal fails
+		// and Fatalf leaves the test: a poster still running then meets the
+		// store as it closes, and its 500 reads like a second fault (#3629).
+		halt := sync.OnceFunc(func() {
+			close(stop)
+			wg.Wait()
+		})
+		defer halt()
 		for i := 0; i < 3; i++ {
 			wg.Add(1)
 			go func() {
@@ -780,8 +794,7 @@ func TestRemovalRacesBroadcast(t *testing.T) {
 		}
 		removed.Store(true)
 		time.Sleep(30 * time.Millisecond)
-		close(stop)
-		wg.Wait()
+		halt()
 
 		if err := reader.waitClosed(t); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 			t.Errorf("close = %v, want policy violation", err)

@@ -1,0 +1,681 @@
+== in voice
+ann POST /v1/channels/ops/voice/session 
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2","rooms":[{"room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"R"}>","can_publish":true,"expires_at":"TIME"}],"companion_identity":"p2.screen"}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2 grants=channel:publish
+ann GET /v1/channels/ops/voice 
+  200 {"schema":"conch.voice_presence.v1","channel_id":1,"configured":true,"available":true,"rooms":[{"participants":[{"principal_id":2,"can_publish":true,"transmitting":false,"joined_at":"TIME"},{"principal_id":3,"can_publish":true,"transmitting":false,"joined_at":"TIME"}]}]}
+ann GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":true,"channels":[{"channel_id":1,"in_voice":2,"principal_ids":[2,3]},{"channel_id":2,"in_voice":0,"principal_ids":[]}]}
+ann POST /v1/channels/ops/voice/share 
+  200 {"principal_id":2,"started_at":"TIME","audio":true}
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE SCREEN_SHARE SCREEN_SHARE_AUDIO]
+  audit principal:2 voice_share_started channel:1 channel=1 audio=true
+ann POST /v1/channels/ops/voice/camera 
+  200 {"principal_id":2,"started_at":"TIME"}
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE SCREEN_SHARE SCREEN_SHARE_AUDIO CAMERA]
+  audit principal:2 voice_camera_started channel:1 channel=1
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.view grants=companion:view
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.screen","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.screen","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"],"canUpdateOwnMetadata":false}}>","publish":"screen","subscribe":true,"expires_at":"TIME","channel_id":1}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.screen grants=companion:screen:subscribe
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  409 {"code":"voice_companion_busy","message":"you already have a screen companion in this room"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann POST /v1/channels/ops/voice/companion {
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  204 
+ann DELETE /v1/channels/ops/voice/companion 
+  204 
+  livekit RemoveParticipant p2.screen
+  livekit RemoveParticipant p2.view
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  204 
+  audit principal:2 voice_transmit_started channel:1 channel=1 audience=channel source=reported
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  204 
+  audit principal:2 voice_transmit_stopped channel:1 channel=1 audience=channel source=reported
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+  livekit GetParticipant p2
+ann DELETE /v1/channels/ops/voice/camera 
+  204 
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE SCREEN_SHARE SCREEN_SHARE_AUDIO]
+  audit principal:2 voice_camera_stopped channel:1 channel=1 principal=2 reason=self
+ann DELETE /v1/channels/ops/voice/share 
+  204 
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE]
+  livekit GetParticipant p2.screen
+  audit principal:2 voice_share_stopped channel:1 channel=1 principal=2 reason=self
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+bob POST /v1/channels/ops/voice/session 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob GET /v1/channels/ops/voice 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":true,"channels":[]}
+bob POST /v1/channels/ops/voice/share 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/camera 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/companion/audio 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/companion 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/transmit {"state":"started"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/camera 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/share 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:4 access_denied GET /v1/voice/preferences own_sign_in_required
+bob PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:4 access_denied PUT /v1/voice/preferences own_sign_in_required
+root POST /v1/channels/ops/voice/session 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root GET /v1/channels/ops/voice 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":true,"channels":[]}
+root POST /v1/channels/ops/voice/share 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/camera 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/companion {
+  404 {"code":"channel_not_found","message":"channel not found"}
+root PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root DELETE /v1/channels/ops/voice/companion/audio 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root DELETE /v1/channels/ops/voice/companion 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/transmit {"state":"started"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  404 {"code":"channel_not_found","message":"channel not found"}
+root DELETE /v1/channels/ops/voice/camera 
+  404 {"code":"channel_not_found","message":"channel not found"}
+root DELETE /v1/channels/ops/voice/share 
+  204 
+root GET /v1/voice/preferences 
+  200 {"volumes":[]}
+root PUT /v1/voice/preferences {}
+  400 {"code":"invalid_request","message":"schema: voice preferences volumes must be a list, not null or missing"}
+dora POST /v1/channels/ops/voice/session 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora GET /v1/channels/ops/voice 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora GET /v1/voice/occupancy 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/share 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/camera 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/companion {
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora DELETE /v1/channels/ops/voice/companion/audio 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora DELETE /v1/channels/ops/voice/companion 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/transmit {"state":"started"}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora DELETE /v1/channels/ops/voice/camera 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora DELETE /v1/channels/ops/voice/share 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora GET /v1/voice/preferences 
+  401 {"code":"unauthenticated","message":"authentication required"}
+dora PUT /v1/voice/preferences {}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/session 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ GET /v1/channels/ops/voice 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ GET /v1/voice/occupancy 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/share 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/camera 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/companion {
+  401 {"code":"unauthenticated","message":"authentication required"}
+ PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ DELETE /v1/channels/ops/voice/companion/audio 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ DELETE /v1/channels/ops/voice/companion 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/transmit {"state":"started"}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  401 {"code":"unauthenticated","message":"authentication required"}
+ DELETE /v1/channels/ops/voice/camera 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ DELETE /v1/channels/ops/voice/share 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ GET /v1/voice/preferences 
+  401 {"code":"unauthenticated","message":"authentication required"}
+ PUT /v1/voice/preferences {}
+  401 {"code":"unauthenticated","message":"authentication required"}
+== not in voice yet
+ann POST /v1/channels/ops/voice/session 
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2","rooms":[{"room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"R"}>","can_publish":true,"expires_at":"TIME"}],"companion_identity":"p2.screen"}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2 grants=channel:publish
+ann GET /v1/channels/ops/voice 
+  200 {"schema":"conch.voice_presence.v1","channel_id":1,"configured":true,"available":false,"rooms":[]}
+ann GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":false,"channels":[]}
+ann POST /v1/channels/ops/voice/share 
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE SCREEN_SHARE SCREEN_SHARE_AUDIO]
+ann POST /v1/channels/ops/voice/camera 
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE CAMERA]
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.view grants=companion:view
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann POST /v1/channels/ops/voice/companion {
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  204 
+ann DELETE /v1/channels/ops/voice/companion 
+  204 
+  livekit RemoveParticipant p2.screen
+  livekit RemoveParticipant p2.view
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  204 
+  audit principal:2 voice_transmit_started channel:1 channel=1 audience=channel source=reported
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  204 
+  audit principal:2 voice_transmit_stopped channel:1 channel=1 audience=channel source=reported
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+  livekit GetParticipant p2
+ann DELETE /v1/channels/ops/voice/camera 
+  204 
+ann DELETE /v1/channels/ops/voice/share 
+  204 
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+== voice braked
+ann POST /v1/channels/ops/voice/session 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/session voice_not_allowed permission=use_voice
+ann GET /v1/channels/ops/voice 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied GET /v1/channels/{channel}/voice voice_not_allowed permission=use_voice
+ann GET /v1/voice/occupancy 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied GET /v1/voice/occupancy voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/share 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/share voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/camera 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/camera voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied PUT /v1/channels/{channel}/voice/companion/audio voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/companion/audio voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/companion 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/transmit voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/transmit voice_not_allowed permission=use_voice
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied PUT /v1/channels/{channel}/voice/presence-state voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/camera 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/camera voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/share 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/share voice_not_allowed permission=use_voice
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+== cells off
+ann POST /v1/channels/ops/voice/session 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/session voice_not_allowed permission=use_voice
+ann GET /v1/channels/ops/voice 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied GET /v1/channels/{channel}/voice voice_not_allowed permission=use_voice
+ann GET /v1/voice/occupancy 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied GET /v1/voice/occupancy voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/share 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/share voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/camera 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/camera voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/companion {
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied PUT /v1/channels/{channel}/voice/companion/audio voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/companion/audio voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/companion 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/companion voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/transmit voice_not_allowed permission=use_voice
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/transmit voice_not_allowed permission=use_voice
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied PUT /v1/channels/{channel}/voice/presence-state voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/camera 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/camera voice_not_allowed permission=use_voice
+ann DELETE /v1/channels/ops/voice/share 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"use_voice"}
+  audit principal:2 access_denied DELETE /v1/channels/{channel}/voice/share voice_not_allowed permission=use_voice
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+== share and camera cells off
+ann POST /v1/channels/ops/voice/session 
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2","rooms":[{"room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"R"}>","can_publish":true,"expires_at":"TIME"}],"companion_identity":"p2.screen"}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2 grants=channel:publish
+ann GET /v1/channels/ops/voice 
+  200 {"schema":"conch.voice_presence.v1","channel_id":1,"configured":true,"available":true,"rooms":[{"participants":[{"principal_id":2,"can_publish":true,"transmitting":false,"joined_at":"TIME"},{"principal_id":3,"can_publish":true,"transmitting":false,"joined_at":"TIME"}]}]}
+ann GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":true,"channels":[{"channel_id":1,"in_voice":2,"principal_ids":[2,3]},{"channel_id":2,"in_voice":0,"principal_ids":[]}]}
+ann POST /v1/channels/ops/voice/share 
+  403 {"code":"voice_not_allowed","message":"voice is not part of your access to this server","permission":"share_screen"}
+  audit principal:2 access_denied POST /v1/channels/{channel}/voice/share voice_not_allowed permission=share_screen
+ann POST /v1/channels/ops/voice/camera 
+  403 {"code":"permission_denied","message":"turning on a camera is not part of your access to this server","permission":"use_camera"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.view","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.view","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false}}>","publish":"none","subscribe":true,"expires_at":"TIME","channel_id":1}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.view grants=companion:view
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  200 {"livekit_url":"ws://voice.test:7880","identity":"p2.screen","room":"ROOM","token":"<{"iss":"devkey-not-real","sub":"p2.screen","jti":"R","nbf":N,"exp":N,"video":{"roomJoin":true,"room":"ROOM","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"],"canUpdateOwnMetadata":false}}>","publish":"screen","subscribe":true,"expires_at":"TIME","channel_id":1}
+  livekit CreateRoom 
+  audit principal:2 voice_session_issued channel:1 channel=1 identity=p2.screen grants=companion:screen:subscribe
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  409 {"code":"voice_companion_busy","message":"you already have a screen companion in this room"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann POST /v1/channels/ops/voice/companion {
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  204 
+ann DELETE /v1/channels/ops/voice/companion 
+  204 
+  livekit RemoveParticipant p2.screen
+  livekit RemoveParticipant p2.view
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  204 
+  audit principal:2 voice_transmit_started channel:1 channel=1 audience=channel source=reported
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  204 
+  audit principal:2 voice_transmit_stopped channel:1 channel=1 audience=channel source=reported
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+  livekit GetParticipant p2
+ann DELETE /v1/channels/ops/voice/camera 
+  204 
+ann DELETE /v1/channels/ops/voice/share 
+  204 
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+== not configured
+ann POST /v1/channels/ops/voice/session 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann GET /v1/channels/ops/voice 
+  200 {"schema":"conch.voice_presence.v1","channel_id":1,"configured":false,"available":false,"rooms":[]}
+ann GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":false,"available":false,"channels":[]}
+ann POST /v1/channels/ops/voice/share 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/camera 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/companion {
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann DELETE /v1/channels/ops/voice/companion 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann DELETE /v1/channels/ops/voice/camera 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann DELETE /v1/channels/ops/voice/share 
+  503 {"code":"voice_not_configured","message":"voice is not configured on this server"}
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+bob POST /v1/channels/ops/voice/session 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob GET /v1/channels/ops/voice 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":false,"available":false,"channels":[]}
+bob POST /v1/channels/ops/voice/share 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/camera 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/companion {
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/companion/audio 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/companion 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/transmit {"state":"started"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/camera 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob DELETE /v1/channels/ops/voice/share 
+  404 {"code":"channel_not_found","message":"channel not found"}
+bob GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:4 access_denied GET /v1/voice/preferences own_sign_in_required
+bob PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:4 access_denied PUT /v1/voice/preferences own_sign_in_required
+== auth off
+ POST /v1/channels/ops/voice/session 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ GET /v1/channels/ops/voice 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ GET /v1/voice/occupancy 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/share 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/camera 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/companion {
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ DELETE /v1/channels/ops/voice/companion/audio 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ DELETE /v1/channels/ops/voice/companion 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/transmit {"state":"started"}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ DELETE /v1/channels/ops/voice/camera 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ DELETE /v1/channels/ops/voice/share 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ GET /v1/voice/preferences 
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+ PUT /v1/voice/preferences {}
+  400 {"code":"voice_requires_auth","message":"voice requires authentication"}
+== archived
+ann POST /v1/channels/ops/voice/session 
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann GET /v1/channels/ops/voice 
+  200 {"schema":"conch.voice_presence.v1","channel_id":1,"configured":true,"available":true,"rooms":[{"participants":[]}]}
+ann GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":true,"channels":[{"channel_id":1,"in_voice":0,"principal_ids":[]},{"channel_id":2,"in_voice":0,"principal_ids":[]}]}
+ann POST /v1/channels/ops/voice/share 
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann POST /v1/channels/ops/voice/camera 
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann POST /v1/channels/ops/voice/companion {
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  409 {"code":"channel_archived","message":"the channel is archived: restore it to post, react, upload, join, call, or start an approval, a run or an intervention in it"}
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  204 
+ann DELETE /v1/channels/ops/voice/companion 
+  204 
+  livekit RemoveParticipant p2.screen
+  livekit RemoveParticipant p2.view
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann DELETE /v1/channels/ops/voice/camera 
+  204 
+ann DELETE /v1/channels/ops/voice/share 
+  204 
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required
+== livekit down
+ann POST /v1/channels/ops/voice/session 
+  503 {"code":"voice_unavailable","message":"voice is temporarily unavailable"}
+  livekit CreateRoom 
+ann GET /v1/channels/ops/voice 
+  200 {"schema":"conch.voice_presence.v1","channel_id":1,"configured":true,"available":true,"rooms":[{"participants":[{"principal_id":2,"can_publish":true,"transmitting":false,"joined_at":"TIME"},{"principal_id":3,"can_publish":true,"transmitting":false,"joined_at":"TIME"}]}]}
+ann GET /v1/voice/occupancy 
+  200 {"schema":"conch.voice_occupancy.v1","configured":true,"available":true,"channels":[{"channel_id":1,"in_voice":2,"principal_ids":[2,3]},{"channel_id":2,"in_voice":0,"principal_ids":[]}]}
+ann POST /v1/channels/ops/voice/share 
+  503 {"code":"voice_unavailable","message":"voice is temporarily unavailable"}
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE SCREEN_SHARE SCREEN_SHARE_AUDIO]
+ann POST /v1/channels/ops/voice/camera 
+  503 {"code":"voice_unavailable","message":"voice is temporarily unavailable"}
+  livekit UpdateParticipant p2 publish=true subscribe=true sources=[MICROPHONE CAMERA]
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":true}
+  503 {"code":"voice_unavailable","message":"voice is temporarily unavailable"}
+  livekit CreateRoom 
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":true}
+  503 {"code":"voice_unavailable","message":"voice is temporarily unavailable"}
+  livekit CreateRoom 
+ann POST /v1/channels/ops/voice/companion {"publish":"screen","subscribe":false}
+  503 {"code":"voice_unavailable","message":"voice is temporarily unavailable"}
+  livekit CreateRoom 
+ann POST /v1/channels/ops/voice/companion {"publish":"none","subscribe":false}
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann POST /v1/channels/ops/voice/companion {
+  400 {"code":"invalid_request","message":"request body must be a voice companion request: a publish of screen or none, and subscribe"}
+ann PUT /v1/channels/ops/voice/companion/audio {"scope":"system_excluding_call"}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+ann DELETE /v1/channels/ops/voice/companion/audio 
+  204 
+ann DELETE /v1/channels/ops/voice/companion 
+  204 
+  livekit RemoveParticipant p2.screen
+  livekit RemoveParticipant p2.view
+ann POST /v1/channels/ops/voice/transmit {"state":"started"}
+  204 
+  audit principal:2 voice_transmit_started channel:1 channel=1 audience=channel source=reported
+ann POST /v1/channels/ops/voice/transmit {"state":"stopped"}
+  204 
+  audit principal:2 voice_transmit_stopped channel:1 channel=1 audience=channel source=reported
+ann PUT /v1/channels/ops/voice/presence-state {"participant_sid":"PA_mic","revision":1}
+  409 {"code":"voice_no_session","message":"no voice session for this channel under this credential"}
+  livekit GetParticipant p2
+ann DELETE /v1/channels/ops/voice/camera 
+  204 
+ann DELETE /v1/channels/ops/voice/share 
+  204 
+ann GET /v1/voice/preferences 
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied GET /v1/voice/preferences own_sign_in_required
+ann PUT /v1/voice/preferences {}
+  403 {"code":"own_sign_in_required","message":"this action requires your own sign-in. Sign in with your password or a device link you made, then try again"}
+  audit principal:2 access_denied PUT /v1/voice/preferences own_sign_in_required

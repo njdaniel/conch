@@ -10,8 +10,9 @@ import type {
   VoiceControlPTTProblem,
   VoiceControlReason,
 } from '../../schema/generated';
-import type { CompanionGrantError, CompanionShareUnavailable, NativeShareAudio, NativeVoiceStatus, NativeVoiceView, ShareSoundReason } from '../../platform/desktop/bridge';
+import type { CompanionGrantError, CompanionShareUnavailable, NativeShareAudio, NativeVoiceStatus, NativeVoiceView, ShareSoundReason, VoiceKeyAction } from '../../platform/desktop/bridge';
 import { companionRefusals } from '../connection';
+import { mutedLine, liftedLine, type ServerMute } from '../serverMute';
 import { endedNote, type ShareCause, type ShareEnd, type ShareState } from '../share';
 
 export interface VoiceWords {
@@ -24,6 +25,13 @@ export interface VoiceWords {
 // Why a join or retry started nothing after the installed files were replaced
 // under the running app (issue #1600); main's problem kind is 'update-pending'.
 export const updatePendingWords = 'Restart Conch to finish the update.';
+
+const keyList = new Intl.ListFormat('en');
+
+export function rejoinKeyWords(keys: readonly VoiceKeyAction[]): string | null {
+  if (keys.length === 0) return null;
+  return `Rejoin voice to use your new ${keyList.format(keys)} ${keys.length === 1 ? 'key' : 'keys'}`;
+}
 
 export const statusWords: Readonly<Record<NativeVoiceStatus, string>> = {
   idle: 'voice off',
@@ -181,7 +189,9 @@ const blockOrder: readonly VoiceControlBlock[] = ['deafened', 'muted', 'no_publi
 
 // words turns a view into the strip's line. binding is the name of the talk
 // key as the person knows it (for example "Right Ctrl"), when known.
-export function words(view: NativeVoiceView, binding?: string): VoiceWords {
+// server is a moderator's mute of the person (issue #3609), in the browser's own
+// words for it (serverMute.ts).
+export function words(view: NativeVoiceView, binding?: string, server: ServerMute['says'] = null): VoiceWords {
   const retry = view.retryable;
   switch (view.status) {
     case 'idle':
@@ -204,11 +214,11 @@ export function words(view: NativeVoiceView, binding?: string): VoiceWords {
     case 'starting':
       return { text: joining(view), retry: false };
     case 'running':
-      return runningWords(view, binding);
+      return runningWords(view, binding, server);
   }
 }
 
-function runningWords(view: NativeVoiceView, binding: string | undefined): VoiceWords {
+function runningWords(view: NativeVoiceView, binding: string | undefined, server: ServerMute['says']): VoiceWords {
   const retry = view.retryable;
   const h = view.helper;
   if (h === undefined) return { text: joining(view), retry: false };
@@ -233,18 +243,24 @@ function runningWords(view: NativeVoiceView, binding: string | undefined): Voice
     case 'connected':
       break;
   }
+  if (server === 'muted') return { text: mutedLine, retry: false };
   if (h.transmitting && !h.muted && !h.deafened) return { text: 'TALKING', retry: false };
   const blocked = new Set<VoiceControlBlock>(h.blocked);
   if (h.deafened) blocked.add('deafened');
   if (h.muted) blocked.add('muted');
   if (h.capture === 'unavailable') blocked.add('no_microphone');
+  if (server === 'lifted') {
+    // Their own mute or deafen is still theirs to end.
+    const still = blocked.has('deafened') ? ' Deafened.' : blocked.has('muted') ? ' Muted.' : '';
+    if (still !== '' || blocked.size === 0) return { text: liftedLine + still, retry: false };
+  }
   for (const b of blockOrder) if (blocked.has(b)) return { text: blockWords[b], retry: false };
   // The helper still watches the bindings in open mode, but the talk key
   // does not gate an open microphone.
   if (h.talkMode === 'open') return { text: 'mic on · open mic', retry: false };
   switch (h.ptt) {
     case 'not_configured':
-      return { text: pttWords.not_configured, retry: false };
+      return { text: view.keyBindings?.pending.includes('talk') === true ? 'no talk key in this session' : pttWords.not_configured, retry: false };
     case 'unavailable':
     case 'lost': {
       const problem = h.pttProblem === undefined ? pttWords[h.ptt] : pttProblemWords[h.pttProblem];

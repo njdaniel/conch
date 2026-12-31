@@ -30,6 +30,7 @@ import type {
   VoiceDiagnostic,
   VoiceDeviceKey,
   VoiceKeyDevicesResult,
+  VoicePersonVolume,
   VoiceSaveResult,
   VoiceTalkModeResult,
   VoiceTalkBindingResult,
@@ -254,10 +255,16 @@ export interface NativeVoice {
   join(request: { readonly channel: ChannelName; readonly muted?: boolean; readonly deafened?: boolean }): Promise<NativeVoiceOutcome>;
   leave(): Promise<NativeVoiceOutcome>;
   retry(): Promise<NativeVoiceOutcome>;
+  readonly rejoin?: (generation: number) => Promise<NativeVoiceOutcome>;
   setMute(muted: boolean): Promise<VoiceCommandResult>;
   setDeafen(deafened: boolean): Promise<VoiceCommandResult>;
   setDevices(devices: { readonly input?: string; readonly output?: string }): Promise<VoiceCommandResult>;
   setTalkMode(mode: VoiceControlTalkMode, save?: true): Promise<VoiceTalkModeResult>;
+  // How loud every person is played, 0 (silence) to 100 (as sent), all of them
+  // at once (issue #3576): held for the running helper and every later start.
+  // It resolves once main has it, false if it could not be given. Whether a
+  // helper can do it is the view's helper.version, 6 or later.
+  readonly setVolumes?: (volumes: readonly VoicePersonVolume[]) => Promise<boolean>;
   // The helper's one-shot runs (issue #1379, D3-8): the device list, and a
   // choice kept for the next session (`config set`). Neither changes a live
   // session; setDevices and setTalkMode do.

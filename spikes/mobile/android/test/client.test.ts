@@ -240,6 +240,61 @@ test('transmit reports map statuses as the browser does', async () => {
   }
 });
 
+// Version 3 of the voice presence is the only one that says who a moderator
+// muted (#3610). What each server answers to the question for it: one that
+// knows no versions ignores it (up to alpha.16), one that knows others refuses
+// it (alpha.17 to 21).
+function presenceServer(kind: 'v3' | 'ignores' | 'refuses' | 'gone') {
+  const person = { principal_id: 7, can_publish: true, transmitting: false, joined_at: '2026-12-30T10:00:00Z', camera: true };
+  const frame = (version: number, p: object) => ({ schema: `conch.voice_presence.v${version}`, channel_id: 1, configured: true, available: true, rooms: [{ participants: [p] }] });
+  const asked: string[] = [];
+  const { api } = client((c) => {
+    if (c.url.endsWith('/v1/login')) return { status: 200, body: { next: 'signed_in', principal, credential, token: 'b' } };
+    asked.push(c.url.replace('http://example.test:1', ''));
+    const v3 = c.url.includes('schema=');
+    if (kind === 'gone') return { status: 400, body: { code: 'invalid_request', message: 'no' } };
+    if (kind === 'v3' && v3) return { status: 200, body: frame(3, { ...person, server_muted: true }) };
+    if (kind === 'refuses' && v3) return { status: 400, body: { code: 'invalid_request', message: 'schema must name a presence document this server serves, given once' } };
+    return { status: 200, body: frame(1, person) };
+  });
+  return { api, asked };
+}
+const v3Url = '/v1/channels/general/voice?schema=conch.voice_presence.v3';
+const v1Url = '/v1/channels/general/voice';
+
+test('presence asks for version 3, which says who a moderator muted', async () => {
+  const { api, asked } = presenceServer('v3');
+  await api.login('sam', 'pw');
+  const got = await api.presence('general');
+  assert.ok(got.ok && got.value.schema === 'conch.voice_presence.v3');
+  assert.equal(got.value.rooms[0]?.participants[0]?.server_muted, true);
+  assert.deepEqual(asked, [v3Url]);
+});
+
+test('presence from an older server: its version 1 is read, with one request more in all, or none', async () => {
+  for (const [kind, want] of [['ignores', [v3Url, v3Url, v3Url]], ['refuses', [v3Url, v1Url, v1Url, v1Url]]] as const) {
+    const { api, asked } = presenceServer(kind);
+    await api.login('sam', 'pw');
+    for (let i = 0; i < 3; i++) {
+      const got = await api.presence('general');
+      assert.ok(got.ok && got.value.schema === 'conch.voice_presence.v1', kind);
+    }
+    assert.deepEqual(asked, want, kind);
+    // A server chosen again may have been upgraded since.
+    api.setServer('http://example.test:1');
+    await api.presence('general');
+    assert.equal(asked[want.length], v3Url, kind);
+  }
+});
+
+test('presence: a server that refuses every version is not remembered as an old one', async () => {
+  const { api, asked } = presenceServer('gone');
+  await api.login('sam', 'pw');
+  assert.equal((await api.presence('general')).ok, false);
+  assert.equal((await api.presence('general')).ok, false);
+  assert.deepEqual(asked, [v3Url, v1Url, v3Url, v1Url]);
+});
+
 test('an unauthenticated call is refused without a request', async () => {
   const { api, calls } = client(() => ({ status: 200, body: {} }));
   const r = await api.channels();

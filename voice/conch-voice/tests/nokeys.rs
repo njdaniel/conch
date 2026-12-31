@@ -20,8 +20,10 @@
 mod support;
 
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use conch_voice::keydev::{self, DeviceRule};
 use conch_voice::logger::Logger;
@@ -143,6 +145,49 @@ fn leaks(text: &str) -> Vec<String> {
     found
 }
 
+/// How the logger starts each of the helper's timing lines.
+const TIMING: &str = "conch-voice: debug: audio timing ";
+
+/// The clock as the helper writes it on those lines: milliseconds since 1970.
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+}
+
+/// `text` with the helper's own clock times taken out: by chance the digits of a time can
+/// hold those of a code. Only a whole number is taken out, on an `audio timing` line, in a
+/// place where the helper writes a time, and only if it is a time within `run`. All else,
+/// on that line and on every other, is left to be searched.
+fn without_clock_times(text: &str, run: &RangeInclusive<u128>) -> String {
+    let is_time = |field: &str| {
+        !field.starts_with('0')
+            && field.bytes().all(|byte| byte.is_ascii_digit())
+            && field.parse().is_ok_and(|at| run.contains(&at))
+    };
+    let strip = |line: &str| {
+        let Some(rest) = line.strip_prefix(TIMING) else {
+            return line.to_owned();
+        };
+        let mut fields: Vec<&str> = rest.split(' ').collect();
+        // Where each kind of line has a time.
+        let times: &[usize] = match fields[..] {
+            ["gate", _, "open" | "closed"] => &[1],
+            ["frame", _, "true" | "false", _] => &[1, 3],
+            ["capture", _, _, _, _, "true" | "false"] => &[1],
+            _ => &[],
+        };
+        for &at in times {
+            if is_time(fields[at]) {
+                fields[at] = "<time>";
+            }
+        }
+        format!("{TIMING}{}", fields.join(" "))
+    };
+    text.lines().map(strip).collect::<Vec<_>>().join("\n")
+}
+
 fn assert_no_key_data(what: &str, text: &str) {
     let found = leaks(text);
     assert!(found.is_empty(), "{what} holds key data {found:?}:\n{text}");
@@ -178,6 +223,63 @@ fn the_search_finds_a_code_a_scan_code_a_time_and_a_dump_of_the_bytes() {
         assert!(leaks(clean).is_empty(), "{clean}: {:?}", leaks(clean));
     }
     assert!(needles().iter().all(|needle| needle.len() >= 4));
+}
+
+#[test]
+fn only_the_helpers_own_clock_times_are_left_out_of_the_search() {
+    // This time holds 58617, which is one of the codes.
+    let run = 1_798_567_586_000..=1_798_567_587_000;
+    for clean in [
+        "frame 1798567586178 true 1798567586178",
+        "frame 1798567586178 false 0",
+        "gate 1798567586178 open",
+        "gate 1798567586178 closed",
+        "capture 1798567586178 0 480 0 true",
+    ] {
+        let line = format!("{TIMING}{clean}");
+        let searched = without_clock_times(&line, &run);
+        assert!(
+            leaks(&searched).is_empty(),
+            "{line}: {:?}",
+            leaks(&searched)
+        );
+    }
+    for leaked in [
+        // A code, a scan code or the time of a key press where the time goes.
+        "frame 58617 true 1798567586178",
+        "frame 1798567586178 true 58617",
+        "gate 128305633 open",
+        "gate 73588229205 closed",
+        "frame 703710 false 0",
+        // A code added to the line or to the time.
+        "frame 1798567586178 true 1798567586178 58617",
+        "gate 1798567586178 open 709",
+        "gate 179856758617840503 open",
+        "gate 1798567586178,40503 open",
+        "gate 001798567586178 open",
+        // A time of the run where the helper writes no time.
+        "gate open 1798567586178",
+        "frame 0 1798567586178 0",
+        "capture 0 1798567586178 0 0 true",
+        "other 1798567586178",
+    ] {
+        let line = format!("{TIMING}{leaked}");
+        let searched = without_clock_times(&line, &run);
+        assert!(!leaks(&searched).is_empty(), "not found in {line}");
+    }
+    let line = format!("{TIMING}gate 1798567586178 open");
+    for (line, run) in [
+        // A time from before or after the run.
+        (line.clone(), 1_798_567_586_179..=1_798_567_587_000),
+        (line.clone(), 1_798_567_586_000..=1_798_567_586_177),
+        // Not a timing line.
+        (line.replace("debug", "warn"), run.clone()),
+        (format!("said: {line}"), run.clone()),
+        ("at 1798567586178".to_owned(), run.clone()),
+    ] {
+        let searched = without_clock_times(&line, &run);
+        assert!(!leaks(&searched).is_empty(), "{run:?}: not found in {line}");
+    }
 }
 
 /// A whole session driven from the "keyboard", with typing before, during and after
@@ -353,9 +455,15 @@ fn run_child(mode: &str) -> (String, String) {
 #[test]
 fn nothing_a_whole_process_writes_holds_another_keys_code_even_at_trace() {
     for mode in ["json", "plain"] {
+        let started = now_ms();
         let (stdout, stderr) = run_child(mode);
+        let searched = without_clock_times(&stderr, &(started..=now_ms()));
         assert_no_key_data("standard output", &stdout);
-        assert_no_key_data("standard error", &stderr);
+        assert_no_key_data("standard error", &searched);
+        // The times that were left out are the ones the helper really writes.
+        for timing in ["frame <time> true <time>", "gate <time> open"] {
+            assert!(searched.contains(timing), "{mode}: {stderr}");
+        }
 
         // The session really ran and wrote where a terminal would see it, and the logger
         // really was at trace.

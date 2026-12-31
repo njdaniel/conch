@@ -1249,7 +1249,13 @@ func newVoiceFake(t *testing.T) *voiceFake {
 			_ = json.NewEncoder(w).Encode(f.whoami)
 		case "GET /v1/channels/general/voice":
 			w.WriteHeader(f.status)
-			_ = json.NewEncoder(w).Encode(f.snapshot)
+			snapshot := f.snapshot
+			// As conchd, answer in the version asked for. A v2 document
+			// says the same in v3 under v3's name.
+			if doc, ok := snapshot.(schema.VoicePresenceV2); ok && doc.Schema == schema.VoicePresenceSchemaV2 {
+				snapshot = asAsked(doc, r)
+			}
+			_ = json.NewEncoder(w).Encode(snapshot)
 		case "GET /v1/voice/ws":
 			if f.status != http.StatusOK {
 				w.WriteHeader(f.status)
@@ -1274,6 +1280,20 @@ func (f *voiceFake) seen() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.requests...)
+}
+
+// asAsked is a v2 document under the name of the version r asks for, as
+// conchd answers: everything a v2 document says, v3 says the same way.
+func asAsked(doc schema.VoicePresenceV2, r *http.Request) schema.VoicePresenceV2 {
+	doc.Schema = r.URL.Query().Get(schema.VoicePresenceSchemaParam)
+	return doc
+}
+
+// statusDoc is voiceDoc as conchd sends it to voice status, which asks for v3.
+func statusDoc(configured, available bool, people ...schema.VoiceParticipantV2) schema.VoicePresenceV2 {
+	doc := voiceDoc(configured, available, people...)
+	doc.Schema = schema.VoicePresenceSchemaV3
+	return doc
 }
 
 func TestVoiceStatusSnapshot(t *testing.T) {
@@ -1361,8 +1381,8 @@ func TestVoiceStatusSnapshot(t *testing.T) {
 			if asked != tt.wantWhoami {
 				t.Errorf("whoami requested = %v, want %v (requests %v)", asked, tt.wantWhoami, fake.seen())
 			}
-			if n := len(fake.seen()); n > 2 {
-				t.Errorf("%d requests, want at most the snapshot and one name lookup: %v", n, fake.seen())
+			if n := len(fake.seen()); n > 3 {
+				t.Errorf("%d requests, want at most the snapshot, one name lookup and one member list: %v", n, fake.seen())
 			}
 			if strings.ContainsRune(stdout, 0x1b) {
 				t.Error("stdout contains an escape code")
@@ -1375,7 +1395,7 @@ func TestVoiceStatusFlagAfterChannel(t *testing.T) {
 	isolateConfig(t)
 	fake := newVoiceFake(t)
 	fake.socket = func(ctx context.Context, conn *websocket.Conn) {
-		_ = wsjson.Write(ctx, conn, voiceDoc(true, true))
+		_ = wsjson.Write(ctx, conn, statusDoc(true, true))
 		_ = conn.Close(websocket.StatusGoingAway, "bye")
 	}
 	voiceNow = func() time.Time { return time.Date(2026, time.October, 9, 9, 0, 0, 0, time.UTC) }
@@ -1420,9 +1440,9 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "first snapshot, then a block per change; shutdown close is success",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true))
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, threeTalking))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, threeTalking))
 				_ = conn.Close(websocket.StatusGoingAway, "bye")
 			},
 			wantOut: stamp + "nobody is connected to voice in general\n" +
@@ -1433,7 +1453,7 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "an orderly close by the server ends the watch without an error",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				_ = conn.Close(websocket.StatusNormalClosure, "")
 			},
 			wantOut: stamp + "3 - quiet " + joined + "\n",
@@ -1441,9 +1461,9 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "unavailable and back is shown, not fatal",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, false))
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, false))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				_ = conn.Close(websocket.StatusGoingAway, "bye")
 			},
 			wantOut: stamp + "3 - quiet " + joined + "\n" +
@@ -1454,8 +1474,8 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "starting unavailable keeps following",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, false))
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, false))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				_ = conn.Close(websocket.StatusGoingAway, "bye")
 			},
 			wantOut: stamp + "voice is unavailable: the voice server cannot be reached right now\n" +
@@ -1465,7 +1485,7 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "interrupt ends with exit 0",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				<-ctx.Done()
 			},
 			interrupt: "quiet",
@@ -1474,7 +1494,7 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "not configured at the start is an error, like the snapshot",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(false, false))
+				_ = wsjson.Write(ctx, conn, statusDoc(false, false))
 				<-ctx.Done()
 			},
 			wantErr: "voice is not configured on this server",
@@ -1482,7 +1502,7 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "removed from the channel is one line and nonzero",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				_ = conn.Close(websocket.StatusPolicyViolation, "x\n\x1b[31mfake")
 			},
 			wantOut: stamp + "3 - quiet " + joined + "\n",
@@ -1491,7 +1511,7 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "removed from voice only is not a lost channel",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				_ = conn.Close(websocket.StatusPolicyViolation, string(schema.SocketCloseVoiceRemoved))
 			},
 			wantOut: stamp + "3 - quiet " + joined + "\n",
@@ -1500,7 +1520,7 @@ func TestVoiceStatusWatch(t *testing.T) {
 		{
 			name: "an invalid frame ends it with an error",
 			socket: func(ctx context.Context, conn *websocket.Conn) {
-				_ = wsjson.Write(ctx, conn, voiceDoc(true, true, three))
+				_ = wsjson.Write(ctx, conn, statusDoc(true, true, three))
 				_ = wsjson.Write(ctx, conn, schema.VoicePresenceV2{Schema: "nope"})
 				<-ctx.Done()
 			},
@@ -1626,7 +1646,7 @@ func TestVoicePresenceScopedRoomAddsAField(t *testing.T) {
 		{Audience: &schema.Audience{Kind: "future kind"}, Participants: []schema.VoiceParticipantV2{person(8, false)}},
 	}}
 	var out strings.Builder
-	if err := writeVoicePresence(&out, "general", doc, map[int64]string{3: "nick"}); err != nil {
+	if err := writeVoicePresence(&out, "general", doc, map[int64]string{3: "nick"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := "3 nick talking 2026-10-09T08:30:00Z\n" +

@@ -643,7 +643,24 @@ func (s *Store) AppendAuditEvent(ctx context.Context, actor, action, subject, de
 // guaranteed to rise with id: id order is the order of writing, created_at is
 // when the thing happened.
 func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, detail string, at time.Time) (AuditEvent, error) {
-	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+		return err
+	})
+	return ev, err
+}
+
+// AppendAuditEventLate is AppendAuditEventAt for a row that could not be
+// written at at: sponsorID is who was the sponsor of the agent that is its
+// actor then, which may have changed since. 0 is unknown, and the sponsor is
+// read now. The caller must have read it from this store (AgentSponsor).
+func (s *Store) AppendAuditEventLate(ctx context.Context, actor, action, subject, detail string, at time.Time, sponsorID int64) (AuditEvent, error) {
+	var ev AuditEvent
+	err := s.writeInTurn(ctx, func(db execer) (err error) {
+		ev, _, err = insertAuditEvent(ctx, db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at, lateSponsor: sponsorID})
+		return err
+	})
 	return ev, err
 }
 

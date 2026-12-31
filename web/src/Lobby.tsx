@@ -118,7 +118,7 @@ export function Lobby({
   channels,
   unread,
   decisions,
-  feedShown: feedReady = false,
+  feedShown = false,
   occupancy,
   voiceNames,
   notificationCenter,
@@ -177,8 +177,7 @@ export function Lobby({
   // How many approvals wait for the viewer's decision in each channel, by
   // channel id (issue #2689); absent, none are shown.
   readonly decisions?: ReadonlyMap<number, number>;
-  // The open channel's feed has messages on screen: no Search or run detail
-  // over it, and its history loaded (issue #2684).
+  // The open channel's feed has messages on screen (issue #2684).
   readonly feedShown?: boolean;
   // Who is in each channel's voice (issues #596, #1103), shown in the list,
   // and the names the page has for them by principal id.
@@ -340,8 +339,6 @@ export function Lobby({
   if (directVisible && !wideNow && channelPanelOpen) setPanelOpen(false);
   // Collapse Members while the DM is visible and keep the channel view's preference.
   const panelOpen = !directVisible && channelPanelOpen;
-  // The selected channel's feed is on screen beside its list row.
-  const feedShown = feedReady && directOpen === null && !(phone && view !== 'chat');
   // Leaving voice under Chat or Channels takes the strip off the screen
   // (Join voice was focused in it): focus goes to the Voice button, where Join
   // voice now is, rather than to the page's top. Only focus that was in the
@@ -443,6 +440,9 @@ export function Lobby({
   // What the lobby does not draw but the page does (the desktop strip, the
   // update notices) is inert for the same modals: said here, once, to them.
   const modalNow = settingsOpen || shortcutsOpen || asking || voiceSheet || membersOver || callConfirmation;
+  // On a phone these views take over the chat pane. On a wider screen a
+  // drawer or dialog can leave the feed readable beside or around it.
+  const coversFeed = phone && (view !== 'chat' || modalNow || overlays > 0);
   const pageModal = usePageModal();
   useEffect(() => {
     setPageModal(modalNow);
@@ -1059,7 +1059,7 @@ export function Lobby({
                 />
               )}
               {/* Kept mounted while a DM is open: the channel's feed and drafts carry on. */}
-              <div className="keep-mounted" hidden={directOpen !== null}>
+              <div className="keep-mounted" hidden={directOpen !== null} data-feed-covered={coversFeed || undefined}>
                 {conversation}
                 {phone ? null : firstRun}
               </div>

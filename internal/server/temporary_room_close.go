@@ -24,9 +24,9 @@ import (
 // channel: every hook in voice_presence.go does nothing for a channel that has
 // no watch.
 
-// roomArrivalTime is the least time a room is kept after somebody was given a
+// roomArrivalTime is the least time a room is kept after a person was given a
 // voice session for it, or made it, however short the grace period: they have
-// yet to connect.
+// yet to connect. An agent's session does not count (noteSession).
 const roomArrivalTime = 15 * time.Second
 
 // defaultRoomPurgeInterval is how often closed rooms are looked at for the end
@@ -94,7 +94,7 @@ func (p *voicePoller) unwatchRoom(channelID int64) {
 	p.mu.Unlock()
 }
 
-// roomArrivalLocked notes a voice session issued for channelID.
+// roomArrivalLocked notes a voice session issued to a person for channelID.
 func (p *voicePoller) roomArrivalLocked(channelID int64, now time.Time) {
 	if w := p.watches[channelID]; w != nil {
 		w.disturbed()
@@ -226,8 +226,8 @@ func (p *voicePoller) sweepTemporaryRooms(ctx context.Context, stored []store.Vo
 	p.mu.Lock()
 	sessions := map[int64]time.Time{}
 	for _, r := range p.rooms {
-		if r.lastSession.After(sessions[r.channelID]) {
-			sessions[r.channelID] = r.lastSession
+		if r.lastPerson.After(sessions[r.channelID]) {
+			sessions[r.channelID] = r.lastPerson
 		}
 	}
 	for _, id := range live {

@@ -1,4 +1,4 @@
-import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
@@ -258,7 +258,7 @@ import {
   type UpdateProblemReportRequestV1,
 } from './schema/report';
 import { fromServer, type Validator } from './schema/validate';
-import { call, fileQuery, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
+import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
 import { previewResponseV1, type PreviewResponseV1 } from './schema/preview';
 import { platform } from './platform';
 import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './platform/types';
@@ -276,7 +276,8 @@ import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppear
 export type ApiFailure = 'unauthorized' | 'network' | 'invalid';
 
 export type ApiResult<T> =
-  | { readonly ok: true; readonly value: T }
+  // tag is the document's ETag, of a tagged read (platform/operations.ts).
+  | { readonly ok: true; readonly value: T; readonly tag?: string }
   | { readonly ok: false; readonly failure: ApiFailure; readonly status?: number; readonly code?: string; readonly permission?: string; readonly retryAfter?: number };
 
 // Where a credential is kept is the platform's (platform.credentials): 'tab'
@@ -612,7 +613,8 @@ async function get<T>(request: Call, token: string, check: Validator<T>, withSta
     return { ok: false, failure: 'invalid' };
   }
   if (fromServer(check)(body).length > 0) return { ok: false, failure: 'invalid' };
-  return { ok: true, value: body as T };
+  const tag = operations[request.op].tagged === true ? documentTag(res.headers.get('ETag')) : undefined;
+  return { ok: true, value: body as T, ...(tag === undefined ? {} : { tag }) };
 }
 
 // authed is every call made with the signed-in credential: it takes the pinned
@@ -4110,6 +4112,22 @@ export async function listChannelBans(channel: string) {
 export async function listBlocks() {
   return readSent(await authedSend(call('listBlocks')), listBlocksResponseV1);
 }
+// How loud each other person in voice plays for the signed-in person, 0 being a
+// mute (issue #3575; voice-control-plane.md §14): their own document, replaced
+// whole. A refusal carries its status, and a write's the server's Retry-After.
+// The read gives the document's tag, where the server has one; a write that
+// names it is refused with 412 when the document has changed since (#3581).
+export function readVoicePreferences(): Promise<ApiResult<VoicePreferencesV1>> {
+  return authed(call('getVoicePreferences'), voicePreferencesV1, true);
+}
+export async function writeVoicePreferences(preferences: VoicePreferencesV1, tag?: string): Promise<ApiResult<VoicePreferencesV1>> {
+  const reply = await authedSend(ifMatchCall('putVoicePreferences', tag), preferences);
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  const { status } = reply.res;
+  const result = await readSent(reply, voicePreferencesV1);
+  return result.ok ? result : { ...result, status };
+}
 // Channel notification settings (issue #1831): a level per channel and a
 // mute that ends on its own, held by the server for this sign-in, apart from
 // the preferences (whose PUT replaces the whole object). The server decides a
@@ -4131,6 +4149,27 @@ export async function unblockPrincipal(id: number): Promise<InviteResult<null>> 
 }
 export async function moderate(channel: string, op: 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage', id: number): Promise<InviteResult<null>> {
   return readDone(await authedSend(call(op, { channel, principal: id, id })));
+}
+// muteForEveryone closes the microphone of one person or agent in one
+// channel's voice for everybody, or opens it again (issue #3609;
+// docs/design/moderation.md §12). Both are safe to repeat.
+export async function muteForEveryone(channel: string, principal: number, muted: boolean): Promise<InviteResult<null>> {
+  return readDone(await authedSend(call(muted ? 'muteVoice' : 'unmuteVoice', { channel, principal })));
+}
+// listVoiceMutes is who is muted for everyone in a channel's voice, in the call
+// or not, for whoever may mute there. It follows next_after to the last page. A
+// server from before the mutes has no such route: a 404 without an error code.
+export async function listVoiceMutes(channel: string): Promise<ApiResult<number[]>> {
+  const muted: number[] = [];
+  let after = 0;
+  for (;;) {
+    const result = await authed(call('listVoiceMutes', { channel }, after === 0 ? undefined : queryOf({ after: String(after) })), listChannelVoiceMutesResponseV1, true);
+    if (!result.ok) return result;
+    muted.push(...result.value.mutes.map((m) => m.principal_id));
+    const next = result.value.next_after;
+    if (next === undefined || next <= after || result.value.mutes.length === 0) return { ok: true, value: muted };
+    after = next;
+  }
 }
 const removalWatchers = new Set<(message: MessageV2) => void>();
 export function watchRemovals(receive: (message: MessageV2) => void): () => void {

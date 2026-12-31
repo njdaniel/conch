@@ -1,0 +1,32 @@
+{
+  "schema": "conch.voice_presence.v3",
+  "channel_id": 7,
+  "configured": true,
+  "available": true,
+  "rooms": [
+    {
+      "participants": [
+        {
+          "principal_id": 3,
+          "can_publish": true,
+          "transmitting": false,
+          "joined_at": "2026-12-29T10:00:03.000Z",
+          "sharing": true,
+          "sharing_audio": true,
+          "share_started_at": "2026-12-29T10:01:00.000Z",
+          "share_quality": {
+            "resolution": "1440p",
+            "frame_rate": 60
+          },
+          "server_muted": true
+        },
+        {
+          "principal_id": 5,
+          "can_publish": true,
+          "transmitting": true,
+          "joined_at": "2026-12-29T10:00:05.000Z"
+        }
+      ]
+    }
+  ]
+}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -590,6 +591,229 @@ func TestVoicePreferencesRateLimits(t *testing.T) {
 			t.Errorf("read limit = %d per %s, want 30 per 1m", r.burst, r.window)
 		}
 	})
+}
+
+// putVoicePreferencesIfMatch is a PUT with these If-Match header lines.
+func putVoicePreferencesIfMatch(t *testing.T, f *directoryFixture, token, body string, ifMatch ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("PUT", voicePreferencesPath, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header["If-Match"] = ifMatch
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// voicePreferencesETag reads a caller's document and returns its tag.
+func voicePreferencesETag(t *testing.T, f *directoryFixture, token string) string {
+	t.Helper()
+	rec := f.do(t, "GET", voicePreferencesPath, token, "")
+	decodeVoicePreferences(t, rec)
+	tag := rec.Header().Get("ETag")
+	if len(tag) != 66 || tag[0] != '"' || tag[65] != '"' || !schema.ValidSHA256Hex(tag[1:65]) {
+		t.Fatalf("ETag = %q, want 64 hex digits in quotes", tag)
+	}
+	return tag
+}
+
+// A PUT that names the document it was made from is refused once that
+// document has changed, and one that names none is not (issue #3581).
+func TestVoicePreferencesIfMatch(t *testing.T) {
+	const unknown = `"0000000000000000000000000000000000000000000000000000000000000000"`
+	tests := []struct {
+		name string
+		// ifMatch makes the header's lines from the tag of the document before
+		// the last change and the tag of the one stored now.
+		ifMatch    func(stale, now string) []string
+		wantStatus int
+	}{
+		{"no header", func(_, _ string) []string { return nil }, http.StatusOK},
+		{"the stored document", func(_, now string) []string { return []string{now} }, http.StatusOK},
+		{"any document", func(_, _ string) []string { return []string{"*"} }, http.StatusOK},
+		{"a list that holds it", func(stale, now string) []string { return []string{stale + " , " + now} }, http.StatusOK},
+		{"a second header line that holds it", func(stale, now string) []string { return []string{stale, now} }, http.StatusOK},
+		{"an older document", func(stale, _ string) []string { return []string{stale} }, http.StatusPreconditionFailed},
+		{"a tag of nothing", func(_, _ string) []string { return []string{unknown} }, http.StatusPreconditionFailed},
+		{"a weak tag", func(_, now string) []string { return []string{"W/" + now} }, http.StatusPreconditionFailed},
+		{"no quotes", func(_, now string) []string { return []string{strings.Trim(now, `"`)} }, http.StatusPreconditionFailed},
+		{"an empty header", func(_, _ string) []string { return []string{""} }, http.StatusPreconditionFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newVoicePreferenceFixture(t)
+			f.srv.relaxVoicePreferenceLimits()
+			stale := voicePreferencesETag(t, f, f.aliceTok)
+			before := []schema.VoiceVolumeV1{{PrincipalID: f.outsider.ID, VolumePercent: 0}}
+			first := f.do(t, "PUT", voicePreferencesPath, f.aliceTok, voiceVolumesBody(t, before...))
+			decodeVoicePreferences(t, first)
+			now := voicePreferencesETag(t, f, f.aliceTok)
+			if got := first.Header().Get("ETag"); got != now {
+				t.Errorf("the PUT's ETag = %q, a read after it has %q", got, now)
+			}
+			if now == stale {
+				t.Fatalf("the ETag did not change with the document: %q", now)
+			}
+
+			after := []schema.VoiceVolumeV1{{PrincipalID: f.op2.ID, VolumePercent: 35}}
+			rec := putVoicePreferencesIfMatch(t, f, f.aliceTok, voiceVolumesBody(t, after...), tt.ifMatch(stale, now)...)
+			want := after
+			if tt.wantStatus == http.StatusOK {
+				decodeVoicePreferences(t, rec)
+			} else {
+				assertErrorBody(t, rec, tt.wantStatus, "conflict")
+				if got := rec.Header().Get("ETag"); got != "" {
+					t.Errorf("a refusal has ETag %q, want none", got)
+				}
+				want = before
+			}
+			if got := decodeVoicePreferences(t, f.do(t, "GET", voicePreferencesPath, f.aliceTok, "")); !reflect.DeepEqual(got.Volumes, want) {
+				t.Errorf("stored %+v, want %+v", got.Volumes, want)
+			}
+		})
+	}
+}
+
+// If-Match is bounded, all its lines together, before anything is spent: one
+// byte over is refused with nothing stored and no write taken from the limit.
+func TestVoicePreferencesIfMatchBound(t *testing.T) {
+	tests := []struct {
+		name string
+		// lines makes the header from the stored document's tag.
+		lines      func(tag string) []string
+		wantStatus int
+	}{
+		{"one line at the bound", func(tag string) []string {
+			return []string{tag + strings.Repeat(",", maxIfMatchBytes-len(tag))}
+		}, http.StatusOK},
+		{"one line one byte over", func(tag string) []string {
+			return []string{tag + strings.Repeat(",", maxIfMatchBytes-len(tag)+1)}
+		}, http.StatusBadRequest},
+		{"two lines at the bound", func(tag string) []string {
+			return []string{strings.Repeat(",", maxIfMatchBytes-len(tag)), tag}
+		}, http.StatusOK},
+		{"two lines one byte over", func(tag string) []string {
+			return []string{strings.Repeat(",", maxIfMatchBytes-len(tag)+1), tag}
+		}, http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newVoicePreferenceFixture(t)
+			// One write, which a refused header must leave.
+			f.srv.setVoicePreferenceLimits(inviteLimit{name: "writes", burst: 1, window: time.Hour}, inviteLimit{name: "relaxed", burst: testRelaxedBurst, window: time.Hour})
+			tag := voicePreferencesETag(t, f, f.aliceTok)
+			body := voiceVolumesBody(t, schema.VoiceVolumeV1{PrincipalID: f.outsider.ID, VolumePercent: 0})
+			rec := putVoicePreferencesIfMatch(t, f, f.aliceTok, body, tt.lines(tag)...)
+			if tt.wantStatus == http.StatusOK {
+				decodeVoicePreferences(t, rec)
+				return
+			}
+			assertErrorBody(t, rec, tt.wantStatus, "invalid_request")
+			if got := voicePreferencesETag(t, f, f.aliceTok); got != tag {
+				t.Errorf("a refused write changed the document: ETag %q, want %q", got, tag)
+			}
+			decodeVoicePreferences(t, putVoicePreferencesIfMatch(t, f, f.aliceTok, body, tag))
+		})
+	}
+}
+
+// The ETag is of the caller's own document: the same document of two people
+// has two tags, one's tag opens nothing of the other's, and it is no plain hash
+// that someone who reads it in a proxy's log could guess the document from.
+func TestVoicePreferencesETagIsTheOwnersAlone(t *testing.T) {
+	f := newVoicePreferenceFixture(t)
+	f.srv.relaxVoicePreferenceLimits()
+	alice, outsider := voicePreferencesETag(t, f, f.aliceTok), voicePreferencesETag(t, f, f.outsiderTok)
+	if alice == outsider {
+		t.Errorf("two people's empty documents have one ETag %q", alice)
+	}
+	if again := voicePreferencesETag(t, f, f.aliceTok); again != alice {
+		t.Errorf("an unchanged document's ETag went from %q to %q", alice, again)
+	}
+	body := voiceVolumesBody(t, schema.VoiceVolumeV1{PrincipalID: f.op2.ID, VolumePercent: 0})
+	assertErrorBody(t, putVoicePreferencesIfMatch(t, f, f.outsiderTok, body, alice), http.StatusPreconditionFailed, "conflict")
+	if got := voicePreferencesETag(t, f, f.aliceTok); got != alice {
+		t.Errorf("alice's ETag went from %q to %q by another person's write", alice, got)
+	}
+	// Another start of the same server has another key.
+	other := newVoicePreferenceFixture(t)
+	if f.alice.ID != other.alice.ID {
+		t.Fatalf("the fixtures' alice is %d and %d", f.alice.ID, other.alice.ID)
+	}
+	if got := voicePreferencesETag(t, other, other.aliceTok); got == alice {
+		t.Errorf("two servers give one ETag %q", got)
+	}
+}
+
+// Two devices that read the same document and write at once, each muting
+// somebody else and each reading again when it is refused, as a client does:
+// both mutes are there afterwards.
+func TestVoicePreferencesTwoDevicesAtOnce(t *testing.T) {
+	f := newVoicePreferenceFixture(t)
+	f.srv.relaxVoicePreferenceLimits()
+	devices := []string{f.aliceTok, newVoicePreferenceSignIn(t, f)}
+	handler := f.srv.Handler()
+	send := func(method, token, body, ifMatch string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, voicePreferencesPath, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if ifMatch != "" {
+			req.Header.Set("If-Match", ifMatch)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	for round := range int64(10) {
+		// Both have read before either writes.
+		var read sync.WaitGroup
+		read.Add(len(devices))
+		refused := make([]int, len(devices))
+		errs := make([]error, len(devices))
+		var done sync.WaitGroup
+		for i, token := range devices {
+			done.Go(func() {
+				mute := schema.VoiceVolumeV1{PrincipalID: 1000 + 2*round + int64(i)}
+				for try := range 2 {
+					got := send("GET", token, "", "")
+					if try == 0 {
+						read.Done()
+						read.Wait()
+					}
+					var doc schema.VoicePreferencesV1
+					if err := json.Unmarshal(got.Body.Bytes(), &doc); err != nil {
+						errs[i] = err
+						return
+					}
+					body, err := json.Marshal(schema.VoicePreferencesV1{Volumes: append(doc.Volumes, mute)})
+					if err != nil {
+						errs[i] = err
+						return
+					}
+					switch rec := send("PUT", token, string(body), got.Header().Get("ETag")); rec.Code {
+					case http.StatusOK:
+						return
+					case http.StatusPreconditionFailed:
+						refused[i]++
+					default:
+						errs[i] = fmt.Errorf("PUT = %d %s", rec.Code, rec.Body)
+						return
+					}
+				}
+				errs[i] = fmt.Errorf("refused twice, with one other writer")
+			})
+		}
+		done.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d, device %d: %v", round, i, err)
+			}
+		}
+		if refused[0]+refused[1] != 1 {
+			t.Fatalf("round %d: refusals = %v, want exactly one", round, refused)
+		}
+		if got := decodeVoicePreferences(t, send("GET", f.aliceTok, "", "")); len(got.Volumes) != int(2*(round+1)) {
+			t.Fatalf("round %d: %d mutes stored, want %d: %+v", round, len(got.Volumes), 2*(round+1), got.Volumes)
+		}
+	}
 }
 
 // The isolation row: everything the muted person can read is byte for byte

@@ -965,7 +965,7 @@ func TestVoiceSessionRecordsNoHolderForACallerAlreadyGone(t *testing.T) {
 			f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
 			ann2 := f.identity("ann2")
 			room := f.holder(t, "ann2", f.ops)
-			f.srv.voice.noteSession(room)
+			f.srv.voice.noteSession(room, false)
 			f.lk.setRoom(room.RoomName, fakeParticipant{identity: ann2, joinedMs: 1_000})
 			f.pass(t)
 			ann, err := f.srv.store.PrincipalByID(ctx, f.ids["ann"])

@@ -13,6 +13,9 @@ import { Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
+import { LeaveFullScreen } from './LeaveFullScreen';
+import { AgentVoiceMark } from '../Identity';
+import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { ShareSurface, VoiceClient, VoiceState } from './connection';
@@ -155,6 +158,7 @@ export function ShareView({
   state,
   principal,
   name,
+  kind,
   audio,
   volume: keptVolume,
   onVolumeChange,
@@ -172,6 +176,8 @@ export function ShareView({
   // Who shares, as the panel names them, and whether presence says the share
   // has sound.
   readonly name: string;
+  // What conchd's record says they are, which marks an agent (#3245).
+  readonly kind?: PrincipalKind | null;
   readonly audio: boolean;
   // This stream's volume belongs to the panel, so moving its tile keeps it.
   readonly volume?: number;
@@ -229,9 +235,9 @@ export function ShareView({
     timer.current = window.setTimeout(then, ms);
   };
   const pressDown = (e: PointerEvent) => {
-    // Pop out and Stop watching never fade with the row: their presses
-    // go straight to the button.
-    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop') !== null;
+    // Pop out, Stop watching and Leave full screen never fade with the row:
+    // their presses go straight to the button.
+    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop, .leave-fullscreen') !== null;
     // Only where the row really is faded: the row fades in the single-share
     // overlay alone (CSS says where), so what the page computes for it, not
     // the idle timer, decides; elsewhere the first press is the control's.
@@ -358,8 +364,9 @@ export function ShareView({
             <span className="share-compact-identity">
               <span className="share-compact-publisher" title={name}>{name}</span>
               {reconnecting ? null : <LiveBadge />}
+              <AgentVoiceMark kind={kind} />
             </span>
-          ) : !reconnecting && <LiveBadge />
+          ) : <>{!reconnecting && <LiveBadge />}<AgentVoiceMark kind={kind} /></>
         ) : (
           <>
             <p className="share-title">
@@ -367,6 +374,7 @@ export function ShareView({
               <span className="share-words">
                 <span className="share-identity">
                   {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+                  <AgentVoiceMark kind={kind} />
                   {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
                 </span>
                 <span className="share-details">
@@ -397,6 +405,7 @@ export function ShareView({
         {/* The tap that starts the sound is the picture's, centred on it; the
             compact row keeps it among its controls. */}
         {!compact && blocked && hasSound ? <button type="button" className="primary share-tap" onClick={tapToPlay}>Tap to play sound</button> : null}
+        <LeaveFullScreen frame={box} />
       </div>
       <audio ref={sound} autoPlay aria-label={`${name}'s stream audio`} />
       <div ref={controls} className="share-controls">

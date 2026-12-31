@@ -114,6 +114,7 @@ var TSConstants = []TSConstant{
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES", Value: VoiceControlMaxShareAudioAppBytes},
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_APPS", Value: VoiceControlMaxShareAudioApps},
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES", Value: VoiceControlMaxShareAudioLabelBytes},
+	{Name: "VOICE_CONTROL_MAX_VOLUMES_PER_LINE", Value: VoiceControlMaxVolumesPerLine},
 	{Name: "VOICE_CONTROL_MAX_RETRY_IN_MS", Value: VoiceControlMaxRetryInMS},
 	{Name: "VOICE_CONTROL_V4_MIN_LEVEL_DB", Value: VoiceControlV4MinLevelDB},
 	{Name: "VOICE_CONTROL_V4_MAX_LOSS_BASIS_POINTS", Value: VoiceControlV4MaxLossBasisPoints},
@@ -257,6 +258,9 @@ var TSTypes = []TSType{
 	// The channel's ban list (issue #849, docs/design/moderation.md §6).
 	{Value: ChannelBanV1{}, Family: "channel-ban-v1"},
 	{Value: ListChannelBansResponseV1{}, Family: "list-channel-bans-response-v1"},
+	// The channel's voice mutes (issue #3606, moderation.md §12.6).
+	{Value: ChannelVoiceMuteV1{}, Family: "channel-voice-mute-v1"},
+	{Value: ListChannelVoiceMutesResponseV1{}, Family: "list-channel-voice-mutes-response-v1"},
 
 	// Messages, and the ticket that opens the socket that streams them.
 	{Value: Payload{}},
@@ -444,6 +448,11 @@ var TSTypes = []TSType{
 	// testdata/voice-control-v5/.
 	{Value: VoiceControlSetShareAudioV5{}, Schema: VoiceControlSchemaV5},
 	{Value: VoiceControlStateV5{}, Schema: VoiceControlSchemaV5},
+	// v6 (issue #3576): v5 and set_volumes, how loud each person's voice is
+	// played. Every other v6 message is v5's under v6's name. Its fixtures are
+	// in testdata/voice-control-v6/.
+	{Value: VoiceControlVolumeV6{}},
+	{Value: VoiceControlSetVolumesV6{}, Schema: VoiceControlSchemaV6},
 	{Value: VoiceControlPipeAttachedV1{}, Schema: VoiceControlPipeSchemaV1},
 	// The device list `conch-voice devices --json` writes (issue #1378, D3-7
 	// of #771): the desktop owner reads it from a one-shot run. Its fixtures
@@ -1206,6 +1215,7 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// vocabularies and their versioned command and event kinds.
 	"VoiceControlCommandKindV3":          TSStrict,
 	"VoiceControlCommandKindV4":          TSStrict,
+	"VoiceControlCommandKindV6":          TSStrict,
 	"VoiceControlEventKindV4":            TSStrict,
 	"VoiceControlGateWhyV4":              TSStrict,
 	"VoiceControlShareAudio":             TSStrict,

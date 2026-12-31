@@ -62,7 +62,7 @@ import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names
 import { Autostart } from './autostart.ts';
 import { lifecycleNoticeHooks, Notifications, serverNoticeHooks, serverNoticeOpener, ServerNotices } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
-import { WindowMaximized } from './window.ts';
+import { hideWindow, WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
 import { saveChosenFile } from './save-file.ts';
 import { parseManifest, SCHEME, SCHEME_PRIVILEGES } from './scheme.ts';
@@ -143,7 +143,7 @@ export async function start(): Promise<void> {
   // window of the activation in force.
   const owned = () => live.owned();
   const parent = () => (live.window === null || live.window.isDestroyed() ? null : live.window);
-  const gestures = new Gestures(Date.now);
+  const gestures = new Gestures(() => performance.now());
   const links = new Links({
     gestures,
     owned,
@@ -262,7 +262,7 @@ export async function start(): Promise<void> {
         () => false,
       ).then((working) => {
         if (working && !created.isDestroyed()) {
-          created.hide();
+          void hideWindow(created);
           return;
         }
         if (created.isDestroyed()) return;
@@ -539,7 +539,7 @@ export async function start(): Promise<void> {
   // The Linux screen share's sound (issue #1854): on by default on Linux
   // (issue #2554, Nick, 2026-12-05), read here once from main's own
   // environment. CONCH_LINUX_SHARE_AUDIO=0 is the opt-out: then channel voice
-  // negotiation skips v3 and uses v5 for the microphone participant SID, and
+  // negotiation skips v3 and uses v5 or later for the microphone participant SID, and
   // share sound has no service, view or IPC handler. Neither the renderer nor
   // a profile can change the switch. On is
   // every application's sound except the call clients' and Conch's own
