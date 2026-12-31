@@ -594,7 +594,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       return el.scrollTop;
     });
     expect(callScroll, 'the call view scrolls to reveal playback controls').toBeGreaterThan(0);
-    await expect(view.getByRole('button', { name: 'Full screen' })).toBeInViewport({ ratio: 0.99 });
+    await expect(view.getByRole('button', { name: 'Full screen', exact: true })).toBeInViewport({ ratio: 0.99 });
     expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
     await expectFits(page, '568×320 lone landscape grid');
   });
