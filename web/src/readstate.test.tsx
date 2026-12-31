@@ -92,13 +92,15 @@ interface Server {
   olderDown: boolean;
   // Set to make a mark request fail with no answer at all.
   putsDown: boolean;
+  // Set to have a proxy answer a mark request with its own page and this status.
+  proxyPage: number | null;
   puts: { channel: string; id: number; url: string }[];
 }
 
 let server: Server;
 
 function install() {
-  server = { events: false, readDelay: null, history: [], historyDelay: null, historyDown: false, read: () => [], refusal: null, gets: 0, pages: [], olderDown: false, putsDown: false, puts: [] };
+  server = { events: false, readDelay: null, history: [], historyDelay: null, historyDown: false, read: () => [], refusal: null, gets: 0, pages: [], olderDown: false, putsDown: false, proxyPage: null, puts: [] };
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal(
     'fetch',
@@ -136,6 +138,7 @@ function install() {
         const id = (JSON.parse(init.body as string) as { last_read_id: number }).last_read_id;
         server.puts.push({ channel, id, url: url.href });
         if (server.putsDown) return Promise.reject(new TypeError('connection refused'));
+        if (server.proxyPage !== null) return Promise.resolve(new Response('<html>Bad Gateway</html>', { status: server.proxyPage, headers: { 'Content-Type': 'text/html', 'Retry-After': '3' } }));
         if (server.refusal !== null) return Promise.resolve(json({ code: server.refusal.code, message: 'no' }, server.refusal.status));
         return Promise.resolve(json(state(channel === 'general' ? 7 : 8, 0, id)));
       }
@@ -1421,6 +1424,18 @@ describe('read-state recovery and retained history', () => {
       expect(server.puts).toHaveLength(3);
       await advance(1);
       expect(server.puts).toHaveLength(4);
+    });
+
+    // What a proxy answers while conchd restarts: a page, not a Conch document.
+    it.each([429, 500, 502, 503, 504])('retries a mark refused with an HTML page and %i', async (status) => {
+      fake();
+      server.proxyPage = status;
+      await start();
+      server.proxyPage = null;
+      await advance(2999);
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+      await advance(1);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
     });
 
     it('honours Retry-After when the mark client exposes it', async () => {

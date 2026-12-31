@@ -24,12 +24,10 @@ const retryDelay = (failures: number, retryAfter?: number) => Math.max(
   Math.min(retryAfter === undefined ? 0 : retryAfter * 1000, retryAfterCap),
 );
 
-// markRead did not historically carry a status. Its server's transient error
-// documents still identify the failures to repeat; a status, when present,
-// distinguishes every other 4xx from a 5xx.
-const retryable = (result: { readonly failure: api.ApiFailure; readonly status?: number; readonly code?: string }): boolean =>
-  result.failure === 'network' || result.status === 429 || (result.status ?? 0) >= 500 ||
-  (result.status === undefined && (result.code === 'rate_limited' || result.code === 'internal_error' || result.code === 'server_busy'));
+// No answer, too many requests and a server's or a proxy's error may pass; any
+// other refusal is final.
+const retryable = (result: { readonly failure: api.ApiFailure; readonly status?: number }): boolean =>
+  result.failure === 'network' || result.status === 429 || (result.status ?? 0) >= 500;
 
 // The server's cap on a count (schema.MaxUnreadCount): a count at it means
 // "at least this many".

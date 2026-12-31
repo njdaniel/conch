@@ -3039,13 +3039,18 @@ export async function listReadState(): Promise<ApiResult<ReadStateV1[]>> {
 
 // markRead asks for the caller's mark in a channel to move to message `id`. The
 // answer is the state as stored: the mark only moves forward, so it may be
-// ahead of `id`.
+// ahead of `id`. A refusal carries its status, also when a proxy made it and
+// it holds no Conch document, and the seconds a Retry-After asks for.
 export async function markRead(channel: ChannelTarget, id: number): Promise<ApiResult<ReadStateV1>> {
   const request: MarkReadRequestV1 = { last_read_id: id };
   const reply = await authedSend(channelCall('markRead', channel), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
-  if (!reply.res.ok) return refused(reply.res);
+  if (!reply.res.ok) {
+    const { status } = reply.res;
+    const retryAfter = Number.parseInt(reply.res.headers.get('Retry-After') ?? '', 10);
+    return { ...(await refused(reply.res)), status, ...(Number.isFinite(retryAfter) && retryAfter >= 0 ? { retryAfter } : {}) };
+  }
   try {
     const parsed: unknown = await reply.res.json();
     if (fromServer(readStateV1)(parsed).length === 0) return { ok: true, value: parsed as ReadStateV1 };
