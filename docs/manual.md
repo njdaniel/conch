@@ -498,6 +498,8 @@ bin/conch logout
 
 `conch voice mute <principal-id>` saves your preference to silence one person or agent in voice. `conch voice unmute <principal-id>` saves the volume you had for them before the mute. The server keeps these preferences for your account. The browser and the desktop app play them from their next join or reload. The person you mute is never told. Use `conch voice kick` to remove someone from a room.
 
+If another device saves voice preferences at the same time, `mute` and `unmute` read the latest preferences and try their change again. If all three attempts conflict, the command asks you to run it again and exits with an error. Older servers without this protection still accept the commands.
+
 `conch voice mutes` lists whom you have muted, one line each in id order, `<principal-id> muted unmute_percent=<volume an unmute returns to>`, or prints `you have not muted anyone in voice`. Muting someone already muted, or unmuting someone who is not, changes nothing and exits 0. `--json` prints your voice preferences as the server now holds them, turned-down volumes included. The commands require your own sign-in. You can save preferences for other participants by principal id, including agents. The commands read and write `GET` and `PUT /v1/voice/preferences` and never join voice. See [Voice (optional)](#voice-optional).
 
 #### Files

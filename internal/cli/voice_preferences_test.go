@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -229,6 +230,136 @@ func TestVoiceMuteAndUnmute(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestVoicePreferencesConditionalWrite(t *testing.T) {
+	muted := schema.VoiceVolumeV1{PrincipalID: 7, UnmutePercent: 40}
+	quiet := schema.VoiceVolumeV1{PrincipalID: 7, VolumePercent: 40}
+	other := schema.VoiceVolumeV1{PrincipalID: 12, VolumePercent: 35}
+	tag := func(revision int) string { return fmt.Sprintf(`"%064x"`, revision) }
+	tests := []struct {
+		name          string
+		verb          string
+		start         schema.VoicePreferencesV1
+		fresh         *schema.VoicePreferencesV1
+		stale         bool
+		noTag         bool
+		wantTags      []string
+		wantFinalRead bool
+		want          schema.VoicePreferencesV1
+		wantErr       string
+	}{
+		{
+			name: "mute keeps the new volumes", verb: "mute", start: volumes(),
+			fresh: ptr(volumes(quiet, other)), wantTags: []string{tag(1), tag(2)},
+			want: volumes(muted, other),
+		},
+		{
+			name: "unmute uses the new remembered volume", verb: "unmute", start: volumes(schema.VoiceVolumeV1{PrincipalID: 7}),
+			fresh: ptr(volumes(muted, other)), wantTags: []string{tag(1), tag(2)},
+			want: volumes(quiet, other),
+		},
+		{
+			name: "another device already made the change", verb: "mute", start: volumes(),
+			fresh: ptr(volumes(muted, other)), wantTags: []string{tag(1)}, wantFinalRead: true,
+			want: volumes(muted, other),
+		},
+		{
+			name: "all three attempts are stale", verb: "mute", start: volumes(other), stale: true,
+			wantTags: []string{tag(1), tag(2), tag(3)}, want: volumes(schema.VoiceVolumeV1{PrincipalID: 12, VolumePercent: 38}),
+			wantErr: "your voice preferences kept changing. Run the command again",
+		},
+		{
+			name: "older server sends no tag", verb: "mute", start: volumes(quiet, other), noTag: true,
+			wantTags: []string{""}, want: volumes(muted, other),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateConfig(t)
+			t.Setenv("CONCH_TOKEN", fakeToken)
+			var mu sync.Mutex
+			var requests, conditions []string
+			doc, revision := tt.start, 1
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				if r.Method == http.MethodPut {
+					condition := r.Header.Get("If-Match")
+					if condition == "" && len(r.Header.Values("If-Match")) != 0 {
+						t.Error("sent an empty If-Match header")
+					}
+					conditions = append(conditions, condition)
+					if len(conditions) == 1 && tt.fresh != nil {
+						doc = *tt.fresh
+						revision++
+					}
+					if tt.stale {
+						changed := other
+						changed.VolumePercent += len(conditions)
+						doc = volumes(changed)
+						revision++
+					}
+					if condition != "" && condition != tag(revision) {
+						w.WriteHeader(http.StatusPreconditionFailed)
+						if tt.verb != "unmute" {
+							_ = json.NewEncoder(w).Encode(schema.Error{Code: "conflict", Message: "stale tag " + condition})
+						}
+						return
+					}
+					var put schema.VoicePreferencesV1
+					if err := json.NewDecoder(r.Body).Decode(&put); err != nil {
+						t.Errorf("decode write: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					doc = put
+					revision++
+				}
+				if !tt.noTag {
+					w.Header().Set("ETag", tag(revision))
+				}
+				_ = json.NewEncoder(w).Encode(doc)
+			}))
+			t.Cleanup(server.Close)
+			stdout, stderr, err := runCLI(t, "", "voice", tt.verb, "7", "--json", "--server", server.URL)
+			if tt.wantErr != "" {
+				if err == nil || ErrorLine(err) != tt.wantErr || stdout != "" {
+					t.Errorf("stdout = %q, error = %v; want no output and %q", stdout, err, tt.wantErr)
+				}
+			} else {
+				wantJSON, marshalErr := json.Marshal(tt.want)
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				if err != nil || stdout != string(wantJSON)+"\n" {
+					t.Errorf("stdout = %q, error = %v; want %s and success", stdout, err, wantJSON)
+				}
+			}
+			if stderr != "" {
+				t.Errorf("stderr = %q; want empty before main prints any error", stderr)
+			}
+			wantRequests := []string{}
+			for range tt.wantTags {
+				wantRequests = append(wantRequests, voicePrefsGet, voicePrefsPut)
+			}
+			if tt.wantFinalRead {
+				wantRequests = append(wantRequests, voicePrefsGet)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(requests, wantRequests) {
+				t.Errorf("requests = %v, want %v", requests, wantRequests)
+			}
+			if !reflect.DeepEqual(conditions, tt.wantTags) {
+				t.Errorf("If-Match headers = %q, want %q", conditions, tt.wantTags)
+			}
+			if !reflect.DeepEqual(doc, tt.want) {
+				t.Errorf("saved = %+v, want %+v", doc, tt.want)
+			}
+		})
+	}
+}
 
 func TestVoiceMutes(t *testing.T) {
 	tests := []struct {

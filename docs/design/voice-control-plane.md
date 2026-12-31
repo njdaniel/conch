@@ -638,16 +638,18 @@ Migration 71, `voice_volumes`: `(owner_id, principal_id)` is the key, with `volu
 
 ### The CLI
 
-`conch voice mute <principal-id>`, `conch voice unmute <principal-id>` and `conch voice mutes`, each with `--server` and `--json` (`internal/cli/voice_preferences.go`). They are clients of the two routes and nothing more. They send no `If-Match`, so a change another device makes in the moment between a command's read and its write is lost:
+`conch voice mute <principal-id>`, `conch voice unmute <principal-id>` and `conch voice mutes`, each with `--server` and `--json` (`internal/cli/voice_preferences.go`), use the two routes.
 
 - `mute` reads the document, sets that participant to 0 (keeping a turned-down volume as `unmute_percent`) and writes it back. Someone already muted is left as they are and nothing is written.
 - `unmute` reads it, returns a muted participant to `unmute_percent` or removes the entry, and writes it back. Someone who is not muted, a turned-down volume included, is left as they are, nothing is written, and the exit code is 0.
 - `mutes` prints one line per muted participant in id order, `<principal-id> muted unmute_percent=<n>`, or `you have not muted anyone in voice`. A participant who is only turned down is not listed.
-- `--json` prints the document as the server now holds it, turned-down entries included.
+- `--json` prints the document as the server now holds it, turned-down entries included. The tag stays in the HTTP exchange.
+
+A write sends the read's `ETag` as `If-Match` (#3663). On `412`, the command reads again and applies its change to that participant alone. The command tries at most three writes in total. If all three conflict, it prints one line to stderr and exits with an error. If the server supplies no usable tag, the command sends the write without a condition, as before.
 
 A participant is named by principal id, as in `conch voice kick`; the CLI has no name lookup of its own. A document from the server that does not validate is neither printed nor written back. Refusals are one line in the client's own words.
 
-The CLI saves the preference and plays nothing. The browser applies it; the desktop does not yet (#3576).
+The CLI saves the preference. The browser and desktop app apply it to playback.
 
 ### Tests
 

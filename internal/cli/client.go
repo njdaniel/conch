@@ -617,14 +617,18 @@ func (e *ServerError) Error() string {
 // it is set, has proved the password again: the refusal comes before the
 // route does anything, so the second send is the first that acts.
 func (c *Client) roundTrip(ctx context.Context, what, method string, endpoint *url.URL, in, out any) error {
-	return c.roundTripWithPreview(ctx, what, method, endpoint, in, out, 0)
+	return c.roundTripWithHeaders(ctx, what, method, endpoint, in, out, nil, nil)
 }
 
 func (c *Client) roundTripPreview(ctx context.Context, what string, endpoint *url.URL, out any, memberID int64) error {
-	return c.roundTripWithPreview(ctx, what, http.MethodGet, endpoint, nil, out, memberID)
+	var headers http.Header
+	if memberID > 0 {
+		headers = http.Header{previewAsHeader: {strconv.FormatInt(memberID, 10)}}
+	}
+	return c.roundTripWithHeaders(ctx, what, http.MethodGet, endpoint, nil, out, headers, nil)
 }
 
-func (c *Client) roundTripWithPreview(ctx context.Context, what, method string, endpoint *url.URL, in, out any, memberID int64) error {
+func (c *Client) roundTripWithHeaders(ctx context.Context, what, method string, endpoint *url.URL, in, out any, headers http.Header, responseHeaders *http.Header) error {
 	var encoded []byte
 	if in != nil {
 		var err error
@@ -632,18 +636,18 @@ func (c *Client) roundTripWithPreview(ctx context.Context, what, method string, 
 			return fmt.Errorf("cli: encode %s request: %w", what, err)
 		}
 	}
-	err := c.roundTripOncePreview(ctx, what, method, endpoint, encoded, in != nil, out, memberID)
+	err := c.roundTripOnce(ctx, what, method, endpoint, encoded, in != nil, out, headers, responseHeaders)
 	if c.reauth == nil || !IsServerCode(err, schema.ErrorCodeReauthRequired) {
 		return err
 	}
 	if err := c.reauth(ctx); err != nil {
 		return err
 	}
-	return c.roundTripOncePreview(ctx, what, method, endpoint, encoded, in != nil, out, memberID)
+	return c.roundTripOnce(ctx, what, method, endpoint, encoded, in != nil, out, headers, responseHeaders)
 }
 
-// roundTripOncePreview is one send of roundTrip's request.
-func (c *Client) roundTripOncePreview(ctx context.Context, what, method string, endpoint *url.URL, encoded []byte, hasBody bool, out any, memberID int64) error {
+// roundTripOnce is one send of roundTrip's request.
+func (c *Client) roundTripOnce(ctx context.Context, what, method string, endpoint *url.URL, encoded []byte, hasBody bool, out any, headers http.Header, responseHeaders *http.Header) error {
 	var body io.Reader
 	if hasBody {
 		body = bytes.NewReader(encoded)
@@ -652,11 +656,11 @@ func (c *Client) roundTripOncePreview(ctx context.Context, what, method string, 
 	if err != nil {
 		return fmt.Errorf("cli: create %s request: %w", what, err)
 	}
+	if headers != nil {
+		req.Header = headers.Clone()
+	}
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	if memberID > 0 {
-		req.Header.Set(previewAsHeader, strconv.FormatInt(memberID, 10))
 	}
 	resp, err := c.do(req)
 	if err != nil {
@@ -665,6 +669,9 @@ func (c *Client) roundTripOncePreview(ctx context.Context, what, method string, 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return c.decodeError(resp)
+	}
+	if responseHeaders != nil {
+		*responseHeaders = resp.Header
 	}
 	if out == nil {
 		return nil
