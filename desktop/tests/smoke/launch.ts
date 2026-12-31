@@ -9,7 +9,7 @@
 // turns that port on; a test that does not ask for it gets none.
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Browser, Locator, Page } from '@playwright/test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { assertNoAppSecrets } from '../fixtures/app-output';
@@ -44,10 +44,11 @@ export function launch(options: LaunchOptions = {}): Launched {
   }
   // Under /tmp where it exists: the data root must have ancestors that others
   // cannot write to (main/instance.ts), and a developer's $TMPDIR may not.
-  // On Windows '/tmp' is a directory of the current drive, and the app starts
-  // only with a data root under the user's profile (main/data-root.ts), where
-  // tmpdir() is.
-  const temporary = process.platform !== 'win32' && existsSync('/tmp') ? '/tmp' : tmpdir();
+  // On Windows the app starts only with a data root under the user's profile,
+  // in the path as it is given too (main/data-root.ts): not '/tmp', which is a
+  // directory of the current drive, and not the short name tmpdir() can hold
+  // (C:\Users\RUNNER~1 on a GitHub runner), but its real path.
+  const temporary = process.platform === 'win32' ? realpathSync.native(tmpdir()) : existsSync('/tmp') ? '/tmp' : tmpdir();
   const userData = options.userData ?? mkdtempSync(join(temporary, 'conch-desktop-smoke-'));
   // CI runs under xvfb-run. CONCH_SMOKE_HEADLESS=1 is for a machine with no
   // X server to hand: Chromium's headless Ozone platform, no GPU, and no
