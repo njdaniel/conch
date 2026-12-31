@@ -80,6 +80,10 @@ type fakeParticipant struct {
 	// listenOnly is a participant whose permission does not let it publish
 	// at all, as a net monitor's will (V5).
 	listenOnly bool
+	// noMicrophone is a participant who may publish and whose permission does
+	// not name the microphone, as somebody muted for everyone with a share or
+	// a camera has (issue #3607).
+	noMicrophone bool
 	// noSubscribe is a participant whose permission does not let it receive,
 	// as a publish-only companion's does (issue #932).
 	noSubscribe bool
@@ -391,6 +395,11 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 			p.shareGranted = share
 			p.listenOnly = !req.Permission.CanPublish
 			p.noSubscribe = !req.Permission.CanSubscribe
+			mic := fakeAllows(req.Permission.CanPublish, req.Permission.Sources, "MICROPHONE")
+			p.noMicrophone = req.Permission.CanPublish && !mic
+			if !mic {
+				p.published, p.muted = false, false
+			}
 			if !share {
 				p.screen, p.screenAudio = false, false
 			}
@@ -468,6 +477,9 @@ func fakeParticipantJSON(p fakeParticipant) map[string]any {
 	}
 	// As LiveKit 1.13.7 lists it: the permission spelled out.
 	sources := []string{"MICROPHONE"}
+	if p.noMicrophone {
+		sources = []string{}
+	}
 	if p.shareGranted {
 		sources = append(sources, "SCREEN_SHARE", "SCREEN_SHARE_AUDIO")
 	}

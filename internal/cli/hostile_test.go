@@ -344,6 +344,15 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "voice where", quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "where", "--server", u} }},
 		// Voice preferences (issue #2630) hold ids and volumes, no strings of
 		// the server's, and a refusal is told in the command's own words.
+		{key: "voice server-mute", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"voice", "server-mute", "--server", u, "general", "9"}
+		}},
+		{key: "voice server-unmute", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"voice", "server-unmute", "--server", u, "general", "9"}
+		}},
+		{key: "voice server-mutes", ownWords: true, args: func(u, _ string) []string {
+			return []string{"voice", "server-mutes", "--server", u, "general"}
+		}},
 		{key: "voice mute", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "mute", "--server", u, "43"} }},
 		{key: "voice unmute", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "unmute", "--server", u, "9"} }},
 		{key: "voice mutes", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "mutes", "--server", u} }},
@@ -603,7 +612,7 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 		case "POST /v1/principals/hide":
 			write(w, http.StatusOK, schema.HidePrincipalsResponseV1{DryRun: true, Count: 1, Principals: []schema.HiddenPrincipalV1{{ID: 9, Name: hostile}}, Remaining: 2})
 		case "POST /v1/principals/9/disable", "DELETE /v1/credentials/9", "PUT /v1/channels/general/members/9", "DELETE /v1/channels/general/members/9",
-			"DELETE /v1/channels/general/voice/participants/9", "PUT /v1/channels/general/bans/9", "DELETE /v1/channels/general/bans/9", "DELETE /v2/channels/general/messages/42", "DELETE /v2/channels/general/messages/42/own":
+			"DELETE /v1/channels/general/voice/participants/9", "PUT /v1/channels/general/voice/participants/9/mute", "DELETE /v1/channels/general/voice/participants/9/mute", "PUT /v1/channels/general/bans/9", "DELETE /v1/channels/general/bans/9", "DELETE /v2/channels/general/messages/42", "DELETE /v2/channels/general/messages/42/own":
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /v1/channels/general/bans":
 			write(w, http.StatusOK, schema.ListChannelBansResponseV1{Bans: []schema.ChannelBanV1{{PrincipalID: 9, Name: hostile, CreatedBy: 42, CreatedAt: ts}}})
@@ -649,9 +658,11 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 				Code:       schema.SignInLinkCodePrefix + strings.Repeat("A", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix)),
 			})
 		case "GET /v1/channels/general/voice":
-			write(w, http.StatusOK, schema.VoicePresenceV2{Schema: schema.VoicePresenceSchemaV2, ChannelID: 1, Configured: true, Available: true, Rooms: []schema.VoicePresenceRoomV2{{
+			write(w, http.StatusOK, schema.VoicePresenceV2{Schema: r.URL.Query().Get(schema.VoicePresenceSchemaParam), ChannelID: 1, Configured: true, Available: true, Rooms: []schema.VoicePresenceRoomV2{{
 				Participants: []schema.VoiceParticipantV2{{PrincipalID: 42, JoinedAt: ts}, {PrincipalID: 43, CanPublish: true, Camera: true, JoinedAt: ts}},
 			}}})
+		case "GET /v1/channels/general/voice/mutes":
+			write(w, http.StatusOK, schema.ListChannelVoiceMutesResponseV1{Mutes: []schema.ChannelVoiceMuteV1{{PrincipalID: 9, Name: hostile, CreatedBy: 42, CreatedAt: ts}}})
 		case "GET /v1/voice/occupancy":
 			write(w, http.StatusOK, schema.VoiceOccupancyV1{Schema: schema.VoiceOccupancySchemaV1, Configured: true, Available: true,
 				Channels: []schema.VoiceChannelOccupancy{{ChannelID: 1, InVoice: 2}}})
