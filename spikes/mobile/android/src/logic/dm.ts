@@ -66,6 +66,8 @@ export function failureOf(status: number, code: string | undefined): DmFailure {
   }
   if (status === 403) return 'forbidden';
   if (status === 404) return code === undefined ? 'unsupported' : 'not_found';
+  // The path is there for another method, so this one is not (#3335).
+  if (status === 405) return 'unsupported';
   return 'refused';
 }
 
@@ -338,7 +340,7 @@ export function pendingLine(send: Pending): string {
 
 // refusalLine is why something the person did was refused: the app's words
 // where it has them, and else the server's as it gave them.
-function refusalLine(refusal: DmRefusal, otherwise: string): string {
+export function refusalLine(refusal: DmRefusal, otherwise: string): string {
   switch (refusal.failure) {
     case 'unavailable':
       return dmWords.unavailable;

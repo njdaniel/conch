@@ -1,14 +1,16 @@
 // One conversation: its messages, the newest at the bottom, and the composer
 // (#3332). Opening it opens the session's Conversation, and leaving closes it,
 // so a message is marked read only while this screen is up. One's own messages
-// can be edited and removed, and pictures sent and seen (#3334).
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react';
-import { ActivityIndicator, FlatList, Image, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+// can be edited and removed, and pictures sent and seen (#3334). Its search
+// (#3335) is drawn over it, so the conversation stays open and where it was.
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef, type RefObject } from 'react';
+import { AccessibilityInfo, ActivityIndicator, FlatList, Image, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { canRetry, canSave, canSend, dmWords, maxAttached, peerName, pendingLine, uploading, whenOf, type Composing, type Pending } from '../../logic/dm';
 import type { DMConversationV1, DMMessageV1 } from '../../logic/schema/generated';
 import { dms } from '../services';
 import { Button, Note, Screen, colours, styles } from '../ui/common';
 import { DmImage } from './DmImage';
+import { DmSearch } from './DmSearch';
 import type { Conversation, ConversationState } from './session';
 import { dmStyles } from './styles';
 
@@ -17,8 +19,22 @@ type Change = NonNullable<ConversationState['change']>['kind'];
 // Message is one stored message. One's own has a button beside it for editing
 // and removing. TalkBack reads the text as one element and offers the same two
 // as actions of it; the button stays outside it, or TalkBack could not reach it.
-function Message(props: { message: DMMessageV1; author: string; mine: boolean; canWrite: boolean; conversation: Conversation; pictures: ConversationState['pictures']; onActions: (message: DMMessageV1) => void }) {
-  const { message: m, conversation } = props;
+function Message(props: { message: DMMessageV1; author: string; mine: boolean; canWrite: boolean; conversation: Conversation; pictures: ConversationState['pictures']; target: object | null; focused: RefObject<object | null>; onActions: (message: DMMessageV1) => void }) {
+  const { message: m, conversation, target, focused } = props;
+  const text = useRef<ComponentRef<typeof View>>(null);
+  // The message a search went to is the one TalkBack goes on from, once the
+  // list has come to rest. Only once: the row is made anew when it is scrolled
+  // back into sight.
+  useEffect(() => {
+    if (target === null || focused.current === target) return;
+    const timer = setTimeout(() => {
+      focused.current = target;
+      if (text.current !== null) AccessibilityInfo.sendAccessibilityEvent(text.current, 'focus');
+    }, 600);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [target, focused]);
   const when = whenOf(m.created_at, new Date());
   const removed = m.removed === true;
   const own = props.mine && !removed;
@@ -26,9 +42,10 @@ function Message(props: { message: DMMessageV1; author: string; mine: boolean; c
   const spoken = [`${props.author}, ${when}`, m.body, ...(edited ? ['edited'] : [])].join('. ');
   const actions: { name: Change; label: string }[] = own ? [...(props.canWrite ? [{ name: 'edit' as const, label: 'Edit' }] : []), { name: 'remove' as const, label: 'Remove' }] : [];
   return (
-    <View style={dmStyles.message}>
+    <View style={[dmStyles.message, target !== null && dmStyles.target]}>
       <View style={dmStyles.own}>
         <View
+          ref={text}
           style={styles.grow}
           accessible
           accessibilityLabel={spoken}
@@ -346,6 +363,33 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
     ...state.messages.map((message) => ({ key: `m${message.id}`, message })),
     ...state.pending.map((send) => ({ key: `s${send.nonce}`, send })),
   ].reverse();
+  // A hit of the search is brought into sight. Rows are measured only when
+  // they are drawn, so a far one takes some steps, each drawing more of them;
+  // once it is there, the rows around it can still move it, so it is put in
+  // place again. A finger on the list ends it.
+  const { target } = state.search;
+  const now = useRef(items);
+  now.current = items;
+  const focused = useRef<object | null>(null);
+  const missed = useRef(false);
+  const going = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    if (target === null) return;
+    let placed = 0;
+    let steps = 0;
+    const step = (): void => {
+      const index = now.current.findIndex((item) => item.key === `m${target.id}`);
+      if (index < 0) return;
+      missed.current = false;
+      list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+      if (!missed.current) placed++;
+      if (placed < 3 && ++steps < 200) going.current = setTimeout(step, missed.current ? 50 : 250);
+    };
+    step();
+    return () => {
+      clearTimeout(going.current);
+    };
+  }, [target]);
   if (items.length === 0) {
     return (
       <View style={dmStyles.centre}>
@@ -380,6 +424,8 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
               canWrite={state.canWrite}
               conversation={conversation}
               pictures={state.pictures}
+              target={target?.id === item.message.id ? target : null}
+              focused={focused}
               onActions={(message) => {
                 setChosen(message.id);
               }}
@@ -397,6 +443,13 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
             />
           )
         }
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          missed.current = true;
+          list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+        }}
+        onScrollBeginDrag={() => {
+          clearTimeout(going.current);
+        }}
         onEndReachedThreshold={0.5}
         onEndReached={() => {
           if (!state.olderFailed) void conversation.loadOlder();
@@ -478,16 +531,18 @@ function Shown(props: { conversation: Conversation; onBack: () => void; onCall?:
       </>
     );
   }
-  return (
+  const searching = state.search.open;
+  const canSearch = onSearch !== undefined && state.status === 'ready';
+  const screen = (
     <Screen title={name}>
-      {info !== null && (onCall !== undefined || onSearch !== undefined) ? (
+      {info !== null && (onCall !== undefined || canSearch) ? (
         <View style={styles.row}>
           {onCall === undefined ? null : (
             <View style={styles.grow}>
               <Button label="Call" onPress={() => onCall(info)} />
             </View>
           )}
-          {onSearch === undefined ? null : (
+          {!canSearch ? null : (
             <View style={styles.grow}>
               <Button label="Search" onPress={() => onSearch(info)} />
             </View>
@@ -498,9 +553,22 @@ function Shown(props: { conversation: Conversation; onBack: () => void; onCall?:
       <Button label="Back" onPress={props.onBack} />
     </Screen>
   );
+  return (
+    <View style={styles.grow}>
+      <View style={styles.grow} importantForAccessibility={searching ? 'no-hide-descendants' : 'auto'}>
+        {screen}
+      </View>
+      {searching ? (
+        <View style={dmStyles.over}>
+          <DmSearch search={conversation.search} state={state.search} name={name} lost={inbox.lost} />
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
-// onCall and onSearch are later issues': a button is shown only when given.
+// A button is shown only when its handler is given: onCall is a later issue's,
+// and onSearch depends on the server (DmScreens.tsx).
 export function DmConversation(props: { id: number; onBack: () => void; onCall?: (conversation: DMConversationV1) => void; onSearch?: (conversation: DMConversationV1) => void }) {
   const { id, ...rest } = props;
   const [conversation, setConversation] = useState<Conversation | null>(null);

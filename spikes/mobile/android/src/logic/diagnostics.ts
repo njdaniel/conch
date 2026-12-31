@@ -10,6 +10,8 @@ const patterns: readonly RegExp[] = [
   /\bBearer\s+[\w.~+/=-]+/gi,
   // A ticket or token in a query.
   /([?&](?:ticket|token|access_token)=)[^&\s"']+/gi,
+  // The words of a search, in a path's query (#3335).
+  /([?&]q=)[^&\s"']+/gi,
   // A URL of any scheme the app speaks.
   /\b(?:https?|wss?):\/\/[^\s"'<>]+/gi,
   // An IPv4 address, with or without a port.

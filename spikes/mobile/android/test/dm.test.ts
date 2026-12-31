@@ -109,6 +109,7 @@ const refusals: readonly [number, string | undefined, DmFailure][] = [
   [403, 'forbidden', 'forbidden'],
   [404, 'dm_not_found', 'not_found'],
   [404, undefined, 'unsupported'],
+  [405, undefined, 'unsupported'],
   [429, 'rate_limited', 'rate_limited'],
   [400, 'invalid_request', 'refused'],
   [500, 'internal', 'network'],

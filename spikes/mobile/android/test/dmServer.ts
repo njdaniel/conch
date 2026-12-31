@@ -84,6 +84,9 @@ export class DmServer {
   more = false;
   // What a request answers instead, by "METHOD /path"; a promise holds it back.
   readonly instead = new Map<string, () => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>>();
+  // Whether it has the search route (#3335), and how many hits a page holds.
+  searches = true;
+  hits = 3;
   // The files of all conversations, by id, and what each holds.
   readonly files = new Map<number, { about: DMFileV1; bytes: Blob }>();
   private nextMessage = 100;
@@ -253,6 +256,15 @@ export class DmServer {
         const all = row.messages.filter((x) => x.id < before).reverse();
         const page = all.slice(0, 3);
         return ok({ order: 'desc', messages: page, ...(all.length > 3 ? { next_before: page.at(-1)?.id } : {}) });
+      }
+      case 'GET search': {
+        if (!this.searches) return { status: 404, body: undefined };
+        const words = (u.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter((w) => w !== '');
+        if (words.length === 0) return { status: 400, body: { code: 'invalid_request', message: 'q is required' } };
+        const before = Number(u.searchParams.get('before') ?? Infinity);
+        const all = row.messages.filter((x) => x.id < before && x.removed !== true && words.every((w) => x.body.toLowerCase().split(/\W+/).includes(w))).reverse();
+        const page = all.slice(0, this.hits);
+        return ok({ messages: page, ...(all.length > this.hits ? { next_before: page.at(-1)?.id } : {}) });
       }
       case 'GET changes': {
         const after = Number(u.searchParams.get('after'));
