@@ -707,7 +707,7 @@ func TestBanVoiceEntitlementRace(t *testing.T) {
 		f := newBanFixture(t, presenceOpts{auth: AuthRequired})
 		ctx := context.Background()
 		room := f.holder(t, "ann2", f.ops)
-		f.srv.voice.noteSession(room)
+		f.srv.voice.noteSession(room, false)
 		ann, err := f.srv.store.PrincipalByID(ctx, f.ids["ann"])
 		if err != nil {
 			t.Fatal(err)
