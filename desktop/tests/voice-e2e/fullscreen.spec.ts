@@ -43,18 +43,26 @@ test('a watched stream goes full screen in the packaged desktop, and every way o
     const browser = cdp;
     const desktop = await desktopSignIn(browser, world.server);
     desktop.setDefaultTimeout(15_000);
-    // The window's own height is less than full screen's by the menu bar.
     const size = (page: Page) => page.evaluate(() => [window.innerWidth, window.innerHeight]);
+    // The window's own height is less than full screen's by the menu bar. A new
+    // window has its menu bar only from its first frame on, which can come
+    // after the sign-in: until then the page has all of the window, as in full
+    // screen (#3685).
+    await expect.poll(() => desktop.evaluate(() => window.outerHeight - window.innerHeight), { message: 'the menu bar is there' }).toBeGreaterThan(0);
     const before = await size(desktop);
 
     const isFull = async (): Promise<void> => {
-      await expect.poll(() => fullElement(desktop)).toBe('share-frame');
-      // The picture is all of the window, and there is nothing else in it.
+      // The page has all of the window, without the menu bar, and the picture
+      // is all of the page. Read together, so that all of it holds at once: at
+      // the old size a picture that fills the page says nothing.
       await expect.poll(() => desktop.evaluate(() => {
         const r = document.fullscreenElement?.querySelector('video')?.getBoundingClientRect();
-        return [r?.width === window.innerWidth, r?.height === window.innerHeight];
-      })).toEqual([true, true]);
-      expect(await size(desktop)).not.toEqual(before);
+        return {
+          element: document.fullscreenElement?.className,
+          menuBar: window.outerHeight - window.innerHeight,
+          picture: [r?.width === window.innerWidth, r?.height === window.innerHeight],
+        };
+      })).toEqual({ element: 'share-frame', menuBar: 0, picture: [true, true] });
     };
     const isBack = async (page: Page = desktop): Promise<void> => {
       await expect.poll(() => fullElement(page)).toBeNull();

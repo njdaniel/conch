@@ -1350,6 +1350,7 @@ jobs:
       - name: CI image publisher contract and jq compatibility
         run: |
           set -euo pipefail
+          ./scripts/ci-image-upload-location-test.sh
           ./scripts/ci-image-workflow-check.sh
           ./scripts/jq-compat-test.sh --ci
 

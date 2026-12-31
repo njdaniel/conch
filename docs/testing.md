@@ -616,6 +616,12 @@ All direct downloads, including the browsers, are pinned by SHA-256. Ubuntu
 packages are verified against signed apt metadata. PR B will use this same
 image for CI and release `desktop-deb`, so one attested subject covers both.
 
+The publish job has no checkout. Its check on the upload location that GHCR
+answers with is a copy of `scripts/ci-image-upload-location.sh`: change that
+file, then the copy. The rest of the push script must match
+`scripts/testdata/ci-image-push.txt`. `make ci-image-check` tests the location
+check and compares all of it.
+
 The build log prints each target's inventory from
 `/usr/local/share/conch-ci/package-manifest.tsv`.
 The publisher records the attested digest, source commit and run ID. The first
