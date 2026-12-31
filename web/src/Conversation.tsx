@@ -655,6 +655,14 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   const rootMessage = byId.get(rootId);
   const me = people.get(viewer) ?? { name: `#${String(viewer)}`, kind: null };
   const pending = chat.pending.filter((send) => send.threadRootId === rootId);
+  // A break empties the replies read here, and with them a root older than the
+  // channel's window. The reply box stays with the root it had, so writing goes
+  // on (issue #3811); nothing is sent until the root has been read again.
+  const lastRoot = useRef<MessageV2 | undefined>(undefined);
+  if (rootMessage !== undefined) lastRoot.current = rootMessage;
+  const replyTo = rootMessage ?? (lastRoot.current === undefined ? undefined : safe(lastRoot.current));
+  const writable = live === 'open' || live === 'reconnecting';
+  const repliesPaused = live === 'reconnecting' || (live === 'open' && rootMessage === undefined);
   return (
     <ReactionScope key={`${String(viewer)}/${channel}/${String(rootId)}`} channel={channel} channelId={messages[0]?.channel_id ?? 0} ids={messages.filter((m) => m.removed !== true).map((m) => m.id)} onUnauthorized={onUnauthorized}>
     <section className="thread-view" aria-label={rootMessage === undefined ? 'Thread' : `Thread around ${messageName(rootMessage, people)}`} onKeyDown={(event) => {
@@ -690,19 +698,18 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
           void load(nextAfter, true);
         }}>Load more replies</button>
       )}
-      {rootMessage === undefined || rootMessage.removed === true ? null : archived ? (
+      {replyTo === undefined || replyTo.removed === true ? null : archived ? (
         <p role="status" className="hint archived-note">{archivedLine}</p>
       ) : announcementOnly ? (
         <p role="status" className="hint archived-note">{announcementLine}</p>
       ) : (
         <form className="reply-composer" onSubmit={(event) => {
           event.preventDefault();
-          sendReply(rootMessage.audience);
+          if (!repliesPaused) sendReply(replyTo.audience);
         }}>
-          <p className="hint">Replying to {rootMessage.audience === undefined ? `#${channel}` : audienceLabel(rootMessage.audience, viewer, nets)}; the audience cannot be changed.</p>
-          <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(rootMessage, people)}</label>
-          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={live === 'open'} onDraft={onDraft} onSend={() => { sendReply(rootMessage.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
-          {live === 'reconnecting' ? <p className="hint">Reconnecting; replies cannot be sent.</p> : null}
+          <p className="hint">Replying to {replyTo.audience === undefined ? `#${channel}` : audienceLabel(replyTo.audience, viewer, nets)}; the audience cannot be changed.</p>
+          <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(replyTo, people)}</label>
+          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} onDraft={onDraft} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
         </form>
       )}
     </section>
@@ -2017,7 +2024,7 @@ export function Conversation({
         people={members}
         viewer={viewer}
         draft={draft}
-        enabled={live === 'open'}
+        enabled={live === 'open' || live === 'reconnecting'}
         paused={live === 'reconnecting'}
         onDraft={onDraft}
         onTarget={onTarget}

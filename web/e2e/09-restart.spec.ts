@@ -5,6 +5,7 @@
 import { join } from 'node:path';
 import { closeSync, openSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import type { Locator } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { history, post } from './api';
 import { channelButton, expect, expectStateReadable, messages, phoneSizes, say, signIn, statusLine, test } from './fixtures';
@@ -102,7 +103,6 @@ test('P3-09 after conchd restarts the page shows Reconnecting and out of date, t
   const unreachable = 'Voice status unavailable: the server cannot be reached.';
   await expect(voice).toContainText(notSetUp);
   await expect(page.getByText(paused)).toHaveCount(0);
-  const connectedColor = await page.getByLabel('Message #general').evaluate((el) => getComputedStyle(el).color);
 
   // The server stops.
   const pid = world.serverPid();
@@ -111,15 +111,16 @@ test('P3-09 after conchd restarts the page shows Reconnecting and out of date, t
 
   await expect(statusLine(page)).toContainText('Reconnecting', { timeout: 30_000 });
   await expect(page.getByText('This conversation may be out of date')).toBeVisible();
-  // What was there stays, and nothing can be sent into the gap: the composer is
-  // closed and the line typed before is still in it.
+  // What was there stays, and nothing can be sent into the gap: Send is off and
+  // the line typed before is still in the box, which can be written in (issue
+  // #3811).
   for (const body of before) await expect(messages(page).getByText(body)).toHaveCount(1);
-  await expect(page.getByLabel('Message #general')).toBeDisabled();
+  await expect(page.getByLabel('Message #general')).toBeEditable();
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
   await expect(page.getByLabel('Message #general')).toHaveValue(typed);
-  // Issue #592: the composer says why, and looks closed.
+  // Issue #592: the composer says why.
   await expect(page.getByText(paused)).toBeVisible();
   await expect(page.getByLabel('Message #general')).toHaveAccessibleDescription(paused);
-  expect(await page.getByLabel('Message #general').evaluate((el) => getComputedStyle(el).color)).not.toBe(connectedColor);
   // The strip says voice cannot be read, not what it last read, and offers no
   // join.
   await expect(voice).toContainText(unreachable);
@@ -137,7 +138,7 @@ test('P3-09 after conchd restarts the page shows Reconnecting and out of date, t
   await expect(voice).toContainText(notSetUp, { timeout: 5000 });
   await expect(voice).not.toContainText(unreachable);
   await expect(page.getByText('This conversation may be out of date')).toHaveCount(0);
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
   await expect(page.getByText(paused)).toHaveCount(0);
   await expect(page.getByLabel('Message #general')).toHaveAccessibleDescription('');
   for (const body of before) await expect(messages(page).getByText(body)).toHaveCount(1);
@@ -156,6 +157,49 @@ test('P3-09 after conchd restarts the page shows Reconnecting and out of date, t
   expect(stored.filter((m) => m.body === typed)).toHaveLength(0);
   await say(page, 'general', typed);
   await expect(messages(page).getByText(typed)).toHaveCount(1);
+});
+
+// Issue #3811: the server restarts while somebody types, in the channel's box
+// and in a thread's. No letter is lost, the focus stays, and an Enter in the
+// gap neither sends nor empties the box.
+test('P3811 typing goes on through a restart in the channel box and in a reply', async ({ meet, world }) => {
+  const { page } = await meet();
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  const tag = `p3811-${String(Date.now())}`;
+  const root = await post(world, world.tokens.nick, 'general', `${tag} root`);
+
+  const typeThrough = async (box: Locator, first: string, rest: string) => {
+    await box.click();
+    await page.keyboard.type(first);
+    process.kill(restarted ?? world.serverPid(), 'SIGTERM');
+    await expect.poll(() => healthy(world), { message: 'conchd has stopped', timeout: 30_000 }).toBe(false);
+    await expect(statusLine(page)).toContainText('Reconnecting', { timeout: 30_000 });
+    // To whatever has the focus, as a person types.
+    await page.keyboard.type(rest);
+    await page.keyboard.press('Enter');
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(first + rest);
+    await expect(page.getByRole('alert').filter({ hasText: 'Not sent yet.' })).toBeVisible();
+
+    restart(world);
+    await expect.poll(() => healthy(world), { message: 'conchd is serving again', timeout: 30_000 }).toBe(true);
+    await expect(page.getByRole('alert').filter({ hasText: 'The server is back. Your message is not sent yet' })).toBeVisible({ timeout: 60_000 });
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(first + rest);
+    const text = first + rest;
+    expect((await history(world, world.tokens.browser, 'general')).filter((m) => m.body === text)).toHaveLength(0);
+    await page.keyboard.press('Enter');
+    await expect(box).toHaveValue('');
+    await expect.poll(async () => (await history(world, world.tokens.browser, 'general')).filter((m) => m.body === text).length).toBe(1);
+  };
+
+  await typeThrough(page.getByLabel('Message #general'), `${tag} the quick `, 'brown fox');
+
+  const row = messages(page).locator(`[data-message-id="${String(root.id)}"]`).first();
+  await row.hover();
+  await row.getByRole('button', { name: /^More actions for / }).click();
+  await row.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  await typeThrough(page.getByRole('textbox', { name: /^Reply to (?!.*'s message, )/ }), `${tag} a reply `, 'typed through');
 });
 
 // Issue #1030: on a phone the top bar is the only quick sign of an outage, and
