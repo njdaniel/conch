@@ -394,7 +394,8 @@ func (s *Store) ReadClosedTemporaryRoom(ctx context.Context, readerID, id int64,
 //
 // It returns the hashes of the bytes the deleted files named, which the caller
 // removes from the disk once UnreferencedBlobs says that nothing else names
-// them, and how many rooms it purged something of. One room's failure stops no
+// them (each has a note until then, BlobNotes), and how many rooms it purged
+// something of. One room's failure stops no
 // other: the failures are returned together, with what was done.
 func (s *Store) PurgeTemporaryRooms(ctx context.Context, now time.Time) (hashes []string, purged int, more bool, err error) {
 	now = now.Truncate(time.Millisecond)
