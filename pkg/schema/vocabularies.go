@@ -76,6 +76,17 @@ var Vocabularies = map[string][]string{
 	"PrincipalKind":   values(PrincipalHuman, PrincipalAgent),
 	"PrincipalRole":   values(RoleOperator, RoleMember),
 	"PrincipalState":  values(PrincipalStateActive, PrincipalStateDisabled, PrincipalStateHidden),
+	"ProfileBadgeColour": values(
+		ProfileBadgeColourGreen, ProfileBadgeColourBlue, ProfileBadgeColourViolet,
+		ProfileBadgeColourPink, ProfileBadgeColourOrange, ProfileBadgeColourCyan,
+	),
+	"ProfileBadgeIcon": values(
+		ProfileBadgeIconStar, ProfileBadgeIconHeart, ProfileBadgeIconFlame, ProfileBadgeIconBolt,
+		ProfileBadgeIconSun, ProfileBadgeIconMoon, ProfileBadgeIconLeaf, ProfileBadgeIconFlower,
+		ProfileBadgeIconPaw, ProfileBadgeIconCoffee, ProfileBadgeIconCake, ProfileBadgeIconMusic,
+		ProfileBadgeIconDice, ProfileBadgeIconGamepad, ProfileBadgeIconSword, ProfileBadgeIconBook,
+		ProfileBadgeIconBrush, ProfileBadgeIconRocket, ProfileBadgeIconTrophy, ProfileBadgeIconBug,
+	),
 	"ProblemReportOften": values(
 		ProblemReportOftenEveryTime, ProblemReportOftenSometimes, ProblemReportOftenOnce,
 	),

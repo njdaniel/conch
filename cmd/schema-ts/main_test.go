@@ -273,6 +273,47 @@ export const shape = tagged<Shape, 'kind'>('kind', {
 	}
 }
 
+// A request (schema.TSType.Request) takes the known values alone of a tolerant
+// vocabulary, while a document that is read keeps any (issue #3789). A list of
+// one in a request is refused: nothing needs it, and it must not turn out
+// tolerant unnoticed.
+func TestRequestTakesKnownValuesOnly(t *testing.T) {
+	type Row struct {
+		T Tone `json:"t"`
+	}
+	type Ask struct {
+		T Tone  `json:"t"`
+		U *Tone `json:"u,omitempty"`
+		L Level `json:"l"`
+	}
+	type AskMany struct {
+		T []Tone `json:"t"`
+	}
+	files, err := generate([]schema.TSType{{Value: Ask{}, Request: true}, {Value: Row{}}}, nil, testVocab, testModes, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(files[typesFile])
+	for _, want := range []string{
+		"export const knownTone = vocab<KnownTone>({\n  warm: true,\n  cold: true,\n});\n",
+		"export interface Ask {\n  t: KnownTone;\n  u?: KnownTone;\n  l: Level;\n}\n",
+		"object<Ask>({\n  t: knownTone,\n  u: optional(knownTone),\n  l: level,\n});\n",
+		"export interface Row {\n  t: Tone;\n}\n",
+		"object<Row>({\n  t: tone,\n});\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks\n%s\nin\n%s", want, out)
+		}
+	}
+	if n := strings.Count(out, "export const knownTone"); n != 1 {
+		t.Errorf("knownTone is written %d times, want once", n)
+	}
+	_, err = generate([]schema.TSType{{Value: AskMany{}, Request: true}}, nil, testVocab, testModes, nil, nil)
+	if want := "AskMany.t: a request's list of a tolerant vocabulary is not supported"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want one containing %q", err, want)
+	}
+}
+
 // A validator is a constant: the generated module would fail as it loads if
 // one were used above its declaration.
 func TestDeclaredBeforeUse(t *testing.T) {

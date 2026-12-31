@@ -50,7 +50,8 @@ func (s DirectoryScope) Valid() bool {
 // carries none. Owner, VoiceAllowed, MayInvite and InvitedBy are filled for
 // a viewer holding manage_members (ADR-014; operators by default) and
 // omitted for everyone else, so the controls that act on them sit on this
-// list: a member sees id, kind, name, role and created_at and nothing more.
+// list: a member sees id, kind, name, role, created_at, the avatar and the
+// badges and nothing more.
 // Nothing says which channels anyone is in, who is in voice, who is disabled
 // or hidden (they are not listed), or who invited whom (manage_members
 // excepted).
@@ -82,14 +83,30 @@ type ServerMemberV1 struct {
 	// An explicit "" means the same as absent: no avatar. A server never
 	// sends it (omitempty).
 	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
+	// Badges are the profile badges the person or agent wears (issue #3789,
+	// docs/design/profile-badges.md), newest first, at most
+	// MaxProfileBadgesPerPrincipal, for every viewer who gets the row. Absent
+	// when there are none, and from a server that predates them. A badge gives
+	// no rights: nothing may be decided by one. Additive.
+	Badges []ProfileBadgeV1 `json:"badges,omitempty"`
 }
 
-// Validate checks the row's avatar_sha256 alone (issue #974): absent or
-// "" is no avatar; present, it is a SHA-256 in lowercase hex, and an agent
-// row carries none. Every other rule of a row is the page's
-// (ServerMembersResponseV1.Validate), which calls this.
+// Validate checks the row's avatar_sha256 (issue #974) and its badges (issue
+// #3789). An avatar_sha256 absent or "" is no avatar; present, it is a SHA-256
+// in lowercase hex, and an agent row carries none. The badges are at most
+// MaxProfileBadgesPerPrincipal, each listed once, at most one of them beside
+// the name; an icon or a colour this version does not know is kept. Every other
+// rule of a row is the page's (ServerMembersResponseV1.Validate), which calls
+// this.
 func (m ServerMemberV1) Validate() error {
-	return validateAvatarRef(fmt.Sprintf("member %d", m.ID), m.Kind, m.AvatarSHA256)
+	what := fmt.Sprintf("member %d", m.ID)
+	if err := validateAvatarRef(what, m.Kind, m.AvatarSHA256); err != nil {
+		return err
+	}
+	if err := validateRowBadges(m.Badges); err != nil {
+		return fmt.Errorf("schema: %s: %w", what, err)
+	}
+	return nil
 }
 
 // ServerMembersResponseV1 is one page of the directory, ordered by id
@@ -110,8 +127,8 @@ type ServerMembersResponseV1 struct {
 // positive and distinct; names are present; kinds are known; a human's
 // role, when present, is known; an agent carries no role and none of the
 // manage_members fields; an avatar_sha256, when present, is a SHA-256 in
-// lowercase hex on a human's row (an agent carries none); a scope, when
-// present, is known; and a cursor, when present, is the id of a listed row.
+// lowercase hex on a human's row (an agent carries none); a row's badges are
+// well-formed (ServerMemberV1.Validate); a scope, when present, is known; and a cursor, when present, is the id of a listed row.
 func (d ServerMembersResponseV1) Validate() error {
 	seen := make(map[int64]struct{}, len(d.Members))
 	for i, m := range d.Members {
