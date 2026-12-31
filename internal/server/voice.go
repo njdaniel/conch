@@ -625,6 +625,19 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	if err != nil {
 		return schema.VoiceRoomGrant{}, voiceGiven{}, false, err
 	}
+	// The last read before signing: a token never lets somebody a moderator
+	// muted for everyone publish a microphone (docs/design/moderation.md
+	// §12.3). A mute saved after it is for the passes, which look at everybody
+	// in the room (repairMutes). A companion's token never names a microphone.
+	if a.companion == nil {
+		muted, err := s.voice.voiceMuted(ctx, ch.ID, p.ID)
+		if err != nil {
+			return schema.VoiceRoomGrant{}, voiceGiven{}, false, fmt.Errorf("voice: read whether the caller is muted: %w", err)
+		}
+		if muted {
+			a.canPublish, a.label = false, "channel:server_muted"
+		}
+	}
 	// The reported expiry is taken before signing and cut to whole
 	// seconds, as the token's is, so it is never later than the token's.
 	at := time.Now()

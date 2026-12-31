@@ -916,6 +916,8 @@ export class VoiceClient {
   private micAway = false;
   private withdrawals = 0;
   private returningOn: Room | null = null;
+  // Whether a moderator muted the person for everyone here (setServerMuted).
+  private serverMuted = false;
   // Whether a report conchd does not take may be let go of: the press it is
   // about ended with the permission, and nothing was pressed since.
   private reportsExcused = false;
@@ -1604,7 +1606,7 @@ export class VoiceClient {
     const channel = this.channel;
     const room = this.room;
     const s = this.state;
-    if (s.phase !== 'connected' || s.watchOnly || s.listenOnly || channel === null || room === null) return;
+    if (s.phase !== 'connected' || s.watchOnly || (s.listenOnly && !this.serverMuted) || channel === null || room === null) return;
     if (s.camera.kind !== 'off' && s.camera.kind !== 'failed') return;
     const mine = this.attempt;
     const hides = this.hides;
@@ -2178,6 +2180,19 @@ export class VoiceClient {
     this.applyBlock();
   }
 
+  // setServerMuted is a moderator's mute of the person for everyone (issue
+  // #3609), as the page learnt it from presence. LiveKit has shut the
+  // microphone by itself (withdrawMicrophone); the gate stays shut here too, so
+  // that nothing says it sends before both agree. The mute is of the microphone
+  // alone, so a camera may still be turned on (startCamera). Its end opens
+  // nothing: that takes a new press, or a pause and new speech.
+  setServerMuted(muted: boolean): void {
+    if (muted === this.serverMuted) return;
+    this.serverMuted = muted;
+    if (!muted) this.gate.awaitPause();
+    this.applyBlock();
+  }
+
   // startAudio is the tap on "Tap to hear the channel": the room is asked
   // synchronously, inside the click, which is the gesture the browser wants.
   // Success is told by the room's playback event (which clears the state);
@@ -2258,7 +2273,7 @@ export class VoiceClient {
 
   private applyBlock(): void {
     const s = this.state;
-    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || s.listenOnly || s.watchOnly || s.missing || this.switching);
+    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || this.serverMuted || s.listenOnly || s.watchOnly || s.missing || this.switching);
   }
 
   private clearReconnectTimer(): void {

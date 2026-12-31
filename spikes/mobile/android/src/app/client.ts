@@ -35,6 +35,7 @@ import type {
   SessionV1,
   VoiceTransmitReportV1,
   VoicePresenceV1,
+  VoicePresenceV3,
   VoiceTransmitState,
   WhoAmIResponseV1,
 } from '../logic/schema/generated';
@@ -49,6 +50,8 @@ import {
   sessionV1,
   voiceCameraV1,
   voicePresenceV1,
+  voicePresenceV3,
+  voicePresenceV3Schema,
   voiceSessionResponseV1,
   whoAmIResponseV1,
 } from '../logic/schema/generated';
@@ -171,6 +174,8 @@ export class ApiClient {
   private readonly options: ClientOptions;
   private origin = '';
   private bearer: string | null = null;
+  // The server that refused version 3 of the voice presence, and serves 1.
+  private presenceV1At: string | null = null;
 
   constructor(options: ClientOptions) {
     this.options = options;
@@ -184,6 +189,8 @@ export class ApiClient {
     const next = origin.trim().replace(/\/+$/, '');
     if (next !== this.origin) this.forget();
     this.origin = next;
+    // It may have been upgraded since.
+    this.presenceV1At = null;
   }
 
   get server(): string {
@@ -308,8 +315,21 @@ export class ApiClient {
     await this.send('endSession', { id: String(id) }, {}, undefined, true, undefined, null, auth);
   }
 
-  async presence(channel: string): Promise<Result<VoicePresenceV1>> {
-    return this.getJson('voicePresence', { channel }, voicePresenceV1, 'whoami_401');
+  // presence asks for version 3, the one that says who a moderator muted
+  // (#3610). Every older server still works: one that knows no versions ignores
+  // the question and answers version 1, and one that knows others refuses it
+  // with a 400. That one is asked for version 1 instead, and from then on only
+  // for that, so it costs one request more in all.
+  async presence(channel: string): Promise<Result<VoicePresenceV1 | VoicePresenceV3>> {
+    const { origin } = this;
+    if (this.presenceV1At !== origin) {
+      const reply = await this.send('voicePresence', { channel }, { schema: voicePresenceV3Schema }, undefined, true, undefined, 'whoami_401');
+      if (reply.ok) return this.read<VoicePresenceV1 | VoicePresenceV3>(reply.value, eitherPresence);
+      if (reply.status !== 400 || origin !== this.origin) return reply;
+    }
+    const old = await this.getJson('voicePresence', { channel }, voicePresenceV1, 'whoami_401');
+    if (old.ok) this.presenceV1At = origin;
+    return old;
   }
 
   async voiceSession(channel: string): Promise<VoiceSessionResult> {
@@ -612,6 +632,10 @@ export class ApiClient {
     }
   }
 }
+
+// eitherPresence checks a presence document by the version it names.
+const eitherPresence: Validator<VoicePresenceV1 | VoicePresenceV3> = (value, path) =>
+  (value as { schema?: unknown } | null)?.schema === voicePresenceV3Schema ? voicePresenceV3(value, path) : voicePresenceV1(value, path);
 
 // refusalOf reads a refusal's document: its code, and the document itself for
 // the one route whose refusal says more (callNow below).

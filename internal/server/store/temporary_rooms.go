@@ -708,11 +708,12 @@ func roomProtectedTargetTx(ctx context.Context, tx execer, channelID, targetID i
 	return nil
 }
 
-// roomVoiceStandingTx is actorID's standing to stop voice in channelID, and to
-// end it when it is a temporary room (EndTemporaryRoom):
+// roomVoiceStandingTx is actorID's standing to stop voice in channelID or to
+// mute somebody there (MuteInVoice), and to end it when it is a temporary room
+// (EndTemporaryRoom):
 // memberActorStandingTx's and, in a temporary room, a manager's for a manager
 // of the room's lobby (03 §6.7). A lobby manager need not be in the room and
-// is no manager of it: this answer is for those two acts and nothing else.
+// is no manager of it: this answer is for those acts and nothing else.
 func roomVoiceStandingTx(ctx context.Context, tx execer, channelID, actorID int64) (memberActorStanding, error) {
 	standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
 	if !errors.Is(err, ErrManagerRefused) {

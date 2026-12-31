@@ -224,3 +224,25 @@ func stubFetch(t *testing.T, base, pin string, backoff []time.Duration) {
 		}
 	})
 }
+
+func TestMayPublishMic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		perm map[string]any
+		want bool
+	}{
+		{"no permission listed", nil, false},
+		{"may not publish", map[string]any{"can_publish": false, "can_publish_sources": []any{"MICROPHONE"}}, false},
+		{"every source", map[string]any{"can_publish": true}, true},
+		{"an empty list is every source", map[string]any{"can_publish": true, "can_publish_sources": []any{}}, true},
+		{"by name", map[string]any{"can_publish": true, "can_publish_sources": []any{"CAMERA", "MICROPHONE"}}, true},
+		{"by number", map[string]any{"can_publish": true, "can_publish_sources": []any{float64(2)}}, true},
+		{"a camera alone", map[string]any{"can_publish": true, "can_publish_sources": []any{"CAMERA"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (Participant{Permission: tc.perm}).MayPublishMic(); got != tc.want {
+				t.Errorf("MayPublishMic = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -227,6 +227,9 @@ Usage:
   conch voice mute [--server <url>] [--json] <principal-id>
   conch voice unmute [--server <url>] [--json] <principal-id>
   conch voice mutes [--server <url>] [--json]
+  conch voice server-mute [--server <url>] <channel> <principal-id>
+  conch voice server-unmute [--server <url>] <channel> <principal-id>
+  conch voice server-mutes [--server <url>] [--json] <channel>
   conch audit export [--server <url>] [--after <id>] [--limit <n>]
   conch approvals list [--server <url>]
   conch approve [flags] <id>
@@ -317,6 +320,9 @@ Scope:
   ends with share_since=<RFC 3339 UTC>, then quality=<resolution>@<fps> if
   they declared one, then "sound" if the share carries sound. A room narrower
   than the channel adds a fifth field naming it, net:<id>, to its lines)
+  Two more marks follow them in the third field: +muted for someone who muted
+  their own microphone, and +server-muted for someone a moderator muted for
+  everyone ('voice server-mute'). A person can have both.
   The name is shown for yourself only (the API tells a non-operator no one
   else's) and is "-" when unknown; a name with spaces or odd characters is
   double-quoted and escaped. An empty room prints "nobody is connected" and
@@ -346,15 +352,26 @@ Scope:
   document.
   voice mute saves your preference to silence one person or agent. Playback
   changes once your client supports voice preferences. The person is never
-  told. For removal from a room, use 'voice kick'. voice unmute saves the
-  volume you had for them before the mute. voice mutes lists whom you have
-  muted, one line each in id order:
+  told, and everyone else hears them as before: it is not a moderator's mute,
+  which is 'voice server-mute'. For removal from a room, use 'voice kick'.
+  voice unmute saves the volume you had for them before the mute. voice mutes
+  lists whom you have muted, one line each in id order:
     <principal-id> muted unmute_percent=<volume an unmute returns to>
   and prints "you have not muted anyone in voice" when there is nobody.
   Muting someone already muted, or unmuting someone who is not, changes
   nothing and exits 0. --json prints your voice preferences as the server now
   holds them, including turned-down volumes. You cannot mute yourself.
   Voice preferences are available only through your own sign-in.
+  voice server-mute closes one person's or agent's microphone in a channel's
+  voice for everyone, for whoever may remove somebody from voice; voice
+  server-unmute opens it again. Unlike 'voice mute', which only changes what
+  you hear, it holds for everyone, and it asks no confirmation. They can still
+  listen, and a camera or screen share, with its sound, goes on. Each prints
+  one line and exits 0, also when repeated; a refusal prints one line and exits
+  nonzero. voice server-mutes lists the channel's mutes, one line each in id
+  order, names quoted as in voice status:
+    <principal-id> <name> muted-by <principal-id|unknown> at <RFC 3339 UTC>
+  and says so when there are none. --json prints the list document.
 
   admin is the operator's setup path: create channels and principals, issue
   and revoke credentials, set channel membership, store an agent's manifest.
@@ -1503,7 +1520,7 @@ var voiceNow = time.Now
 
 func runVoice(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cli: voice requires a subcommand (status, kick, where, mute, unmute, mutes, camera stop, share stop)")
+		return errors.New("cli: voice requires a subcommand (status, kick, where, mute, unmute, mutes, server-mute, server-unmute, server-mutes, camera stop, share stop)")
 	}
 	switch args[0] {
 	case "status":
@@ -1518,6 +1535,12 @@ func runVoice(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runVoiceUnmute(ctx, args[1:], stdout, stderr)
 	case "mutes":
 		return runVoiceMutes(ctx, args[1:], stdout, stderr)
+	case "server-mute":
+		return runVoiceServerMute(ctx, args[1:], stdout, stderr)
+	case "server-unmute":
+		return runVoiceServerUnmute(ctx, args[1:], stdout, stderr)
+	case "server-mutes":
+		return runVoiceServerMutes(ctx, args[1:], stdout, stderr)
 	case "camera":
 		return runVoiceCamera(ctx, args[1:], stdout, stderr)
 	case "share":
@@ -1615,6 +1638,8 @@ func presenceName(name string) string {
 // (net:<id>), so its people can never read as being in the channel-wide room;
 // V3 servers send only the channel-wide room. A camera is shown inside the
 // third field (quiet+camera, talking+camera) so the field count never moves.
+// Somebody who muted themselves has +muted and somebody a moderator muted
+// (serverMuted[id]) +server-muted, both after the other marks.
 // A camera is only ever in the channel-wide room (ADR-015), so one a server
 // claims in a narrower room is not shown. A screen share is shown the same
 // way (+share, after +camera). An agent (agents[id], from conchd's member
@@ -1625,7 +1650,7 @@ func presenceName(name string) string {
 // quality=<resolution>@<fps> when the sharer declared one, then "sound" when
 // the share carries sound. A share, too, is only ever in the channel-wide
 // room.
-func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2, names map[int64]string, agents map[int64]bool) error {
+func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2, names map[int64]string, agents, serverMuted map[int64]bool) error {
 	lines := 0
 	for _, room := range doc.Rooms {
 		scope := ""
@@ -1651,6 +1676,12 @@ func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2,
 			if p.Sharing && room.Audience == nil {
 				state += "+share"
 				share = shareFields(p)
+			}
+			if p.Muted {
+				state += "+muted"
+			}
+			if serverMuted[p.PrincipalID] {
+				state += "+server-muted"
 			}
 			if _, err := fmt.Fprintf(w, "%d %s %s %s%s%s%s\n", p.PrincipalID, presenceName(names[p.PrincipalID]), state, p.JoinedAt.Time().Format(time.RFC3339), scope, kind, share); err != nil {
 				return err
@@ -1810,7 +1841,7 @@ func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer
 	if *watch {
 		return watchVoice(ctx, client, channel, stdout, stderr)
 	}
-	doc, err := client.VoicePresence(ctx, channel)
+	doc, serverMuted, err := client.voiceStatusPresence(ctx, channel)
 	if err != nil {
 		return voiceFailure(err)
 	}
@@ -1825,7 +1856,7 @@ func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer
 		names = voiceNames(ctx, client)
 	}
 	kinds := voiceKinds{client: client, channel: channel}
-	return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc))
+	return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc), serverMuted)
 }
 
 // voiceFailure makes a client error safe to print on one line.
@@ -1842,7 +1873,7 @@ func watchVoice(ctx context.Context, client *Client, channel string, stdout, std
 	names := voiceNames(ctx, client)
 	kinds := voiceKinds{client: client, channel: channel}
 	first := true
-	err := client.SubscribeVoicePresence(ctx, channel, func(doc schema.VoicePresenceV2) error {
+	err := client.subscribeVoiceStatus(ctx, channel, func(doc schema.VoicePresenceV2, serverMuted map[int64]bool) error {
 		if first && !doc.Configured {
 			return errVoiceNotConfigured
 		}
@@ -1858,7 +1889,7 @@ func watchVoice(ctx context.Context, client *Client, channel string, stdout, std
 			_, err := fmt.Fprintln(stdout, errVoiceUnavailable.Error())
 			return err
 		}
-		return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc))
+		return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc), serverMuted)
 	})
 	if errors.Is(err, errVoiceNotConfigured) {
 		return errVoiceNotConfigured

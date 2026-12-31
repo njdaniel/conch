@@ -26,6 +26,8 @@ export interface Occupant {
   readonly transmitting: boolean;
   readonly muted?: boolean;
   readonly deafened?: boolean;
+  // Muted for everyone by a moderator (issue #3609), apart from their own mute.
+  readonly serverMuted?: boolean;
   // Holds a screen share of their own (issue #444, #1509), and whether it has sound.
   readonly sharing: boolean;
   readonly sharingAudio: boolean;
@@ -41,11 +43,13 @@ type Participant = Presence['rooms'][number]['participants'][number];
 function occupant(x: Participant): Occupant {
   const muted = 'muted' in x && x.muted === true;
   const deafened = 'deafened' in x && x.deafened === true;
+  const serverMuted = 'server_muted' in x && x.server_muted === true;
   return {
     principal: x.principal_id,
     transmitting: x.transmitting,
     ...(muted ? { muted } : {}),
     ...(deafened ? { deafened } : {}),
+    ...(serverMuted ? { serverMuted } : {}),
     sharing: x.sharing === true,
     sharingAudio: x.sharing_audio === true,
     camera: x.camera === true,
@@ -57,6 +61,22 @@ function occupant(x: Participant): Occupant {
 export function occupants(p: Presence | null): Occupant[] {
   const room = p?.rooms.find((r) => r.audience === undefined);
   return (room?.participants ?? []).map(occupant);
+}
+
+// serverMutes is whom a moderator muted for everyone in the channel-wide room,
+// and who there is not (issue #3609). Null where the document does not say:
+// only version 3 has the field.
+export function serverMutes(p: Presence | null): ReadonlyMap<number, boolean> | null {
+  if (p === null || !p.available || p.schema !== 'conch.voice_presence.v3') return null;
+  return new Map(occupants(p).map((o) => [o.principal, o.serverMuted === true]));
+}
+
+// serverMutedIn is whether a moderator muted one person there: null while the
+// document does not list them yet, and undefined where it cannot say, as from
+// a server that has no such mute.
+export function serverMutedIn(p: Presence | null, principal: number): boolean | null | undefined {
+  const muted = serverMutes(p);
+  return muted === null ? undefined : muted.get(principal) ?? null;
 }
 
 // Sharer is one participant's live stream: its claim start and the quality the

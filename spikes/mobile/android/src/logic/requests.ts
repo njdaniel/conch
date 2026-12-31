@@ -40,7 +40,7 @@ export const requests = {
   endSession: route('DELETE', '/v1/sessions/{id}'),
   wsTicket: route('POST', '/v1/ws-tickets'),
   voiceSession: route('POST', '/v1/channels/{channel}/voice/session'),
-  voicePresence: route('GET', '/v1/channels/{channel}/voice'),
+  voicePresence: route('GET', '/v1/channels/{channel}/voice', ['schema']),
   voiceTransmit: route('POST', '/v1/channels/{channel}/voice/transmit'),
   voiceOccupancy: route('GET', '/v1/voice/occupancy'),
   claimCamera: route('POST', '/v1/channels/{channel}/voice/camera', ['started_at']),
