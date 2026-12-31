@@ -360,6 +360,8 @@ type Model struct {
 	react reactionModel
 	// mod is the confirmed moderation operation and its in-flight request.
 	mod moderationModel
+	// blocks is who the person blocks (blocks.go).
+	blocks blocksModel
 	// clockTicking is true while the once-a-second redraw (clockTick) is armed.
 	clockTicking bool
 	// focus is the pane of the chat view the arrow keys move. Like the draft
@@ -403,6 +405,9 @@ func (m *Model) setStatus(mode mode, status string) {
 func (m Model) status() string {
 	switch m.mode {
 	case modeChannels:
+		if m.blocks.warning != "" {
+			return m.blocks.warning
+		}
 		return m.channelStatus
 	case modeAgents:
 		if m.agentsStatus != "" {
@@ -454,6 +459,8 @@ func NewModel(ctx context.Context, api API, authorID int64, channels []string) M
 	if c, ok := api.(CommunityAPI); ok {
 		m.comm = c
 	}
+	// Init reads the block list.
+	_, m.blocks.loading = api.(blockAPI)
 	if len(clean) == 0 {
 		m.loadingChannels = true
 		return m
@@ -480,9 +487,9 @@ func (m Model) Init() tea.Cmd {
 		who = m.loadWhoAmI()
 	}
 	if m.loadingChannels {
-		return tea.Batch(who, m.startSession(), m.loadChannels(), m.loadReadState(), m.waitEvent())
+		return tea.Batch(who, m.startSession(), m.loadChannels(), m.loadReadState(), m.readBlocks(), m.waitEvent())
 	}
-	return tea.Batch(who, m.startSession(), m.loadAndFollow(), m.loadNets(false, ""), m.loadMembers(), m.kickVoice(), m.loadReadState(), m.waitEvent())
+	return tea.Batch(who, m.startSession(), m.loadAndFollow(), m.loadNets(false, ""), m.loadMembers(), m.kickVoice(), m.loadReadState(), m.readBlocks(), m.waitEvent())
 }
 
 // typedBurst reports whether msg is several typed characters that arrived in
@@ -514,6 +521,17 @@ func (m Model) typeBurst(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // Update applies keyboard, window, and injected API-result messages.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	// A blocked message asked for is shown in this view only: leaving the chat
+	// view collapses it again.
+	if after, ok := next.(Model); ok && m.mode == modeChannels && after.mode != modeChannels {
+		after.blocks.revealed = nil
+		next = after
+	}
+	return next, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if key, ok := typedBurst(msg); ok {
 		return m.typeBurst(key)
 	}
@@ -529,6 +547,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.mouse(msg)
 	case tea.KeyMsg:
+		// Said once: the warning goes with the next key.
+		if m.mode == modeChannels {
+			m.blocks.warning = ""
+		}
 		if m.help {
 			next, handled := m.helpKey(msg.String())
 			if handled {
@@ -573,6 +595,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.reactionKeyCommand(command), nil
 			case "ctrl+o":
 				return m.reactionKeyCommand("reactors"), nil
+			case revealKey:
+				return m.reveal(), nil
 			}
 		}
 		if m.mode == modeRun {
@@ -790,6 +814,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.communityLoaded(msg)
 	case voiceSwitched:
 		return m.voiceSwitched(msg)
+	case blocksLoaded:
+		return m.blocksDone(msg)
+	case eventsBlocksReceived:
+		if msg.gen != m.ev.gen {
+			return m, m.waitEvent()
+		}
+		return m, tea.Batch(m.waitEvent(), m.refreshBlocks())
 	case readStateLoaded:
 		return m.readStateLoaded(msg)
 	case readMarked:
@@ -1166,6 +1197,7 @@ func (m Model) selectChannel(delta int) (tea.Model, tea.Cmd) {
 // and history, as selecting it does.
 func (m Model) openSelected() (Model, tea.Cmd) {
 	m.scroll = 0
+	m.blocks.revealed = nil
 	// The Runs view is of one channel.
 	m.runs = runsView{channel: m.current(), filter: m.runs.filter}
 	// A target belongs to the channel it was chosen in.

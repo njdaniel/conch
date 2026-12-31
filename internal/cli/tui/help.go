@@ -89,6 +89,9 @@ func (m Model) helpEntries() []helpEntry {
 				helpEntry{"/emoji text|unicode", "explicit shortcode fallback or Unicode reaction glyphs; no font detection"},
 			)
 		}
+		if len(m.blocks.ids) > 0 {
+			entries = append(entries, helpEntry{revealKey, "show the lowest \"Blocked message\" on screen, until you leave this view"})
+		}
 		entries = append(entries, helpEntry{"/remove-own-message [ID]", "remove your own message; received copies are not recalled"})
 		if m.moderationStanding() {
 			entries = append(entries,
