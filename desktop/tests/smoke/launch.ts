@@ -14,7 +14,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { assertNoAppSecrets } from '../fixtures/app-output';
 
-export const APP = resolve(import.meta.dirname, '../../dist/linux-unpacked/conch-desktop');
+// The app under test: the unpacked Linux build, or the one CONCH_SMOKE_APP
+// names (the installed app, in the desktop-windows job; issue #2863).
+export const APP = process.env['CONCH_SMOKE_APP'] ?? resolve(import.meta.dirname, '../../dist/linux-unpacked/conch-desktop');
 
 export interface Launched {
   readonly child: ChildProcess;
@@ -118,7 +120,8 @@ export function launch(options: LaunchOptions = {}): Launched {
     }
     await closed;
     clearTimeout(timer);
-    if (options.userData === undefined) rmSync(userData, { recursive: true, force: true });
+    // Windows holds a file for a moment after the process that had it is gone.
+    if (options.userData === undefined) rmSync(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     checkOutput();
   };
 

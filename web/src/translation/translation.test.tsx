@@ -13,6 +13,7 @@ import type { MessageV2 } from '../schema/message';
 import type { MessageTranslationV1, TranslationState } from '../schema/generated';
 import type { ChannelChat } from '../state/messages';
 import type { Person } from '../useLiveChannel';
+import { OpenTranslationSettings } from '../joiningSettings';
 import { TranslationProvider, useTranslationRow } from './context';
 import { createdAt, FakeApi, FakeHub, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
 import { TranslationSettings } from './TranslationSettings';
@@ -193,6 +194,54 @@ describe('each state (design §6.2)', () => {
     expect(screen.queryByText('Hello friends')).toBeNull();
     expect(screen.getByText('Hola amigos, ¿qué tal la reunión?')).toBeTruthy();
     expect(document.querySelector('.translation-line')).toBeNull();
+  });
+});
+
+describe('the ways to the settings section (issue #2863, design §5.2)', () => {
+  async function linked(state: Partial<MessageTranslationV1>) {
+    const r = rig();
+    const open = vi.fn();
+    await r.client.start();
+    r.hub.hello();
+    await settle();
+    render(
+      <OpenTranslationSettings.Provider value={open}>
+        <TranslationProvider client={r.client}>
+          <ol><Message message={by(1)} people={people} nets={new Map()} viewer={3} channel="general" sent={false} cont={false} /></ol>
+        </TranslationProvider>
+      </OpenTranslationSettings.Provider>,
+    );
+    await answered(r, state);
+    return open;
+  }
+
+  it('About translation, on a translated message, whichever text is shown', async () => {
+    const open = await linked({});
+    const about = () => screen.getByRole('button', { name: 'About translation' });
+    fireEvent.click(about());
+    expect(open).toHaveBeenLastCalledWith(about());
+    fireEvent.click(screen.getByRole('button', { name: /^Show original/ }));
+    fireEvent.click(about());
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('Translation settings, where private conversations are not translated', async () => {
+    const open = await linked({ state: 'remote_not_allowed' });
+    expect(document.querySelector('.translation-line')?.textContent).toBe("Translation for private conversations isn't enabled here · Translation settings");
+    const link = screen.getByRole('button', { name: 'Translation settings' });
+    fireEvent.click(link);
+    expect(open).toHaveBeenCalledWith(link);
+    expect(screen.queryByRole('button', { name: 'About translation' })).toBeNull();
+  });
+
+  it.each<TranslationState>(['same_language', 'failed', 'limit_reached'])('neither, on a message that is not translated (%s)', async (state) => {
+    await linked({ state });
+    expect(screen.queryByRole('button', { name: /^(About translation|Translation settings)$/ })).toBeNull();
+  });
+
+  it('neither, where nothing can open the settings', async () => {
+    await answered(await shown(by(1)), {});
+    expect(screen.queryByRole('button', { name: 'About translation' })).toBeNull();
   });
 });
 

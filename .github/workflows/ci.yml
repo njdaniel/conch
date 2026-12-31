@@ -853,9 +853,11 @@ jobs:
   # (desktop/build/electron-builder.config.json, desktop/build/installer.nsh).
   # It is uploaded as the artifact Conch-<version>-unsigned-preview-setup, then
   # installed silently on this runner, its files and the conch:// key checked,
-  # and uninstalled, with a seeded profile left as it was. It does not start
-  # the app: that is #903 on a real machine. The helper's release build is most
-  # of the time, as voice-windows' build is of its own, hence its 60 minutes.
+  # and uninstalled, with a seeded profile left as it was. Before that the
+  # installed app is started once, for chat translation against a conchd of the
+  # test's own (#2863); everything else of the running app is #903 on a real
+  # machine. The helper's release build is most of the time, as voice-windows'
+  # build is of its own, hence its 60 minutes.
   desktop-windows:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -1078,6 +1080,23 @@ jobs:
           $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Conch.lnk'
           if (-not (Test-Path -LiteralPath $link)) { throw "no per-user Start menu shortcut at $link" }
           Write-Output "installed per-user at $dir, conch:// -> $command"
+
+      # Chat translation in the installed app (#2863): the one smoke spec that
+      # runs here as well as in desktop-smoke. conchd is built first, so that a
+      # cold Go cache does not count against the test's own time limit; the
+      # test builds it again from the cache. The app gets a data directory of
+      # its own, and is gone before the uninstaller runs.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: translation in the installed app
+        run: |
+          go build -o "$RUNNER_TEMP/conchd-warm.exe" ./cmd/conchd
+          CONCH_SMOKE_APP="$(cygpath -m "$LOCALAPPDATA")/Programs/Conch/Conch.exe"
+          export CONCH_SMOKE_APP
+          cd desktop
+          npx playwright test tests/smoke/translation.spec.ts
 
       # A user's data, seeded where the app keeps it: Electron's userData,
       # %APPDATA%\<package name> (conch-desktop, from desktop/package.json, as

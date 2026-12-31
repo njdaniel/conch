@@ -22,7 +22,7 @@ default. The suites that need a server start their own throwaway `conchd`.
 | `nets-check` | every pull request | nets and whispers over the public API | voice media | `go run ./e2e/nets` | the log |
 | `dogfood-check` | pull requests labelled `approval-path`, and every push to `main` | the approval chain: an agent over MCP requests, ntfy fires, a human resolves with `conch approve`, the audit chain is asserted | a real AI agent (scripted); a phone's notification | `go run ./e2e/dogfood` | the log |
 | `conch-bot-check` | every pull request | the reference bot as a client of the public API | other bots | `go run ./e2e/conch-bot` | the log |
-| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
+| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in and chat translation against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs

@@ -4,6 +4,7 @@
 // entirely while the server has no provider or its switch is off: no control
 // for a feature that does not exist (UX-07).
 import { useEffect, useId, useRef, useState } from 'react';
+import { translationSettingsHeading } from './About';
 import { useTranslation } from './context';
 import { defaultTarget, languageName, sources, targets, uiLocales } from './languages';
 import { localityLine } from './Sheets';
@@ -65,10 +66,10 @@ export function TranslationSettings({ guest = false }: { readonly guest?: boolea
   }
 
   return (
-    <section aria-labelledby={`${id}-heading`} className="drawer-section translation-settings">
-      <h3 id={`${id}-heading`}>Language and translation</h3>
+    <section aria-labelledby={translationSettingsHeading} className="drawer-section translation-settings">
+      <h3 id={translationSettingsHeading} tabIndex={-1}>Language and translation</h3>
       <p className="hint">
-        Messages you translate are sent to <span className="translation-endpoint">{settings.endpoint}</span>, {localityLine(settings.locality)}. Translations are machine-made and may be wrong.
+        Messages you translate are sent to <span className="translation-endpoint">{settings.endpoint}</span>, {localityLine(settings.locality)}. Only the words of the message are sent, not who wrote it, files, links, code or @names. Translations are machine-made and may be wrong.
       </p>
       {settings.provider_retention === undefined || settings.provider_retention === '' ? null : (
         <p className="hint">What the service keeps, in the operator&apos;s words: “{settings.provider_retention}”</p>
