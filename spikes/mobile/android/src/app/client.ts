@@ -48,7 +48,7 @@ import {
   voiceSessionResponseV1,
   whoAmIResponseV1,
 } from '../logic/schema/generated';
-import type { Validator } from '../logic/schema/validate';
+import { fromServer, type Validator } from '../logic/schema/validate';
 
 export interface HttpResponse {
   readonly status: number;
@@ -258,10 +258,14 @@ export class ApiClient {
     return this.read(reply.value, check);
   }
 
+  // read is the one reader of an answer. A newer server may add a field, and an
+  // installed app must not lose the whole answer over it (#3798), so this goes
+  // through fromServer: what the type lacks is dropped, what it names is
+  // checked.
   private async read<T>(res: HttpResponse, check: Validator<T>): Promise<Result<T>> {
     try {
       const parsed: unknown = await res.json();
-      if (check(parsed).length === 0) return { ok: true, value: parsed as T };
+      if (fromServer(check)(parsed).length === 0) return { ok: true, value: parsed as T };
     } catch {
       // Fall through: not a document of the shape.
     }
@@ -319,7 +323,7 @@ export class ApiClient {
 async function refusalCode(res: HttpResponse): Promise<string | undefined> {
   try {
     const body: unknown = await res.json();
-    if (errorV0(body).length === 0) return (body as { code: string }).code;
+    if (fromServer(errorV0)(body).length === 0) return (body as { code: string }).code;
   } catch {
     // No document, or not one.
   }
