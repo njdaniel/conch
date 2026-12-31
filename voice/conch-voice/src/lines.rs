@@ -21,6 +21,9 @@
 //!   last word once it reads on (#1144). They are still bounded by the flush limit at exit.
 //! - A flush waits for what is queued to be written, but only up to a limit. A flush that
 //!   times out is not an error: the process goes on, or exits.
+//! - The limit of [`LineQueue::flush_to_reader`] is the reader's alone. On a computer with
+//!   too much to do the writer thread may wait that long for its turn, with a reader that
+//!   reads: that wait has a limit of its own (#3713).
 //!
 //! [`write_within`] is the same idea for a single last line (the reason the client stopped,
 //! a panic): a thread makes the write and the caller gives up on it after a limit.
@@ -41,6 +44,11 @@ pub const LAST_LINES: usize = 4;
 /// How often a flush that found the queue full looks again.
 const FLUSH_RETRY: Duration = Duration::from_millis(5);
 
+/// The most one look of [`LineQueue::flush_to_reader`] counts against the reader. A look that
+/// comes later than this was itself late: the computer's doing, not the reader's. More than
+/// [`FLUSH_RETRY`], for a clock that ticks every 16 ms.
+const LOOK_COUNTS: Duration = Duration::from_millis(20);
+
 enum Item {
     Line(String),
     /// Flush the writer, then call this: everything queued before it has been written.
@@ -51,8 +59,8 @@ enum Item {
 pub type Marker = Box<dyn Fn(u64) -> String + Send + Sync>;
 
 /// A bounded queue of lines in front of a writer thread. Nothing here waits for the
-/// writer except [`LineQueue::flush`] and [`LineQueue::flush_blocking`], each up to its
-/// limit.
+/// writer except [`LineQueue::flush`], [`LineQueue::flush_to_reader`] and
+/// [`LineQueue::flush_blocking`], each up to its limit.
 pub struct LineQueue {
     /// Room for `capacity` and `reserve` together. Which line may use which places is
     /// decided by `waiting`, before anything is put on it.
@@ -60,6 +68,8 @@ pub struct LineQueue {
     /// Items put on the queue and not yet taken by the writer: raised before an item is
     /// put there and lowered once the writer has taken it, so never fewer than it holds.
     waiting: Arc<AtomicUsize>,
+    /// True while the writer is in a write: the one time it can be waiting for the reader.
+    writing: Arc<AtomicBool>,
     /// How many items may wait before a line [`LineQueue::push`] queues is dropped.
     capacity: usize,
     /// How many more may wait for lines [`LineQueue::push_reserved`] queues.
@@ -104,10 +114,13 @@ impl LineQueue {
             sync_channel(capacity.saturating_add(reserve).saturating_add(LAST_LINES));
         let waiting = Arc::new(AtomicUsize::new(0));
         let taken = Arc::clone(&waiting);
-        std::thread::spawn(move || write_all(out, &items, &taken));
+        let writing = Arc::new(AtomicBool::new(false));
+        let at_work = Arc::clone(&writing);
+        std::thread::spawn(move || write_all(out, &items, &taken, &at_work));
         Self {
             queue,
             waiting,
+            writing,
             capacity,
             reserve,
             dropped: Mutex::new(0),
@@ -277,12 +290,50 @@ impl LineQueue {
         }
         matches!(tokio::time::timeout_at(deadline, written).await, Ok(Ok(())))
     }
+
+    /// Waits until everything queued so far has been written, or the reader has kept the
+    /// writer waiting for `limit`, or `longest` has passed in all. True if it was written.
+    /// It waits without blocking the runtime.
+    ///
+    /// Only the time the writer is in a write counts against `limit`. A thread that has work
+    /// and gets no turn to do it is not a reader that does not read: without the difference,
+    /// a busy computer loses the last lines although somebody is there to read them (#3713).
+    pub async fn flush_to_reader(&self, limit: Duration, longest: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + longest;
+        let (done, mut written) = tokio::sync::oneshot::channel();
+        let mut mark = Some(Item::Flushed(Box::new(move || {
+            let _ = done.send(());
+        })));
+        let mut kept_waiting = Duration::ZERO;
+        let mut looked = tokio::time::Instant::now();
+        loop {
+            // With the queue full the mark does not fit yet, and `written` stays silent.
+            mark = mark.and_then(|mark| self.try_mark(mark).err());
+            if let Ok(written) = tokio::time::timeout(FLUSH_RETRY, &mut written).await {
+                return written.is_ok();
+            }
+            let now = tokio::time::Instant::now();
+            if self.writing.load(Ordering::SeqCst) {
+                kept_waiting += now.duration_since(looked).min(LOOK_COUNTS);
+            }
+            looked = now;
+            if kept_waiting >= limit || now >= deadline {
+                return false;
+            }
+        }
+    }
 }
 
 /// The writer thread: the one place that can wait for the reader. It ends when the queue's
 /// last sender is gone. A write that fails (the reader went away) loses that line and
 /// nothing else: the queue is still emptied, so nobody is ever refused for lack of room.
-fn write_all(mut out: Box<dyn Write + Send>, items: &Receiver<Item>, waiting: &AtomicUsize) {
+/// `writing` is true while it is in a write.
+fn write_all(
+    mut out: Box<dyn Write + Send>,
+    items: &Receiver<Item>,
+    waiting: &AtomicUsize,
+    writing: &AtomicBool,
+) {
     for item in items {
         // Taken off the queue: its place is free while it is written, as with a channel.
         waiting.fetch_sub(1, Ordering::SeqCst);
@@ -291,11 +342,15 @@ fn write_all(mut out: Box<dyn Write + Send>, items: &Receiver<Item>, waiting: &A
                 // Include the line's end and retry short writes. A stream reader can
                 // still receive fragments and must wait for the newline before parsing.
                 line.push('\n');
+                writing.store(true, Ordering::SeqCst);
                 let _ = out.write_all(line.as_bytes());
                 let _ = out.flush();
+                writing.store(false, Ordering::SeqCst);
             }
             Item::Flushed(done) => {
+                writing.store(true, Ordering::SeqCst);
                 let _ = out.flush();
+                writing.store(false, Ordering::SeqCst);
                 done();
             }
         }
@@ -671,6 +726,75 @@ pub(crate) mod tests {
         let began = Instant::now();
         assert!(!lines.flush_blocking(Duration::from_millis(100)));
         assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    impl LineQueue {
+        /// Keeps the writer thread from its next line until `gone` is dropped, as a computer
+        /// does that gives the thread no turn. The writer is then not in a write.
+        pub(crate) fn hold_the_writer(&self) -> std::sync::mpsc::Sender<()> {
+            let (gone, held) = std::sync::mpsc::channel::<()>();
+            let hold = Item::Flushed(Box::new(move || {
+                let _ = held.recv();
+            }));
+            assert!(self.offer(hold, self.capacity).is_ok(), "the queue is full");
+            gone
+        }
+    }
+
+    /// The reader's limit is the reader's: a writer thread that gets no turn for longer than
+    /// that still writes the last line, and the flush waits for it (#3713).
+    #[tokio::test]
+    async fn a_flush_to_the_reader_waits_for_a_writer_that_had_no_turn() {
+        let writer = Stallable::default();
+        let lines = queue(&writer, 4);
+        let held = lines.hold_the_writer();
+        lines.push_last("last".into());
+        let turn = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(writer.text(), "");
+            drop(held);
+        };
+        let (flushed, ()) = tokio::join!(
+            lines.flush_to_reader(Duration::from_millis(50), Duration::from_secs(60)),
+            turn
+        );
+        assert!(flushed);
+        assert_eq!(writer.text(), "last\n");
+    }
+
+    /// Both limits hold: a reader that does not read is given its own, however long the
+    /// writer would be waited for, and a writer that never gets a turn is given the other.
+    #[tokio::test]
+    async fn a_flush_to_the_reader_ends_at_whichever_limit_comes_first() {
+        let short = Duration::from_millis(100);
+        let long = Duration::from_secs(20);
+        for (what, behind, reads, limit, longest) in [
+            ("a stalled reader", 1, false, short, long),
+            ("a stalled reader and a full queue", 10, false, short, long),
+            ("a writer with no turn", 1, true, long, short),
+        ] {
+            let writer = Stallable::default();
+            let lines = queue(&writer, 4);
+            let mut held = None;
+            if reads {
+                held = Some(lines.hold_the_writer());
+            } else {
+                writer.stall(true);
+                lines.push("never read".into());
+                writer.until_waiting();
+            }
+            for n in 0..behind {
+                lines.push(format!("line {n}"));
+            }
+            let began = Instant::now();
+            let flush = lines.flush_to_reader(limit, longest);
+            let flushed = tokio::time::timeout(long, flush).await;
+            assert_eq!(flushed, Ok(false), "{what}");
+            let took = began.elapsed();
+            assert!(took >= short && took < long / 2, "{what}: {took:?}");
+            drop(held);
+            writer.stall(false);
+        }
     }
 
     #[tokio::test]

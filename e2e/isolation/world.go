@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,6 +151,8 @@ type world struct {
 	utag string
 	// addrs counts the client addresses handed out (newAddr).
 	addrs int
+	// names draws the tags and the private strings of the run (names.go).
+	names names
 }
 
 // liveKit is what the media half needs: the server, its admin API and lk.
@@ -165,12 +164,13 @@ type liveKit struct {
 }
 
 func newWorld(h *harness, d *conchdProc, lk *liveKit) *world {
-	w := &world{h: h, d: d, op: d.op, tag: newTag(), marks: newMarkers(), lk: lk}
-	w.btag = newTag(w.tag)
-	w.ptag = newTag(w.tag, w.btag)
-	w.qtag = newTag(w.tag, w.btag, w.ptag)
-	w.ntag = newTag(w.tag, w.btag, w.ptag, w.qtag)
-	w.utag = newTag(w.tag, w.btag, w.ptag, w.qtag, w.ntag)
+	w := &world{h: h, d: d, op: d.op, marks: newMarkers(h.redact), lk: lk}
+	w.tag = w.names.tag("alpha-*-")
+	w.btag = w.names.tag("bravo-*-")
+	w.ptag = w.names.tag("early-*-")
+	w.qtag = w.names.tag("plaza-*-")
+	w.ntag = w.names.tag("folk-*-")
+	w.utag = w.names.tag("public-*-")
 	// No password is ever in conchd's output: the log scan at the end of the
 	// run looks for every one the run sends.
 	for _, pw := range passwords {
@@ -179,22 +179,10 @@ func newWorld(h *harness, d *conchdProc, lk *liveKit) *world {
 	return w
 }
 
-// newTag is a run tag, six hex characters, that none of taken is.
-func newTag(taken ...string) string {
-	for {
-		if t := randHex(3); !slices.Contains(taken, t) {
-			return t
-		}
-	}
-}
-
-// aName is a string A writes: its tag and hex, never a word, so that any six
-// characters of it are A's alone (markers.go). s says what it is for, and
-// only picks the hex.
-func (w *world) aName(s string) string {
-	sum := sha256.Sum256([]byte(w.tag + "/" + s))
-	return "alpha-" + w.tag + "-" + hex.EncodeToString(sum[:4])
-}
+// aName is a string A writes: its tag and drawn letters, never a word, so that
+// any six characters of it are A's alone (markers.go, names.go). s says what
+// it is for, and only picks the letters.
+func (w *world) aName(s string) string { return w.names.text("alpha-", w.tag, s) }
 
 // aPerson is the name of a person or agent of A's: not a marker (the
 // directory lists A's people to all of B), so it shares no run of six

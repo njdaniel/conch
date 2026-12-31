@@ -6192,3 +6192,102 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
     }
   });
 }
+
+// Issue #3698: the phone drawers fit at large text, including the download
+// link in Settings and a long name with several badges in Members.
+test.describe('P3698 phone panels at 200% text', () => {
+  async function expectNoSidewaysScroll(panel: Locator): Promise<void> {
+    const widths = await panel.evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }));
+    expect(widths.scroll, 'the panel contents fit its width').toBe(widths.client);
+  }
+
+  async function expectControlsInReach(page: Page, panel: Locator): Promise<void> {
+    const controls = panel.locator('button, a[href], input:not([type="file"]), select, textarea, summary, .avatar-picker-label')
+      .filter({ visible: true });
+    for (const control of await controls.all()) {
+      const label = await control.evaluate((el) => el.getAttribute('aria-label') ?? (el.textContent.trim() || el.localName));
+      await control.evaluate((el) => { el.scrollIntoView({ block: 'center', inline: 'nearest' }); });
+      await expect(control, label).toBeInViewport({ ratio: 1 });
+      await expectUncovered(page, control, label);
+    }
+  }
+
+  for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+    test(`Settings fits at ${size} (${font})`, async ({ meet, secrets, world }) => {
+      const tag = `p3698-${Date.now().toString(36)}`;
+      await makeChannel(world, tag);
+      const viewer = await member(world, tag, `${tag}-${'LongName'.repeat(7)}`);
+      secrets.push(viewer.token);
+      const { page } = await meet(options);
+      await page.route('**/healthz', async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: { ...body, download_page: true } });
+      });
+      await signIn(page, world, viewer.token, viewer.name);
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      await page.getByRole('button', { name: /^Settings/ }).click();
+      const drawer = page.getByRole('dialog', { name: 'Settings' });
+      const download = drawer.getByRole('link', { name: 'Get the apps' });
+      await expect(download).toBeVisible();
+      await expectNoSidewaysScroll(drawer);
+
+      const close = drawer.getByRole('button', { name: 'Close' });
+      await expectWords(page, close.locator('.label'), 'Close label', close);
+      await expectWords(page, download, 'download link');
+      await expect(drawer.getByRole('region', { name: 'Account', exact: true })).toContainText(viewer.name);
+      for (const name of ['Change your name', 'Password', 'Copy or paste a list']) {
+        await drawer.getByRole('button', { name, exact: true }).click();
+      }
+      await expectNoSidewaysScroll(drawer);
+      await expectControlsInReach(page, drawer);
+      await close.click();
+      await expect(drawer).toBeHidden();
+    });
+
+    test(`Members fits at ${size} (${font})`, async ({ meet, secrets, world }) => {
+      const tag = `p3698-${Date.now().toString(36)}`;
+      await makeChannel(world, tag);
+      const viewer = await member(world, tag, `${tag}-${'LongName'.repeat(7)}`, { manages: true, can_decide: true });
+      secrets.push(viewer.token);
+      await must(world, world.tokens.operator, 'PUT', `/v1/principals/${String(viewer.id)}/role`, { role: 'operator' });
+      const { principal: agent } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
+        kind: 'agent', name: `${tag}-agent`,
+      });
+      await memberOf(world, tag, agent.id, true);
+
+      const { page } = await meet(options);
+      await page.goto(world.appUrl);
+      await (await credentialField(page)).fill(viewer.token);
+      await page.getByRole('button', { name: 'Use credential' }).click();
+      await page.getByRole('button', { name: 'Continue anyway' }).click();
+      await expect(statusLine(page)).toContainText('Connected');
+      await openChannel(page, tag);
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      await page.getByRole('button', { name: 'Members', exact: true }).click();
+      const panel = page.getByRole('complementary', { name: 'Members panel' });
+      const name = panel.getByRole('button', { name: viewer.name, exact: true });
+      const row = panel.locator('.ag-person').filter({ has: page.getByRole('button', { name: viewer.name, exact: true }) });
+      const details = row.locator('.member-details');
+      const badges = details.locator('.identity-label');
+      await expect(badges).toHaveText(['You', 'Operator', 'Manager', 'Approver']);
+      await expectNoSidewaysScroll(panel);
+
+      await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+      expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth), 'the long name is shortened').toBe(true);
+      await row.scrollIntoViewIfNeeded();
+      for (const badge of await badges.all()) {
+        await expectWords(page, badge, await badge.innerText(), details);
+      }
+      const agentRow = panel.locator('.ag-agent').filter({ has: page.getByRole('button', { name: agent.name, exact: true }) });
+      const agentBadge = agentRow.getByText('Agent', { exact: true });
+      await agentBadge.scrollIntoViewIfNeeded();
+      await expectWords(page, agentBadge, 'Agent badge', agentRow);
+      await expectControlsInReach(page, panel);
+      await panel.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(panel).toBeHidden();
+    });
+  }
+});

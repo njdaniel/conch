@@ -1,0 +1,76 @@
+set -euo pipefail
+[[ $BUILT_DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+cd "$RUNNER_TEMP/ci-image-oci"
+manifest="blobs/sha256/${BUILT_DIGEST#sha256:}"
+manifest_type=application/vnd.oci.image.manifest.v1+json
+[[ -f $manifest && ! -L $manifest ]]
+printf '%s  %s\n' "${BUILT_DIGEST#sha256:}" "$manifest" | sha256sum --check --strict
+descriptors=$(jq -er --arg type "$manifest_type" '
+  def descriptor:
+    (.digest | test("^sha256:[0-9a-f]{64}$")) and
+    (.size | type == "number" and . > 0 and . == floor) and (has("urls") | not);
+  select(.schemaVersion == 2 and .mediaType == $type and
+    .config.mediaType == "application/vnd.oci.image.config.v1+json" and
+    (.layers | type == "array" and length > 0 and
+      all(.[]; .mediaType == "application/vnd.oci.image.layer.v1.tar+gzip")))
+  | [.config, .layers[]] | select(all(.[]; descriptor)) | unique_by(.digest)[]
+  | [.digest, .size] | @tsv
+' "$manifest")
+
+repository=njdaniel/conch-ci-linux
+registry=https://ghcr.io
+endpoint="$registry/v2/$repository"
+# The attestation action also writes to GHCR using this login.
+printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+token=$(curl -q --fail --silent --show-error --user "$GITHUB_ACTOR:$REGISTRY_TOKEN" \
+  --get --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repository:pull,push" \
+  "$registry/token" | jq -er '.token | select(test("^[A-Za-z0-9._=+/-]+$"))')
+echo "::add-mask::$token"
+request() {
+  curl -q --silent --show-error --header "Authorization: Bearer $token" "$@"
+}
+# A status that isn't the expected one is named before the step fails.
+refused() {
+  echo "GHCR answered HTTP $1 to $2" >&2
+  exit 1
+}
+
+# An exact copy from scripts/ci-image-upload-location.sh, where it is
+# tested: this job has no checkout and runs no repository script.
+
+@UPLOAD_LOCATION_CHECK@
+# End of the copy.
+
+while IFS=$'\t' read -r digest size; do
+  blob="blobs/sha256/${digest#sha256:}"
+  [[ -f $blob && ! -L $blob && $(stat -c %s "$blob") == "$size" ]]
+  printf '%s  %s\n' "${digest#sha256:}" "$blob" | sha256sum --check --strict
+  status=$(request --head --output /dev/null --write-out '%{http_code}' "$endpoint/blobs/$digest")
+  if [ "$status" = 200 ]; then continue; fi
+  [[ $status = 404 ]] || refused "$status" 'the blob check'
+  headers=$(request --fail --request POST --dump-header - --output /dev/null "$endpoint/blobs/uploads/")
+  # The accepted location never has a query of its own.
+  location=$(ghcr_upload_url "$headers")
+  status=$(request --upload-file "$blob" --header 'Content-Type: application/octet-stream' \
+    --output /dev/null --write-out '%{http_code}' "$location?digest=$digest")
+  [[ $status = 201 ]] || refused "$status" 'the blob upload'
+done <<< "$descriptors"
+
+put_manifest() {
+  status=$(request --upload-file "$manifest" --header "Content-Type: $manifest_type" \
+    --dump-header "$RUNNER_TEMP/ci-image-response" --output /dev/null \
+    --write-out '%{http_code}' "$endpoint/manifests/$1")
+  served=$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' \
+    "$RUNNER_TEMP/ci-image-response")
+  [[ $status = 201 ]] || refused "$status" 'the manifest upload'
+  if [[ $served != "$BUILT_DIGEST" ]]; then
+    echo 'GHCR stored the manifest under another digest' >&2
+    exit 1
+  fi
+}
+put_manifest "$BUILT_DIGEST"
+# These are aliases for browsing the package. The subject and the
+# rotation record both use the digest.
+put_manifest "sha-$GITHUB_SHA"
+if [ "$GITHUB_EVENT_NAME" = schedule ]; then put_manifest "weekly-$(date -u +%F)"; fi
+printf 'digest=%s\n' "$BUILT_DIGEST" >> "$GITHUB_OUTPUT"

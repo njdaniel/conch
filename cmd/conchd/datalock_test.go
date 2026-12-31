@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server/approvals"
 	"github.com/njdaniel/conch/internal/server/push"
 	"github.com/njdaniel/conch/internal/server/store"
 )
@@ -140,14 +141,47 @@ func healthy(t *testing.T, addr string) {
 	}
 }
 
-// startState is what a start writes and a refused start must leave alone:
-// the stored mode row and the audit log.
-func startState(t *testing.T, dir string) string {
+func openStartStateDB(t *testing.T, dir string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "conch.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func waitForApprovalsStarted(t *testing.T, dir string) {
+	t.Helper()
+	db := openStartStateDB(t, dir)
+	defer func() { _ = db.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var started bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM audit_events WHERE action = ?)`,
+			approvals.AuditApprovalsStarted).Scan(&started)
+		if err != nil {
+			t.Fatalf("waiting for %q in the audit log: %v", approvals.AuditApprovalsStarted, err)
+		}
+		if started {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %q in the audit log", approvals.AuditApprovalsStarted)
+		case <-ticker.C:
+		}
+	}
+}
+
+// startState is what a start writes and a refused start must leave alone:
+// the stored mode row and the audit log.
+func startState(t *testing.T, dir string) string {
+	t.Helper()
+	db := openStartStateDB(t, dir)
 	defer func() { _ = db.Close() }()
 	var got string
 	if err := db.QueryRow(`SELECT
@@ -173,6 +207,8 @@ func TestSecondServeIsRefused(t *testing.T) {
 			dir := t.TempDir()
 			first := startServe(t, dir, "127.0.0.1:0", 0)
 			addr := first.listening(t)
+			// The server can print that it is listening before it writes this row.
+			waitForApprovalsStarted(t, dir)
 			before := startState(t, dir)
 
 			listen := "127.0.0.1:0"

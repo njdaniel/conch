@@ -87,6 +87,34 @@ const instrument = () => {
   };
 };
 
+// What the page asks its encoder for on the shared screen's largest layer: the
+// size, and the most frames a second. It is what the choice became, and does
+// not depend on how fast the computer is, as the measured rate does.
+const askedOfEncoder = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __screen: MediaStream | null; __pcs?: RTCPeerConnection[] };
+    const captured = w.__screen?.getVideoTracks()[0];
+    const sender = (w.__pcs ?? []).flatMap((pc) => pc.getSenders()).find((s) => captured !== undefined && s.track?.id === captured.id);
+    // Smallest first, so the last is the largest.
+    const top = sender?.getParameters().encodings.at(-1);
+    const { width, height } = captured?.getSettings() ?? {};
+    if (top === undefined || width === undefined || height === undefined) return null;
+    const scale = top.scaleResolutionDownBy ?? 1;
+    return { width: Math.round(width / scale), height: Math.round(height / scale), maxFramerate: top.maxFramerate };
+  });
+
+// Waits until a measured readout matches five times in a row, a second apart. A
+// new picture size starts the measured rate again from nothing, so one reading
+// would match on the way up to a rate that is too high.
+async function settlesAt(line: Locator, readout: RegExp): Promise<void> {
+  await expect(async () => {
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) await line.page().waitForTimeout(1000);
+      expect(await line.textContent()).toMatch(readout);
+    }
+  }).toPass({ timeout: 30_000 });
+}
+
 // A switch for LiveKit's signal to a page: once on, every socket the page
 // opens to LiveKit from then gets its frames from the server 500 ms late, in
 // order. Installed before the page loads: a route reaches only the sockets
@@ -354,12 +382,20 @@ test.describe('screen share with LiveKit', () => {
       await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
       await expect(shareView(b.page)).toContainText(/\d+×\d+ · \d+ fps · \d+\.\d Mbps/, { timeout: 30_000 });
 
+      // The default is 1080p at 30 fps (#3127).
+      await expect.poll(() => askedOfEncoder(a.page)).toEqual({ width: 1920, height: 1080, maxFramerate: 30 });
+
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Voice options' }).click();
       await voice.getByLabel('Share resolution').selectOption('720p');
       await voice.getByLabel('Share frame rate').selectOption('15');
-      await expect(voice).toContainText('Sending: 1280×720 · 15 fps', { timeout: 30_000 });
-      await expect(shareView(b.page)).toContainText(/1280×720 · 15 fps · \d+\.\d Mbps/, { timeout: 30_000 });
+      // The choice reaches the encoder whole. The readouts then show the size
+      // and a rate that stays at 15 or less (16 now and then, as it is counted
+      // over a second): a busy computer sends fewer than the 15 asked for, so
+      // the number itself is not expected (#3727).
+      await expect.poll(() => askedOfEncoder(a.page), { message: 'the encoder is asked for the choice' }).toEqual({ width: 1280, height: 720, maxFramerate: 15 });
+      await settlesAt(voice, /Sending: 1280×720 · ([1-9]|1[0-6]) fps/);
+      await settlesAt(shareView(b.page), /1280×720 · ([1-9]|1[0-6]) fps · \d+\.\d Mbps/);
       expect(await picks(a.page), 'a quality change opens no new picker').toBe(1);
       await expect(voice).toContainText('You are sharing your screen with sound.');
 
@@ -530,6 +566,8 @@ test.describe('screen share with LiveKit', () => {
       // sending the larger one.
       await b.page.evaluate(() => document.exitFullscreen());
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+      // The browser drops the focus; it is back where it was (#3724).
+      await expect(view.getByRole('button', { name: 'Full screen' })).toBeFocused();
       await expect(view.getByRole('button', { name: "Focus alice's screen" })).toHaveCount(1);
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });

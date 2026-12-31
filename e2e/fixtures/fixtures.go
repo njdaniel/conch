@@ -4,7 +4,8 @@
 //
 // Input: nothing at run time; the files beside this one are embedded at
 // build time. Output: their bytes, exactly as checked in. It owns the fixture
-// agent's manifest, fixture-agent-manifest.json, which `conchd agent fixture`
+// agent's two manifests, fixture-agent-manifest.json and
+// fixture-agent-voice-manifest.json, one of which `conchd agent fixture`
 // writes and which every test that drives the fixture agent compares with
 // the manifest the server holds.
 package fixtures
@@ -21,3 +22,11 @@ import _ "embed"
 //
 //go:embed fixture-agent-manifest.json
 var FixtureAgentManifest []byte
+
+// FixtureAgentVoiceManifest is fixture-agent-voice-manifest.json as checked
+// in: FixtureAgentManifest plus voice.join, and nothing else (issue #3248).
+// `conchd agent fixture --voice-channel <id>` uses it instead, and adds
+// voice_listen and voice_talk to the grant of that one channel.
+//
+//go:embed fixture-agent-voice-manifest.json
+var FixtureAgentVoiceManifest []byte

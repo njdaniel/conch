@@ -12,6 +12,10 @@
 // - Nothing here persists: no storage, no file. With notifications on, the
 //   native side keeps the sign-in in Keystore-backed storage (#2866;
 //   push/PushStore.kt) and the app restores it at launch (restore below).
+//   React Native's HTTP client has a cache on disk, so every request says
+//   no-store: without it, an answer's messages and names would be left there.
+// - Direct messages and calls (#3332) are in a block of their own below. A
+//   sign-in the server's DM guard refused asks for none of those routes again.
 import type { ApiFailure, CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../logic/api';
 import { afterAuthSignal } from '../logic/auth';
 import { isDevelopmentServer } from '../logic/development';
@@ -52,16 +56,74 @@ import {
   whoAmIResponseV1,
 } from '../logic/schema/generated';
 import type { Validator } from '../logic/schema/validate';
+// Direct messages, blocks and calls (#3332).
+import type { Clock } from '../logic/clock';
+import { failureOf, type DmRefusal, type DmResult } from '../logic/dm';
+import type { OpenResult, SocketEvents, SocketHandle } from '../logic/personStream';
+import {
+  blockV1,
+  dmConversationV1,
+  dmFileV1,
+  dmPreferencesV1,
+  dmReadStateV1,
+  dmSnapshotV1,
+  editDMMessageResponseV1,
+  listBlocksResponseV1,
+  listDMChangesResponseV1,
+  listDMConversationsResponseV1,
+  listDMMessagesResponseV1,
+  listPrivateCallsResponseV1,
+  openDMResponseV1,
+  postDMMessageResponseV1,
+  privateCallConflictV1,
+  privateCallResponseV1,
+  privateCallSessionV1,
+  privateCallSnapshotV1,
+  searchDMMessagesResponseV1,
+  wsTicketV1,
+  type BlockV1,
+  type DMConversationV1,
+  type DMFileV1,
+  type DMMessageV1,
+  type DMPreferencesV1,
+  type DMReadStateV1,
+  type DMSnapshotV1,
+  type DMState,
+  type EditDMMessageRequestV1,
+  type EditDMMessageResponseV1,
+  type InvitePrivateCallRequestV1,
+  type ListBlocksResponseV1,
+  type ListDMChangesResponseV1,
+  type ListDMConversationsResponseV1,
+  type ListDMMessagesResponseV1,
+  type ListPrivateCallsResponseV1,
+  type MarkReadRequestV1,
+  type OpenDMRequestV1,
+  type OpenDMResponseV1,
+  type PostDMMessageRequestV1,
+  type PostDMMessageResponseV1,
+  type PrivateCallActionRequestV1,
+  type PrivateCallConflictV1,
+  type PrivateCallResponseV1,
+  type PrivateCallSessionV1,
+  type PrivateCallSnapshotV1,
+  type PrivateCallV1,
+  type SearchDMMessagesResponseV1,
+  type SetDMStateRequestV1,
+  type WSTicketV1,
+} from '../logic/schema/generated';
 
 export interface HttpResponse {
   readonly status: number;
   json(): Promise<unknown>;
+  // A file's bytes (dmFileContent); React Native's fetch has it.
+  blob?(): Promise<Blob>;
 }
 
 export interface HttpInit {
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
-  readonly body?: string;
+  readonly body?: string | Blob;
   readonly signal?: AbortSignal;
 }
 
@@ -78,11 +140,29 @@ export interface ClientOptions {
   readonly onSignal: (signal: AuthSignal, steps: readonly AuthStep[]) => void;
   // A line for the diagnostics: route name and status only, never a URL.
   readonly note?: (message: string) => void;
+  // Told when the bearer is forgotten: signed out, refused with a 401, or
+  // another server typed. What was read with it goes with it (#3332).
+  readonly onForgotten?: () => void;
+  // The clock of the DM requests' deadline, and what opens a socket. Without
+  // them there is no deadline and no socket.
+  readonly clock?: Clock;
+  readonly socket?: (url: string, events: SocketEvents) => SocketHandle;
 }
+
 
 export interface SessionRegistration {
   readonly id: number;
   readonly end: () => Promise<void>;
+}
+
+interface DmRequest {
+  readonly query?: Readonly<Record<string, string | undefined>>;
+  readonly body?: unknown;
+  readonly file?: { readonly name: string; readonly type: string; readonly bytes: Blob };
+  // Told a file's bytes.
+  readonly bytes?: (bytes: Blob) => void;
+  // The caller no longer wants it.
+  readonly abort?: AbortSignal;
 }
 
 interface SessionAuth {
@@ -107,7 +187,7 @@ export class ApiClient {
   // the old one is forgotten, never sent to the new one.
   setServer(origin: string): void {
     const next = origin.trim().replace(/\/+$/, '');
-    if (next !== this.origin) this.bearer = null;
+    if (next !== this.origin) this.forget();
     this.origin = next;
     // It may have been upgraded since.
     this.presenceV1At = null;
@@ -134,14 +214,28 @@ export class ApiClient {
 
   // signOut forgets the bearer. The caller has already torn media down.
   signOut(): void {
+    this.forget();
+  }
+
+  // replace takes a new bearer, and with the old one goes what was read with
+  // it: the new sign-in may be another person's.
+  private replace(bearer: string | null): void {
+    this.forget();
+    this.bearer = bearer;
+  }
+
+  private forget(): void {
+    const held = this.bearer !== null;
     this.bearer = null;
+    this.dmRefused = null;
+    if (held) this.options.onForgotten?.();
   }
 
   // restore takes back a sign-in the native side kept while notifications
   // were on (#2866). The caller checks it with whoami before using it.
   restore(origin: string, bearer: string): void {
     this.setServer(origin);
-    this.bearer = bearer === '' ? null : bearer;
+    this.replace(bearer === '' ? null : bearer);
   }
 
   // logout revokes the credential on the server (DELETE
@@ -170,7 +264,7 @@ export class ApiClient {
     const reply = await this.send('login', {}, {}, body, false);
     if (!reply.ok) return reply;
     const out = await this.read(reply.value, loginResponseV1);
-    if (out.ok && out.value.next === 'signed_in') this.bearer = out.value.token;
+    if (out.ok && out.value.next === 'signed_in') this.replace(out.value.token);
     return out;
   }
 
@@ -183,7 +277,7 @@ export class ApiClient {
     const reply = await this.send('redeemSignInLink', {}, {}, body, false);
     if (!reply.ok) return reply;
     const out = await this.read(reply.value, redeemSignInLinkResponseV1);
-    if (out.ok) this.bearer = out.value.token;
+    if (out.ok) this.replace(out.value.token);
     return out;
   }
 
@@ -299,21 +393,33 @@ export class ApiClient {
     abort?: AbortSignal,
     signal: AuthSignal | null = 'ticket_401',
     auth: SessionAuth = { origin: this.origin, bearer: this.bearer },
-  ): Promise<{ ok: true; value: HttpResponse } | { ok: false; failure: ApiFailure; status?: number; code?: string }> {
+    file?: { readonly name: string; readonly type: string; readonly bytes: Blob },
+  ): Promise<{ ok: true; value: HttpResponse } | { ok: false; failure: ApiFailure; status?: number; code?: string; refused?: unknown; said?: string }> {
     const built: Built = build(name, params, query);
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = { Accept: 'application/json', 'Cache-Control': 'no-store' };
     const { origin, bearer } = auth;
     if (authed) {
       if (bearer === null) return { ok: false, failure: 'unauthorized' };
       Object.assign(headers, authorization(bearer));
     }
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (file !== undefined) {
+      headers['Content-Type'] = file.type;
+      // Another app chose the name, and half a surrogate pair in it would make
+      // encodeURIComponent throw.
+      headers[fileNameHeader] = encodeURIComponent(file.name.replace(/[\ud800-\udfff]/gu, '\ufffd'));
+      // The server says yes before the bytes go out. Without this, one that
+      // refuses (too large, switched off) answers and closes the connection
+      // while the phone still sends, and the phone never sees the answer.
+      headers.Expect = '100-continue';
+    }
     let res: HttpResponse;
     try {
       res = await this.options.fetch(origin + built.url, {
         method: built.method,
         headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(file === undefined ? {} : { body: file.bytes }),
         ...(abort === undefined ? {} : { signal: abort }),
       });
     } catch {
@@ -326,13 +432,204 @@ export class ApiClient {
       // The credential is dead: forget it, then let the app tear media down and
       // show signed out (auth.ts gives the order).
       if (signal !== null && !abort?.aborted && bearer === this.bearer && origin === this.origin) {
-        this.bearer = null;
+        this.forget();
         this.options.onSignal(signal, afterAuthSignal(signal));
       }
       return { ok: false, failure: 'unauthorized', status: 401 };
     }
-    const code = await refusalCode(res);
-    return code === undefined ? { ok: false, failure: 'invalid', status: res.status } : { ok: false, failure: 'invalid', status: res.status, code };
+    const { code, refused, said } = await refusalOf(res);
+    return { ok: false, failure: 'invalid', status: res.status, ...(code === undefined ? {} : { code }), refused, ...(said === undefined ? {} : { said }) };
+  }
+
+  // ---- direct messages, blocks and calls (#3332)
+
+  // The bearer the server's DM guard refused (ADR-017 Decision 7: a sign-in
+  // made by someone else). The refusal is final for that sign-in, so none of
+  // the routes below is asked again while it is the one in use.
+  private dmRefused: string | null = null;
+
+  // dm makes one request of this block: the answer checked by its validator,
+  // the whole of it (body included) within the deadline, and a refusal reduced
+  // to what the app may act on (logic/dm.ts failureOf).
+  private async dm<T>(name: RequestName, params: Record<string, string | number>, check: Validator<T> | null, more: DmRequest = {}): Promise<DmResult<T>> {
+    const { bearer } = this;
+    if (bearer !== null && bearer === this.dmRefused) return { ok: false, failure: 'own_sign_in_required' };
+    const path = Object.fromEntries(Object.entries(params).map(([key, value]) => [key, String(value)]));
+    const run = async (abort: AbortSignal): Promise<DmResult<T>> => {
+      const reply = await this.send(name, path, more.query ?? {}, more.body, true, abort, name === 'wsTicket' ? 'ticket_401' : 'whoami_401', { origin: this.origin, bearer }, more.file);
+      if (reply.ok) {
+        if (more.bytes !== undefined) {
+          const bytes = await reply.value.blob?.().catch(() => undefined);
+          if (bytes !== undefined) more.bytes(bytes);
+        }
+        if (check === null) return { ok: true, value: null as T };
+        const value = await this.read(reply.value, check);
+        // Cut off, or not the document asked for: it says nothing.
+        return value.ok ? value : { ok: false, failure: 'network' };
+      }
+      const failure = reply.failure === 'unauthorized' ? 'unauthorized' : reply.status === undefined ? 'network' : failureOf(reply.status, reply.code);
+      if (failure === 'own_sign_in_required' && bearer !== null && bearer === this.bearer) this.dmRefused = bearer;
+      return { ok: false, failure, ...(reply.code === undefined ? {} : { code: reply.code }), ...(reply.refused === undefined ? {} : { refused: reply.refused }), ...(reply.said === undefined ? {} : { said: reply.said }) };
+    };
+    return withDeadline(this.options.clock, run, { ok: false, failure: 'network' }, more.file === undefined && more.bytes === undefined ? dmDeadline : fileDeadline, more.abort);
+  }
+
+  // The inbox.
+  dmSnapshot(): Promise<DmResult<DMSnapshotV1>> {
+    return this.dm('dmSnapshot', {}, dmSnapshotV1);
+  }
+
+  listDms(state?: Exclude<DMState, 'hidden'>, cursor?: string): Promise<DmResult<ListDMConversationsResponseV1>> {
+    return this.dm('listDms', {}, listDMConversationsResponseV1, { query: { state, cursor } });
+  }
+
+  async openDm(peer: number): Promise<DmResult<DMConversationV1>> {
+    const body: OpenDMRequestV1 = { peer_id: peer };
+    const r = await this.dm<OpenDMResponseV1>('openDm', {}, openDMResponseV1, { body });
+    return r.ok ? { ok: true, value: r.value.conversation } : r;
+  }
+
+  getDm(conversation: number): Promise<DmResult<DMConversationV1>> {
+    return this.dm('getDm', { conversation }, dmConversationV1);
+  }
+
+  setDmState(conversation: number, state: DMState): Promise<DmResult<DMConversationV1>> {
+    const body: SetDMStateRequestV1 = { state };
+    return this.dm('setDmState', { conversation }, dmConversationV1, { body });
+  }
+
+  // The messages.
+  listDmMessages(conversation: number, before?: number): Promise<DmResult<ListDMMessagesResponseV1>> {
+    return this.dm('listDmMessages', { conversation }, listDMMessagesResponseV1, { query: { order: 'desc', before: text(before), limit: '50' } });
+  }
+
+  listDmChanges(conversation: number, after: number): Promise<DmResult<ListDMChangesResponseV1>> {
+    return this.dm('listDmChanges', { conversation }, listDMChangesResponseV1, { query: { after: String(after) } });
+  }
+
+  async postDmMessage(conversation: number, body: PostDMMessageRequestV1): Promise<DmResult<DMMessageV1>> {
+    const r = await this.dm<PostDMMessageResponseV1>('postDmMessage', { conversation }, postDMMessageResponseV1, { body });
+    return r.ok ? { ok: true, value: r.value.message } : r;
+  }
+
+  async editDmMessage(conversation: number, message: number, text: string): Promise<DmResult<DMMessageV1>> {
+    const body: EditDMMessageRequestV1 = { body: text };
+    const r = await this.dm<EditDMMessageResponseV1>('editDmMessage', { conversation, message }, editDMMessageResponseV1, { body });
+    return r.ok ? { ok: true, value: r.value.message } : r;
+  }
+
+  removeDmMessage(conversation: number, message: number): Promise<DmResult<null>> {
+    return this.dm('removeDmMessage', { conversation, message }, null);
+  }
+
+  markDmRead(conversation: number, lastRead: number): Promise<DmResult<DMReadStateV1>> {
+    const body: MarkReadRequestV1 = { last_read_id: lastRead };
+    return this.dm('markDmRead', { conversation }, dmReadStateV1, { body });
+  }
+
+  searchDmMessages(conversation: number, words: string, before?: number): Promise<DmResult<SearchDMMessagesResponseV1>> {
+    return this.dm('searchDmMessages', { conversation }, searchDMMessagesResponseV1, { query: { q: words, before: text(before), limit: '50' } });
+  }
+
+  // Files.
+  uploadDmFile(conversation: number, name: string, type: string, bytes: Blob, abort?: AbortSignal): Promise<DmResult<DMFileV1>> {
+    return this.dm('uploadDmFile', { conversation }, dmFileV1, { file: { name, type, bytes }, ...(abort === undefined ? {} : { abort }) });
+  }
+
+  dmFile(conversation: number, file: number): Promise<DmResult<DMFileV1>> {
+    return this.dm('dmFile', { conversation, file }, dmFileV1);
+  }
+
+  // dmFileContent is the one answer that is not a document: the file's bytes,
+  // as the server has them.
+  async dmFileContent(conversation: number, file: number): Promise<DmResult<Blob>> {
+    let bytes: Blob | undefined;
+    const r = await this.dm('dmFileContent', { conversation, file }, null, { bytes: (b) => (bytes = b) });
+    if (!r.ok) return r;
+    return bytes === undefined ? { ok: false, failure: 'network' } : { ok: true, value: bytes };
+  }
+
+  // The person's own settings.
+  dmPreferences(): Promise<DmResult<DMPreferencesV1>> {
+    return this.dm('dmPreferences', {}, dmPreferencesV1);
+  }
+
+  putDmPreferences(body: DMPreferencesV1): Promise<DmResult<DMPreferencesV1>> {
+    return this.dm('putDmPreferences', {}, dmPreferencesV1, { body });
+  }
+
+  listBlocks(): Promise<DmResult<ListBlocksResponseV1>> {
+    return this.dm('listBlocks', {}, listBlocksResponseV1);
+  }
+
+  putBlock(principal: number): Promise<DmResult<BlockV1>> {
+    return this.dm('putBlock', { principal_id: principal }, blockV1);
+  }
+
+  deleteBlock(principal: number): Promise<DmResult<null>> {
+    return this.dm('deleteBlock', { principal_id: principal }, null);
+  }
+
+  // Calls. A transition the server answers with call_state_changed carries the
+  // call as it is now (callNow).
+  invitePrivateCall(conversation: number, body: InvitePrivateCallRequestV1): Promise<DmResult<PrivateCallResponseV1>> {
+    return this.dm('invitePrivateCall', { conversation }, privateCallResponseV1, { body });
+  }
+
+  listPrivateCalls(conversation: number, cursor?: string): Promise<DmResult<ListPrivateCallsResponseV1>> {
+    return this.dm('listPrivateCalls', { conversation }, listPrivateCallsResponseV1, { query: { cursor } });
+  }
+
+  currentPrivateCall(): Promise<DmResult<PrivateCallSnapshotV1>> {
+    return this.dm('currentPrivateCall', {}, privateCallSnapshotV1);
+  }
+
+  acceptPrivateCall(call: string, body: PrivateCallActionRequestV1): Promise<DmResult<PrivateCallResponseV1>> {
+    return this.dm('acceptPrivateCall', { call }, privateCallResponseV1, { body });
+  }
+
+  declinePrivateCall(call: string, body: PrivateCallActionRequestV1): Promise<DmResult<PrivateCallResponseV1>> {
+    return this.dm('declinePrivateCall', { call }, privateCallResponseV1, { body });
+  }
+
+  cancelPrivateCall(call: string, body: PrivateCallActionRequestV1): Promise<DmResult<PrivateCallResponseV1>> {
+    return this.dm('cancelPrivateCall', { call }, privateCallResponseV1, { body });
+  }
+
+  hangupPrivateCall(call: string, body: PrivateCallActionRequestV1): Promise<DmResult<PrivateCallResponseV1>> {
+    return this.dm('hangupPrivateCall', { call }, privateCallResponseV1, { body });
+  }
+
+  privateCallSession(call: string): Promise<DmResult<PrivateCallSessionV1>> {
+    return this.dm('privateCallSession', { call }, privateCallSessionV1);
+  }
+
+  // openPersonSocket opens the per-person stream: a single-use ticket, then
+  // the socket, whose address carries that ticket and nothing else. The
+  // bearer is only in the ticket request's header.
+  async openPersonSocket(events: SocketEvents): Promise<OpenResult> {
+    const { origin, bearer } = this;
+    const ticket = await this.dm<WSTicketV1>('wsTicket', {}, wsTicketV1);
+    if (!ticket.ok) return { ok: false, final: ticket.failure === 'unauthorized' || ticket.failure === 'own_sign_in_required' };
+    // Signed out, or in as someone else, while the ticket was on its way.
+    if (bearer === null || bearer !== this.bearer || origin !== this.origin || this.options.socket === undefined) return { ok: false, final: true };
+    try {
+      const socket = this.options.socket(origin.replace(/^http/i, 'ws') + build('personSocket', {}, { ticket: ticket.value.ticket }).url, {
+        onOpen: () => {
+          this.options.note?.('personSocket: open');
+          events.onOpen();
+        },
+        onFrame: events.onFrame,
+        // The code only: a reason can hold the address.
+        onClose: (code, reason) => {
+          this.options.note?.(`personSocket: closed ${code}`);
+          events.onClose(code, reason);
+        },
+      });
+      return { ok: true, value: socket };
+    } catch {
+      return { ok: false, final: false };
+    }
   }
 }
 
@@ -340,14 +637,59 @@ export class ApiClient {
 const eitherPresence: Validator<VoicePresenceV1 | VoicePresenceV3> = (value, path) =>
   (value as { schema?: unknown } | null)?.schema === voicePresenceV3Schema ? voicePresenceV3(value, path) : voicePresenceV1(value, path);
 
-async function refusalCode(res: HttpResponse): Promise<string | undefined> {
+// refusalOf reads a refusal's document: its code, and the document itself for
+// the one route whose refusal says more (callNow below).
+async function refusalOf(res: HttpResponse): Promise<{ readonly code?: string; readonly refused?: unknown; readonly said?: string }> {
   try {
     const body: unknown = await res.json();
-    if (errorV0(body).length === 0) return (body as { code: string }).code;
+    if (privateCallConflictV1(body).length === 0) return { code: (body as PrivateCallConflictV1).code, refused: body };
+    if (errorV0(body).length === 0) {
+      const { code, message } = body as { code: string; message: string };
+      // For the screen alone (logic/dm.ts refusalLine), and never for the note.
+      return { code, said: message.slice(0, 300) };
+    }
   } catch {
     // No document, or not one.
   }
-  return undefined;
+  return {};
+}
+
+// ---- direct messages, blocks and calls (#3332)
+
+const fileNameHeader = 'X-Conch-Filename';
+
+const text = (n: number | undefined): string | undefined => (n === undefined ? undefined : String(n));
+
+// callNow is the call a refused transition named: how it stands now.
+export function callNow(refusal: DmRefusal): PrivateCallV1 | null {
+  return refusal.code === 'call_state_changed' && refusal.refused !== undefined ? (refusal.refused as PrivateCallConflictV1).call : null;
+}
+
+// How long one of these requests may take, its body included. React Native
+// sets no limit of its own, so without one a server that never answers would
+// leave "Sending…" up for good.
+export const dmDeadline = 10_000;
+// A file's bytes take longer on a phone's connection (#3334): 10 MB at
+// 0.5 Mbit/s fit in this.
+export const fileDeadline = 180_000;
+
+async function withDeadline<T>(clock: Clock | undefined, run: (abort: AbortSignal) => Promise<T>, late: T, ms: number, given?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  if (clock === undefined) return run(controller.signal);
+  let timer: unknown;
+  const over = new Promise<T>((resolve) => {
+    const end = (): void => {
+      resolve(late);
+      controller.abort();
+    };
+    timer = clock.setTimeout(end, ms);
+    given?.addEventListener('abort', end);
+  });
+  try {
+    return await Promise.race([run(controller.signal), over]);
+  } finally {
+    clock.clearTimeout(timer);
+  }
 }
 
 // Why a pasted sign-in link is refused before anything is sent. The app turns

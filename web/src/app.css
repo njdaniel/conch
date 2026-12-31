@@ -12021,6 +12021,39 @@ button.reaction-chip[aria-disabled="true"] {
     --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
   }
 
+  /* Leave room for Settings controls and whole member badges at large text. */
+  @container style(--large-text: 1px) {
+    #settings-panel {
+      padding-inline: var(--s2);
+    }
+
+    #settings-panel .drawer-head {
+      flex-wrap: wrap;
+      gap: var(--s1);
+      padding-block: var(--s1);
+    }
+
+    #settings-panel .drawer-head:has(.get-app-link) h2 {
+      flex-basis: 100%;
+    }
+
+    #settings-panel .drawer-head .get-app-link {
+      margin-inline-start: 0;
+    }
+
+    #settings-panel .drawer-head .close {
+      flex: none;
+    }
+
+    .panel .member-details {
+      flex-wrap: wrap;
+    }
+
+    .panel .member-admin form {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   /* The top bar (issue #3647): Settings and the voice state were past the edge
      of the screen at 200% text. It is two lines: the brand's mark and the
      buttons, then who you are, the connection and the voice state. The

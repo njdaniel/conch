@@ -117,7 +117,7 @@ Every message has `schema` and `kind`. Commands also have `id`; events have `seq
 8. `get_state` is answered by a state and then the ack, always, whatever the helper's queue holds, so the owner can resynchronise after a gap in seq (`transcript-gap-resync.json`).
 9. `leave` is answered by a state in phase `stopping` with reason `left`, then the ack; then, when it is done, the final state, and the helper exits 0. A second `leave` while stopping is acknowledged ok. `set_mute` and `set_deafen` once stopping has begun are refused with `stopping`.
 10. Acks come in the order commands were read; every command with a usable id gets exactly one, however slowly the owner reads. The owner keeps at most `VoiceControlMaxInFlight` unanswered and gives each `VoiceControlAckTimeoutMS`.
-11. The last event is a state in phase `stopped` (exit 0) or `failed` (exit 1). Nothing is written after it. The helper gives it up to 250 ms to be written, never more.
+11. The last event is a state in phase `stopped` (exit 0) or `failed` (exit 1). Nothing is written after it. The helper waits 250 ms for an owner that does not read. If it is the helper's own writer thread that gets no turn on a busy computer, it waits longer, up to 2 s in all and never more, within the bounds of §8 (#3713).
 12. Seq never repeats or goes back. A reader treats a seq that is not greater than the last as a broken helper.
 
 `transcript-join-mute-leave.json` shows a whole session; the other transcripts show one rule each. `TestVoiceControlTranscripts` checks every transcript against rules 2 to 12, and the Rust side checks its real output against the same rules (§13).

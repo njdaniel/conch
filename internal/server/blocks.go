@@ -34,7 +34,7 @@ import (
 // anyone blocks.
 //
 // A change that took effect sends conch.blocks_changed.v1 to the caller's own
-// events sockets, so their other devices re-read the list.
+// events sockets and person streams, so their other devices re-read the list.
 
 // blockCaller is the check every block route starts with: a verified human
 // with a credential.
@@ -56,6 +56,13 @@ func blockCaller(w http.ResponseWriter, r *http.Request) (store.Principal, int64
 		return store.Principal{}, 0, false
 	}
 	return caller, credentialID, true
+}
+
+// notifyBlocksChanged tells ownerID's own open sockets, of both kinds, that
+// their block list changed. It is called after the change committed.
+func (s *Server) notifyBlocksChanged(ownerID int64) {
+	s.events.notifyBlocksChanged(ownerID)
+	s.person.notifyBlocksChanged(ownerID)
 }
 
 // handleListBlocks serves GET /v1/blocks: the caller's list, oldest first.
@@ -115,7 +122,7 @@ func (s *Server) handlePutBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
-		s.events.notifyBlocksChanged(caller.ID)
+		s.notifyBlocksChanged(caller.ID)
 	}
 	writeJSON(w, http.StatusOK, entry)
 }
@@ -142,7 +149,7 @@ func (s *Server) handleDeleteBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if removed {
-		s.events.notifyBlocksChanged(caller.ID)
+		s.notifyBlocksChanged(caller.ID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
