@@ -18,8 +18,10 @@ use std::time::Duration;
 use conch_voice::lines::QUEUE_LINES;
 use conch_voice::session::Input;
 use conch_voice_control::LineCommand::{Down, Quit, Up};
+use serde_json::json;
 
 use support::fake::Call;
+use support::managed::{ManagedRig, ManagedSetup};
 use support::stub::Stub;
 use support::{Rig, Setup, several_frames};
 
@@ -193,17 +195,20 @@ async fn a_reader_that_reads_again_is_told_how_many_lines_it_lost() {
 /// The SDK's join runs native code, and on a machine with an NVIDIA GPU that code prints to
 /// standard output where it stands. With nobody reading, the print does not return, and
 /// whatever thread ran the join is held there. That thread must not be the session loop's:
-/// here the join holds its thread for three seconds, and in that time a press is answered
-/// and a signal ends the client.
+/// here a press is answered and a signal ends the client, and all that time the join's
+/// thread is held. The test lets it go only afterwards, so a client that waited for it
+/// would not end, however fast or slow the computer is (#3733).
 #[tokio::test]
 async fn a_join_that_blocks_its_thread_does_not_stop_the_session_loop() {
-    let began = tokio::time::Instant::now();
+    let mut held = None;
     let rig = Rig::start_with(Stub::start().await, Setup::default(), |sdk| {
-        sdk.block_next_connect(Duration::from_secs(3));
+        held = Some(sdk.hold_next_connect());
     })
     .await;
-    rig.until("the join", |rig| rig.sdk.count(Call::Connect) == 1)
-        .await;
+    let held = held.unwrap();
+    rig.until("the join", |_| held.reached()).await;
+    // On the loop's own thread it would have held this test too, until the hold gave up.
+    assert!(held.lasts(), "the join ran on the session loop's thread");
 
     rig.line(Down);
     rig.until("the press to be refused", |rig| {
@@ -214,19 +219,42 @@ async fn a_join_that_blocks_its_thread_does_not_stop_the_session_loop() {
         rig.events_named("press_ignored")[0]["reason"],
         "not_connected"
     );
+    assert!(held.lasts(), "the loop waited for the join's thread");
+
     rig.input(Input::Signal);
     let (result, ended) = rig.ended().await;
-    let took = began.elapsed();
-
+    assert!(held.lasts(), "the end waited for the join's thread");
     assert!(result.is_ok(), "{result:?}");
-    // Leaving gives a join in progress 300 ms in this rig; the join's thread is held for
-    // three seconds. All of the above happened while it was.
-    assert!(
-        took < Duration::from_secs(2),
-        "the loop waited for the join's thread: {took:?}"
-    );
+    assert_eq!(ended.sdk.count(Call::Connect), 1);
     assert_eq!(ended.sdk.frames(), 0);
     assert_eq!(ended.conchd.reported(), Vec::<String>::new());
+}
+
+/// The same for a managed helper, whose way of leaving is another: a signal, and an owner
+/// that asks it to leave, end it while the join's thread is held.
+#[tokio::test]
+async fn a_join_that_blocks_its_thread_does_not_hold_up_the_end_of_a_managed_helper() {
+    for way in ["a signal", "leave"] {
+        let mut held = None;
+        let mut rig = ManagedRig::start_with(Stub::start().await, ManagedSetup::default(), |sdk| {
+            held = Some(sdk.hold_next_connect());
+        })
+        .await;
+        let held = held.unwrap();
+        rig.send_start();
+        rig.until("the join", |_| held.reached()).await;
+
+        if way == "leave" {
+            rig.send(&ManagedRig::command("leave", 2, json!({})));
+        } else {
+            rig.signal();
+        }
+        assert_eq!(rig.exit_code().await, 0, "{way}");
+        assert!(held.lasts(), "{way}: the end waited for the join's thread");
+        assert_eq!(rig.state().unwrap().phase.as_str(), "stopped", "{way}");
+        assert_eq!(rig.sdk.count(Call::Connect), 1, "{way}");
+        assert_eq!(rig.sdk.frames(), 0, "{way}");
+    }
 }
 
 /// And when such a join is not let go for longer than every limit of its own, the attempt
@@ -236,24 +264,31 @@ async fn a_join_whose_thread_is_stuck_is_given_up_on_and_tried_again() {
     let setup = Setup {
         timings: conch_voice::session::Timings {
             connect_limit: Duration::from_millis(50),
-            publish_limit: Duration::from_millis(50),
+            // The second attempt has to publish and mute within this, on a slow computer too.
+            publish_limit: Duration::from_millis(500),
             close_limit: Duration::from_millis(50),
             ..support::quick()
         },
         ..Setup::default()
     };
     let began = tokio::time::Instant::now();
+    let mut held = None;
     let rig = Rig::start_with(Stub::start().await, setup, |sdk| {
-        // Held for far longer than the limits above and the second on top of them.
-        sdk.block_next_connect(Duration::from_secs(4));
+        held = Some(sdk.hold_next_connect());
     })
     .await;
+    let held = held.unwrap();
     rig.connected(1).await;
     let took = began.elapsed();
 
     assert!(
-        took >= Duration::from_millis(1150) && took < Duration::from_secs(3),
-        "given up on after the limits and a second, not when the thread came back: {took:?}"
+        held.lasts(),
+        "given up on only when the thread came back: {took:?}"
+    );
+    // The limits above and the second on top of them.
+    assert!(
+        took >= Duration::from_millis(1600),
+        "given up on before the limits had passed: {took:?}"
     );
     assert_eq!(rig.conchd.session_requests(), 2);
     assert_eq!(
@@ -268,7 +303,7 @@ async fn a_join_whose_thread_is_stuck_is_given_up_on_and_tried_again() {
     assert_eq!(waiting["reason"], "connect_failed");
     assert_eq!(
         waiting["detail"],
-        "joining the voice room took longer than 1.15 s"
+        "joining the voice room took longer than 1.6 s"
     );
 }
 
