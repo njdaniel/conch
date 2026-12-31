@@ -14,6 +14,7 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import com.conchspike.voice.core.CallMode
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -29,6 +30,8 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
  *  - the foreground service (microphone|mediaPlayback), started from Join;
  *  - audio focus, owned here (the SDK is told not to manage it) so that its
  *    loss and gain reach JavaScript as the lifecycle's "interruption";
+ *  - with it the phone's call mode (#3743, CallMode.kt), and the volume the
+ *    side buttons change;
  *  - the screen-off and unlock broadcasts as the lifecycle's "lock";
  *  - audio device changes, as the "route";
  *  - the app's activity stopping and starting, as "activity" (#1758): the
@@ -53,6 +56,14 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
   // leave it wrong for long. Main thread only. (JS also lifts 'stopped' on
   // AppState 'active'; both only ever lift a block, never undo an abandoned tap.)
   private val startedActivities = mutableSetOf<Activity>()
+  private var inCall = false
+  private val callMode = CallMode { call ->
+    inCall = call
+    // MODE_NORMAL takes back only what this app asked for: another app's mode
+    // stays, and so does a phone call's.
+    audio.mode = if (call) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+    context.currentActivity?.let { volumeKeys(it) }
+  }
 
   override fun initialize() {
     super.initialize()
@@ -87,6 +98,7 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
       override fun onActivityStarted(a: Activity) {
         val wasEmpty = startedActivities.isEmpty()
         startedActivities.add(a)
+        volumeKeys(a)
         if (wasEmpty) emit("activity", "started")
       }
       override fun onActivityStopped(a: Activity) {
@@ -116,9 +128,12 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
 
     VoiceService.listener = { state ->
       main.post {
-        // Not an answer to startService: the task was swiped away.
-        if (state == "task_removed") {
-          emit("service", "task_removed")
+        // Not an answer to startService: the task was swiped away, or the
+        // service is gone. The mode is given back here, not by JavaScript, which
+        // may not run any more.
+        if (state == "task_removed" || state == "destroyed") {
+          callMode.voice(false)
+          if (state == "task_removed") emit("service", "task_removed")
           return@post
         }
         val p = pending
@@ -129,10 +144,13 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
   }
 
   override fun invalidate() {
+    main.post {
+      callMode.voice(false)
+      abandon()
+    }
     receiver?.let { context.unregisterReceiver(it) }
     devices?.let { audio.unregisterAudioDeviceCallback(it) }
     lifecycle?.let { (context.applicationContext as Application).unregisterActivityLifecycleCallbacks(it) }
-    abandon()
     VoiceService.listener = null
     super.invalidate()
   }
@@ -185,6 +203,21 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
     promise.resolve(VoiceService.running)
   }
 
+  // Voice's audio is on, or off. JavaScript says it right after it started or
+  // stopped the SDK's audio session, which does both on the main thread, at the
+  // front of its queue: so this comes after it (CallMode.kt).
+  @ReactMethod
+  fun callAudio(on: Boolean) {
+    main.post { callMode.voice(on) }
+  }
+
+  // The side buttons change the call's volume while the app is in front.
+  // Without this they would change the music's whenever nobody speaks: Android
+  // sets a call mode aside after 6 s without sound or recording.
+  private fun volumeKeys(a: Activity) {
+    a.volumeControlStream = if (inCall) AudioManager.STREAM_VOICE_CALL else AudioManager.USE_DEFAULT_STREAM_TYPE
+  }
+
   // Takes the audio focus for voice. A loss is reported as "lost"
   // (a call, the assistant, another app taking the audio) or "lost_transient";
   // the gain after it as "gained". The OS's hint to resume is not a thing the
@@ -204,16 +237,27 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
         .setWillPauseWhenDucked(false)
         .setOnAudioFocusChangeListener({ change ->
           when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> emit("focus", "lost")
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> emit("focus", "lost_transient")
+            AudioManager.AUDIOFOCUS_LOSS -> {
+              callMode.focus(false)
+              emit("focus", "lost")
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+              callMode.focus(false)
+              emit("focus", "lost_transient")
+            }
             // A duck is a notification sound, not an interruption.
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> emit("focus", "duck")
-            AudioManager.AUDIOFOCUS_GAIN -> emit("focus", "gained")
+            AudioManager.AUDIOFOCUS_GAIN -> {
+              callMode.focus(true)
+              emit("focus", "gained")
+            }
           }
         }, main)
         .build()
       focus = request
-      promise.resolve(audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+      val granted = audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+      callMode.focus(granted)
+      promise.resolve(granted)
     }
   }
 
@@ -236,6 +280,7 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
   private fun abandon() {
     focus?.let { audio.abandonAudioFocusRequest(it) }
     focus = null
+    callMode.focus(false)
   }
 
   private fun kinds(list: Array<out AudioDeviceInfo>?): String =
