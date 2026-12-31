@@ -1,12 +1,16 @@
-// What has been typed and not sent, kept for the tab across a reload (issue
-// #1039). It is in sessionStorage, per tab: a reload or a tab the browser
-// restores finds it, closing the tab ends it. It holds only text, by the
-// signed-in person's id and the channel's id (so a rename keeps it), and an
-// open edit by message id. Never a credential, token or code.
+// What has been typed and not sent, kept for the tab across a reload (issues
+// #1039 and #3813). It is in sessionStorage, per tab: a reload or a tab the
+// browser restores finds it, closing the tab ends it. It holds text and ids,
+// by the signed-in person's id and the channel's id (so a rename keeps it),
+// an open edit by message id, and sends not confirmed yet. Uploaded file ids
+// are kept, never file bytes or names. Never a credential, token or code.
 //
-// Every access is guarded: with storage refused the page keeps its drafts in
-// memory, as before, and says nothing.
-import { MAX_POST_REQUEST_BYTES } from '../schema/message';
+// Every access is guarded: with storage refused the page keeps its drafts and
+// pending sends in memory, as before, and says nothing.
+import { MAX_POST_REQUEST_BYTES, type Audience, type Payload } from '../schema/message';
+import { fileAttachmentPayloadSchema } from '../schema/file';
+import { maxDraftAttachments } from './attachments';
+import type { PendingSend } from './messages';
 
 const key = 'conch.web.drafts';
 
@@ -39,6 +43,23 @@ export function storedAudience(target: { readonly net: number | null; readonly w
   return null;
 }
 
+// A send that had not reached a server answer when the page closed. Local
+// attachments become the uploaded ids in payload; an interrupted POST comes
+// back unconfirmed, while a refusal already known stays failed.
+export interface StoredPending {
+  readonly localId: number;
+  readonly channelId: number;
+  readonly authorId: number;
+  readonly body: string;
+  readonly at: number;
+  readonly outcome: 'failed' | 'unconfirmed';
+  readonly audience?: Audience;
+  readonly threadRootId?: number;
+  readonly payload?: Payload;
+  readonly reconcileAfter: number;
+  readonly requestId?: string;
+}
+
 export interface Stored {
   readonly principal: number;
   // Channel id to draft.
@@ -50,6 +71,8 @@ export interface Stored {
   // Channel id to its half-typed replies, by thread root's message id (issue
   // #1080). Text only: a reply goes to its root's audience, read at send time.
   readonly replies: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  // Channel id to its sends still needing an answer or a chosen retry.
+  readonly pending: Readonly<Record<string, readonly StoredPending[]>>;
 }
 
 // The room a stored draft leaves for the rest of a post request (the
@@ -57,6 +80,11 @@ export interface Stored {
 // request, not the text.
 export const envelopeBytes = 64 * 1024;
 export const draftBudgetBytes = MAX_POST_REQUEST_BYTES - envelopeBytes;
+// Pending lines share the draft's text budget in total as well as per line.
+// At most this many newest whole lines survive; cutting one would break the
+// exact body match that stops a delivered message being posted twice.
+export const pendingBudgetBytes = draftBudgetBytes;
+export const maxStoredPending = 100;
 
 // jsonBytes is what the text costs inside the request: its UTF-8 bytes once
 // JSON has escaped it (quotes, backslashes and control characters grow).
@@ -98,6 +126,88 @@ function targetOf(value: unknown): StoredTarget | null {
   return storedAudience({ net, whisper, protected: value.protected === true });
 }
 
+function positiveId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function audienceOf(value: unknown): Audience | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  if (value.kind === 'net' && positiveId(value.net_id)) return { kind: 'net', net_id: value.net_id };
+  if (value.kind === 'principals' && Array.isArray(value.principal_ids) && value.principal_ids.length > 0 && value.principal_ids.every(positiveId)) {
+    return { kind: 'principals', principal_ids: [...value.principal_ids] };
+  }
+  return null;
+}
+
+function payloadOf(value: unknown): Payload | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || value.schema !== fileAttachmentPayloadSchema || !isRecord(value.data)) return null;
+  const ids = value.data.file_ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > maxDraftAttachments || !ids.every(positiveId)) return null;
+  return { schema: fileAttachmentPayloadSchema, data: { file_ids: [...ids] } };
+}
+
+function pendingOf(value: unknown, principal: number, channelId: number, encoder: TextEncoder): StoredPending | null {
+  if (!isRecord(value) || !positiveId(value.localId) || value.channelId !== channelId || value.authorId !== principal) return null;
+  if (typeof value.body !== 'string' || jsonBytes(value.body, encoder) > pendingBudgetBytes) return null;
+  if (typeof value.at !== 'number' || !Number.isFinite(value.at) || value.at < 0) return null;
+  if (value.outcome !== 'failed' && value.outcome !== 'unconfirmed') return null;
+  if (typeof value.reconcileAfter !== 'number' || !Number.isSafeInteger(value.reconcileAfter) || value.reconcileAfter < 0) return null;
+  if (value.requestId !== undefined && (typeof value.requestId !== 'string' || value.requestId === '' || value.requestId.length > 128)) return null;
+  if (value.threadRootId !== undefined && !positiveId(value.threadRootId)) return null;
+  const audience = audienceOf(value.audience);
+  const payload = payloadOf(value.payload);
+  if (audience === null || payload === null || (value.body === '' && payload === undefined)) return null;
+  return {
+    localId: value.localId,
+    channelId,
+    authorId: principal,
+    body: value.body,
+    at: value.at,
+    outcome: value.outcome,
+    reconcileAfter: value.reconcileAfter,
+    ...(audience === undefined ? {} : { audience }),
+    ...(value.threadRootId === undefined ? {} : { threadRootId: value.threadRootId }),
+    ...(payload === undefined ? {} : { payload }),
+    ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
+  };
+}
+
+interface PendingCandidate {
+  readonly channelId: number;
+  readonly value: unknown;
+}
+
+// boundedPending validates every line and keeps the newest whole ones within
+// both budgets, whether they came from the page or from edited storage.
+function boundedPending(principal: number, candidates: readonly PendingCandidate[]): Record<string, StoredPending[]> {
+  const encoder = new TextEncoder();
+  const valid = candidates.flatMap(({ channelId, value }) => {
+    if (!positiveId(channelId)) return [];
+    const send = pendingOf(value, principal, channelId, encoder);
+    return send === null ? [] : [send];
+  });
+  valid.sort((a, b) => b.at - a.at || b.localId - a.localId);
+  let bytes = 0;
+  const kept: StoredPending[] = [];
+  const localIds = new Set<string>();
+  for (const send of valid) {
+    if (kept.length >= maxStoredPending) break;
+    const key = `${String(send.channelId)}:${String(send.localId)}`;
+    if (localIds.has(key)) continue;
+    const size = jsonBytes(send.body, encoder);
+    if (bytes + size > pendingBudgetBytes) continue;
+    localIds.add(key);
+    bytes += size;
+    kept.push(send);
+  }
+  kept.sort((a, b) => a.at - b.at || a.localId - b.localId);
+  const pending: Record<string, StoredPending[]> = {};
+  for (const send of kept) pending[String(send.channelId)] = [...(pending[String(send.channelId)] ?? []), send];
+  return pending;
+}
+
 function read(): Stored | null {
   try {
     const raw = window.sessionStorage.getItem(key);
@@ -130,7 +240,14 @@ function read(): Stored | null {
         if (Object.keys(kept).length > 0) replies[id] = kept;
       }
     }
-    return { principal: parsed.principal, drafts, targets, edits, replies };
+    const candidates: PendingCandidate[] = [];
+    if (isRecord(parsed.pending)) {
+      for (const [id, sends] of Object.entries(parsed.pending)) {
+        if (!Array.isArray(sends)) continue;
+        for (const send of sends) candidates.push({ channelId: Number(id), value: send });
+      }
+    }
+    return { principal: parsed.principal, drafts, targets, edits, replies, pending: boundedPending(parsed.principal, candidates) };
   } catch {
     return null;
   }
@@ -141,13 +258,16 @@ function read(): Stored | null {
 // since been sent or deleted, and the page goes on in memory.
 function write(stored: Stored): void {
   try {
-    if (Object.keys(stored.drafts).length === 0 && Object.keys(stored.targets).length === 0 && Object.keys(stored.edits).length === 0 && Object.keys(stored.replies).length === 0) {
+    if (Object.keys(stored.drafts).length === 0 && Object.keys(stored.targets).length === 0 && Object.keys(stored.edits).length === 0 && Object.keys(stored.replies).length === 0 && Object.keys(stored.pending).length === 0) {
       window.sessionStorage.removeItem(key);
       return;
     }
-    // No replies, no key: the record stays what it was before they existed.
-    const { replies, ...rest } = stored;
-    window.sessionStorage.setItem(key, JSON.stringify(Object.keys(replies).length === 0 ? rest : stored));
+    // No replies or pending sends, no key: the record stays what it was before
+    // they existed.
+    const snapshot: Record<string, unknown> = { ...stored };
+    if (Object.keys(stored.replies).length === 0) delete snapshot.replies;
+    if (Object.keys(stored.pending).length === 0) delete snapshot.pending;
+    window.sessionStorage.setItem(key, JSON.stringify(snapshot));
   } catch {
     clearStored();
   }
@@ -168,18 +288,18 @@ export function loadStored(principal: number): Stored {
   const stored = read();
   if (stored === null || stored.principal !== principal) {
     if (stored !== null) clearStored();
-    return { principal, drafts: {}, targets: {}, edits: {}, replies: {} };
+    return { principal, drafts: {}, targets: {}, edits: {}, replies: {}, pending: {} };
   }
   return stored;
 }
 
 // saveDrafts replaces the kept drafts and audiences (by channel id), leaving
-// open edits.
+// open edits, replies and pending sends.
 export function saveDrafts(principal: number, drafts: Readonly<Record<number, string>>, targets: Readonly<Record<number, StoredTarget>> = {}): void {
   const was = loadStored(principal);
   const nextDrafts: Record<string, string> = {};
   for (const [id, text] of Object.entries(drafts)) if (text !== '') nextDrafts[id] = capped(text);
-  write({ principal, drafts: nextDrafts, targets: { ...targets }, edits: was.edits, replies: was.replies });
+  write({ ...was, principal, drafts: nextDrafts, targets: { ...targets } });
 }
 
 const without = <T,>(kept: Readonly<Record<string, T>>, keep: (id: string) => boolean): Record<string, T> =>
@@ -204,6 +324,32 @@ export function saveReplies(principal: number, channelId: number, replies: Reado
   write({ ...was, replies: next });
 }
 
+// savePending replaces the sends kept by channel id. An interrupted send is
+// stored as unconfirmed; local attachment bytes and metadata are left behind.
+export function savePending(principal: number, pending: Readonly<Record<number, readonly PendingSend[]>>): void {
+  const was = loadStored(principal);
+  const candidates: PendingCandidate[] = [];
+  for (const [id, sends] of Object.entries(pending)) {
+    for (const send of sends) {
+      const stored: StoredPending = {
+        localId: send.localId,
+        channelId: send.channelId,
+        authorId: send.authorId,
+        body: send.body,
+        at: send.at,
+        outcome: send.status === 'failed' && send.phase === 'failed' ? 'failed' : 'unconfirmed',
+        reconcileAfter: send.reconcileAfter,
+        ...(send.audience === undefined ? {} : { audience: send.audience }),
+        ...(send.threadRootId === undefined ? {} : { threadRootId: send.threadRootId }),
+        ...(send.payload === undefined ? {} : { payload: send.payload }),
+        ...(send.requestId === undefined ? {} : { requestId: send.requestId }),
+      };
+      candidates.push({ channelId: Number(id), value: stored });
+    }
+  }
+  write({ ...was, pending: boundedPending(principal, candidates) });
+}
+
 // forgetChannelStored drops what is kept for a channel that was lost.
 export function forgetChannelStored(principal: number, channelId: number): void {
   pruneStored(principal, (id) => id !== channelId);
@@ -214,5 +360,12 @@ export function forgetChannelStored(principal: number, channelId: number): void 
 export function pruneStored(principal: number, keep: (channelId: number) => boolean): void {
   const was = loadStored(principal);
   const kept = (id: string) => keep(Number(id));
-  write({ principal, drafts: without(was.drafts, kept), targets: without(was.targets, kept), edits: without(was.edits, kept), replies: without(was.replies, kept) });
+  write({
+    ...was,
+    drafts: without(was.drafts, kept),
+    targets: without(was.targets, kept),
+    edits: without(was.edits, kept),
+    replies: without(was.replies, kept),
+    pending: without(was.pending, kept),
+  });
 }

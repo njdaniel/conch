@@ -51,7 +51,7 @@ import { authReducer, initialAuth, keptAcross, operatorSession } from './state/a
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
 import { ComposerAttachmentProvider, whisperNotice, type ComposerAttachmentContextValue } from './Composer';
-import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, storedAudience, type StoredTarget } from './state/draftStore';
+import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, savePending, storedAudience, type StoredTarget } from './state/draftStore';
 import { draftFor, draftsReducer, initialDrafts, initialTargets, targetFor, targetsReducer, type Target, type TargetAction } from './state/drafts';
 import type { Audience, MessageV2 } from './schema/message';
 import {
@@ -302,9 +302,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     // kept without it would come back addressed to the whole channel.
     readonly targets: Readonly<Record<number, StoredTarget>>;
   } | null>(null);
-  // Whether the drafts kept in this tab for a reload (issue #1039) have been
-  // given back; until then nothing is written, so the empty start cannot
-  // overwrite them.
+  // Whether the drafts and pending sends kept in this tab for a reload (issues
+  // #1039 and #3813) have been given back; until then nothing is written, so
+  // the empty start cannot overwrite them.
   const [draftsReady, setDraftsReady] = useState(false);
   // The audiences kept across a reload that are not yet checked against the
   // channel's nets and members, by channel id. Until then the draft cannot
@@ -1422,10 +1422,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     };
   }, [visitEnds]);
 
-  // Signed in (issue #714): drafts and pending sends kept from this person's
-  // last sign-in come back; anyone else's are dropped. An interrupted POST is
-  // unconfirmed, so its first retry reconciles before posting again. Pending
-  // sends wait for the channel list and follow their frozen ids across renames.
+  // Signed in (issues #714 and #3813): drafts and pending sends kept from this
+  // person's last sign-in or in this tab's sessionStorage come back; anyone
+  // else's are dropped. An interrupted POST is unconfirmed, so its first retry
+  // reconciles before posting again. Pending sends wait for the channel list
+  // and follow their frozen ids across renames.
   useEffect(() => {
     if (principalId === null || !channels.loaded) return;
     lastSignedIn.current = principalId;
@@ -1464,9 +1465,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (was !== null && was.principal === principalId) {
       for (const [id, target] of Object.entries(was.targets)) hold(Number(id), target);
     }
-    // The drafts this tab kept across a reload (issue #1039), by channel id so
-    // a rename since does not matter. What was typed since wins. What belongs
-    // to a channel the person can no longer open is dropped first.
+    // The drafts and pending sends this tab kept across a reload (issues #1039
+    // and #3813), by channel id so a rename since does not matter. What was
+    // typed since wins. What belongs to a channel the person can no longer open
+    // is dropped first.
     pruneStored(principalId, (id) => channelsNow.current.channels.some((c) => c.id === id));
     const stored = loadStored(principalId);
     const back: Record<string, string> = {};
@@ -1475,6 +1477,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       if (name !== undefined) back[name] = text;
     }
     if (Object.keys(back).length > 0) dispatchDrafts({ type: 'restore', drafts: back });
+    const pending: Record<string, PendingSend[]> = {};
+    for (const [id, sends] of Object.entries(stored.pending)) {
+      const name = channelsNow.current.channels.find((c) => String(c.id) === id)?.name;
+      if (name === undefined) continue;
+      pending[name] = sends.map(({ outcome, ...send }): PendingSend => ({ ...send, status: outcome, phase: outcome, attachments: [] }));
+    }
+    if (Object.keys(pending).length > 0) dispatchChat({ type: 'restored', pending });
     for (const [id, target] of Object.entries(stored.targets)) hold(Number(id), target);
     setDraftsReady(true);
   }, [principalId, channels.loaded, dispatchAttachments, dispatchChat]);
@@ -1493,6 +1502,26 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     saveDrafts(principalId, byId, audiences);
   }, [drafts, targets, channels.channels, draftsReady, principalId]);
+
+  // Keep the pending sends the same way (issue #3813). The chat changes with
+  // every message that arrives, so the tab's storage is written only when the
+  // sends themselves changed.
+  const pendingKept = useRef<{ readonly principal: number; readonly sends: ReadonlyMap<number, readonly PendingSend[]> } | null>(null);
+  useEffect(() => {
+    if (!draftsReady || principalId === null) {
+      pendingKept.current = null;
+      return;
+    }
+    const sends = new Map<number, readonly PendingSend[]>();
+    for (const channel of channels.channels) {
+      const pending = chat.channels[channel.name]?.pending ?? [];
+      if (pending.length > 0) sends.set(channel.id, pending);
+    }
+    const kept = pendingKept.current;
+    if (kept !== null && kept.principal === principalId && kept.sends.size === sends.size && [...sends].every(([id, pending]) => kept.sends.get(id) === pending)) return;
+    pendingKept.current = { principal: principalId, sends };
+    savePending(principalId, Object.fromEntries(sends));
+  }, [chat, channels.channels, draftsReady, principalId]);
 
   // An audience kept across a reload is given back once the open channel's
   // nets and members are here and it still stands: the net is one the person
