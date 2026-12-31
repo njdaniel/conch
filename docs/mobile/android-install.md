@@ -3,8 +3,11 @@
 **Status: technical preview.** Releases that include Android provide
 `conch-android-<tag>.apk` beside the desktop installers. It is the signed
 preview for testing channel voice and camera. Install it from the file
-(sideloading). Google Play does not list the app. For chat, open your
-server’s `/app/` [in the browser](../pwa.md).
+(sideloading). Google Play does not list the app. For chat in channels, open
+your server’s `/app/` [in the browser](../pwa.md).
+
+**Messages**, above the channel list, has your direct messages while the app
+is open: text only for now, so pictures and files open in the browser.
 
 You need Android 12 or newer and a compatible Conch server over
 `https://`. Start with the APK from the same published release your server

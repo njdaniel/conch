@@ -16,6 +16,8 @@ import { cameraStore } from './camera/store';
 import type { AuthSignal, AuthStep } from '../logic/auth';
 import { push } from './push';
 import { signOutAll } from './notifications';
+import { DmSession } from './dm/session';
+import { socketOpener } from './socket';
 
 export const diagnostics = new Diagnostics(200);
 quietSdk(diagnostics);
@@ -69,6 +71,16 @@ export const client = new ApiClient({
   note: (message) => {
     diagnostics.add('http', message);
   },
+  clock: {
+    setTimeout: (run, ms) => clock.setTimeout(run, ms),
+    clearTimeout: (handle) => {
+      clock.clearTimeout(handle);
+    },
+  },
+  socket: socketOpener(WebSocket),
+  onForgotten: () => {
+    dms.end();
+  },
 });
 
 export const clock = {
@@ -77,6 +89,15 @@ export const clock = {
     clearTimeout(handle as ReturnType<typeof setTimeout>);
   },
 };
+
+// Direct messages (#3332): in memory only, and gone with the bearer
+// (onForgotten above). It logs nothing, so it is given no way to.
+export const dms = new DmSession({
+  api: client,
+  clock,
+  nonce: () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`,
+  now: () => new Date(),
+});
 
 const peopleSession = new PeopleSession(client, clock);
 
@@ -113,16 +134,18 @@ export function signedIn(id: number, name: string): void {
   if (bearer !== null) diagnostics.hold(bearer);
   if (client.server !== '') diagnostics.hold(client.server, client.server.replace(/^https?:\/\//, ''));
   peopleSession.start();
+  dms.start(id);
 }
 
 export function principal(): { id: number; name: string } {
   return { id: who.id, name: who.name };
 }
 
-// signOut: media first (M-K3), then the push registration while the
-// credential still works, then the credential on the server, then the bearer
-// (#2866; app/notifications.ts signOutAll).
+// signOut: direct messages are forgotten at once, then media (M-K3), then the
+// push registration while the credential still works, then the credential on
+// the server, then the bearer (#2866; app/notifications.ts signOutAll).
 export async function signOut(): Promise<void> {
+  dms.end();
   await signOutAll({
     tearDownMedia: () => controller.tearDown(),
     stopPeople: () => {
@@ -144,9 +167,11 @@ export function bridgeLifecycle(): void {
   if (bridged) return;
   bridged = true;
   controller.appState(appStateOf(AppState.currentState ?? 'active'));
+  dms.setFront((AppState.currentState ?? 'active') === 'active');
   AppState.addEventListener('change', (state) => {
     diagnostics.add('lifecycle', `app ${state}`);
     controller.appState(appStateOf(state));
+    dms.setFront(state === 'active');
     // Resync (#1758, S1): 'active' lifts a 'stopped' the native count may have
     // left on (a start it missed). Safe against the abandon rule: a block that
     // began has already abandoned any tap and is never undone by lifting it,
