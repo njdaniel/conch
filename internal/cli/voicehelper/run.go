@@ -64,6 +64,10 @@ type run struct {
 	resyncPending bool
 	state         *os.ProcessState
 	exitAt        time.Time
+	// volMu makes one writer of set_volumes at a time, and guards sent: the
+	// volumes this helper has acknowledged, by principal (volumes.go).
+	volMu sync.Mutex
+	sent  map[int64]int64
 }
 
 // waiter is the caller of one command, waiting for its ack.
@@ -250,6 +254,8 @@ func (s *Supervisor) onEvent(r *run, line []byte, tooLong bool) {
 		if s.cur == r && r.supReason == "" {
 			if rd.v2 != nil {
 				s.status = fromStateV2(r.gen, r.channel, r.tr.hello.HelperVersion, rd.v2)
+				// v2's shape, or v6's read into it: say which it was.
+				s.status.Protocol = r.tr.version
 			} else {
 				s.status = fromState(r.gen, r.channel, r.tr.hello.HelperVersion, ev.State)
 				s.status.Protocol = schema.VoiceControlSchemaV1
