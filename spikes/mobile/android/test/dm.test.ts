@@ -185,6 +185,7 @@ test('the block list: loading, failing, trying again, clearing', async () => {
     clock,
     () => undefined,
     () => live,
+    { block: () => Promise.reject(new Error('not asked')), unblock: () => Promise.reject(new Error('not asked')) },
   );
   await list.refresh();
   assert.deepEqual([list.state.loaded, list.state.failed], [false, true]);
@@ -731,6 +732,131 @@ test('a stream the server closed with 1008 is tried again, slowly, when the cred
   await rest();
   assert.equal(server.sockets.length, 2);
 });
+
+// ---- editing and removing one's own messages (#3334)
+
+// One message of each side, the viewer's own first.
+async function withBoth(): Promise<Setup & { c: Conversation; mine: DMMessageV1; theirs: DMMessageV1 }> {
+  const server = new DmServer();
+  server.add(12, grace, 'Grace');
+  const mine = server.write(12, me, 'helo');
+  const theirs = server.write(12, grace, 'hi');
+  const setup = await signedIn(server);
+  const c = setup.dms.conversation(12);
+  await rest();
+  return { ...setup, c, mine, theirs };
+}
+
+test('an edit is saved, drawn once, and marked', async () => {
+  const { c, mine, server } = await withBoth();
+  c.begin('edit', mine.id);
+  assert.deepEqual([c.state.change?.kind, c.state.change?.text], ['edit', 'helo']);
+  // Nothing changed yet, or nothing left: there is nothing to save.
+  await c.confirm();
+  c.type('  ');
+  await c.confirm();
+  assert.equal(server.of(`PATCH /v1/dms/12/messages/${mine.id}`), 0);
+  c.type('hello');
+  await c.confirm();
+  await rest();
+  assert.deepEqual([bodies(c), c.state.messages[0]?.edited_at !== undefined, c.state.change], [['hello', 'hi'], true, null]);
+});
+
+test('a removal is asked first, and shows the server\'s tombstone', async () => {
+  const { c, mine, server } = await withBoth();
+  const route = `DELETE /v1/dms/12/messages/${mine.id}`;
+  c.begin('remove', mine.id);
+  assert.deepEqual([c.state.change?.kind, server.of(route)], ['remove', 0]);
+  c.stop();
+  assert.deepEqual([c.state.change, bodies(c)], [null, ['helo', 'hi']]);
+  c.begin('remove', mine.id);
+  await c.confirm();
+  await rest();
+  assert.equal(server.of(route), 1);
+  assert.deepEqual([bodies(c), c.state.messages[0]?.body, c.state.change], [['(removed)', 'hi'], 'This message was removed by its author.', null]);
+});
+
+test('only one\'s own message that still stands can be changed', async () => {
+  const { c, mine, theirs, server } = await withBoth();
+  for (const kind of ['edit', 'remove'] as const) {
+    c.begin(kind, theirs.id);
+    assert.equal(c.state.change, null);
+  }
+  server.push(server.remove(mine));
+  await rest();
+  c.begin('edit', mine.id);
+  assert.equal(c.state.change, null);
+});
+
+const kept: [string, 'edit' | 'remove', { status: number; body: unknown }, string][] = [
+  ['too late to edit', 'edit', { status: 409, body: { code: 'message_edit_window_closed', message: 'this message is more than an hour old and can no longer be edited' } }, 'Not changed. The server said: this message is more than an hour old and can no longer be edited'],
+  ['refused', 'edit', { status: 403, body: { code: 'forbidden', message: 'only the author can change a direct message' } }, 'Not changed. The server said: only the author can change a direct message'],
+  ['no answer to an edit', 'edit', { status: 500, body: undefined }, 'Not changed. No answer from the server.'],
+  ['no answer to a removal', 'remove', { status: 500, body: undefined }, 'Not removed. No answer from the server.'],
+];
+for (const [name, kind, answer, line] of kept) {
+  test(`a change that failed says so and keeps what was typed: ${name}`, async () => {
+    const { c, mine, server } = await withBoth();
+    server.instead.set(`${kind === 'edit' ? 'PATCH' : 'DELETE'} /v1/dms/12/messages/${mine.id}`, () => answer);
+    c.begin(kind, mine.id);
+    if (kind === 'edit') c.type('hello');
+    await c.confirm();
+    await rest();
+    assert.deepEqual([c.state.status, c.state.change?.problem, c.state.change?.busy], ['ready', line, false]);
+    assert.equal(c.state.change?.text, kind === 'edit' ? 'hello' : 'helo');
+    server.instead.clear();
+    await c.confirm();
+    await rest();
+    assert.deepEqual([c.state.change, bodies(c)[0]], [null, kind === 'edit' ? 'hello' : '(removed)']);
+  });
+}
+
+test('a message removed on another device ends an edit of it, and not the conversation', async () => {
+  const { c, mine, server } = await withBoth();
+  c.begin('edit', mine.id);
+  c.type('hello');
+  // The phone was not told: the server refuses the edit, and the phone asks.
+  server.remove(mine);
+  await c.confirm();
+  await rest();
+  assert.deepEqual([c.state.status, bodies(c), c.state.change], ['ready', ['(removed)', 'hi'], null]);
+});
+
+test('with direct messages off an edit ends, and one\'s own message can still be removed', async () => {
+  const { c, dms, mine, server } = await withBoth();
+  c.begin('edit', mine.id);
+  server.enabled = false;
+  await dms.refresh();
+  await rest();
+  assert.equal(c.state.change, null);
+  c.begin('edit', mine.id);
+  assert.equal(c.state.change, null);
+  c.begin('remove', mine.id);
+  await c.confirm();
+  await rest();
+  assert.deepEqual(bodies(c), ['(removed)', 'hi']);
+});
+
+for (const away of [false, true]) {
+  test(`the other person's edit and removal show ${away ? 'after a stay in the background' : 'live'}`, async () => {
+    const { c, dms, theirs, server } = await withBoth();
+    const second = server.write(12, grace, 'oops');
+    server.push(second);
+    await rest();
+    if (away) dms.setFront(false);
+    const edited = server.change(theirs, { body: 'hi there', edited_at: '2026-11-19T11:00:00.000Z' });
+    const removed = server.remove(second);
+    if (away) dms.setFront(true);
+    else {
+      const asked = server.of('GET /v1/dms/12/changes');
+      server.push(edited);
+      server.push(removed);
+      assert.deepEqual([bodies(c), server.of('GET /v1/dms/12/changes')], [['helo', 'hi there', '(removed)'], asked + 1]);
+    }
+    await rest();
+    assert.deepEqual(bodies(c), ['helo', 'hi there', '(removed)']);
+  });
+}
 
 // ---- what may never be written down
 

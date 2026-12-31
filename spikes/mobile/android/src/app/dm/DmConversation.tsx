@@ -1,36 +1,124 @@
 // One conversation: its messages, the newest at the bottom, and the composer
 // (#3332). Opening it opens the session's Conversation, and leaving closes it,
-// so a message is marked read only while this screen is up.
+// so a message is marked read only while this screen is up. One's own messages
+// can be edited and removed, and pictures sent and seen (#3334).
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react';
-import { ActivityIndicator, FlatList, Text, TextInput, View } from 'react-native';
-import { canRetry, dmWords, peerName, pendingLine, whenOf, type Pending } from '../../logic/dm';
+import { ActivityIndicator, FlatList, Image, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { canRetry, canSave, canSend, dmWords, maxAttached, peerName, pendingLine, uploading, whenOf, type Composing, type Pending } from '../../logic/dm';
 import type { DMConversationV1, DMMessageV1 } from '../../logic/schema/generated';
 import { dms } from '../services';
 import { Button, Note, Screen, colours, styles } from '../ui/common';
+import { DmImage } from './DmImage';
 import type { Conversation, ConversationState } from './session';
 import { dmStyles } from './styles';
 
-function filesLine(count: number): string {
-  return count === 1 ? 'A file is attached. Open Conch in the browser to see it.' : `${count} files are attached. Open Conch in the browser to see them.`;
+type Change = NonNullable<ConversationState['change']>['kind'];
+
+// Message is one stored message. One's own has a button beside it for editing
+// and removing. TalkBack reads the text as one element and offers the same two
+// as actions of it; the button stays outside it, or TalkBack could not reach it.
+function Message(props: { message: DMMessageV1; author: string; mine: boolean; canWrite: boolean; conversation: Conversation; pictures: ConversationState['pictures']; onActions: (message: DMMessageV1) => void }) {
+  const { message: m, conversation } = props;
+  const when = whenOf(m.created_at, new Date());
+  const removed = m.removed === true;
+  const own = props.mine && !removed;
+  const edited = !removed && m.edited_at !== undefined;
+  const spoken = [`${props.author}, ${when}`, m.body, ...(edited ? ['edited'] : [])].join('. ');
+  const actions: { name: Change; label: string }[] = own ? [...(props.canWrite ? [{ name: 'edit' as const, label: 'Edit' }] : []), { name: 'remove' as const, label: 'Remove' }] : [];
+  return (
+    <View style={dmStyles.message}>
+      <View style={dmStyles.own}>
+        <View
+          style={styles.grow}
+          accessible
+          accessibilityLabel={spoken}
+          accessibilityActions={actions}
+          onAccessibilityAction={(event) => {
+            conversation.begin(event.nativeEvent.actionName as Change, m.id);
+          }}
+        >
+          <View style={dmStyles.head}>
+            <Text style={dmStyles.author}>{props.author}</Text>
+            <Text style={styles.small}>{edited ? `${when} (edited)` : when}</Text>
+          </View>
+          <Text style={[dmStyles.body, removed && dmStyles.removed]}>{m.body}</Text>
+        </View>
+        {own ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={props.canWrite ? 'Edit or remove this message' : 'Remove this message'}
+            onPress={() => {
+              props.onActions(m);
+            }}
+            style={({ pressed }) => [dmStyles.actions, pressed && styles.pressed]}
+          >
+            <Text style={dmStyles.actionsText}>⋮</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {(m.file_ids ?? []).map((file) => (
+        <DmImage key={file} conversation={conversation} file={file} picture={props.pictures.get(file)} />
+      ))}
+    </View>
+  );
 }
 
-function Message(props: { message: DMMessageV1; author: string }) {
-  const m = props.message;
-  const when = whenOf(m.created_at, new Date());
-  const files = m.file_ids?.length ?? 0;
-  const removed = m.removed === true;
-  const body = removed ? 'This message was removed by its author.' : m.body;
-  const edited = !removed && m.edited_at !== undefined;
-  const spoken = [`${props.author}, ${when}`, body, ...(edited ? ['edited'] : []), ...(files > 0 ? [filesLine(files)] : [])].filter((s) => s !== '').join('. ');
+// Actions is what can be done to one's own message: choosing, then the
+// question before a removal. An edit is done in the composer (Editor).
+function Actions(props: { conversation: Conversation; message: DMMessageV1 | null; canWrite: boolean; change: ConversationState['change']; files: number; onClose: () => void }) {
+  const { conversation, message, change, onClose } = props;
+  const removing = change?.kind === 'remove';
+  if (message === null && !removing) return null;
+  const close = (): void => {
+    if (removing) conversation.stop();
+    onClose();
+  };
   return (
-    <View style={dmStyles.message} accessible accessibilityLabel={spoken}>
-      <View style={dmStyles.head}>
-        <Text style={dmStyles.author}>{props.author}</Text>
-        <Text style={styles.small}>{edited ? `${when} (edited)` : when}</Text>
+    <Modal transparent animationType="none" onRequestClose={close}>
+      <View style={dmStyles.veil}>
+        <ScrollView style={dmStyles.dialog} contentContainerStyle={dmStyles.dialogInner} accessibilityViewIsModal>
+          <Text accessibilityRole="header" style={dmStyles.dialogTitle}>
+            {removing ? 'Remove this message?' : 'Your message'}
+          </Text>
+          <Text style={dmStyles.body} numberOfLines={4}>
+            {removing ? change.was : message?.body}
+          </Text>
+          {removing ? (
+            <>
+              <Text style={dmStyles.fileLine}>{`It is removed for both of you${props.files === 0 ? '' : ', with what is attached to it'}. This cannot be undone.`}</Text>
+              {change.problem === null ? null : (
+                <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  {change.problem}
+                </Text>
+              )}
+              <Button label="Remove" kind="danger" disabled={change.busy} busy={change.busy} onPress={() => void conversation.confirm()} />
+              <Button label="Keep" disabled={change.busy} onPress={close} />
+            </>
+          ) : message === null ? null : (
+            <>
+              {props.canWrite ? (
+                <Button
+                  label="Edit"
+                  onPress={() => {
+                    onClose();
+                    conversation.begin('edit', message.id);
+                  }}
+                />
+              ) : null}
+              <Button
+                label="Remove"
+                kind="danger"
+                onPress={() => {
+                  onClose();
+                  conversation.begin('remove', message.id);
+                }}
+              />
+              <Button label="Cancel" onPress={close} />
+            </>
+          )}
+        </ScrollView>
       </View>
-      {body === '' ? null : <Text style={[dmStyles.body, removed && dmStyles.removed]}>{body}</Text>}
-      {files === 0 ? null : <Text style={styles.small}>{filesLine(files)}</Text>}
-    </View>
+    </Modal>
   );
 }
 
@@ -43,6 +131,7 @@ function Unsent(props: { send: Pending; canWrite: boolean; onRetry: () => void; 
       <Text selectable style={dmStyles.body}>
         {send.body}
       </Text>
+      {send.files === undefined ? null : <Text style={dmStyles.fileLine}>{send.files.length === 1 ? 'With 1 picture.' : `With ${send.files.length} pictures.`}</Text>}
       <Text style={failed ? dmStyles.failed : styles.small} accessibilityRole={failed ? 'alert' : 'text'} accessibilityLiveRegion="polite">
         {pendingLine(send)}
       </Text>
@@ -62,37 +151,164 @@ function Unsent(props: { send: Pending; canWrite: boolean; onRetry: () => void; 
   );
 }
 
-function Composer(props: { id: number; name: string; onSend: (text: string) => boolean }) {
-  const [text, setText] = useState(() => dms.draft(props.id));
+// Field is the text field of the composer and of the editor.
+function Field(props: { label: string; placeholder: string; text: string; onText: (text: string) => void; editable?: boolean; takesFocus?: boolean }) {
   const [focused, setFocused] = useState(false);
+  const field = useRef<ComponentRef<typeof TextInput>>(null);
+  // The field takes the focus once the dialog that opened it is gone, not
+  // with autoFocus: focus taken while the dialog's window is still there is
+  // one TalkBack does not follow, and it stays on the message's button.
+  const first = props.takesFocus === true;
+  useEffect(() => {
+    if (!first) return;
+    const timer = setTimeout(() => field.current?.focus(), 600);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [first]);
+  return (
+    <TextInput
+      ref={field}
+      style={[styles.input, dmStyles.composerInput, focused && styles.inputFocused]}
+      accessibilityLabel={props.label}
+      placeholder={props.placeholder}
+      placeholderTextColor={colours.muted}
+      selectionColor={colours.accent}
+      cursorColor={colours.accent}
+      multiline
+      importantForAutofill="no"
+      value={props.text}
+      editable={props.editable ?? true}
+      onChangeText={props.onText}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    />
+  );
+}
+
+// Attached is what goes with the message being written.
+function Attached(props: { id: number; composing: Composing }) {
+  const { attached, problem, location } = props.composing;
+  return (
+    <>
+      {attached.length === 0 ? null : (
+        <ScrollView style={dmStyles.attachments} keyboardShouldPersistTaps="handled">
+          {attached.map((a) => (
+            <View key={a.key} style={dmStyles.attachment}>
+              {a.preview === undefined ? <View style={dmStyles.thumb} /> : <Image source={{ uri: a.preview.uri }} style={dmStyles.thumb} fadeDuration={0} accessible={false} />}
+              <View style={styles.grow} accessible accessibilityLabel={a.file === undefined ? `Uploading ${a.name}` : `Attached ${a.name}`} accessibilityLiveRegion="polite">
+                <Text style={styles.noteText} numberOfLines={2}>
+                  {a.name}
+                </Text>
+                <Text style={styles.small}>{a.file === undefined ? 'Uploading…' : 'Ready to send'}</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Take off ${a.name}`}
+                onPress={() => {
+                  dms.detach(props.id, a.key);
+                }}
+                style={({ pressed }) => [dmStyles.actions, pressed && styles.pressed]}
+              >
+                <Text style={dmStyles.actionsText}>✕</Text>
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      )}
+      {location ? (
+        <Text style={dmStyles.fileLine} accessibilityLiveRegion="polite">
+          {dmWords.location}
+        </Text>
+      ) : null}
+      {problem === null ? null : (
+        <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
+          {problem}
+        </Text>
+      )}
+    </>
+  );
+}
+
+function Composer(props: { id: number; name: string; composing: Composing; onSend: (text: string) => boolean }) {
+  const { id, composing } = props;
+  const [text, setText] = useState(() => dms.draft(id));
   const change = (next: string): void => {
     setText(next);
-    dms.setDraft(props.id, next);
+    dms.setDraft(id, next);
   };
+  const full = composing.attached.length >= maxAttached;
+  const off = full || composing.choosing || uploading(composing);
   return (
-    <View style={dmStyles.composer}>
-      <TextInput
-        style={[styles.input, dmStyles.composerInput, focused && styles.inputFocused]}
-        accessibilityLabel={`Message to ${props.name}`}
-        placeholder="Message"
-        placeholderTextColor={colours.muted}
-        selectionColor={colours.accent}
-        cursorColor={colours.accent}
-        multiline
-        importantForAutofill="no"
-        value={text}
-        onChangeText={change}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-      />
-      <Button
-        label="Send"
-        kind="primary"
-        disabled={text.trim() === ''}
-        onPress={() => {
-          if (props.onSend(text)) change('');
-        }}
-      />
+    <>
+      <Attached id={id} composing={composing} />
+      <View style={dmStyles.composer}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={composing.choosing ? 'Reading the picture' : 'Add a picture'}
+          accessibilityHint={full ? `A message can have ${maxAttached} pictures` : undefined}
+          accessibilityState={{ disabled: off, busy: composing.choosing }}
+          disabled={off}
+          onPress={() => void dms.attach(id)}
+          style={({ pressed }) => [styles.button, dmStyles.add, off && !composing.choosing && styles.disabled, pressed && styles.pressed]}
+        >
+          {composing.choosing ? <ActivityIndicator size="small" color={colours.text} /> : <Text style={styles.buttonText}>＋</Text>}
+        </Pressable>
+        <Field label={`Message to ${props.name}`} placeholder="Message" text={text} onText={change} />
+        <Button
+          label="Send"
+          kind="primary"
+          disabled={!canSend(text, composing)}
+          onPress={() => {
+            if (props.onSend(text)) change('');
+          }}
+        />
+      </View>
+    </>
+  );
+}
+
+// Editor takes the composer's place while one's own message is edited. The
+// draft and its pictures wait behind it.
+function Editor(props: { conversation: Conversation; change: NonNullable<ConversationState['change']> }) {
+  const { conversation, change } = props;
+  return (
+    <View>
+      <Text accessibilityRole="header" style={styles.label}>
+        Editing your message
+      </Text>
+      <View style={dmStyles.composer}>
+        <Field
+          label="Your message"
+          placeholder="Your message"
+          text={change.text}
+          editable={!change.busy}
+          takesFocus
+          onText={(text) => {
+            conversation.type(text);
+          }}
+        />
+      </View>
+      {change.problem === null ? null : (
+        <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
+          {change.problem}
+        </Text>
+      )}
+      <View style={styles.row}>
+        <View style={styles.grow}>
+          <Button
+            label="Cancel"
+            hint="Leaves the message as it is"
+            disabled={change.busy}
+            onPress={() => {
+              conversation.stop();
+            }}
+          />
+        </View>
+        <View style={styles.grow}>
+          <Button label="Save" kind="primary" disabled={!canSave(change)} busy={change.busy} onPress={() => void conversation.confirm()} />
+        </View>
+      </View>
     </View>
   );
 }
@@ -110,6 +326,8 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
   const [atEnd, setAtEnd] = useState(true);
   // The newest message when the end was last in sight.
   const [seen, setSeen] = useState(0);
+  // One's own message whose actions are up.
+  const [chosen, setChosen] = useState<number | null>(null);
   const newest = state.messages.at(-1)?.id ?? 0;
   if (atEnd && seen !== newest) setSeen(newest);
   const toEnd = (): void => {
@@ -142,6 +360,11 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
         style={styles.grow}
         inverted
         data={items}
+        // A message can have ten pictures, each some megabytes when drawn: few
+        // rows beyond the screen, two screens either way.
+        initialNumToRender={4}
+        maxToRenderPerBatch={4}
+        windowSize={5}
         keyExtractor={(item) => item.key}
         keyboardShouldPersistTaps="handled"
         {...(atEnd ? {} : { maintainVisibleContentPosition: { minIndexForVisible: 0 } })}
@@ -150,7 +373,17 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
         }}
         renderItem={({ item }) =>
           'message' in item ? (
-            <Message message={item.message} author={item.message.author_id === dms.me ? 'You' : name} />
+            <Message
+              message={item.message}
+              author={item.message.author_id === dms.me ? 'You' : name}
+              mine={item.message.author_id === dms.me}
+              canWrite={state.canWrite}
+              conversation={conversation}
+              pictures={state.pictures}
+              onActions={(message) => {
+                setChosen(message.id);
+              }}
+            />
           ) : (
             <Unsent
               send={item.send}
@@ -178,6 +411,16 @@ function Messages(props: { conversation: Conversation; state: ConversationState;
             <Text style={[styles.small, dmStyles.empty]}>Loading earlier messages…</Text>
           ) : undefined
         }
+      />
+      <Actions
+        conversation={conversation}
+        message={state.messages.find((m) => m.id === chosen && m.removed !== true) ?? null}
+        canWrite={state.canWrite}
+        change={state.change}
+        files={state.messages.find((m) => m.id === state.change?.message)?.file_ids?.length ?? 0}
+        onClose={() => {
+          setChosen(null);
+        }}
       />
       {!atEnd && newest > seen ? <Button label="New messages below" hint="Goes to the newest message" onPress={toEnd} /> : null}
     </>
@@ -225,8 +468,10 @@ function Shown(props: { conversation: Conversation; onBack: () => void; onCall?:
       <>
         <Note text={inbox.lost ? dmWords.lost : null} kind="warn" />
         <Messages conversation={conversation} state={state} name={name} />
-        {state.closed === null ? (
-          <Composer id={conversation.id} name={name} onSend={(text) => conversation.send(text)} />
+        {state.change?.kind === 'edit' ? (
+          <Editor key={state.change.message} conversation={conversation} change={state.change} />
+        ) : state.closed === null ? (
+          <Composer id={conversation.id} name={name} composing={state.composing} onSend={(text) => conversation.send(text)} />
         ) : (
           <Note text={state.closed === 'blocked' ? dmWords.blocked : dmWords.off} kind="warn" />
         )}
