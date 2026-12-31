@@ -3702,7 +3702,7 @@ for (const trigger of ['a pending send', 'a removed message'] as const) {
 
     if (trigger === 'a pending send') {
       // Hold the send, so its row stays pending.
-      await page.route('**/v2/channels/*/messages', (route) => (route.request().method() === 'POST' ? new Promise<void>(() => undefined) : route.fallback()));
+      await page.route('**/v2/channels/*/messages*', (route) => (route.request().method() === 'POST' ? new Promise<void>(() => undefined) : route.fallback()));
       await page.getByRole('textbox', { name: `Message #${channel}` }).fill('still sending');
       await page.keyboard.press('Enter');
       await expect(log.locator('.message.pending')).toHaveCount(1);

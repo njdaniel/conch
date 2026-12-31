@@ -637,7 +637,7 @@ describe('the panel', () => {
     await within(sessions).findByRole('button', { name: 'Run #40 · completed' });
     expect(server.runListUrls).toHaveLength(1);
     const query = new URLSearchParams(server.runListUrls[0]);
-    expect(Object.fromEntries(query)).toEqual({ channel: 'general', session: '12', order: 'desc', limit: '10' });
+    expect(Object.fromEntries(query)).toEqual({ channel: 'general', channel_id: '7', session: '12', order: 'desc', limit: '10' });
   });
 });
 

@@ -192,7 +192,7 @@ describe("the open channel's nets", () => {
     expect(asked()).toBe(2);
     rerender({ channelId: 8 });
     await pass(60_000);
-    expect(vi.mocked(api.listNets).mock.calls).toEqual([['general'], ['general'], ['ops']]);
+    expect(vi.mocked(api.listNets).mock.calls).toEqual([[{ name: 'general', id: 7 }], [{ name: 'general', id: 7 }], [{ name: 'ops', id: 8 }]]);
   });
 
   it('asks no more once the page has gone', async () => {
@@ -219,7 +219,7 @@ describe("the open channel's nets", () => {
     expect(result.current.netsFor).toBeNull();
     expect(result.current.nets.size).toBe(0);
     await pass(60_000);
-    expect(vi.mocked(api.listNets).mock.calls).toEqual([['general'], ['ops'], ['ops']]);
+    expect(vi.mocked(api.listNets).mock.calls).toEqual([[{ name: 'general', id: 7 }], [{ name: 'ops', id: 8 }], [{ name: 'ops', id: 8 }]]);
     expect(result.current.nets.get(5)).toBe('ops net');
   });
 

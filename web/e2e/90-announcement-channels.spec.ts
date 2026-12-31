@@ -38,7 +38,7 @@ test('a live announcement switch preserves reading and reactions, and only manag
   const sending = new Promise<void>((resolve) => { entered = resolve; });
   const switched = new Promise<void>((resolve) => { release = resolve; });
   const path = `/v2/channels/${channel}/messages`;
-  await member.route(`**${path}`, async (route) => {
+  await member.route(`**${path}*`, async (route) => {
     if (route.request().method() === 'POST') {
       entered();
       await switched;

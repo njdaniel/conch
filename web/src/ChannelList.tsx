@@ -331,7 +331,7 @@ function VoicePeople({
       ) : null}
       {kick === null ? null : (
         <li ref={confirmation} className="voice-person-confirm">
-          <ModerationConfirm key={kick.id} op="kickVoice" channel={kick.channel} id={kick.id} name={kick.name} onClose={() => {
+          <ModerationConfirm key={kick.id} op="kickVoice" channel={kick.channel} channelId={channel.id} id={kick.id} name={kick.name} onClose={() => {
             const row = document.getElementById(occupantId(channel.id, kick.id));
             setKick(null);
             if (row === null) onFocusChannel();
@@ -571,7 +571,7 @@ function ChannelRow({
     setAskingLeave(false);
     setLeaveBusy(true);
     setLeaveRefusal(null);
-    void api.leaveChannel(channel.name).then((result) => {
+    void api.leaveChannel({ name: channel.name, id: channel.id }).then((result) => {
       leaveSending.current = false;
       if (result.ok) {
         onLeft(channel.name);

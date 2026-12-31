@@ -1,5 +1,6 @@
 import { Children, createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode, type RefCallback, type RefObject } from 'react';
 import * as api from './api';
+import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { EmojiPicker } from './EmojiPicker';
 import { emojiNow } from './emoji/emoji';
 import { canDo } from './admin/permissions';
@@ -12,6 +13,7 @@ import type { Person } from './useLiveChannel';
 
 interface Intent { readonly emoji: string; readonly set: boolean; readonly revision: number }
 interface Controls {
+  readonly channelId: number;
   readonly version: (id: number) => number;
   readonly counts: (id: number) => readonly ReactionCountV1[];
   readonly pending: ReadonlyMap<number, Intent>;
@@ -35,6 +37,7 @@ function reactionFailure(result: { readonly code?: string; readonly retryAfter?:
     case 'forbidden': return 'You do not have permission to react here.';
     case 'message_not_found':
     case api.channelNotFound: return 'This message is no longer available.';
+    case channelMismatch: return `${channelMovedLine} Your reaction was not saved. Try again.`;
     default: return 'Reaction could not be saved. Try again.';
   }
 }
@@ -124,7 +127,7 @@ export function ReactionScope({ channel, channelId, ids, children, onUnauthorize
         const batch = missing.slice(i, i + MAX_REACTION_BATCH_MESSAGES);
         const before = now.current;
         const framesBefore = new Map(buffered.current);
-        const result = await api.readReactions(channel, batch);
+        const result = await api.readReactions(channelRef(channel, channelId), batch);
         if (!active || started !== generation.current) return;
         for (const id of batch) confirming.current.delete(id);
         if (!result.ok) {
@@ -164,7 +167,7 @@ export function ReactionScope({ channel, channelId, ids, children, onUnauthorize
     setPending(new Map(locks.current));
     error(id);
     const started = generation.current;
-    void api.writeReaction(channel, id, emoji, set).then((result) => {
+    void api.writeReaction(channelRef(channel, channelId), id, emoji, set).then((result) => {
       if (!alive.current || started !== generation.current || !idsNow.current.includes(id)) return;
       locks.current.delete(id);
       setPending(new Map(locks.current));
@@ -202,6 +205,7 @@ export function ReactionScope({ channel, channelId, ids, children, onUnauthorize
     else { hydrated.current.delete(id); setEpoch((old) => old + 1); }
   }
   const controls: Controls = {
+    channelId,
     version: (id) => state.revisions.get(id) ?? 0,
     counts: (id) => {
       const counts = state.summaries.get(id)?.reactions ?? none;
@@ -393,14 +397,14 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
       ))}
       {problem === undefined ? null : <span role="status" className="reaction-error">{problem} <button type="button" tabIndex={logNavigation ? -1 : 0} data-reaction-control="" disabled={busy || cooling} onClick={() => { controls.retry(id); }}>Retry reaction</button></span>}
       {showPicker ? <EmojiPicker onClose={picker.close} onPick={(emoji) => { picker.close(); controls.change(id, emoji.key, true); }} /> : null}
-      {shownList === null ? null : <ReactorPage key={`${channel}/${shownList}`} channel={channel} id={id} emoji={shownList} name={names.get(shownList) ?? 'emoji'} people={people} version={controls.version(id)} onClose={closeList} onUnauthorized={onUnauthorized} />}
+      {shownList === null ? null : <ReactorPage key={`${channel}/${shownList}`} channel={channel} channelId={controls.channelId} id={id} emoji={shownList} name={names.get(shownList) ?? 'emoji'} people={people} version={controls.version(id)} onClose={closeList} onUnauthorized={onUnauthorized} />}
     </div> : null}
     {busy ? <span className="vh">Saving reaction…</span> : !ready && problem === undefined ? <span className="vh">Loading reactions…</span> : null}
   </div>;
 }
 
-function ReactorPage({ channel, id, emoji, name, people, version, onClose, onUnauthorized }: {
-  readonly channel: string; readonly id: number; readonly emoji: string; readonly name: string;
+function ReactorPage({ channel, channelId, id, emoji, name, people, version, onClose, onUnauthorized }: {
+  readonly channel: string; readonly channelId: number; readonly id: number; readonly emoji: string; readonly name: string;
   readonly people: ReadonlyMap<number, Person>; readonly version: number; readonly onClose: () => void; readonly onUnauthorized?: () => void;
 }) {
   const controls = useContext(Context);
@@ -410,7 +414,7 @@ function ReactorPage({ channel, id, emoji, name, people, version, onClose, onUna
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void Promise.all([api.whoAmI(), api.listMembers(channel)]).then(([who, members]) => {
+    void Promise.all([api.whoAmI(), api.listMembers(channelRef(channel, channelId))]).then(([who, members]) => {
       if (!live) return;
       if (!who.ok || !members.ok) {
         if ((!who.ok && who.failure === 'unauthorized') || (!members.ok && members.failure === 'unauthorized')) { onClose(); onUnauthorized?.(); }
@@ -419,13 +423,13 @@ function ReactorPage({ channel, id, emoji, name, people, version, onClose, onUna
       setMayModerate(who.value.kind === 'human' && members.value.some((member) => member.principal_id === who.value.id && (member.manages === true || canDo(who.value, 'manage_channels'))));
     });
     return () => { live = false; };
-  }, [channel, onClose, onUnauthorized]);
+  }, [channel, channelId, onClose, onUnauthorized]);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   function moderate() {
     if (confirm === null || saving) return;
     setSaving(true); setProblem(null);
-    void api.moderateReaction(channel, id, confirm.principal, confirm.all ? undefined : emoji).then((result) => {
+    void api.moderateReaction(channelRef(channel, channelId), id, confirm.principal, confirm.all ? undefined : emoji).then((result) => {
       if (!mounted.current) return;
       setSaving(false);
       if (result.ok) { controls?.accept(result.value, version); setConfirm(null); setAttempt((old) => old + 1); }
@@ -444,7 +448,7 @@ function ReactorPage({ channel, id, emoji, name, people, version, onClose, onUna
   useEffect(() => {
     let live = true;
     setLoading(true); setFailed(false); setPage([]); setNext(0);
-    void api.listReactors(channel, id, emoji, after, DEFAULT_REACTOR_LIMIT).then((result) => {
+    void api.listReactors(channelRef(channel, channelId), id, emoji, after, DEFAULT_REACTOR_LIMIT).then((result) => {
       if (!live) return;
       setLoading(false);
       if (!result.ok) {
@@ -453,7 +457,7 @@ function ReactorPage({ channel, id, emoji, name, people, version, onClose, onUna
       } else { setPage(result.value.reactors); setNext(result.value.next_after ?? 0); }
     });
     return () => { live = false; };
-  }, [channel, id, emoji, after, attempt, version, onUnauthorized, onClose]);
+  }, [channel, channelId, id, emoji, after, attempt, version, onUnauthorized, onClose]);
   return <div className="reactor-page" role="dialog" aria-label={`Who reacted with ${name}`} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
     <strong>{emoji} {name}</strong> <button ref={close} type="button" onClick={onClose}>Close reactors</button>
     {loading ? <p role="status">Loading reactors…</p> : null}

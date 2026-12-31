@@ -161,6 +161,9 @@ func (s *Server) handleListNets(w http.ResponseWriter, r *http.Request) {
 	if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var nets []store.Net
 	var err error
 	if seeAll {

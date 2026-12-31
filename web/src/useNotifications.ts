@@ -553,7 +553,7 @@ export function useNotifications({
       requests.current.set(channel.id, request);
       caughtUp.current.delete(channel.id);
       try {
-        const result = await api.loadMessagesAscending(channel.name, after);
+        const result = await api.loadMessagesAscending({ name: channel.name, id: channel.id }, after);
         // A first read must be whole: it is the baseline nothing earlier than
         // it is announced against. A later one that hit the page cap is still
         // a contiguous run from the cursor: deliver it and move the cursor to
