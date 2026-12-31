@@ -9,7 +9,7 @@ import type { Locator } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { history, post } from './api';
 import { channelButton, expect, expectStateReadable, messages, phoneSizes, say, signIn, statusLine, test } from './fixtures';
-import { call, ok, principalId, repoRoot, safePath, type World } from './world';
+import { call, ok, repoRoot, safePath, type World } from './world';
 
 async function healthy(world: World): Promise<boolean> {
   try {
@@ -228,16 +228,25 @@ test('P1030 at 320×640 an outage shows Reconnecting whole and the stale banner,
 // Issue #3810: the server restarts and the person opens another channel
 // meanwhile. Nothing is clicked after that: the channel loads by itself, and
 // the page is live again.
-test('P3810 a channel opened while the server is away loads by itself once it is back', async ({ meet, world }) => {
-  const { page } = await meet();
+test('P3810 a channel opened while the server is away loads by itself once it is back', async ({ meet, secrets, world }) => {
+  // A person and channels of its own: what stays unread here is nobody else's.
   const other = `p3810-${String(Date.now())}`;
-  await done(world, world.tokens.operator, 'POST', '/v0/channels', { name: other });
-  await done(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(other)}/members/${String(await principalId(world, world.tokens.browser))}`);
-  await done(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(other)}/members/${String(await principalId(world, world.tokens.nick))}`);
-  await post(world, world.tokens.nick, other, 'p3810 before the restart');
+  const op = world.tokens.operator;
+  const person: CreatePrincipalRequest = { kind: 'human', name: other };
+  const id = (await ok(world, op, 'POST', '/v0/principals', createPrincipalResponse, person)).principal.id;
+  const label: CreateCredentialRequestV1 = { label: other };
+  const { token } = await ok(world, op, 'POST', `/v1/principals/${String(id)}/credentials`, createCredentialResponseV1, label);
+  secrets.push(token);
+  for (const name of [`${other}-home`, other]) {
+    await done(world, op, 'POST', '/v0/channels', { name });
+    await done(world, op, 'PUT', `/v1/channels/${encodeURIComponent(name)}/members/${String(id)}`);
+  }
+  await post(world, token, other, 'p3810 before the restart');
+  const { page } = await meet();
   // Signed in after the channel was made: how a page learns of a new one is
   // not what this is about.
-  await signIn(page, world, world.tokens.browser, 'browser-test');
+  await signIn(page, world, token, other);
+  await channelButton(page, `${other}-home`).click();
   await expect(channelButton(page, other)).toBeVisible();
 
   process.kill(restarted ?? world.serverPid(), 'SIGTERM');
@@ -251,7 +260,7 @@ test('P3810 a channel opened while the server is away loads by itself once it is
   await expect(messages(page).getByText('p3810 before the restart')).toBeVisible({ timeout: 40_000 });
   await expect(page.getByText('Cannot load the messages')).toHaveCount(0);
   await expect(statusLine(page)).toContainText('Connected');
-  await post(world, world.tokens.nick, other, 'p3810 after the restart');
+  await post(world, token, other, 'p3810 after the restart');
   await expect(messages(page).getByText('p3810 after the restart')).toBeVisible();
   await say(page, other, 'p3810 an answer');
   await expect(messages(page).getByText('p3810 an answer')).toHaveCount(1);
