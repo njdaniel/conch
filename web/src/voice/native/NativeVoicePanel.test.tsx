@@ -7,7 +7,6 @@ import * as api from '../../api';
 import { ChannelList } from '../../ChannelList';
 import { RosterInList, VoicePhase, VoiceStrip } from '../../phone';
 import { setSoundAudience, sounds } from '../../sounds';
-import * as desktopAccess from '../../platform/desktop/access';
 import type { NativeVoiceHelper, NativeVoiceView, VoiceKeyDevicesResult, VoiceTalkBindingResult } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError, NativeVoiceOutcome } from '../../platform/types';
 import type { ChannelV0 } from '../../schema/channel';
@@ -1110,14 +1109,15 @@ describe('NativeVoicePanel', () => {
     });
 
     it('is disabled before a press when main reports capture-unsupported, with its reason and no quality choices, but watching stays on', async () => {
-      const integrations = vi.fn(() => Promise.resolve({ rows: [{ id: 'capture', state: 'unavailable', why: 'capture-unsupported' }] as const }));
-      vi.spyOn(desktopAccess, 'settingsBridge').mockReturnValue({ integrations });
+      const captureUnsupported = vi.fn(() => Promise.resolve(true));
       const c = companionOf();
-      withCompanion(new Fake(running()), c.companion);
+      const f = new Fake(running());
+      Object.assign(f.nv, { captureUnsupported });
+      withCompanion(f, c.companion);
       await frame(sharingPresence());
       const share = screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' });
       await waitFor(() => { expect(share.disabled).toBe(true); });
-      expect(integrations).toHaveBeenCalledOnce();
+      expect(captureUnsupported).toHaveBeenCalledOnce();
       expect(screen.getByText(shareUnavailableWords['capture-unsupported'])).toBeTruthy();
       expect(share.getAttribute('aria-describedby')).toBe('native-share-why');
       expect(screen.queryByLabelText('Resolution')).toBeNull();
@@ -1129,12 +1129,13 @@ describe('NativeVoicePanel', () => {
     });
 
     it('keeps Share as it was when main reports no-portal on Linux', async () => {
-      const integrations = vi.fn(() => Promise.resolve({ rows: [{ id: 'capture', state: 'unavailable', why: 'no-portal' }] as const }));
-      vi.spyOn(desktopAccess, 'settingsBridge').mockReturnValue({ integrations });
+      const captureUnsupported = vi.fn(() => Promise.resolve(false));
       const c = companionOf();
-      withCompanion(new Fake(running()), c.companion);
+      const f = new Fake(running());
+      Object.assign(f.nv, { captureUnsupported });
+      withCompanion(f, c.companion);
       await frame(presence([1, '2026-01-01T00:00:00Z']));
-      await waitFor(() => { expect(integrations).toHaveBeenCalledOnce(); });
+      await waitFor(() => { expect(captureUnsupported).toHaveBeenCalledOnce(); });
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(false);
       expect(screen.getByLabelText('Resolution')).toBeTruthy();
       expect(screen.getByLabelText('Frame rate')).toBeTruthy();

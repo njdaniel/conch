@@ -20,7 +20,6 @@ import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
 import { RosterInList, useReportVoicePhase, VoiceStrip } from '../../phone';
 import { useSidebarRoom, type SidebarRoom } from '../../ChannelList';
-import { settingsBridge } from '../../platform/desktop/access';
 import type { NativeVoiceView } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError } from '../../platform/types';
 import type { ChannelV0 } from '../../schema/channel';
@@ -155,21 +154,17 @@ export function NativeVoicePanel({
   // The share's sound (issue #1854): main's view of it and the two moments the
   // page owes it; undefined unless main's switch is on.
   const sound = useShareSound(source, companion, view);
-  // Main's held integration state says before a press whether capture exists
-  // (#3807). Only capture-unsupported locks Share off here: Linux's portal
-  // reasons keep their existing grant-and-retry behavior.
+  // Main knows before a press whether this computer can capture at all
+  // (#3807). Only that locks Share off here: Linux's portal reasons keep their
+  // existing grant-and-retry behavior.
   const [captureUnsupported, setCaptureUnsupported] = useState(false);
   useEffect(() => {
     let current = true;
-    const integrations = settingsBridge()?.integrations;
-    if (integrations === undefined) return;
-    void integrations().then(({ rows }) => {
-      if (current) setCaptureUnsupported(rows.some((row) => row.id === 'capture' && row.state === 'unavailable' && row.why === 'capture-unsupported'));
-    }, () => undefined);
+    void source.captureUnsupported?.().then((is) => { if (current) setCaptureUnsupported(is); });
     return () => {
       current = false;
     };
-  }, []);
+  }, [source]);
   const session = hasSession(view);
   const phase = dockPhase(view, session);
   useReportVoicePhase(phase);
