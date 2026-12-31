@@ -554,6 +554,7 @@ export function createBridge(
     voiceSetDevices: call('voiceSetDevices'),
     voiceSetTalkMode: call('voiceSetTalkMode'),
     voiceSetVolumes: call('voiceSetVolumes'),
+    voiceCallQuality: call('voiceCallQuality'),
     voiceDevices: call('voiceDevices'),
     voiceSaveDevice: call('voiceSaveDevice'),
     voiceKeyDevices: call('voiceKeyDevices'),

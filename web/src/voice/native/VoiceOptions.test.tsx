@@ -7,7 +7,7 @@ import type { NativeVoiceDevicesResult, NativeVoiceHelper, NativeVoiceView, Voic
 import { DesktopOS } from '../../platform/os';
 import type { NativeVoice } from '../../platform/types';
 import type { VoiceControlPTT, VoiceControlPTTProblem, VoiceDevice } from '../../schema/generated';
-import { VoiceDiagnostics } from '../VoiceDiagnostics';
+import { helperWithoutQuality, VoiceDiagnostics } from '../VoiceDiagnostics';
 import { pttProblemWords, pttWords, talkKeyNotSetUp } from './words';
 import { micMissing, nextTime, noPipeWire, openMeans, speakersMissing, VoiceOptions } from './VoiceOptions';
 
@@ -274,7 +274,7 @@ describe('VoiceOptions moved sections', () => {
     expect(onKeySetup).toHaveBeenCalledWith('talk');
 
     fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
-    expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Call quality' })).getByText(helperWithoutQuality)).toBeTruthy();
     expect(screen.getByRole('region', { name: 'About talking' })).toBeTruthy();
     const mode = screen.getByRole('group', { name: 'Talk mode' });
     const talk = screen.getByRole('region', { name: 'Talk key' });

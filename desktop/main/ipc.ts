@@ -130,7 +130,7 @@ export type UpgradeApi = Pick<UpdateNotice, 'view' | 'open' | 'openServer' | 'di
 const NO_UPGRADE: UpgradeApi = { view: () => ({ status: 'off' }), open: () => Promise.resolve(), openServer: () => Promise.resolve(), dismiss: () => undefined };
 export type InvitesApi = Pick<Invites, 'check' | 'accept' | 'cancel' | 'take' | 'arrived'>;
 
-export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'rejoin' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'setVolumes' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
+export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'rejoin' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'setVolumes' | 'callQuality' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
 export type NotificationsApi = Pick<Notifications, 'show' | 'close' | 'supported'>;
 
 export type SettingsApi = Pick<SettingsService, 'view' | 'set'>;
@@ -1014,6 +1014,10 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     parse: parseVolumes,
     run: ({ voice }, [volumes]) => { voice.setVolumes(volumes as ReadonlyMap<number, number>); },
   },
+  // Each other person's call quality, for the open Voice diagnostics (issue
+  // #2826): one question to the helper and its answer. The page asks every two
+  // seconds while they are open; the rest is for opening them again.
+  voiceCallQuality: { limit: 120, maxBytes: 0, parse: none, run: ({ voice }) => voice.callQuality() },
   // The helper's one-shot runs (issue #1378). The list is read-only; a save
   // writes the person's voice.toml and requires a gesture except for choosing
   // push-to-talk. Each is one process at a time, so the rates are low.

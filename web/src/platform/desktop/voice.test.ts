@@ -53,6 +53,20 @@ describe('createNativeVoice', () => {
     expect(await createNativeVoice(() => undefined).setVolumes?.(volumes)).toBe(false);
   });
 
+  // Issue #2826: an older app has no such call, and its helper no numbers.
+  it('asks main for the call quality once a call, and says when there is none', async () => {
+    const answer = { ok: true, people: [{ principal: 7, lossPercent: 1 }] } as const;
+    const voiceCallQuality = vi.fn(() => Promise.resolve(answer));
+    const nv = createNativeVoice(() => ({ ...fake().b, voiceCallQuality }));
+    expect(voiceCallQuality).not.toHaveBeenCalled();
+    expect(await nv.callQuality?.()).toBe(answer);
+    expect(voiceCallQuality).toHaveBeenCalledTimes(1);
+    voiceCallQuality.mockRejectedValueOnce(new Error('refused'));
+    expect(await nv.callQuality?.()).toEqual({ ok: false, error: 'lost' });
+    expect(await createNativeVoice(() => fake().b).callQuality?.()).toEqual({ ok: false, error: 'unsupported' });
+    expect(await createNativeVoice(() => undefined).callQuality?.()).toEqual({ ok: false, error: 'unsupported' });
+  });
+
   it('starts idle, follows onVoiceState, and keeps the snapshot stable', async () => {
     const f = fake();
     const nv = createNativeVoice(() => f.b);

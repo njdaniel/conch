@@ -44,7 +44,7 @@ import type {
 import { windowsKey } from '../../../web/src/platform/desktop/windows-keys.ts';
 import { devicePath, KEY_DEVICE_DISCLOSURE, listKeyDevices, type KeyDeviceDeps } from './keydevices.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits, type OneShot } from './oneshot.ts';
-import type { CommandResult, HelperView, StartRequest, VoiceState } from './supervisor.ts';
+import type { CallQualityResult, CommandResult, HelperView, StartRequest, VoiceState } from './supervisor.ts';
 import type { ShareTarget } from './protocol.ts';
 
 // The longest a push-to-talk transmission may last without a release
@@ -101,6 +101,8 @@ export interface VoiceSupervisor {
   // How loud each person is played, in percent, for this helper and every
   // later one (issue #3576).
   setVolumes?(volumes: ReadonlyMap<number, number>): void;
+  // Each other person's call quality, asked once (issue #2826).
+  callQuality?(): Promise<CallQualityResult>;
 }
 
 // What the voice view takes from main's share sound (issue #1854;
@@ -715,6 +717,16 @@ export class VoiceService {
   setVolumes(volumes: ReadonlyMap<number, number>): void {
     this.volumesSet = volumes.size > 0;
     this.deps.supervisor.setVolumes?.(volumes);
+  }
+
+  // callQuality is each other person's call quality now (issue #2826), for the
+  // open Voice diagnostics: the page asks every two seconds while they are
+  // open, and nothing here asks by itself. An answer that a leave, a switch or
+  // a new session overtook is nobody's.
+  async callQuality(): Promise<CallQualityResult> {
+    const epoch = this.epoch;
+    const answer = await (this.deps.supervisor.callQuality?.() ?? Promise.resolve({ ok: false as const, error: 'unsupported' as const }));
+    return epoch === this.epoch ? answer : { ok: false, error: 'not-running' };
   }
 
   // teardown is the media hook of a switch, sign-out or quit: leave and

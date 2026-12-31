@@ -738,6 +738,20 @@ export interface VoicePersonVolume {
   readonly percent: number;
 }
 
+// How another person's voice arrives here, as the helper measured it (issue
+// #2826), in the units the diagnostics show. A number it does not have is absent.
+export interface VoicePersonQuality {
+  readonly principal: number;
+  readonly lossPercent?: number;
+  readonly jitterMs?: number;
+  readonly rttMs?: number;
+}
+
+// 'unsupported': the helper is an older one, which has no such numbers.
+export type VoiceCallQualityResult =
+  | { readonly ok: true; readonly people: readonly VoicePersonQuality[] }
+  | Extract<VoiceCommandResult, { readonly ok: false }>;
+
 export interface DesktopVoiceBridge {
   privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;
   voiceState(): Promise<NativeVoiceView>;
@@ -753,6 +767,10 @@ export interface DesktopVoiceBridge {
   // is played as sent. Main holds it for the running helper and for the next
   // start, retry or rejoin, and answers once it has it. Not in an older app.
   voiceSetVolumes?(volumes: readonly VoicePersonVolume[]): Promise<void>;
+  // Every other person's call quality now. Main asks the helper only when this
+  // is called, so the page calls it only while it shows them. Not in an older
+  // app.
+  voiceCallQuality?(): Promise<VoiceCallQualityResult>;
   voiceDevices(): Promise<NativeVoiceDevicesResult>;
   // A fixed diagnostic from the renderer's voice or share code.
   reportVoiceDiagnostic(diagnostic: VoiceDiagnostic): Promise<void>;

@@ -62,8 +62,18 @@ export interface Scenario {
   // Answer whatever the owner writes, in place of a transcript (issue #3576):
   // the hello fixture, then an ack for each command in the version the owner
   // starts in, and the state fixture just before the start's.
-  // refuse names a kind that is refused; ackDelayMs is how late each ack is.
-  readonly session?: { readonly hello: string; readonly state: string; readonly refuse?: string; readonly ackDelayMs?: number };
+  // refuse names a kind that is refused, with refuseWith or invalid;
+  // ackDelayMs is how late each ack is. quality is what each get_call_quality
+  // is answered with before its ack (issue #2826): call_quality fixtures, or
+  // lines made from one.
+  readonly session?: {
+    readonly hello: string;
+    readonly state: string;
+    readonly refuse?: string;
+    readonly refuseWith?: string;
+    readonly ackDelayMs?: number;
+    readonly quality?: readonly Record<string, unknown>[];
+  };
   // Let the packaged talk-key smoke exercise the app's one-shot save.
   readonly saveTalkBinding?: boolean;
 }
@@ -221,7 +231,7 @@ async function main(): Promise<void> {
   };
 
   if (scenario.session !== undefined) {
-    const { hello, state, refuse, ackDelayMs = 0 } = scenario.session;
+    const { hello, state, refuse, refuseWith = 'invalid', ackDelayMs = 0, quality = [] } = scenario.session;
     let seq = 1;
     write({ ...(JSON.parse(readFileSync(hello, 'utf8')) as Record<string, unknown>), seq });
     for (let line = await nextLine(); line !== null; line = await nextLine()) {
@@ -229,7 +239,8 @@ async function main(): Promise<void> {
       if (ackDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, ackDelayMs));
       report({ t: 'answer', id });
       if (kind === 'start') write({ ...(JSON.parse(readFileSync(state, 'utf8')) as Record<string, unknown>), schema, seq: ++seq });
-      write(kind === refuse ? { schema, kind: 'ack', seq: ++seq, id, ok: false, error: 'invalid' } : { schema, kind: 'ack', seq: ++seq, id, ok: true });
+      if (kind === 'get_call_quality' && kind !== refuse) for (const person of quality) write({ ...person, schema, seq: ++seq });
+      write(kind === refuse ? { schema, kind: 'ack', seq: ++seq, id, ok: false, error: refuseWith } : { schema, kind: 'ack', seq: ++seq, id, ok: true });
     }
     process.exit(0);
   }
