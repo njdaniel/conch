@@ -54,8 +54,7 @@ function list(items: readonly string[]): string {
 // memberLine is the read-only line a member sees under "Your role",
 // drawn from whoami.permissions: "You can create channels and make member
 // links. Voice is on." Null where whoami carries no permissions (an older
-// server), so the page says nothing it was not told. create_temporary_rooms
-// is left out: there are no temporary rooms to start yet (issue #3414).
+// server), so the page says nothing it was not told.
 export function memberLine(who: WhoAmIResponseV1): string | null {
   const held = who.permissions;
   if (held === undefined) return null;
@@ -68,6 +67,7 @@ export function memberLine(who: WhoAmIResponseV1): string | null {
   if (has('see_member_directory')) things.push('see everyone on the server');
   if (has('share_screen')) things.push('share your screen');
   if (has('use_camera')) things.push('turn on your camera');
+  if (has('create_temporary_rooms')) things.push(doing.create_temporary_rooms);
   // Anything this page has no word for is named, not hidden.
   for (const p of held) if (!doingByName.has(p)) things.push(p);
   const can = things.length === 0 ? 'You can read and write in the channels you are in.' : `You can ${list(things)}.`;

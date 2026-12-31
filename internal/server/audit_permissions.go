@@ -160,8 +160,11 @@ var permissionAuditCategories = map[schema.PermissionAuditCategory]permissionAud
 		schema.AuditActionChannelJoinedByOperatorStanding,
 		schema.AuditActionChannelManagesGrantedByOperatorStanding,
 	}},
-	// Temporary rooms (B3): the settings, and each room's life. A lobby mark
-	// is a channel setting, in channel_settings_changed.
+	// Temporary rooms (B3): the settings, and each room's life. A new
+	// temporary_room_ action belongs here: TestPermissionAuditCategoryTable
+	// refuses one that is not, and the browser's words for each are in
+	// web/src/admin/auditWords.ts. A lobby mark is a channel setting, in
+	// channel_settings_changed.
 	schema.PermissionAuditTemporaryRooms: {actions: []string{
 		schema.AuditActionTemporaryRoomSettingsChanged,
 		schema.AuditActionTemporaryRoomCreated,
@@ -323,10 +326,16 @@ func (s *Server) handlePermissionAudit(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	roomsOpen, err := s.temporaryRoomsOpen(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "audit: count temporary rooms failed", "error", err)
+		writeInternalError(w)
+		return
+	}
 	page := schema.PermissionAuditPageV1{
 		Category: category,
 		Events:   make([]schema.AuditEventV1, 0, min(len(rows), limit)),
-		Activity: &schema.PermissionAuditActivityV1{MemberChannelsCreated7d: created},
+		Activity: &schema.PermissionAuditActivityV1{MemberChannelsCreated7d: created, TemporaryRoomsOpen: &roomsOpen},
 	}
 	if len(rows) > limit {
 		rows = rows[:limit]

@@ -12,6 +12,7 @@ func TestPermissionAuditGoldenFixtures(t *testing.T) {
 		"permission-audit-page-v1.json",
 		"permission-audit-page-v1-empty.json",
 		"permission-audit-page-v1-no-activity.json",
+		"permission-audit-page-v1-rooms-open.json",
 	} {
 		t.Run(file, func(t *testing.T) {
 			assertGoldenFixture(t, file, func() any { return new(PermissionAuditPageV1) })
@@ -75,6 +76,8 @@ func TestPermissionAuditPageValidate(t *testing.T) {
 		{"oldest first", func(p *PermissionAuditPageV1) { p.Events = []AuditEventV1{ev(5), ev(9)} }, "newest first"},
 		{"an id twice", func(p *PermissionAuditPageV1) { p.Events = []AuditEventV1{ev(5), ev(5)}; p.NextBefore = 0 }, "newest first"},
 		{"an invalid event", func(p *PermissionAuditPageV1) { p.Events[1].Action = "" }, "event 1"},
+		{"rooms open", func(p *PermissionAuditPageV1) { p.Activity.TemporaryRoomsOpen = new(int64(0)) }, ""},
+		{"fewer than no rooms open", func(p *PermissionAuditPageV1) { p.Activity.TemporaryRoomsOpen = new(int64(-1)) }, "temporary_rooms_open"},
 		{"negative count", func(p *PermissionAuditPageV1) { p.Activity.MemberChannelsCreated7d = -1 }, "member_channels_created_7d"},
 	}
 	for _, tt := range tests {

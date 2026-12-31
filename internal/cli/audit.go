@@ -189,6 +189,11 @@ func adminAuditPermissions(ctx context.Context, r *adminRun) error {
 		if err := r.say("members created %d channel(s) in the last 7 days\n", a.MemberChannelsCreated7d); err != nil {
 			return err
 		}
+		if n := a.TemporaryRoomsOpen; n != nil && *n > 0 {
+			if err := r.say("%s\n", temporaryRoomsOpenLine(*n)); err != nil {
+				return err
+			}
+		}
 	}
 	if page.NextBefore > 0 {
 		return r.say("more: run again with --before %d\n", page.NextBefore)

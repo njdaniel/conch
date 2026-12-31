@@ -25,7 +25,8 @@ import (
 // off there is no operator, and it is refused.
 func (s *Server) handleGetTemporaryRoomSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if _, ok := callerFrom(ctx); !ok {
+	caller, ok := callerFrom(ctx)
+	if !ok {
 		writeUnauthenticated(w)
 		return
 	}
@@ -35,7 +36,37 @@ func (s *Server) handleGetTemporaryRoomSettings(w http.ResponseWriter, r *http.R
 		writeInternalError(w)
 		return
 	}
+	s.answerTemporaryRoomSettings(ctx, w, caller, out)
+}
+
+// answerTemporaryRoomSettings writes settings with what they do on this
+// server (issue #3258): available, since this version makes rooms, and, to a
+// holder of change_server_settings, who may switch the feature off, how many
+// rooms that would close. Any other operator is not told the number. Without
+// LiveKit the answer is the same: no room is started there, but one left from
+// before is still counted and closed by the switch. A number that cannot be
+// read is left out: the settings, or the write just made, are still the answer.
+func (s *Server) answerTemporaryRoomSettings(ctx context.Context, w http.ResponseWriter, caller store.Principal, out schema.TemporaryRoomSettingsV1) {
+	out.Available = true
+	holds, err := s.can(ctx, caller, schema.PermChangeServerSettings)
+	var open int64
+	if err == nil && holds {
+		open, err = s.temporaryRoomsOpen(ctx)
+	}
+	switch {
+	case err != nil:
+		slog.ErrorContext(ctx, "temporary rooms: count the open rooms failed", "error", err)
+	case holds:
+		out.RoomsOpen = &open
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// temporaryRoomsOpen is how many temporary rooms are open now: the rooms that
+// switching the feature off would close. The callers decide who is told.
+func (s *Server) temporaryRoomsOpen(ctx context.Context) (int64, error) {
+	ids, err := s.store.LiveTemporaryRooms(ctx)
+	return int64(len(ids)), err
 }
 
 // handlePutTemporaryRoomSettings serves PUT /v1/temporary-rooms/settings: a
@@ -75,7 +106,7 @@ func (s *Server) handlePutTemporaryRoomSettings(w http.ResponseWriter, r *http.R
 				s.voice.waitRunningClaims()
 			}
 		}
-		writeJSON(w, http.StatusOK, out.Settings)
+		s.answerTemporaryRoomSettings(ctx, w, caller, out.Settings)
 	}
 }
 

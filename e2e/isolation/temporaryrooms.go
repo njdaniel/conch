@@ -290,12 +290,35 @@ func (w *world) ownershipRows(rw *roomsWorld) error {
 	if err := w.loftIs(rw, "with its first owner back", pia.id); err != nil {
 		return err
 	}
-	status, body, err := wren.api.do(http.MethodPut, "/v1/temporary-rooms/"+itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(9))})
+	// The standing went with the room: pia mutes and wren does not, and like
+	// any owner she adds no agent (issues #3607 and #3662).
+	bot, err := w.newAgent(w.bName("loft-bot"), w.b)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusForbidden {
-		return fmt.Errorf("a former owner changes the room = %d %s, want 403", status, body)
+	if err := w.op.call(http.MethodPut, "/v1/channels/"+url.PathEscape(rw.hall)+"/members/"+itoa(bot.id), schema.PutChannelMemberRequestV1{CanDecide: ptr(false)}, nil); err != nil {
+		return err
+	}
+	loft := "/v1/channels/" + url.PathEscape(rw.loft.Name)
+	mute := loft + "/voice/participants/" + itoa(quinn.id) + "/mute"
+	for _, r := range []struct {
+		as *member
+		roomRow
+	}{
+		{wren, roomRow{"a former owner changes the room", http.MethodPut, "/v1/temporary-rooms/" + itoa(rw.loft.ID), schema.PutTemporaryRoomRequestV1{Capacity: ptr(int64(9))}, http.StatusForbidden, ""}},
+		{wren, roomRow{"a former owner mutes somebody", http.MethodPut, mute, nil, http.StatusForbidden, ""}},
+		{pia, roomRow{"the new owner mutes somebody", http.MethodPut, mute, nil, http.StatusNoContent, ""}},
+		{wren, roomRow{"a former owner lifts a mute", http.MethodDelete, mute, nil, http.StatusForbidden, ""}},
+		{pia, roomRow{"the new owner lifts a mute", http.MethodDelete, mute, nil, http.StatusNoContent, ""}},
+		{pia, roomRow{"the new owner adds an agent", http.MethodPut, loft + "/members/" + itoa(bot.id), nil, http.StatusConflict, ""}},
+	} {
+		status, body, err := r.as.api.do(r.method, r.path, r.body)
+		if err != nil {
+			return err
+		}
+		if status != r.status {
+			return fmt.Errorf("%s = %d %s, want %d", r.what, status, body, r.status)
+		}
 	}
 	if err := w.op.call(http.MethodPut, "/v1/channels/"+url.PathEscape(rw.hall)+"/bans/"+itoa(pia.id), nil, nil); err != nil {
 		return err

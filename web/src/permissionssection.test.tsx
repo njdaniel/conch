@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { AdminConsole } from './AdminConsole';
 import { SettingsOpen } from './joiningSettings';
-import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, PermissionsSection, ProfileLabel, temporaryRoomsDisclosure } from './admin/PermissionsSection';
+import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, PermissionsSection, ProfileLabel } from './admin/PermissionsSection';
 import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
 import { PreviewEntry } from './preview/entry';
 import type { WhoAmIResponseV1 } from './schema/principal';
@@ -181,6 +181,8 @@ function serve(who: WhoAmIResponseV1 | (() => WhoAmIResponseV1), routes: Record<
         });
       }
       if (path === '/v1/invites/settings' && method === 'GET') return json({ paused: false });
+      // A server that has temporary rooms; temporaryrooms.test.tsx has the one that has none yet.
+      if (path === '/v1/temporary-rooms/settings' && method === 'GET') return json({ enabled: false, grace_seconds: 60, available: true });
       if (path === '/v2/invites' && method === 'GET') return json({ invites: [] });
       if (path === '/v1/guests' && method === 'GET') return json({ guests: [] });
       if (path === '/v1/sessions' && method === 'POST') {
@@ -325,15 +327,12 @@ describe('the matrix', () => {
     }
   });
 
-  it('shows the temporary-rooms row (#3230) with its words and the restricted-server disclosure beside it', async () => {
+  it('shows the temporary-rooms row (#3230) with its words, open in both columns', async () => {
     serve(owner, { 'GET /v1/permissions': () => json(permissionsDoc(2, { operator: [...operatorRights, 'create_temporary_rooms'] })) });
     const region = await open(ownerToken);
     const header = within(region).getByRole('rowheader', { name: /Start temporary voice rooms/ });
     expect(header.querySelector('strong')?.textContent).toBe('Start temporary voice rooms');
     expect(header.textContent).toContain('Start a temporary voice room from a lobby. Needs voice.');
-    // Design 03 §6.2, word for word, in the row itself.
-    expect(temporaryRoomsDisclosure).toBe('Not available yet: turning this on changes nothing until a later release adds temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.');
-    expect(header.textContent).toContain(temporaryRoomsDisclosure);
     // Off for members and on for operators by default; open in both columns.
     expect(cell(region, 'create_temporary_rooms', 'member').checked).toBe(false);
     expect(cell(region, 'create_temporary_rooms', 'operator').checked).toBe(true);

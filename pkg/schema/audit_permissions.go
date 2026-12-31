@@ -79,9 +79,9 @@ const PermissionAuditAgentsHelp = "Agent manifests, scope requests, sponsors, an
 
 // PermissionAuditActivityV1 is the activity the permission audit view counts
 // (decision D-B7-6, design §7 item 4): numbers a warnings list cannot carry.
-// Every count is over the seven days before the answer
+// A count named _7d is over the seven days before the answer
 // (PermissionAuditActivityWindowSeconds). Later counts are added as optional
-// fields (temporary_rooms_open, issue #3258).
+// fields.
 type PermissionAuditActivityV1 struct {
 	// MemberChannelsCreated7d is how many channels members made in the last
 	// seven days: the channel_created rows of that window whose actor is a
@@ -89,6 +89,10 @@ type PermissionAuditActivityV1 struct {
 	// promoted is not counted). A page shows it as "Members created N
 	// channels this week".
 	MemberChannelsCreated7d int64 `json:"member_channels_created_7d"`
+	// TemporaryRoomsOpen is how many temporary rooms are open now, invite-only
+	// ones included (issue #3258). A page shows it as "N temporary rooms are
+	// open" when it is above 0. Absent, the server did not count them.
+	TemporaryRoomsOpen *int64 `json:"temporary_rooms_open,omitempty"`
 }
 
 // PermissionAuditPageV1 is one page of the permission audit view, the answer
@@ -131,6 +135,9 @@ func (p PermissionAuditPageV1) Validate() error {
 	}
 	if p.Activity != nil && p.Activity.MemberChannelsCreated7d < 0 {
 		return fmt.Errorf("schema: permission audit activity member_channels_created_7d must not be negative, got %d", p.Activity.MemberChannelsCreated7d)
+	}
+	if p.Activity != nil && p.Activity.TemporaryRoomsOpen != nil && *p.Activity.TemporaryRoomsOpen < 0 {
+		return fmt.Errorf("schema: permission audit activity temporary_rooms_open must not be negative, got %d", *p.Activity.TemporaryRoomsOpen)
 	}
 	return nil
 }

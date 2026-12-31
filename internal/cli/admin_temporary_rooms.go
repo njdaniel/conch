@@ -99,7 +99,34 @@ func adminTemporaryRoomSettings(ctx context.Context, r *adminRun) error {
 	if r.opts.asJSON {
 		return r.printJSON(out)
 	}
-	return r.say("temporary rooms: %s\ngrace: %d seconds\n%s\n", onOffText(out.Enabled), out.GraceSeconds, temporaryRoomDisclosure)
+	if err := r.say("temporary rooms: %s\ngrace: %d seconds\n", onOffText(out.Enabled), out.GraceSeconds); err != nil {
+		return err
+	}
+	if !out.Available {
+		if err := r.say("%s\n", temporaryRoomsUnavailable); err != nil {
+			return err
+		}
+	}
+	if n := out.RoomsOpen; n != nil && *n > 0 {
+		if err := r.say("%s\n", temporaryRoomsOpenLine(*n)); err != nil {
+			return err
+		}
+	}
+	return r.say("%s\n", temporaryRoomDisclosure)
+}
+
+// temporaryRoomsUnavailable is said of a server from before temporary rooms,
+// whose version makes none, whatever the switch says (issue #3258): the browser
+// says the same.
+const temporaryRoomsUnavailable = "not available on this server yet: these settings count once a later release adds temporary rooms"
+
+// temporaryRoomsOpenLine is how many temporary rooms are open now, as the
+// browser says it. Switching the feature off closes them.
+func temporaryRoomsOpenLine(n int64) string {
+	if n == 1 {
+		return "1 temporary room is open"
+	}
+	return fmt.Sprintf("%d temporary rooms are open", n)
 }
 
 // lobbyOpts are the lobby flags of `channel settings`.
