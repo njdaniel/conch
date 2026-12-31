@@ -98,8 +98,17 @@ func (m Model) blocksDone(msg blocksLoaded) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		// A list already held stays in force.
-		if !m.blocks.loaded && !m.blocks.warned && !noBlockList(msg.err) {
-			m.blocks.warned, m.blocks.warning = true, blocksUnreadStatus
+		switch {
+		case m.blocks.loaded:
+		case noBlockList(msg.err):
+			m.voiceBlocks(nil)
+		default:
+			if m.vc.owner != nil {
+				m.vc.owner.mix.setUnread()
+			}
+			if !m.blocks.warned {
+				m.blocks.warned, m.blocks.warning = true, blocksUnreadStatus
+			}
 		}
 		return m, again
 	}
@@ -108,6 +117,7 @@ func (m Model) blocksDone(msg blocksLoaded) (tea.Model, tea.Cmd) {
 		ids[block.PrincipalID] = true
 	}
 	m.blocks.loaded, m.blocks.warning = true, ""
+	m.voiceBlocks(ids)
 	return m.keepingPlace(func(m *Model) { m.blocks.ids = ids }), again
 }
 

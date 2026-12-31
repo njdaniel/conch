@@ -16,6 +16,7 @@ import (
 const (
 	v1 = schema.VoiceControlSchemaV1
 	v2 = schema.VoiceControlSchemaV2
+	v6 = schema.VoiceControlSchemaV6
 )
 
 // TestVersionNegotiation: the owner chooses v2 when the hello offers it and v1
@@ -34,6 +35,8 @@ func TestVersionNegotiation(t *testing.T) {
 		{name: "v1 and v2", versions: v1 + "," + v2, wantProtocol: v2, wantTalk: schema.VoiceControlTalkModePushToTalk},
 		{name: "v2 listed first", versions: v2 + "," + v1, wantProtocol: v2, wantTalk: schema.VoiceControlTalkModePushToTalk},
 		{name: "v2 only", versions: v2, wantProtocol: v2, wantTalk: schema.VoiceControlTalkModePushToTalk},
+		{name: "v6 over v2 and v1", versions: v1 + "," + v2 + "," + v6, wantProtocol: v6, wantTalk: schema.VoiceControlTalkModePushToTalk},
+		{name: "v6 with the talk mode open", versions: v1 + "," + v2 + "," + v6, extra: []string{"-talk-open"}, wantProtocol: v6, wantTalk: schema.VoiceControlTalkModeOpen},
 		{name: "v2 with the talk mode open", versions: v1 + "," + v2, extra: []string{"-talk-open"}, wantProtocol: v2, wantTalk: schema.VoiceControlTalkModeOpen},
 	}
 	for _, tt := range tests {
@@ -61,7 +64,7 @@ func TestVersionNegotiation(t *testing.T) {
 				t.Errorf("status %+v, want protocol %s, connected, muted and deafened", st, tt.wantProtocol)
 			}
 			wantPlayback := schema.VoiceControlPlayback("")
-			if tt.wantProtocol == v2 {
+			if tt.wantProtocol != v1 {
 				wantPlayback = schema.VoiceControlPlaybackOn
 			}
 			if st.TalkMode != tt.wantTalk || st.Playback != wantPlayback {

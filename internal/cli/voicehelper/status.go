@@ -84,9 +84,9 @@ type Status struct {
 	PTTProblem    schema.VoiceControlPTTProblem
 	HelperVersion string
 	// Protocol is the schema name the session speaks (schema.VoiceControlSchemaV1
-	// or V2), chosen at the hello; "" until a hello has been read. Playback
-	// and TalkMode are v2's: they are "" in a v1 session, where the helper
-	// cannot say.
+	// V2 or V6), chosen at the hello; "" until a hello has been read. Playback
+	// and TalkMode are v2's and v6's: they are "" in a v1 session, where the
+	// helper cannot say. Only a v6 helper takes volumes (SetVolumes).
 	Protocol string
 	// Playback is the state of the speakers' stream, as of the last v2 state.
 	Playback schema.VoiceControlPlayback
