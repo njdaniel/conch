@@ -497,7 +497,7 @@ test.describe('the call view in a small group, with LiveKit', () => {
       const tile = call.getByRole('listitem').filter({ hasText: 'bob' });
       // carol has bob enlarged and full screen when it happens.
       await call.getByRole('button', { name: "Enlarge bob's video" }).click();
-      await tile.getByRole('button', { name: 'Full screen' }).click();
+      await tile.getByRole('button', { name: 'Full screen', exact: true }).click();
       await expect.poll(() => c.page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)).toBe("bob's video is enlarged");
 
       await memberCamera(false);
