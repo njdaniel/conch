@@ -65,6 +65,17 @@ func coreAgentRows() []row {
 			probe: func(w *world, s subject) probe {
 				return del("/v1/channels/" + s.name + "/voice/participants/" + id(w.a.people[0].id))
 			}},
+		// So is the moderator's mute (issue #3607): agents mute nobody.
+		{route: "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", what: "mutes an A member for everyone in A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(w *world, s subject) probe {
+				return put("/v1/channels/"+s.name+"/voice/participants/"+id(w.a.people[0].id)+"/mute", nil)
+			}},
+		{route: "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", what: "lifts an A member's mute in A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(w *world, s subject) probe {
+				return del("/v1/channels/" + s.name + "/voice/participants/" + id(w.a.people[0].id) + "/mute")
+			}},
+		{route: "GET /v1/channels/{channel}/voice/mutes", what: "lists the mutes of A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(_ *world, s subject) probe { return get("/v1/channels/" + s.name + "/voice/mutes") }},
 		// Channel entry bans (issue #851) are the same class: an agent is
 		// refused before any channel or target is looked at.
 		{route: "GET /v1/channels/{channel}/bans", what: "lists the bans of A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},

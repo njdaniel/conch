@@ -1460,6 +1460,26 @@ label {
   height: 0.7rem;
 }
 
+/* A moderator's mute (issue #3609) is on the avatar's corner, out of the row's
+   flow, so that it moves neither the name nor a row under it. */
+.channel-list .in-voice-people .voice-person-face {
+  position: relative;
+}
+
+.channel-list .in-voice-people .voice-person-face .voice-silence.server-muted {
+  position: absolute;
+  right: -0.3rem;
+  bottom: -0.2rem;
+  width: 0.8rem;
+  height: 0.8rem;
+  pointer-events: none;
+}
+
+.channel-list .in-voice-people .voice-person-face .voice-silence.server-muted .icon {
+  width: 0.65rem;
+  height: 0.65rem;
+}
+
 /* Someone else's camera on (ADR-015, #3365): the roster chip's camera tag,
    as a glyph after the name; the row's name says "camera". */
 .channel-list .in-voice-people .voice-person-camera {
@@ -1522,6 +1542,13 @@ label {
   background: var(--raised);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+}
+
+/* A refusal of Mute for everyone, at the end of the person's menu. */
+.voice-mute-failed {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 /* A moderator's confirmation of a removal, under the rows (issue #3365). */
@@ -3640,6 +3667,17 @@ label {
   line-height: inherit;
 }
 
+.member-details > .voice-silence.server-muted {
+  flex: none;
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.member-details > .voice-silence.server-muted .icon {
+  width: 0.7rem;
+  height: 0.7rem;
+}
+
 .member-details > .member-sessions {
   flex: 1 1 0;
   min-width: 0;
@@ -4155,6 +4193,11 @@ dd > .identity-agent {
   white-space: nowrap;
 }
 
+/* Words that are not true for now, whose room is kept. */
+.voice-unsaid {
+  visibility: hidden;
+}
+
 /* About talking, talk-key setup and diagnostics are in Voice options. The
    remaining icon buttons keep their names in visually hidden labels and show
    those names on pointer hover and keyboard focus. */
@@ -4459,6 +4502,15 @@ dd > .identity-agent {
   height: 0.875rem;
 }
 
+/* A moderator's mute for everyone (issue #3609): a shield in a square badge,
+   filled, where somebody's own mute is a crossed microphone in a round one,
+   so neither colour nor the glyph alone tells them apart. */
+.voice-silence.server-muted {
+  background: var(--danger);
+  border-radius: 0.2rem;
+  color: var(--danger-bg);
+}
+
 .voice-roster .face .voice-silence {
   position: absolute;
   right: -0.3rem;
@@ -4650,8 +4702,12 @@ dd > .identity-agent {
   line-height: 0.625rem;
 }
 
+/* The words that may be longest in one font or another, each on a line of no
+   height: the column is as wide as the widest. */
 .voice-roster .flag-slot::before {
-  content: 'deafened' / '';
+  content: 'deafened\A mod mute' / '';
+  line-height: 0;
+  white-space: pre;
   visibility: hidden;
 }
 
@@ -4668,7 +4724,7 @@ dd > .identity-agent {
 /* The viewer's own line is "you · talking" or "you · muted" (#3124): the
    unseen words that hold the column are the longer ones. */
 .voice-roster li.me .flag-slot::before {
-  content: 'you · deafened' / '';
+  content: 'you · deafened\A you · mod mute' / '';
 }
 
 .voice-roster li.me .flag-slot::after {
@@ -4687,6 +4743,19 @@ dd > .identity-agent {
 
 .voice-roster li.me .face .voice-silence .icon {
   display: none;
+}
+
+/* A dot would not say whose mute it is: a moderator's stays a shield. */
+.voice-roster li.me .face .voice-silence.server-muted {
+  width: 0.8rem;
+  height: 0.8rem;
+  border-width: 1px;
+}
+
+.voice-roster li.me .face .voice-silence.server-muted .icon {
+  display: block;
+  width: 0.65rem;
+  height: 0.65rem;
 }
 
 /* The word says another person's mute or deafen. Narrow layouts also show
@@ -5868,11 +5937,11 @@ dd > .identity-agent {
   height: 0.875rem;
 }
 
-.call-view:not(.compact) .call-frame:has(> .call-mute, .call-muted) {
+.call-view:not(.compact) .call-frame:has(> .call-mute, > .call-server-muted, .call-muted) {
   container-type: inline-size;
 }
 
-.call-view.compact .call-muted .words {
+.call-view.compact :is(.call-muted, .call-server-muted) .words {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -5881,7 +5950,7 @@ dd > .identity-agent {
 }
 
 @container (max-width: 16rem) {
-  .call-muted .words {
+  :is(.call-muted, .call-server-muted) .words {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -6661,6 +6730,56 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   inset: var(--s1) var(--s1) auto auto;
 }
 
+/* A moderator's mute (issue #3609) in the same corner: the shield with its
+   words, over the picture, so it takes nothing from the tile's layout. Their
+   own mute or deafen is under it. */
+.call-server-muted {
+  position: absolute;
+  inset: var(--s1) var(--s1) auto auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  box-sizing: border-box;
+  max-width: calc(100% - 2 * var(--s1));
+  padding-inline: 0.15rem;
+  background: var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--danger-bg);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.375rem;
+  white-space: nowrap;
+}
+
+.call-server-muted .voice-silence {
+  position: static;
+  flex: none;
+}
+
+.call-server-muted .words {
+  margin-inline-end: 0.2rem;
+}
+
+/* All the words where the pill ends beside the avatar in the middle of the
+   tile, the short ones on a narrower tile. */
+.call-server-muted .short {
+  display: none;
+}
+
+@container (max-width: 26rem) {
+  .call-server-muted .words:not(.short) {
+    display: none;
+  }
+
+  .call-server-muted .short {
+    display: inline;
+  }
+}
+
+.call-frame .call-server-muted + .voice-silence {
+  top: calc(2 * var(--s1) + 1.375rem);
+}
+
 /* "Enlarge {name}'s video": the whole tile, over the picture, which keeps
    its own label. */
 .call-view .call-enlarge {
@@ -7411,6 +7530,13 @@ button.link {
     border: 0;
     background: transparent;
     pointer-events: none;
+  }
+
+  /* A moderator's keeps its square: a bare shield this small reads as a dot. */
+  .lobby.phone .voice-roster li .face > .voice-silence.server-muted {
+    width: 0.75rem;
+    height: 0.75rem;
+    background: var(--danger);
   }
 
   .lobby.phone .voice-roster .state {
@@ -8192,6 +8318,48 @@ button.link {
 
   .voice-open.talk-sending .voice-open-sending {
     visibility: visible;
+  }
+
+  /* Muted by a moderator (issue #3609) is drawn in the same place, with the
+     shield for the dot: no wider than "Sending", which keeps its room. */
+  .voice-open.server-muted .voice-open-sending {
+    color: var(--danger);
+  }
+
+  .voice-open.server-muted .voice-open-sending:not(.unsaid)::before {
+    display: none;
+  }
+
+  .voice-open.server-muted .voice-open-sending.unsaid {
+    visibility: hidden;
+  }
+
+  .voice-open.server-muted .voice-open-sending .icon {
+    width: 0.8rem;
+    height: 0.8rem;
+    margin-right: 0.15rem;
+    vertical-align: -0.12em;
+  }
+
+  /* The whole line of a moderator's mute, and of its end, over the strip for a
+     moment: the strip has no room for it, and nothing moves for it. */
+  .voice.strip .strip-said {
+    /* Fixed, with its own place in the strip as its top: the dock scrolls,
+       and would cut off anything over its top edge. */
+    position: fixed;
+    inset: auto var(--s2);
+    z-index: 15;
+    transform: translateY(calc(-100% - 2 * var(--s2)));
+    box-sizing: border-box;
+    margin: 0;
+    padding: var(--s2) var(--s3);
+    background: var(--raised);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow);
+    color: var(--text);
+    font-size: var(--small);
+    pointer-events: none;
   }
 
   /* With the camera on, "Camera on" stays and "Sending" is a third line,
@@ -11985,6 +12153,15 @@ button.reaction-chip[aria-disabled="true"] {
       padding: 0 8px;
     }
 
+    /* A person's badges run past the panel's edge, and took a moderator's
+       mute (issue #3609) with them. It is on the picture's corner, as in the
+       other lists, and nothing moves for it. */
+    .lobby.phone .ag-person > .member-details > .voice-silence.server-muted {
+      position: absolute;
+      top: 1.55rem;
+      left: 1.15rem;
+    }
+
     /* The voice strip took three or four rows, and Leave voice ended under
        the view tabs. It is two: where voice is, on one line, then every
        control with its word, no smaller than at the ordinary size. */
@@ -12005,6 +12182,18 @@ button.reaction-chip[aria-disabled="true"] {
       box-sizing: border-box;
       max-width: none;
       min-height: 44px;
+    }
+
+    /* With the camera on there is no third line, and no room on this one: the
+       word is drawn in place of "Camera on", beside the camera's glyph (issue
+       #3609). The words are clipped, so they stay in the button's name. */
+    .lobby.phone .voice.strip .voice-open.has-camera.talk-sending .voice-open-phase {
+      clip-path: inset(0 calc(100% - 1rem) 0 0);
+    }
+
+    .lobby.phone .voice.strip .voice-open.has-camera > .voice-open-sending {
+      position: absolute;
+      margin-left: 1.1rem;
     }
 
     .lobby.phone .voice.strip .voice-open-line {
