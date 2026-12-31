@@ -262,7 +262,7 @@ describe('VoiceOptions moved sections', () => {
         view={view}
         open
         onKeySetup={onKeySetup}
-        diagnostics={<VoiceDiagnostics desktop client={undefined} sharing={false} watched={[]} />}
+        diagnostics={<VoiceDiagnostics shown desktop client={undefined} sharing={false} watched={[]} />}
       />
     );
     const ui = render(draw({ ...running(), talkKey: { saved: 'F9' } }));
