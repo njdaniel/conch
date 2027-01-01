@@ -19,6 +19,7 @@
 40 35-phone-voice-strip
 40 99-follow-late-growth
 39 86-voice-status
+39 89-private-calls
 33 11-invites
 33 19-voice-devices
 32 17-voice-microphone
@@ -26,7 +27,6 @@
 32 96-mute-for-me
 31 102-mute-for-everyone
 31 65-who-hears-whom
-31 89-private-calls
 30 14-isolation
 30 85-voice-options
 29 44-camera
