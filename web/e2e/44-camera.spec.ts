@@ -14,7 +14,7 @@
 // What it is not: a real camera, another browser engine, a phone, or a LAN
 // or remote deployment. Those are C8's by-hand checks. Without Docker the
 // tests fail when CI is set and are skipped otherwise, as in 10-voice.
-import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
+import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type WebSocketRoute } from '@playwright/test';
 import type { VoicePresenceV1 } from '../src/schema/voice';
 import { closeAll, credentialField, expect, inVoiceList, occupantRow, openChannel, rememberPushToTalk, say, signIn, test } from './fixtures';
 import { toneFile } from './tone';
@@ -110,10 +110,11 @@ test.describe('the camera with LiveKit', () => {
     readonly close: () => Promise<void>;
   }
 
-  async function person(browser: Browser, who: 'alice' | 'bob' | 'carol' | Member, options?: BrowserContextOptions, context?: BrowserContext): Promise<Someone> {
+  async function person(browser: Browser, who: 'alice' | 'bob' | 'carol' | Member, options?: BrowserContextOptions, context?: BrowserContext, before?: (page: Page) => Promise<void>): Promise<Someone> {
     const ctx = context ?? (await browser.newContext(options));
     await rememberPushToTalk(ctx);
     const page = await ctx.newPage();
+    await before?.(page);
     const watch = await watchPage(page, vw);
     await page.addInitScript(instrument);
     const cameraCalls: string[] = [];
@@ -209,6 +210,76 @@ test.describe('the camera with LiveKit', () => {
       expect(a.cameraCalls[1]).toMatch(/^DELETE \?started_at=/);
       await expect.poll(() => cameraOf(vw.alice), { timeout: 10_000 }).toBe(false);
       await expect(voiceRegion(b.page).getByRole('button', { name: /Show video/ })).toHaveCount(0);
+      for (const p of [a, b]) await expectClean(p);
+    } finally {
+      await a.close();
+      await b.close();
+    }
+  });
+
+  // Issue #3874. LiveKit tells the page to begin again, as a LiveKit server
+  // about to stop does (a SignalResponse, livekit_rtc.proto), and conchd's
+  // answer is held back to see what is sent before it. Chromium's fake camera
+  // is a bright picture.
+  test('a full reconnect to LiveKit sends the same camera again, only once conchd has continued the claim; turned off by an operator meanwhile, it stays off', async ({ browser }) => {
+    test.setTimeout(120_000);
+    let signal: WebSocketRoute | undefined;
+    const startOver = () => { signal?.send(JSON.stringify({ leave: { action: 'RECONNECT' } })); };
+    const asked: (() => Promise<void>)[] = [];
+    const a = await person(browser, 'alice', undefined, undefined, (page) => page.routeWebSocket(/\/rtc/, (ws) => {
+      ws.connectToServer();
+      signal = ws;
+    }));
+    const b = await person(browser, 'bob');
+    try {
+      await a.page.route(/\/voice\/camera\?started_at=/, (route) => {
+        if (route.request().method() === 'POST') asked.push(() => route.continue());
+        else void route.continue();
+      });
+      await join(a);
+      await join(b);
+      await cameraOn(a);
+      await voiceRegion(b.page).getByRole('button', { name: 'Show video (1)' }).click();
+      const tile = callView(b.page).getByLabel("alice's camera");
+      // How bright the picture bob sees is, 0 to 255; -1 for none.
+      const brightness = () => tile.evaluate((v) => {
+        const video = v as HTMLVideoElement;
+        if (video.videoWidth === 0) return -1;
+        const canvas = document.createElement('canvas');
+        canvas.width = 16;
+        canvas.height = 9;
+        const ctx = canvas.getContext('2d');
+        if (ctx === null) return -1;
+        ctx.drawImage(video, 0, 0, 16, 9);
+        const { data } = ctx.getImageData(0, 0, 16, 9);
+        return data.reduce((sum, n, i) => (i % 4 === 3 ? sum : sum + n), 0) / (data.length / 4 * 3);
+      }).catch(() => -1);
+      await expect.poll(brightness, { timeout: 30_000 }).toBeGreaterThan(40);
+      const voice = voiceRegion(a.page);
+
+      startOver();
+      await expect.poll(() => asked.length, { message: 'conchd is asked', timeout: 20_000 }).toBe(1);
+      await expect(voice).toContainText('Your camera is held');
+      await expect.poll(brightness, { message: 'bob gets black frames', timeout: 15_000 }).toBeLessThan(5);
+      expect(await brightness()).toBeGreaterThanOrEqual(0);
+      await asked.shift()?.();
+      await expect(voice).toContainText('Sending video');
+      await expect.poll(brightness, { message: 'bob sees alice again', timeout: 15_000 }).toBeGreaterThan(40);
+      expect(await camStates(a.page)).toEqual(['live']);
+      expect(await camAsks(a.page)).toBe(1);
+      expect(a.cameraCalls).toHaveLength(2);
+      expect(a.cameraCalls[1]).toMatch(/^POST \?started_at=/);
+
+      startOver();
+      await expect.poll(() => asked.length, { message: 'conchd is asked again', timeout: 20_000 }).toBe(1);
+      // An operator turns it off meanwhile.
+      expect((await vw.api(vw.operator, 'DELETE', `/v1/channels/${vw.channel}/voice/camera?principal=${String(vw.alice.id)}`)).status).toBe(204);
+      await asked.shift()?.();
+      await expect(voice).toContainText('An operator turned off your camera.');
+      await expect(voice.getByRole('button', { name: 'Camera', exact: true })).toHaveAttribute('aria-pressed', 'false');
+      expect(await camStates(a.page)).toEqual(['ended']);
+      expect(await camAsks(a.page)).toBe(1);
+      await expect.poll(() => vw.sources(vw.alice), { timeout: 10_000 }).toEqual(['MICROPHONE']);
       for (const p of [a, b]) await expectClean(p);
     } finally {
       await a.close();

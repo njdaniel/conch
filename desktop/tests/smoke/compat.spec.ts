@@ -14,7 +14,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { listedVersion, startConchd, UNLISTED_VERSION, type Disposable } from './conchd.ts';
 import { sealed as isSealed, startSecretBus } from './keyring.ts';
-import { fillSecret, launch, livePage, privateDir, removeDir, type Launched } from './launch.ts';
+import { fillSecret, launch, livePage, privateDir, removeDir, stopThenClose, type Launched } from './launch.ts';
 
 // The version a development build stamps: 0.0.0-dev+ and a short commit, or
 // "nogit" outside a checkout (scripts/desktop-build.sh).
@@ -52,7 +52,7 @@ test.describe('server compatibility', () => {
     app = launch({ debugPort: true, userData, args: ['--password-store=basic', '--allow-unlisted-server'] });
     cleanup.push(() => app.stop());
     browser = await chromium.connectOverCDP(await app.cdpUrl());
-    cleanup.push(() => browser.close());
+    cleanup.push(() => stopThenClose(app, browser));
     page = await livePage(browser);
   });
 
@@ -147,8 +147,7 @@ test('a kept sign-in stays sealed and its row says it is waiting for a compatibl
     await expect.poll(() => existsSync(file)).toBe(true);
     const sealed = readFileSync(file);
     expect(isSealed(sealed), 'the saved sign-in is sealed').toBe(true);
-    await browser.close();
-    await app.stop();
+    await stopThenClose(app, browser);
     await listed.stop();
     listed = undefined;
     await new Promise<void>((resolve, reject) => {
@@ -169,8 +168,7 @@ test('a kept sign-in stays sealed and its row says it is waiting for a compatibl
     await expect(waiting).toBeVisible();
     expect(readFileSync(file)).toEqual(sealed);
   } finally {
-    await browser?.close();
-    await app?.stop();
+    if (app !== undefined) await stopThenClose(app, browser);
     await listed?.stop();
     if (upgraded.listening) {
       await new Promise<void>((resolve) => {

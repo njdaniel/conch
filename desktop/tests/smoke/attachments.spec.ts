@@ -12,7 +12,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { DESKTOP_UPLOAD_MAX_BYTES } from '../../../web/src/appLimit.ts';
 import { startConchd, type Disposable } from './conchd.ts';
-import { fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { fillSecret, launch, livePage, stopThenClose, type Launched } from './launch.ts';
 
 // A 1x1 PNG.
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -62,8 +62,7 @@ test.describe('attachments, links and the clipboard in the packaged app', () => 
   });
 
   test.afterAll(async () => {
-    await browser.close();
-    await app.stop();
+    await stopThenClose(app, browser);
     await server.stop();
   });
 
@@ -210,8 +209,7 @@ test.describe('a link opened with the keyboard', () => {
       expect(app.output()).not.toContain('could not open a link');
       expect(app.output()).not.toContain('example.com');
     } finally {
-      await browser.close().catch(() => undefined);
-      await app.stop();
+      await stopThenClose(app, browser);
     }
   });
 });
@@ -245,8 +243,7 @@ test.describe('an attachment past a default-limit server', () => {
       await expect(page.getByText('Cannot reach the server')).toHaveCount(0);
       await expect(page.getByRole('list', { name: 'Files to send' }).getByText(filename, { exact: true })).toBeVisible();
     } finally {
-      await browser.close().catch(() => undefined);
-      await app.stop();
+      await stopThenClose(app, browser);
       await server.stop();
     }
   });

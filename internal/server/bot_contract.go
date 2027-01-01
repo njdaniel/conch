@@ -296,6 +296,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"POST /v2/channels/{channel}/files":                                  botRefuse,
 	"POST /v2/channels/{channel}/messages":                               botBound,
 	"POST /v2/channels/{channel}/translations":                           botRefuse,
+	"POST /v2/channels/{channel}/typing":                                 botRefuse,
 	"POST /v2/invites":                                                   botRefuse,
 	"POST /v2/invites/preview":                                           botRefuse,
 	"POST /v2/invites/redeem":                                            botRefuse,

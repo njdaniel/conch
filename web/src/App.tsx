@@ -106,6 +106,9 @@ import { leaveVoiceFirst, PreviewEntry } from './preview/entry';
 import { PreviewControls, PreviewConversation, PreviewPanel, PreviewVoice } from './preview/PreviewParts';
 import { usePreview } from './preview/usePreview';
 import { AppearanceSettings } from './AppearanceSettings';
+import { TypingContext, TypingSetting, type Typing } from './TypingLine';
+import { TypingBoard, TypingSender, typingClock, typingOff } from './typing';
+import type { TypingV1 } from './schema/generated';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
 import { forgetFileNames, storedName } from './spoilerFiles';
 import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
@@ -842,6 +845,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     directorySignal();
     previewSignal();
   }, [directorySignal, previewSignal]);
+  const [typingBoard] = useState(() => new TypingBoard(typingClock));
+  const [typingServer] = useState(() => ({ unsupported: false }));
+  const onTyping = useCallback((frame: TypingV1) => { typingBoard.receive(frame); }, [typingBoard]);
   const agents = useAgents({
     signedIn,
     channel: channelId === null ? null : selected,
@@ -860,7 +866,19 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onPermissionsChanged: permissionsChanged,
     onDirectoryChanged: directoryChanged,
     onBlocksChanged: blocks.signal,
+    onTyping,
   });
+  // Typing indicators (issue #1829). Who is typing is for the open channel,
+  // and is forgotten when another is opened. What this person types is said
+  // through a sender of the channel's own, which holds its audience.
+  useEffect(() => () => { typingBoard.clear(); }, [typingBoard, channelId]);
+  const typing = useMemo((): Typing | null => channelId === null ? null : {
+    board: typingBoard,
+    sender: new TypingSender(typingClock, (draft, stopped) => {
+      const name = nameOf(channelId);
+      return name === null ? Promise.resolve('failed') : api.sendTyping(channelRef(name, channelId), draft, stopped);
+    }, typingOff, typingServer),
+  }, [typingBoard, typingServer, channelId, nameOf]);
   // Each events-socket open reads the permissions again; count it so its
   // directory answer can lift a 404 stop when the signal was lost (#3843).
   const manifestReads = useManifestReadControl(signedIn, directory.tick + permissionsTick);
@@ -2281,6 +2299,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   void notifications.enableNative();
                 }}
               />
+              <TypingSetting />
               {auth.principal.kind === 'human' && visit === null ? (
                 <>
                   <BlockedPeople />
@@ -2557,6 +2576,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 )}
                 {linkNotice === '' ? null : <p role="status">{linkNotice}</p>}
                 <div className="conversation-body" hidden={feedReplaced}>
+              <TypingContext.Provider value={typing}>
               <Conversation
                 feedRef={feed.ref}
                 highlightedId={highlightedId}
@@ -2613,6 +2633,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   setBottom((prev) => (prev.channel === channelId && prev.atBottom === atBottom ? prev : { channel: channelId, atBottom }));
                 }}
               />
+              </TypingContext.Provider>
                 </div>
               </ModerationScope>
             )

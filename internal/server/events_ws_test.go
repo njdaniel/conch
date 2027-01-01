@@ -35,6 +35,7 @@ type eventFrame struct {
 	channel      schema.ChannelDocV1
 	readState    schema.ReadStateV1
 	message      schema.MessageV2
+	typing       schema.TypingV1
 }
 
 func (fr eventFrame) String() string {
@@ -51,6 +52,8 @@ func (fr eventFrame) String() string {
 		return fmt.Sprintf("intervention%+v", fr.intervention)
 	case schema.ChannelSchemaV1:
 		return fmt.Sprintf("channel%+v", fr.channel)
+	case schema.TypingSchemaV1:
+		return fmt.Sprintf("typing%+v", fr.typing)
 	}
 	return fr.schema
 }
@@ -156,6 +159,10 @@ func (c *eventsClient) next() eventFrame {
 		var doc schema.BlocksChangedV1
 		if err = json.Unmarshal(raw, &doc); err == nil {
 			verr = doc.Validate()
+		}
+	case schema.TypingSchemaV1:
+		if err = json.Unmarshal(raw, &fr.typing); err == nil {
+			verr = fr.typing.Validate()
 		}
 	default:
 		c.t.Fatalf("a frame of schema %q, which the events socket does not send:\n%s", head.Schema, raw)

@@ -188,6 +188,9 @@ export interface RoomEvents {
   // This page's camera is gone: its device ended the capture, or LiveKit
   // took the source away (camera.ts).
   readonly onCameraEnded: (cause: 'device' | 'server') => void;
+  // The SDK took the camera down in a full reconnect, to publish it again
+  // itself: the capture is kept (keepCamera) before this returns.
+  readonly onCameraInterrupted: () => void;
   // This page's own camera track changed: captured, published or stopped.
   readonly onCameraChanged: () => void;
   // Whose camera tracks have arrived, by principal.
@@ -2814,6 +2817,9 @@ export class VoiceClient {
         this.camera.ended(cause);
         this.set(this.cameraNow());
         void this.readCameras(mine, room);
+      },
+      onCameraInterrupted: () => {
+        if (mine === this.attempt) this.camera.interrupted();
       },
       onCameraChanged: () => {
         if (mine !== this.attempt) return;

@@ -346,6 +346,7 @@ var routeClasses = map[string]routeClass{
 	"POST /v1/ws-tickets":                                                classBounded,
 	"POST /v2/channels/{channel}/messages":                               classBounded,
 	"POST /v2/channels/{channel}/translations":                           classBounded,
+	"POST /v2/channels/{channel}/typing":                                 classBounded,
 	"POST /v2/invites":                                                   classBounded,
 	"POST /v2/invites/preview":                                           classBounded,
 	"POST /v2/invites/redeem":                                            classBounded,

@@ -401,6 +401,9 @@ func outRefusals(term string) []refusal {
 		{route: "POST /v2/channels/{channel}/messages", build: func(ch string, _, _ int64) probe {
 			return post(chp(ch)+"/messages", schema.PostMessageRequestV2{Body: "x"})
 		}},
+		{route: "POST /v2/channels/{channel}/typing", build: func(ch string, _, _ int64) probe {
+			return post(chp(ch)+"/typing", schema.TypingRequestV1{})
+		}},
 		{route: "POST /v2/channels/{channel}/files", build: func(ch string, _, _ int64) probe {
 			return probe{method: http.MethodPost, path: chp(ch) + "/files?filename=x.txt", raw: []byte("x"), contentType: "text/plain"}
 		}},

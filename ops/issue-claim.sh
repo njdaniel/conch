@@ -13,14 +13,15 @@ Usage:
   bash ops/issue-claim.sh claim ISSUE --agent SESSION --branch BRANCH --files PATHS
   bash ops/issue-claim.sh resume ISSUE --agent SESSION
   bash ops/issue-claim.sh review ISSUE --agent SESSION
-  bash ops/issue-claim.sh complete ISSUE --agent SESSION [--remove-worktree]
+  bash ops/issue-claim.sh complete ISSUE --agent SESSION [--pr NUMBER] [--remove-worktree]
   bash ops/issue-claim.sh release ISSUE --agent SESSION --reason REASON
   bash ops/issue-claim.sh status ISSUE
 
 Run from the Conch checkout. SESSION must uniquely identify this dispatch.
 PATHS is a human-readable list of reserved files/areas, never secrets.
 review requires an open PR on the recorded branch; complete requires a merged
-PR and sets Ready to test (never Done). release refuses linked/open PRs.
+PR there, or --pr NUMBER for a merged group PR that closes the issue, and sets
+Ready to test (never Done). release refuses linked/open PRs.
 Failed visibility updates retain the claim: repair access and use resume.
 No claim expires automatically. A dispatcher claims for restricted workers.
 complete --remove-worktree then removes the branch's worktree through
@@ -35,14 +36,14 @@ action=$1 issue=$2
 shift 2
 case "$action" in claim|resume|review|complete|release|status) ;; *) usage >&2; exit 2 ;; esac
 [[ $issue =~ ^[1-9][0-9]*$ ]] || die 'ISSUE must be a positive integer'
-agent='' branch='' files='' reason='' remove_worktree=false
+agent='' branch='' files='' reason='' pr_number='' remove_worktree=false
 gc_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worktree-gc.sh"
 while [[ $# -gt 0 ]]; do
     if [[ $1 == --remove-worktree ]]; then remove_worktree=true; shift; continue; fi
     [[ $# -ge 2 ]] || die "missing value for $1"
     case "$1" in
         --agent) agent=$2 ;; --branch) branch=$2 ;;
-        --files) files=$2 ;; --reason) reason=$2 ;;
+        --files) files=$2 ;; --reason) reason=$2 ;; --pr) pr_number=$2 ;;
         *) die "unknown argument: $1" ;;
     esac
     shift 2
@@ -53,6 +54,8 @@ if [[ $action == claim ]]; then
     git check-ref-format --branch "$branch" >/dev/null
 fi
 [[ $action != release || -n $reason ]] || die 'release requires --reason'
+[[ -z $pr_number || $action == complete ]] || die '--pr is for complete only'
+[[ -z $pr_number || $pr_number =~ ^[1-9][0-9]*$ ]] || die '--pr must be a positive integer'
 [[ $remove_worktree == false || $action == complete ]] || die '--remove-worktree is for complete only'
 
 root=$(git rev-parse --show-toplevel)
@@ -206,9 +209,30 @@ case "$action" in
     review|complete)
         pr_state=open target=Review
         [[ $action != complete ]] || { pr_state=merged; target='Ready to test'; }
-        prs=$(gh pr list --repo "$repo" --head "$branch" --state "$pr_state" --json number,url)
-        [[ $("${JQ:-jq}" length <<<"$prs") == 1 ]] || die "expected one $pr_state PR on $branch"
-        pr_url=$("${JQ:-jq}" -er '.[0].url' <<<"$prs")
+        if [[ -n $pr_number ]]; then
+            pr_json=$(gh pr view "$pr_number" --repo "$repo" \
+                --json state,baseRefName,closingIssuesReferences,url) \
+                || die "PR #$pr_number must belong to $repo"
+            pr_actual_state=$("${JQ:-jq}" -r .state <<<"$pr_json")
+            [[ $pr_actual_state == MERGED ]] || die "PR #$pr_number is $pr_actual_state, not merged"
+            default_branch=$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)
+            pr_base=$("${JQ:-jq}" -r .baseRefName <<<"$pr_json")
+            [[ $pr_base == "$default_branch" ]] \
+                || die "PR #$pr_number targets $pr_base, not default branch $default_branch"
+            "${JQ:-jq}" -e --argjson number "$issue" --arg repo "$repo" \
+                'any(.closingIssuesReferences[]?;
+                    .number == $number
+                        and "\(.repository.owner.login)/\(.repository.name)" == $repo)' \
+                <<<"$pr_json" >/dev/null \
+                || die "PR #$pr_number does not close issue #$issue in $repo"
+            [[ $("${JQ:-jq}" -r .state <<<"$issue_json") == CLOSED ]] \
+                || die "issue #$issue is not closed"
+            pr_url=$("${JQ:-jq}" -er .url <<<"$pr_json")
+        else
+            prs=$(gh pr list --repo "$repo" --head "$branch" --state "$pr_state" --json number,url)
+            [[ $("${JQ:-jq}" length <<<"$prs") == 1 ]] || die "expected one $pr_state PR on $branch"
+            pr_url=$("${JQ:-jq}" -er '.[0].url' <<<"$prs")
+        fi
         board_prepare "$target"
         post "<!-- conch-claim:$sha:$action -->
 $agent: $target — $pr_url. Claim receipt: \`$sha\`."

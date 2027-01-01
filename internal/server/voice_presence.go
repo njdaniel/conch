@@ -584,6 +584,9 @@ type voicePoller struct {
 	// roomCloseSeam runs inside the transaction that closes an empty room,
 	// once the poller agreed to it. Tests set it; nothing else may.
 	roomCloseSeam func()
+	// awaitRoomCloseSeam runs when a session finds a close being committed,
+	// before it waits for it. Tests set it; nothing else may.
+	awaitRoomCloseSeam func()
 }
 
 func newVoicePoller(s *Server) *voicePoller {

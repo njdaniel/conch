@@ -3,6 +3,8 @@ import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRe
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
+import type { TypingRequestV1 } from './schema/generated';
+import type { TypingAnswer, TypingDraft } from './typing';
 import { permissionWhyResponseV1, type PermissionWhyAction, type PermissionWhyResponseV1 } from './schema/generated';
 import { permissionAuditPageV1, permissionsDryRunResponseV1, principalBrakeDryRunResponseV1, temporaryRoomSettingsV1, type PermissionAuditActivityV1, type PermissionsDryRunResponseV1, type PrincipalBrakeDryRunResponseV1, type PutTemporaryRoomSettingsRequestV1, type TemporaryRoomSettingsV1 } from './schema/permission';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
@@ -2912,6 +2914,25 @@ export async function postMessage(channel: ChannelTarget, body: string, audience
     // Fall through: the body was cut off.
   }
   return { ok: false, outcome: 'unconfirmed' };
+}
+
+// How long a typing signal may take: past it, it is no longer worth anything.
+const typingTimeout = 5_000;
+
+// sendTyping says the person is writing (or has stopped) to the audience the
+// message would go to (issue #1829). Nothing is shown for a failure: a 404
+// with no document, or a 405, is a server without the route.
+export async function sendTyping(channel: ChannelTarget, draft: TypingDraft, stopped: boolean): Promise<TypingAnswer> {
+  const request: TypingRequestV1 = {
+    ...(draft.audience === undefined ? {} : { audience: draft.audience }),
+    ...(draft.threadRootId === undefined ? {} : { thread_root_id: draft.threadRootId }),
+    ...(stopped ? { stopped: true } : {}),
+  };
+  const reply = await authedSend(channelCall('sendTyping', channel), request, false, AbortSignal.timeout(typingTimeout));
+  if (reply.kind !== 'reply') return 'failed';
+  if (reply.res.ok) return 'ok';
+  if (reply.res.status === 405) return 'unsupported';
+  return reply.res.status === 404 && (await refusalCode(reply.res)) === undefined ? 'unsupported' : 'failed';
 }
 
 // File attachments (issue #762): the browser face of the routes of issue #23.
