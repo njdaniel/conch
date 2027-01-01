@@ -108,6 +108,7 @@ export class LiveKitRoom implements RoomPort {
     await startAudio();
     const room = this.room;
     room
+      .on(RoomEvent.Connected, events.onConnected)
       .on(RoomEvent.Reconnecting, events.onReconnecting)
       .on(RoomEvent.Reconnected, () => {
         this.subscribeAll();
