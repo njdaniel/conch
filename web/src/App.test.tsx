@@ -1165,15 +1165,110 @@ describe('sign-in', () => {
   });
 
   // #485 review: a credential another tab stored after this page loaded is
-  // checked as on load, not offered for forgetting.
-  it('checks a sign-in another tab made since this page loaded, rather than signing in over it', async () => {
-    serve(asMember);
-    render(<App origin={origin} />);
-    window.localStorage.setItem('conch.web.token', secret);
-    signIn('conch_someone_else');
-    await screen.findByRole('navigation', { name: 'Channels' });
-    expect(screen.queryByRole('button', { name: 'Forget the stored sign-in' })).toBeNull();
-    expect(window.localStorage.getItem('conch.web.token')).toBe(secret);
+  // checked as on load, not offered for forgetting. But the page goes on with
+  // it only as the person typed here, or once it was asked to (#3931).
+  describe('with a sign-in another tab made since this page loaded', () => {
+    const key = 'conch.web.token';
+    const typedPassword = 'hunter2 but longer';
+    const typedCredential = 'conch_someone_else';
+    const withPassword = (name: string) => {
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } });
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: typedPassword } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    };
+    const question = () => screen.findByRole('heading', { name: 'This browser is signed in as ada' });
+    const lobby = () => screen.findByRole('navigation', { name: 'Channels' });
+    // open shows the sign-in page, and only then is ada signed in elsewhere.
+    const open = (routes = asMember) => {
+      const fetched = serve(routes);
+      const { container } = render(<App origin={origin} />);
+      window.localStorage.setItem(key, secret);
+      return { fetched, container };
+    };
+    // Nothing typed was sent, or is anywhere on the page or in its storage.
+    const expectDropped = ({ fetched, container }: ReturnType<typeof open>) => {
+      const sent = JSON.stringify(fetched.mock.calls.map(([input, init]) => [requestPath(input), init?.body, new Headers(init?.headers).get('Authorization')]));
+      const fields = [...container.querySelectorAll('input')].map(({ value }) => value);
+      const stored = [window.localStorage, window.sessionStorage].flatMap((storage) => Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i) ?? '') ?? ''));
+      for (const typed of [typedPassword, typedCredential]) {
+        for (const place of [sent, container.innerHTML, ...fields, ...stored]) expect(place).not.toContain(typed);
+      }
+      expect(sent).not.toContain('/v1/login');
+      expect(window.localStorage.getItem(key)).toBe(secret);
+    };
+
+    it.each(['ada', 'Ada', '  ADA '])('goes straight on as the person whose name was typed (%j)', async (name) => {
+      const page = open();
+      withPassword(name);
+      await lobby();
+      expectDropped(page);
+    });
+
+    it.each([
+      { way: 'another name and a password', act: () => { withPassword('bo'); } },
+      { way: 'a look-alike name', act: () => { withPassword('\u0430da'); } },
+      { way: 'another person’s credential', act: () => { signIn(typedCredential); } },
+      { way: 'the same credential, which is not compared', act: () => { signIn(secret); } },
+    ])('asks first after $way, and goes on only when told to', async ({ act: press }) => {
+      const page = open();
+      press();
+      const heading = await question();
+      // A second Enter must not answer.
+      expect(document.activeElement).toBe(heading);
+      expect(screen.queryByRole('navigation', { name: 'Channels' })).toBeNull();
+      expect(page.fetched.mock.calls.map(([input]) => requestPath(input))).not.toContain('/v1/channels');
+      expect(screen.queryByRole('button', { name: 'Forget the stored sign-in' })).toBeNull();
+      expectDropped(page);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+      expect(screen.getByLabelText<HTMLInputElement>('Password').value).toBe('');
+      expectDropped(page);
+      press();
+      await question();
+      fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
+      await lobby();
+      expectDropped(page);
+    });
+
+    it('asks again when it is someone else’s by the time the person continues', async () => {
+      const bo = { id: 3, kind: 'human', name: 'bo', role: 'member' };
+      open({ ...asMember, '/v1/whoami': (a) => json(a === 'Bearer conch_bo' ? bo : member) });
+      withPassword('cy');
+      await question();
+      window.localStorage.setItem(key, 'conch_bo');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
+      await screen.findByRole('heading', { name: 'This browser is signed in as bo' });
+      expect(screen.queryByRole('navigation', { name: 'Channels' })).toBeNull();
+    });
+
+    it('keeps asking who it is while the server is away, and still does not go on as someone else', async () => {
+      let away = true;
+      open({ ...asMember, '/v1/whoami': () => (away ? Promise.reject(new TypeError('failed')) : json(member)) });
+      withPassword('bo');
+      const again = await screen.findByRole('button', { name: 'Try again' });
+      away = false;
+      fireEvent.click(again);
+      await question();
+    });
+
+    it('leaves an operator’s kept credential where it is until the person goes on', async () => {
+      open({ ...asMember, '/v1/whoami': () => json({ ...operator, name: 'ada' }) });
+      withPassword('bo');
+      await question();
+      expect(window.localStorage.getItem(key)).toBe(secret);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
+      await screen.findByRole('heading', { name: 'This is an operator credential' });
+      // The credential held for the warning is the module's: let go of it.
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+      await screen.findByLabelText('Credential');
+    });
+
+    it('shows the sign-in page when that sign-in no longer works', async () => {
+      open({ ...asMember, '/v1/whoami': () => json({}, 401) });
+      withPassword('bo');
+      await screen.findByText('Signed out: the credential is no longer valid');
+      expect(window.localStorage.getItem(key)).toBeNull();
+    });
   });
 
   it('warns before continuing as an operator and stores nothing until told to', async () => {

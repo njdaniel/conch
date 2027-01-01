@@ -40,7 +40,9 @@ export type AuthNotice =
 export type AuthState =
   // unreachable: the server gave no answer, or failed, and is asked again by
   // itself (issue #3810). Nothing says that the credential is no longer good.
-  | { readonly phase: 'restoring'; readonly unreachable?: true }
+  // sought: who the stored credential has to be for the page to go on with it
+  // (issue #3931); without it, as on load, whoever it is.
+  | { readonly phase: 'restoring'; readonly unreachable?: true; readonly sought?: Sought }
   // line is the page's own words for a refused password sign-in, shown in
   // place of a notice.
   | { readonly phase: 'signedOut'; readonly notice: AuthNotice | null; readonly line?: string; readonly rateLimited?: true }
@@ -50,6 +52,10 @@ export type AuthState =
   // asks for; until is when the challenge runs out; checking is a code sent;
   // line is why the last one was refused.
   | { readonly phase: 'code'; readonly name: string; readonly until: string; readonly checking: boolean; readonly line?: string }
+  // Another tab signed someone in while this one showed the sign-in page, and
+  // it is not known to be who was typed here (issue #3931). Nobody is signed
+  // in on this page: it says who it would be, and asks.
+  | { readonly phase: 'elsewhere'; readonly principal: WhoAmIResponseV1 }
   | { readonly phase: 'operatorWarning'; readonly principal: WhoAmIResponseV1 }
   | { readonly phase: 'signInComplete'; readonly principal: WhoAmIResponseV1; readonly line: string }
   | { readonly phase: 'signedIn'; readonly principal: WhoAmIResponseV1 };
@@ -71,8 +77,10 @@ export type AuthAction =
   | { readonly type: 'codeSent' }
   | { readonly type: 'codeRefused'; readonly line: string }
   // A credential was stored by another tab since this page looked: check it,
-  // as on load (issue #469).
-  | { readonly type: 'recheck' }
+  // as on load (issue #469), but go on only as the person sought (issue #3931).
+  | { readonly type: 'recheck'; readonly sought: Sought }
+  // That credential is someone else's, or nobody can say whose was typed.
+  | { readonly type: 'elsewhere'; readonly principal: WhoAmIResponseV1 }
   | { readonly type: 'continue' }
   | { readonly type: 'signOut'; readonly notice?: AuthNotice | null }
   | { readonly type: 'unauthorized' }
@@ -81,6 +89,25 @@ export type AuthAction =
   // whoami read again while signed in (a password set, issue #714): the same
   // principal, as it now is.
   | { readonly type: 'refreshed'; readonly principal: WhoAmIResponseV1 };
+
+// Who a person meant to be when another tab's sign-in was found: the name they
+// typed with a password; the person the page named and they chose; or unknown,
+// for a pasted credential, which is not looked into.
+export type Sought = { readonly name: string } | { readonly id: number } | 'unknown';
+
+export function isSought(sought: Sought, who: WhoAmIResponseV1): boolean {
+  if (sought === 'unknown') return false;
+  return 'id' in sought ? sought.id === who.id : sameName(sought.name, who.name);
+}
+
+// sameName says whether a typed name signs in as the one called name, as far
+// as the page can tell: case and extra spaces make no difference to the
+// server (internal/server/names). It also takes look-alike characters for one
+// another, which is not done here: then the page asks.
+function sameName(typed: string, name: string): boolean {
+  const key = (text: string) => text.normalize('NFC').toLowerCase().replace(/\p{White_Space}+/gu, ' ').trim();
+  return key(typed) === key(name);
+}
 
 export function initialAuth(hasStoredToken: boolean): AuthState {
   return hasStoredToken ? { phase: 'restoring' } : { phase: 'signedOut', notice: null };
@@ -126,7 +153,7 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
       }
       return state;
     case 'unreachable':
-      return state.phase === 'restoring' ? { phase: 'restoring', unreachable: true } : state;
+      return state.phase === 'restoring' ? { ...state, unreachable: true } : state;
     case 'refused':
       return state.phase === 'checking' || state.phase === 'code'
         ? { phase: 'signedOut', notice: null, line: action.line, ...(action.rateLimited ? { rateLimited: true } : {}) }
@@ -138,7 +165,9 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
     case 'codeRefused':
       return state.phase === 'code' ? { phase: 'code', name: state.name, until: state.until, checking: false, line: action.line } : state;
     case 'recheck':
-      return state.phase === 'checking' || state.phase === 'signedOut' ? { phase: 'restoring' } : state;
+      return state.phase === 'checking' || state.phase === 'elsewhere' ? { phase: 'restoring', sought: action.sought } : state;
+    case 'elsewhere':
+      return state.phase === 'restoring' ? { phase: 'elsewhere', principal: action.principal } : state;
     case 'continue':
       return state.phase === 'operatorWarning' || state.phase === 'signInComplete' ? { phase: 'signedIn', principal: state.principal } : state;
     case 'signOut':
