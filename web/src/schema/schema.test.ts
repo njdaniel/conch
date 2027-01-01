@@ -19,7 +19,10 @@ import {
   permission,
   permissionsResponseV1,
   postMessageResponseV2,
+  profileBadgeRequestV1,
+  profileBadgeV1,
   runV1,
+  serverMemberV1,
   sessionRosterV1,
   sessionV1,
   translateMessagesResponseV1,
@@ -265,6 +268,64 @@ describe('translation', () => {
 
   it.each(refusals)('refuses $name', ({ check, value, want }) => {
     const problems = check(value);
+    expect(problems.some((p) => p.startsWith(want)), problems.join('; ')).toBe(true);
+  });
+});
+
+// Profile badges (issue #3789): a row keeps an icon or a colour this bundle
+// does not know, and a request naming one is refused, as in Go.
+describe('profile badges', () => {
+  it.each(['profile-badge', 'list-profile-badges'].flatMap((start) => [...byName.keys()].filter((file) => file.startsWith(start))))(
+    '%s is in a generated family',
+    (file) => {
+      expect(families.some(([family]) => inFamily(file, family))).toBe(true);
+    },
+  );
+
+  const later = { id: 9, name: 'Later', icon: 'kite', colour: 'teal' };
+  const rows: { name: string; check: Validator<unknown>; file: string }[] = [
+    { name: 'a server member', check: serverMemberV1, file: 'server-member-v1-badges.json' },
+    { name: 'a channel member', check: channelMemberV1, file: 'channel-member-v1-badges.json' },
+  ];
+
+  it.each(rows)('$name keeps a badge with an unknown icon and colour', ({ check, file }) => {
+    const row = { ...(byName.get(file) as object), badges: [later] };
+    expect(check(row)).toEqual([]);
+    expect(row.badges).toEqual([{ id: 9, name: 'Later', icon: 'kite', colour: 'teal' }]);
+  });
+
+  it('refuses a badge without an icon', () => {
+    expect(profileBadgeV1({ ...later, icon: '' })).not.toEqual([]);
+  });
+
+  const request = { name: 'Game night', icon: 'dice', colour: 'green' };
+  const badName = '$.name: want only letters';
+  const badLength = '$.name: want 1 to 24 characters';
+
+  it.each(['x', "R&D - it's v2.0!+", '\u00e9'.repeat(24), 'Cafe\u0301', '\u0928\u092e\u0938\u094d\u0924\u0947 \u0967', '\u{20000}'.repeat(24)])(
+    'takes the name %j',
+    (name) => {
+      expect(profileBadgeRequestV1({ ...request, name })).toEqual([]);
+    },
+  );
+
+  const refused: { name: string; change: object; want: string }[] = [
+    { name: 'an unknown icon', change: { icon: 'crown' }, want: '$.icon: want one of star, heart' },
+    { name: 'an unknown colour', change: { colour: 'red' }, want: '$.colour: want one of green, blue' },
+    { name: 'a beside mark', change: { beside: true }, want: '$.beside: key is not in the TypeScript type' },
+    { name: 'an empty name', change: { name: '' }, want: badLength },
+    { name: '25 characters', change: { name: 'a'.repeat(25) }, want: badLength },
+    { name: 'a space at the end', change: { name: 'Game ' }, want: badName },
+    { name: 'brackets', change: { name: '[Owner]' }, want: badName },
+    { name: 'an emoji', change: { name: 'Game \u{1f3b2}' }, want: badName },
+    { name: 'a line break at the end', change: { name: 'Game\n' }, want: badName },
+    { name: 'a zero-width space', change: { name: 'Game\u200bnight' }, want: badName },
+    { name: 'a variation selector', change: { name: 'Game\ufe0f' }, want: badName },
+    { name: 'a Hangul filler', change: { name: '\u3164' }, want: badName },
+  ];
+
+  it.each(refused)('refuses a request with $name', ({ change, want }) => {
+    const problems = profileBadgeRequestV1({ ...request, ...change });
     expect(problems.some((p) => p.startsWith(want)), problems.join('; ')).toBe(true);
   });
 });
