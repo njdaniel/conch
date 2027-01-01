@@ -6660,3 +6660,46 @@ test.describe('P3698 phone panels at 200% text', () => {
     });
   }
 });
+
+// Issue #3852: a long name without spaces took the channel's header so many
+// lines that the newest message and the composer were behind the view tabs. In
+// Firefox it did so at 200% text, where none of the large text rules applied;
+// at 100% it left a 320×568 phone two messages in any browser.
+for (const [width, height] of [[390, 844], [320, 568]] as const) for (const font of layoutFonts) {
+  test(`P3852 at ${String(width)}×${String(height)} the longest channel name leaves the newest message and the composer in view (${font})`, { tag: '@cross' }, async ({ meet, secrets, world }) => {
+    const stamp = `${Date.now().toString(36)}${font === 'Noto Sans' ? 'n' : 'd'}`;
+    const channel = `${'W'.repeat(100 - stamp.length)}${stamp}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `p3852-${stamp}`);
+    secrets.push(me.token);
+    for (let i = 1; i <= 30; i++) await post(world, me.token, channel, `Line ${String(i)}`);
+    const { page } = await meet({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    const header = page.locator('.conversation-body > .conv-head');
+    const heading = header.getByRole('heading', { name: channel, exact: true });
+    const composer = page.getByRole('form', { name: 'Message composer' });
+    const newest = messages(page).getByText('Line 30', { exact: true });
+    for (const size of ['100%', '200%'] as const) {
+      await setText(page, font, size);
+      const at = (what: string) => `${String(width)}×${String(height)}, ${font}, ${size}, ${what}`;
+      await expect(heading).toHaveText(channel);
+      await expect.poll(async () => (await boxOf(header, 'the header')).height / height, at('the share of the screen the header takes')).toBeLessThanOrEqual(0.16);
+      await expectComposerClear(composer, header, mainNav(page), at('the composer'));
+      await expect(async () => {
+        const line = await boxOf(newest, 'the newest message');
+        expect(line.y, at('the newest message is below the header')).toBeGreaterThanOrEqual((await boxOf(header, 'the header')).y + (await boxOf(header, 'the header')).height - 0.5);
+        expect(line.y + line.height, at('the newest message is above the composer')).toBeLessThanOrEqual((await boxOf(composer, 'the composer')).y + 0.5);
+      }).toPass({ timeout: 10_000 });
+
+      // The whole name can be read in Search, one tap from the header.
+      await header.getByRole('button', { name: 'Search', exact: true }).tap();
+      const panel = page.getByRole('region', { name: `Search #${channel}` });
+      const whole = panel.getByText(`Messages in #${channel}`, { exact: true });
+      await expect(whole).toBeInViewport({ ratio: 1 });
+      await expectWords(page, whole, at('the whole name in Search'), panel);
+      await panel.getByRole('button', { name: 'Close search' }).tap();
+      await expect(header).toBeVisible();
+    }
+  });
+}

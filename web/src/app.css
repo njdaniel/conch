@@ -7291,6 +7291,21 @@ button.link {
     padding: var(--s2) var(--s3);
   }
 
+  /* A long name takes two lines and ends in an ellipsis, so that the messages
+     and the composer keep their room (issue #3852). The heading still holds
+     all of it for a screen reader, and Search says it in full. */
+  .conv-head h2 {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .search-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .composer {
     padding: var(--s1) var(--s3);
   }
@@ -9057,6 +9072,13 @@ button.link {
    document, as the rule below says, and the navigation stays at the bottom
    edge of what is shown. */
 @media (max-width: 699px) and (max-height: 560px) {
+  /* The page scrolls here, and the view tabs stay at its end: what is scrolled
+     into view, such as the composer over a keyboard, stops above them (#3852).
+     The height is the tabs' (--phone-nav-button-height and its border). */
+  html:has(.lobby.phone) {
+    scroll-padding-bottom: calc(3.25rem + 1px + env(safe-area-inset-bottom));
+  }
+
   .lobby.phone {
     height: auto;
     min-height: calc(100vh - var(--notice-h, 0px));
@@ -12192,8 +12214,10 @@ button.reaction-chip[aria-disabled="true"] {
 }
 
 @media (max-width: 699px) {
-  /* On the root, so that the queries can style the lobby itself as well. */
-  :root {
+  /* Above the lobby, so that the queries can style it as well. Not on the
+     root: Firefox takes a registered length's rem there from the browser's own
+     text size, not the root's, and then none of these rules applied (#3852). */
+  body {
     --large-text: clamp(0px, (20rem - 100vw) * 1000, 1px);
     --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
   }
@@ -12537,6 +12561,7 @@ button.reaction-chip[aria-disabled="true"] {
     }
 
     .lobby.phone .conv-head h2 {
+      display: block;
       font-size: 1rem;
     }
 

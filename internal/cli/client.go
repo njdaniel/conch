@@ -769,7 +769,7 @@ func (c *Client) ListMessagesV2Page(ctx context.Context, channel string, page Me
 // message the caller may see, scoped ones included. A server shutdown is
 // reported through websocket.StatusGoingAway.
 func (c *Client) SubscribeV2(ctx context.Context, channel string, receive func(schema.MessageV2) error) error {
-	return c.subscribeV2(ctx, channel, nil, nil, receive)
+	return c.subscribeV2(ctx, channel, nil, 0, nil, receive)
 }
 
 // SubscribeV2After is SubscribeV2 that first sends every visible message with
@@ -779,10 +779,13 @@ func (c *Client) SubscribeV2(ctx context.Context, channel string, receive func(s
 // stream may have nothing to send for a long time, and this is how the caller
 // learns it is back.
 func (c *Client) SubscribeV2After(ctx context.Context, channel string, after int64, opened func(), receive func(schema.MessageV2) error) error {
-	return c.subscribeV2(ctx, channel, &after, opened, receive)
+	return c.subscribeV2(ctx, channel, &after, 0, opened, receive)
 }
 
-func (c *Client) subscribeV2(ctx context.Context, channel string, after *int64, opened func(), receive func(schema.MessageV2) error) error {
+// A channelID above 0 is sent as schema.ChannelIDParam: a server that knows
+// it refuses (409 channel_mismatch) when the name is now another channel's,
+// and an older one ignores it.
+func (c *Client) subscribeV2(ctx context.Context, channel string, after *int64, channelID int64, opened func(), receive func(schema.MessageV2) error) error {
 	endpoint := c.resolve("v2", "ws")
 	if endpoint.Scheme == "http" {
 		endpoint.Scheme = "ws"
@@ -793,6 +796,9 @@ func (c *Client) subscribeV2(ctx context.Context, channel string, after *int64, 
 	query.Set("channel", channel)
 	if after != nil {
 		query.Set("after", strconv.FormatInt(*after, 10))
+	}
+	if channelID > 0 {
+		query.Set(schema.ChannelIDParam, strconv.FormatInt(channelID, 10))
 	}
 	endpoint.RawQuery = query.Encode()
 	conn, resp, err := c.dial(ctx, endpoint.String())

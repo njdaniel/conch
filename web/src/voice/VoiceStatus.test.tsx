@@ -30,6 +30,12 @@ describe('the status phrase', () => {
     ['deafened', { muted: true, deafened: true }, 'Deafened (you hear no one, and you are muted). Muted: not sending'],
     ['watch only', { watchOnly: true }, 'Watch only: your microphone is off.'],
     ['listen only', { listenOnly: true }, 'Listen only.'],
+    // The line known to be down (issue #3825): neither sent nor not sent.
+    ['open mic, sending, the line down', { mode: 'open', transmitting: true, lineDown: true }, 'Open mic: connection interrupted'],
+    ['open mic, below the level, the line down', { mode: 'open', lineDown: true }, 'Open mic: connection interrupted'],
+    ['push to talk, key held, the line down', { talking: true, transmitting: true, lineDown: true }, 'Push to talk: connection interrupted'],
+    ['muted, the line down', { muted: true, lineDown: true }, 'Muted: not sending'],
+    ['the gate shut by the reconnect', { mode: 'open', lineDown: true, phase: 'reconnecting' }, 'Open mic: not sending'],
     ['a viewer beside another device', { viewer: true }, 'Watching beside your voice on another device.'],
   ] as const)('%s', (_what, patch, said) => {
     const { text } = line(connected(patch));
@@ -38,10 +44,21 @@ describe('the status phrase', () => {
   });
 
   it('keeps Sending the only highlighted state, in words, not by a class alone', () => {
-    expect(transmitLabel({ talking: true, transmitting: true, mode: 'ptt', muted: false, deafened: false })).toBe('Sending');
+    expect(transmitLabel(connected({ talking: true, transmitting: true }))).toBe('Sending');
     for (const state of [{ talking: false, transmitting: false }, { talking: true, transmitting: false }]) {
-      expect(transmitLabel({ ...state, mode: 'ptt', muted: false, deafened: false })).not.toMatch(/^(Open mic: )?sending$/i);
+      expect(transmitLabel(connected(state))).not.toMatch(/^(Open mic: )?sending$/i);
     }
+  });
+
+  it.each([
+    ['in voice', {}, true],
+    ['a short reconnect', { phase: 'reconnecting' }, true],
+    ['the line known to be down', { lineDown: true }, false],
+    ['the next connection not up yet', { phase: 'connecting' }, false],
+    ['voice unavailable', { phase: 'unavailable' }, false],
+  ] as const)('waits for a watched picture only while it can come: %s', (_what, patch, waits) => {
+    const view = render(<VoiceStatus state={connected({ watched: new Set([8]), ...patch })} />);
+    expect(view.container.textContent.includes('Waiting for the picture')).toBe(waits);
   });
 
   it('draws no Microphone in use chip while the microphone is held, in any state', () => {

@@ -9,7 +9,7 @@
 // server's copy, so it is the same after a reconnect), read marks, and the
 // access the viewer has now. No reactions, threads, mentions or typed
 // payloads: a DM has none.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
 import { Glyph } from '../Icons';
@@ -344,6 +344,10 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
   );
 }
 
+// A row is drawn again when something of it changes, not with each key typed in
+// the box below (issue #3817).
+const Row = memo(MessageRow);
+
 export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
@@ -442,7 +446,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         {t.messages.length === 0 && t.pending.length === 0 ? <p className="empty">{`No messages yet. Say hello to ${peer}.`}</p> : null}
         <ol aria-label="Messages in order, oldest first">
           {t.messages.map((m) => (
-            <MessageRow
+            <Row
               key={m.id}
               message={m}
               viewer={viewer}

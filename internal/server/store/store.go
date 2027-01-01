@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -1746,6 +1747,8 @@ type Store struct {
 	// the longest any of them waits (write_queue.go).
 	writeTurn     chan struct{}
 	writeTurnWait time.Duration
+	// writesFull is set while writes fail for want of space (write_full.go).
+	writesFull atomic.Bool
 	// The reads that many events sockets ask for at once and that are
 	// answered together (joined_reads.go).
 	joinedMembers     joinedReads[int64, int64, map[int64]bool]
@@ -1771,6 +1774,9 @@ type Store struct {
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).
 	adminActionPermission func(action string) (schema.Permission, bool)
+	// messagePosted, when set, is told of each channel message in the order of
+	// their ids (OnMessagePosted, issue #3831).
+	messagePosted func(msg Message, recipients []int64) (deliver func())
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
