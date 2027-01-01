@@ -822,12 +822,15 @@ describe('live counts from the events socket', () => {
 
   it('updates a non-open channel without another read, and a shared mark clears it', async () => {
     const socket = await liveChat();
-    expect(server.gets).toBe(1);
+    // At sign-in, and with the channel list as the events socket opened.
+    await waitFor(() => {
+      expect(server.gets).toBe(2);
+    });
     socket.send(state(8, 1));
     expect(await badge('1 unread')).toBeDefined();
     socket.send(state(8, 2));
     expect(await badge('2 unread')).toBeDefined();
-    expect(server.gets).toBe(1);
+    expect(server.gets).toBe(2);
     socket.send(state(8, 0, 10));
     await waitFor(() => {
       expect(noBadges()).toHaveLength(0);
@@ -884,10 +887,13 @@ describe('live counts from the events socket', () => {
     const messages = FakeSocket.all.find((candidate) => candidate.url.includes('/v2/ws?'));
     if (messages === undefined) throw new Error('no message socket');
     scrollTo(400);
+    await waitFor(() => {
+      expect(server.gets).toBe(2);
+    });
     server.read = () => [state(7, 1, 1)];
     socket.send({ schema: 'conch.session_roster.v1', channel_id: 7, sessions: [] });
     await waitFor(() => {
-      expect(server.gets).toBe(2);
+      expect(server.gets).toBe(3);
     });
     const switcher = openSwitcher();
     socket.send(state(7, 1, 1));
@@ -915,6 +921,9 @@ describe('live counts from the events socket', () => {
 
   it('reads again when only the events socket reconnects', async () => {
     const socket = await liveChat();
+    await waitFor(() => {
+      expect(server.gets).toBe(2);
+    });
     server.read = () => [state(8, 2)];
     socket.drop(1006);
     await waitFor(() => {
@@ -925,14 +934,17 @@ describe('live counts from the events socket', () => {
     reconnected.send({ schema: 'conch.session_roster.v1', channel_id: 7, sessions: [] });
     expect(await badge('2 unread')).toBeDefined();
     // The reconnect also reads the channel list again (issue #1027), which
-    // replaces the counts once more: three reads, not two.
+    // replaces the counts once more: two reads, not one.
     await waitFor(() => {
-      expect(server.gets).toBe(3);
+      expect(server.gets).toBe(4);
     });
   });
 
   it('does not let an older reconnect response erase a newer event', async () => {
     const socket = await liveChat();
+    await waitFor(() => {
+      expect(server.gets).toBe(2);
+    });
     let release = () => {};
     server.readDelay = new Promise<void>((resolve) => {
       release = resolve;
@@ -945,7 +957,7 @@ describe('live counts from the events socket', () => {
     }, { timeout: 3000 });
     (FakeSocket.all[2] as FakeSocket).open();
     await waitFor(() => {
-      expect(server.gets).toBe(2);
+      expect(server.gets).toBe(3);
     });
     socket.send(state(8, 2));
     expect(await badge('2 unread')).toBeDefined();

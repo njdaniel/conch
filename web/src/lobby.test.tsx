@@ -14,6 +14,10 @@ import { DesktopOS } from './platform/os';
 import type { NativeVoice } from './platform/types';
 import { VoicePhase, VoiceSheet, VoiceWatching } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
+import { OpenTranslationSettings } from './joiningSettings';
+import { TranslationProvider } from './translation/context';
+import { rig } from './translation/fakes';
+import { TranslationSettings } from './translation/TranslationSettings';
 import { initialChannels } from './state/channels';
 import type { ConnectionState } from './state/connection';
 
@@ -38,7 +42,8 @@ function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
   loaded = false,
   connection = 'connected',
   conversation = <Probe name="conversation" />,
-}: { loaded?: boolean; connection?: ConnectionState; conversation?: ReactNode } = {}) {
+  appearance,
+}: { loaded?: boolean; connection?: ConnectionState; conversation?: ReactNode; appearance?: ReactNode } = {}) {
   return (
     <DesktopOS.Provider value={os}><Lobby
       overlay={overlay}
@@ -49,6 +54,7 @@ function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
       unread={new Map()}
       connection={connection}
       conversation={conversation}
+      appearance={appearance}
       panel={<p>Nobody</p>}
       voice={voice}
       invites={null}
@@ -155,6 +161,56 @@ describe('the desktop app’s talk key in Keyboard shortcuts (issue #2767)', () 
     fireEvent.keyDown(document.body, { key: '/', ctrlKey: true });
     const voice = within(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).getByRole('region', { name: 'Voice' });
     expect(within(voice).getByText('Hold to talk').nextElementSibling?.textContent).toBe(want);
+  });
+});
+
+describe('Settings at Language and translation (issue #2863)', () => {
+  function Ask() {
+    const open = useContext(OpenTranslationSettings);
+    return <button type="button" onClick={(event) => { open?.(event.currentTarget); }}>About translation</button>;
+  }
+  async function opened(appearance: ReactNode) {
+    const r = rig();
+    await r.client.start();
+    const top = vi.fn();
+    Object.assign(HTMLElement.prototype, { scrollIntoView: top });
+    const tree = (conversation: ReactNode) => (
+      <TranslationProvider client={r.client}>{lobbyTree(null, null, undefined, { conversation, appearance })}</TranslationProvider>
+    );
+    const view = render(tree(<Ask />));
+    fireEvent.click(screen.getByRole('button', { name: 'About translation' }));
+    return { top, gone: () => { view.rerender(tree(null)); } };
+  }
+  const close = () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Settings' })).getByRole('button', { name: 'Close' })); };
+  const settingsButton = () => screen.getByRole('button', { name: /^Settings/ });
+  afterEach(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); });
+
+  it('opens at the section, with its heading focused at the top, and gives focus back', async () => {
+    const { top } = await opened(<TranslationSettings />);
+    const heading = screen.getByRole('heading', { name: 'Language and translation' });
+    expect(document.activeElement).toBe(heading);
+    expect(top.mock.contexts).toEqual([heading]);
+    expect(top).toHaveBeenCalledWith({ block: 'start' });
+    close();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'About translation' }));
+    // The next ordinary opening starts at the top, and ends at its own button.
+    settingsButton().focus();
+    fireEvent.click(settingsButton());
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Settings' }));
+    close();
+    expect(document.activeElement).toBe(settingsButton());
+  });
+
+  it('gives focus to the Settings button when the message is gone', async () => {
+    const { gone } = await opened(<TranslationSettings />);
+    gone();
+    close();
+    expect(document.activeElement).toBe(settingsButton());
+  });
+
+  it('opens at the top when the section is not there', async () => {
+    await opened(null);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Settings' }));
   });
 });
 
