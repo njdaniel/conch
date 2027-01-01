@@ -29,13 +29,16 @@ import { useCopy } from '../useCopy';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
-import { canRetrySend, cannotMessage, fileNotAttachable, noAccess, peerName, removedBody, type Pending, type PendingSends } from './model';
+import { canRetrySend, cannotMessage, fileNotAttachable, noAccess, peerName, removedBody, withNameOf, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { JumpToLatest } from '../toLatest';
 import { transcriptRows, useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
+  // The same conversation in the inbox, which is read again when the peer's
+  // name changes. This view reads its own once, as it opens (issue #3816).
+  readonly inboxRow?: DMConversationV1;
   readonly api: DmApi;
   // Whose ids and drafts these are: an origin and an account. A change of it
   // empties the view.
@@ -510,7 +513,7 @@ export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
 
-function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, draftOwner, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
+function TranscriptView({ conversationId, inboxRow, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, draftOwner, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
   const { blocked } = useBlocksContext();
   const [initialDraft] = useState(() => draftOwner ?? dmDraft(api, conversationId, draft));
   const filesAndText = draftOwner ?? initialDraft;
@@ -581,7 +584,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   }, [translates, translation]);
   const pageOpener = useRef<HTMLButtonElement | null>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
-  const conversation: DMConversationV1 | null = state.conversation;
+  const conversation = state.conversation === null || inboxRow === undefined ? state.conversation : withNameOf(state.conversation, inboxRow);
   const peer = conversation === null ? '' : peerName(conversation);
   const peerPicture = usePicture(conversation?.peer_id ?? 0);
   const newest = t.messages.at(-1)?.id;

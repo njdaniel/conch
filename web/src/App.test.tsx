@@ -340,6 +340,45 @@ describe('profile pictures', () => {
     expect(who).toHaveBeenCalledTimes(whoReads + 2);
   });
 
+  it.each([
+    { where: 'on the directory signal, in an open channel', channel: true },
+    { where: 'when the page comes to the front, with no channel open', channel: false },
+  ])('shows a name changed on another page $where', async ({ channel }) => {
+    const sockets = socketsOf();
+    let name = member.name;
+    const who = vi.fn(() => json({ ...member, name }));
+    const readMembers = vi.fn(() => json({ members: [{ principal_id: member.id, name, kind: 'human', created_at }] }));
+    serve({
+      '/v1/whoami': who,
+      '/v1/channels': () => json(channel ? channels : { channels: [] }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/sessions': () => json({
+        schema: 'conch.session.v1', id: 14, principal_id: member.id, kind: member.kind, name: member.name,
+        client: 'browser', state: 'online', status: 'online', started_at: created_at, last_seen_at: created_at, interventions: [], outcome_unknown: false,
+      }, 201),
+      '/v1/channels/general/members': readMembers,
+    });
+    const { container } = render(<App origin={origin} />);
+    signIn();
+    const shown = () => container.querySelector('.user-status')?.textContent;
+    await waitFor(() => { expect(shown()).toContain(member.name); });
+    const told = () => {
+      if (!channel) fireEvent.focus(window);
+      else act(() => { sockets.find((s) => s.url.includes('/v1/events/ws'))?.onmessage?.({ data: JSON.stringify({ schema: 'conch.directory_changed.v1' }) }); });
+    };
+    if (channel) {
+      await waitFor(() => { expect(sockets.some((s) => s.url.includes('/v1/events/ws'))).toBe(true); });
+      act(() => { sockets.find((s) => s.url.includes('/v1/events/ws'))?.onopen?.(); });
+      await waitFor(() => { expect(readMembers).toHaveBeenCalled(); });
+    }
+    await act(async () => {});
+    const reads = who.mock.calls.length;
+    name = 'New Name';
+    told();
+    await waitFor(() => { expect(shown()).toContain('New Name'); });
+    expect(who).toHaveBeenCalledTimes(reads + 1);
+  });
+
   it('revokes pictures on a server change and ends the credential after a 401 on removal', async () => {
     serve({
       ...asMember,
