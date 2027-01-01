@@ -297,6 +297,15 @@ fn matches(event: &VoiceControlEvent, want: &Value) -> bool {
     }
 }
 
+/// The state of a helper that is not connected and has no reason to give, as while the SDK
+/// reconnects.
+fn is_plainly_reconnecting(event: &VoiceControlEvent) -> bool {
+    matches!(event, VoiceControlEvent::State(state)
+        if state.phase == VoiceControlPhase::Reconnecting
+            && state.reason.is_none()
+            && !state.transmitting)
+}
+
 /// The phase and reason of a state, which is what a repeated state is told apart by.
 fn phase_of(event: &VoiceControlEvent) -> Option<(VoiceControlPhase, Option<VoiceControlReason>)> {
     match event {
@@ -386,8 +395,13 @@ async fn drive(rig: &mut ManagedRig, name: &str) -> (Vec<Logged>, i32) {
                     found = Some((k, events.clone()));
                     break;
                 }
+                // Put out by another connection of the account's, the helper asks conchd
+                // whose the place is before it stops (issue #3894), and says meanwhile that
+                // it is not connected. The transcript is from before that question.
+                let asking =
+                    want["reason"] == "duplicate_identity" && is_plainly_reconnecting(event);
                 assert!(
-                    phase_of(event).is_some() && phase_of(event) == last_state,
+                    asking || phase_of(event).is_some() && phase_of(event) == last_state,
                     "{name}: wanted {want}, the helper wrote {event:?}\n{}",
                     rig.events.text()
                 );

@@ -66,7 +66,9 @@ export const reasonWords: Readonly<Record<VoiceControlReason, string>> = {
   voice_not_allowed: 'you are not allowed to use voice here',
   not_a_member: 'you are not a member of this channel',
   voice_not_configured: 'voice is not set up on this server',
-  duplicate_identity: 'you are already in this call elsewhere',
+  // The person's other device has voice now: the browser client's own words for
+  // it (movedAway in disconnect.ts), in this table's lower case.
+  duplicate_identity: 'you joined voice on another device',
   // A moderator's voice kick (issue #1457): the browser client's own words for
   // it (removedFromVoice in useVoice.ts), in this table's lower case.
   voice_removed: 'you were removed from voice',

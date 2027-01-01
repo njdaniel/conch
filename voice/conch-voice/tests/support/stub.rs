@@ -5,6 +5,10 @@
 //! - `GET /v1/whoami`: principal 7 (`p7`), a person allowed voice, or what the test planned.
 //! - `POST /v1/channels/{channel}/voice/session`: a session whose join token and room name
 //!   are numbered, so a test can tell which session a connection was made with.
+//!   It reads no body, as a `conchd` from before the joins (#3879) doesn't.
+//! - `GET /v1/channels/{channel}/voice/session?join=…`: 404, as from such a `conchd`; or,
+//!   once the test called [`Stub::knows_joins`], what `internal/server/voice_join.go`
+//!   answers, and session requests are judged as it judges them.
 //! - `POST /v1/channels/{channel}/voice/transmit`: 204, or what the test planned.
 //! - `GET /v1/voice/ws`: a WebSocket that sends each presence document the test gives it.
 //!
@@ -105,8 +109,18 @@ pub fn presence(participants: &[(i64, bool)]) -> String {
     .to_string()
 }
 
+/// What a `conchd` that knows joins keeps of the one person here.
+#[derive(Default)]
+struct Joins {
+    current: Option<String>,
+}
+
 struct State {
     requests: Vec<Request>,
+    /// The current join; `None` is a `conchd` from before joins.
+    joins: Option<Joins>,
+    /// Answers to the next questions whether a join is current.
+    standing_plan: VecDeque<Reply>,
     sessions_issued: u32,
     /// Answers to the next session requests; when empty, a session is issued.
     session_plan: VecDeque<Reply>,
@@ -155,6 +169,8 @@ impl Stub {
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State {
             requests: Vec::new(),
+            joins: None,
+            standing_plan: VecDeque::new(),
             sessions_issued: 0,
             session_plan: VecDeque::new(),
             whoami_plan: VecDeque::new(),
@@ -200,6 +216,30 @@ impl Stub {
     /// The next session request gets this answer instead of a session.
     pub fn next_session(&self, reply: Reply) {
         self.lock().session_plan.push_back(reply);
+    }
+
+    /// From now on this is a `conchd` that knows joins: it keeps the last one it gave a
+    /// session to, and has none yet.
+    pub fn knows_joins(&self) {
+        self.lock().joins = Some(Joins::default());
+    }
+
+    /// The person presses Join on another device, and `conchd` gives that one a session.
+    /// `None` is a client that names no join.
+    pub fn joined_elsewhere(&self, join: Option<&str>) {
+        let mut state = self.lock();
+        let joins = state.joins.as_mut().expect("a conchd that knows joins");
+        joins.current = join.map(str::to_owned);
+    }
+
+    /// `conchd` restarts: it knows no current join any more.
+    pub fn restarts(&self) {
+        self.knows_joins();
+    }
+
+    /// The next question whether a join is current gets this answer.
+    pub fn next_standing(&self, reply: Reply) {
+        self.lock().standing_plan.push_back(reply);
     }
 
     /// The next whoami request gets this answer instead of principal 7.
@@ -284,6 +324,31 @@ impl Stub {
         self.requests_to("/voice/session").len()
     }
 
+    /// What each session request said of its join, in order: the name, and whether it was a
+    /// rejoin.
+    pub fn joins(&self) -> Vec<(String, bool)> {
+        self.requests_to("/voice/session")
+            .into_iter()
+            .map(|request| {
+                let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+                (
+                    body["join_id"].as_str().unwrap().to_owned(),
+                    body["rejoin"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect()
+    }
+
+    /// The joins asked about, in order.
+    pub fn questions(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter(|request| request.method == "GET")
+            .filter_map(|request| request.target.split_once("/voice/session?join="))
+            .map(|(_, join)| join.to_owned())
+            .collect()
+    }
+
     /// The transmit reports received so far, in order: the connection each came on and
     /// the state it reported.
     pub fn reports(&self) -> Vec<(u64, String)> {
@@ -344,6 +409,32 @@ fn session(state: &mut State) -> Reply {
     Reply::Json(200, body.to_string())
 }
 
+/// What `conchd` does with the join of a session request, and its refusal if it refuses.
+fn admit(state: &mut State, body: &str) -> Option<Reply> {
+    let joins = state.joins.as_mut()?;
+    let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let join = body["join_id"].as_str().map(str::to_owned);
+    let replaced = joins.current.is_some() && joins.current != join;
+    if body["rejoin"] == true && replaced {
+        return Some(Reply::error(409, "voice_session_replaced"));
+    }
+    joins.current = join;
+    None
+}
+
+/// What `conchd` says of a join it is asked about.
+fn standing(state: &State, join: &str) -> Reply {
+    match &state.joins {
+        // A route it has for POST alone.
+        None => Reply::Empty(405),
+        Some(Joins { current: None }) => Reply::error(404, "voice_session_unknown"),
+        Some(Joins {
+            current: Some(current),
+        }) if current == join => Reply::Empty(204),
+        Some(_) => Reply::error(409, "voice_session_replaced"),
+    }
+}
+
 /// What whoami says of a person allowed voice.
 pub fn whoami(principal_id: i64) -> Reply {
     Reply::Json(
@@ -389,7 +480,14 @@ fn route(state: &Mutex<State>, request: &Request, headers: &[(String, String)]) 
         }
         ("POST", path) if path.ends_with("/voice/session") => {
             let planned = state.session_plan.pop_front();
-            Routed::Reply(planned.unwrap_or_else(|| session(&mut state)))
+            Routed::Reply(planned.unwrap_or_else(|| {
+                admit(&mut state, &request.body).unwrap_or_else(|| session(&mut state))
+            }))
+        }
+        ("GET", path) if path.ends_with("/voice/session") => {
+            let planned = state.standing_plan.pop_front();
+            let join = request.target.split_once("?join=").map(|(_, join)| join);
+            Routed::Reply(planned.unwrap_or_else(|| standing(&state, join.unwrap_or_default())))
         }
         ("POST", path) if path.ends_with("/voice/transmit") => {
             if let Some(look) = &state.on_report {

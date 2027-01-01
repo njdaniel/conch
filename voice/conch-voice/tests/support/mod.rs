@@ -200,6 +200,8 @@ pub fn quick() -> Timings {
             first_wait: Duration::from_millis(20),
             longest_wait: Duration::from_millis(40),
         },
+        // The design's: a test of the wait shortens it itself.
+        standing: conch_voice::standing::StandingTimes::default(),
         jitter: || u32::MAX,
         // The real clock. A test whose microphone is a script gives the transmit task one
         // that counts the script's frames instead ([`script::Played::clock`]).

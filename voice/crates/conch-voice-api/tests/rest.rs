@@ -9,8 +9,8 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use conch_voice_api::{
-    Audience, Client, Error, PresenceStream, Secret, ServerAddress, VoicePresenceV1,
-    VoiceTransmitState,
+    Audience, Client, Error, JoinId, JoinStanding, PresenceStream, Secret, ServerAddress,
+    VoicePresenceV1, VoiceSessionRequestV1, VoiceTransmitState,
 };
 use serde_json::{Value, json};
 use support::{
@@ -19,6 +19,13 @@ use support::{
 
 const FAKE_ROOM: &str = "conch-FAKE-room-k3m7q2x9v4t1b8n6";
 const FAKE_JOIN_TOKEN: &str = "FAKE-join-token-not-a-real-credential";
+
+/// The join of [`join`], which no error may show.
+const FAKE_JOIN_ID: &str = "0000000000000000000000000fa4e701";
+
+fn join() -> JoinId {
+    JoinId::from_random(0x0fa4_e701)
+}
 
 fn session_body() -> Value {
     json!({
@@ -51,7 +58,7 @@ fn presence_body() -> Value {
 /// No secret this test suite uses may appear in an error, however it is formatted.
 fn assert_no_secret(error: &Error, context: &str) {
     let shown = format!("{error} | {error:?} | {error:#?}");
-    for secret in [FAKE_TOKEN, FAKE_ROOM, FAKE_JOIN_TOKEN] {
+    for secret in [FAKE_TOKEN, FAKE_ROOM, FAKE_JOIN_TOKEN, FAKE_JOIN_ID] {
         assert!(!shown.contains(secret), "{context}: {shown}");
     }
 }
@@ -253,6 +260,17 @@ fn session_cases() -> Vec<Case> {
             Some(503),
             Some("voice_unavailable"),
         ),
+        case(
+            "409 voice_session_replaced",
+            Reply::error(
+                409,
+                "voice_session_replaced",
+                "you joined voice on another device",
+            ),
+            |e| matches!(e, Error::SessionReplaced(_)),
+            Some(409),
+            Some("voice_session_replaced"),
+        ),
     ]);
     cases
 }
@@ -346,6 +364,109 @@ async fn session_asks_as_conch_would_and_returns_the_validated_session() {
             .unwrap()
             .starts_with("conch-voice/")
     );
+}
+
+/// The join goes in the body, by the schema's names, and nowhere else. A rejoin without one
+/// is never sent.
+#[tokio::test]
+async fn a_session_is_asked_for_by_the_name_of_the_join() {
+    let named = |rejoin| VoiceSessionRequestV1 {
+        join_id: Some(join()),
+        rejoin,
+    };
+    for (request, body) in [
+        (named(false), json!({"join_id": FAKE_JOIN_ID})),
+        (
+            named(true),
+            json!({"join_id": FAKE_JOIN_ID, "rejoin": true}),
+        ),
+    ] {
+        let stub = Stub::always(Reply::Json(200, session_body().to_string())).await;
+        stub.client()
+            .session_for("general", &request)
+            .await
+            .unwrap();
+        let sent = stub.only_request();
+        assert_eq!(sent.method, "POST");
+        assert_eq!(sent.target, "/v1/channels/general/voice/session");
+        assert_eq!(sent.header("content-type"), Some("application/json"));
+        assert_eq!(serde_json::from_slice::<Value>(&sent.body).unwrap(), body);
+        assert_eq!(sent.everything().matches(FAKE_JOIN_ID).count(), 1);
+    }
+
+    let stub = Stub::always(Reply::Json(200, session_body().to_string())).await;
+    let unnamed = VoiceSessionRequestV1 {
+        join_id: None,
+        rejoin: true,
+    };
+    let error = stub
+        .client()
+        .session_for("general", &unnamed)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Invalid { .. }), "{error:?}");
+    assert!(stub.requests().is_empty());
+}
+
+/// What `conchd` says of a join, and an older one, which has no such question: whatever its
+/// 404 or 405 looks like, it is "can't tell".
+#[tokio::test]
+async fn the_standing_of_a_join_is_read_from_the_status() {
+    let html = || b"<html><body>404 page not found</body></html>".to_vec();
+    for (name, reply, want) in [
+        ("204", Reply::Empty(204), JoinStanding::Current),
+        (
+            "409",
+            Reply::error(409, "voice_session_replaced", "you joined voice elsewhere"),
+            JoinStanding::Replaced,
+        ),
+        (
+            "404",
+            Reply::error(404, "voice_session_unknown", "the server can't tell"),
+            JoinStanding::Unknown,
+        ),
+        (
+            "an older conchd's 404",
+            Reply::Body(404, "text/html", html()),
+            JoinStanding::Unknown,
+        ),
+        (
+            "an older conchd's 405",
+            Reply::Empty(405),
+            JoinStanding::Unknown,
+        ),
+    ] {
+        let stub = Stub::always(reply).await;
+        let standing = stub.client().join_standing("general", &join()).await;
+        assert_eq!(standing.unwrap(), want, "{name}");
+        let sent = stub.only_request();
+        assert_eq!(sent.method, "GET");
+        assert_eq!(
+            sent.target,
+            format!("/v1/channels/general/voice/session?join={FAKE_JOIN_ID}")
+        );
+        assert_eq!(sent.header("authorization"), Some(FAKE_AUTHORIZATION));
+    }
+
+    for (name, reply, status) in [
+        ("another success", Reply::Json(200, "{}".into()), 200),
+        (
+            "another 409",
+            Reply::error(409, "voice_no_session", "no"),
+            409,
+        ),
+        ("429", Reply::error(429, "rate_limited", "slow down"), 429),
+        ("502", Reply::Body(502, "text/html", html()), 502),
+    ] {
+        let stub = Stub::always(reply).await;
+        let error = stub
+            .client()
+            .join_standing("general", &join())
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), Some(status), "{name}: {error:?}");
+        assert_no_secret(&error, name);
+    }
 }
 
 #[tokio::test]
@@ -812,7 +933,9 @@ async fn nothing_listening_is_a_connection_failure() {
         .await;
     let presence = client.presence("general").await;
     let stream = client.presence_stream("general").await;
+    let standing = client.join_standing("general", &join()).await;
     for (name, error) in [
+        ("standing", standing.unwrap_err()),
         ("session", session.unwrap_err()),
         ("transmit", report.unwrap_err()),
         ("presence", presence.unwrap_err()),

@@ -238,10 +238,7 @@ async fn the_same_identity_joining_elsewhere_stops_the_client_with_its_message()
         matches!(error, Error::Stopped { exit_code: 1, .. }),
         "{error:?}"
     );
-    assert_eq!(
-        error.to_string(),
-        "this account joined voice from somewhere else, so this client has stopped"
-    );
+    assert_eq!(error.to_string(), "you joined voice on another device");
     assert_eq!(error.exit_code(), 1);
     assert_eq!(
         ended.conchd.session_requests(),

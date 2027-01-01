@@ -70,6 +70,8 @@
 //! - [`audio`]: the microphone and speakers, over `dmn-audio`'s PipeWire streams, or on
 //!   Windows over WASAPI through the `wasapi` crate.
 //! - [`session`]: the loop that decides everything, written against the traits in [`sdk`].
+//! - [`standing`]: whether this is still the device its person is in voice on, by `conchd`'s
+//!   word.
 //! - [`managed`]: `conch-voice managed`, the helper the TUI and desktop app start and drive.
 //! - [`echo_measurement`]: echo levels from a known sweep and synthetic or captured frames.
 //! - [`share_audio`], [`share_capture`] and [`share_eligibility`]: the sound of a v3 owner's
@@ -124,6 +126,7 @@ pub mod share_capture;
 pub mod share_eligibility;
 pub mod share_match;
 pub mod signalling;
+pub mod standing;
 pub mod status;
 pub mod stops;
 pub mod transmit;

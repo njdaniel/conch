@@ -79,6 +79,11 @@ pub enum SdkEvent {
     },
     /// The connection was interrupted and the SDK is trying to restore it by itself.
     Reconnecting,
+    /// LiveKit has taken a connection that the SDK made anew, in a full reconnect: it counts
+    /// as the one that came last, and puts any other connection of the same identity out.
+    /// Said between [`SdkEvent::Reconnecting`] and [`SdkEvent::Reconnected`], as soon as it
+    /// is known and once for each such connection. A resume of the old one is none.
+    Restarted,
     /// The SDK restored the connection.
     Reconnected,
     /// The SDK published the microphone track again, after a full reconnect. The track is
@@ -121,6 +126,7 @@ impl fmt::Debug for SdkEvent {
                 .field("track", track)
                 .finish(),
             SdkEvent::Reconnecting => f.write_str("Reconnecting"),
+            SdkEvent::Restarted => f.write_str("Restarted"),
             SdkEvent::Reconnected => f.write_str("Reconnected"),
             SdkEvent::Republished => f.write_str("Republished"),
             SdkEvent::ShareRepublished => f.write_str("ShareRepublished"),

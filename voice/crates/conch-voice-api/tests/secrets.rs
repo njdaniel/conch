@@ -14,17 +14,18 @@ use std::fmt::{Debug, Display};
 use std::time::Duration;
 
 use conch_voice_api::{
-    Audience, AudienceKind, Client, CommandV4, Error, ErrorBody, MuteKeyEventV1, PresenceEvent,
-    PrivateCallSession, Refusal, Secret, ServerAddress, StreamEnd, Timestamp, VoiceControlAckV1,
-    VoiceControlAckV2, VoiceControlAckV3, VoiceControlCommand, VoiceControlCommandKindV3,
-    VoiceControlErrorCode, VoiceControlHelloV1, VoiceControlPipeAttachedV1, VoiceControlPlayback,
-    VoiceControlProtocolErrorV1, VoiceControlProtocolErrorV2, VoiceControlProtocolErrorV3,
-    VoiceControlRefusal, VoiceControlShareAudio, VoiceControlShareAudioProblem,
-    VoiceControlTalkMode, VoiceDevice, VoiceDevicesConfig, VoiceDevicesPipeWire, VoiceDevicesV1,
-    VoiceParticipant, VoiceParticipantV2, VoicePresenceRoom, VoicePresenceRoomV2, VoicePresenceV1,
-    VoicePresenceV2, VoiceRoomGrant, VoiceSessionResponseV1, VoiceShareAudioScope,
-    VoiceTransmitReportV1, VoiceTransmitState, WhoAmIResponseV1, parse_command, parse_command_v2,
-    parse_command_v3, parse_command_v4, parse_event, parse_event_v2, parse_event_v3,
+    Audience, AudienceKind, Client, CommandV4, Error, ErrorBody, JoinId, JoinStanding,
+    MuteKeyEventV1, PresenceEvent, PrivateCallSession, Refusal, Secret, ServerAddress, StreamEnd,
+    Timestamp, VoiceControlAckV1, VoiceControlAckV2, VoiceControlAckV3, VoiceControlCommand,
+    VoiceControlCommandKindV3, VoiceControlErrorCode, VoiceControlHelloV1,
+    VoiceControlPipeAttachedV1, VoiceControlPlayback, VoiceControlProtocolErrorV1,
+    VoiceControlProtocolErrorV2, VoiceControlProtocolErrorV3, VoiceControlRefusal,
+    VoiceControlShareAudio, VoiceControlShareAudioProblem, VoiceControlTalkMode, VoiceDevice,
+    VoiceDevicesConfig, VoiceDevicesPipeWire, VoiceDevicesV1, VoiceParticipant, VoiceParticipantV2,
+    VoicePresenceRoom, VoicePresenceRoomV2, VoicePresenceV1, VoicePresenceV2, VoiceRoomGrant,
+    VoiceSessionRequestV1, VoiceSessionResponseV1, VoiceShareAudioScope, VoiceTransmitReportV1,
+    VoiceTransmitState, WhoAmIResponseV1, parse_command, parse_command_v2, parse_command_v3,
+    parse_command_v4, parse_event, parse_event_v2, parse_event_v3,
 };
 use serde_json::json;
 use support::{FAKE_TOKEN, Reply, Request, Step, Stub, client_for, released_port_url};
@@ -38,7 +39,10 @@ const FAKE_PASSWORD: &str = "FAKEPASSWORD-hunter2-do-not-print";
 /// fake secret. It is the one secret-shaped value on a control channel (issue #893).
 const FAKE_NONCE: &str = "FAKE_nonce_do_not_print_0123456789abcdefghA";
 
-const SECRETS: [&str; 7] = [
+/// The name of a join (issue #3894): no credential, but it is for `conchd` alone.
+const FAKE_JOIN_ID: &str = "0000000000000000000000000fa4e701";
+
+const SECRETS: [&str; 8] = [
     FAKE_TOKEN,
     FAKE_ROOM,
     FAKE_NET_ROOM,
@@ -46,6 +50,7 @@ const SECRETS: [&str; 7] = [
     FAKE_NET_JOIN,
     FAKE_PASSWORD,
     FAKE_NONCE,
+    FAKE_JOIN_ID,
 ];
 
 /// Every way a value can be formatted for output.
@@ -238,6 +243,15 @@ async fn every_public_type_can_be_printed_without_showing_a_secret() {
         debug("CommandV4", &command),
         debug("StartV4", start),
         debug("Destination", &start.destination),
+        debug("JoinId", &JoinId::from_random(0x0fa4_e701)),
+        debug(
+            "VoiceSessionRequestV1",
+            &VoiceSessionRequestV1 {
+                join_id: Some(JoinId::from_random(0x0fa4_e701)),
+                rejoin: true,
+            },
+        ),
+        debug("JoinStanding", &JoinStanding::Replaced),
         debug("VoiceSessionResponseV1", &session),
         debug("Vec<VoiceRoomGrant>", &session.rooms),
         debug("Option<&VoiceRoomGrant>", &session.channel_grant()),

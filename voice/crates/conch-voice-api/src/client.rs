@@ -22,8 +22,8 @@ use serde::de::DeserializeOwned;
 use crate::error::{Error, MAX_TEXT_CHARS, Scrubber, causes};
 use crate::server::{ServerAddress, query_escape};
 use crate::types::{
-    Audience, ErrorBody, Secret, VoicePresenceV1, VoiceSessionResponseV1, VoiceTransmitReportV1,
-    VoiceTransmitState, WhoAmIResponseV1,
+    Audience, ErrorBody, JoinId, Secret, VoicePresenceV1, VoiceSessionRequestV1,
+    VoiceSessionResponseV1, VoiceTransmitReportV1, VoiceTransmitState, WhoAmIResponseV1,
 };
 
 /// The most of any response body that is read: the Go client's bound on an error body,
@@ -39,6 +39,18 @@ const MAX_BODY_BYTES: usize = 1 << 20;
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const KEEPALIVE_PROBES: u32 = 3;
+
+/// What `conchd` says of a join ([`Client::join_standing`], issue #3879).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinStanding {
+    /// It is still the person's current one in the channel.
+    Current,
+    /// The person has joined voice in the channel again since, on another device.
+    Replaced,
+    /// `conchd` can't tell: it has restarted, the last session went to a client that names
+    /// no join, or it is older than the question.
+    Unknown,
+}
 
 /// A client of one `conchd`, signed in as one principal.
 ///
@@ -144,19 +156,67 @@ impl Client {
 
     /// `POST /v1/channels/{channel}/voice/session`: asks for a voice session, and returns
     /// it only if it is one a client can connect with (see
-    /// [`VoiceSessionResponseV1::validate`]).
+    /// [`VoiceSessionResponseV1::validate`]). It names no join; see
+    /// [`Client::session_for`].
     ///
     /// Ask immediately before every connection attempt: the tokens are short-lived on
     /// purpose. Refusals: [`Error::Unauthenticated`], [`Error::VoiceRequiresAuth`],
     /// [`Error::Forbidden`], [`Error::ChannelNotFound`], [`Error::NotConfigured`],
     /// [`Error::Unavailable`].
     pub async fn session(&self, channel: &str) -> Result<VoiceSessionResponseV1, Error> {
+        self.session_for(channel, &VoiceSessionRequestV1::default())
+            .await
+    }
+
+    /// As [`Client::session`], for the join `request` names (issue #3879). A rejoin is also
+    /// refused with [`Error::SessionReplaced`], once the person has joined on another
+    /// device. A `conchd` from before the join does not read the body.
+    pub async fn session_for(
+        &self,
+        channel: &str,
+        request: &VoiceSessionRequestV1,
+    ) -> Result<VoiceSessionResponseV1, Error> {
         Self::check_channel(channel)?;
+        request.validate()?;
         let url = self.url(&["v1", "channels", channel, "voice", "session"], &[])?;
-        let response = self.send(self.http.post(url)).await?;
+        let mut post = self.http.post(url);
+        if *request != VoiceSessionRequestV1::default() {
+            let body = serde_json::to_vec(request).map_err(|_| Error::Invalid {
+                what: "voice session request",
+                problem: "it could not be encoded".into(),
+            })?;
+            post = post.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        let response = self.send(post).await?;
         let session: VoiceSessionResponseV1 = self.document(response, "voice session").await?;
         session.validate()?;
         Ok(session)
+    }
+
+    /// `GET /v1/channels/{channel}/voice/session?join=…`: whether `join` is still the
+    /// person's current one in the channel (issue #3879). It changes nothing.
+    ///
+    /// 404 and 405 are [`JoinStanding::Unknown`] whatever their body: a `conchd` from before
+    /// the question answers so. Any other refusal is an error, which says nothing of the
+    /// join.
+    pub async fn join_standing(&self, channel: &str, join: &JoinId) -> Result<JoinStanding, Error> {
+        Self::check_channel(channel)?;
+        let url = self.url(
+            &["v1", "channels", channel, "voice", "session"],
+            &[("join", join.expose())],
+        )?;
+        let response = self.send(self.http.get(url)).await?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(JoinStanding::Current),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => Ok(JoinStanding::Unknown),
+            status if status.is_success() => Err(Error::UnexpectedResponse {
+                status: status.as_u16(),
+            }),
+            _ => match self.refusal(response).await {
+                Error::SessionReplaced(_) => Ok(JoinStanding::Replaced),
+                error => Err(error),
+            },
+        }
     }
 
     /// Asks conchd for the selected endpoint's short-lived microphone grant.

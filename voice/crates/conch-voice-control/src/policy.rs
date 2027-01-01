@@ -50,8 +50,14 @@ pub enum Outcome {
     ConnectFailed,
     /// Disconnected because the room was deleted: `conchd` rotated the channel's room.
     RoomDeleted,
-    /// Disconnected because the same identity joined from elsewhere.
+    /// The person joined voice on another device: `conchd` said that another join is theirs
+    /// now, or LiveKit put this connection out for another one and `conchd` didn't say that
+    /// this client's is still the one (issue #3894).
     DuplicateIdentity,
+    /// LiveKit put this connection out for another one of the same identity, and `conchd`
+    /// says that this client's join is the person's current one: a device they had left
+    /// behind came back online (issue #3894).
+    Displaced,
     /// Disconnected because `conchd` removed this participant from the room by name.
     ParticipantRemoved,
     /// `conchd`'s presence socket said a moderator removed this person from voice only
@@ -109,9 +115,8 @@ impl Outcome {
                 Rule::Stop("not a member of this channel, or there is no such channel")
             }
             Outcome::VoiceNotConfigured => Rule::Stop("voice is not configured on this server"),
-            Outcome::DuplicateIdentity => Rule::Stop(
-                "this account joined voice from somewhere else, so this client has stopped",
-            ),
+            // The browser's words (`movedAway` in web/src/voice/disconnect.ts).
+            Outcome::DuplicateIdentity => Rule::Stop("you joined voice on another device"),
             // Still a member, so asking `conchd` would only put this client back in the room
             // the moderator took it out of. Joining again is the person's own decision.
             Outcome::VoiceRemoved => Rule::Stop(
@@ -120,7 +125,11 @@ impl Outcome {
             // The room is gone or this client was put out of it. Either way `conchd` decides
             // what happens next: a new session for the channel's new room, or a refusal that
             // says why (and then one of the rules above stops the client).
-            Outcome::RoomDeleted | Outcome::ParticipantRemoved => Rule::AskOnce,
+            //
+            // Displaced: the other connection is refused the next session, and this one is not.
+            Outcome::RoomDeleted | Outcome::ParticipantRemoved | Outcome::Displaced => {
+                Rule::AskOnce
+            }
             Outcome::VoiceUnavailable
             | Outcome::ServerUnreachable
             | Outcome::ConnectFailed
@@ -260,9 +269,8 @@ mod tests {
             Outcome::ConnectFailed => First::BackOff,
             // Disconnects.
             Outcome::RoomDeleted => First::AskNow,
-            Outcome::DuplicateIdentity => First::Stop(
-                "this account joined voice from somewhere else, so this client has stopped",
-            ),
+            Outcome::DuplicateIdentity => First::Stop("you joined voice on another device"),
+            Outcome::Displaced => First::AskNow,
             Outcome::ParticipantRemoved => First::AskNow,
             Outcome::VoiceRemoved => First::Stop(
                 "removed from voice by a moderator; you are still a member of the channel, and may join again",
@@ -272,7 +280,7 @@ mod tests {
         }
     }
 
-    const EVERY_OUTCOME: [Outcome; 14] = [
+    const EVERY_OUTCOME: [Outcome; 15] = [
         Outcome::NotSignedIn,
         Outcome::VoiceRequiresAuth,
         Outcome::NotAPerson,
@@ -283,6 +291,7 @@ mod tests {
         Outcome::ConnectFailed,
         Outcome::RoomDeleted,
         Outcome::DuplicateIdentity,
+        Outcome::Displaced,
         Outcome::ParticipantRemoved,
         Outcome::VoiceRemoved,
         Outcome::ConnectionLost,
@@ -323,7 +332,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(distinct.len(), 14);
+        assert_eq!(distinct.len(), 15);
     }
 
     #[test]

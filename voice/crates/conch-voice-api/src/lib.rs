@@ -27,8 +27,8 @@
 //! - [`ServerAddress`]: the address, and the key a login is stored under, as Go makes it.
 //! - [`resolve_token`], [`default_config_dir`]: the stored login; [`stored_servers`]: the
 //!   servers one is stored for.
-//! - [`Client`]: [`Client::whoami`], [`Client::session`], [`Client::transmit`],
-//!   [`Client::presence`], [`Client::presence_stream`].
+//! - [`Client`]: [`Client::whoami`], [`Client::session_for`], [`Client::join_standing`],
+//!   [`Client::transmit`], [`Client::presence`], [`Client::presence_stream`].
 //! - [`parse_command`], [`parse_event`], [`to_line`]: the managed helper's control
 //!   protocol (`docs/design/tui-voice.md`); [`parse_command_v2`], [`parse_event_v2`]: its
 //!   version 2 (§20), which the hello offers beside v1; [`parse_command_v3`],
@@ -66,7 +66,7 @@ mod server;
 mod types;
 mod voice_devices;
 
-pub use client::Client;
+pub use client::{Client, JoinStanding};
 pub use control::{
     VOICE_CONTROL_ACK_TIMEOUT_MS, VOICE_CONTROL_CAPTURE_STOP_MS, VOICE_CONTROL_EVENT_FD,
     VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_GATE_SHUT_MS, VOICE_CONTROL_HELLO_TIMEOUT_MS,
@@ -132,13 +132,13 @@ pub use presence::{CLOSE_VOICE_REMOVED, PresenceEvent, PresenceStream, StreamEnd
 pub use private_call::PrivateCallSession;
 pub use server::ServerAddress;
 pub use types::{
-    Audience, AudienceKind, ErrorBody, MAX_AUDIENCE_PRINCIPALS, Secret, Timestamp,
+    Audience, AudienceKind, ErrorBody, JoinId, MAX_AUDIENCE_PRINCIPALS, Secret, Timestamp,
     VOICE_PRESENCE_SCHEMA_PARAM, VOICE_PRESENCE_SCHEMA_V1, VOICE_PRESENCE_SCHEMA_V2,
     VOICE_PRESENCE_SCHEMA_V3, VoiceParticipant, VoiceParticipantV2, VoiceParticipantV3,
     VoicePresenceRoom, VoicePresenceRoomV2, VoicePresenceRoomV3, VoicePresenceStateV1,
-    VoicePresenceV1, VoicePresenceV2, VoicePresenceV3, VoiceRoomGrant, VoiceSessionResponseV1,
-    VoiceShareQuality, VoiceShareQualityV3, VoiceShareResolution, VoiceShareResolutionV3,
-    VoiceTransmitReportV1, VoiceTransmitState, WhoAmIResponseV1,
+    VoicePresenceV1, VoicePresenceV2, VoicePresenceV3, VoiceRoomGrant, VoiceSessionRequestV1,
+    VoiceSessionResponseV1, VoiceShareQuality, VoiceShareQualityV3, VoiceShareResolution,
+    VoiceShareResolutionV3, VoiceTransmitReportV1, VoiceTransmitState, WhoAmIResponseV1,
 };
 pub use voice_devices::{
     VOICE_DEVICES_MAX_DESCRIPTION_CHARS, VOICE_DEVICES_MAX_LISTED, VOICE_DEVICES_MAX_NAME_BYTES,

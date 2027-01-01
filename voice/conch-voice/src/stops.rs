@@ -153,6 +153,7 @@ pub fn of_sdk(event: &SdkEvent) -> Option<Stop> {
             microphone: false, ..
         }
         | SdkEvent::Reconnecting
+        | SdkEvent::Restarted
         | SdkEvent::Disconnected(_) => Some(Stop::AtOnce),
         SdkEvent::PermissionChanged { .. }
         | SdkEvent::Reconnected

@@ -29,6 +29,8 @@ pub mod code {
     pub const VOICE_REQUIRES_AUTH: &str = "voice_requires_auth";
     /// The caller holds no session for the channel's current room (409).
     pub const VOICE_NO_SESSION: &str = "voice_no_session";
+    /// Another join is the person's current one: they joined on another device (409).
+    pub const VOICE_SESSION_REPLACED: &str = "voice_session_replaced";
     /// More transmit reports than the per-principal bound allows (429).
     pub const VOICE_REPORT_RATE_LIMITED: &str = "voice_report_rate_limited";
     /// No such channel, or the caller is not a member of it (404).
@@ -243,6 +245,11 @@ pub enum Error {
     #[error("conchd holds no voice session for this caller in the channel's room ({0})")]
     NoSession(Refusal),
 
+    /// 409 `voice_session_replaced`: the person has joined voice on another device since, so
+    /// this join gets no session again (issue #3879). Not retried.
+    #[error("you joined voice on another device ({0})")]
+    SessionReplaced(Refusal),
+
     /// 429 `voice_report_rate_limited`: too many transmit reports. Not retried.
     #[error("too many transmit reports ({0})")]
     RateLimited(Refusal),
@@ -362,6 +369,7 @@ impl Error {
             | Self::Forbidden(r)
             | Self::ChannelNotFound(r)
             | Self::NoSession(r)
+            | Self::SessionReplaced(r)
             | Self::RateLimited(r)
             | Self::NotConfigured(r)
             | Self::Unavailable(r)
@@ -397,6 +405,7 @@ impl Error {
             (403, _) => Self::Forbidden(refusal),
             (404, code::CHANNEL_NOT_FOUND) => Self::ChannelNotFound(refusal),
             (409, code::VOICE_NO_SESSION) => Self::NoSession(refusal),
+            (409, code::VOICE_SESSION_REPLACED) => Self::SessionReplaced(refusal),
             (429, code::VOICE_REPORT_RATE_LIMITED) => Self::RateLimited(refusal),
             (503, code::VOICE_NOT_CONFIGURED) => Self::NotConfigured(refusal),
             (503, code::VOICE_UNAVAILABLE) => Self::Unavailable(refusal),
