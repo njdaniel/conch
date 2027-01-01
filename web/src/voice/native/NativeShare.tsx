@@ -33,6 +33,7 @@ import {
   shareDisabledWords,
   shareElsewhereWords,
   shareNote,
+  shareUnavailableWords,
   shareSoundMuteLabel,
   shareSoundSelectionWords,
   shareSoundChangeLabel,
@@ -47,13 +48,15 @@ import {
 } from './words';
 
 // Why Share is not offered now, in words, or null when it is. Share is for
-// the channel joined, shown, with the helper connected (UX-15). A desktop
-// that cannot share is described in the notes after the grant says so. The
-// next click can still ask main to check again.
-export function shareDisabledReason({ joined, shown, live }: { readonly joined: string | null; readonly shown: string | null; readonly live: boolean }): string | null {
+// the channel joined, shown, with the helper connected (UX-15). Main's
+// capture-unsupported integration is known before a press and keeps it off
+// (#3807). A grant-reported inability still appears after the click, so the
+// next click can ask main to check again.
+export function shareDisabledReason({ joined, shown, live, captureUnsupported = false }: { readonly joined: string | null; readonly shown: string | null; readonly live: boolean; readonly captureUnsupported?: boolean }): string | null {
   if (joined === null) return shareDisabledWords.notJoined;
   if (shown !== null && shown !== joined) return shareElsewhereWords(joined);
   if (!live) return shareDisabledWords.connecting;
+  if (captureUnsupported) return shareUnavailableWords['capture-unsupported'];
   return null;
 }
 

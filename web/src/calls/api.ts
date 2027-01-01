@@ -8,6 +8,8 @@ import {
 import { fromServer } from '../schema/validate';
 import { personHub } from '../state/personHub';
 import type { PrivateCallFrame } from '../state/personStream';
+import type { Microphone } from '../voice/devices';
+import type { LineState } from './line';
 
 export interface CallScope {
   readonly origin: string;
@@ -54,11 +56,20 @@ export interface PrivateCallMediaHandle {
   setPushToTalk(pushToTalk: boolean): void;
   // Whether the talk key is held; heard only in push to talk.
   setTalking(talking: boolean): void;
+  // Captures a microphone again after one was lost (issue #3822): the one
+  // chosen, or, where it is not there, the system default. Only the person's
+  // own click calls it, and it keeps their mute, the mode and the page's mute.
+  openMicrophone(chosen: Microphone | null): Promise<void>;
   close(): Promise<void>;
   // The microphone's state now: the same object until it changes.
   readonly microphone: () => CallMicrophone;
-  // Calls listener whenever microphone() changes; returns the function that
-  // stops listening.
+  // The call's line now: up, or whose connection was interrupted.
+  readonly line: () => LineState;
+  // What to know of the speakers, in words (issue #3824): the ones chosen
+  // could not be used, or went away.
+  readonly speakers: () => string | null;
+  // Calls listener whenever one of these changes; returns the
+  // function that stops listening.
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -69,6 +80,11 @@ export interface CallMicrophone {
   // (issue #2869), until the person mutes or unmutes.
   readonly mutedOnHide: boolean;
   readonly pushToTalk: boolean;
+  // Why the call has no microphone, in words, or null while it has one.
+  // Nothing is sent without one, and nothing captures by itself.
+  readonly problem: string | null;
+  // What to know of the microphone in use: another than the one chosen.
+  readonly note: string | null;
 }
 
 export interface PrivateCallMedia {

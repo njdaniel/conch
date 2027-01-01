@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"sort"
@@ -269,6 +270,10 @@ Scope:
   --to whispers to the listed principals (recorded in the audit log). Giving
   both is an error. tail marks scoped messages [net:<name>] or [whisper:<id>,<id>];
   a message body that itself starts with [ is printed as \[.
+  tail runs until you stop it (Ctrl+C, exit 0). A dropped connection is opened
+  again after the last message seen, with a note on stderr. It exits nonzero
+  when the sign-in has ended, you are no longer in the channel, or 25 attempts
+  in a row fail (waits of 1s doubling to 30s: about 10 minutes).
   send --reply-to <id> replies to message <id> (a reply to a reply is refused;
   threads are one level). A reply is seen only by people who can see the
   message it answers (on a net, those of them still on the net), so --net
@@ -690,19 +695,197 @@ func runTail(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			names[n.ID] = n.Name
 		}
 	}
-	err = client.SubscribeV2(ctx, fs.Arg(0), func(message schema.MessageV2) error {
+	return followTail(ctx, client, fs.Arg(0), func(message schema.MessageV2) error {
 		_, writeErr := fmt.Fprintln(stdout, messageLine(message, names))
 		return writeErr
-	})
-	if websocket.CloseStatus(err) == websocket.StatusGoingAway {
-		_, _ = fmt.Fprintln(stderr, "conch: server shutting down")
-		return nil
+	}, stderr)
+}
+
+// The waits between attempts to open a dropped message socket again: they
+// start at the first, double, and stay at the second. `conch tail` and the TUI
+// share them.
+const (
+	MinResubscribeDelay = time.Second
+	MaxResubscribeDelay = 30 * time.Second
+)
+
+// tailMaxAttempts is how many times in a row `conch tail` tries to reconnect
+// before it gives up. With the delays above that is about ten minutes of a
+// server that does not answer.
+const tailMaxAttempts = 25
+
+// Test seams for the reconnect loop.
+var (
+	// tailWait waits out one reconnect delay. It fails only when ctx ends.
+	tailWait = func(ctx context.Context, d time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+			return nil
+		}
 	}
-	// Interrupting a tail is how a user stops it; that is not a failure.
-	if errors.Is(err, context.Canceled) {
-		return nil
+	// tailDialTimeout bounds one attempt to reconnect, so that a server that
+	// takes the connection and never answers counts as one that is away.
+	tailDialTimeout = 30 * time.Second
+	// tailOpened is told each time the message socket opens.
+	tailOpened = func() {}
+)
+
+// followTail calls print for every message of channel until ctx ends, which
+// is how a user stops a tail and is not a failure. A connection that drops is
+// opened again after the newest message seen (the replay SubscribeV2After
+// uses), with a note on stderr. It gives up with an error when the server
+// refuses the caller for good or stays away, and when print fails. A first
+// connection that cannot be opened is not retried.
+func followTail(ctx context.Context, client *Client, channel string, print func(schema.MessageV2) error, stderr io.Writer) error {
+	// The newest message there is before the stream starts, so that a drop
+	// before the first message arrives loses nothing either. known is false
+	// when it cannot be read; the subscription below reports any real fault.
+	var after int64
+	page, err := client.ListMessagesV2Page(ctx, channel, MessagesPage{NewestFirst: true}, 1)
+	known := err == nil
+	// Which channel the name means, so that a reconnect cannot go on in
+	// another one that has taken the name. 0 is not known (yet).
+	var channelID int64
+	if known && len(page.Messages) > 0 {
+		after, channelID = page.Messages[0].ID, page.Messages[0].ChannelID
 	}
-	return err
+	if channelID == 0 {
+		channelID = channelIDByName(ctx, client, channel)
+	}
+	var (
+		connected bool // a socket has been open at least once
+		down      bool // the last socket dropped and none has opened since
+		noted     bool // stderr has been told about this drop
+		attempts  int
+		printErr  error
+	)
+	delay := MinResubscribeDelay
+	for {
+		attemptCtx, cancel := context.WithCancel(ctx)
+		var cursor *int64 // the first connection starts at the live stream
+		var pin int64     // and takes the name as it is
+		var dialTimer *time.Timer
+		if connected {
+			pin = channelID
+			if known {
+				from := after
+				cursor = &from
+			}
+			dialTimer = time.AfterFunc(tailDialTimeout, cancel)
+		}
+		var openedAt time.Time
+		received := false
+		err := client.subscribeV2(attemptCtx, channel, cursor, pin, func() {
+			if dialTimer != nil {
+				dialTimer.Stop()
+			}
+			connected, openedAt = true, time.Now()
+			defer tailOpened()
+			if !down {
+				return
+			}
+			down, noted = false, false
+			if cursor == nil {
+				_, _ = fmt.Fprintln(stderr, "conch: reconnected; messages sent while disconnected may be missing")
+				return
+			}
+			_, _ = fmt.Fprintln(stderr, "conch: reconnected")
+		}, func(message schema.MessageV2) error {
+			if printErr = print(message); printErr != nil {
+				return printErr
+			}
+			// An edit or a removal carries an older id.
+			after, known, received = max(after, message.ID), true, true
+			if channelID == 0 {
+				channelID = message.ChannelID
+			}
+			return nil
+		})
+		cancel()
+		if printErr != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // interrupted, which is how a tail is stopped
+		}
+		if !connected {
+			return err
+		}
+		opened := !openedAt.IsZero()
+		if received || (opened && time.Since(openedAt) >= MaxResubscribeDelay) {
+			attempts, delay = 0, MinResubscribeDelay
+		}
+		if !opened && tailRefused(err) {
+			why := ""
+			switch {
+			case IsServerCode(err, schema.ErrorCodeChannelMismatch):
+				why = "the name now belongs to another channel: "
+			case IsServerCode(err, "channel_not_found"):
+				why = "the channel is gone or was renamed, or you are no longer in it: "
+			}
+			return fmt.Errorf("tail of %s stopped: %s%w", safeLine(channel), why, err)
+		}
+		if attempts == tailMaxAttempts {
+			return fmt.Errorf("tail of %s stopped: gave up after %d attempts to reconnect", safeLine(channel), attempts)
+		}
+		down = true
+		// A policy close is most often the end of the sign-in or of the
+		// membership: the next attempt says so, in one line, so nothing is
+		// said about reconnecting unless that attempt fails another way.
+		if status := websocket.CloseStatus(err); !noted && status != websocket.StatusPolicyViolation {
+			noted = true
+			why := "connection lost"
+			if status == websocket.StatusGoingAway {
+				why = "server shutting down"
+			}
+			_, _ = fmt.Fprintf(stderr, "conch: %s; reconnecting\n", why)
+		}
+		attempts++
+		if tailWait(ctx, delay) != nil {
+			return nil //nolint:nilerr // interrupted while waiting
+		}
+		delay = min(delay*2, MaxResubscribeDelay)
+	}
+}
+
+// channelIDByName is the id of the channel called name, or 0 when the list
+// cannot be read or does not have it.
+func channelIDByName(ctx context.Context, client *Client, name string) int64 {
+	list, err := client.ListChannels(ctx)
+	if err != nil {
+		return 0
+	}
+	for _, ch := range list.Channels {
+		if ch.Name == name {
+			return ch.ID
+		}
+	}
+	return 0
+}
+
+// tailRefused reports whether err is an answer that trying again cannot
+// change: the sign-in has ended, or the server refused the request, as it does
+// for someone who is no longer in the channel. An answer with no error
+// document is a proxy's, and is tried again.
+func tailRefused(err error) bool {
+	if errors.Is(err, ErrUnauthenticated) {
+		return true
+	}
+	var redirected *redirectError
+	if errors.As(err, &redirected) {
+		return true
+	}
+	var refusal *ServerError
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	switch refusal.Status {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return refusal.Status >= http.StatusBadRequest && refusal.Status < http.StatusInternalServerError
 }
 
 func runNets(ctx context.Context, args []string, stdout, stderr io.Writer) error {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { requestsOffLine } from './MemberLinkRequests';
 import { dateTimeOf } from './time';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -223,5 +224,21 @@ describe('the requester’s own requests', () => {
     const alert = await within(panel).findByRole('alert');
     expect(alert.textContent).toMatch(line);
     expect(within(panel).queryByRole('textbox', { name: 'Invite link' })).toBeNull();
+  });
+});
+
+describe('while a request or a claim is sent (#3777)', () => {
+  it.each([
+    { button: 'Ask for a link', rows: [], post: '/v2/invites/requests' },
+    { button: 'Get the link', rows: [requestOf({ state: 'approved', claim_by })], post: '/v2/invites/requests/8/claim' },
+  ])('keeps $button focusable and sends one request for two presses', async ({ button, rows, post }) => {
+    const { calls, panel } = await opened({
+      'GET /v2/invites/requests': () => json(listOf(rows)),
+      [`POST ${post}`]: () => held(),
+    });
+    pressTwice(await within(panel).findByRole('button', { name: button }));
+    await waitFor(() => {
+      expect(posts(calls, post)).toHaveLength(1);
+    });
   });
 });

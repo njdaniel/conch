@@ -154,6 +154,17 @@ export function NativeVoicePanel({
   // The share's sound (issue #1854): main's view of it and the two moments the
   // page owes it; undefined unless main's switch is on.
   const sound = useShareSound(source, companion, view);
+  // Main knows before a press whether this computer can capture at all
+  // (#3807). Only that locks Share off here: Linux's portal reasons keep their
+  // existing grant-and-retry behavior.
+  const [captureUnsupported, setCaptureUnsupported] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void source.captureUnsupported?.().then((is) => { if (current) setCaptureUnsupported(is); });
+    return () => {
+      current = false;
+    };
+  }, [source]);
   const session = hasSession(view);
   const phase = dockPhase(view, session);
   useReportVoicePhase(phase);
@@ -417,7 +428,7 @@ export function NativeVoicePanel({
     else if (snapshot.kind === 'gone') idle = 'Voice status could not be read.';
     else if (presence !== null && !presence.available) idle = 'Voice is unavailable right now; chat still works.';
   }
-  const shareReason = companion === null ? null : shareDisabledReason({ joined, shown: channel, live });
+  const shareReason = companion === null ? null : shareDisabledReason({ joined, shown: channel, live, captureUnsupported });
   const share = companion === null ? null : <ShareButton companion={companion} joined={joined} reason={shareReason} />;
   const canJoin = canStart && channel !== null && available && (viewed === undefined || presence.channel_id === viewed.id);
   const optionsButton = (

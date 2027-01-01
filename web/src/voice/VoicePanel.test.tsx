@@ -397,6 +397,16 @@ describe('the push-to-talk control (#2691)', () => {
     expect(within(talk).getByText('Hold to talk').hasAttribute('hidden')).toBe(true);
     expect(talk.classList.contains('transmitting')).toBe(true);
     expect(voice.querySelector('.voice-tx')?.textContent).toBe('Sending');
+    expect(voice.classList.contains('sending')).toBe(true);
+
+    // The connection known to be interrupted (issue #3825): held as before,
+    // and not said to be heard.
+    redraw({ ...idle, talking: true, transmitting: true, lineDown: true });
+    expect(talk.getAttribute('aria-pressed')).toBe('true');
+    expect(talk.classList.contains('transmitting')).toBe(false);
+    expect(within(talk).getByText('Talking').hasAttribute('hidden')).toBe(true);
+    expect(voice.classList.contains('sending')).toBe(false);
+    expect(voice.querySelector('.voice-tx')?.textContent).toBe('Push to talk: connection interrupted');
 
     redraw(idle);
     expect(talk.getAttribute('aria-pressed')).toBe('false');

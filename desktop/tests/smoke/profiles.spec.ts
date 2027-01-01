@@ -11,15 +11,17 @@
 // hardcoded-key backend, which the app classifies as not protected), so the run
 // does not depend on a keyring. The protected restart is the unit tests' (a
 // fake vault); a real keyring is not something a CI machine has.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// Windows has no such backend: its storage (DPAPI) is protected, and the tests
+// of session-only storage are skipped there. persistence.spec.ts has the kept
+// sign-in.
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
 import { readEveryFile } from './files.ts';
-import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, windows, type Launched } from './launch.ts';
 import { delayProxy, type DelayProxy } from './proxy.ts';
 
 const SESSION_ONLY = ['--password-store=basic'] as const;
@@ -68,9 +70,7 @@ test.describe('saved server profiles', () => {
     hostA = new URL(proxyA.origin).host;
     proxyB = await delayProxy(Number(new URL(b.origin).port));
     hostB = new URL(proxyB.origin).host;
-    // Under /tmp where it exists: the data root's ancestors must not be
-    // writable by others (main/instance.ts).
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-profiles-'));
+    userData = privateDir('conch-desktop-profiles-');
     app = launch({ debugPort: true, userData, args: SESSION_ONLY });
     ({ browser, page } = await attach(app));
   });
@@ -82,10 +82,11 @@ test.describe('saved server profiles', () => {
     await proxyB.stop();
     await a.stop();
     await b.stop();
-    rmSync(userData, { recursive: true, force: true });
+    removeDir(userData);
   });
 
   test('the data root is 0700, and says why sign-ins will not last when storage is session-only', async () => {
+    test.skip(windows, 'Linux paths: a file mode, and a session-only storage; on Windows the profile folder’s own access list keeps the root private');
     await expect(page.getByRole('status', { name: 'Sign-in storage' })).toContainText('protects nothing');
     expect(statSync(userData).mode & 0o777).toBe(0o700);
   });
@@ -99,7 +100,7 @@ test.describe('saved server profiles', () => {
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     // The strip shows the account once the sign-in has bound the profile.
     await expect(bar(page)).toContainText(a.member.name);
-    await expect(bar(page)).toContainText('until the app closes');
+    if (!windows) await expect(bar(page)).toContainText('until the app closes');
   });
 
   test('adds the second server, as another account, and the list shows both with their accounts', async () => {
@@ -120,7 +121,8 @@ test.describe('saved server profiles', () => {
 
   test('profiles.json holds no secret, and is 0600', () => {
     const file = join(userData, 'profiles.json');
-    expect((statSync(file).mode & 0o777) === 0o600, 'profiles.json mode is 0600').toBe(true);
+    // Windows has no such modes: the profile folder's own access list counts.
+    if (!windows) expect((statSync(file).mode & 0o777) === 0o600, 'profiles.json mode is 0600').toBe(true);
     const text = readFileSync(file, 'utf8');
     expect(text.includes(a.member.token), 'member token present in profiles.json').toBe(false);
     expect(text.includes(b.other.password), 'other account password present in profiles.json').toBe(false);
@@ -244,6 +246,7 @@ test.describe('saved server profiles', () => {
   // the list lands before the failure (main's word then makes it ask again)
   // or after (its first read has it), it says so.
   test('a removal of the active server that fails says so in the list it opened, and a retry removes it', async () => {
+    test.skip(windows, 'Linux paths: the failure is made with a mode that others can write, which Windows does not have');
     // The removal above left the window on the server list.
     await page.getByLabel('Server address').fill(proxyB.origin);
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
@@ -288,6 +291,7 @@ test.describe('saved server profiles', () => {
   });
 
   test('a restart on session-only storage asks to sign in again, says why, and leaves no token bytes under the data root', async () => {
+    test.skip(windows, 'a Linux keyring: Windows always has its protected storage, so there is no session-only one');
     await browser.close();
     await app.stop();
     const files = readEveryFile(userData, (file, bytes) => {
@@ -315,7 +319,7 @@ test.describe('saved server profiles', () => {
 test.describe('one instance per data root', () => {
   test('a second launch on the same root exits at once; another root runs on its own; the first keeps its root', async () => {
     test.setTimeout(120_000);
-    const root = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-single-'));
+    const root = privateDir('conch-desktop-single-');
     mkdirSync(root, { recursive: true });
     const first = launch({ userData: root, args: SESSION_ONLY });
     let second: Launched | undefined;
@@ -336,7 +340,7 @@ test.describe('one instance per data root', () => {
     } finally {
       await other?.stop();
       await first.stop();
-      rmSync(root, { recursive: true, force: true });
+      removeDir(root);
     }
   });
 
@@ -345,29 +349,37 @@ test.describe('one instance per data root', () => {
   // every process is scanned for the canary code, the origin and the scheme.
   test('takes a conch:// link from a second launch and from a cold start, and logs neither the link nor its code', async () => {
     test.setTimeout(120_000);
-    const root = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-scheme-'));
+    const root = privateDir('conch-desktop-scheme-');
     mkdirSync(root, { recursive: true });
     const link = (code: string): string => `conch://invite?server=${encodeURIComponent('https://chat.canary-host.example')}&code=${code}`;
     const first = launch({ userData: root, args: [...SESSION_ONLY, link('CANARYcold1')] });
     let second: Launched | undefined;
-    let hostile: Launched | undefined;
+    const hostiles: Launched[] = [];
     try {
       await expect.poll(() => first.output(), { timeout: 30_000 }).toContain('conch-desktop: a conch: invite link arrived');
       second = launch({ userData: root, args: [...SESSION_ONLY, link('CANARYsecond2')] });
       expect((await second.exited).code).toBe(0);
       await expect.poll(() => (first.output().match(/a conch: invite link arrived/g) ?? []).length, { timeout: 30_000 }).toBe(2);
       // A hostile link is refused with its reason alone, and a switch is never read as a link.
-      hostile = launch({ args: [...SESSION_ONLY, '--url=' + link('CANARYswitch3'), 'conch://--inspect', `conch://invite?server=${encodeURIComponent('http://2130706433')}&code=CANARYhost4`] });
-      await expect.poll(() => hostile?.output() ?? '', { timeout: 30_000 }).toContain('conch-desktop: refused a conch: link (malformed)');
-      expect(hostile.output()).not.toContain('a conch: invite link arrived');
-      for (const app of [first, second, hostile]) {
+      // On Windows Electron itself ends a start that has anything after a URL, so
+      // there each link has a start of its own.
+      const malformed = 'conch://--inspect';
+      const badHost = `conch://invite?server=${encodeURIComponent('http://2130706433')}&code=CANARYhost4`;
+      const starts = windows ? [{ links: [malformed], why: 'malformed' }, { links: [badHost], why: 'host' }] : [{ links: [malformed, badHost], why: 'malformed' }];
+      for (const { links, why } of starts) {
+        const hostile = launch({ args: [...SESSION_ONLY, '--url=' + link('CANARYswitch3'), ...links] });
+        hostiles.push(hostile);
+        await expect.poll(() => hostile.output(), { timeout: 30_000 }).toContain(`conch-desktop: refused a conch: link (${why})`);
+        expect(hostile.output()).not.toContain('a conch: invite link arrived');
+      }
+      for (const app of [first, second, ...hostiles]) {
         for (const secret of ['CANARY', 'canary-host', 'conch://invite', '2130706433']) expect(app.output().includes(secret), `app output contains ${secret}`).toBe(false);
       }
       expect(first.child.exitCode).toBeNull();
     } finally {
-      await hostile?.stop();
+      for (const hostile of hostiles) await hostile.stop();
       await first.stop();
-      rmSync(root, { recursive: true, force: true });
+      removeDir(root);
     }
   });
 });

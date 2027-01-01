@@ -243,6 +243,9 @@ describe('the sign-in link landing page', () => {
         return json({ name: 'wren' });
       },
     });
+    // The page tries the stored sign-in again by itself (issue #3810); the link
+    // is the person's choice.
+    fireEvent.click(await screen.findByRole('button', { name: 'Use another sign-in' }));
     await screen.findByText('Cannot reach the server. Check your connection and try again.');
     up = true;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

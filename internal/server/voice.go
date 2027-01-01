@@ -588,7 +588,7 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	}
 	// The poller must know the room is in use before any token for it
 	// exists (design note §6): a session issued in the last two minutes.
-	s.voice.noteSession(room)
+	s.voice.noteSession(room, p.Kind == store.PrincipalAgent)
 	// A temporary room being closed as empty: the checks below then see how
 	// that ended.
 	s.voice.awaitRoomClose(ctx, ch.ID)

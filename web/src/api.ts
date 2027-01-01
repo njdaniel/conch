@@ -902,31 +902,45 @@ export interface Restored {
 // operators_as_members: the shape alone is not enough, because a script's
 // credential with an expiry has it too (issue #3161). A /healthz that cannot
 // be reached, or that lacks the field, leaves the warning.
-export async function restore(): Promise<ApiResult<Restored>> {
+//
+// signal ends a check the page no longer waits for (issue #3810: it asked
+// again, or shows the sign-in form): a late answer then changes nothing, and
+// the credential stays one that could not be checked, which signing in does
+// not overwrite.
+export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>> {
   pending = null;
   pin(null);
-  unchecked = null;
   let held = platform.credentials.read();
+  unchecked = held;
   if (held === null) return { ok: false, failure: 'unauthorized' };
-  const result = await get(call('whoami'), held.token, whoAmIResponseV1);
+  // The status tells a server that failed from an answer that makes no sense.
+  const result = await get(call('whoami'), held.token, whoAmIResponseV1, true, signal);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
   if (!result.ok) {
-    if (result.failure === 'unauthorized') platform.credentials.drop(held);
-    else unchecked = held;
+    if (result.failure === 'unauthorized') {
+      platform.credentials.drop(held);
+      unchecked = null;
+    }
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value))) {
+  const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
+  const visit = held.place === 'lasting' && visitOf(result.value) !== null;
+  // A member made an operator keeps the sign-in, and its registration: but it
+  // is no longer a lasting one, which is the only kind push is offered. Nor is
+  // a visit's. It may take a while, so it comes before the last look at
+  // signal: from there on nothing waits until the credential has its place.
+  if (warn || visit) await forgetPush();
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  unchecked = null;
+  if (warn) {
     platform.credentials.drop(held);
-    // A member made an operator keeps the sign-in, and its registration: but
-    // it is no longer a lasting one, which is the only kind push is offered.
-    await forgetPush();
     pending = held.token;
     return { ok: true, value: { principal: result.value, warn: true } };
   }
-  if (held.place === 'lasting' && visitOf(result.value) !== null) {
+  if (visit) {
     // A visit is never kept to last: found there, it is moved to this tab,
     // and the other tabs of the origin no longer have it.
     platform.credentials.drop(held);
-    await forgetPush();
     const moved: Held = { token: held.token, place: 'tab' };
     const kept = platform.credentials.write(moved.token, moved.place);
     if (kept === null) {
@@ -3039,13 +3053,18 @@ export async function listReadState(): Promise<ApiResult<ReadStateV1[]>> {
 
 // markRead asks for the caller's mark in a channel to move to message `id`. The
 // answer is the state as stored: the mark only moves forward, so it may be
-// ahead of `id`.
+// ahead of `id`. A refusal carries its status, also when a proxy made it and
+// it holds no Conch document, and the seconds a Retry-After asks for.
 export async function markRead(channel: ChannelTarget, id: number): Promise<ApiResult<ReadStateV1>> {
   const request: MarkReadRequestV1 = { last_read_id: id };
   const reply = await authedSend(channelCall('markRead', channel), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
-  if (!reply.res.ok) return refused(reply.res);
+  if (!reply.res.ok) {
+    const { status } = reply.res;
+    const retryAfter = Number.parseInt(reply.res.headers.get('Retry-After') ?? '', 10);
+    return { ...(await refused(reply.res)), status, ...(Number.isFinite(retryAfter) && retryAfter >= 0 ? { retryAfter } : {}) };
+  }
   try {
     const parsed: unknown = await reply.res.json();
     if (fromServer(readStateV1)(parsed).length === 0) return { ok: true, value: parsed as ReadStateV1 };

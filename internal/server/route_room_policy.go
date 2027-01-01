@@ -52,8 +52,10 @@ const (
 	// member link), neither of which the table reads, so the table refuses
 	// nothing. The handler or the store decides about a room (03 §6.9,
 	// "Explicit refusals"): issue #3234 wrote the approval channels', issue
-	// #3235 the rest, and issue #3249 writes those of the MCP tools, which
-	// call the store directly.
+	// #3235 the rest, and issue #3249 a run's (createRun) and an upload's by a
+	// tool (decideAgentUpload), since the MCP tools do not pass the table. The
+	// other tools do on a room what their routes do: messages and reactions go
+	// through the ordinary checks, and an approval is refused by the store.
 	roomInRequest
 )
 

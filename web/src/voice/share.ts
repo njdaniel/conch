@@ -21,7 +21,11 @@
 // before it deletes it. A share the server ended (an operator, the
 // sharer's access, the room) is not asked about again: the page only stops
 // publishing and says why, from the reason the sharer's own presence carries
-// (share_ended), matched to the claim by its started_at.
+// (share_ended), matched to the claim by its started_at. Two ends have no such
+// reason (issue #3825): a conchd that restarted has forgotten the share, and
+// one that cannot reach LiveKit shows nobody sharing. The page says that a
+// connection was interrupted only where it knows so, and otherwise that the
+// server ended the share and no more.
 //
 // One end is not final (issue #516): a share the server ended because the
 // room was renewed (rotated), which it does whenever anyone in the room loses
@@ -182,13 +186,18 @@ export interface ShareRoom {
 
 // Why the last share ended, or why one did not start. 'server' is the server
 // ending it for a reason the page was not told; 'operator', 'access_lost',
-// 'rotated' and 'idle' are the reasons it tells the sharer.
+// 'rotated' and 'idle' are the reasons it tells the sharer. 'lost' is this
+// page's connection to voice interrupted, 'server_interrupted' its connection
+// to conchd, which came back without the share, and 'voice_unreachable' conchd
+// saying that it cannot reach LiveKit.
 export type ShareEnd =
   | 'self'
   | 'browser'
   | 'left'
   | 'lost'
   | 'server'
+  | 'server_interrupted'
+  | 'voice_unreachable'
   | 'operator'
   | 'access_lost'
   | 'rotated'
@@ -314,10 +323,15 @@ export function pickCause(err: unknown, companion = false): ShareCause | undefin
   return err.name === 'NotAllowedError' ? 'denied' : undefined;
 }
 
-// Every reason the server gives the sharer is an end the page can say: its
-// own stop and leaving as the page says them, the rest in their own words. A
-// reason added to the schema without a word for it fails to compile here.
-const toldEnd: (reason: VoiceShareEndReason) => ShareEnd = (reason) => reason;
+// Every reason the server gives the sharer is an end the page can say, in the
+// server's own words but for one. 'left' says that the sharer was not in the
+// room. A page that left ended its share itself, so to any other it means that
+// its connection to voice was lost (issue #3825). The companion's share follows
+// the person's voice in the helper, which may have left. A reason added to the
+// schema without a word for it fails to compile here.
+function toldEnd(reason: VoiceShareEndReason, companion: boolean): ShareEnd {
+  return reason === 'left' && !companion ? 'lost' : reason;
+}
 
 // sameInstant reports whether two wire timestamps are one moment, whatever
 // their spelling.
@@ -356,6 +370,11 @@ export class ScreenShare {
   private claimed: string | null = null;
   // Why the server ended the share of that claim, once presence said.
   private told: ShareEnd | null = null;
+  // Whether the presence socket was lost since it last showed the share, and
+  // whether the server ended the share and no presence came since: what a
+  // presence with neither the share nor a reason means then (presence).
+  private socketLost = false;
+  private unexplained = false;
   // Whether that claim was held when LiveKit deleted its room (issue #2921),
   // and presence has not spoken of it since. A stop does not release it then:
   // conchd ended it before the deletion. If conchd did not delete the room
@@ -420,6 +439,8 @@ export class ScreenShare {
     this.resolved = null;
     this.seen = false;
     this.renewal = false;
+    this.socketLost = false;
+    this.unexplained = false;
     this.set({ kind: 'claiming' });
     // The channel as it is called now: renamed (issue #728) while the picker
     // was open, the next call names the new name.
@@ -724,11 +745,22 @@ export class ScreenShare {
   // startedAt is the start of this person's own share, when it shows one. The
   // claim of a deleted room still shown so was not retired: it is ours again,
   // and is released now if the share was stopped meanwhile (issue #2921).
-  presence(holder: Holder, ended?: VoiceShareEnded, startedAt?: string): void {
+  //
+  // conchd keeps the reason in memory until the next claim. One that comes back
+  // after the socket was lost, without the share and without a reason, has
+  // restarted and forgotten both (issue #3825). available is whether conchd
+  // reaches LiveKit: if not, it shows nobody, and says nothing of any share.
+  presence(holder: Holder, ended?: VoiceShareEnded, startedAt?: string, available = true): void {
     if (ended !== undefined && this.claimed !== null && sameInstant(ended.started_at, this.claimed)) {
-      this.told = toldEnd(ended.reason);
+      this.told = toldEnd(ended.reason, this.companion);
       if (this.told === 'rotated' && (this.onAir() || this.state.kind === 'resuming')) this.renewal = true;
-      if (this.state.kind === 'idle' && this.state.ended === 'server') this.set({ kind: 'idle', ended: this.told });
+    } else if (available && holder !== 'me' && this.socketLost && this.told === null && this.judged()) {
+      this.told = 'server_interrupted';
+    }
+    if (this.told !== null && this.state.kind === 'idle' && this.state.ended === 'server') this.set({ kind: 'idle', ended: this.told });
+    if (available) {
+      this.unexplained = false;
+      if (holder === 'me' || this.told !== null) this.socketLost = false;
     }
     if (holder !== 'me') {
       this.held = false;
@@ -752,7 +784,22 @@ export class ScreenShare {
       return;
     }
     if (this.renewed()) this.suspend();
-    else if (this.seen && this.onAir()) void this.serverEnded();
+    // A reason conchd gave, in this document too, is the one said. With the
+    // socket lost before it, the next presence that reaches LiveKit tells a
+    // restart.
+    else if (this.seen && this.onAir()) void this.serverEnded(!available && !this.socketLost && this.told === null ? 'voice_unreachable' : undefined);
+  }
+
+  // presenceLost is the presence socket closing (useVoice.ts): what conchd says
+  // of the share is not heard until it is back.
+  presenceLost(): void {
+    if (this.onAir() || this.state.kind === 'stopping' || this.unexplained) this.socketLost = true;
+  }
+
+  // judged reports whether a presence without the share says that it has ended:
+  // it was shown before, or the room has taken it down already.
+  private judged(): boolean {
+    return this.onAir() ? this.seen : this.unexplained;
   }
 
   // lost is the connection ending (connection.ts), before it is closed. A
@@ -1029,16 +1076,18 @@ export class ScreenShare {
     return true;
   }
 
-  private async serverEnded(): Promise<void> {
+  // why is what ended it, if the page knows that by itself.
+  private async serverEnded(why?: ShareEnd): Promise<void> {
     const mine = ++this.attempt;
     this.held = false;
+    this.unexplained = true;
     const room = this.room;
     this.dropKept();
     this.set({ kind: 'stopping' });
     await room?.stopScreen();
     // The reason, if presence has said it by now; if not, presence says it
     // when it comes (presence above).
-    if (mine === this.attempt) this.set({ kind: 'idle', ended: this.told ?? 'server' });
+    if (mine === this.attempt) this.set({ kind: 'idle', ended: why ?? this.told ?? 'server' });
   }
 }
 
@@ -1149,7 +1198,11 @@ export function endedNote(end: ShareEnd, inVoice = false): string {
     case 'lost':
       return 'Your share ended when the voice connection dropped. Share again if you want to.';
     case 'server':
-      return 'The server ended your share: an operator stopped it, or you may no longer share here.';
+      return 'The server ended your share.';
+    case 'server_interrupted':
+      return 'Your share ended because the connection to the server was interrupted. Share again if you want to.';
+    case 'voice_unreachable':
+      return 'Your share ended because the server lost its connection to voice. Share again if you want to.';
     case 'operator':
       return 'An operator stopped your share.';
     case 'access_lost':
@@ -1157,7 +1210,9 @@ export function endedNote(end: ShareEnd, inVoice = false): string {
     case 'rotated':
       return 'Your share ended because the voice room was renewed. Share again once you are back in voice.';
     case 'idle':
-      return 'Your share ended because nothing was shared for a while.';
+      // No picture for a few seconds is all the server knows: it may have
+      // stopped, or been lost on the way.
+      return 'Your share ended because no picture of it reached the server for a while.';
     case 'full':
       return 'This call already has 6 streams live.';
     case 'cancelled':
