@@ -157,6 +157,10 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		if err := deleteAvatarTx(ctx, tx, id); err != nil {
 			return err
 		}
+		// So do its badges (profile-badges.md §7).
+		if err := deleteProfileBadgesTx(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE principals SET hidden_at = ? WHERE id = ? AND hidden_at IS NULL", now.UnixMilli(), id); err != nil {
 			return fmt.Errorf("store: hide principal %d: %w", id, err)

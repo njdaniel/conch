@@ -139,6 +139,10 @@ var (
 	// refuseAgentsAvatar: agents have no avatar (issue #2596).
 	refuseAgentsAvatar = agentsRefusedWithCode(schema.ErrorCodeAgentsNoAvatar, schema.ErrorCodeAgentsNoAvatar,
 		"agents have no avatar: they cannot set, remove or fetch one")
+	// refuseAgentsBadges: an agent wears badges as a person does, and neither
+	// gives nor takes off one yet (docs/design/profile-badges.md §4, §8). An
+	// AI administrator's way in is a slice of its own.
+	refuseAgentsBadges = agentsRefused(denyAgentOnHumanRoute, "agents cannot make, give or take off badges")
 )
 
 // agentsNoRoomJoin is the message of the 403 an agent gets from the join of a

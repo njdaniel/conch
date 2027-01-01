@@ -141,6 +141,11 @@ var routePermissions = map[string]schema.Permission{
 	"POST /v1/principals/{id}/hide":                                   schema.PermManageMembers,
 	"POST /v1/principals/hide":                                        schema.PermManageMembers,
 	"GET /v1/principals":                                              schema.PermManageMembers,
+	"GET /v1/badges":                                                  schema.PermManageMembers,
+	"POST /v1/badges":                                                 schema.PermManageMembers,
+	"PUT /v1/badges/{id}":                                             schema.PermManageMembers,
+	"DELETE /v1/badges/{id}":                                          schema.PermManageMembers,
+	"PUT /v1/principals/{id}/badges/{badge_id}":                       schema.PermManageMembers,
 	"GET /v1/hooks":                                                   schema.PermManageMembers,
 	"DELETE /v1/hooks/{id}":                                           schema.PermManageMembers,
 	"GET /v1/guests":                                                  schema.PermManageMembers,
@@ -221,15 +226,21 @@ var routePreviewable = map[string]bool{
 // wrappers and the channel-manager class answered before the table declared
 // them. TestRouteTable pins route.agent against it.
 var routeAgentRefusals = map[string]agentRefusal{
-	"GET /v2/files/{id}/meta":           {"forbidden", "agents_no_files", "agents cannot use files"},
-	"GET /v2/files/{id}":                {"forbidden", "agents_no_files", "agents cannot use files"},
-	"POST /v1/approvals":                {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
-	"GET /v1/approvals":                 {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
-	"GET /v1/approvals/{id}":            {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
-	"POST /v1/approvals/{id}/decisions": {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
-	"GET /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
-	"PUT /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
-	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	"GET /v2/files/{id}/meta":                      {"forbidden", "agents_no_files", "agents cannot use files"},
+	"GET /v2/files/{id}":                           {"forbidden", "agents_no_files", "agents cannot use files"},
+	"POST /v1/approvals":                           {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"GET /v1/approvals":                            {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"GET /v1/approvals/{id}":                       {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"POST /v1/approvals/{id}/decisions":            {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"GET /v1/badges":                               {"forbidden", "agents_use_mcp", "agents cannot make, give or take off badges"},
+	"POST /v1/badges":                              {"forbidden", "agents_use_mcp", "agents cannot make, give or take off badges"},
+	"PUT /v1/badges/{id}":                          {"forbidden", "agents_use_mcp", "agents cannot make, give or take off badges"},
+	"DELETE /v1/badges/{id}":                       {"forbidden", "agents_use_mcp", "agents cannot make, give or take off badges"},
+	"PUT /v1/principals/{id}/badges/{badge_id}":    {"forbidden", "agents_use_mcp", "agents cannot make, give or take off badges"},
+	"DELETE /v1/principals/{id}/badges/{badge_id}": {"forbidden", "agents_use_mcp", "agents cannot make, give or take off badges"},
+	"GET /v1/principals/{id}/avatar":               {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	"PUT /v1/principals/{id}/avatar":               {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	"DELETE /v1/principals/{id}/avatar":            {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	// An agent never reads or sets a sponsor (issue #3148).
 	"PUT /v1/principals/{id}/sponsor": {"forbidden", "agents_no_sponsor", "agents cannot read or set a sponsor"},
 	// An agent never asks who can and why (issue #3251).
@@ -815,14 +826,22 @@ var routeExpectations = map[string]routeExpectation{
 	// Avatars (issue #2596): the operator (principal 1) asks about its own,
 	// which it has none of: an empty body is not a picture, removing nothing
 	// is a 204, and reading nothing is the one 404.
-	"PUT /v1/principals/{id}/avatar":              {classSelf, "/v1/principals/1/avatar", "", 400},
-	"DELETE /v1/principals/{id}/avatar":           {classSelf, "/v1/principals/1/avatar", "", 204},
-	"GET /v1/principals/{id}/avatar":              {classAuth, "/v1/principals/1/avatar", "", 404},
-	"POST /v1/principals/{id}/credentials":        {classPerm, "/v1/principals/1/credentials", `{}`, 400},
-	"GET /v1/principals/{id}/credentials":         {classPerm, "/v1/principals/1/credentials", "", 200},
-	"POST /v1/credentials/{credential_id}/rotate": {classPerm, "/v1/credentials/9999/rotate", "", 404},
-	"POST /v1/credentials/{credential_id}/renew":  {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
-	"DELETE /v1/credentials/{credential_id}":      {classPerm, "/v1/credentials/9999", "", 404},
+	"PUT /v1/principals/{id}/avatar":    {classSelf, "/v1/principals/1/avatar", "", 400},
+	"DELETE /v1/principals/{id}/avatar": {classSelf, "/v1/principals/1/avatar", "", 204},
+	"GET /v1/principals/{id}/avatar":    {classAuth, "/v1/principals/1/avatar", "", 404},
+	// Profile badges (issue #3790): none exists, so an empty body is a 400 and
+	// every id a 404, and taking off one's own that is not worn is a 204.
+	"GET /v1/badges":                               {classPerm, "/v1/badges", "", 200},
+	"POST /v1/badges":                              {classPerm, "/v1/badges", `{}`, 400},
+	"PUT /v1/badges/{id}":                          {classPerm, "/v1/badges/9999", `{"name":"Artist","icon":"brush","colour":"cyan"}`, 404},
+	"DELETE /v1/badges/{id}":                       {classPerm, "/v1/badges/9999", "", 404},
+	"PUT /v1/principals/{id}/badges/{badge_id}":    {classPerm, "/v1/principals/1/badges/9999", "", 404},
+	"DELETE /v1/principals/{id}/badges/{badge_id}": {classSelf, "/v1/principals/1/badges/9999", "", 204},
+	"POST /v1/principals/{id}/credentials":         {classPerm, "/v1/principals/1/credentials", `{}`, 400},
+	"GET /v1/principals/{id}/credentials":          {classPerm, "/v1/principals/1/credentials", "", 200},
+	"POST /v1/credentials/{credential_id}/rotate":  {classPerm, "/v1/credentials/9999/rotate", "", 404},
+	"POST /v1/credentials/{credential_id}/renew":   {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
+	"DELETE /v1/credentials/{credential_id}":       {classPerm, "/v1/credentials/9999", "", 404},
 	// Signing out (issue #439) revokes the caller's own credential, so the
 	// role matrix sends it from a fixture of its own (special-cased below).
 	// The fixture's operator holds the only operator credential: 409. AuthOff

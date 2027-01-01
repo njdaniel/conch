@@ -178,6 +178,9 @@ var principalReads = []principalRead{
 	{"store/avatars.go", "avatarVisibleTx", 1, readPredicate},
 	// #2596: the caller's own hash, for whoami.
 	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
+	// #3790: whether anyone shows a badge, never served; and who may know one
+	// of those who do, for the signal.
+	{"store/profile_badges.go", "badgeWatchTx", 2, readPredicate},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
 	// Store.ListDirectory and Store.ListDirectoryForAgent (issue #3152)
@@ -367,6 +370,7 @@ var predicateNames = map[string][]string{
 	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},
+	"badgeWatchTx":                      {"knowsCond"},
 	"Store.DirectoryMembershipAudience": {"knowsCondExcept"},
 	"Store.PutBlock":                    {"listedPrincipalSQL"},
 	"openDMTx":                          {"knownPrincipalsSQL", "listedPrincipalSQL"},

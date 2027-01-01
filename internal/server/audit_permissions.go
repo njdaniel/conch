@@ -210,6 +210,8 @@ var notPermissionAuditActions = []string{
 	// Principals: made, named, pictured, disabled and hidden.
 	store.AuditPrincipalCreated, store.AuditPrincipalRenamed, store.AuditPrincipalRenameRefused,
 	store.AuditAvatarSet, store.AuditAvatarRemoved, store.AuditAvatarSetAttempted, store.AuditAvatarSetRefused,
+	// Profile badges: an emblem that gives no rights (issue #3790).
+	store.AuditBadgeCreated, store.AuditBadgeChanged, store.AuditBadgeDeleted, store.AuditBadgeGiven, store.AuditBadgeRemoved,
 	"principal_disabled", "principal_enabled", store.AuditPrincipalHidden, store.AuditPrincipalUnhidden, store.AuditPrincipalsBulkHidden,
 	store.AuditJoinersDisabled, store.AuditInviteesDisabled, store.AuditAccountNoticeDismissed,
 	// Credentials, hooks, sign-in and recovery.

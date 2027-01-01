@@ -147,7 +147,7 @@ func listDirectoryTx(ctx context.Context, q execer, viewer DirectoryViewer, afte
 	cond, args, scope := knownPrincipalsSQL(viewer.ID, viewer.SeeAll)
 	out.Scope = scope
 	rows, err := q.QueryContext(ctx,
-		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.voice_allowed, p.may_invite, p.invited_by, `+avatarHashSQL+`
+		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.voice_allowed, p.may_invite, p.invited_by, `+avatarHashSQL+`, `+profileBadgesSQL+`
 		 FROM principals p
 		 WHERE p.id > ? AND (`+cond+`)
 		   AND ((`+memberPredicateSQL+`)
@@ -166,10 +166,13 @@ func listDirectoryTx(ctx context.Context, q execer, viewer DirectoryViewer, afte
 			owner            bool
 			voice, mayInvite bool
 			invitedBy        sql.NullInt64
-			avatar           sql.NullString
+			avatar, badges   sql.NullString
 		)
-		if err := rows.Scan(&m.ID, &kind, &m.Name, &role, &owner, &createdAt, &voice, &mayInvite, &invitedBy, &avatar); err != nil {
+		if err := rows.Scan(&m.ID, &kind, &m.Name, &role, &owner, &createdAt, &voice, &mayInvite, &invitedBy, &avatar, &badges); err != nil {
 			return out, fmt.Errorf("store: list directory: %w", err)
+		}
+		if m.Badges, err = profileBadgesOf(badges); err != nil {
+			return out, err
 		}
 		m.Kind = schema.PrincipalKind(kind)
 		m.CreatedAt = schema.NewTimestamp(time.UnixMilli(createdAt))

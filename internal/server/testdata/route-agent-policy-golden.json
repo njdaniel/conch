@@ -10,6 +10,32 @@
       "status": 401
     }
   },
+  "DELETE /v1/badges/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "DELETE /v1/badges/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "DELETE /v1/badges/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/badges/{id} forbidden"
+      ]
+    }
+  },
   "DELETE /v1/blocks/{principal_id}": {
     "agent_no_manifest": {
       "status": 403,
@@ -529,6 +555,32 @@
       ]
     }
   },
+  "DELETE /v1/principals/{id}/badges/{badge_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "DELETE /v1/principals/{id}/badges/{badge_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "DELETE /v1/principals/{id}/badges/{badge_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "only an operator may do this; you may take off your own badges",
+      "denied": [
+        "DELETE /v1/principals/{id}/badges/{badge_id} forbidden"
+      ]
+    }
+  },
   "DELETE /v1/push/registrations/{id}": {
     "agent_no_manifest": {
       "status": 403,
@@ -997,6 +1049,32 @@
       "message": "operator role required",
       "denied": [
         "GET /v1/audit/permissions forbidden"
+      ]
+    }
+  },
+  "GET /v1/badges": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "GET /v1/badges capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "GET /v1/badges capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/badges forbidden"
       ]
     }
   },
@@ -3074,6 +3152,32 @@
       "message": "schema: cast decision option_id is required"
     }
   },
+  "POST /v1/badges": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "POST /v1/badges capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "POST /v1/badges capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/badges forbidden"
+      ]
+    }
+  },
   "POST /v1/calls/{call}/accept": {
     "agent_no_manifest": {
       "status": 403,
@@ -4853,6 +4957,32 @@
       ]
     }
   },
+  "PUT /v1/badges/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "PUT /v1/badges/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "PUT /v1/badges/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/badges/{id} forbidden"
+      ]
+    }
+  },
   "PUT /v1/blocks/{principal_id}": {
     "agent_no_manifest": {
       "status": 403,
@@ -5437,6 +5567,32 @@
       "message": "only the principal itself may set its avatar",
       "denied": [
         "PUT /v1/principals/{id}/avatar forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/badges/{badge_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "PUT /v1/principals/{id}/badges/{badge_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make, give or take off badges",
+      "denied": [
+        "PUT /v1/principals/{id}/badges/{badge_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/badges/{badge_id} forbidden"
       ]
     }
   },

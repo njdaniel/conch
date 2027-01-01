@@ -116,6 +116,10 @@ type ChannelMember struct {
 	// AvatarSHA256 is the member's avatar hash (avatarHashSQL): "" for none,
 	// and for an agent, a guest, a disabled or a hidden principal.
 	AvatarSHA256 string
+	// Badges are the member's profile badges (profileBadgesSQL), newest
+	// first, the first of them beside the name: none for a guest, a disabled
+	// or a hidden principal.
+	Badges []schema.ProfileBadgeV1
 	// Via is how the membership was made (issue #3147, membershipViaTx),
 	// written at the add and never rewritten.
 	Via schema.ChannelMembershipVia
@@ -1560,11 +1564,15 @@ func addGuestMemberTx(ctx context.Context, tx execer, actor string, channelID, p
 func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 	var m ChannelMember
 	var addedBy, historyAfter sql.NullInt64
-	var handle, label, avatar sql.NullString
+	var handle, label, avatar, badges sql.NullString
 	var createdAt int64
 	var canDecide, manages int
 	var via string
-	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label, &avatar, &via); err != nil {
+	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label, &avatar, &via, &badges); err != nil {
+		return ChannelMember{}, err
+	}
+	var err error
+	if m.Badges, err = profileBadgesOf(badges); err != nil {
 		return ChannelMember{}, err
 	}
 	m.Via = schema.ChannelMembershipVia(via)
@@ -1583,7 +1591,7 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 
 func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int64) (ChannelMember, error) {
 	row := tx.QueryRowContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via, `+profileBadgesSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1620,7 +1628,7 @@ func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]Chan
 // that does not show it.
 func (s *Store) ListChannelMembersBare(ctx context.Context, channelID int64) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via, `+profileBadgesSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'

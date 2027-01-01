@@ -304,6 +304,11 @@ func (w *world) restrictedPhase() (int, error) {
 	} else if status != http.StatusOK {
 		return 0, fmt.Errorf("the member sets a picture: %d %s", status, body)
 	}
+	// And the member's badge, for the same (issue #3790).
+	badge, err := w.makeBadge("folk-"+w.names.tag("folk-*"), rmember.id)
+	if err != nil {
+		return 0, err
+	}
 	// R lists a public channel of its own making in the bare address's
 	// default channels while it holds manage_channels and
 	// change_server_settings: it stands behind that channel until it loses
@@ -399,6 +404,12 @@ func (w *world) restrictedPhase() (int, error) {
 		return rows, fmt.Errorf("the member reads her picture: %w", err)
 	} else if status != http.StatusOK {
 		return rows, fmt.Errorf("the restricted operator's refused removal took the member's picture: %d", status)
+	}
+	rows++
+	// So does taking a badge off someone else (issue #3790).
+	status, resp, err = r.api.do(http.MethodDelete, badgePathOf(rmember.id, badge.ID), nil)
+	if err := refusedNaming("the restricted operator takes a badge off a member", status, resp, err, schema.ErrorCodePermissionDenied, schema.PermManageMembers); err != nil {
+		return rows, err
 	}
 	rows++
 	// Who can, and why (issue #3251) has the preview's caller rule: about
@@ -1013,6 +1024,16 @@ func (w *world) restrictedPhase() (int, error) {
 	}
 	if err := r.api.call(http.MethodDelete, avatarPathOf(rmember.id), nil, nil); err != nil {
 		return rows, fmt.Errorf("the control: with manage_members back the restricted operator removes a member's picture: %w", err)
+	}
+	var badges schema.ListProfileBadgesResponseV1
+	if err := r.api.call(http.MethodGet, "/v1/badges", nil, &badges); err != nil {
+		return rows, fmt.Errorf("the control: with manage_members back the restricted operator lists the badges: %w", err)
+	}
+	if !slices.ContainsFunc(badges.Badges, func(b schema.ProfileBadgeEntryV1) bool { return b.ID == badge.ID && b.Holders == 1 }) {
+		return rows, fmt.Errorf("the restricted operator's refused removal took the member's badge: %+v", badges.Badges)
+	}
+	if err := r.api.call(http.MethodDelete, badgePathOf(rmember.id, badge.ID), nil, nil); err != nil {
+		return rows, fmt.Errorf("the control: with manage_members back the restricted operator takes a badge off a member: %w", err)
 	}
 
 	// The restricted member: the voice and share routes.

@@ -300,6 +300,7 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		AvatarSHA256: m.AvatarSHA256,
 		Via:          via,
 		Creator:      creator,
+		Badges:       m.Badges,
 	}
 }
 
