@@ -366,7 +366,18 @@ describe('password recovery administration', () => {
       expect(document.activeElement).toBe(line);
     });
   });
-});
+
+  it('keeps Dismiss focusable and sends one request for two presses', async () => {
+    const calls = serve(operator, {
+      [`GET ${requests}`]: () => json({ requests: [pending] }),
+      [`DELETE ${requests}/8`]: () => held(),
+    });
+    await signedIn(operatorToken);
+    pressTwice(await within(queue()).findByRole('button', { name: 'Dismiss request for Ada' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    });
+  });});
 
 describe('the Server section', () => {
   it('shows the server name as read-only text with the host line', async () => {

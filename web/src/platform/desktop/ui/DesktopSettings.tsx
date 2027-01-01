@@ -7,6 +7,7 @@
 // the person's own choice.
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 
+import { busyButton } from '../../../busyButton';
 import { diagnosticsBridge, settingsBridge } from '../access';
 import { DesktopOS } from '../../os';
 import { copyText } from '../clipboard';
@@ -207,13 +208,14 @@ export function DesktopSettings() {
   return (
     <section className="desktop-settings" aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`}>{settingsText.heading}</h2>
-      <fieldset disabled={busy}>
+      <fieldset>
         <legend>{settingsText.closeLegend}</legend>
         <label>
           <input
             type="radio"
             name={`${id}-close`}
             checked={!view.closeToTray}
+            {...busyButton(busy)}
             onChange={() => {
               void change({ closeToTray: false });
             }}
@@ -226,6 +228,7 @@ export function DesktopSettings() {
             name={`${id}-close`}
             checked={view.closeToTray}
             disabled={!view.trayDetected && !view.closeToTray}
+            {...busyButton(busy)}
             aria-describedby={view.trayDetected || view.closeToTray ? undefined : `${id}-tray`}
             onChange={() => {
               void change({ closeToTray: true });
@@ -243,6 +246,7 @@ export function DesktopSettings() {
             <p>{settingsText.trayAsk}</p>
             <button
               type="button"
+              {...busyButton(busy)}
               onClick={() => {
                 void change({ trayConfirmed: true });
               }}
@@ -251,6 +255,7 @@ export function DesktopSettings() {
             </button>{' '}
             <button
               type="button"
+              {...busyButton(busy)}
               onClick={() => {
                 void change({ closeToTray: false });
               }}
@@ -264,7 +269,8 @@ export function DesktopSettings() {
         <input
           type="checkbox"
           checked={view.launchAtLogin}
-          disabled={busy || (!view.launchAvailable && !view.launchAtLogin)}
+          disabled={!view.launchAvailable && !view.launchAtLogin}
+          {...busyButton(busy)}
           aria-describedby={view.launchAvailable ? undefined : `${id}-launch`}
           onChange={(event) => {
             void change({ launchAtLogin: event.currentTarget.checked });
@@ -281,7 +287,7 @@ export function DesktopSettings() {
         <input
           type="checkbox"
           checked={view.checkForUpdates}
-          disabled={busy}
+          {...busyButton(busy)}
           aria-describedby={`${id}-updates`}
           onChange={(event) => {
             void change({ checkForUpdates: event.currentTarget.checked });
@@ -296,7 +302,7 @@ export function DesktopSettings() {
         <input
           type="checkbox"
           checked={view.checkOtherServers}
-          disabled={busy}
+          {...busyButton(busy)}
           aria-describedby={`${id}-servers`}
           onChange={(event) => {
             void change({ checkOtherServers: event.currentTarget.checked });
@@ -313,7 +319,8 @@ export function DesktopSettings() {
         <input
           type="checkbox"
           checked={view.notifyOtherServers}
-          disabled={busy || !view.checkOtherServers}
+          disabled={!view.checkOtherServers}
+          {...busyButton(busy)}
           aria-describedby={`${id}-notify`}
           onChange={(event) => {
             void change({ notifyOtherServers: event.currentTarget.checked });
