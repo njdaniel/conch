@@ -1,13 +1,18 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -147,6 +152,7 @@ func TestDMRenameAudience(t *testing.T) {
 		if rec := f.do(t, http.MethodPut, fmt.Sprintf("/v1/principals/%d/name", subject.p.ID), subject.tok, fmt.Sprintf(`{"name":%q}`, name)); rec.Code != want {
 			t.Fatalf("rename to %q: %d %s, want %d", name, rec.Code, rec.Body, want)
 		}
+		f.srv.dmRenames.wg.Wait() // everybody owed the signal has it
 	}
 	rename("newname", http.StatusOK)
 	for i, tc := range cases {
@@ -240,4 +246,123 @@ func TestDMRenameOnTheSocket(t *testing.T) {
 	if len(snap.Conversations) != 1 || snap.Conversations[0].PeerName != "by an operator" {
 		t.Errorf("the peer reads %+v", snap.Conversations)
 	}
+}
+
+// The answer to a rename doesn't wait until the peers were looked up, so its
+// time can't say who is connected. Renames made meanwhile are told of once.
+func TestDMRenameAnswersBeforeTheLookup(t *testing.T) {
+	f := newDMFixture(t)
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	f.send(t, conv.ID, a.p.ID, f.srv.now())
+	sub := f.srv.person.subscribe(b.p.ID, 0, "test")
+
+	hold, started := make(chan struct{}), make(chan struct{}, 10)
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release) // before the server's own stop, which waits
+	var lookups atomic.Int64
+	tell := f.srv.dmRenames.tell
+	f.srv.dmRenames.tell = func(ctx context.Context, subject int64) {
+		lookups.Add(1)
+		started <- struct{}{}
+		<-hold
+		tell(ctx, subject)
+	}
+	rename := func(name string) {
+		t.Helper()
+		answer := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answer <- f.do(t, http.MethodPut, fmt.Sprintf("/v1/principals/%d/name", a.p.ID), f.rootTok, fmt.Sprintf(`{"name":%q}`, name))
+		}()
+		select {
+		case rec := <-answer:
+			if rec.Code != http.StatusOK {
+				t.Fatalf("rename to %q: %d %s", name, rec.Code, rec.Body)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("the rename to %q waits for the lookup", name)
+		}
+	}
+	rename("held 0")
+	<-started
+	for i := 1; i <= 8; i++ {
+		rename(fmt.Sprintf("held %d", i))
+	}
+	if frames, _ := sub.take(); len(frames) != 0 {
+		t.Errorf("sent before the lookup: %s", frames[0].raw)
+	}
+	release()
+	f.srv.dmRenames.wg.Wait()
+	if n := lookups.Load(); n != 2 {
+		t.Errorf("9 renames made %d lookups, want 2: the one held, and one for the rest", n)
+	}
+	// Both found the socket, which had not written the first signal yet.
+	frames, live := sub.take()
+	if !live || len(frames) != 1 {
+		t.Errorf("the peer's socket: live %t with %d signals waiting, want 1", live, len(frames))
+	}
+
+	// One that was written is no reason to leave out the next.
+	rename("held 9")
+	f.srv.dmRenames.wg.Wait()
+	if frames, _ := sub.take(); len(frames) != 1 {
+		t.Errorf("a later rename left %d signals, want 1", len(frames))
+	}
+}
+
+// A stop ends the lookup in flight, waits for it and starts no other.
+func TestDMRenamesStop(t *testing.T) {
+	started := make(chan struct{})
+	var ended atomic.Bool
+	told := make(chan int64, 3)
+	d := newDMRenames(func(ctx context.Context, subject int64) {
+		told <- subject
+		close(started)
+		<-ctx.Done()
+		ended.Store(true)
+	})
+	d.add(1)
+	<-started
+	d.add(2)
+	d.stop()
+	if !ended.Load() {
+		t.Error("stop returned before the lookup was over")
+	}
+	d.add(3)
+	d.wg.Wait()
+	d.stop()
+	if got := <-told; got != 1 || len(told) != 0 {
+		t.Errorf("told of %d and %d more, want only 1", got, len(told))
+	}
+}
+
+// The lookup leaves the answer time to go out first, and renames made within
+// that pause are one lookup for each person.
+func TestDMRenamesPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		told := make(chan int64, 10)
+		d := newDMRenames(func(_ context.Context, subject int64) { told <- subject })
+		defer d.stop()
+		for range 3 {
+			d.add(1)
+			d.add(2)
+		}
+		time.Sleep(dmRenameDelay - time.Nanosecond)
+		synctest.Wait()
+		if n := len(told); n != 0 {
+			t.Errorf("%d lookups within the pause", n)
+		}
+		d.wg.Wait()
+		close(told)
+		got := slices.Sorted(func(yield func(int64) bool) {
+			for subject := range told {
+				if !yield(subject) {
+					return
+				}
+			}
+		})
+		if want := []int64{1, 2}; !slices.Equal(got, want) {
+			t.Errorf("told of %v, want %v", got, want)
+		}
+	})
 }

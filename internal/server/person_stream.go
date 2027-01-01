@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -216,6 +217,10 @@ type personFrame struct {
 	// translation, when set, is a ready frame's reference: the socket asks
 	// translationDeliverable before writing it.
 	translation *translationRef
+
+	// once marks a signal to read again that says the same each time: a
+	// socket with an equal one waiting needs no second (enqueue).
+	once bool
 }
 
 var errPersonFrameKind = errors.New("server: a document that is not a person-stream frame")
@@ -336,6 +341,9 @@ func (h *personHub) publish(principalID int64, doc personDoc) error {
 	if f.key.readerID != 0 && f.key.readerID != principalID {
 		return errors.New("server: DM change addressed to a different reader")
 	}
+	if change, ok := doc.(readerDMChange); ok {
+		f.once = change.Kind == schema.DMChangeParticipant
+	}
 	h.enqueue(principalID, f)
 	return nil
 }
@@ -392,6 +400,9 @@ func (h *personHub) enqueue(principalID int64, f personFrame) {
 	defer h.mu.Unlock()
 	for sub := range h.subs {
 		if sub.principalID != principalID || sub.gone {
+			continue
+		}
+		if f.once && slices.ContainsFunc(sub.queue, func(waiting personFrame) bool { return bytes.Equal(waiting.raw, f.raw) }) {
 			continue
 		}
 		if len(sub.queue) >= personQueueMax {

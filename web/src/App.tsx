@@ -2357,6 +2357,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 name={auth.principal.name}
                 onRenamed={(p) => {
                   dispatchAuth({ type: 'renamed', name: p.name });
+                  // A whoami already in flight may predate this write. The
+                  // new read drops it, and brings what else it was asked for.
+                  readWho();
                 }}
                 onUnauthorized={onUnauthorized}
               />

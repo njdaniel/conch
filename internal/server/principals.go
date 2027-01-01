@@ -220,10 +220,14 @@ func (s *Server) handleRenamePrincipal(w http.ResponseWriter, r *http.Request) {
 		s.events.notifyRosters()
 		// And the member directory carries names (design §13.6).
 		s.directoryPrincipalChanged(ctx, id, nil)
-		// A direct message shows it to people outside both.
-		s.publishDMRename(ctx, id)
 	}
 	writeJSON(w, http.StatusOK, schema.RenamePrincipalResponseV1{Principal: principalFromStore(res.Principal)})
+	if res.Changed {
+		// A direct message shows it to people outside both. Who they are is
+		// looked up in the background: the time of this answer must not say
+		// whether one of them is connected.
+		s.dmRenames.add(id)
+	}
 }
 
 // The refusals every name write shares (issue #441).

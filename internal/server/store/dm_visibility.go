@@ -222,15 +222,26 @@ func dmUnreadTx(ctx context.Context, q execer, convID, viewer, afterID int64) (i
 // dmConversationTx is the conversation convID as viewer sees it, or
 // ErrDMNotFound.
 func dmConversationTx(ctx context.Context, q execer, viewer, convID int64) (DMConversation, error) {
+	c, err := dmUncountedTx(ctx, q, viewer, convID)
+	if err != nil {
+		return DMConversation{}, err
+	}
+	if c.Unread, err = dmUnreadTx(ctx, q, convID, viewer, c.LastReadID); err != nil {
+		return DMConversation{}, err
+	}
+	return c, nil
+}
+
+// dmUncountedTx is dmConversationTx without the unread count, which costs the
+// most: for a caller that needs only whether viewer sees the conversation, and
+// under which name.
+func dmUncountedTx(ctx context.Context, q execer, viewer, convID int64) (DMConversation, error) {
 	if _, err := dmViewTx(ctx, q, viewer, convID); err != nil {
 		return DMConversation{}, err
 	}
 	c, err := scanDMConversation(q.QueryRowContext(ctx, dmSelectConversation+` WHERE c.id = ?2`, viewer, convID), viewer)
 	if err != nil {
 		return DMConversation{}, fmt.Errorf("store: read conversation %d: %w", convID, err)
-	}
-	if c.Unread, err = dmUnreadTx(ctx, q, convID, viewer, c.LastReadID); err != nil {
-		return DMConversation{}, err
 	}
 	if err = dmFillPeerTx(ctx, q, viewer, &c); err != nil {
 		return DMConversation{}, err
@@ -342,7 +353,7 @@ type DMNameReader struct {
 
 // DMNameReaders is who is owed the signal that subject's name changed (issue
 // #3816): each person whose list of conversations, read now, shows that name.
-// Every candidate goes through the read itself (dmConversationTx), so nobody
+// Every candidate goes through the read itself (dmUncountedTx), so nobody
 // is told whom it would show no conversation or no name: not a person subject
 // opened an empty conversation with, nor one who opened such a conversation
 // and may no longer know subject. A conversation its reader hid is in no list,
@@ -360,7 +371,7 @@ func (s *Store) DMNameReaders(ctx context.Context, subject int64, listening func
 			return err
 		}
 		for _, r := range candidates {
-			c, err := dmConversationTx(ctx, tx, r.Reader, r.ConversationID)
+			c, err := dmUncountedTx(ctx, tx, r.Reader, r.ConversationID)
 			if errors.Is(err, ErrDMNotFound) {
 				continue
 			}
