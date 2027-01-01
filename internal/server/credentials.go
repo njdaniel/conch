@@ -99,6 +99,10 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, store.ErrGuestNotAllowed):
 		writeGuestCredentialRefused(w)
 		return
+	case errors.Is(err, store.ErrCredentialInvalid):
+		// The acting credential ended since the request was authenticated.
+		writeUnauthenticated(w)
+		return
 	case err != nil:
 		slog.ErrorContext(ctx, "credentials: create failed", "principal", principalID, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -176,6 +180,10 @@ func (s *Server) handleRenewCredential(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrCredentialExpiryPast):
 		writeError(w, http.StatusBadRequest, "invalid_request", "credential expires_at must be in the future")
 		return
+	case errors.Is(err, store.ErrCredentialInvalid):
+		// The acting credential ended since the request was authenticated.
+		writeUnauthenticated(w)
+		return
 	case err != nil:
 		slog.ErrorContext(ctx, "credentials: renew failed", "credential", id, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -191,6 +199,7 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	caller, authed := callerFrom(ctx)
+	s.authorityWriteGap()
 	cred, token, err := s.store.RotateCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
 	// A permission lost before the write (G04, #2306), or an agent grant the
 	// caller lacks (issue #2286): both are store PermissionErrors.
@@ -215,6 +224,10 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	case errors.Is(err, store.ErrGuestNotAllowed):
 		writeGuestCredentialRefused(w)
+		return
+	case errors.Is(err, store.ErrCredentialInvalid):
+		// The acting credential ended since the request was authenticated.
+		writeUnauthenticated(w)
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "credentials: rotate failed", "credential", id, "error", err)

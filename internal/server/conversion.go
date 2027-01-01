@@ -318,6 +318,8 @@ func (s *Server) handleCreateConversionPermit(w http.ResponseWriter, r *http.Req
 		// The route table admits operators only; the caller stopped being
 		// one a moment ago. Fail closed.
 		s.denyForbidden(w, r, caller, "forbidden", "only an operator makes a conversion permit")
+	case errors.Is(err, store.ErrCredentialInvalid):
+		writeUnauthenticated(w)
 	case err != nil:
 		slog.ErrorContext(ctx, "guests: create conversion permit failed", "principal", id, "error", err)
 		writeInternalError(w)

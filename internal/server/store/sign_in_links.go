@@ -194,8 +194,9 @@ func signInLinkTargetTx(ctx context.Context, tx execer, principalID int64) (Prin
 // CreateSignInLink makes a link of the request's purpose for principalID,
 // made by creatorID, and returns it with its code, which is shown only here.
 // In one IMMEDIATE transaction with the insert it checks that the maker holds
-// act_as_members (makerMayActAsTx, ErrSignInLinkNotAllowed) and that the
-// person may be
+// act_as_members (makerMayActAsTx, ErrSignInLinkNotAllowed), that the
+// credential it is made with is still live (ErrCredentialInvalid,
+// requireActingCredentialTx) and that the person may be
 // given one (signInLinkTargetTx, the same rule for every purpose); the row
 // records the person's authentication generation as it is then.
 // sign_in_link_created (password_reset_issued for a reset link,
@@ -209,6 +210,9 @@ func (s *Store) CreateSignInLink(ctx context.Context, actor string, creatorID, p
 	}
 	var out schema.CreateSignInLinkResponseV1
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		out, err = createSignInLinkTx(ctx, tx, actor, creatorID, principalID, req, now, len(forbidOwner) > 0 && forbidOwner[0])
 		return err
@@ -217,6 +221,26 @@ func (s *Store) CreateSignInLink(ctx context.Context, actor string, creatorID, p
 		return schema.CreateSignInLinkResponseV1{}, err
 	}
 	return out, nil
+}
+
+// requireActingCredentialTx refuses, with ErrCredentialInvalid, a write asked
+// for with a credential that has ended since the request was authenticated
+// (issues #3673 and #3913, as #3556 for invites): a disable and a sweep may
+// have come in between, and have ended what they could see. A context with no
+// credential (the host) passes. The writers of links, credentials and hooks
+// ask under the write lock, before they write anything.
+func requireActingCredentialTx(ctx context.Context, tx execer) error {
+	credID, ok := actingCredential(ctx)
+	if !ok {
+		return nil
+	}
+	switch live, err := credentialLiveTx(ctx, tx, credID, currentAuthSQL); {
+	case err != nil:
+		return err
+	case !live:
+		return ErrCredentialInvalid
+	}
+	return nil
 }
 
 // createSignInLinkTx is shared by direct issuance and issuance from a queued
@@ -745,7 +769,9 @@ const openDeviceLinkSQL = `l.purpose = 'device' AND l.used_at IS NULL AND l.clos
 // that credentialID is theirs and holds a recent-password proof that still
 // stands (else ErrReauthRequired), and that they hold fewer than
 // schema.MaxOpenDeviceLinks open device links (else ErrTooManyDeviceLinks):
-// two concurrent asks serialize on the write lock, so the cap holds. The row
+// two concurrent asks serialize on the write lock, so the cap holds. A
+// credential that has ended is ErrCredentialInvalid
+// (requireActingCredentialTx). The row
 // records the member as both its maker and its person, the label asked
 // for, and the member's authentication generation. device_link_issued is
 // audited in the same transaction, attributed to actor; the code and the
@@ -762,6 +788,10 @@ func (s *Store) CreateDeviceLink(ctx context.Context, actor string, principalID,
 	}
 	var out schema.SignInLinkV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// First: the proof check below slides the proof, which is a write.
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		switch _, err := signInLinkTargetTx(ctx, tx, principalID); {
 		case errors.Is(err, ErrPrincipalNotFound), errors.Is(err, ErrSignInLinkTarget),
 			errors.Is(err, ErrPrincipalHidden), errors.Is(err, ErrPrincipalDisabled):
@@ -964,7 +994,9 @@ func closeDeviceLinksTx(ctx context.Context, tx execer, actor string, principalI
 // IMMEDIATE transaction with the insert it checks that the maker is an
 // enabled human operator (ErrSignInLinkNotAllowed) and that guestID is a
 // guest (ErrNotAGuest) whose visit is live: active, before its deadline and
-// enabled (ErrGuestEnded otherwise, a converted visit included).
+// enabled (ErrGuestEnded otherwise, a converted visit included). A
+// credential that has ended is ErrCredentialInvalid
+// (requireActingCredentialTx).
 // conversion_permit_issued is audited in the same transaction, attributed
 // to actor, with the guest as its subject. The code is not. now is the link
 // clock, as for CreateSignInLink.
@@ -980,6 +1012,9 @@ func (s *Store) CreateConversionPermit(ctx context.Context, actor string, creato
 	}
 	var out schema.SignInLinkV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		// The route guard asked manage_members; ask again under the write
 		// lock (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {

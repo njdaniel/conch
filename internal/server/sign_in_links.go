@@ -98,6 +98,9 @@ func (s *Server) handleCreateSignInLink(w http.ResponseWriter, r *http.Request) 
 		// The route table admits operators only; the caller stopped being
 		// one a moment ago. Fail closed.
 		s.denyForbidden(w, r, caller, "forbidden", "only an operator makes a sign-in link")
+	case errors.Is(err, store.ErrCredentialInvalid):
+		// The credential ended since the request was authenticated.
+		writeUnauthenticated(w)
 	case err != nil:
 		slog.ErrorContext(ctx, "sign-in links: create failed", "principal", id, "error", err)
 		writeInternalError(w)
@@ -325,6 +328,8 @@ func (s *Server) handleCreateDeviceLink(w http.ResponseWriter, r *http.Request) 
 		// The caller stopped being a member who may have a link a moment
 		// ago (promoted, disabled or hidden). Fail closed.
 		s.denyForbidden(w, r, caller, "forbidden", "only a member makes a device link")
+	case errors.Is(err, store.ErrCredentialInvalid):
+		writeUnauthenticated(w)
 	case err != nil:
 		slog.ErrorContext(ctx, "device links: create failed", "principal", caller.ID, "error", err)
 		writeInternalError(w)
