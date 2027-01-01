@@ -382,9 +382,34 @@ export async function disconnectForGood(room: LiveKitRoom): Promise<void> {
 // track's sid). Somebody who unmuted then could stay muted in LiveKit, and
 // silent for everybody, until they muted and unmuted again (issue #3830). That
 // is done here where LiveKit's answer says muted.
-function settleMicrophone(pub: LocalTrackPublication, sends: () => boolean): void {
-  if (sends() && !pub.isMuted && pub.trackInfo?.muted !== true) return;
+//
+// It says whether the publication is one to keep: that of a track let go of
+// while its publish was under way is taken down. The SDK can count that publish
+// as made although LiveKit has withdrawn it (seen on LiveKit 1.14.1), and would
+// publish it again after a full reconnect.
+function settleMicrophone(room: LiveKitRoom, pub: LocalTrackPublication, track: LocalAudioTrack | null, sends: () => boolean): boolean {
+  if (pub.track !== undefined && pub.track !== track) {
+    void unpublish(room, pub.track);
+    return false;
+  }
+  if (sends() && !pub.isMuted && pub.trackInfo?.muted !== true) return true;
   void pub.mute().then(() => (sends() ? pub.unmute() : undefined)).catch(() => undefined);
+  return true;
+}
+
+// isPublished is asked after a full reconnect, in which the SDK publishes every
+// track again and only logs one that failed, or that LiveKit did not answer for
+// within 10 s. Channel voice and a private call then let go of the microphone
+// and publish it once more, as a new capture: LiveKit knows a publication by its
+// capture, so an answer that still comes for the old one is nobody's.
+function isPublished(room: LiveKitRoom, track: LocalAudioTrack): boolean {
+  return [...room.localParticipant.trackPublications.values()].some((p) => p.track === track);
+}
+
+// unpublish takes a track off the connection for good, and stops it. The SDK may
+// have taken it down already, and then finds nothing.
+async function unpublish(room: LiveKitRoom, track: LocalTrack): Promise<void> {
+  await room.localParticipant.unpublishTrack(track, true).catch(() => undefined);
 }
 
 export async function connectPrivateCall(
@@ -417,7 +442,7 @@ export async function connectPrivateCall(
   const line = new CallLine(() => { if (!lifetime.signal.aborted) tell(); });
   room.on(RoomEvent.SignalReconnecting, () => { line.reconnect(true, Date.now()); });
   room.on(RoomEvent.Reconnecting, () => { line.reconnect(true, Date.now()); });
-  room.on(RoomEvent.Reconnected, () => { line.reconnect(false, Date.now()); });
+  room.on(RoomEvent.Reconnected, () => { reconnected(); });
   room.on(RoomEvent.ParticipantConnected, () => { line.peer(true, Date.now()); });
   room.on(RoomEvent.ParticipantDisconnected, () => { line.peer(false, Date.now()); });
   let looking = false;
@@ -465,6 +490,8 @@ export async function connectPrivateCall(
   let problem: string | null = null;
   let note: string | null = null;
   let device: string | null = null;
+  // The one asked for last, for a capture the page makes again by itself.
+  let choice = start.microphone;
   let opening = false;
   let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk, problem, note };
   const listeners = new Set<() => void>();
@@ -497,7 +524,7 @@ export async function connectPrivateCall(
   // Published, and again by the SDK after a full reconnect, perhaps after the
   // person muted, unmuted or used the key meanwhile.
   room.on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
-    if (pub.source === Track.Source.Microphone) settleMicrophone(pub, () => sends() && pub.track === microphone && !lifetime.signal.aborted);
+    if (pub.source === Track.Source.Microphone) settleMicrophone(room, pub, microphone ?? null, () => sends() && pub.track === microphone && !lifetime.signal.aborted);
   });
   // Unmuted by someone else (the room API) while it should be silent: muted
   // again, as channel voice does. An unmute of our own comes while it sends.
@@ -564,6 +591,71 @@ export async function connectPrivateCall(
       await capture(null);
     }
     return callMicrophoneInstead(microphone?.mediaStreamTrack.label ?? '');
+  };
+  // publish puts the captured microphone on the connection, silent if it is not
+  // to send.
+  const publish = async (): Promise<void> => {
+    if (microphone === undefined) throw new Error('no microphone was captured');
+    // Read again: a hide whose event this page missed still counts.
+    hidden ||= pageHiddenOnTouchPhone();
+    muteIfHidden();
+    changed();
+    if (!sends()) await microphone.mute();
+    lifetime.signal.throwIfAborted();
+    await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
+    lifetime.signal.throwIfAborted();
+  };
+  const published = () => microphone !== undefined && isPublished(room, microphone);
+  // letGo stops a capture that could not be published. The next one is new.
+  const letGo = () => {
+    const track = microphone;
+    microphone = undefined;
+    device = null;
+    if (track === undefined) return;
+    track.stop();
+    void unpublish(room, track);
+  };
+  // reconnected is the connection up again. Mostly the microphone was published
+  // again with it, and that is all. If not (issue #3875), it is captured and
+  // published once more, and until then the line counts as interrupted: the
+  // other person can't hear this one. Once for each reconnect, and the SDK waits
+  // 10 s for LiveKit's answer: a second failure is a microphone lost, and
+  // nothing is tried again until the person asks. Unlike in channel voice
+  // (checkRepublished) no fresh press is needed: a call is not shut for a
+  // reconnect, and the new publication is what the gate says by then.
+  let joined = false;
+  let reconnects = 0;
+  let returning: Promise<void> | null = null;
+  const reconnected = () => {
+    reconnects++;
+    if (returning !== null) return;
+    if (!joined || lifetime.signal.aborted || problem !== null || published()) {
+      line.reconnect(false, Date.now());
+      return;
+    }
+    returning = publishAgain().finally(() => { returning = null; });
+  };
+  const publishAgain = async (): Promise<void> => {
+    let seen: number;
+    do {
+      seen = reconnects;
+      letGo();
+      try {
+        note = await captureChosen(choice);
+        await publish();
+      } catch {
+        // Not published, which is asked below.
+      }
+      // Gone again meanwhile: left to the next reconnect.
+      if (isOver() || (!published() && room.state !== ConnectionState.Connected)) return;
+    } while (!published() && reconnects !== seen);
+    if (!published()) {
+      letGo();
+      problem = callMicrophoneLost;
+      note = null;
+    }
+    line.reconnect(false, Date.now());
+    changed();
   };
   // A device chosen that is no longer listed is lost, whether or not its
   // capture has ended, as in channel voice (devicesChanged).
@@ -637,18 +729,12 @@ export async function connectPrivateCall(
     lifetime.signal.throwIfAborted();
     await room.connect(grant.livekit_url, grant.token);
     lifetime.signal.throwIfAborted();
-    note = await captureChosen(start.microphone);
+    note = await captureChosen(choice);
     lifetime.signal.throwIfAborted();
-    if (microphone === undefined) throw new Error('no microphone was captured');
     // The browser may name its outputs only now, and under new ids.
     void findOutput();
-    // Read again: a hide whose event this page missed still counts.
-    hidden ||= pageHiddenOnTouchPhone();
-    muteIfHidden();
-    changed();
-    if (!sends()) await microphone.mute();
-    await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
-    lifetime.signal.throwIfAborted();
+    await publish();
+    joined = true;
   } catch (error) {
     stop();
     throw error;
@@ -683,12 +769,16 @@ export async function connectPrivateCall(
       if (problem === null || opening || lifetime.signal.aborted) return;
       opening = true;
       try {
+        await returning;
         // Silent until it is known what may be sent on the new capture.
         await microphone?.mute();
+        choice = chosen;
         note = await captureChosen(chosen);
+        if (!published()) await publish();
         problem = null;
       } catch (error) {
-        microphone?.stop();
+        if (published()) microphone?.stop();
+        else letGo();
         problem = deviceReason(errorName(error), true, 'try again') ?? 'The microphone could not be used. Try again.';
       } finally {
         opening = false;
@@ -2284,19 +2374,12 @@ class LiveKitAdapter implements Room {
       })
       .on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
         if (pub.source !== Track.Source.Microphone) return;
-        // A track let go of while its publish was under way: the SDK can count
-        // that publish as made although LiveKit has withdrawn it (seen on
-        // LiveKit 1.14.1), and would publish it again after a full reconnect.
-        if (pub.track !== undefined && pub.track !== this.track) {
-          void this.unpublishMicrophone(pub.track);
-          return;
-        }
         // Published again by the SDK after a full reconnect: as the gate is now.
         // The SDK makes a new publication for the same track and empties the old
         // one, so it is the new one that a press unmutes from here on. One that
         // comes only after Reconnected is not kept (checkRepublished).
-        if (this.publication !== null && pub.track !== undefined) this.publication = pub;
-        settleMicrophone(pub, () => this.wantSending);
+        const kept = settleMicrophone(room, pub, this.track, () => this.wantSending);
+        if (kept && this.publication !== null && pub.track !== undefined) this.publication = pub;
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
         if (pub.source === Track.Source.Microphone) {
@@ -2599,7 +2682,7 @@ class LiveKitAdapter implements Room {
   // went and came back: it publishes once more.
   private checkRepublished(): void {
     const track = this.track;
-    if (this.closed || track === null || this.publication === null || this.publishedMicrophone(track)) return;
+    if (this.closed || track === null || this.publication === null || isPublished(this.room, track)) return;
     this.letGoMicrophone();
     this.events?.onMicrophonePermission(false);
     if (this.micAllowed) this.events?.onMicrophonePermission(true);
@@ -2619,7 +2702,7 @@ class LiveKitAdapter implements Room {
     const track = this.track;
     if (track === null || pub.track !== track) return;
     window.setTimeout(() => {
-      if (this.closed || track !== this.track || this.room.state !== ConnectionState.Connected || this.publishedMicrophone(track)) return;
+      if (this.closed || track !== this.track || this.room.state !== ConnectionState.Connected || isPublished(this.room, track)) return;
       this.letGoMicrophone();
       const turn = this.micTurn;
       this.events?.onMicrophonePermission(false);
@@ -2629,10 +2712,6 @@ class LiveKitAdapter implements Room {
         this.events?.onMicrophonePermission(true);
       }, permissionWait);
     }, 0);
-  }
-
-  private publishedMicrophone(track: LocalAudioTrack): boolean {
-    return [...this.room.localParticipant.trackPublications.values()].some((p) => p.track === track);
   }
 
   // letGoMicrophone stops the capture and the tap's, so that nothing of this
@@ -2650,14 +2729,9 @@ class LiveKitAdapter implements Room {
       // A publish LiveKit refused is not answered, and the SDK waits 10 s for
       // it: the next one does not.
       this.publishing = null;
-      void this.unpublishMicrophone(track);
+      void unpublish(this.room, track);
     }
     for (const withdrawn of [...this.withdrawals]) withdrawn();
-  }
-
-  // The SDK may have taken the track down already, and then finds nothing.
-  private async unpublishMicrophone(track: LocalTrack): Promise<void> {
-    await this.room.localParticipant.unpublishTrack(track, true).catch(() => undefined);
   }
 
   private ensureOpen(): void {
