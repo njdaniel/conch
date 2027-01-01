@@ -15,10 +15,18 @@ const scope = 'https://a.example|3';
 const ready = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' });
 const editor = () => screen.queryByRole<HTMLTextAreaElement>('textbox', { name: 'Edit message' });
 const draftText = 'I wrote this.\nKeep the last line and spaces.  ';
-function editMessage(row: Pick<typeof screen, 'getByRole'> = screen) {
+function openEditor(row: Pick<typeof screen, 'getByRole'> = screen) {
   fireEvent.click(row.getByRole('button', { name: /^More actions for your message/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+}
+function editMessage(row: Pick<typeof screen, 'getByRole'> = screen) {
+  openEditor(row);
   fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: draftText } });
+}
+function messageRow(body: string) {
+  const row = screen.getByText(body).closest('li');
+  if (row === null) throw new Error('Missing message row');
+  return within(row);
 }
 const pick = (...names: string[]) => fireEvent.change(screen.getByLabelText('Attach a file'), {
   target: { files: names.map((name) => new File(['x'], name)) },
@@ -114,21 +122,25 @@ describe('DM draft edits', () => {
     expect(screen.queryByRole('textbox', { name: 'Your unsaved edit' })).toBeNull();
   });
 
-  it('allows only one open edit and clears a cancelled draft', async () => {
+  it.each([true, false])('replaces an untouched edit after switching (old message loaded: %s)', async (loaded) => {
     const first = ownMessage();
     const second = { ...first, id: first.id + 1, body: 'Another message' };
-    const history = vi.fn<DmApi['history']>().mockResolvedValue({ ok: true, value: { order: 'desc', messages: [second, first] } });
+    const history = vi.fn<DmApi['history']>()
+      .mockResolvedValueOnce({ ok: true, value: { order: 'desc', messages: [second, first] } })
+      .mockResolvedValue({ ok: true, value: { order: 'desc', messages: loaded ? [second, first] : [second] } });
     const { api } = fake({ history });
     const { rerender } = render(routes(api, 12));
     await ready();
-    const [firstRow, secondRow] = screen.getAllByRole('listitem');
-    if (firstRow === undefined || secondRow === undefined) throw new Error('Missing message rows');
-    editMessage(within(firstRow));
-    fireEvent.click(within(secondRow).getByRole('button', { name: /^More actions for your message/ }));
-    const edit = screen.getByRole('menuitem', { name: 'Edit' });
-    expect(edit.getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(edit);
-    expect(editor()?.value).toBe(draftText);
+    openEditor(messageRow(first.body));
+    rerender(routes(api, 14));
+    await ready();
+    rerender(routes(api, 12));
+    await ready();
+    openEditor(messageRow(second.body));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Your unsaved edit' })).toBeNull();
+    expect(editor()?.value).toBe(second.body);
+    expect(document.activeElement).toBe(editor());
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     rerender(routes(api, 14));
     await ready();
@@ -138,9 +150,72 @@ describe('DM draft edits', () => {
     expect(api.edit).not.toHaveBeenCalled();
   });
 
-  it.each(['saved', 'failed'] as const)('handles a save that %s after switching away', async (outcome) => {
+  it.each([true, false])('asks before replacing a changed edit (old message loaded: %s)', async (loaded) => {
+    const first = ownMessage();
+    const second = { ...first, id: first.id + 1, body: 'Another message' };
+    const history = vi.fn<DmApi['history']>()
+      .mockResolvedValueOnce({ ok: true, value: { order: 'desc', messages: [second, first] } })
+      .mockResolvedValue({ ok: true, value: { order: 'desc', messages: loaded ? [second, first] : [second] } });
+    const { api } = fake({ history });
+    const { rerender } = render(routes(api, 12));
+    await ready();
+    editMessage(messageRow(first.body));
+    rerender(routes(api, 14));
+    await ready();
+    rerender(routes(api, 12));
+    await ready();
+    const oldEditor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: loaded ? 'Edit message' : 'Your unsaved edit' });
+    const startAnother = () => { openEditor(messageRow(second.body)); };
+
+    startAnother();
+    const ask = () => within(screen.getByRole('alertdialog', { name: 'Discard your edit?' }));
+    expect(document.activeElement).toBe(ask().getByRole('button', { name: 'Discard' }));
+    fireEvent.click(ask().getByRole('button', { name: 'Keep editing' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(oldEditor.value).toBe(draftText);
+    expect(document.activeElement).toBe(oldEditor);
+
+    startAnother();
+    fireEvent.click(ask().getByRole('button', { name: 'Discard' }));
+    expect(oldEditor.isConnected).toBe(false);
+    expect(editor()?.value).toBe(second.body);
+    expect(document.activeElement).toBe(editor());
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('returns focus when discarding an unavailable edit (can write: %s)', async (canWrite) => {
+    const original = ownMessage();
+    const removed = { ...original, revision: 8, body: removedBody, removed: true };
+    const history = vi.fn<DmApi['history']>()
+      .mockResolvedValueOnce({ ok: true, value: { order: 'desc', messages: [original] } })
+      .mockResolvedValue({ ok: true, value: { order: 'desc', messages: [removed] } });
+    const f = fake({ history });
+    const { rerender } = render(routes(f.api, 12));
+    await ready();
+    editMessage();
+    rerender(routes(f.api, 14));
+    await ready();
+    rerender(routes(f.api, 12));
+    const composer = await ready();
+    if (!canWrite) {
+      act(() => { f.frames({ type: 'snapshot', snapshot: { ...snapshot(), dms_enabled: false } }); });
+      expect(composer.isConnected).toBe(false);
+    }
+    const discard = screen.getByRole('button', { name: 'Discard edit' });
+    discard.focus();
+    fireEvent.click(discard);
+    expect(screen.queryByRole('textbox', { name: 'Your unsaved edit' })).toBeNull();
+    expect(document.activeElement).toBe(canWrite ? composer : screen.getByRole('log', { name: 'Messages' }));
+  });
+
+  it.each([
+    ['saved', null],
+    ['rate_limited', 'You are sending too fast. Wait a moment.'],
+    ['network', 'Could not confirm the save. Your edit is kept.'],
+  ] as const)('handles a %s save result after switching away', async (outcome, line) => {
     const reply = later<Awaited<ReturnType<DmApi['edit']>>>();
-    const edit = vi.fn<DmApi['edit']>().mockReturnValue(reply.promise);
+    const retry = later<Awaited<ReturnType<DmApi['edit']>>>();
+    const edit = vi.fn<DmApi['edit']>().mockReturnValueOnce(reply.promise).mockReturnValueOnce(retry.promise);
     const { api } = fake({ edit });
     const { rerender } = render(routes(api, 12));
     await ready();
@@ -152,13 +227,25 @@ describe('DM draft edits', () => {
     await act(async () => {
       reply.resolve(outcome === 'saved'
         ? { ok: true, value: { ...ownMessage(), body: draftText } }
-        : { ok: false, failure: 'network' });
+        : { ok: false, failure: outcome });
       await reply.promise;
     });
     rerender(routes(api, 12));
     await ready();
-    if (outcome === 'saved') expect(editor()).toBeNull();
-    else expect(editor()?.value).toBe(draftText);
+    if (line === null) {
+      expect(editor()).toBeNull();
+      return;
+    }
+    expect(editor()?.value).toBe(draftText);
+    expect(screen.getByRole('alert').textContent).toBe(line);
+    if (outcome === 'network') {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Changed again' } });
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(edit).toHaveBeenCalledTimes(2);
+      expect(editor()?.readOnly).toBe(true);
+    }
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 
@@ -223,7 +310,7 @@ describe('DM draft files', () => {
     const before = currentDraft();
     before.setText('Keep these words');
     before.add([new File(['x'], 'kept.txt')]);
-    const edit = { id: ownMessage().id, text: draftText, original: ownMessage().body, lastSent: null, saving: false };
+    const edit = { id: ownMessage().id, text: draftText, original: ownMessage().body, lastSent: null, saving: false, failure: null };
     before.setEdit(null, edit);
     if (event !== 'loading') {
       const readyInbox = { ok: true, value: snapshot() } as const;

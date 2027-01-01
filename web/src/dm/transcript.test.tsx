@@ -703,7 +703,7 @@ describe('the transcript', () => {
       expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Edit message' }));
     });
 
-    it('ends an edit under way as the server answers it, with one notice', async () => {
+    it('keeps the reason a save failed while direct messages were off', async () => {
       const answer = later<Awaited<ReturnType<DmApi['edit']>>>();
       const { turn } = open({ edit: vi.fn<DmApi['edit']>(() => answer.promise) });
       await ready();
@@ -719,7 +719,8 @@ describe('the transcript', () => {
       expect(banner()).not.toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();
       await turn(true);
-      expect(screen.queryByRole('alert')).toBeNull();
+      expect(banner()).toBeNull();
+      expect(screen.getByRole('alert').textContent).toBe('The edit was not saved because direct messages were off.');
       expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Edit message' }).value).toBe('half an edit');
     });
 

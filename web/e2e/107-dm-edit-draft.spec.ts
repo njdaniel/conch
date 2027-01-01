@@ -4,7 +4,7 @@ import { makeChannel, makeMemberLink } from './api';
 import { accountPassword, expect, expectFits, openChannel, showView, signInWithPassword, statusLine, test } from './fixtures';
 import { call, ok } from './world';
 
-test('#3882 a direct message edit survives switching and warns before replacing newer text', async ({ meet, secrets, world }) => {
+test('#3882 a direct message edit keeps its draft and failed save and warns before replacing newer text', async ({ meet, secrets, world }) => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     await test.step(`At ${String(viewport.width)} px`, async () => {
       const room = `edit-draft-${String(viewport.width)}-${Date.now().toString(36)}`;
@@ -59,6 +59,42 @@ test('#3882 a direct message edit survives switching and warns before replacing 
       await row.getByRole('button', { name: /^More actions for/ }).click();
       await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
       await editor.fill(draftText);
+
+      const shots = process.env['CONCH_DM_EDIT_DRAFT_SHOTS'];
+      let release = () => {};
+      const released = new Promise<void>((resolve) => { release = resolve; });
+      const patch = (url: URL) => url.pathname === path;
+      await page.route(patch, async (route) => {
+        await released;
+        await route.fulfill({ status: 429 });
+      }, { times: 1 });
+      const requested = page.waitForRequest((request) => request.method() === 'PATCH' && patch(new URL(request.url())));
+      try {
+        await row.getByRole('button', { name: 'Save', exact: true }).click();
+        await requested;
+        await back();
+        await choose(other.principal.name);
+        await expect(second.getByText(/No messages yet/)).toBeVisible();
+        await expect(editor).toHaveCount(0);
+      } finally {
+        release();
+      }
+      expect((await (await requested).response())?.status()).toBe(429);
+
+      await back();
+      await choose(peer.principal.name);
+      await expect(editor).toHaveValue(draftText);
+      const failure = row.getByRole('alert').filter({ hasText: 'You are sending too fast. Wait a moment.' });
+      await expect(failure).toBeVisible();
+      if (shots !== undefined) {
+        await failure.scrollIntoViewIfNeeded();
+        await page.screenshot({
+          path: join(shots, `dm-edit-refused-${String(viewport.width)}.png`),
+          mask: [page.locator('.status-server, .user-server')],
+          maskColor: '#111418',
+        });
+      }
+
       await back();
       await choose(other.principal.name);
       await expect(second.getByText(/No messages yet/)).toBeVisible();
@@ -82,7 +118,6 @@ test('#3882 a direct message edit survives switching and warns before replacing 
       await expect(editor).toHaveValue(draftText);
       expect(writes).toBe(0);
       await expectFits(page, 'direct message edit');
-      const shots = process.env['CONCH_DM_EDIT_DRAFT_SHOTS'];
       if (shots !== undefined) await page.screenshot({
         path: join(shots, `dm-edit-${String(viewport.width)}.png`),
         mask: [page.locator('.status-server, .user-server')],

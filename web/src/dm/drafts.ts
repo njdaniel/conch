@@ -1,7 +1,7 @@
 import { uploadRefusalLine } from '../fileSize';
 import { waitWords } from '../Invite';
 import type { DMFileV1 } from '../schema/generated';
-import type { DmApi } from './api';
+import type { DmApi, DmFailure } from './api';
 
 // PostDMMessageRequestV1.Validate uses FileAttachmentV1 and MaxFileAttachments.
 export const dmFileLimit = 10;
@@ -25,6 +25,7 @@ export interface DmEditDraft {
   readonly original: string;
   readonly lastSent: string | null;
   readonly saving: boolean;
+  readonly failure: DmFailure | null;
 }
 
 export function attachedFiles(draft: Draft): readonly DMFileV1[] | null {
