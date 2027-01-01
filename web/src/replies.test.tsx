@@ -124,7 +124,7 @@ describe('one-level replies', () => {
     const thread = await screen.findByRole('region', { name: threadName });
     expect(within(thread).getByText('root')).toBeTruthy();
     expect(within(thread).getByText('reply 2')).toBeTruthy();
-    expect(within(thread).getByText('Replying to → net blue; the audience cannot be changed.')).toBeTruthy();
+    expect(within(thread).getByText('→ net blue;').closest('p')?.textContent).toBe('Replying to → net blue; the audience cannot be changed.');
     expect(within(thread).queryByRole('menuitem', { name: 'Reply' })).toBeNull();
     expect(within(thread).queryByText('To:')).toBeNull();
     const composer = within(thread).getByRole('textbox', { name: 'Reply to bea' });

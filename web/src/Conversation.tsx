@@ -737,7 +737,9 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
           event.preventDefault();
           if (!repliesPaused) sendReply(replyTo.audience);
         }}>
-          <p className="hint">Replying to {replyTo.audience === undefined ? `#${channel}` : audienceLabel(replyTo.audience, viewer, nets)}; the audience cannot be changed.</p>
+          <p className="hint">
+            Replying to <span className="reply-audience">{`${replyTo.audience === undefined ? `#${channel}` : audienceLabel(replyTo.audience, viewer, nets)};`}</span> the audience cannot be changed.
+          </p>
           <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(replyTo, people)}</label>
           <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} pausedText={live === 'open' ? replyWaitsText : replyPausedText} onDraft={onDraft} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
         </form>
