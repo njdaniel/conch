@@ -47,6 +47,7 @@ import { TranslationNotes } from './translation/ConversationNotes';
 import { useCopy } from './useCopy';
 import { audienceScope, type DraftAttachment } from './state/attachments';
 import { TypingLine, useTyping } from './TypingLine';
+import { ChannelTopic } from './ChannelTopic';
 
 // KeepView is the conversation's own scroll keeper, which a row calls when a
 // translation swaps its text (chat translation design §6.2): a reader in older
@@ -2226,7 +2227,7 @@ export function Conversation({
           <h2 id={headingId} tabIndex={-1}>
             {channel}
           </h2>
-          {topic === undefined || topic === '' ? null : <p className="channel-topic">{topic}</p>}
+          <ChannelTopic channel={channelId ?? channel} topic={topic} />
         </div>
         {onSearch === undefined ? null : <button id="channel-search-open" type="button" onClick={onSearch}>Search</button>}
       </header>
