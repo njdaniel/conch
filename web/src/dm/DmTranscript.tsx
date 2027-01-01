@@ -434,11 +434,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const newestPending = t.pending.at(-1)?.nonce;
 
   // A new message at the bottom is brought into view; reading older history is not.
-  useEffect(() => {
-    const el = log.current;
-    if (el !== null && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
-  }, [newest, newestPending, state.status]);
-  useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
+  const toEnd = useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
+  useEffect(toEnd, [toEnd, newest, newestPending, state.status]);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
