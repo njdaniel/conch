@@ -462,6 +462,11 @@ otherwise.
   once, and the listener not to see you in the room afterwards. Tap **Join
   voice** again: expect no question about another device. Then tap **Join voice**
   twice quickly: expect to end up **In voice**.
+  Ten times: tap it to join, to leave and to join again, about a second apart.
+  Expect the voice notification to be there each time you are **In voice**.
+- **Talking at once (#3712).** Join, and hold **Hold to talk** the moment it
+  appears. Expect **Keep holding** for less than half a second, then **Talking**,
+  and the listener to hear you from then on.
 
 ### Bluetooth headset, wired headset and buttons (listener)
 

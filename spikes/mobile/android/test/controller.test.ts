@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { CameraClaimResult, VoiceSessionResult } from '../src/logic/api';
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { CameraWants } from '../src/app/camera/policy';
-import { departureBound, turnedAwayMax, VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
+import { androidWait, departureBound, giveBackWait, turnedAwayMax, VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
 import { appStateOf, deliver } from '../src/app/bridge';
 import { defaultTail, phoneMax } from '../src/logic/gate';
 import { reportWait } from '../src/logic/mic';
@@ -116,7 +116,7 @@ class FakeRoom implements RoomPort {
   }
 }
 
-type Step = 'presence' | 'permissions' | 'service' | 'focus' | 'session' | 'room';
+type Step = 'presence' | 'permissions' | 'service' | 'focus' | 'session' | 'room' | 'stop' | 'abandon';
 
 interface Rig {
   c: VoiceController;
@@ -151,6 +151,8 @@ function rig(
     wait?: (step: Step) => Promise<void> | undefined;
     // What the phone holds now: the service and the audio focus.
     holds?: Set<'service' | 'focus'>;
+    // How long after the call Android carries out a stop, or an abandoned focus.
+    takes?: number;
   } = {},
 ): Rig {
   const clock = new FakeClock();
@@ -160,6 +162,17 @@ function rig(
   const claims: CameraClaimResult[] = [];
   let self: VoiceController | null = null;
   const held = options.holds ?? new Set();
+  // As VoiceService.kt and ConchVoiceModule.kt do it: Android takes the requests
+  // in the order of the calls, and what is given back names its own. (No number
+  // would be everything.)
+  const last: { service?: number; focus?: number } = {};
+  const giveBack = (what: 'service' | 'focus', start: number | undefined): void => {
+    const end = (): void => {
+      if (start === undefined || start === last[what]) held.delete(what);
+    };
+    if (options.takes === undefined) end();
+    else clock.setTimeout(end, options.takes);
+  };
   const done = <T,>(step: Step, value: () => T): Promise<T> => {
     const wait = options.wait?.(step);
     return wait === undefined ? Promise.resolve(value()) : wait.then(value);
@@ -194,15 +207,15 @@ function rig(
       return Promise.resolve(options.camera !== false);
     },
     ensurePermissions: () => (log.push('permissions'), done('permissions', () => options.mic ?? 'granted')),
-    startService: () => (log.push('service start'), options.service === false ? Promise.reject(new Error('ForegroundServiceStartNotAllowedException')) : done('service', () => void held.add('service'))),
-    stopService: () => (log.push('service stop'), held.delete('service'), Promise.resolve()),
+    startService: (start) => (log.push('service start'), last.service = start, options.service === false ? Promise.reject(new Error('ForegroundServiceStartNotAllowedException')) : done('service', () => void (last.service === start && held.add('service')))),
+    stopService: (start) => (log.push('service stop'), giveBack('service', start), done('stop', () => undefined)),
     // Each request takes the next answer of options.focus; granted by default.
-    requestFocus: () => (log.push('focus'), done('focus', () => {
+    requestFocus: (start) => (log.push('focus'), last.focus = start, done('focus', () => {
       const granted = options.focus?.shift() ?? true;
-      if (granted) held.add('focus');
+      if (granted && last.focus === start) held.add('focus');
       return granted;
     })),
-    abandonFocus: () => (log.push('focus abandoned'), held.delete('focus'), Promise.resolve()),
+    abandonFocus: (start) => (log.push('focus abandoned'), giveBack('focus', start), done('abandon', () => undefined)),
   };
   const c = new VoiceController({
     api,
@@ -742,6 +755,129 @@ for (const { step, phase } of joinSteps) {
     });
   }
 }
+
+for (const step of ['service', 'focus'] as const) {
+  test(`what ends an old ${step} ends it alone, however late Android does it`, async () => {
+    const w = waitAt(step);
+    const r = rig({ ...w.options, takes: 700 });
+    void r.c.join('general');
+    await settle();
+    void r.c.leave();
+    await settle();
+    void r.c.join('general');
+    await settle();
+    w.let();
+    await settle();
+    r.clock.advance(700);
+    await settle();
+    assert.equal(r.c.state.phase, 'connected');
+    assert.deepEqual([...w.holds].sort(), ['focus', 'service']);
+  });
+
+  test(`Android never answers about the ${step}: the join ends and says so, and the next one works`, async () => {
+    const w = waitAt(step);
+    const r = rig(w.options);
+    void r.c.join('general');
+    await settle();
+    r.clock.advance(androidWait - 1);
+    await settle();
+    assert.equal(r.c.state.phase, 'joining');
+    r.clock.advance(1);
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.match(r.c.state.why ?? '', /Android took too long/);
+    assert.equal(sessions(r), 0);
+    await joined(r);
+    w.let();
+    await settle();
+    assert.deepEqual([...w.holds].sort(), ['focus', 'service'], 'the late answer takes nothing from the new join');
+    await r.c.leave();
+    assert.deepEqual([...w.holds], []);
+  });
+
+  test(`an answer about the ${step} after the wait, with no new join, is given back`, async () => {
+    const w = waitAt(step);
+    const r = rig(w.options);
+    void r.c.join('general');
+    await settle();
+    r.clock.advance(androidWait);
+    await settle();
+    w.let();
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.deepEqual([...w.holds], []);
+  });
+
+  test(`a cancelled join whose ${step} is never answered does not hold up the next`, async () => {
+    const r = rig(waitAt(step).options);
+    void r.c.join('general');
+    await settle();
+    void r.c.leave();
+    await settle();
+    await joined(r);
+  });
+}
+
+test('Leave ends although Android never says that the focus and the service are back', async () => {
+  const r = rig({ wait: (step) => (step === 'stop' || step === 'abandon' ? new Promise(() => undefined) : undefined) });
+  await joined(r);
+  void r.c.leave();
+  for (let i = 0; i < 2; i++) {
+    await settle();
+    r.clock.advance(giveBackWait);
+  }
+  await settle();
+  assert.equal(r.c.state.phase, 'idle');
+});
+
+for (const how of ['leave', 'tearDown'] as const) {
+  test(`the app coming back during ${how} does not ask for a lost focus again`, async () => {
+    const w = waitAt('abandon');
+    const r = rig(w.options);
+    await joined(r);
+    deliver(r.c, { type: 'focus', state: 'lost', detail: '' });
+    void r.c[how]();
+    await settle();
+    assert.ok(r.log.includes('focus abandoned'));
+    assert.equal(r.c.state.phase, 'connected', 'still on its way out');
+    r.c.appState('active');
+    await settle();
+    w.let();
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.deepEqual([...w.holds], [], 'nobody would give it back');
+  });
+}
+
+test('the app coming back twice asks for a lost focus once, and again after no answer', async () => {
+  let asked = 0;
+  const r = rig({ wait: (step) => (step === 'focus' && ++asked === 2 ? new Promise(() => undefined) : undefined) });
+  await joined(r);
+  deliver(r.c, { type: 'focus', state: 'lost', detail: '' });
+  r.c.appState('active');
+  r.c.appState('active');
+  await settle();
+  assert.equal(asked, 2);
+  assert.deepEqual(r.c.state.blocked, ['interruption']);
+  r.clock.advance(androidWait);
+  await settle();
+  r.c.appState('active');
+  await settle();
+  assert.equal(asked, 3);
+  assert.deepEqual(r.c.state.blocked, []);
+});
+
+test('a join begun while the last credential is still being taken down is kept', async () => {
+  const w = waitAt('abandon');
+  const r = rig(w.options);
+  void r.c.tearDown();
+  await settle();
+  await joined(r);
+  w.let();
+  await settle();
+  assert.equal(r.c.state.phase, 'connected');
+  assert.deepEqual([...w.holds].sort(), ['focus', 'service']);
+});
 
 test('the focus asked for again in voice, and granted after Leave, is given back', async () => {
   let go = (): void => undefined;

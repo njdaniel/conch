@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Phase } from '../src/app/controller';
-import { guardTime, joinButton, TapGuard, type JoinAction } from '../src/app/joinButton';
+import { guardTime, joinButton, TalkPress, TapGuard, type Hold, type JoinAction } from '../src/app/joinButton';
 
 const buttons: readonly { phase: Phase; here: string | null; elsewhere: string | null }[] = [
   { phase: 'idle', here: 'Join voice', elsewhere: 'Join voice' },
@@ -66,3 +66,24 @@ test('an ignored tap does not take the next one with it', () => {
   guard.touch();
   assert.equal(guard.tap(), 'leave');
 });
+
+// A finger on Hold to talk. early: in the guard time; then held past its end.
+const presses: readonly { name: string; early: boolean; enabled: boolean; lifted?: boolean; then?: boolean; first: Hold; starts: boolean; after: Hold }[] = [
+  { name: 'after the guard time it talks at once', early: false, enabled: true, first: 'talk', starts: false, after: 'talk' },
+  { name: 'early and held: it waits, and talks from the end of the guard time', early: true, enabled: true, first: 'waiting', starts: true, after: 'talk' },
+  { name: 'the second tap of a pair is lifted before that: nothing', early: true, enabled: true, lifted: true, first: 'waiting', starts: false, after: 'off' },
+  { name: 'muted while it waited', early: true, enabled: true, then: false, first: 'waiting', starts: false, after: 'off' },
+  { name: 'on a closed microphone, and open later: a fresh press is needed', early: true, enabled: false, then: true, first: 'off', starts: false, after: 'off' },
+];
+
+for (const p of presses) {
+  test(`hold to talk: ${p.name}`, () => {
+    const press = new TalkPress();
+    assert.equal(press.touch(!p.early, p.enabled), p.first);
+    if (p.lifted === true) press.lift();
+    assert.equal(press.settle(p.then ?? p.enabled), p.starts);
+    assert.equal(press.hold, p.after);
+    press.lift();
+    assert.equal(press.hold, 'off');
+  });
+}

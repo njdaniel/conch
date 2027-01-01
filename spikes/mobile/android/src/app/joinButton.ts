@@ -3,7 +3,7 @@
 // words are the browser's: "Leave voice" from the first moment of joining on.
 //
 // Input: the phase, and when the button is touched. Output: which button to
-// show, and what a tap means, if anything.
+// show, and what a tap means, if anything. The same for a press on Hold to talk.
 import type { Phase } from './controller';
 
 export type JoinAction = 'join' | 'cancel' | 'leave';
@@ -61,5 +61,36 @@ export class TapGuard {
     const touched = this.touched;
     this.touched = null;
     return touched?.meant === true && touched.action === this.shown ? this.shown : null;
+  }
+}
+
+// What a finger on Hold to talk does now: nothing, wait for the guard time to
+// end, or talk.
+export type Hold = 'off' | 'waiting' | 'talk';
+
+// TalkPress is the finger on Hold to talk. The button appears where Join here
+// was, so a press in its first moment may be the second tap of a pair. Such a
+// tap is lifted again at once. A press that is still held when the guard time
+// ends is meant, and talks from then on: who joins and presses at once must not
+// speak to nobody.
+export class TalkPress {
+  hold: Hold = 'off';
+
+  // settled: the button has been there for the guard time.
+  touch(settled: boolean, enabled: boolean): Hold {
+    this.hold = !enabled ? 'off' : settled ? 'talk' : 'waiting';
+    return this.hold;
+  }
+
+  // settle is the end of the guard time. True: the press counts from now on.
+  settle(enabled: boolean): boolean {
+    if (this.hold !== 'waiting') return false;
+    this.hold = enabled ? 'talk' : 'off';
+    return enabled;
+  }
+
+  // lift is the finger gone, or the touch taken by the system.
+  lift(): void {
+    this.hold = 'off';
   }
 }
