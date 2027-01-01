@@ -5,8 +5,9 @@
 // can never show another conversation's messages (no matter what is late).
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { newClientNonce, onCredentialReplacing } from '../api';
-import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
+import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
+import type { DmDraft } from './drafts';
 import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
 
 // What the person may write while their retained history is still readable.
@@ -109,7 +110,7 @@ export interface Transcript {
   readonly messages: readonly DMMessageV1[];
   readonly pending: readonly Pending[];
   readonly canWrite: boolean;
-  readonly send: (body: string, fileIds: readonly number[]) => boolean;
+  readonly send: (body: string, files: readonly DMFileV1[]) => boolean;
   readonly retry: (nonce: string) => Promise<void>;
   readonly discard: (nonce: string) => void;
   readonly edit: (message: number, body: string) => Promise<DmFailure | null>;
@@ -121,7 +122,7 @@ export interface Transcript {
 // missedCall names the conversation's pending missed-call entry (issue
 // #2881), or is null when it has none; onMissedCallRead is told the entry a
 // read mark has ended.
-export function useDmTranscript(api: DmApi, scope: string, conversation: number, viewing: boolean, enabled: boolean, blocked: ReadonlySet<number>, onRead?: (state: DMReadStateV1) => void, kept?: PendingSends, snapshotVersion = 0, missedCall: string | null = null, onMissedCallRead?: (entry: string) => void): Transcript {
+export function useDmTranscript(api: DmApi, scope: string, conversation: number, viewing: boolean, enabled: boolean, blocked: ReadonlySet<number>, onRead?: (state: DMReadStateV1) => void, kept?: PendingSends, snapshotVersion = 0, missedCall: string | null = null, onMissedCallRead?: (entry: string) => void, draft?: DmDraft): Transcript {
   const key = `${scope}/${String(conversation)}`;
   const local = useMemo(() => pendingSends(), [key]);
   const sends = kept ?? local;
@@ -422,7 +423,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   }, [sends]);
 
   const transmit = useCallback(async (send: Pending) => {
-    const { nonce, body, fileIds } = send;
+    const { nonce, body, files } = send;
+    const fileIds = files.map((file) => file.id);
     const result = await api.send(conversation, { body, ...(fileIds.length === 0 ? {} : { file_ids: [...fileIds] }), client_nonce: nonce });
     if (result.ok) {
       act({ type: 'merge', messages: [result.message] });
@@ -430,15 +432,20 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       if (recovery.after !== null && result.message.revision > recovery.after + 1) void catchUp();
       return;
     }
+    if (result.failure === 'file_not_attachable' && files.length > 0 &&
+      sends.get().some((item) => item.nonce === nonce) && draft?.restoreRefused(body, files)) {
+      discard(nonce);
+      return;
+    }
     const status = result.failure === 'unconfirmed' || result.failure === 'network' ? 'unconfirmed' : 'failed';
     sends.update((held) => held.map((p) => p.nonce === nonce ? { ...p, status, failure: result.failure } : p));
     if (recovery.active && result.failure !== 'unconfirmed') fail(result.failure);
-  }, [api, conversation, act, discard, recovery, catchUp, sends, fail]);
+  }, [api, conversation, act, discard, recovery, catchUp, sends, fail, draft]);
 
-  const send = useCallback((body: string, fileIds: readonly number[]): boolean => {
+  const send = useCallback((body: string, files: readonly DMFileV1[]): boolean => {
     if (!canWrite || body.trim() === '') return false;
     const nonce = newClientNonce();
-    const pending: Pending = { nonce, at: new Date().toISOString(), body, fileIds, status: 'sending' };
+    const pending: Pending = { nonce, at: new Date().toISOString(), body, files, status: 'sending' };
     sends.update((held) => [...held, pending]);
     void transmit(pending);
     return true;

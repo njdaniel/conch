@@ -64,6 +64,7 @@ export type DmFailure =
   | 'dms_off' // the caller's own switch or the server's
   | DmAccessRefusal
   | 'rate_limited'
+  | 'file_not_attachable'
   | 'not_sent' // the request never went out (the caller gave up, or the sign-in changed while it waited)
   | 'refused'; // anything else the server said no to
 
@@ -136,6 +137,8 @@ export function failureOf(status: number | undefined, code: string | undefined):
       return 'not_found';
     case 'contact_unavailable':
       return 'unavailable';
+    case 'dm_file_not_attachable':
+      return 'file_not_attachable';
     case 'dms_off':
       return 'dms_off';
     case 'own_sign_in_required':

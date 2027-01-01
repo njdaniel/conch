@@ -3,16 +3,12 @@
 // the voice client's, and nothing here reads or writes it: opening, switching
 // or closing a conversation changes the middle of the page and never the
 // voice destination (the voice strip is mounted beside it, untouched).
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { publishUnread } from '../state/unread';
 import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
+import { dmDrafts, type DmDrafts } from './drafts';
 import { pendingSends, type PendingSends } from './model';
 import { useDmInbox, type Inbox } from './useDmInbox';
-
-export interface DmDrafts {
-  get(conversation: number): string;
-  set(conversation: number, text: string): void;
-}
 
 export interface DmValue {
   readonly api: DmApi;
@@ -53,7 +49,7 @@ const noSubscription = () => () => undefined;
 const noRefusal = () => null;
 
 export function useDmValue(allowed: boolean, scope: string, me: number, source?: DmApi) {
-  const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope]);
+  const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope, me]);
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
   const api = allowed && refusal === null ? session?.api ?? source ?? null : null;
   const inbox = useDmInbox(api, scope);
@@ -66,18 +62,18 @@ export function useDmValue(allowed: boolean, scope: string, me: number, source?:
   useEffect(() => () => {
     publishUnread('dms', null);
   }, []);
-  // Drafts are per conversation (kind and id, never an id alone) and live as
-  // long as the scope: an account or server change drops them.
-  const drafts = useMemo<DmDrafts>(() => {
-    const held = new Map<string, string>();
-    return {
-      get: (conversation) => held.get(`dm:${String(conversation)}`) ?? '',
-      set: (conversation, text) => {
-        if (text === '') held.delete(`dm:${String(conversation)}`);
-        else held.set(`dm:${String(conversation)}`, text);
-      },
-    };
-  }, [scope]);
+  // Text and files share a lifetime. A temporary inbox error can recover;
+  // losing DM access or changing sign-in ends the drafts.
+  const { status, enabled } = inbox.state;
+  const canKeepDrafts = status === 'ready' || status === 'loading' || status === 'failed';
+  const drafts = useMemo(() => dmDrafts(canKeepDrafts ? api : null), [api, canKeepDrafts, scope, me]);
+  useLayoutEffect(() => {
+    drafts.start();
+    return drafts.stop;
+  }, [drafts]);
+  useLayoutEffect(() => {
+    if (!enabled) drafts.cancelUploads();
+  }, [enabled, drafts]);
   const sendsFor = useMemo(() => {
     const held = new Map<number, PendingSends>();
     return (conversation: number) => {
@@ -87,7 +83,7 @@ export function useDmValue(allowed: boolean, scope: string, me: number, source?:
       held.set(conversation, sends);
       return sends;
     };
-  }, [scope]);
+  }, [scope, me]);
   const dm: DmValue | null = api === null ? null : { api, scope, me, inbox, drafts, sendsFor };
   const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? 'capability_missing';
   return { dm, dmAccess, selectDm: inbox.select };

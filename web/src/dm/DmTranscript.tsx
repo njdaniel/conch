@@ -10,7 +10,7 @@
 // access the viewer has now. No reactions, threads, mentions or typed
 // payloads: a DM has none. Where the server translates, the other person's
 // messages have a menu with the translation items and Copy (issue #2838).
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
 import { EditConflictNotice, editPausedText, editWaitsText, revealEditor, useEditConflict } from '../EditConflict';
@@ -26,6 +26,7 @@ import { useMessageTranslation } from '../translation/MessageTranslation';
 import { useCopy } from '../useCopy';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
+import { dmDraft, type DmDraft } from './drafts';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { useTranscriptPlace } from './useTranscriptPlace';
@@ -43,6 +44,7 @@ export interface DmConversationViewProps {
   readonly viewerAvatar?: string | null;
   readonly draft: string;
   readonly onDraft: (conversation: number, text: string) => void;
+  readonly draftOwner?: DmDraft;
   readonly pendingSends?: PendingSends;
   readonly onRead?: (state: DMReadStateV1) => void;
   readonly enabled?: boolean;
@@ -303,13 +305,26 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   );
 }
 
-function PendingRow({ pending, viewer, author, avatar, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
+function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly onRestored: () => void }) {
+  const { text, files } = useSyncExternalStore(draft.subscribe, draft.get);
+  return (
+    <button type="button" disabled={text !== '' || files.length !== 0} onClick={() => {
+      if (draft.restoreRefused(pending.body, pending.files)) onRestored();
+    }}>
+      Edit draft
+    </button>
+  );
+}
+
+function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
   const line =
     pending.status === 'sending' ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
         : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
           : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.'
-            : 'Not sent.';
+            : pending.failure === 'file_not_attachable'
+              ? `The server refused an attachment. Check ${pending.files.map((file) => file.filename).join(', ')}.`
+              : 'Not sent.';
   return (
     <li className="message dm-message pending" data-pending={pending.nonce}>
       <MessageLine at={pending.at} author={author} authorId={viewer} avatar={avatar} viewer={viewer} interactive={false}>
@@ -319,6 +334,7 @@ function PendingRow({ pending, viewer, author, avatar, canWrite, onRetry, onDisc
       {pending.status === 'sending' ? null : (
         <div className="msg-actions">
           {canWrite && canRetrySend(pending) ? <button type="button" onClick={onRetry}>Retry</button> : null}
+          {canWrite && pending.failure === 'file_not_attachable' ? <ReviseRefusedSend pending={pending} draft={draft} onRestored={onDiscard} /> : null}
           <button type="button" onClick={onDiscard}>Discard</button>
         </div>
       )}
@@ -410,14 +426,18 @@ export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
 
-function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
+function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, draftOwner, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
   const { blocked } = useBlocksContext();
-  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead);
+  const [initialDraft] = useState(() => draftOwner ?? dmDraft(api, conversationId, draft));
+  const filesAndText = draftOwner ?? initialDraft;
+  useLayoutEffect(() => {
+    if (draftOwner !== undefined) return;
+    initialDraft.start();
+    return initialDraft.stop;
+  }, [draftOwner, initialDraft]);
+  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead, filesAndText);
   const { state, canWrite } = t;
   const [searching, setSearching] = useState(false);
-  // The text being written is state here (the provider's drafts only keep it
-  // across a switch), so typing re-renders.
-  const [text, setText] = useState(draft);
   const log = useRef<HTMLDivElement>(null);
   // Direct messages on: while they are off, history is all there is.
   const translates = enabled && state.access !== 'off';
@@ -527,21 +547,16 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
             />
           ))}
           {t.pending.map((p) => (
-            <PendingRow key={p.nonce} pending={p} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
+            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
           ))}
         </ol>
       </div>
       ) : <p className="empty" role="status">Message history is unavailable on this server.</p>}
       {historyAvailable && canWrite ? (
         <DmComposer
-          api={api}
-          conversation={conversationId}
           name={peer}
-          draft={text}
-          onDraft={(next) => {
-            setText(next);
-            onDraft(conversationId, next);
-          }}
+          draft={filesAndText}
+          onDraft={draftOwner === undefined ? (next) => { onDraft(conversationId, next); } : undefined}
           onSend={t.send}
         />
       ) : null}

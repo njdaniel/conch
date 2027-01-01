@@ -11748,6 +11748,28 @@ button.reaction-chip[aria-disabled="true"] {
 .lobby:not(.phone) .dm-search > :not(ul) { flex: none; }
 .lobby:not(.phone) .dm-search > button { align-self: flex-start; margin-block-end: var(--s2); }
 .lobby:not(.phone) .dm-search > ul { min-height: 3rem; overflow-y: auto; }
+.dm-composer .dm-draft-attachments {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(11rem, 100%), 1fr));
+  align-content: start;
+  max-height: 10rem;
+  overflow-y: auto;
+}
+.dm-composer .dm-draft-attachments > .draft-attachment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.dm-draft-file-info {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  max-width: 100%;
+}
+.dm-draft-file-info .draft-attachment-size { flex: none; }
+.dm-draft-file-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.dm-draft-attachments .draft-attachment-error { overflow-wrap: anywhere; }
 .dm-composer .composer-box { align-items: center; }
 .dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }

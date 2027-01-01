@@ -1,0 +1,312 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { failureOf, type DmApi } from './api';
+import { DmContext, DmProvider, useDmValue } from './DmContext';
+import { DmRoute } from './DmRoute';
+import { fake, file, later, me, mockOperationAvailability, ownMessage, snapshot } from './testkit';
+
+const scope = 'https://a.example|3';
+const ready = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' });
+const pick = (name: string) => fireEvent.change(screen.getByLabelText('Attach a file'), {
+  target: { files: [new File(['x'], name)] },
+});
+const uploaded = (filename: string, id = 41) => ({ ok: true as const, value: { ...file(), id, filename } });
+
+function routes(api: DmApi, id: number) {
+  return <DmProvider api={api} scope={scope} me={me}><DmRoute conversationId={id} /></DmProvider>;
+}
+
+function Access({ api, allowed }: { readonly api: DmApi; readonly allowed: boolean }) {
+  const { dmAccess } = useDmValue(allowed, scope, me, api);
+  return <DmContext.Provider value={dmAccess}><DmRoute conversationId={12} /></DmContext.Provider>;
+}
+
+beforeEach(() => { mockOperationAvailability({ uploadDmFile: true }); });
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('DM draft files', () => {
+  it('keeps the draft text and uploaded file together across a switch', async () => {
+    const f = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')) });
+    const { rerender } = render(routes(f.api, 12));
+    fireEvent.change(await ready(), { target: { value: 'For our meeting' } });
+    pick('agenda.pdf');
+    await screen.findByRole('button', { name: 'Remove agenda.pdf' });
+
+    rerender(routes(f.api, 14));
+    expect((await ready()).value).toBe('');
+    expect(screen.queryByRole('button', { name: 'Remove agenda.pdf' })).toBeNull();
+    rerender(routes(f.api, 12));
+    expect((await ready()).value).toBe('For our meeting');
+    expect(screen.getByRole('button', { name: 'Remove agenda.pdf' })).toBeDefined();
+  });
+
+  it('keeps draft text and files out of browser storage', async () => {
+    const { api } = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('memory-only.txt')) });
+    const storage = vi.spyOn(Storage.prototype, 'setItem');
+    const { rerender } = render(routes(api, 12));
+    fireEvent.change(await ready(), { target: { value: 'Only in this draft' } });
+    pick('memory-only.txt');
+    await screen.findByRole('button', { name: 'Remove memory-only.txt' });
+    rerender(routes(api, 14));
+    rerender(routes(api, 12));
+    await ready();
+    expect(storage).not.toHaveBeenCalled();
+  });
+
+  it('lets two files finish independently when chosen one after the other', async () => {
+    const first = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(uploaded('second.txt', 42));
+    render(routes(fake({ uploadFile }).api, 12));
+    await ready();
+    pick('first.txt');
+    pick('second.txt');
+    await screen.findByRole('button', { name: 'Remove second.txt' });
+    expect(uploadFile.mock.calls[0]?.[4].aborted).toBe(false);
+    await act(async () => { first.resolve(uploaded('first.txt')); await first.promise; });
+    const list = within(screen.getByRole('list', { name: 'Attached files' }));
+    expect(list.getByRole('button', { name: 'Remove first.txt' })).toBeDefined();
+    expect(list.getByRole('button', { name: 'Remove second.txt' })).toBeDefined();
+  });
+
+  it.each(['success', 'failure'] as const)('shows a background upload’s %s when the conversation is reopened', async (outcome) => {
+    const answer = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>().mockReturnValue(answer.promise);
+    const { api } = fake({ uploadFile });
+    const { rerender } = render(routes(api, 12));
+    const first = await ready();
+    pick('background.txt');
+    fireEvent.change(first, { target: { value: 'Still here' } });
+    rerender(routes(api, 14));
+    await ready();
+    expect(uploadFile.mock.calls[0]?.[4].aborted).toBe(false);
+    await act(async () => {
+      answer.resolve(outcome === 'success' ? uploaded('background.txt') : { ok: false, failure: 'network' });
+      await answer.promise;
+    });
+    expect(screen.queryByText('background.txt', { exact: true })).toBeNull();
+    rerender(routes(api, 12));
+    await ready();
+    if (outcome === 'success') {
+      expect(screen.getByRole('button', { name: 'Remove background.txt' })).toBeDefined();
+    } else {
+      const row = screen.getByText('background.txt', { exact: true }).closest('li');
+      expect(row?.textContent).toContain('Upload failed. Try again.');
+    }
+  });
+
+  it.each(['sign-out', 'account', 'server'] as const)('clears text and files at %s and ignores a late upload', async (change) => {
+    const answer = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>()
+      .mockResolvedValueOnce(uploaded('private.txt'))
+      .mockReturnValueOnce(answer.promise);
+    const f = fake({ uploadFile });
+    const { rerender } = render(routes(f.api, 12));
+    fireEvent.change(await ready(), { target: { value: 'Private words' } });
+    pick('private.txt');
+    await screen.findByRole('button', { name: 'Remove private.txt' });
+    pick('late.txt');
+
+    if (change === 'sign-out') {
+      rerender(<></>);
+    } else {
+      rerender(<DmProvider api={f.api} scope={change === 'server' ? 'https://b.example|3' : scope} me={change === 'account' ? me + 1 : me}><DmRoute conversationId={12} /></DmProvider>);
+      expect((await ready()).value).toBe('');
+    }
+    expect(uploadFile.mock.calls[1]?.[4].aborted).toBe(true);
+    await act(async () => { answer.resolve(uploaded('late.txt', 42)); await answer.promise; });
+    rerender(routes(f.api, 12));
+    expect((await ready()).value).toBe('');
+    expect(screen.queryByRole('list', { name: 'Attached files' })).toBeNull();
+  });
+
+  it('drops the draft immediately when DM access disappears and returns with the same sign-in', async () => {
+    const answer = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>()
+      .mockResolvedValueOnce(uploaded('hidden.txt'))
+      .mockReturnValueOnce(answer.promise);
+    const { api } = fake({ uploadFile });
+    const { rerender } = render(<Access api={api} allowed />);
+    fireEvent.change(await ready(), { target: { value: 'Private words' } });
+    pick('hidden.txt');
+    await screen.findByRole('button', { name: 'Remove hidden.txt' });
+    pick('late.txt');
+    rerender(<Access api={api} allowed={false} />);
+    expect(uploadFile.mock.calls[1]?.[4].aborted).toBe(true);
+    await act(async () => { answer.resolve(uploaded('late.txt', 42)); await answer.promise; });
+    rerender(<Access api={api} allowed />);
+    expect((await ready()).value).toBe('');
+    expect(screen.queryByRole('list', { name: 'Attached files' })).toBeNull();
+  });
+
+  it('shares one upload across overlapping views and ignores a cancelled attempt after retry', async () => {
+    const first = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const retry = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+    const { api } = fake({ uploadFile });
+    const page = (overlap: boolean) => (
+      <DmProvider api={api} scope={scope} me={me}>
+        <div hidden={overlap}><DmRoute conversationId={12} /></div>
+        {overlap ? <DmRoute conversationId={12} /> : null}
+      </DmProvider>
+    );
+    const { rerender } = render(page(false));
+    await ready();
+    pick('shared.txt');
+    rerender(page(true));
+    await ready();
+    expect(uploadFile).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel upload of shared.txt' }));
+    expect(uploadFile.mock.calls[0]?.[4].aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry upload of shared.txt' }));
+    expect(uploadFile).toHaveBeenCalledTimes(2);
+    expect(uploadFile.mock.calls[1]?.slice(0, 4)).toEqual(uploadFile.mock.calls[0]?.slice(0, 4));
+    await act(async () => { first.resolve(uploaded('stale.txt')); await first.promise; });
+    expect(screen.queryByText('stale.txt', { exact: true })).toBeNull();
+    expect(screen.getByRole('status', { name: 'Uploading shared.txt' })).toBeDefined();
+
+    await act(async () => { retry.resolve(uploaded('shared.txt', 42)); await retry.promise; });
+    expect(screen.getAllByRole('button', { name: 'Remove shared.txt' })).toHaveLength(1);
+  });
+
+  it('honors the server limit and gives a slot back when a file is removed', async () => {
+    const uploadFile = vi.fn<DmApi['uploadFile']>().mockImplementation((_id, name) =>
+      Promise.resolve(uploaded(name, Number(name.split('.')[0]))),
+    );
+    render(routes(fake({ uploadFile }).api, 12));
+    await ready();
+    for (let id = 1; id <= 10; id++) {
+      const name = `${String(id)}.txt`;
+      pick(name);
+      await screen.findByRole('button', { name: `Remove ${name}` });
+    }
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Attach' }).disabled).toBe(true);
+    pick('11.txt');
+    expect(uploadFile).toHaveBeenCalledTimes(10);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 1.txt' }));
+    pick('11.txt');
+    expect(await screen.findByRole('button', { name: 'Remove 11.txt' })).toBeDefined();
+    expect(uploadFile).toHaveBeenCalledTimes(11);
+  });
+
+  it('ends uploads when DMs turn off and keeps completed files with the text', async () => {
+    const answer = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>()
+      .mockResolvedValueOnce(uploaded('kept.txt'))
+      .mockReturnValueOnce(answer.promise);
+    let enabled = true;
+    const f = fake({
+      uploadFile,
+      snapshot: vi.fn<DmApi['snapshot']>().mockImplementation(() => Promise.resolve({ ok: true, value: { ...snapshot(), dms_enabled: enabled } })),
+    });
+    render(routes(f.api, 12));
+    const box = await ready();
+    fireEvent.change(box, { target: { value: 'Still here' } });
+    pick('kept.txt');
+    await screen.findByRole('button', { name: 'Remove kept.txt' });
+    pick('late.txt');
+
+    enabled = false;
+    act(() => { f.frames({ type: 'settings' }); });
+    await waitFor(() => { expect(box.isConnected).toBe(false); });
+    expect(uploadFile.mock.calls[1]?.[4].aborted).toBe(true);
+    await act(async () => { answer.resolve(uploaded('late.txt', 42)); await answer.promise; });
+    enabled = true;
+    act(() => { f.frames({ type: 'settings' }); });
+    expect((await ready()).value).toBe('Still here');
+    expect(screen.getByRole('button', { name: 'Remove kept.txt' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Retry upload of late.txt' }).closest('li')?.textContent).toContain('Upload cancelled.');
+  });
+
+  it('blocks both send controls during an upload and sends only that conversation’s files', async () => {
+    const slow = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>()
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(uploaded('other.txt', 42));
+    const send = vi.fn<DmApi['send']>().mockImplementation((id, request) => Promise.resolve({
+      ok: true, message: { ...ownMessage(), conversation_id: id, body: request.body, file_ids: request.file_ids },
+    }));
+    const { api } = fake({ uploadFile, send });
+    const { rerender } = render(routes(api, 12));
+    const first = await ready();
+    fireEvent.change(first, { target: { value: 'First message' } });
+    pick('first.txt');
+    const sendButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.keyDown(first, { key: 'Enter' });
+    fireEvent.submit(first.closest('form') as HTMLFormElement);
+    expect(send).not.toHaveBeenCalled();
+
+    rerender(routes(api, 14));
+    await ready();
+    pick('other.txt');
+    await screen.findByRole('button', { name: 'Remove other.txt' });
+    fireEvent.click(sendButton());
+    const other = send.mock.calls[0];
+    expect(other?.[1].client_nonce).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(other).toStrictEqual([14, { body: 'other.txt', file_ids: [42], client_nonce: other?.[1].client_nonce }]);
+    await act(async () => { slow.resolve(uploaded('first.txt')); await slow.promise; });
+    rerender(routes(api, 12));
+    await screen.findByRole('button', { name: 'Remove first.txt' });
+    fireEvent.click(sendButton());
+    const own = send.mock.calls[1];
+    expect(own?.[1].client_nonce).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(own).toStrictEqual([12, { body: 'First message', file_ids: [41], client_nonce: own?.[1].client_nonce }]);
+    await waitFor(() => { expect(screen.queryByRole('button', { name: 'Remove first.txt' })).toBeNull(); });
+  });
+
+  it('names a file the server will not attach and keeps the text when the file is removed', async () => {
+    const send = vi.fn<DmApi['send']>()
+      .mockResolvedValueOnce({ ok: false, failure: failureOf(409, 'dm_file_not_attachable') })
+      .mockResolvedValueOnce({ ok: true, message: { ...ownMessage(), body: 'Keep these words', file_ids: undefined } });
+    const { api } = fake({ send, uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('expired.txt')) });
+    render(routes(api, 12));
+    fireEvent.change(await ready(), { target: { value: 'Keep these words' } });
+    pick('expired.txt');
+    await screen.findByRole('button', { name: 'Remove expired.txt' });
+    const sendButton = screen.getByRole('button', { name: 'Send' });
+    fireEvent.click(sendButton);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('expired.txt');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove expired.txt' }));
+    expect((await ready()).value).toBe('Keep these words');
+    fireEvent.click(sendButton);
+    const request = send.mock.calls[1]?.[1];
+    expect(request?.client_nonce).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(request).toStrictEqual({ body: 'Keep these words', client_nonce: request?.client_nonce });
+    expect(request?.client_nonce).not.toBe(send.mock.calls[0]?.[1].client_nonce);
+    await act(() => Promise.resolve());
+  });
+
+  it('keeps a newer draft when an earlier file send is refused', async () => {
+    const answer = later<Awaited<ReturnType<DmApi['send']>>>();
+    const { api } = fake({
+      send: vi.fn<DmApi['send']>().mockReturnValue(answer.promise),
+      uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('first.txt')),
+    });
+    render(routes(api, 12));
+    const box = await ready();
+    fireEvent.change(box, { target: { value: 'First message' } });
+    pick('first.txt');
+    await screen.findByRole('button', { name: 'Remove first.txt' });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.change(box, { target: { value: 'Newer draft' } });
+    await act(async () => { answer.resolve({ ok: false, failure: 'file_not_attachable' }); await answer.promise; });
+
+    const log = within(screen.getByRole('log', { name: 'Messages' }));
+    expect(log.getByRole('alert').textContent).toContain('first.txt');
+    expect(log.getByText('First message')).toBeDefined();
+    const edit = log.getByRole<HTMLButtonElement>('button', { name: 'Edit draft' });
+    expect(edit.disabled).toBe(true);
+    expect(box.value).toBe('Newer draft');
+    fireEvent.change(box, { target: { value: '' } });
+    fireEvent.click(edit);
+    expect(box.value).toBe('First message');
+    expect(screen.getByRole('button', { name: 'Remove first.txt' })).toBeDefined();
+  });
+});
