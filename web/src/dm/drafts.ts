@@ -106,8 +106,16 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
       void api.fileMeta(conversation, item.uploaded.id).then((result) => {
         metadata.delete(item.key);
         if (!active || !draft.files.includes(item)) return;
-        // Without an answer it gets a name of its own, or a files-only message
-        // could never be sent. The server says on Send if the file is gone.
+        // No answer, or asked too often: the name is still to be had.
+        if (!result.ok && (result.failure === 'network' || result.failure === 'rate_limited' || result.failure === 'not_sent')) {
+          retryTimers.set(item.key, window.setTimeout(() => {
+            retryTimers.delete(item.key);
+            resolveFiles();
+          }, 5_000));
+          return;
+        }
+        // Refused, it gets a name of its own, or a files-only message could
+        // never be sent. The server says on Send if the file is gone.
         const found = result.ok && result.value.id === item.uploaded.id;
         const uploaded = found ? result.value : { ...item.uploaded, filename: unnamedFile };
         update({ ...draft, files: draft.files.map((file) => file === item ? { ...item, uploaded } : file) }, false);

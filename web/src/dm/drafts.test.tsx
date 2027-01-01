@@ -864,6 +864,28 @@ describe('DM owners across a reload', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith('', [uploaded('agenda.pdf').value]);
   });
 
+  it.each(['network', 'rate_limited', 'not_sent'] as const)('asks for the file name again after %s', async (failure) => {
+    const fileMeta = vi.fn<DmApi['fileMeta']>().mockResolvedValueOnce({ ok: false, failure }).mockResolvedValue(uploaded('agenda.pdf'));
+    const { api } = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')), fileMeta });
+    const before = dmDraft(api, 12, '', memory);
+    before.add([new File(['x'], 'agenda.pdf')]);
+    await Promise.resolve();
+    before.stop();
+    vi.useFakeTimers();
+    try {
+      const after = dmDraft(api, 12, '', memory);
+      after.resolveFiles();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(after.get().files).toMatchObject([{ uploaded: { id: 41 } }]);
+      expect(fileMeta).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(after.get().files).toMatchObject([{ uploaded: { id: 41, filename: 'agenda.pdf' } }]);
+      after.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('can send a files-only draft whose file name cannot be read after a reload', async () => {
     const { api } = fake({
       uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')),
