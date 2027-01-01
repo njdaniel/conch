@@ -1766,6 +1766,9 @@ type Store struct {
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).
 	adminActionPermission func(action string) (schema.Permission, bool)
+	// messagePosted, when set, is told of each channel message in the order of
+	// their ids (OnMessagePosted, issue #3831).
+	messagePosted func(msg Message, recipients []int64) (deliver func())
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
