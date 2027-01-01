@@ -30,6 +30,9 @@ interface Tones {
 export interface ToneReading extends Tones {
   readonly levels: Tones;
   readonly quietestMic: number;
+  // For a check that a tone is absent: what to hold against `absentBound` for a
+  // tone that should not be there (unwantedLevel).
+  readonly unwanted: { readonly mic: number; readonly otherApplication: number };
 }
 
 // The watcher's counters for one inbound audio stream, for the failure
@@ -61,7 +64,12 @@ interface ToneWindow {
 // A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz
 // and separates the two application tones from the returned call tone.
 export function toneAmplitudes(pcm: Float32Array): ToneReading {
-  return { ...projectTones(pcm), ...toneLevels(pcm) };
+  const whole = projectTones(pcm);
+  const { broken, unwanted, ...levels } = toneLevels(pcm);
+  // The unselected application was held to the projection over the whole
+  // window, and still is in a window without a break.
+  const otherApplication = broken ? unwanted.otherApplication : Math.max(unwanted.otherApplication, whole.otherApplication);
+  return { ...whole, ...levels, unwanted: { mic: unwanted.mic, otherApplication } };
 }
 
 function projectTones(pcm: Float32Array): Tones {
@@ -95,8 +103,10 @@ function projectTones(pcm: Float32Array): Tones {
 // the whole window is. Silence counts as before: a tone missing for half of the
 // window reads half, one missing throughout reads zero.
 const levelBlock = 4_096;
-function toneLevels(pcm: Float32Array): Pick<ToneReading, 'levels' | 'quietestMic'> {
+function toneLevels(pcm: Float32Array): Pick<ToneReading, 'levels' | 'quietestMic' | 'unwanted'> & { readonly broken: boolean } {
   const sum = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+  const mic: ToneBlock[] = [];
+  const otherApplication: ToneBlock[] = [];
   let total = 0;
   let quietestMic = Infinity;
   for (let start = 0; start + levelBlock <= pcm.length; start += levelBlock / 2) {
@@ -108,12 +118,51 @@ function toneLevels(pcm: Float32Array): Pick<ToneReading, 'levels' | 'quietestMi
     sum.application += weight * block.application;
     sum.otherApplication += weight * block.otherApplication;
     total += weight;
+    mic.push({ weight, tone: block.mic, control: block.pattern });
+    otherApplication.push({ weight, tone: block.otherApplication, control: block.pattern });
   }
-  if (total === 0) return { levels: sum, quietestMic: 0 };
+  if (total === 0) return { levels: sum, quietestMic: 0, unwanted: { mic: 0, otherApplication: 0 }, broken: false };
   return {
     levels: { mic: sum.mic / total, pattern: sum.pattern / total, application: sum.application / total, otherApplication: sum.otherApplication / total },
     quietestMic,
+    unwanted: { mic: unwantedLevel(mic), otherApplication: unwantedLevel(otherApplication) },
+    broken: mic.some((block) => block.control > controlFloor),
   };
+}
+
+// A tone that should be absent reads below this.
+export const absentBound = 0.01;
+// A block whose control reads no more than this is whole. In the run of #3914
+// the windows without a break read 0.0003 and less at the control.
+const controlFloor = 0.001;
+
+interface ToneBlock {
+  readonly weight: number;
+  readonly tone: number;
+  readonly control: number;
+}
+
+// How loud a tone that should not be there was. A break in the sound, such as a
+// lost quantum, puts some of the loud application tones on every frequency near
+// them for a moment, and one window of a good share read 0.0103 where the call
+// tone would be (#3914). The control is the pattern's 997 Hz, which nothing
+// plays in the tests that use this: what a block reads there shows how broken it
+// is. The result is the highest of three readings, so that a leak is not
+// excused by the breaks around it:
+// - the whole blocks alone, as they are;
+// - all blocks, a broken one less what its own control reads above the floor;
+// - all blocks as they are, less `absentBound`: no break excuses twice the bound.
+// With no broken block this is the plain level of the tone.
+export function unwantedLevel(blocks: readonly ToneBlock[]): number {
+  const level = (of: readonly ToneBlock[], read: (block: ToneBlock) => number) => {
+    const total = of.reduce((sum, block) => sum + block.weight, 0);
+    return total === 0 ? 0 : of.reduce((sum, block) => sum + block.weight * read(block), 0) / total;
+  };
+  return Math.max(
+    level(blocks.filter((block) => block.control <= controlFloor), (block) => block.tone),
+    level(blocks, (block) => Math.max(0, block.tone - Math.max(0, block.control - controlFloor))),
+    level(blocks, (block) => block.tone) - absentBound,
+  );
 }
 
 // The middle one of several readings. A tone that slips in one window leaves it
@@ -126,6 +175,7 @@ export function median(values: readonly number[]): number {
 }
 
 const noTones: Tones = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+const noReading: ToneReading = { ...noTones, levels: noTones, quietestMic: 0, unwanted: { mic: 0, otherApplication: 0 } };
 
 // The 997 Hz tone is included in both signals. Use its gain through the
 // share path to estimate the fraction of the 440 Hz speaker tone that leaked.
@@ -308,7 +358,7 @@ export function monitorSpeakers(): { readonly tones: () => ToneReading; readonly
     tones: () => {
       if (error !== undefined) throw error;
       if (child.exitCode !== null) throw new Error(`Speaker monitor exited with status ${String(child.exitCode)}`);
-      if (recent.length !== windowSamples * 2) return { ...noTones, levels: noTones, quietestMic: 0 };
+      if (recent.length !== windowSamples * 2) return noReading;
       const pcm = new Float32Array(windowSamples);
       for (let i = 0; i < pcm.length; i++) pcm[i] = recent.readInt16LE(i * 2) / 32768;
       return toneAmplitudes(pcm);
