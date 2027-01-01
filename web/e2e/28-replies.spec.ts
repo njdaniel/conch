@@ -4,7 +4,7 @@ import { postMessageResponseV2 } from '../src/schema/message';
 import { listNetsResponseV1 } from '../src/schema/net';
 import { history, makeChannel, memberOf, post, reply } from './api';
 import { channelButton, expect, expectFits, openChannel, phoneSizes, phones, signIn, test } from './fixtures';
-import { call, ok, principalId } from './world';
+import { call, ok, principalId, type World } from './world';
 
 let next = 0;
 const unique = (label: string) => `r842-${label}-${Date.now().toString(36)}-${String(++next)}`;
@@ -295,6 +295,108 @@ for (const [size, options] of kept) {
     await expect(blockedRoot.getByRole('button', { name: 'Show', exact: true })).toBeFocused();
   });
 }
+
+async function threadToRead(world: World, secrets: string[], readingBack: boolean) {
+  const channel = unique('block-scroll');
+  const name = unique('author');
+  const operator = world.tokens.operator;
+  const viewerId = await principalId(world, world.tokens.browser);
+  // Block list reads share a limit with notification reads for each credential.
+  const { token: viewer } = await ok(world, operator, 'POST', `/v1/principals/${String(viewerId)}/credentials`, createCredentialResponseV1, { label: channel } satisfies CreateCredentialRequestV1);
+  const { principal } = await ok(world, operator, 'POST', '/v0/principals', createPrincipalResponse, { kind: 'human', name } satisfies CreatePrincipalRequest);
+  const { token } = await ok(world, operator, 'POST', `/v1/principals/${String(principal.id)}/credentials`, createCredentialResponseV1, { label: name } satisfies CreateCredentialRequestV1);
+  secrets.push(token, viewer);
+  await makeChannel(world, channel);
+  await memberOf(world, channel, principal.id, true);
+  await memberOf(world, channel, viewerId, true);
+  const lines = (label: string, count: number) => Array.from({ length: count }, (_, i) => `${label} ${String(i + 1)}`).join('\n');
+  if (!readingBack) await post(world, viewer, channel, lines('Before the thread line', 16));
+  const root = await post(world, token, channel, lines('First message line', 24));
+  if (readingBack) {
+    await reply(world, token, channel, root.id, lines('Reply from the first author', 14));
+    await reply(world, viewer, channel, root.id, lines('Earlier reply line', 12));
+  } else {
+    await reply(world, viewer, channel, root.id, 'An earlier reply');
+  }
+  const answer = await reply(world, viewer, channel, root.id, 'The reply being read');
+  if (readingBack) await reply(world, viewer, channel, root.id, lines('Later reply line', 24));
+  await post(world, viewer, channel, 'A message after the thread');
+  return { channel, answer, viewer, blockPath: `/v1/blocks/${String(principal.id)}` };
+}
+
+const afterLayout = (page: Page) => page.evaluate(() => new Promise<void>((done) => {
+  requestAnimationFrame(() => { requestAnimationFrame(() => { done(); }); });
+}));
+
+for (const [change, method] of [
+  ['blocking elsewhere', 'PUT'],
+  ['unblocking with the reply box focused', 'DELETE'],
+] as const) {
+  test(`${change} keeps the reply being read in place`, async ({ meet, secrets, world }) => {
+    const { channel, answer, viewer, blockPath } = await threadToRead(world, secrets, true);
+    const unblocking = method === 'DELETE';
+    if (unblocking) expect((await call(world, viewer, 'PUT', blockPath)).status).toBe(200);
+    const { page } = await meet(kept[0][1]);
+    await signIn(page, world, viewer, 'browser-test');
+    await openChannel(page, channel);
+    const log = page.getByRole('log', { name: 'Messages' });
+    await row(page, answer.id).getByRole('button', { name: /^Open thread for / }).press('Enter');
+    const thread = log.locator('.thread-view');
+    const replyRow = thread.locator(`[data-message-id="${String(answer.id)}"]`);
+    const composer = thread.getByRole('textbox');
+    await expect(replyRow).toBeVisible();
+    await expect(thread).toHaveAccessibleName(unblocking ? 'Thread' : threadName);
+    if (unblocking) {
+      await composer.evaluate((el) => { el.focus({ preventScroll: true }); });
+      await expect(composer).toBeFocused();
+    }
+    await replyRow.evaluate((el) => {
+      const scroller = el.closest('.log');
+      if (scroller === null) throw new Error('log missing');
+      scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 180;
+    });
+    await expect(log).not.toHaveAttribute('data-following');
+    await afterLayout(page);
+    await expect(replyRow).toBeInViewport({ ratio: 1 });
+    const offset = () => replyRow.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await offset();
+
+    expect((await call(world, viewer, method, blockPath)).status).toBe(unblocking ? 204 : 200);
+
+    await expect(thread).toHaveAccessibleName(unblocking ? threadName : 'Thread');
+    await afterLayout(page);
+    const after = await offset();
+    expect(Math.abs(after - before), `reply moved from ${String(before)} px to ${String(after)} px`).toBeLessThanOrEqual(8);
+    await expect(replyRow).toBeInViewport({ ratio: 1 });
+    if (unblocking) await expect(composer).toBeFocused();
+  });
+}
+
+test('unblocking with a thread open keeps the reader at the end', async ({ meet, secrets, world }) => {
+  const { channel, answer, viewer, blockPath } = await threadToRead(world, secrets, false);
+  expect((await call(world, viewer, 'PUT', blockPath)).status).toBe(200);
+  const { page } = await meet(kept[0][1]);
+  await signIn(page, world, viewer, 'browser-test');
+  await openChannel(page, channel);
+  await row(page, answer.id).getByRole('button', { name: /^Open thread for / }).press('Enter');
+  const log = page.getByRole('log', { name: 'Messages' });
+  const thread = log.locator('.thread-view');
+  await expect(thread.getByText(answer.body, { exact: true })).toBeVisible();
+  await expect(thread).toHaveAccessibleName('Thread');
+  await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(log).toHaveAttribute('data-following');
+  await afterLayout(page);
+  const distanceFromEnd = () => log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const before = await distanceFromEnd();
+  expect(before).toBeLessThanOrEqual(1);
+
+  expect((await call(world, viewer, 'DELETE', blockPath)).status).toBe(204);
+
+  await expect(thread).toHaveAccessibleName(threadName);
+  await afterLayout(page);
+  const after = await distanceFromEnd();
+  expect(Math.abs(after - before), `distance from the end changed from ${String(before)} px to ${String(after)} px`).toBeLessThanOrEqual(1);
+});
 
 // A half-typed reply is kept across a reload, by thread root (issue #1080).
 for (const [size, options] of kept) {

@@ -692,6 +692,18 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   const lastRoot = useRef<MessageV2 | undefined>(undefined);
   if (rootMessage !== undefined) lastRoot.current = rootMessage;
   const replyTo = rootMessage ?? (lastRoot.current === undefined ? undefined : safe(lastRoot.current));
+  const replyRemoved = useRef(false);
+  replyRemoved.current = replyTo?.removed === true;
+  // A removal takes away the reply box. Return its focus before it goes.
+  const replyForm = useCallback((form: HTMLFormElement | null) => {
+    if (form === null) return;
+    return () => {
+      if (!replyRemoved.current || !form.contains(document.activeElement)) return;
+      const message = form.closest<HTMLElement>('li[data-message-id]')
+        ?? form.closest('.thread-view')?.querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(rootId)}"]`);
+      message?.focus();
+    };
+  }, [rootId]);
   const rootCollapsed = replyTo !== undefined && isCollapsedFor(blocked, replyTo);
   const writable = live === 'open' || live === 'reconnecting';
   // While older messages are still being read again, the channel's copy of the
@@ -740,7 +752,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
       ) : announcementOnly ? (
         <p role="status" className="hint archived-note">{announcementLine}</p>
       ) : (
-        <form className="reply-composer" onSubmit={(event) => {
+        <form ref={replyForm} className="reply-composer" onSubmit={(event) => {
           event.preventDefault();
           if (!repliesPaused) sendReply(replyTo.audience);
         }}>
@@ -1104,6 +1116,7 @@ export function Conversation({
   // stay the member list alone.
   const authorIds = useMemo(() => [...new Set([...chat.byId.values()].filter((m) => m.guest_author === undefined).map((m) => m.author_id))], [chat.byId]);
   const people = useAuthorNames(channel, authorIds, members, onUnauthorized, channelId);
+  const { blocked } = useBlocksContext();
   const log = useRef<HTMLDivElement>(null);
   // The last measured end while following, or null when reading back.
   const followedEnd = useRef<number | null>(0);
@@ -1237,28 +1250,33 @@ export function Conversation({
     return host;
   });
   const inlineThreadSlot = useRef<HTMLDivElement>(null);
-  const [inlineThread] = useState(() => {
-    let previousSlot: HTMLDivElement | null = null;
-    let focused: HTMLElement | null = null;
-    // Collapsing or revealing the row replaces the slot even if the anchor
-    // did not change. Move the same thread into the new slot.
-    return <div className="thread-slot" ref={(slot) => {
-      if (slot === null) return;
-      inlineThreadSlot.current = slot;
-      if (previousSlot !== null && threadHost.parentElement === previousSlot) {
-        if (previousSlot !== slot) slot.append(threadHost);
-        focused?.focus({ preventScroll: true });
-      }
-      previousSlot = null;
-      focused = null;
-      return () => {
+  const [inlineSlotChange, setInlineSlotChange] = useState(0);
+  const detachedThread = useRef<{ readonly focus: HTMLElement | null; readonly place: ThreadPlace | null; readonly following: boolean } | null>(null);
+  // Collapsing or revealing the row can replace the slot without changing
+  // the anchor. Save the view before it goes and tell the placement effect.
+  const [inlineThread] = useState(() => <div className="thread-slot" ref={(slot) => {
+    if (slot === null) return;
+    inlineThreadSlot.current = slot;
+    if (detachedThread.current !== null) setInlineSlotChange((change) => change + 1);
+    return () => {
+      const el = log.current;
+      const pane = threadHost.querySelector<HTMLElement>('.thread-view');
+      if (threadHost.parentElement === slot && el !== null && pane !== null) {
         const active = document.activeElement;
-        focused = active instanceof HTMLElement && slot.contains(threadHost) && threadHost.contains(active) ? active : null;
-        previousSlot = slot;
-        inlineThreadSlot.current = null;
-      };
-    }} />;
-  });
+        const end = followedEnd.current;
+        const following = end !== null && Math.min(end, endOfLog(el)) - el.scrollTop <= nearBottom;
+        const top = el.getBoundingClientRect().top + el.clientTop;
+        const bounds = pane.getBoundingClientRect();
+        const reading = bounds.bottom > top && bounds.top < top + el.clientHeight;
+        detachedThread.current = {
+          focus: active instanceof HTMLElement && pane.contains(active) ? active : null,
+          place: reading && !following ? threadPlace.current?.place ?? readThreadPlace(pane, el) : null,
+          following,
+        };
+      }
+      inlineThreadSlot.current = null;
+    };
+  }} />);
   const pageThreadSlot = useRef<HTMLDivElement>(null);
   const placedThread = useRef<number | null>(null);
   // Follow the reader's place in the thread as they scroll and as its rows
@@ -1729,6 +1747,10 @@ export function Conversation({
     return counts;
   }, [chat.byId]);
   const threadAnchor = openThread === null ? null : shown.some((message) => message.id === openThread) ? openThread : shown.find((message) => message.thread_root_id === openThread)?.id ?? null;
+  const anchorMessage = threadAnchor === null ? undefined : chat.byId.get(threadAnchor);
+  // Place the new slot in the block update itself so a closing profile card
+  // can return focus to a row that is already back in the log.
+  const anchorCollapsed = anchorMessage !== undefined && isCollapsedFor(blocked, anchorMessage);
   // The phone's thread view, unless an edit or a question in the feed needs
   // the feed (a window narrowed while one was open): the thread then stays
   // inline.
@@ -1808,10 +1830,12 @@ export function Conversation({
     }
   }, [phone, threadAnchor, threadPage, settleJump]);
 
-  // Keep the same portal, including its loaded pages and controls. Only
-  // move its host between the inline slot and the phone's scrolling view.
+  // Keep the same portal, including its loaded pages and controls, when its
+  // slot changes or the phone's scrolling view takes over.
   useLayoutEffect(() => {
     const slot = threadPage ? pageThreadSlot.current : inlineThreadSlot.current;
+    const detached = detachedThread.current;
+    detachedThread.current = null;
     if (slot === null) {
       threadHost.remove();
       placedThread.current = null;
@@ -1824,7 +1848,7 @@ export function Conversation({
     }
     const el = log.current;
     const pane = threadHost.querySelector<HTMLElement>('.thread-view');
-    if (el === null || pane === null || !threadHost.isConnected || placedThread.current !== openThread) {
+    if (el === null || pane === null || (detached === null && !threadHost.isConnected) || placedThread.current !== openThread) {
       threadPlace.current = null;
       slot.append(threadHost);
     } else {
@@ -1833,21 +1857,27 @@ export function Conversation({
       // changed counts: by now the browser has wrapped and moved the rows.
       const from = threadPage ? el : pane;
       const held = threadPlace.current;
-      const place = held !== null && placeOffset(held.place, from) !== null ? held.place : readThreadPlace(pane, from);
-      const active = document.activeElement;
+      const place = detached !== null ? detached.place
+        : held !== null && placeOffset(held.place, from) !== null ? held.place : readThreadPlace(pane, from);
+      const active = detached === null ? document.activeElement : detached.focus;
       slot.append(threadHost);
       if (active instanceof HTMLElement && pane.contains(active)) active.focus({ preventScroll: true });
       else if (threadPage && active === document.body) pane.querySelector<HTMLElement>('.thread-head > h3')?.focus({ preventScroll: true });
       const scroller = threadPage ? pane : el;
-      if (place !== null) {
+      if (!threadPage && detached?.following === true) {
+        el.scrollTop = el.scrollHeight;
+        threadPlace.current = null;
+      } else if (place !== null) {
         restoreThreadPlace(place, scroller);
         const seen = placeOffset(place, scroller);
         threadPlace.current = seen === null ? null : { place, seen };
+      } else {
+        threadPlace.current = null;
       }
       if (!threadPage) settleJump();
     }
     placedThread.current = openThread;
-  }, [openThread, threadAnchor, threadHost, threadPage, settleJump]);
+  }, [openThread, threadAnchor, threadHost, threadPage, settleJump, inlineSlotChange, anchorCollapsed]);
 
   useEffect(() => {
     const id = feedJump.current;

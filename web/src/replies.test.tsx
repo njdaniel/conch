@@ -879,6 +879,22 @@ describe('an archived channel (issue #844)', () => {
 });
 
 
+it('focuses the message when its removal takes away the focused reply box', async () => {
+  const first = root();
+  vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [first] } });
+  const { rerender } = view([first]);
+  openReply();
+  const box = await screen.findByRole('textbox', { name: 'Reply to bea' });
+  const message = box.closest('.log > .messages > li');
+  box.focus();
+  expect(document.activeElement).toBe(box);
+
+  rerender(conversation([{ ...first, body: 'This message was removed by its author.', removed: true }]));
+
+  expect(box.isConnected).toBe(false);
+  expect(document.activeElement).toBe(message);
+});
+
 it('scrubs fetched thread copies and late pages when live tombstones arrive', async () => {
   let receive: (message: MessageV2) => void = () => undefined;
   vi.spyOn(api, 'watchRemovals').mockImplementation((callback) => { receive = callback; return () => undefined; });
