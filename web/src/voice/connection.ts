@@ -80,6 +80,7 @@
 // new act, and any end (its own, main's, a lost connection, a renewed room)
 // stops it and the share with it, in words.
 import type { CameraClaimResult, ShareClaimResult, TransmitAnswer, VoiceSessionResult, VoiceViewerResult } from '../api';
+import { CallLine } from '../calls/line';
 import type { CompanionEndReason, CompanionGrantError, CompanionGrantResult, CompanionPageEnd, CompanionShareUnavailable } from '../platform/desktop/bridge';
 import { voicePresenceV3Schema, type VoicePresence, type VoiceTransmitState } from '../schema/voice';
 import type { Clock } from '../state/feed';
@@ -222,6 +223,10 @@ export interface Room extends ShareRoom, CameraRoom {
   // The same join in milliseconds, exactly as presence gives it (joined_at);
   // undefined until it is joined, or from a LiveKit too old to say it.
   joinedAtMs?: () => number | undefined;
+  // The browser's own word on the way to LiveKit: down after about 5 s without
+  // an answer, long before the SDK says that it reconnects; null where the
+  // browser does not say, or nothing is sent or received. Absent: never said.
+  path?: () => 'up' | 'down' | null;
   // Whether another connection with that LiveKit identity is in the room.
   hasRemoteParticipant?: (identity: string) => boolean;
   // The dock reads these track-scoped sources only while diagnostics is open.
@@ -357,6 +362,11 @@ export type Phase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unav
 
 export interface VoiceState {
   readonly phase: Phase;
+  // The connection joined is known to be interrupted (issue #3825): the browser
+  // gets no answer from LiveKit, or the SDK has been reconnecting for some
+  // seconds (calls/line.ts). It is for the page's words alone: the gate and the
+  // tracks do not go by it, and sound may still get through.
+  readonly lineDown: boolean;
   readonly channel: string | null;
   readonly participantSid: string | undefined;
   // Why the client stopped, or what is wrong while it retries.
@@ -577,6 +587,15 @@ function closeAudio(audio: AudioContext | null): void {
 // how often the meter is told of it. The gate's read was every 50 ms until
 // issue #965: an onset waited up to that long before the gate opened.
 export const levelEvery = 10;
+
+// How often the way to LiveKit is looked at, in ms (calls/line.ts).
+export const lineEvery = 1_000;
+
+// pictureDue is whether a watched picture that is not here is on its way: not
+// while the connection is known to be interrupted, or is not up.
+export function pictureDue(state: Pick<VoiceState, 'phase' | 'lineDown'>): boolean {
+  return (state.phase === 'connected' || state.phase === 'reconnecting') && !state.lineDown;
+}
 export const meterEvery = 50;
 // How long a Leave waits for the last report.
 const leaveDrain = 1000;
@@ -733,6 +752,7 @@ function mutesOnHide(s: VoiceState): boolean {
 
 export const initialVoice: VoiceState = {
   phase: 'idle',
+  lineDown: false,
   channel: null,
   participantSid: undefined,
   departed: null,
@@ -824,6 +844,7 @@ export class VoiceClient {
   private retryOnlineOff: (() => void) | null = null;
   private reconnectTimer: unknown = null;
   private levelTimer: unknown = null;
+  private lineTimer: unknown = null;
   private connectedAt = 0;
   private now: () => number;
   private readonly share: ScreenShare;
@@ -842,9 +863,12 @@ export class VoiceClient {
   // Watches and their players are keyed by publisher. awaiting holds one
   // resume timer per watched publisher whose stream went with its renewed
   // room: that watch ends if the publisher's stream is not back by then
-  // (voice-multi-share.md §7.1).
+  // (voice-multi-share.md §7.1). renewedFor is which of them, or of
+  // those held as ending, went with a renewed room, as far as can be told: only
+  // those can come back by themselves (follow).
   private readonly streamSinks = new Map<number, ShareSink>();
   private readonly awaiting = new Map<number, unknown>();
+  private readonly renewedFor = new Set<number>();
   // The live previews by publisher (issue #2556): the ones running now, at
   // most maxPreviews, and the element each plays into; handed to every new
   // connection.
@@ -1077,6 +1101,7 @@ export class VoiceClient {
     // asked for again, as chosen.
     this.set({
       phase: 'connecting',
+      lineDown: false,
       channel,
       departed: null,
       besideOnLeave: false,
@@ -1898,7 +1923,7 @@ export class VoiceClient {
     this.set({ speaking: this.speakingNow() });
     const streams = sharers(p);
     const mine = streams.find((s) => s.principal === this.me);
-    this.share.presence(mine !== undefined ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended, mine?.startedAt);
+    this.share.presence(mine !== undefined ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended, mine?.startedAt, p.available);
 
     // Keep the claimed quality during a share and record the negotiated
     // version for the next one.
@@ -1918,12 +1943,18 @@ export class VoiceClient {
     if (this.me !== null) holders.delete(this.me);
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
-    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
+    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me), p.available);
     const listed = this.me === null || this.state.companion ? undefined : roster.find((o) => o.principal === this.me);
     if (listed !== undefined) this.seenListing = listed.joinedAt;
     const answered = this.room?.joinedAt?.() !== undefined && this.state.phase !== 'reconnecting';
     this.lastPresence = answered ? { doc: p, connection: this.connection } : null;
     this.recordListing();
+  }
+
+  // presenceLost is the presence socket closing, conchd out of reach or
+  // restarting: the share is told, for why it ends (issue #3825).
+  presenceLost(): void {
+    this.share.presenceLost();
   }
 
   // newConnection begins another connection (issue #2681): nothing read on
@@ -1986,35 +2017,48 @@ export class VoiceClient {
   // sharing again while this room stayed is a new share after a stop: the
   // watch ends then, and nothing is watched unasked. Listed meanwhile, the
   // stream still gone, the watch ends at once.
-  private follow(live: ReadonlySet<number>, listed: boolean): void {
+  //
+  // So does a wait that began because conchd could not reach LiveKit
+  // (available is false, issue #3825): everyone was gone from presence for
+  // that, and a share ended by it is not resumed by itself. With LiveKit
+  // reached, everyone gone is a renewal, even if this page's own connection
+  // then ends as lost and not as room_deleted.
+  private follow(live: ReadonlySet<number>, listed: boolean, available: boolean): void {
     if (listed) this.listedSinceJoin = true;
     for (const principal of [...this.state.watched]) {
       if (this.ending.has(principal)) {
         if (listed || live.has(principal)) this.watchStream(principal, false);
       } else if (live.has(principal)) this.endAwaiting(principal);
-      else if (this.awaiting.has(principal)) continue;
-      else if (listed) this.watchStream(principal, false);
-      else if (!this.listedSinceJoin) this.holdEnding(principal);
-      else this.awaitShare(principal);
+      else if (this.awaiting.has(principal)) {
+        if (listed && !this.renewedFor.has(principal)) this.watchStream(principal, false);
+      } else if (listed) this.watchStream(principal, false);
+      else if (!this.listedSinceJoin) this.holdEnding(principal, available);
+      else this.awaitShare(principal, available);
     }
   }
 
   // holdEnding ends one watch after endingLimit, unless a renewal takes this
   // person's room first (follow, drop).
-  private holdEnding(principal: number): void {
+  private holdEnding(principal: number, renewed: boolean): void {
     if (this.ending.has(principal)) return;
+    if (renewed) this.renewedFor.add(principal);
     this.ending.set(principal, this.env.clock.setTimeout(() => {
       this.ending.delete(principal);
+      this.renewedFor.delete(principal);
       this.watchStream(principal, false);
     }, endingLimit));
   }
 
   // awaitShare waits for the same publisher's watched share that went with its
   // room; the timer ends that watch alone if it does not return (#1509).
-  private awaitShare(principal: number): void {
+  // renewed: LiveKit deleted the room, as conchd does when it renews one, or
+  // presence showed it empty (follow).
+  private awaitShare(principal: number, renewed = false): void {
+    if (renewed) this.renewedFor.add(principal);
     if (this.awaiting.has(principal)) return;
     this.awaiting.set(principal, this.env.clock.setTimeout(() => {
       this.awaiting.delete(principal);
+      this.renewedFor.delete(principal);
       this.watchStream(principal, false);
     }, resumeLimit));
   }
@@ -2022,6 +2066,8 @@ export class VoiceClient {
   // endAwaiting ends the wait for one publisher's stream, or for every one,
   // and an ending watch's timer with it (follow).
   private endAwaiting(principal?: number): void {
+    if (principal === undefined) this.renewedFor.clear();
+    else this.renewedFor.delete(principal);
     for (const held of [this.awaiting, this.ending]) {
       if (principal === undefined) {
         for (const timer of held.values()) this.env.clock.clearTimeout(timer);
@@ -2121,6 +2167,7 @@ export class VoiceClient {
     this.forgetSpeakers();
     this.set({
       phase: 'idle',
+      lineDown: false,
       channel: null,
       departed: departed === null ? null : { ...departed, leftAt: this.now() },
       besideOnLeave,
@@ -2296,11 +2343,12 @@ export class VoiceClient {
 
   private clearTimers(): void {
     this.clearRetryTimer();
-    for (const t of [this.reconnectTimer, this.levelTimer]) {
+    for (const t of [this.reconnectTimer, this.levelTimer, this.lineTimer]) {
       if (t !== null) this.env.clock.clearTimeout(t);
     }
     this.reconnectTimer = null;
     this.levelTimer = null;
+    this.lineTimer = null;
   }
 
   // A trace that throws must not change what a press does: it is caught here,
@@ -2471,11 +2519,12 @@ export class VoiceClient {
     // the wait ran out, so its stream went with the room rather than stopped.
     if (next.kind !== 'stop') {
       for (const principal of [...this.ending.keys()]) {
+        const renewed = roomDeleted || this.renewedFor.has(principal);
         this.endAwaiting(principal);
-        this.awaitShare(principal);
+        this.awaitShare(principal, renewed);
       }
     }
-    if (roomDeleted && next.kind !== 'stop') for (const principal of this.state.watched) this.awaitShare(principal);
+    if (roomDeleted && next.kind !== 'stop') for (const principal of this.state.watched) this.awaitShare(principal, true);
     const room = this.room;
     this.room = null;
     // A switch under way goes with its connection; its choice is kept.
@@ -2483,7 +2532,7 @@ export class VoiceClient {
     // The meter and the playback are the next room's to say: a note or a
     // button about this one's would stay up through the retry.
     this.forgetSpeakers();
-    this.set({ speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), previewPictures: new Set(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
+    this.set({ lineDown: false, speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), previewPictures: new Set(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
     if (room !== null) void room.close().catch(() => undefined);
     if (companion && !fromMain) void this.endCompanion(end);
     this.act(next, mine);
@@ -2601,6 +2650,9 @@ export class VoiceClient {
     // A companion's connection refused by the CSP is said as such to main
     // (issue #1992), from the connect until it is made or has failed.
     let refusals: ReturnType<typeof cspRefusals> | null = null;
+    const line = new CallLine(() => {
+      if (mine === this.attempt) this.set({ lineDown: line.state() === 'own' });
+    });
     const events: RoomEvents = {
       onReconnecting: () => {
         if (mine !== this.attempt) return;
@@ -2615,6 +2667,7 @@ export class VoiceClient {
         this.ownListing = null;
         this.lastPresence = null;
         this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
+        line.reconnect(true, this.now());
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports
         // Reconnecting again: the limit runs from the first of them.
@@ -2631,6 +2684,7 @@ export class VoiceClient {
         if (this.reconnectTimer !== null) this.env.clock.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
         this.set({ phase: 'connected', participantSid: room.participantSid?.() });
+        line.reconnect(false, this.now());
         this.applyBlock();
         void this.returnMicrophone(mine, room);
         void this.share.reconnected();
@@ -2853,6 +2907,7 @@ export class VoiceClient {
     // The companion never touches a camera.
     if (!this.state.companion) void this.readCameras(mine, room);
     this.watchLevel(mine, room);
+    this.watchLine(mine, room, line);
     this.share.connected(channel, room);
     this.camera.connected(channel, room);
     // A companion that connected with nothing left to do (a watch undone, or a
@@ -2931,6 +2986,18 @@ export class VoiceClient {
       ...(answer.shareUnavailable === undefined ? {} : { shareUnavailable: answer.shareUnavailable }),
       session: { ok: true, value: { livekit_url: g.livekitUrl, identity: g.identity, rooms: [{ room: '', token: g.token, can_publish: true, expires_at: g.expiresAt }] } },
     };
+  }
+
+  // watchLine looks at the way to LiveKit once a second, as a private call
+  // does (issue #3823). Nothing is asked of the other people's sound: a silent
+  // room says nothing of the line.
+  private watchLine(mine: number, room: Room, line: CallLine): void {
+    const look = () => {
+      if (mine !== this.attempt) return;
+      line.look({ path: room.path?.() ?? null, heard: null }, this.now());
+      this.lineTimer = this.env.clock.setTimeout(look, lineEvery);
+    };
+    this.lineTimer = this.env.clock.setTimeout(look, lineEvery);
   }
 
   private watchLevel(mine: number, room: Room): void {

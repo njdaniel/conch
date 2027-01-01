@@ -903,7 +903,7 @@ export function VoicePanel({
   ) : null;
 
   return (
-    <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced ? ' sending' : ''}${strip ? ' strip' : ''}`}>
+    <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced && !state.lineDown ? ' sending' : ''}${strip ? ' strip' : ''}`}>
       {/* Who is in voice on top, and below it where you are and the controls
           (issue #587); where the channel list is beside the section, who is
           in voice is its rows under the channel, and here only how many
@@ -1236,9 +1236,11 @@ function StripState({
 
 // talkSending is whether Hold to talk is sending: audio leaves the page from a
 // held press, with a microphone that is not muted. Only then does the button
-// say "Talking" and fill, and the strip's state button say "Sending".
+// say "Talking" and fill, and the strip's state button say "Sending". Not
+// while the connection is known to be interrupted (issue #3825): a press works
+// then as ever, but nobody may hear it.
 function talkSending(state: VoiceState, silenced: boolean): boolean {
-  return state.mode === 'ptt' && state.transmitting && !silenced && !state.listenOnly && !state.viewer && !state.watchOnly;
+  return state.mode === 'ptt' && state.transmitting && !state.lineDown && !silenced && !state.listenOnly && !state.viewer && !state.watchOnly;
 }
 
 // talkKeyNote is the talk key and when it works: the notes' line, and the

@@ -874,6 +874,32 @@ test.describe('screen share with LiveKit', () => {
     }
   });
 
+  // Issue #3825: a restarted conchd has forgotten the share and why it ended.
+  // Nobody stopped it, and the page says what it knows: its own connection to
+  // the server was interrupted.
+  test('a share ended by a restart of conchd is said to have ended with the connection, not to be an operator\'s stop', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const b = await person(browser, 'bob');
+    try {
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      await share(a);
+      await watching(b);
+      await vw.restartConchd();
+      const alice = voiceRegion(a.page);
+      await expect(alice).toContainText('Your share ended because the connection to the server was interrupted.', { timeout: 15_000 });
+      await expect(alice).not.toContainText(/operator|You left voice/);
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
+      await expect(voiceRegion(b.page)).not.toContainText('Waiting for the picture');
+      // Voice went on, and sharing works again.
+      await share(a);
+      await alice.getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(alice).toContainText('You stopped sharing.');
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
   // Stop watching says nothing; bob stopping a share alice watches is said
   // for a few seconds. Sharing stays available beside bob's stream, with
   // only the default quality caution in the button's description.

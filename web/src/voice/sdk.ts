@@ -303,10 +303,9 @@ export function callMicrophoneInstead(label: string): string {
 }
 
 // pathOf is the browser's own word on the way to the server, over which every
-// track of the call travels: down once it has had no answer for about 5 s, and
+// track of a room travels, by what sends and receives them: down once it has had no answer for about 5 s, and
 // null where the browser does not say.
-function pathOf(microphone: LocalAudioTrack | undefined, remote: ReadonlySet<RemoteTrack>): 'up' | 'down' | null {
-  const ends = [microphone?.sender, ...[...remote].map((track) => track.receiver)];
+function pathOf(ends: readonly (RTCRtpSender | RTCRtpReceiver | undefined)[]): 'up' | 'down' | null {
   // Not every browser has the transport, or its ICE transport.
   const paths = ends.map((end) => (end?.transport as { readonly iceTransport?: RTCIceTransport } | null | undefined)?.iceTransport?.state);
   if (paths.some((state) => state === 'disconnected' || state === 'failed')) return 'down';
@@ -366,7 +365,7 @@ export async function connectPrivateCall(
     looking = true;
     try {
       const heard = await soundReceived(remote);
-      if (!lifetime.signal.aborted) line.look({ path: pathOf(microphone, remote), heard }, Date.now());
+      if (!lifetime.signal.aborted) line.look({ path: pathOf([microphone?.sender, ...[...remote].map((track) => track.receiver)]), heard }, Date.now());
     } finally {
       looking = false;
     }
@@ -1952,6 +1951,14 @@ class LiveKitAdapter implements Room {
     const joined = engine?.latestJoinResponse?.participant;
     if (joined === undefined || joined.sid === '' || joined.sid !== this.room.localParticipant.sid) return undefined;
     return Number(joined.joinedAtMs) || undefined;
+  }
+
+  path(): 'up' | 'down' | null {
+    const { localParticipant: local, remoteParticipants: others } = this.room;
+    return pathOf([
+      ...[...local.trackPublications.values()].map((pub) => pub.track?.sender),
+      ...[...others.values()].flatMap((p) => [...p.trackPublications.values()].map((pub) => pub.track?.receiver)),
+    ]);
   }
 
   hasRemoteParticipant(identity: string): boolean {

@@ -2049,6 +2049,35 @@ describe('the SDK adapter', () => {
 });
 
 // Issue #444: watch only, the share and the watch view, through the adapter.
+// Issue #3825: the browser's own word on the way to LiveKit, from whatever this
+// page sends or receives.
+describe('the way to LiveKit', () => {
+  const end = (way: string) => ({ transport: { iceTransport: { state: way } } });
+  const publish = (publications: Map<string, unknown>, track: unknown) => { publications.set('way', { track }); };
+
+  it.each([
+    ['nothing sent or received', undefined, undefined, null],
+    ['the browser does not say', { transport: null }, undefined, null],
+    ['the microphone goes out', end('connected'), undefined, 'up'],
+    ['no answer, looked for again', end('disconnected'), undefined, 'down'],
+    ['given up', end('failed'), undefined, 'down'],
+    ['listening alone, the way down', undefined, end('disconnected'), 'down'],
+    ['listening alone, the way up', undefined, end('completed'), 'up'],
+    ['one of the two ways down', end('connected'), end('disconnected'), 'down'],
+  ] as const)('%s', async (_what, sender, receiver, said) => {
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    publish(state.microphones, { sender });
+    const publications = new Map<string, unknown>();
+    publish(publications, { receiver });
+    state.remote.set('p8', { identity: 'p8', trackPublications: publications } as unknown as { trackPublications: Map<string, StubRemotePub> });
+    expect(room.path?.()).toBe(said);
+    state.microphones.clear();
+    state.remote.clear();
+    await room.close();
+  });
+});
+
 describe('watch only', () => {
   it('captures nothing on connecting, and publishes the microphone muted when asked', async () => {
     const room = newLiveKitRoom();
