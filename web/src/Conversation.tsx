@@ -820,6 +820,7 @@ function syncStops(list: HTMLElement, stop: number | null) {
 const nearBottom = 24;
 const feedRows = ':scope > .messages > li[data-message-id]';
 type FeedPosition = { readonly id: string; readonly offset: number; readonly scrollTop: number };
+type ClickedRow = { readonly id: string; readonly height: number };
 
 function nearEnd(log: HTMLElement): boolean {
   return log.scrollHeight - log.clientHeight - log.scrollTop <= nearBottom;
@@ -886,10 +887,23 @@ function restoreRows(log: HTMLElement, rows: readonly FeedPosition[]) {
   else restoreView(log, { ...gone, id: next.dataset.messageId ?? '', offset: Math.max(0, gone.offset) });
 }
 
+function feedRow(log: HTMLElement, id: string): HTMLElement | null {
+  return log.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${id}"]`);
+}
+
 // How far a message starts below the top of the view, or null without it.
-function offsetOf(log: HTMLElement, id: string | null): number | null {
-  const row = id === null ? null : log.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${id}"]`);
+function offsetOf(log: HTMLElement, id: string): number | null {
+  const row = feedRow(log, id);
   return row === null ? null : row.getBoundingClientRect().top - log.getBoundingClientRect().top;
+}
+
+function clickHoldsView(log: HTMLElement, click: ClickedRow | null, below: number): boolean {
+  if (click === null) return false;
+  const row = feedRow(log, click.id);
+  if (row === null) return false;
+  const { top, height } = row.getBoundingClientRect();
+  const start = top - log.getBoundingClientRect().top;
+  return height > click.height && start >= 0 && start < below;
 }
 
 function restoreView(log: HTMLElement, held: FeedPosition | null) {
@@ -1166,7 +1180,7 @@ export function Conversation({
   // The height of the log's rows, as that observer last handled it.
   const sizedRows = useRef(0);
   // The message the reader clicked in, until the frame after has been drawn.
-  const clicked = useRef<string | null>(null);
+  const clicked = useRef<ClickedRow | null>(null);
   // The reader's place in the open thread, and how far below the top of the
   // view it was when last looked at.
   const threadPlace = useRef<{ readonly place: ThreadPlace; readonly seen: number } | null>(null);
@@ -2132,8 +2146,7 @@ export function Conversation({
       if (canFollow(el)) {
         restoreView(el, view.current);
         const below = endOfLog(el) - el.scrollTop;
-        const start = offsetOf(el, clicked.current);
-        const opened = threadHeight !== heldThread || (start !== null && start >= 0 && start < below);
+        const opened = threadHeight !== heldThread || clickHoldsView(el, clicked.current, below);
         if (below > 1 && !opened) {
           if (writingIn(el)) {
             // Chrome puts back a place it noted before the reader came to the
@@ -2360,12 +2373,16 @@ export function Conversation({
         <ol
           ref={list}
           className="messages"
-          onClick={(event) => {
-            const id = itemOf(event.target)?.dataset.messageId ?? null;
-            clicked.current = id;
+          onClickCapture={(event) => {
+            // Show can replace the row, so keep its id and height before the click.
+            const row = itemOf(event.target);
+            const id = row?.dataset.messageId;
+            const click = row === null || id === undefined ? null : { id, height: row.getBoundingClientRect().height };
+            clicked.current = click;
+            if (click === null) return;
             requestAnimationFrame(() => {
               requestAnimationFrame(() => {
-                if (clicked.current === id) clicked.current = null;
+                if (clicked.current === click) clicked.current = null;
               });
             });
           }}

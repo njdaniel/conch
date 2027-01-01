@@ -2947,16 +2947,32 @@ describe('scrolling', () => {
 
   // What the reader opens in a message is read from its start (a blocked
   // message's Show): the page stays if the end would put the start above it.
+  // A click alone does not hold the page when only another message grows.
   it.each([
-    { what: 'a click makes the message taller than the view', click: true, grown: 1260, to: 700 },
-    { what: 'a click makes the message a little taller', click: true, grown: 1060, to: 1060 },
-    { what: 'the message grows by itself', click: false, grown: 1260, to: 1260 },
-  ])('reads from its start what a click opens: $what', async ({ click, grown, to }) => {
-    const { log, rows, geo } = await oneMessage();
-    rowPositions(log, geo, new Map([[1, 800]]), new Map([[1, grown - 800]]));
+    { what: 'only the clicked message grows', click: true, first: 260, second: 0, to: 700 },
+    { what: 'only another message grows', click: true, first: 0, second: 260, to: 1260 },
+    { what: 'both messages grow', click: true, first: 260, second: 260, to: 700 },
+    { what: 'the clicked message grows but its start still fits', click: true, first: 60, second: 0, to: 1060 },
+    { what: 'a message grows without a click', click: false, first: 260, second: 0, to: 1260 },
+  ])('reads from its start what a click opens: $what', async ({ click, first, second, to }) => {
+    stubObserver();
+    server.history.general = [message(1, 'one'), message(2, 'two')];
+    await openChat();
+    const body = await screen.findByText('one');
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    const offsets = new Map([[1, 800], [2, 900]]);
+    const heights = new Map([[1, 100], [2, 100]]);
+    rowPositions(log, geo, offsets, heights);
+    resized(log);
+    geo.top = 700;
     fireEvent.scroll(log);
-    if (click) fireEvent.click(rows.querySelector('li .body') ?? rows);
-    geo.height = grown;
+    if (click) fireEvent.click(body);
+    heights.set(1, 100 + first);
+    heights.set(2, 100 + second);
+    offsets.set(2, 900 + first);
+    geo.height += first + second;
     resized(log);
     expect(geo.top).toBe(to);
   });
