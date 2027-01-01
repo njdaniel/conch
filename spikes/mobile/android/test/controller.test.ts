@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CameraClaimResult } from '../src/logic/api';
+import type { CameraClaimResult, VoiceSessionResult } from '../src/logic/api';
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { CameraWants } from '../src/app/camera/policy';
 import { VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
@@ -10,6 +10,7 @@ import { defaultTail, phoneMax } from '../src/logic/gate';
 import { reportWait } from '../src/logic/mic';
 import type { VoicePresenceV1, VoiceSessionResponseV1, VoiceTransmitState } from '../src/logic/schema/generated';
 import { tapAgain } from '../src/app/camera/controls';
+import type { DisconnectCause } from '../src/logic/disconnect';
 import { FakeClock, settle } from './fakes';
 
 const me = 7;
@@ -67,11 +68,24 @@ class FakeCamera implements CameraRoom {
   }
 }
 
+// How a room's connect goes.
+type Connect = (events: RoomEvents) => Promise<void>;
+
+// A connect that fails as livekit-client 2.22.3 does it (Room.ts, connectFn):
+// its Disconnected event first, and then the error of the call.
+const refused = (cause: DisconnectCause = 'lost'): Connect => (events) => {
+  events.onDisconnected(cause);
+  return Promise.reject(new Error('ConnectionError'));
+};
+
 class FakeRoom implements RoomPort {
   events: RoomEvents | null = null;
   readonly camera: FakeCamera;
   wants: CameraWants[] = [];
-  constructor(private readonly log: string[]) {
+  constructor(
+    private readonly log: string[],
+    private readonly connects: Connect = () => Promise.resolve(),
+  ) {
     this.camera = new FakeCamera(log);
   }
   watchCameras(wants: CameraWants): void {
@@ -80,7 +94,7 @@ class FakeRoom implements RoomPort {
   connect(_url: string, _token: string, publish: boolean, events: RoomEvents): Promise<void> {
     this.events = events;
     this.log.push(`room connect publish=${publish}`);
-    return Promise.resolve();
+    return this.connects(events);
   }
   setSending(on: boolean): Promise<void> {
     this.log.push(on ? 'unmute' : 'mute');
@@ -122,6 +136,10 @@ function rig(
     prompt?: (clock: FakeClock, c: () => VoiceController) => Promise<boolean>;
     livekitUrl?: string;
     held?: string[];
+    // How each room's connect goes, and conchd's answer to each request for a
+    // session, in order; after the last, they succeed.
+    connects?: Connect[];
+    sessions?: VoiceSessionResult[];
   } = {},
 ): Rig {
   const clock = new FakeClock();
@@ -146,7 +164,7 @@ function rig(
       log.push(`release ${channel} ${named}`);
       return Promise.resolve(null);
     },
-    voiceSession: () => (log.push('session'), Promise.resolve({ ok: true, value: session(options.canPublish ?? true, options.livekitUrl) } as const)),
+    voiceSession: () => (log.push('session'), Promise.resolve(options.sessions?.shift() ?? { ok: true, value: session(options.canPublish ?? true, options.livekitUrl) } as const)),
     reportTransmit: (_c, state) => {
       log.push(`report ${state}`);
       reports.push(state);
@@ -170,7 +188,7 @@ function rig(
     api,
     native,
     newRoom: () => {
-      const r = new FakeRoom(log);
+      const r = new FakeRoom(log, options.connects?.shift());
       rooms.push(r);
       return r;
     },
@@ -416,6 +434,128 @@ test('a connection lost in the foreground is retried through conchd with the gat
   assert.match(bg.c.state.why ?? '', /app was away/);
   assert.equal(bg.log.filter((l) => l === 'session').length, 1, 'no rejoin from the background');
 });
+
+// ---- a first connection that fails (#3748, M-R4)
+
+const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
+const sessions = (r: Rig) => r.log.filter((l) => l === 'session').length;
+
+const firstFailures: readonly { name: string; options: Parameters<typeof rig>[0] }[] = [
+  { name: 'the SDK reports the connection lost, then the error', options: { connects: [refused()] } },
+  { name: 'the SDK reports a shutdown, then the error', options: { connects: [refused('server_shutdown')] } },
+  { name: 'only the error', options: { connects: [() => Promise.reject(new Error('ConnectionError'))] } },
+  { name: 'conchd cannot be reached for the session', options: { sessions: [{ ok: false, failure: 'network' }] } },
+  { name: 'conchd finds voice unavailable', options: { sessions: [{ ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' }] } },
+];
+
+for (const f of firstFailures) {
+  test(`a first connection that fails ends with the sentence, out of voice, and can be joined again: ${f.name}`, async () => {
+    const r = rig(f.options);
+    const phases: string[] = [];
+    r.c.subscribe(() => phases.push(r.c.state.phase));
+    await r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, unreachable);
+    assert.ok(!phases.includes('reconnecting'), 'it never says Reconnecting');
+    assert.equal(r.log.filter((l) => l === 'room disconnect').length, r.rooms.length, 'the room is let go of, and the call audio with it');
+    assert.ok(r.log.includes('focus abandoned'));
+    assert.ok(r.log.includes('service stop'));
+    r.clock.advance(120_000);
+    await settle();
+    assert.equal(sessions(r), 1, 'nothing is tried again on its own');
+
+    await joined(r);
+    assert.equal(r.c.state.why, null);
+    assert.equal(sessions(r), 2);
+  });
+}
+
+const worked: readonly { name: string; cause: DisconnectCause }[] = [
+  { name: 'lost', cause: 'lost' },
+  { name: 'LiveKit shutting down', cause: 'server_shutdown' },
+  // The channel's room was replaced: conchd names another one.
+  { name: 'a move to another room', cause: 'room_deleted' },
+  { name: 'a removal conchd answers with a session', cause: 'participant_removed' },
+];
+
+for (const w of worked) {
+  test(`a connection that had worked is tried until it is back: ${w.name}`, async () => {
+    const unavailable: VoiceSessionResult = { ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' };
+    const connects: Connect[] = [];
+    const answers: VoiceSessionResult[] = [];
+    const r = rig({ connects, sessions: answers });
+    await joined(r);
+    connects.push(refused(), refused());
+    answers.push({ ok: true, value: session() }, unavailable);
+    r.rooms[0]?.events?.onDisconnected(w.cause);
+    for (const tried of [2, 3, 4]) {
+      await settle();
+      assert.equal(r.c.state.phase, 'reconnecting');
+      assert.equal(r.c.state.why, null);
+      for (let waited = 0; waited < 4000 && sessions(r) < tried; waited += 250) {
+        r.clock.advance(250);
+        await settle();
+      }
+      assert.equal(sessions(r), tried);
+    }
+    // (The wait doubles each time.)
+    r.clock.advance(10_000);
+    await settle();
+    assert.equal(r.c.state.phase, 'connected');
+    assert.ok(!r.log.includes('service stop'), 'voice was never left');
+  });
+}
+
+const goings: readonly { name: string; go: (r: Rig) => void }[] = [
+  { name: 'Leave', go: (r) => void r.c.leave() },
+  { name: 'signing out', go: (r) => void r.c.tearDown() },
+  { name: 'the app swiped away', go: (r) => { deliver(r.c, { type: 'service', state: 'task_removed', detail: '' }); } },
+];
+
+for (const g of goings) {
+  // The SDK ends an attempt it is told to give up with the same event and error.
+  for (const when of ['before the connection fails', 'in the same moment', 'after it, while voice is being left'] as const) {
+    test(`${g.name} ${when}: no sentence afterwards`, async () => {
+      let fail = (): void => undefined;
+      const r = rig({
+        connects: [(events) => new Promise((_resolve, reject) => {
+          fail = () => {
+            events.onDisconnected('lost');
+            reject(new Error('ConnectionError'));
+          };
+        })],
+      });
+      void r.c.join('general');
+      await settle();
+      assert.equal(r.c.state.phase, 'joining');
+      const said: string[] = [];
+      r.c.subscribe(() => {
+        if (r.c.state.phase === 'idle' && r.c.state.why !== null) said.push(r.c.state.why);
+      });
+      if (when === 'after it, while voice is being left') {
+        fail();
+        // Up to the focus being given back, which is where the leaving waits.
+        for (let i = 0; i < 20 && !r.log.includes('focus abandoned'); i++) await Promise.resolve();
+        assert.ok(r.log.includes('focus abandoned') && !r.log.includes('service stop'));
+        g.go(r);
+      } else {
+        g.go(r);
+        if (when === 'before the connection fails') await settle();
+        fail();
+      }
+      // (Leave waits at most this long for a last report.)
+      await settle();
+      r.clock.advance(5000);
+      await settle();
+      assert.equal(r.c.state.phase, 'idle');
+      assert.deepEqual(said, []);
+      assert.equal(r.c.state.why, null);
+      assert.ok(r.log.includes('service stop'));
+      assert.equal(sessions(r), 1);
+    });
+  }
+}
 
 test('opening the app never joins voice', () => {
   const r = rig();

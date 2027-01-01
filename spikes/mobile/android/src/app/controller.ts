@@ -154,6 +154,7 @@ export interface ControllerOptions {
 }
 
 export const pollEvery = 3000;
+const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
 const away = 'Voice ended while the app was away. Join again when you want to talk.';
 const focusDenied = 'Another app has the audio (a call, perhaps), so the microphone stays shut. Come back to this screen when it is done.';
 const goneLine = 'The microphone stopped. Check the app’s microphone permission, then leave and join again.';
@@ -490,9 +491,7 @@ export class VoiceController {
       if (mine !== this.attempt || room !== this.room) return;
       this.o.log(`connect failed: ${errorName(e)}`);
       this.dropRoom();
-      // A first connection that fails is not retried in a loop: voice is
-      // unavailable (M-R4). One that had worked is retried by the table.
-      this.act(this.everConnected ? { kind: 'retry' } : { kind: 'stop', why: 'Could not connect to voice. Voice may be unavailable on this server.' }, mine);
+      this.act({ kind: 'retry' }, mine);
       return;
     }
     if (mine !== this.attempt || room !== this.room) {
@@ -589,7 +588,10 @@ export class VoiceController {
     this.reportsExcused = false;
   }
 
-  // act carries out the disconnect table's answer.
+  // act carries out the disconnect table's answer. A first connection that fails
+  // is not retried in a loop: voice is unavailable (M-R4). One that had worked
+  // is retried. This is asked here, and not where connect's error is caught,
+  // because the SDK sends its Disconnected event before that error (#3748).
   private act(next: Next, mine: number): void {
     if (mine !== this.attempt) return;
     switch (next.kind) {
@@ -602,6 +604,10 @@ export class VoiceController {
         return;
       }
       case 'retry': {
+        if (!this.everConnected) {
+          void this.leave(unreachable, false);
+          return;
+        }
         this.dropRoom();
         void this.afterAway(mine, retryDelay(this.retries++, this.o.random));
         return;
@@ -661,6 +667,8 @@ export class VoiceController {
     await this.o.native.abandonFocus().catch(() => undefined);
     this.clearFocus();
     await this.o.native.stopService().catch(() => undefined);
+    // Left or signed out again meanwhile: that one says how it ended.
+    if (mine !== this.attempt) return;
     this.forgetMute();
     this.set({ ...initialFor(this.s), phase: 'idle', channel: this.s.channel, why, warning: null, participants: [], transmitting: false, gateOpen: false });
     // Presence follows the channel on screen again.
