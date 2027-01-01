@@ -11,6 +11,7 @@ import type { BlockV1 } from './schema/generated';
 import type { MessageV2 } from './schema/message';
 import { parsePersonFrame } from './state/personStream';
 import type { PersonEvent, PersonHub, PersonSubscriber } from './state/personHub';
+import { held, pressTwice } from './pressTwice.testing';
 
 vi.mock('./api', async (original) => ({ ...(await original<typeof import('./api')>()), listBlocks: vi.fn() }));
 
@@ -212,5 +213,15 @@ describe('when the list is read', () => {
     expect(subscribers.size).toBe(0);
     const guest = await signedIn(false);
     expect(guest.subscribers.size).toBe(0);
+  });
+});
+
+describe('while the block is sent (#3777)', () => {
+  it('keeps Yes, block focusable and sends one request for two presses', () => {
+    const blocks = blocksOf([], { block: vi.fn(() => held<boolean>()) });
+    render(<BlocksProvider value={blocks}><BlockToggle id={blockedId} name="marlow" viewer={blocker} /></BlocksProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Block…' }));
+    pressTwice(screen.getByRole('button', { name: 'Yes, block' }));
+    expect(blocks.block).toHaveBeenCalledTimes(1);
   });
 });

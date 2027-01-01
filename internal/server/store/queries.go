@@ -550,24 +550,23 @@ func (s *Store) InsertMessageV1(
 	// returned value to the same precision so a POST response exactly describes
 	// what a subsequent read returns.
 	now := time.Now().Truncate(time.Millisecond)
-	var id int64
-	var guest *schema.GuestAttributionV1
+	msg := Message{ChannelID: channelID, AuthorID: authorID, Body: body, Payload: payload, CreatedAt: now}
 	// BEGIN IMMEDIATE, like the scoped insert: the message insert fires the
 	// full-text index trigger (migration 15), and with a deferred transaction
 	// concurrent posts failed with SQLITE_BUSY that the busy timeout does not
 	// retry. Taking the write lock first makes them queue instead.
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, nil, func(tx execer) error {
 		var err error
-		if id, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now, origin...); err != nil {
+		if msg.ID, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now, origin...); err != nil {
 			return err
 		}
-		guest, err = guestAuthorTx(ctx, tx, id)
+		msg.GuestAuthor, err = guestAuthorTx(ctx, tx, msg.ID)
 		return err
 	})
 	if err != nil {
 		return Message{}, err
 	}
-	return Message{ID: id, ChannelID: channelID, AuthorID: authorID, Body: body, Payload: payload, CreatedAt: now, GuestAuthor: guest}, nil
+	return msg, nil
 }
 
 // insertChannelWideTx stores a channel-wide message (a reply to a channel-wide

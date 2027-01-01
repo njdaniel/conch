@@ -1,7 +1,8 @@
 import type { Page } from '@playwright/test';
-import { post } from './api';
-import { conversation, credentialField, expect, signIn, test } from './fixtures';
+import { makeMemberLink, post } from './api';
+import { accountPassword, conversation, credentialField, expect, openChannel, signIn, test } from './fixtures';
 import { createCredentialResponseV1 } from '../src/schema/credential';
+import { openDMResponseV1, postDMMessageResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import { call, ok, principalId } from './world';
 
 async function instrument(page: Page, permission: NotificationPermission = 'denied'): Promise<void> {
@@ -190,4 +191,47 @@ test('optional sound controls default off and survive reload', async ({ meet, wo
   await expect(page.getByLabel('Call leave sound', { exact: true })).not.toBeChecked();
   await expect(page.getByLabel('Share start sound', { exact: true })).not.toBeChecked();
   await expect(page.getByLabel('Sound volume', { exact: true })).toHaveValue('25');
+});
+
+// Issue #3812: reading a direct message clears its alerts, on the page that
+// read it and on the person's other one; a channel's alert stays.
+test('reading a direct message, here or on another device, clears its alerts (#3812)', async ({ meet, secrets, world }) => {
+  const tag = String(Date.now() % 100_000);
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: ['general', 'nets-demo'] });
+  const redeem = (name: string) => ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name, password: accountPassword });
+  const [from, to] = [await redeem(`dm-from-${tag}`), await redeem(`dm-to-${tag}`)];
+  secrets.push(from.token, to.token);
+  const { conversation: dm } = await ok(world, from.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: to.principal.id });
+  let sent = 0;
+  const send = async (body: string) => {
+    sent += 1;
+    await ok(world, from.token, 'POST', `/v1/dms/${String(dm.id)}/messages`, postDMMessageResponseV1, { body, client_nonce: `alert-read-${tag}-${String(sent)}` });
+  };
+  const row = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: new RegExp(`^${from.principal.name}`) });
+
+  const laptop = await meet();
+  const phone = await meet();
+  // Both pages show #general, so that nothing reads #nets-demo.
+  for (const { page } of [laptop, phone]) {
+    await signIn(page, world, to.token, to.principal.name);
+    await openChannel(page, 'general');
+    await expect(conversation(page).getByRole('heading', { name: 'general' })).toBeVisible();
+  }
+  await policy(laptop.page, 'all');
+
+  // Read on the other device. The channel's alert stays.
+  await post(world, world.tokens.operator, 'nets-demo', `channel ${tag}`);
+  await send('one');
+  await send('two');
+  await expect(centerButton(laptop.page)).toHaveText('Notifications (3)');
+  await row(phone.page).click();
+  await expect(centerButton(laptop.page)).toHaveText('Notifications (1)');
+
+  // Read on this page. The other device leaves the conversation first, so
+  // that it does not read the new message itself.
+  await phone.page.close();
+  await send('three');
+  await expect(centerButton(laptop.page)).toHaveText('Notifications (2)');
+  await row(laptop.page).click();
+  await expect(centerButton(laptop.page)).toHaveText('Notifications (1)');
 });

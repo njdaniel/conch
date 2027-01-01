@@ -57,7 +57,8 @@ import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
 import type { ChannelRef } from '../channelTarget';
 import { useSidebarRoom, type SidebarRoom } from '../ChannelList';
-import { Avatar, Glyph, type IconName } from '../Icons';
+import { Glyph, type IconName } from '../Icons';
+import { Face } from '../pictures';
 import { AgentVoiceMark } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, RosterInList, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
@@ -902,7 +903,7 @@ export function VoicePanel({
   ) : null;
 
   return (
-    <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced ? ' sending' : ''}${strip ? ' strip' : ''}`}>
+    <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced && !state.lineDown ? ' sending' : ''}${strip ? ' strip' : ''}`}>
       {/* Who is in voice on top, and below it where you are and the controls
           (issue #587); where the channel list is beside the section, who is
           in voice is its rows under the channel, and here only how many
@@ -1141,6 +1142,7 @@ export function VoicePanel({
               <VoiceDiagnostics
                 key={joined}
                 client={client}
+                shown={shown}
                 participants={others}
                 sharing={state.share.kind === 'sharing'}
                 watched={theirStreams
@@ -1234,9 +1236,11 @@ function StripState({
 
 // talkSending is whether Hold to talk is sending: audio leaves the page from a
 // held press, with a microphone that is not muted. Only then does the button
-// say "Talking" and fill, and the strip's state button say "Sending".
+// say "Talking" and fill, and the strip's state button say "Sending". Not
+// while the connection is known to be interrupted (issue #3825): a press works
+// then as ever, but nobody may hear it.
 function talkSending(state: VoiceState, silenced: boolean): boolean {
-  return state.mode === 'ptt' && state.transmitting && !silenced && !state.listenOnly && !state.viewer && !state.watchOnly;
+  return state.mode === 'ptt' && state.transmitting && !state.lineDown && !silenced && !state.listenOnly && !state.viewer && !state.watchOnly;
 }
 
 // talkKeyNote is the talk key and when it works: the notes' line, and the
@@ -1617,7 +1621,7 @@ export function Roster({ channel, channelId = null, mayModerate: standing, reser
   const ownName = nameOf(people, viewer, viewer, false, viewerName);
   const placeholder = (
     <li key="held" className="me reserved" aria-hidden="true" inert>
-      <span className="face"><Avatar id={viewer} name={ownName} /></span>
+      <span className="face"><Face id={viewer} name={ownName} /></span>
       {/* The real chip's name carries the empty flag slot (#3124): held too, so the row is as tall now as then. */}
       <span className="named"><span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span><Flag text={undefined} own /></span>
       <AgentVoiceMark kind={people.get(viewer)?.kind} />
@@ -1653,7 +1657,7 @@ export function Roster({ channel, channelId = null, mayModerate: standing, reser
           const flag = moderatedHere ? 'moderated' : own ? silence ?? (mark === undefined ? undefined : 'speaking') : silence ?? (mark === 'speaking' ? mark : undefined);
           const face = (
             <span className="face">
-              <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
+              <Face id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
               {/* One activity badge per chip (#2198, UI-talk-4). A remote
                   microphone the poller still sees sending keeps its dot in
                   the wide roster. A narrow roster shows mute or deafen in

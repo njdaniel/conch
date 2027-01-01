@@ -335,7 +335,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 // holds manage_members, which shows every session's runtime and host
 // (sessionDoc).
 func (s *Server) channelRoster(ctx context.Context, r *http.Request, channel store.Channel, viewer store.Principal, seesHosts bool) (schema.SessionRosterV1, error) {
-	sessions, err := s.store.ListChannelSessions(ctx, channel.ID, s.now(), sessionRosterWindow)
+	sessions, err := s.store.JoinedListChannelSessions(ctx, channel.ID, s.now(), sessionRosterWindow)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "sessions: list failed", "channel", channel.ID, "error", err)

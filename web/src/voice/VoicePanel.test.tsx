@@ -129,9 +129,24 @@ it('reads browser call quality from Voice options only while diagnostics is open
   fireEvent.click(button);
   expect(await screen.findByText(/Ada · Packet loss — · Jitter 17 ms/)).toBeTruthy();
   expect(screen.queryByText(/private-track-id/)).toBeNull();
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  // The options closed around the open diagnostics: they stay, hidden, and
+  // nothing is read (issue #3776).
+  vi.useFakeTimers();
+  try {
+    const options = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
   fireEvent.click(button);
   expect(screen.queryByRole('region', { name: 'Call quality' })).toBeNull();
-  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
   redraw(initialVoice);
   expect(screen.queryByRole('button', { name: 'Voice diagnostics' })).toBeNull();
 });
@@ -382,6 +397,16 @@ describe('the push-to-talk control (#2691)', () => {
     expect(within(talk).getByText('Hold to talk').hasAttribute('hidden')).toBe(true);
     expect(talk.classList.contains('transmitting')).toBe(true);
     expect(voice.querySelector('.voice-tx')?.textContent).toBe('Sending');
+    expect(voice.classList.contains('sending')).toBe(true);
+
+    // The connection known to be interrupted (issue #3825): held as before,
+    // and not said to be heard.
+    redraw({ ...idle, talking: true, transmitting: true, lineDown: true });
+    expect(talk.getAttribute('aria-pressed')).toBe('true');
+    expect(talk.classList.contains('transmitting')).toBe(false);
+    expect(within(talk).getByText('Talking').hasAttribute('hidden')).toBe(true);
+    expect(voice.classList.contains('sending')).toBe(false);
+    expect(voice.querySelector('.voice-tx')?.textContent).toBe('Push to talk: connection interrupted');
 
     redraw(idle);
     expect(talk.getAttribute('aria-pressed')).toBe('false');

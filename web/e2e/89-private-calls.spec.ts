@@ -7,14 +7,14 @@
 //
 // The desktop path (the Rust helper) is desktop/tests/e2e/private-call-live.test.ts.
 // The two tests that wait out a server timer (the 40 s ring, the 20 s grace)
-// are @heavy. Not here: LiveKit downtime (a follow-up),
+// are @heavy. Not here: LiveKit restarted (a follow-up),
 // camera and screen share in a call (#2053, #2054).
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
 import { makeMemberLink } from './api';
-import { accountPassword, closeAll, expect, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, closeAll, expect, openChannel, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
 import { answered, mustAnswer } from './livekit-admin';
-import { expectClean } from './people';
+import { expectClean, joinVoice, leaveVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 import {
   credentialV1, listPrivateCallsResponseV1, openDMResponseV1, redeemInviteResponseV1,
@@ -124,14 +124,18 @@ test.describe('private calls over real LiveKit', () => {
 
   // Records what capture the page asks for, before its own scripts run.
   const recordCapture = () => {
-    const w = window as unknown as { __capture?: string[] };
+    const w = window as unknown as { __capture?: string[]; __microphones?: MediaStreamTrack[] };
     w.__capture = [];
+    const microphones: MediaStreamTrack[] = w.__microphones = [];
     const devices = navigator.mediaDevices as MediaDevices | undefined;
     if (devices === undefined) return;
     const gum = devices.getUserMedia.bind(devices);
     devices.getUserMedia = (constraints) => {
       w.__capture?.push(`getUserMedia ${JSON.stringify(constraints)}`);
-      return gum(constraints);
+      return gum(constraints).then((stream) => {
+        microphones.push(...stream.getAudioTracks());
+        return stream;
+      });
     };
     const gdm = (devices as { getDisplayMedia?: MediaDevices['getDisplayMedia'] }).getDisplayMedia?.bind(devices);
     if (gdm !== undefined) {
@@ -143,6 +147,66 @@ test.describe('private calls over real LiveKit', () => {
   };
   const captured = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as { __capture?: string[] }).__capture ?? []);
 
+  // loseMicrophone ends the page's latest capture as a browser does when its
+  // device goes: the track is over, and says so.
+  const loseMicrophone = (page: Page): Promise<void> => page.evaluate(() => {
+    const track = (window as unknown as { __microphones?: MediaStreamTrack[] }).__microphones?.at(-1);
+    if (track === undefined) throw new Error('nothing was captured');
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+  });
+
+  // Keeps every element given a stream to play, before the page's own scripts
+  // run: a call's are never put in the document.
+  const recordSounds = () => {
+    const sounds = new Set<HTMLMediaElement>();
+    (window as unknown as { __sounds?: typeof sounds }).__sounds = sounds;
+    const own = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
+    if (own === undefined) throw new Error('no srcObject to follow');
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+      ...own,
+      set(this: HTMLMediaElement, stream: MediaProvider | null) {
+        sounds.add(this);
+        own.set?.call(this, stream);
+      },
+    });
+  };
+  // A voice heard is well over this: the steady test tone starts at about 0.5,
+  // and the browser's noise suppression turns it down to under 0.1 in time.
+  const audible = 0.01;
+  // loudness is the peak of what the page plays aloud over half a second: of
+  // each element playing a live stream unmuted, the sound in the stream times
+  // the element's volume, which acts after the network (0 to 1).
+  const loudness = (page: Page): Promise<number> => page.evaluate(async () => {
+    const w = window as unknown as { __sounds?: Set<HTMLMediaElement>; __meter?: AudioContext };
+    const context = w.__meter ??= new AudioContext();
+    await context.resume();
+    const playing = [...(w.__sounds ?? [])].flatMap((el) => {
+      if (!(el.srcObject instanceof MediaStream) || el.srcObject.getAudioTracks().length === 0 || el.paused || el.muted) return [];
+      const analyser = context.createAnalyser();
+      const source = context.createMediaStreamSource(el.srcObject);
+      source.connect(analyser);
+      return [{ el, analyser, source }];
+    });
+    const samples = new Float32Array(2048);
+    let peak = 0;
+    for (const until = performance.now() + 500; performance.now() < until;) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      for (const { el, analyser } of playing) {
+        analyser.getFloatTimeDomainData(samples);
+        for (const sample of samples) peak = Math.max(peak, Math.abs(sample) * el.volume);
+      }
+    }
+    for (const { source } of playing) source.disconnect();
+    return peak;
+  });
+
+  // playedOn is the output of each element playing a voice, as the element says.
+  const playedOn = (page: Page): Promise<string[]> => page.evaluate(() => {
+    const sounds = (window as unknown as { __sounds?: Set<HTMLMediaElement> }).__sounds ?? [];
+    return [...sounds].filter((el) => el.srcObject instanceof MediaStream && !el.paused && !el.muted).map((el) => el.sinkId);
+  });
+
   // device is one signed-in browser of human: a context of its own, a password
   // sign-in (so a credential of its own), Cloud unreachable.
   async function device(browser: Browser, human: Human): Promise<Device> {
@@ -151,6 +215,7 @@ test.describe('private calls over real LiveKit', () => {
       await isolate(context);
       const page = await context.newPage();
       await page.addInitScript(recordCapture);
+      await page.addInitScript(recordSounds);
       const watch = await watchPage(page, vw);
       const grants: string[] = [];
       const sessions: string[] = [];
@@ -577,6 +642,137 @@ test.describe('private calls over real LiveKit', () => {
     }
   });
 
+  // The voice of a call can play on the element a channel's voice left behind
+  // (issue #3821), which keeps the volume set there.
+  test('somebody turned down to 0 in a channel is heard in full in a call (#3821), on the speakers chosen (#3824)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const [alice, bob] = await people('vol', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice);
+    const b = await device(browser, bob);
+    try {
+      const inChannel = (d: Device): Someone => ({ page: d.page, context: d.context, watch: d.watch, member: d.human, channel: vw.channel, close: d.close });
+      await Promise.all([a, b].map(async (d) => {
+        await openChannel(d.page, vw.channel);
+        await joinVoice(inChannel(d), 'Join voice');
+      }));
+      await expect.poll(() => loudness(a.page), { message: 'the channel is heard before', timeout: 15_000 }).toBeGreaterThan(audible);
+      const voice = a.page.getByRole('region', { name: 'Voice', exact: true });
+      await voice.getByRole('button', { name: 'Voice options' }).click();
+      const volume = voice.getByRole('slider', { name: `Volume of ${bob.name}` });
+      await volume.fill('0');
+      const speakers = voice.getByRole('combobox', { name: 'Speakers' });
+      await speakers.selectOption({ label: 'Fake Audio Output 1' });
+      const chosen = await a.page.evaluate(async () =>
+        (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audiooutput' && d.label === 'Fake Audio Output 1')?.deviceId);
+      expect(chosen, 'the browser has the speakers').toBeTruthy();
+      await expect.poll(() => loudness(a.page), { message: 'turned down in the channel' }).toBe(0);
+      await Promise.all([a, b].map((d) => leaveVoice(inChannel(d))));
+      await quiet();
+
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      await expect.poll(() => loudness(a.page), { message: 'the call is heard in full', timeout: 10_000 }).toBeGreaterThan(audible);
+      expect(await playedOn(a.page), 'on the speakers chosen').toEqual([chosen]);
+      expect(await playedOn(b.page), 'on the default with none chosen').toEqual(['']);
+      await button(a.page, 'Hang up').click();
+
+      // The channel's volume is as it was left.
+      await Promise.all([a, b].map(async (d) => {
+        await openChannel(d.page, vw.channel);
+        await joinVoice(inChannel(d), 'Join voice');
+      }));
+      await expect.poll(() => loudness(b.page), { message: 'both are in the channel again', timeout: 15_000 }).toBeGreaterThan(audible);
+      expect(await loudness(a.page)).toBe(0);
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  // Issue #3822: the page says so, captures nothing by itself, and the call
+  // goes on with a microphone the person asks for, keeping their mute.
+  test('a microphone that goes away in a call is said, and comes back only when asked for (#3822)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const [alice, bob] = await people('mic', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice);
+    const b = await device(browser, bob);
+    try {
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      const heard = (loud: boolean, message: string) => {
+        const level = expect.poll(() => loudness(b.page), { message, timeout: 10_000 });
+        return loud ? level.toBeGreaterThan(audible) : level.toBeLessThan(0.001);
+      };
+      await heard(true, 'heard before');
+      const lost = ctl(a.page).getByText("Your microphone was disconnected. The other person can't hear you.");
+      await expect(lost).toHaveCount(0);
+      await loseMicrophone(a.page);
+      await expect(lost).toBeVisible({ timeout: 2_000 });
+      await heard(false, 'nothing is heard without one');
+      expect(await captured(a.page), 'none is captured by itself').toHaveLength(1);
+      await button(a.page, 'Use a microphone').press('Enter');
+      await expect(lost).toHaveCount(0);
+      await expect(button(a.page, 'Mute'), 'the keyboard focus is kept').toBeFocused();
+      await heard(true, 'heard on the new one');
+
+      // Muted when it goes: still muted on the next one.
+      await button(a.page, 'Mute').click();
+      await heard(false, 'muted');
+      await loseMicrophone(a.page);
+      await button(a.page, 'Use a microphone').click();
+      await expect(lost).toHaveCount(0);
+      expect(await captured(a.page)).toHaveLength(3);
+      expect(await loudness(b.page), 'the new one is muted').toBeLessThan(0.001);
+      await button(a.page, 'Unmute').click();
+      await heard(true, 'heard after Unmute');
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  // Issue #3823. LiveKit frozen is a dead line for both pages, each its own; a
+  // page that goes without hanging up is the other person's.
+  test('an interrupted line is said on the side it is on, and no longer once it is back (#3823)', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const own = 'Your connection was interrupted. Reconnecting…';
+    const peer = "The other person's connection was interrupted. Waiting for them to come back…";
+    const [alice, bob] = await people('line', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice);
+    const b = await device(browser, bob);
+    let frozen = false;
+    try {
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      await expect.poll(() => loudness(a.page), { message: 'heard before' }).toBeGreaterThan(audible);
+      vw.pauseLiveKit();
+      frozen = true;
+      const t0 = Date.now();
+      await Promise.all([a, b].map((d) => expect(ctl(d.page)).toContainText(own, { timeout: 12_000 })));
+      record('dead line to both pages saying so', Date.now() - t0);
+      vw.unpauseLiveKit();
+      frozen = false;
+      await Promise.all([a, b].map((d) => expect(ctl(d.page)).not.toContainText(own, { timeout: 30_000 })));
+      for (const d of [a, b]) {
+        await expect(joined(d.page)).toBeVisible();
+        await expect.poll(() => loudness(d.page), { message: `${d.human.name} hears again`, timeout: 15_000 }).toBeGreaterThan(audible);
+        await expect(ctl(d.page)).not.toContainText('interrupted');
+      }
+
+      const t1 = Date.now();
+      await b.page.close();
+      await expect(ctl(a.page)).toContainText(peer, { timeout: 12_000 });
+      record('peer gone to the page saying so', Date.now() - t1);
+      await button(a.page, 'Hang up').click();
+      await expect(ctl(a.page)).toContainText('Call ended');
+      await expect(ctl(a.page)).not.toContainText('interrupted');
+    } finally {
+      if (frozen) vw.unpauseLiveKit();
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
   test('one endpoint disappearing ends the call for the peer and removes the room', { tag: '@heavy' }, async ({ browser }) => {
     test.setTimeout(150_000);
     const [alice, bob] = await people('gone', 2);
@@ -593,6 +789,7 @@ test.describe('private calls over real LiveKit', () => {
       record('callee page closed to the callee left LiveKit', await within(t0, 'the callee is out of the room', graceWithin, async () =>
         !((await answered(vw.participants())) ?? [`p${String(bob.id)}`]).includes(`p${String(bob.id)}`)));
       record('callee page closed to the caller UI ended', await within(t0, 'the caller sees the call end', graceWithin, async () => (await joined(a.page).count()) === 0 && (await button(a.page, 'Hang up').count()) === 0));
+      await expect(ctl(a.page)).toContainText('Call ended: the connection was lost');
       record('callee page closed to the room removed', await within(t0, 'the room is gone', graceWithin, async () => (await rooms()) === 0));
       expect((await history(alice.token, await conversationOf(alice.token, bob)))[0]).toMatchObject({ state: 'ended' });
       expect(await currentCall(alice.token)).toBeUndefined();

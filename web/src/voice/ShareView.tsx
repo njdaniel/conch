@@ -20,7 +20,7 @@ import { LiveBadge, LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import { usePreviewShown } from './previews';
 import { playSelfPreview } from './selfPreview';
-import type { ShareSurface, VoiceClient, VoiceState } from './connection';
+import { pictureDue, type ShareSurface, type VoiceClient, type VoiceState } from './connection';
 import { askedText, nextShortfall, noShortfall, shareReadout, type ShortfallState } from './sdk';
 import type { SettledQuality, ShareDirection, ShareSample } from './share';
 
@@ -398,7 +398,7 @@ export function ShareView({
       </header>
       <div ref={box} className="share-frame">
         <video ref={video} aria-label={`${name}'s screen`} playsInline autoPlay muted />
-        {tracks.video ? null : <p className="hint">{reconnecting ? 'Waiting for the stream to come back' : 'Waiting for the picture'}</p>}
+        {tracks.video ? null : <p className="hint">{reconnecting || !pictureDue(state) ? 'Waiting for the stream to come back' : 'Waiting for the picture'}</p>}
         {onFocus === undefined ? null : <button type="button" className="call-enlarge" aria-label={`Focus ${name}'s screen`} onClick={onFocus} />}
         {/* Picture-in-picture (#1839): on the picture's corner, not in the
             row below, which is full on a phone (the log keeps its floor,

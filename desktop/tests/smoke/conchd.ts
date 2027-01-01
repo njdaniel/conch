@@ -70,13 +70,15 @@ export async function startConchd(options: {
   // depends on an operator's sign-in rules names them, so a change of the
   // server's default does not change what it tests.
   readonly operatorTotp?: 'required' | 'optional';
+  // A self-hosted translation provider for the server (issue #2863).
+  readonly translateUrl?: string;
   readonly livekit?: { readonly url: string; readonly apiUrl: string; readonly key: string; readonly secret: string };
 } = {}): Promise<Disposable> {
   if (options.web === true && !existsSync(join(WEB_DIST, 'index.html'))) {
     throw new Error(`${WEB_DIST} has no browser build; run make web-build first`);
   }
   const dir = mkdtempSync(join(tmpdir(), 'conch-desktop-conchd-'));
-  const binary = join(dir, 'conchd');
+  const binary = join(dir, process.platform === 'win32' ? 'conchd.exe' : 'conchd');
   execFileSync('go', ['build', '-ldflags', `-X main.version=${options.version ?? listedVersion()}`, '-o', binary, './cmd/conchd'], { cwd: repo, stdio: 'inherit' });
   const data = join(dir, 'data');
   // As in web/e2e/23-operator-auth.spec.ts, only the disposable server gets
@@ -100,7 +102,7 @@ export async function startConchd(options: {
   // and a prefix ends in '-', so a server never matches a room under
   // another's prefix (store.IsVoiceRoomName).
   const roomPrefix = `e2e${randomBytes(4).toString('hex')}-`;
-  const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits', ...(livekit === undefined ? [] : ['--livekit-url', livekit.url, '--livekit-api-url', livekit.apiUrl, '--livekit-room-prefix', roomPrefix])], {
+  const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits', ...(options.translateUrl === undefined ? [] : ['--translate-url', options.translateUrl, '--translate-locality', 'self_hosted', '--translate-provider-retention', 'The test provider keeps nothing.']), ...(livekit === undefined ? [] : ['--livekit-url', livekit.url, '--livekit-api-url', livekit.apiUrl, '--livekit-room-prefix', roomPrefix])], {
     stdio: 'ignore',
     env: { ...env, ...(livekit === undefined ? {} : { CONCHD_LIVEKIT_API_KEY: livekit.key, CONCHD_LIVEKIT_API_SECRET: livekit.secret }) },
   });
@@ -163,7 +165,7 @@ export async function startConchd(options: {
       child.kill('SIGTERM');
       await new Promise((r) => setTimeout(r, 300));
       child.kill('SIGKILL');
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     },
   };
 }

@@ -914,6 +914,7 @@ func hostileReport(ts schema.Timestamp) schema.ProblemReportV1 {
 // the final error line included, may carry a byte or character a terminal
 // would act on (issue #234).
 func TestPlainCommandsNeverPrintRawServerText(t *testing.T) {
+	stopTailAtFirstRetry(t)
 	cases := walkCases(t)
 
 	// A command added to the usage text without a case here is noticed.

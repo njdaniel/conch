@@ -426,15 +426,26 @@ button,
   cursor: pointer;
 }
 
-button:hover:not(:disabled),
+button:hover:not(:disabled, [data-busy]),
 .avatar-picker > input:not(:disabled) + .avatar-picker-label:hover {
   background: var(--hover);
 }
 
 button:disabled,
+button[data-busy],
+input[data-busy],
 .avatar-picker > input:disabled + .avatar-picker-label {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* A busy button (busyButton.ts) is not `disabled`, so that it keeps the focus;
+   it looks the same, and in forced colours takes the system's grey text too. */
+@media (forced-colors: active) {
+  button[data-busy] {
+    color: GrayText;
+    border-color: GrayText;
+  }
 }
 
 button.primary {
@@ -446,13 +457,14 @@ button.primary {
 
 /* A disabled primary button drops its fill, as every other disabled button
    has none to keep: the opacity alone left a green button that looked live. */
-button.primary:disabled {
+button.primary:disabled,
+button.primary[data-busy] {
   background: var(--raised);
   border-color: var(--border-strong);
   color: var(--text);
 }
 
-button.primary:hover:not(:disabled) {
+button.primary:hover:not(:disabled, [data-busy]) {
   background: var(--accent-hover);
 }
 
@@ -487,7 +499,7 @@ button.quiet,
 .edit-groups > button,
 .ag-person > .dm-message-action > button,
 .ag-person .message-menu > .more-actions,
-.account-notice button):is(:hover, :focus-visible):not(:disabled) {
+.account-notice button):is(:hover, :focus-visible):not(:disabled, [data-busy]) {
   background: var(--hover);
 }
 
@@ -604,6 +616,10 @@ label {
   height: 100%;
   object-fit: cover;
   border-radius: inherit;
+  /* A hairline inside the edge, so a dark picture on a dark ground, or a
+     white one on a white ground, keeps its circle (#3763). */
+  outline: 1px solid rgb(128 128 128 / 0.55);
+  outline-offset: -1px;
 }
 
 /* Keep the diamond inside the avatar and leave room below it for wide
@@ -3471,16 +3487,11 @@ label {
   outline: none;
 }
 
-/* Read-only while the connection is made again (issue #592): dimmed, and the
-   line under the box says why. */
+/* Sending waits while the connection is made again (issue #592): the border is
+   dimmed, and the line under the box says why. Writing goes on (issue #3811),
+   so the text looks as it always does. */
 .composer-box.paused {
   border-color: var(--border);
-  cursor: not-allowed;
-}
-
-.composer-box.paused textarea {
-  color: var(--muted);
-  cursor: not-allowed;
 }
 
 .composer-box:has(textarea:focus-visible) {
@@ -7244,6 +7255,21 @@ button.link {
     padding: var(--s2) var(--s3);
   }
 
+  /* A long name takes two lines and ends in an ellipsis, so that the messages
+     and the composer keep their room (issue #3852). The heading still holds
+     all of it for a screen reader, and Search says it in full. */
+  .conv-head h2 {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .search-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .composer {
     padding: var(--s1) var(--s3);
   }
@@ -9010,6 +9036,13 @@ button.link {
    document, as the rule below says, and the navigation stays at the bottom
    edge of what is shown. */
 @media (max-width: 699px) and (max-height: 560px) {
+  /* The page scrolls here, and the view tabs stay at its end: what is scrolled
+     into view, such as the composer over a keyboard, stops above them (#3852).
+     The height is the tabs' (--phone-nav-button-height and its border). */
+  html:has(.lobby.phone) {
+    scroll-padding-bottom: calc(3.25rem + 1px + env(safe-area-inset-bottom));
+  }
+
   .lobby.phone {
     height: auto;
     min-height: calc(100vh - var(--notice-h, 0px));
@@ -11622,6 +11655,16 @@ button.reaction-chip[aria-disabled="true"] {
 .dm-archived { margin: 0 var(--s3) var(--s1); }
 /* Keep the shared message line's absolutely positioned .vh text in this scroller. */
 .dm-log { position: relative; flex: 1; overflow-y: auto; padding-inline: var(--s3); }
+/* As a channel's .log (issue #3781): the messages never make the column taller,
+   the log scrolls instead. The wide page grows with what its columns need
+   (#1815), so without this a long conversation made the page as tall as itself
+   and took the composer out of the window. The least height is a channel's, or
+   less at large text, so that the composer still fits. The phone's page has a
+   height of its own. */
+.lobby:not(.phone) .dm-log { contain: size; min-height: min(6rem, 16vh); overscroll-behavior-y: contain; }
+@media (max-height: 560px) {
+  .lobby:not(.phone) .dm-log { min-height: 12rem; }
+}
 .dm-log ol { list-style: none; margin: 0; padding: 0; }
 .dm-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.15rem 0; }
 .dm-message .msg-head { flex-wrap: nowrap; }
@@ -11631,6 +11674,24 @@ button.reaction-chip[aria-disabled="true"] {
 .dm-search, .dm-file { overflow-wrap: anywhere; }
 .dm-search { padding-inline: var(--s3); }
 .dm-search input { max-width: 100%; }
+/* In a wide window the results scroll as the messages under them do (issue
+   #3788). The search counts towards the page's height with a few lines at
+   most, takes about two thirds of what the messages have, and is never
+   taller than what is in it: one result leaves the rest to the messages. The
+   form and More results stay beside the list, as in a channel's search; where
+   even they don't fit, at large text or in a short window, all of it scrolls.
+   The line parts the two lists. */
+.lobby:not(.phone) .dm-search:has(> ul) {
+  display: flex;
+  flex-direction: column;
+  flex: 2 1 min(10rem, 20vh);
+  max-height: max-content;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+}
+.lobby:not(.phone) .dm-search > :not(ul) { flex: none; }
+.lobby:not(.phone) .dm-search > button { align-self: flex-start; margin-block-end: var(--s2); }
+.lobby:not(.phone) .dm-search > ul { min-height: 3rem; overflow-y: auto; }
 .dm-composer .composer-box { align-items: center; }
 .dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
@@ -11770,10 +11831,73 @@ button.reaction-chip[aria-disabled="true"] {
   color: var(--text);
 }
 
+/* A translated message's line has two controls (issue #2863): the sign for
+   About translation, after the words, and Show original. It stays one row
+   until large text leaves its words less than 7rem. */
+.translation-line.translated {
+  flex-wrap: wrap;
+}
+
+.translation-line.translated .translation-what {
+  flex: 1 1 7rem;
+  max-width: max-content;
+}
+
+/* Nothing runs out of a narrow column at large text. */
+.translation-line.translated button,
+.translation-line.refused button {
+  flex: 0 1 auto;
+  text-align: start;
+  white-space: normal;
+}
+
+.translation-line .translation-about {
+  position: relative;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  margin: -0.25rem 0.25rem -0.25rem 0;
+  color: var(--muted);
+}
+
+.translation-line .translation-about svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* A sentence that is read whole, with its link after it. */
+.translation-line.refused {
+  display: block;
+}
+
 @media (max-width: 699px) {
   .translation-line button {
     min-width: 2.75rem;
     min-height: 2.75rem;
+  }
+
+  /* The row is as tall as its 44 px button, which is room for two short
+     lines: the language is not cut off. */
+  .translation-line.translated .translation-what {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.3;
+    white-space: normal;
+  }
+
+  /* 44 px to press, over the end of the words, which take no press. */
+  .translation-line .translation-about {
+    min-height: 2.75rem;
+    margin: 0;
+  }
+
+  .translation-line .translation-about::after {
+    /* From the button's own edge: its border is 1px. */
+    position: absolute;
+    inset-block: -1px;
+    inset-inline-end: calc(-0.25rem - 1px);
+    width: 2.75rem;
+    content: "";
   }
 }
 
@@ -11888,7 +12012,12 @@ button.reaction-chip[aria-disabled="true"] {
   }
 }
 
-/* Settings → Language and translation. */
+/* Settings → Language and translation. Opened from a message, its heading
+   stops below the drawer's own. */
+.translation-settings h3 {
+  scroll-margin-top: 5.25rem;
+}
+
 .translation-settings form {
   display: grid;
   gap: var(--s2);
@@ -12049,8 +12178,10 @@ button.reaction-chip[aria-disabled="true"] {
 }
 
 @media (max-width: 699px) {
-  /* On the root, so that the queries can style the lobby itself as well. */
-  :root {
+  /* Above the lobby, so that the queries can style it as well. Not on the
+     root: Firefox takes a registered length's rem there from the browser's own
+     text size, not the root's, and then none of these rules applied (#3852). */
+  body {
     --large-text: clamp(0px, (20rem - 100vw) * 1000, 1px);
     --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
   }
@@ -12394,6 +12525,7 @@ button.reaction-chip[aria-disabled="true"] {
     }
 
     .lobby.phone .conv-head h2 {
+      display: block;
       font-size: 1rem;
     }
 

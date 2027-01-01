@@ -524,7 +524,9 @@ Then create the first channel. Then check voice from a second device on a differ
 `conch-backup.sh <instance>` makes one dated archive, `/var/backups/conch/<instance>/conch-<instance>-<UTC time>.tar.gz`, holding:
 
 - `conch.db`, copied with SQLite's online backup (`sqlite3 .backup`), which is safe while `conchd` runs in WAL mode, and checked with `PRAGMA integrity_check` before it is archived;
-- `files/`, the uploaded files (they are not in the database). They are taken after the database so every file a message names is in the archive.
+- `files/`, the uploaded files (they are not in the database). They are taken after the database so every file a message names can be checked against the archive.
+
+The snapshot compares tar's list of archived names with the file rows in the copied database. If a file and its row were deleted after that copy, the backup tries again with a fresh database snapshot, at most three tries. If a file is still missing, the archive is kept and a warning says how many files are missing; the restore drill still refuses that incomplete archive, and the backup's usual exit status does not change.
 
 A `.sha256` file sits beside it. `conch-backup@<instance>.timer` runs it nightly at about 03:15. The unit starts as root only to split the work: the snapshot runs as `conch-<instance>`, the only user that can read the data, and the archive, retention and off-site copy run as `conch-backup`, the only user that holds the off-site credentials (see [Users](#users-and-who-can-read-what)).
 
@@ -724,7 +726,7 @@ latest=$(as conch-backup sh -c 'ls -1t /var/backups/conch/alpha/conch-alpha-*.ta
 drill /var/backups/conch/alpha "${latest##*/}"
 ```
 
-It checks the archive's SHA-256, unpacks it, runs `PRAGMA integrity_check`, checks that every uploaded file the database names is present with its stored SHA-256, runs `conchd restore` on the copy (as a real restore does, step 10: nothing in the backup signs anyone in afterwards, so the drill's `conchd` serves none of the backup's sign-ins), starts `conchd` on the copy (loopback, a spare port, no web client, no LiveKit) and requires `/healthz` to say `"status":"ok","db":"ok"`, then stops it and prints the schema version, the message count, the number of files and what `conchd restore` did, as counts. It prints no credential, code or secret. If any step fails, the copy keeps the `restore-pending` file it was unpacked with, so no `conchd` serves it.
+It checks the archive's SHA-256, unpacks it, runs `PRAGMA integrity_check`, checks that every uploaded file the database names, of a channel or of a direct message, is present with its stored size and SHA-256, runs `conchd restore` on the copy (as a real restore does, step 10: nothing in the backup signs anyone in afterwards, so the drill's `conchd` serves none of the backup's sign-ins), starts `conchd` on the copy (loopback, a spare port, no web client, no LiveKit) and requires `/healthz` to say `"status":"ok","db":"ok"`, then stops it and prints the schema version, the message count, the number of files and what `conchd restore` did, as counts. It prints no credential, code or secret. If any step fails, the copy keeps the `restore-pending` file it was unpacked with, so no `conchd` serves it.
 
 Do it also from the **off-site** copy once, since that is the copy that would be needed. `conch-backup` downloads it, and `rclone` decrypts on the way down:
 
@@ -813,7 +815,7 @@ Run `conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <rev
 2. The workstation syncs the shared deployment scripts and passes the verified digest to the droplet. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
 3. It takes a pre-upgrade backup for each instance and verifies **every** backup **before stopping anything**. The archive must be a regular file named `pre-upgrade-<tag>-<instance>-<time>.tar.gz` in `/var/backups/conch/<instance>/`. The `conch-backup` user verifies the archive against its `.sha256` and rejects symlinks for both files.
 4. It records each instance’s schema version (`PRAGMA user_version`) and rollback information in `/opt/conch/state/<instance>.new` and validates every record before stopping any instance. For each selected instance, it stops `conchd@<instance>`, renames the rollback record into place, atomically moves `/opt/conch/instances/<instance>/current`, and starts that same unit. If writing the staged record fails, rerun the upgrade to replace it before using rollback. Rollback parses the per-instance record, validating each key and value before stopping services.
-5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the affected instance’s rollback command. Repeating an upgrade skips an instance already healthy on that tag and retains its rollback record.
+5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the affected instance’s rollback command. Repeating an upgrade skips an instance already healthy on that tag and retains its rollback record. A full database disk makes `/healthz` answer `503`, so this check fails and prints the command; the script does not roll back or restart the instance again automatically. Freeing space lets a later health check recover.
 
 Before running a direct upgrade on the droplet, verify the target asset’s attestation yourself on the workstation using step 3. Use the tag and Linux architecture you intend to deploy, then enter the SHA-256 printed by that verification. Name the instances you intend to change.
 

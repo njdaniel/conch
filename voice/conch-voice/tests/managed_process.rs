@@ -1367,7 +1367,6 @@ async fn nobody_listening_is_exit_2_at_once_without_a_retry() {
     // The file stays, as a stale one does after a crash.
     drop(owner.listener);
     wait_for_connection_refusal(&owner.socket).await;
-    let began = Instant::now();
     let mut helper = spawn_endpoint(
         &private,
         &owner.run,
@@ -1383,14 +1382,12 @@ async fn nobody_listening_is_exit_2_at_once_without_a_retry() {
         "{}",
         helper.stderr()
     );
-    assert!(
-        began.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        began.elapsed()
-    );
     let stderr = helper.stderr();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.contains("cannot connect"), "{stderr}");
+    // Refused, not given up on: the connect was not waited for or tried until its limit.
+    // That it is tried once is counted in `channel`'s tests.
+    assert!(!stderr.contains("in time"), "{stderr}");
     assert!(!stderr.contains(FAKE_NONCE), "{stderr}");
 }
 

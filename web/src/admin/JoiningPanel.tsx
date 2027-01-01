@@ -25,6 +25,7 @@
 // here. Turning guests off ends no visit already live.
 import { useCallback, useContext, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { guestName } from '../guestName';
 import { InviteSettings } from '../InviteSettings';
 import { JoiningSettings } from '../joiningSettings';
@@ -465,7 +466,7 @@ export function JoiningPanel({
         )}
         {live === null || live.length === 0 ? null : asked === null ? (
           <div className="actions">
-            <button type="button" className="danger" onClick={dryRun} aria-busy={endAll.phase === 'checking'} disabled={endAll.phase !== 'idle'}>
+            <button type="button" className="danger" onClick={dryRun} {...busyButton(endAll.phase === 'checking')} disabled={endAll.phase !== 'idle' && endAll.phase !== 'checking'}>
               {endAll.phase === 'ending' ? 'Ending…' : 'End all guest visits'}
             </button>
           </div>

@@ -10,6 +10,7 @@ import * as api from './api';
 import { noticeText } from './AccountNotices';
 import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 const later = '2099-10-23T12:00:00.000Z';
 const operator = (totp: boolean): WhoAmIResponseV1 => ({
@@ -331,5 +332,16 @@ describe('the script’s credential hint', () => {
     health(true);
     render(<ScriptCredentialHint who={operator(false)} />);
     expect(screen.getByText(hint)).toBeTruthy();
+  });
+});
+
+describe('while the key is asked for (#3777)', () => {
+  it('keeps Set up authenticator focusable and asks once for two presses', async () => {
+    health(true);
+    const start = vi.spyOn(api, 'startOwnAuthenticator').mockReturnValue(held());
+    show(operator(false));
+    await open();
+    pressTwice(screen.getByRole('button', { name: 'Set up authenticator' }));
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

@@ -80,7 +80,7 @@ The two signals never stand in for each other. A client handles each with its ow
 2. **Re-read and replace.** On the frame, the page runs one single-flight `refreshChannels()`. A frame that arrives during a re-read schedules one more re-read after it, not a parallel one. The refresh reads `GET /v1/channels` and replaces the list. The open channel stays open if it is still there. Then it reads `GET /v1/read-state` and replaces the counts. A channel that is new in the list shows its unread count at once.
 3. **The open channel is gone.** The page opens the fallback channel (`#general`, else the first, else the empty state) and shows the existing line, "You no longer have access to #name". Nothing of that channel stays on screen: its feed, drafts-in-view, members panel and runs are cleared, as `lost` does today. In practice the 1008 close on the open channel's socket usually gets there first (§1). Both paths end in the same `lost` action, and the second is a no-op.
 4. **A hint only.** The list on screen is always the server's last answer. The frame never adds, removes or renames an entry by itself.
-5. **Reconnect.** After the events socket reconnects (`open` following `waiting` or `denied`), the page re-reads its list once. A frame missed while the socket was down is then caught up.
+5. **Every open.** Each time an events socket opens, the page re-reads its list once: after a reconnect, for the next channel opened (#3734), and for the first after sign-in. A frame sent while no socket was open reached nobody and is not sent again. `conchd` registers the subscription before it accepts the socket, so a read asked after `open` misses nothing.
 6. **No channel at all.** The events socket needs `?channel=`, so a person in no channel has none, and cannot be told of their first add. Until a channel-less events socket exists, the page re-reads `GET /v1/channels` when the window regains focus or becomes visible. While its list is empty, it also re-reads every 30 s. A channel-less events socket is a separate, security-reviewed issue.
 
 ## 6. Isolation and leak rows
@@ -123,7 +123,7 @@ The two signals never stand in for each other. A client handles each with its ow
 ### 7.2 Web (`web/src`)
 
 - `agents/frames.ts`: add a `{ kind: 'channelsChanged' }` frame for `channelsChangedV1Schema`.
-- `agents/useAgents.ts`: add an `onChannelsChanged` callback, called on that frame and once on each reconnect (`open` after `waiting` or `denied`).
+- `agents/useAgents.ts`: add an `onChannelsChanged` callback, called on that frame and once each time a socket opens.
 - `App.tsx`: add a single-flight `refreshChannels()` next to `refind`, which reads `api.listChannels()`. On success it dispatches a new `refreshed` action; on 401 it signs out as today.
 - `state/channels.ts`:
   - Add `refreshed { channels }`. It replaces the list.
