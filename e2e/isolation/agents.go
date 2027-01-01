@@ -166,6 +166,11 @@ func coreAgentRows() []row {
 		noVoice("GET /v1/voice/occupancy", "reads voice occupancy", get("/v1/voice/occupancy")),
 		noVoice("GET /v1/voice/occupancy/ws", "opens the voice occupancy socket", occupancySock(false)),
 		noVoice("GET /v1/voice/occupancy/ws", "opens the voice occupancy socket with a ticket", occupancySock(true)),
+		// A room (issue #3249): while no agent is let into voice, an agent's join
+		// is refused before the id is looked up (roomAgentRows has real rooms).
+		byID("POST /v1/temporary-rooms/{id}/join", "joins A's channel as if it were a room", aChannel, answer{http.StatusForbidden, "forbidden"}, func(_ *world, s subject) probe {
+			return post("/v1/temporary-rooms/"+id(s.id)+"/join", nil)
+		}),
 		// Voice preferences (issue #2630) are a voice route like the rest:
 		// an agent hears nobody and has none, whatever the body names.
 		noVoice("GET /v1/voice/preferences", "reads voice preferences", get("/v1/voice/preferences")),

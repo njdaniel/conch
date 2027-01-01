@@ -5,6 +5,7 @@ import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
 import type { CallScope, NativePrivateCallMedia, PrivateCallMediaHandle, PrivateCallAPI, PrivateCallMedia } from './api';
+import { CallLineNote, CallSpeech } from './BrowserCallControls';
 import { incoming, PrivateCalls, type CallNotice } from './controller';
 
 export interface PrivateCallOptions {
@@ -73,6 +74,9 @@ const outcome: Record<PrivateCallV1['state'], string> = {
 
 function describeOutcome(call: CallNotice): string {
   if (call.state === 'unknown') return outcome.ended;
+  // One side was away for longer than the server waits: whose line it was is
+  // not said, as both sides read this.
+  if (call.state === 'ended' && call.reason === 'gone') return 'Call ended: the connection was lost';
   return call.state === 'missed' && call.role === 'caller' ? 'Call went unanswered' : outcome[call.state];
 }
 
@@ -158,7 +162,8 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
   return (
     <>
       {/* Keep the live region mounted before a ring and across DM navigation. */}
-      <p className="vh" role="status">{show && invitation !== undefined ? invitation : showNotice ? describeOutcome(notice) : ''}</p>
+      <CallSpeech text={show && invitation !== undefined ? invitation : showNotice ? describeOutcome(notice) : ''}
+        checking={context.view.checking !== null} handle={context.calls.mediaHandle()} />
       {show ? (
         <CallBanner key={`${current.id}/${current.state === 'ringing' ? 'ringing' : 'connected'}`} restoreFocus={restoreFocus}>
           <AttemptControls context={context} call={current} invitation={invitation} />
@@ -235,7 +240,7 @@ function AttemptControls({ context, call, invitation }: {
   return (
     <>
       {invitation === undefined ? <p role="status">{outcome[call.state]}</p> : <p aria-hidden="true">{invitation}</p>}
-      <p className={view.reconnecting ? undefined : 'vh'} role="status">{view.reconnecting ? 'Reconnecting…' : ''}</p>
+      <CallLineNote checking={view.checking === call.id} reconnecting={view.reconnecting} handle={calls.mediaHandle()} />
       <div className="actions private-call-actions" hidden={confirming !== null}>
         {call.state === 'ringing' ? (
           call.role === 'callee' ? (
@@ -248,7 +253,7 @@ function AttemptControls({ context, call, invitation }: {
           )
         ) : (
           <>
-            {call.selected_here && mediaAvailable && view.media !== 'joined' ? (
+            {call.selected_here && mediaAvailable && view.media !== 'joined' && view.checking !== call.id ? (
               <button ref={answer} type="button" disabled={pending || view.media === 'joining'} onClick={() => { ask('join'); }}>
                 {view.media === 'joining' ? 'Joining…' : 'Join call'}
               </button>

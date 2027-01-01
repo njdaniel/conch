@@ -36,6 +36,8 @@ interface DirectAlert {
   readonly session: DmSession;
   readonly id: string;
   readonly conversation: number;
+  // The message announced; a missed call has none.
+  readonly messageId?: number;
   readonly author: number;
   readonly title: string;
   readonly body: string;
@@ -382,6 +384,10 @@ export function useNotifications({
   useDmNotificationEvents(preferences.policy === 'off' ? null : activeDmApi, dmScope, {
     clear: clearDmMessages,
     remove: (conversation, message) => { dismiss(dmAlertId(conversation, message)); },
+    // As readTo does for a channel: what has been read is announced no more.
+    read: (conversation, lastRead) => {
+      dismissWhere((alert) => 'conversation' in alert && alert.conversation === conversation && alert.messageId !== undefined && alert.messageId <= lastRead);
+    },
     receive: (message, conversation, preview, live) => {
       const session = dmSession.current;
       if (session === null || preferences.policy === 'off' || message.author_id !== conversation.peer_id ||
@@ -393,7 +399,7 @@ export function useNotifications({
       // in. Attachment text can contain a spoiler, so leave it in the DM.
       const body = preview && (message.file_ids?.length ?? 0) === 0 && !message.body.includes('||') ? snippet(message.body) : '';
       if (live) sounds.play('message');
-      showAlert({ id, session, conversation: conversation.id, author: message.author_id, title, body },
+      showAlert({ id, session, conversation: conversation.id, messageId: message.id, author: message.author_id, title, body },
         title.slice(0, 128), body, 'direct-messages');
     },
   });

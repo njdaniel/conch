@@ -1,4 +1,4 @@
-import type { VoiceState } from './connection';
+import { pictureDue, type VoiceState } from './connection';
 import { liftedLine, mutedLine, type ServerMute } from './serverMute';
 
 // VoiceStatus is the one rendering of the connection, capture and transmit
@@ -16,7 +16,7 @@ export function VoiceStatus({ state, showPhase = false, server = null }: { reado
   // anything is sent (UX-11): said apart from transmitting. A reconnect keeps
   // the capture it had. A microphone that went is not captured.
   const captured = microphoneCaptured(state) && server !== 'muted';
-  const waiting = [...state.watched].some((principal) => state.streamTracks.get(principal)?.video !== true);
+  const waiting = pictureDue(state) && [...state.watched].some((principal) => state.streamTracks.get(principal)?.video !== true);
   const reconnecting = showPhase && state.phase === 'reconnecting';
   // One phrase says what others hear (issue #2198, UI-talk-3). The short
   // send phrase never breaks mid-phrase (UI-talk-5); the sentences before it
@@ -85,9 +85,13 @@ export function microphoneCaptured(state: Pick<VoiceState, 'phase' | 'watchOnly'
 // while audio leaves the page, and it is the one highlighted state (the word
 // itself, never colour alone). A press waits for conchd's answer before the
 // track opens (at most a second), and the page says so rather than claim to
-// send. Muted is muted in either mode.
-export function transmitLabel(state: Pick<VoiceState, 'talking' | 'transmitting' | 'mode' | 'muted' | 'deafened'>): string {
+// send. Muted is muted in either mode. With the connection known to be
+// interrupted (issue #3825) it says that, and neither that sound is sent nor
+// that it is not: some may still get through. Once the SDK reconnects, the gate
+// is shut and nothing is sent.
+export function transmitLabel(state: Pick<VoiceState, 'talking' | 'transmitting' | 'mode' | 'muted' | 'deafened' | 'phase' | 'lineDown'>): string {
   if (state.muted || state.deafened) return 'Muted: not sending';
+  if (state.lineDown && state.phase === 'connected') return state.mode === 'open' ? 'Open mic: connection interrupted' : 'Push to talk: connection interrupted';
   if (state.transmitting) return state.mode === 'open' ? 'Open mic: sending' : 'Sending';
   if (state.talking) return 'Waiting for the server';
   return state.mode === 'open' ? 'Open mic: not sending' : 'Push to talk: not sending';

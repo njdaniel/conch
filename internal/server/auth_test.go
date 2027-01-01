@@ -247,7 +247,6 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"DELETE /v1/temporary-rooms/{id}":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/temporary-rooms/{id}":                                                         {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"POST /v1/channels/{lobby}/temporary-rooms":                                            {"forbidden", "agents_use_mcp", "agents cannot make temporary rooms"},
-	"POST /v1/temporary-rooms/{id}/join":                                                   {"forbidden", "agents_use_mcp", "agents cannot join temporary rooms"},
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -279,7 +278,9 @@ var routeAgentManifest = map[string]bool{
 	"GET /v1/directory/members":                         true,
 	"PUT /v1/channels/{channel}/members/{principal_id}": true,
 	// Voice (issue #3242): the voice grants of the manifest, and nothing
-	// while agentVoiceReady is false (TestAgentVoiceIsStopped).
+	// while agentVoiceReady is false (TestAgentVoiceIsStopped). A room's join
+	// goes by the lobby's (issue #3249), and until then its handler gives the
+	// refusal the table gave (TestAgentRoomJoinIsStopped).
 	"DELETE /v1/channels/{channel}/voice/camera":                            true,
 	"DELETE /v1/channels/{channel}/voice/companion":                         true,
 	"DELETE /v1/channels/{channel}/voice/companion/audio":                   true,
@@ -292,6 +293,7 @@ var routeAgentManifest = map[string]bool{
 	"POST /v1/channels/{channel}/voice/camera":                              true,
 	"POST /v1/channels/{channel}/voice/companion":                           true,
 	"POST /v1/channels/{channel}/voice/session":                             true,
+	"POST /v1/temporary-rooms/{id}/join":                                    true,
 	"POST /v1/channels/{channel}/voice/share":                               true,
 	"POST /v1/channels/{channel}/voice/transmit":                            true,
 	"PUT /v1/channels/{channel}/voice/companion/audio":                      true,

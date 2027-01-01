@@ -1,5 +1,6 @@
 import { useId, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import { recent, voiceState } from './diagnostics';
 import type { CreateProblemReportRequestV1, ProblemReportOften } from './schema/report';
 
@@ -221,7 +222,7 @@ export function ReportProblem({ onUnauthorized }: { readonly onUnauthorized: () 
             <div className="actions">
               <button
                 type="button"
-                disabled={busy}
+                {...busyButton(busy)}
                 onClick={() => {
                   send(step.report);
                 }}

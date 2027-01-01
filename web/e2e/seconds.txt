@@ -17,6 +17,7 @@
 49 99-two-factor-optional
 42 46-camera-phone
 40 35-phone-voice-strip
+40 99-follow-late-growth
 39 86-voice-status
 33 11-invites
 33 19-voice-devices
@@ -42,6 +43,7 @@
 17 21-channel-rename
 17 34-message-editing
 17 36-channel-switcher
+19 103-place-after-break
 16 43-admin-members
 16 53-appearance
 16 75-microphone-permission

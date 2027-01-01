@@ -298,6 +298,46 @@ func (s *Server) agentMemberGrantAllowed(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
+// agentLeaveAllowed is the manifest gate of a leave. An agent in the temporary
+// room it names needs only a manifest to act by: it holds a place there, so
+// neither a grant nor a spent rate limit keeps it in. For every other channel,
+// one that does not exist and a room it is not in included, the gate is
+// channels.join_public's, whose answer does not depend on the channel. The
+// store decides again in the leave's transaction (agentMayLeaveTx). When it
+// reports false it has written the response.
+func (s *Server) agentLeaveAllowed(w http.ResponseWriter, r *http.Request) bool {
+	caller, ok := ownAgentCall(r)
+	if !ok {
+		return true
+	}
+	ctx := r.Context()
+	inRoom := false
+	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
+	if err == nil && channel.Temporary {
+		inRoom, err = s.store.IsChannelMember(ctx, channel.ID, caller.ID)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		logStoreErr(ctx, "channels: find the room an agent leaves failed", err)
+		writeInternalError(w)
+		return false
+	}
+	if !inRoom {
+		return s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic)
+	}
+	_, reason, err := s.agentManifest(ctx, caller.ID)
+	if err != nil {
+		logStoreErr(ctx, "channels: load the manifest of an agent that leaves failed", err)
+		writeInternalError(w)
+		return false
+	}
+	if reason != "" {
+		s.auditAgentDenial(ctx, caller.ID, routeSubject(r), "", channel.ID, reason)
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return false
+	}
+	return true
+}
+
 // ownAgentCall reports the caller when it is an agent calling on its own
 // credential, not through the admin door (issue #3152): a dispatched call
 // (dispatchedHere) is the door's, decided by the agent's admin grant, and a

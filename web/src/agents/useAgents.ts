@@ -324,8 +324,8 @@ export function useAgents({
   // conch.channel_notice.v1). One for another channel is not passed on.
   readonly onChannelNotice?: (notice: ChannelNoticeV1) => void;
   // The person's channel list may have changed (issue #1027): the frame, and
-  // each open of a socket, since one may have been missed before it. Not the
-  // first after sign-in, when the list has just been read (issue #3734).
+  // each open of a socket, since one may have been missed before it (issue
+  // #3734). The first after sign-in too: the list was read before it.
   readonly onChannelsChanged?: () => void;
   // The permissions may have changed (conch.permissions_changed.v1), or the
   // socket was down and they may have meanwhile.
@@ -417,13 +417,6 @@ export function useAgents({
     askedFor.current = '';
   }, [channelId]);
 
-  // The channel whose socket is the first since sign-in, and 0, no channel's
-  // id, once one has opened.
-  const firstChannel = useRef<number | null>(null);
-  useEffect(() => {
-    if (!signedIn) firstChannel.current = null;
-  }, [signedIn]);
-
   useEffect(() => {
     if (sessionId === null) {
       // The session is being replaced or ended: the roster of its socket is
@@ -435,7 +428,6 @@ export function useAgents({
     const id = channelId;
     const name = nameOf(id);
     if (name === null) return;
-    firstChannel.current ??= id;
     let live = true;
     let reason = '';
     let denials = firstDelay;
@@ -447,10 +439,13 @@ export function useAgents({
       if (!live) return;
       switch (status) {
         case 'open':
-          // A signal sent since the last socket closed reached no one here,
-          // and the server does not send it again (issue #3734).
-          if (interrupted || firstChannel.current !== id) onChannelsChanged?.();
-          firstChannel.current = 0;
+          // A signal sent before this moment reached no one here, and the
+          // server does not send it again (issue #3734). That is so at sign-in
+          // too: the list was read, then a session was asked for, then this
+          // socket, and a channel the person was added to meanwhile was
+          // missing until the next channel was opened. From here on the server
+          // has this socket registered, so the read misses nothing.
+          onChannelsChanged?.();
           if (interrupted) {
             interrupted = false;
             // The block list is read again only when this socket was down: a

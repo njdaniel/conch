@@ -7,13 +7,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api';
 import { channelMoved } from './channelTarget';
 import type { ChannelV0 } from './schema/channel';
+import { firstDelay, maxDelay } from './state/feed';
 import type { HistoryStatus } from './state/messages';
 import { noFrames, type Frame } from './useFrames';
 import type { LiveStatus } from './useLiveChannel';
 
-// The least time between two mark requests for one channel; the newest id wins
-// when it is over.
+// The least time between two new marks for one channel; the newest id wins
+// when it is over. A transient retry has its own growing delay below.
 export const markInterval = 2000;
+
+// A transient mark goes through the socket's 1 s .. 30 s back-off. A server's
+// Retry-After can lengthen that wait, but not past five times its upper bound.
+const retryAfterCap = 5 * maxDelay;
+const retryDelay = (failures: number, retryAfter?: number) => Math.max(
+  Math.min(maxDelay, firstDelay * 2 ** failures),
+  Math.min(retryAfter === undefined ? 0 : retryAfter * 1000, retryAfterCap),
+);
+
+// No answer, too many requests and a server's or a proxy's error may pass; any
+// other refusal is final.
+const retryable = (result: { readonly failure: api.ApiFailure; readonly status?: number }): boolean =>
+  result.failure === 'network' || result.status === 429 || (result.status ?? 0) >= 500;
 
 // The server's cap on a count (schema.MaxUnreadCount): a count at it means
 // "at least this many".
@@ -35,8 +49,8 @@ export interface Newest {
 // open (issue #728) keeps its mark, its count and the timer of a mark on its
 // way. The name is looked up only to ask the server, at the moment of asking.
 interface Marks {
-  // The newest id a mark was asked for, per channel. A request that fails is
-  // not repeated until a newer message is shown.
+  // The newest id a mark was asked for, per channel. A transient failure rolls
+  // it back and holds the newest id in pending for the back-off.
   marked: Map<number, number>;
   // The mark the server last confirmed. A read it served before that is older
   // than the person's own reading and must not bring a count back.
@@ -44,6 +58,8 @@ interface Marks {
   markedAt: Map<number, number>;
   pending: Map<number, number>;
   timers: Map<number, number>;
+  // Consecutive transient failures, which set the next retry's delay.
+  retries: Map<number, number>;
   // When counts were last read, and the timer that reads once the interval
   // is over, for opening channels quickly one after another.
   readAt: number;
@@ -53,7 +69,7 @@ interface Marks {
   changed: Map<number, number>;
 }
 
-const newMarks = (): Marks => ({ marked: new Map(), acked: new Map(), markedAt: new Map(), pending: new Map(), timers: new Map(), readAt: 0, readTimer: null, version: 0, changed: new Map() });
+const newMarks = (): Marks => ({ marked: new Map(), acked: new Map(), markedAt: new Map(), pending: new Map(), timers: new Map(), retries: new Map(), readAt: 0, readTimer: null, version: 0, changed: new Map() });
 
 const none: ReadonlyMap<string, number> = new Map();
 
@@ -213,7 +229,21 @@ export function useReadState({
     for (const timer of marks.current.timers.values()) window.clearTimeout(timer);
     marks.current.timers.clear();
     marks.current.pending.clear();
+    marks.current.retries.clear();
   }, [paused]);
+  useEffect(() => {
+    const known = new Set(channels.map((channel) => channel.id));
+    const m = marks.current;
+    // A channel that leaves the list ends its queued mark as well as its view.
+    for (const channel of m.pending.keys()) {
+      if (known.has(channel)) continue;
+      const timer = m.timers.get(channel);
+      if (timer !== undefined) window.clearTimeout(timer);
+      m.timers.delete(channel);
+      m.pending.delete(channel);
+      m.retries.delete(channel);
+    }
+  }, [channels]);
 
   const setCount = useCallback((channel: number, count: number) => {
     setCounts((prev) => {
@@ -311,32 +341,70 @@ export function useReadState({
   }, [read]);
 
   const send = useCallback(
-    (channel: number, id: number) => {
+    function send(channel: number, id: number): void {
       // The channel's name as the list holds it now: a mark asked for after a
       // rename goes to the new one.
       const name = latest.current.channels.find((c) => c.id === channel)?.name;
       if (name === undefined) return;
       const m = marks.current;
-      m.marked.set(channel, id);
+      m.marked.set(channel, Math.max(m.marked.get(channel) ?? 0, id));
       m.markedAt.set(channel, Date.now());
       m.pending.delete(channel);
       const asked = epoch.current;
       const version = m.version;
+      const later = (wait: number) => {
+        const previous = m.timers.get(channel);
+        if (previous !== undefined) window.clearTimeout(previous);
+        const timer = window.setTimeout(() => {
+          if (m.timers.get(channel) !== timer) return;
+          m.timers.delete(channel);
+          const pending = m.pending.get(channel) ?? 0;
+          if (epoch.current !== asked || off.current || latest.current.paused) return;
+          if (!latest.current.channels.some((candidate) => candidate.id === channel)) {
+            m.pending.delete(channel);
+            m.retries.delete(channel);
+            return;
+          }
+          // A socket loss still leaves the mark for the reconnect path below.
+          if (!latest.current.connected) return;
+          if (pending > Math.max(m.marked.get(channel) ?? 0, m.acked.get(channel) ?? 0)) send(channel, pending);
+        }, wait);
+        m.timers.set(channel, timer);
+      };
       void api.markRead({ name, id: channel }, id).then((result) => {
         if (epoch.current !== asked || off.current) return;
         if (!result.ok) {
-          // No answer, or the channel's name gone (renamed): the mark is not
-          // made. Taken back, and kept to be sent when the socket is.
           const missing = channelMoved(result.code);
-          if (result.failure === 'network' || missing) {
+          const again = retryable(result);
+          // No answer or a transient refusal is taken back and sent with a
+          // back-off. A name gone (renamed) is still held for the socket or the
+          // refreshed list. An older answer cannot roll back a newer request.
+          if ((again || missing) && m.marked.get(channel) === id && latest.current.channels.some((candidate) => candidate.id === channel)) {
             m.marked.set(channel, m.acked.get(channel) ?? 0);
             m.pending.set(channel, Math.max(m.pending.get(channel) ?? 0, id));
+            if (again) {
+              const failures = m.retries.get(channel) ?? 0;
+              m.retries.set(channel, failures + 1);
+              later(retryDelay(failures, result.retryAfter));
+            }
+          } else if (!again && m.marked.get(channel) === id) {
+            m.retries.delete(channel);
           }
           if (missing) latest.current.onMissing?.(channel);
           failed(result);
           return;
         }
+        // An older HTTP answer cannot bring back a count that a newer answer
+        // already cleared.
+        if (result.value.last_read_id < (m.acked.get(channel) ?? 0)) return;
         m.acked.set(channel, Math.max(m.acked.get(channel) ?? 0, result.value.last_read_id));
+        m.retries.delete(channel);
+        if ((m.pending.get(channel) ?? 0) <= result.value.last_read_id) {
+          m.pending.delete(channel);
+          const timer = m.timers.get(channel);
+          if (timer !== undefined) window.clearTimeout(timer);
+          m.timers.delete(channel);
+        }
         const { open: current, isReading: now, newest: head } = latest.current;
         // A newer message is on screen and its mark is on the way: this count is
         // already out of date.
