@@ -861,7 +861,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onDirectoryChanged: directoryChanged,
     onBlocksChanged: blocks.signal,
   });
-  const manifestReads = useManifestReadControl(signedIn, directory.tick);
+  // Each events-socket open reads the permissions again; count it so its
+  // directory answer can lift a 404 stop when the signal was lost (#3843).
+  const manifestReads = useManifestReadControl(signedIn, directory.tick + permissionsTick);
   // The server's word that the directory changed (issue #993): the community
   // panel, the picker and this channel's people are read again and replaced.
   // The open channel's people moved (conch.channel_members.v1): the preview
