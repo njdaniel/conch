@@ -48,6 +48,11 @@ func (s *Server) readStateDoc(r *http.Request, channelID int64, mark store.ReadM
 	if err != nil {
 		return schema.ReadStateV1{}, err
 	}
+	return readStateDocOf(channelID, mark, unread), nil
+}
+
+// readStateDocOf is the document of a mark and the unread count after it.
+func readStateDocOf(channelID int64, mark store.ReadMark, unread int) schema.ReadStateV1 {
 	doc := schema.ReadStateV1{
 		Schema:     schema.ReadStateSchemaV1,
 		ChannelID:  channelID,
@@ -59,7 +64,7 @@ func (s *Server) readStateDoc(r *http.Request, channelID int64, mark store.ReadM
 		at := schema.NewTimestamp(mark.UpdatedAt)
 		doc.UpdatedAt = &at
 	}
-	return doc, nil
+	return doc
 }
 
 // handleListReadState serves GET /v1/read-state: one document per channel the

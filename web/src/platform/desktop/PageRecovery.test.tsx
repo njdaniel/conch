@@ -178,8 +178,7 @@ it('keeps Leave voice available when the real client remounts and cannot reach t
 
   goOffline();
   fireEvent.click(within(recovery).getByRole('button', { name: 'Reload page' }));
-  expect(await screen.findByText('Cannot reach the server')).toBeDefined();
-  expect(screen.getByLabelText('Credential')).toBeDefined();
+  expect(await screen.findByText('Cannot reach the server. Trying again…')).toBeDefined();
   expect(nativeVoice.snapshot().status).toBe('running');
   expect(voiceLeave).not.toHaveBeenCalled();
 

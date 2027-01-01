@@ -267,12 +267,22 @@ fn check_endpoint_owners(
 /// [`Error::Attach`] if the connect fails or does not finish in time.
 #[cfg(unix)]
 pub fn connect(path: &Path) -> Result<UnixStream, Error> {
+    connect_with(path, |path| UnixStream::connect(path))
+}
+
+/// [`connect`], with what makes the attempt given by the caller, so that a test can count
+/// the attempts.
+#[cfg(unix)]
+fn connect_with(
+    path: &Path,
+    mut attempt: impl FnMut(&Path) -> std::io::Result<UnixStream> + Send + 'static,
+) -> Result<UnixStream, Error> {
     use conch_voice_api::VOICE_CONTROL_HELLO_TIMEOUT_MS;
     use std::sync::mpsc as std_mpsc;
     let path = path.to_owned();
     let (done, result) = std_mpsc::channel();
     std::thread::spawn(move || {
-        let _ = done.send(UnixStream::connect(path));
+        let _ = done.send(attempt(&path));
     });
     result
         .recv_timeout(Duration::from_millis(VOICE_CONTROL_HELLO_TIMEOUT_MS))
@@ -1232,6 +1242,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use conch_voice_api::{VOICE_CONTROL_PIPE_SCHEMA_V1, parse_attached};
 
@@ -1455,10 +1466,16 @@ mod tests {
             socket, listener, ..
         } = fixture;
         drop(listener);
-        let began = std::time::Instant::now();
-        let error = connect(&socket).unwrap_err();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let error = connect_with(&socket, move |path| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            UnixStream::connect(path)
+        })
+        .unwrap_err();
+        // Not "in time": the refusal ended it, not the limit on the attempt.
         assert!(matches!(error, Error::Attach("cannot connect")), "{error}");
-        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     #[test]

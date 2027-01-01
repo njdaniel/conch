@@ -2,7 +2,7 @@
 // again after a reconnect (issue #3599). The requests and the socket are faked
 // at the api module, and the clock is Vitest's. No network, no browser.
 import { act, cleanup, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as api from './api';
 import type { SocketEvents } from './state/feed';
 import { useLiveChannel } from './useLiveChannel';
@@ -115,6 +115,9 @@ afterEach(() => {
 
 describe("the open channel's nets", () => {
   it('tries a failed read again after 1, 2, 4, 8 and then 15 s until it succeeds', async () => {
+    // The longest of each spread wait (issue #3810).
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+    onTestFinished(() => { random.mockRestore(); });
     answers(offline, serverError, offline, offline, offline, offline, nets('alpha'));
     const { result } = await open();
     let count = 1;

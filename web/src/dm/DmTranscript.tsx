@@ -12,7 +12,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
-import { Avatar, Glyph } from '../Icons';
+import { Glyph } from '../Icons';
+import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
@@ -49,7 +50,7 @@ export interface DmConversationViewProps {
 
 export function DmPeerHeading({ conversation }: { readonly conversation: DMConversationV1 }) {
   const peer = peerName(conversation);
-  return <><Avatar id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
+  return <><Face id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
 }
 
 const failureLine = (failure: DmFailure): string => (failure === 'unavailable' ? cannotMessage : failure === 'rate_limited' ? 'You are sending too fast. Wait a moment.' : 'The server refused that. Try again.');
@@ -357,6 +358,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const searchButton = useRef<HTMLButtonElement>(null);
   const conversation: DMConversationV1 | null = state.conversation;
   const peer = conversation === null ? '' : peerName(conversation);
+  const peerPicture = usePicture(conversation?.peer_id ?? 0);
   const newest = t.messages.at(-1)?.id;
   const newestPending = t.pending.at(-1)?.nonce;
 
@@ -440,7 +442,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               message={m}
               viewer={viewer}
               author={m.author_id === viewer ? viewerName : peer}
-              avatar={m.author_id === viewer ? viewerAvatar : undefined}
+              avatar={m.author_id === viewer ? viewerAvatar : peerPicture}
               api={api}
               conversation={conversationId}
               canWrite={canWrite}

@@ -604,6 +604,10 @@ label {
   height: 100%;
   object-fit: cover;
   border-radius: inherit;
+  /* A hairline inside the edge, so a dark picture on a dark ground, or a
+     white one on a white ground, keeps its circle (#3763). */
+  outline: 1px solid rgb(128 128 128 / 0.55);
+  outline-offset: -1px;
 }
 
 /* Keep the diamond inside the avatar and leave room below it for wide
@@ -3471,16 +3475,11 @@ label {
   outline: none;
 }
 
-/* Read-only while the connection is made again (issue #592): dimmed, and the
-   line under the box says why. */
+/* Sending waits while the connection is made again (issue #592): the border is
+   dimmed, and the line under the box says why. Writing goes on (issue #3811),
+   so the text looks as it always does. */
 .composer-box.paused {
   border-color: var(--border);
-  cursor: not-allowed;
-}
-
-.composer-box.paused textarea {
-  color: var(--muted);
-  cursor: not-allowed;
 }
 
 .composer-box:has(textarea:focus-visible) {

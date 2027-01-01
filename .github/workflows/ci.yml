@@ -1313,6 +1313,7 @@ jobs:
           ./scripts/ci-docs-only-test.sh
           ./scripts/ci-deb-touched-test.sh
           ./scripts/ci-same-tree-test.sh
+          ./scripts/web-e2e-part-test.sh
           ./scripts/ci-gate-verdict-test.sh
           ./scripts/ci-apt-test.sh
           ./scripts/ci-mobile-retry-test.sh
@@ -2258,8 +2259,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Three jobs, each with its own conchd, fixture community and LiveKit, each
-    # running a third of the spec files one at a time (#1290, #1305): 250 tests
-    # took 17-19 minutes in one.
+    # running its part of the spec files one at a time (#1290, #1305).
+    # scripts/web-e2e-part.sh gives every file to exactly one of them, by the
+    # time it takes: Playwright's own --shard cuts by the number of tests, and
+    # gave the jobs 29, 12 and 24 minutes.
     name: web-e2e (${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
@@ -2323,7 +2326,8 @@ jobs:
         run: |
           CONCH_QUARANTINE_PLAYWRIGHT=$(./scripts/quarantine.sh skip playwright)
           export CONCH_QUARANTINE_PLAYWRIGHT
-          make web-e2e E2E_ARGS="--shard=${{ matrix.shard }}/3 --grep-invert @heavy"
+          files=$(./scripts/web-e2e-part.sh ${{ matrix.shard }} 3)
+          make web-e2e E2E_ARGS="$files --grep-invert @heavy"
 
       # The spec removes its own container on every path; this is for the case
       # where the runner killed it. Only the container of this run.

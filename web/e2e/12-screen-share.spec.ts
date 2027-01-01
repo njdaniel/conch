@@ -516,7 +516,7 @@ test.describe('screen share with LiveKit', () => {
       await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
       // From the keyboard: the controls fade 3 s after the pointer last moved,
       // and a click on a faded one waits for ever; a key press shows them.
-      await shareView(b.page).getByRole('button', { name: 'Full screen' }).press('Enter');
+      await shareView(b.page).getByRole('button', { name: 'Full screen', exact: true }).press('Enter');
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       // The default is 1080p (#3127). Bob has the top layer from here on, so
       // 720p below is that layer made smaller and not the held layer under it.
@@ -558,7 +558,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
       // From the keyboard, as the controls fade 3 s after the pointer moved.
-      await view.getByRole('button', { name: 'Full screen' }).press('Enter');
+      await view.getByRole('button', { name: 'Full screen', exact: true }).press('Enter');
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       await expect(view).toContainText(/1920×1080 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1920×1080', { timeout: 30_000 });
@@ -567,7 +567,7 @@ test.describe('screen share with LiveKit', () => {
       await b.page.evaluate(() => document.exitFullscreen());
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement === null)).toBe(true);
       // The browser drops the focus; it is back where it was (#3724).
-      await expect(view.getByRole('button', { name: 'Full screen' })).toBeFocused();
+      await expect(view.getByRole('button', { name: 'Full screen', exact: true })).toBeFocused();
       await expect(view.getByRole('button', { name: "Focus alice's screen" })).toHaveCount(1);
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
@@ -1169,7 +1169,7 @@ test.describe('screen share with LiveKit', () => {
       // Both are focused, the phone by its Watch: each may take the top
       // layer, and adaptive stream sizes it to the element.
       await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
-      await shareView(b.page).getByRole('button', { name: 'Full screen' }).click();
+      await shareView(b.page).getByRole('button', { name: 'Full screen', exact: true }).click();
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       // LiveKit moves each viewer to the layer its view needs as bandwidth
       // allows: the full-screen desktop to a larger one than the phone.
