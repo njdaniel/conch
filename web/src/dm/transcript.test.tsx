@@ -200,7 +200,7 @@ describe('the transcript', () => {
       disconnect() {}
     });
     const late = later<Awaited<ReturnType<DmApi['send']>>>();
-    mount(fake({ send: vi.fn<DmApi['send']>().mockResolvedValueOnce({ ok: false, failure: 'rate_limited' }).mockReturnValueOnce(late.promise) }));
+    mount(fake({ send: vi.fn<DmApi['send']>().mockResolvedValueOnce({ ok: false, failure: 'rate_limited' }).mockReturnValueOnce(late.promise).mockResolvedValue({ ok: false, failure: 'rate_limited' }) }));
     const log = await ready();
     const scrollTo = vi.fn();
     Object.defineProperty(log, 'scrollTo', { value: scrollTo });
