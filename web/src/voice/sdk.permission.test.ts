@@ -51,6 +51,8 @@ interface Sfu {
   // Every device capture and every clone of one, for what holds the device.
   medias: Media[];
   prompts: number;
+  // The device each new track of the microphone was asked for.
+  devices: unknown[];
   // When set, the next capture of the microphone waits, or is refused.
   prompt: Promise<void> | null;
   refusal: Error | null;
@@ -68,6 +70,7 @@ const fresh = vi.hoisted(() => (): Sfu => ({
   canPublish: true,
   medias: [],
   prompts: 0,
+  devices: [],
   prompt: null,
   refusal: null,
   publishes: 0,
@@ -202,13 +205,16 @@ vi.mock('livekit-client', async (importOriginal) => {
     Room,
     LocalAudioTrack: FakeTrack,
     LocalVideoTrack: FakeTrack,
-    createLocalAudioTrack: async () => new FakeTrack(await capture('audio')),
+    createLocalAudioTrack: async (options: { deviceId?: unknown }) => {
+      sfu.devices.push(options.deviceId);
+      return new FakeTrack(await capture('audio'));
+    },
     createLocalVideoTrack: async () => new FakeTrack(await capture('video')),
     supportsAudioOutputSelection: () => false,
   };
 });
 
-const { connectPrivateCall, newLiveKitRoom, permissionWait } = await import('./sdk');
+const { callMicrophoneLost, connectPrivateCall, newLiveKitRoom, permissionWait } = await import('./sdk');
 
 interface StubRoom {
   state: string;
@@ -936,6 +942,194 @@ describe('a private call whose microphone is published again late', () => {
     handle.setTalking(false);
     await arrived;
     expect(heard()).toBe(false);
+    end.abort();
+  });
+});
+
+// Issue #3875: LiveKit's answer for the microphone came too late for the SDK, or
+// never: the SDK is back in the room with no microphone published.
+describe('a private call whose microphone the reconnect did not publish', () => {
+  type Call = Awaited<ReturnType<typeof connectPrivateCall>>;
+  const visibility = (value: 'visible' | 'hidden') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+  };
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse) and (hover: none)', addEventListener: () => undefined, removeEventListener: () => undefined }));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(document, 'visibilityState');
+  });
+  async function join(transmit = true) {
+    const end = new AbortController();
+    const grant = { ...callSession, identity: 'p7', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+    const call = await connectPrivateCall(grant, end.signal, () => undefined, { microphone: null, transmit });
+    return { call, end };
+  }
+  const settled = async () => { for (let i = 0; i < 4; i++) await settle(); };
+  const lost = { problem: callMicrophoneLost };
+  const fine = { problem: null };
+
+  it.each<{ readonly what: string; readonly transmit: boolean; readonly before?: (c: Call) => void; readonly during?: (c: Call, end: AbortController) => void; readonly live: boolean }>([
+    { what: 'the open microphone', transmit: true, live: true },
+    { what: 'somebody muted', transmit: true, before: (c) => { c.setMuted(true); }, live: false },
+    { what: 'somebody who mutes meanwhile', transmit: true, during: (c) => { c.setMuted(true); }, live: false },
+    { what: 'somebody who unmutes meanwhile', transmit: true, before: (c) => { c.setMuted(true); }, during: (c) => { c.setMuted(false); }, live: true },
+    { what: 'the key not pressed', transmit: false, live: false },
+    { what: 'the key held all along', transmit: false, before: (c) => { c.setTalking(true); }, live: true },
+    { what: 'the key pressed meanwhile', transmit: false, during: (c) => { c.setTalking(true); }, live: true },
+    { what: 'the key let go meanwhile', transmit: false, before: (c) => { c.setTalking(true); }, during: (c) => { c.setTalking(false); }, live: false },
+    { what: 'a phone page hidden, its event missed', transmit: true, before: () => { visibility('hidden'); }, live: false },
+    { what: 'somebody who hangs up meanwhile', transmit: true, during: (_c, end) => { end.abort(); }, live: false },
+  ])('$what: heard $live, and the late answer changes nothing', async ({ transmit, before, during, live }) => {
+    const { call, end } = await join(transmit);
+    before?.(call);
+    await settle();
+    const { arrive, reconnected } = await late();
+    const answer = deferred();
+    sfu.holds = [answer.promise];
+    await reconnected();
+    await settled();
+    expect(sfu.publishes).toBe(2);
+    during?.(call, end);
+    answer.resolve();
+    await settled();
+    expect(heard()).toBe(live);
+    expect(call.microphone()).toMatchObject(fine);
+    const over = end.signal.aborted;
+    if (!over) expect(pubs('microphone')).toHaveLength(1);
+    // The old capture is let go of: no more than one is open.
+    expect(sfu.medias.filter((m) => m.readyState === 'live')).toHaveLength(over ? 0 : 1);
+    const now = pubs('microphone');
+    await arrive();
+    await settled();
+    expect(pubs('microphone')).toEqual(now);
+    expect(heard()).toBe(live);
+    end.abort();
+    expect(held()).toBe(false);
+  });
+
+  it.each([
+    ['LiveKit answers that one neither', () => { sfu.publishFails = true; }, 2],
+    ['the browser refuses the microphone', () => { sfu.refusal = new DOMException('no', 'NotAllowedError'); }, 1],
+  ])('when %s, the page says so after one attempt, and the person can ask for one', async (_what, fail, publishes) => {
+    const { call, end } = await join();
+    const { reconnected } = await late();
+    fail();
+    await reconnected();
+    await settled();
+    expect(call.microphone()).toMatchObject(lost);
+    expect(held()).toBe(false);
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(10_000);
+      await settled();
+    }
+    expect([sfu.prompts, sfu.publishes]).toEqual([2, publishes]);
+    // Another reconnect captures nothing by itself.
+    room().emit('reconnecting');
+    room().emit('reconnected');
+    await settled();
+    expect(sfu.prompts).toBe(2);
+
+    await call.openMicrophone(null);
+    expect(call.microphone().problem).toMatch(/try again/i);
+    expect(held()).toBe(false);
+    sfu.publishFails = false;
+    sfu.refusal = null;
+    call.setMuted(true);
+    await call.openMicrophone(null);
+    await settled();
+    expect(call.microphone()).toMatchObject(fine);
+    expect(pubs('microphone')).toHaveLength(1);
+    expect(heard()).toBe(false);
+    call.setMuted(false);
+    await settled();
+    expect(heard()).toBe(true);
+    end.abort();
+    expect(held()).toBe(false);
+  });
+
+  it('a connection gone again during the attempt is one attempt more, once it is back', async () => {
+    const { call, end } = await join();
+    const first = await late();
+    let fail = (): void => undefined;
+    sfu.holds = [new Promise((_resolve, reject) => { fail = () => { reject(new Error('signal lost')); }; })];
+    await first.reconnected();
+    await settled();
+    const r = room();
+    r.state = 'reconnecting';
+    r.emit('reconnecting');
+    fail();
+    await settled();
+    expect(call.microphone()).toMatchObject(fine);
+    expect(sfu.publishes).toBe(2);
+    r.state = 'connected';
+    r.emit('reconnected');
+    await settled();
+    expect(sfu.publishes).toBe(3);
+    expect(heard()).toBe(true);
+    end.abort();
+  });
+
+  it('a reconnect over before the attempt fails is one attempt more too', async () => {
+    const { end } = await join();
+    const first = await late();
+    let fail = (): void => undefined;
+    sfu.holds = [new Promise((_resolve, reject) => { fail = () => { reject(new Error('timed out')); }; })];
+    await first.reconnected();
+    await settled();
+    room().emit('reconnecting');
+    room().emit('reconnected');
+    await settled();
+    expect(sfu.publishes).toBe(2);
+    fail();
+    await settled();
+    expect(sfu.publishes).toBe(3);
+    expect(heard()).toBe(true);
+    end.abort();
+  });
+
+  it('says the line is interrupted until the microphone is published, and captures the one chosen last', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const t0 = 1_800_000_000_000;
+    now.mockReturnValue(t0);
+    const { call, end } = await join();
+    const first = await late();
+    sfu.publishFails = true;
+    await first.reconnected();
+    await settled();
+    expect(call.microphone()).toMatchObject(lost);
+    expect(call.line()).toBe('up');
+    sfu.publishFails = false;
+    await call.openMicrophone({ id: 'usb', label: 'USB' });
+    const again = await late();
+    now.mockReturnValue(t0 + 4_000);
+    room().emit('reconnecting');
+    expect(call.line()).toBe('own');
+    const answer = deferred();
+    sfu.holds = [answer.promise];
+    await again.reconnected();
+    await settled();
+    expect(call.line()).toBe('own');
+    expect(sfu.devices.at(-1)).toEqual({ exact: 'usb' });
+    answer.resolve();
+    await settled();
+    expect(call.line()).toBe('up');
+    expect(heard()).toBe(true);
+    end.abort();
+  });
+
+  it('an ordinary reconnect captures nothing, and tells nothing', async () => {
+    const { call, end } = await join();
+    const told = vi.fn();
+    call.subscribe(told);
+    const track = pubs('microphone')[0]?.track;
+    await reconnect();
+    await settled();
+    expect(pubs('microphone').map((p) => p.track)).toEqual([track]);
+    expect([sfu.prompts, sfu.publishes]).toEqual([1, 1]);
+    expect(told).not.toHaveBeenCalled();
+    expect(heard()).toBe(true);
     end.abort();
   });
 });
