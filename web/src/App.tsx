@@ -35,6 +35,7 @@ import type { ChannelNoticeV1 } from './schema/generated';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
 import { SignIn, SignInComplete } from './SignIn';
+import { SignedInElsewhere } from './SignedInElsewhere';
 import { YourSignIns } from './SignIns';
 import { SignInLink } from './SignInLink';
 import { AccountNotices, useAccountNotices } from './AccountNotices';
@@ -48,7 +49,7 @@ import { useManifestReadControl } from './admin/manifestReads';
 import { Reauth } from './Reauth';
 import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import { Setup } from './Setup';
-import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
+import { authReducer, initialAuth, isSought, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
 import { backoff } from './state/feed';
@@ -230,6 +231,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // no answer, or a server that fails (a proxy in front answers 502 while
   // conchd restarts), says nothing about it, and is asked again (issue #3810).
   const restoring = auth.phase === 'restoring';
+  const sought = auth.phase === 'restoring' ? auth.sought : undefined;
   usePageReady(!restoring);
   const [restoreAsked, setRestoreAsked] = useState(0);
   useEffect(() => {
@@ -237,10 +239,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const ended = new AbortController();
     let retry: number | undefined;
     const check = (tries: number) => {
-      void api.restore(ended.signal).then((result) => {
+      void api.restore(ended.signal, sought === undefined ? undefined : (who) => isSought(sought, who)).then((result) => {
         if (ended.signal.aborted) return;
         if (!result.ok) {
-          if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
+          if (result.failure === 'other') dispatchAuth({ type: 'elsewhere', principal: result.principal });
+          else if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
             dispatchAuth({ type: 'unreachable' });
             retry = window.setTimeout(() => { check(tries + 1); }, backoff(tries));
           } else dispatchAuth({ type: 'failed', failure: result.failure });
@@ -256,7 +259,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       ended.abort();
       window.clearTimeout(retry);
     };
-  }, [restoring, restoreAsked]);
+  }, [restoring, sought, restoreAsked]);
 
   const signedIn = auth.phase === 'signedIn';
   const principal = auth.phase === 'signedIn' ? auth.principal : null;
@@ -1854,7 +1857,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchAuth({ type: 'submit' });
     void api.signIn(credential).then((result) => {
       if (result.ok) dispatchAuth({ type: 'verified', principal: result.value });
-      else if (result.failure === 'stored') dispatchAuth({ type: 'recheck' });
+      else if (result.failure === 'stored') dispatchAuth({ type: 'recheck', sought: 'unknown' });
       else dispatchAuth({ type: 'failed', failure: result.failure });
     });
   }, []);
@@ -1877,7 +1880,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
       switch (result.failure) {
         case 'stored':
-          dispatchAuth({ type: 'recheck' });
+          dispatchAuth({ type: 'recheck', sought: { name } });
           return;
         case 'held':
           dispatchAuth({ type: 'failed', failure: 'held' });
@@ -2134,6 +2137,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }}
         />
       );
+    case 'elsewhere': {
+      const { principal: who } = auth;
+      return withVoiceBar(
+        <SignedInElsewhere
+          origin={origin}
+          name={displayName(who)}
+          onContinue={() => { dispatchAuth({ type: 'recheck', sought: { id: who.id } }); }}
+          onBack={() => { dispatchAuth({ type: 'signOut' }); }}
+        />
+      );
+    }
     case 'signInComplete':
       return withVoiceBar(<SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />);
     case 'operatorWarning':

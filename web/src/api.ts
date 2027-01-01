@@ -846,7 +846,8 @@ export function hasToken(): boolean {
 // under an operator's tab credential that the next load would prefer (issue
 // #469); forgetStored ends that one first. A credential stored since this page
 // looked (another tab signed in) is not this page's to replace or forget: the
-// answer is 'stored', and the page checks it as on load.
+// answer is 'stored', nothing is sent, and the page checks whose it is before
+// it goes on (issue #3931).
 export async function signIn(candidate: string): Promise<ApiResult<WhoAmIResponseV1> | { readonly ok: false; readonly failure: 'held' | 'stored' }> {
   if (unchecked !== null && !stillStored(unchecked)) unchecked = null;
   if (pending !== null || unchecked !== null) return { ok: false, failure: 'held' };
@@ -920,7 +921,12 @@ export interface Restored {
 // again, or shows the sign-in form): a late answer then changes nothing, and
 // the credential stays one that could not be checked, which signing in does
 // not overwrite.
-export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>> {
+//
+// meant, when given, says whether the person is who this page is for (issue
+// #3931: another tab signed in while this one showed the sign-in page). If
+// not, the answer is 'other' and nothing is taken up: the credential stays
+// where it is, for the tab that stored it.
+export async function restore(signal?: AbortSignal, meant?: (who: WhoAmIResponseV1) => boolean): Promise<ApiResult<Restored> | { readonly ok: false; readonly failure: 'other'; readonly principal: WhoAmIResponseV1 }> {
   pending = null;
   pin(null);
   let held = platform.credentials.read();
@@ -933,8 +939,16 @@ export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>
     if (result.failure === 'unauthorized') {
       platform.credentials.drop(held);
       unchecked = null;
+      // Another tab may have signed that person out and someone else in while
+      // this was asked. Nothing of this page's has ended then: the one kept
+      // now is checked instead. On load (no meant) the answer stands.
+      if (meant !== undefined && !stillStored(held) && hasToken()) return restore(signal, meant);
     }
     return result;
+  }
+  if (meant !== undefined && !meant(result.value)) {
+    unchecked = null;
+    return { ok: false, failure: 'other', principal: result.value };
   }
   const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
   const visit = held.place === 'lasting' && visitOf(result.value) !== null;
