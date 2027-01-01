@@ -630,7 +630,9 @@ func (s *Server) awaitDecisionMCP(ctx context.Context, scope *agentScope, in mcp
 // pollDecision polls an approval until it is terminal or waitCtx ends. ctx is
 // the tool call; waitCtx is the wait's own deadline. The first authorized
 // check runs even when waitCtx is already done, so no timeout — however short
-// — can produce an answer for an approval the agent may not observe.
+// — can produce an answer for an approval the agent may not observe. When the
+// server is asked to stop, the wait ends as it does at its deadline: with the
+// last state read, so the agent polls again once the server is back.
 func (s *Server) pollDecision(ctx, waitCtx context.Context, scope *agentScope, approvalID, effectiveMS int64) (schema.AwaitDecisionOutput, *schema.Error) {
 	ticker := time.NewTicker(mcpPollInterval)
 	defer ticker.Stop()
@@ -665,6 +667,8 @@ func (s *Server) pollDecision(ctx, waitCtx context.Context, scope *agentScope, a
 			select {
 			case <-waitCtx.Done():
 				timedOut = true
+			case <-s.stopping:
+				timedOut = true
 			case <-ticker.C:
 			}
 			return nil
@@ -672,7 +676,7 @@ func (s *Server) pollDecision(ctx, waitCtx context.Context, scope *agentScope, a
 		if ctx.Err() != nil {
 			return schema.AwaitDecisionOutput{}, &schema.Error{Code: "request_cancelled", Message: "tool call cancelled"}
 		}
-		// Timed out, or refused a slot on the way back: either way the
+		// Timed out, stopping, or refused a slot on the way back: each way the
 		// answer is the last state this call actually read, never one made
 		// up. The agent polls again, as after any timeout.
 		if timedOut || err != nil {
