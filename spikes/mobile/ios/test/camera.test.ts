@@ -235,6 +235,101 @@ for (const reason of endReasons) {
   });
 }
 
+const told = (r: Rig, reason: VoiceCameraEndReason): void => r.client.presence({ reason, started_at: startedAt, ended_at: '2026-11-05T10:01:00Z' });
+
+test('the reason that comes while the camera LiveKit took away is still being stopped is the one said', async () => {
+  const r = new Rig();
+  await sending(r);
+  r.client.ended('server');
+  assert.equal(r.client.current.kind, 'stopping');
+  told(r, 'access_lost');
+  await settle();
+  assert.deepEqual(r.client.current, { kind: 'off', ended: 'access_lost' });
+});
+
+for (const when of ['while it is being stopped', 'after the stop'] as const) {
+  test(`a renewal told ${when} gives way to an operator told later`, async () => {
+    const r = new Rig();
+    await sending(r);
+    r.client.ended('server');
+    if (when === 'after the stop') await settle();
+    told(r, 'rotated');
+    await settle();
+    assert.deepEqual(r.client.current, { kind: 'off', ended: 'rotated' });
+    told(r, 'operator');
+    assert.deepEqual(r.client.current, { kind: 'off', ended: 'operator' });
+    // The renewal's record, seen late, does not take the reason back.
+    told(r, 'rotated');
+    assert.deepEqual(r.client.current, { kind: 'off', ended: 'operator' });
+  });
+}
+
+test('of a renewal and an operator, both told while the camera is being stopped, the operator is said', async () => {
+  const r = new Rig();
+  await sending(r);
+  r.client.ended('server');
+  told(r, 'rotated');
+  told(r, 'operator');
+  await settle();
+  assert.deepEqual(r.client.current, { kind: 'off', ended: 'operator' });
+});
+
+test('a reason told while a refused claim is being stopped is the one said', async () => {
+  const r = new Rig();
+  await sending(r);
+  r.claims.push({ ok: false, failure: 'invalid', status: 409, code: 'voice_camera_stale' });
+  const reconnect = r.client.reconnected();
+  for (let i = 0; i < 50 && r.client.current.kind !== 'stopping'; i++) await Promise.resolve();
+  assert.equal(r.client.current.kind, 'stopping');
+  told(r, 'access_lost');
+  await reconnect;
+  await settle();
+  assert.deepEqual(r.client.current, { kind: 'off', ended: 'access_lost' });
+});
+
+// A reconnect whose claim got no answer: the claim is still held, so the app
+// releases it, and conchd records that release as the person's own.
+test('the app releasing a claim itself takes no words away', async () => {
+  const r = new Rig();
+  await sending(r);
+  r.claims.push({ ok: false, failure: 'network' });
+  await r.client.reconnected();
+  assert.deepEqual(r.client.current, { kind: 'failed', reason: 'stale' });
+  told(r, 'self');
+  assert.deepEqual(r.client.current, { kind: 'failed', reason: 'stale' });
+});
+
+test('a renewal and then an operator, while the camera waits for its next room: it ends, and says so', async () => {
+  const r = new Rig();
+  Object.assign(r.room, { keepCamera: (): KeptCamera => ({ live: () => true, stop: () => void r.log.push('kept stopped'), onEnded: null }) });
+  await sending(r);
+  told(r, 'rotated');
+  assert.equal(r.client.current.kind, 'resuming');
+  told(r, 'operator');
+  await settle();
+  assert.deepEqual(r.client.current, { kind: 'off', ended: 'operator' });
+  assert.equal(r.claimsSent.length, 1, 'nothing is claimed again');
+});
+
+test('a claim refused after a reconnect gets its reason when presence brings it', async () => {
+  const r = new Rig();
+  await sending(r);
+  r.claims.push({ ok: false, failure: 'invalid', status: 409, code: 'voice_camera_stale' });
+  await r.client.reconnected();
+  assert.deepEqual(r.client.current, { kind: 'failed', reason: 'stale' });
+  told(r, 'access_lost');
+  assert.deepEqual(r.client.current, { kind: 'off', ended: 'access_lost' });
+});
+
+test('a reason that comes while the person stops the camera changes nothing', async () => {
+  const r = new Rig();
+  await sending(r);
+  const stopped = r.client.stop('self');
+  told(r, 'access_lost');
+  await stopped;
+  assert.deepEqual(r.client.current, { kind: 'off', ended: 'self' });
+});
+
 test('a denied capture sends no claim', async () => {
   const r = new Rig();
   r.captureError = { name: 'NotAllowedError' };

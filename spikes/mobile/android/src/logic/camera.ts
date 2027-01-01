@@ -240,8 +240,10 @@ export function failureNote(reason: CameraFailure): string {
 // explains reports whether told, the reason in the person's presence, says more
 // of an end than the app knew itself: LiveKit took the camera away, conchd no
 // longer held the claim, or the room was renewed and the camera then ended for
-// another reason (as web/src/voice/camera.ts).
+// another reason (as web/src/voice/camera.ts). 'self' explains nothing: it is
+// also what conchd records when the app releases a claim after a refusal.
 function explains(end: CameraEnd | CameraFailure, told: CameraEnd): boolean {
+  if (told === 'self') return false;
   return end === 'server' || ((end === 'stale' || end === 'rotated') && told !== 'rotated');
 }
 
