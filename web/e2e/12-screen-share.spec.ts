@@ -17,7 +17,7 @@
 // What this cannot try: a real system's sound, macOS, Windows, Firefox,
 // Safari, iOS and Android. Those cells of the plan's section 2 are for a
 // person with the devices (#474).
-import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
+import type { Browser, BrowserContextOptions, Locator, Page, WebSocket } from '@playwright/test';
 import type { VoicePresenceV2 } from '../src/schema/voice';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { resumeLimit } from '../src/voice/share';
@@ -897,6 +897,126 @@ test.describe('screen share with LiveKit', () => {
       await expect(alice).toContainText('You stopped sharing.');
     } finally {
       for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // The state of the one screen this page captured, and how often it picked.
+  const capture = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as unknown as { __screen: MediaStream | null; __picks: number };
+      return { picks: w.__picks, state: w.__screen?.getVideoTracks()[0]?.readyState ?? null };
+    });
+
+  // Issue #3857: for a few seconds conchd cannot reach LiveKit, and shows
+  // nobody in voice. The picture goes on by itself afterwards, so the share
+  // does. While it cannot tell, Stop sharing and Leave voice work at once.
+  test('a LiveKit that freezes for 5 s does not end a share, and a stop or a leave meanwhile is at once', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const b = await person(browser, 'bob');
+    const alice = voiceRegion(a.page);
+    // frozen runs while LiveKit is frozen and conchd has told both pages.
+    const frozen = async (then: () => Promise<void>) => {
+      vw.pauseLiveKit();
+      try {
+        for (const p of [a, b]) await expect(voiceRegion(p.page)).toContainText('Voice server unreachable.', { timeout: 10_000 });
+        await then();
+      } finally {
+        vw.unpauseLiveKit();
+      }
+    };
+    try {
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      await share(a);
+      await watching(b);
+      const rows = (await shareRows()).length;
+      const began = Date.now();
+      await frozen(async () => {
+        await expect(alice.getByRole('button', { name: 'Stop sharing' })).toBeVisible();
+        await a.page.waitForTimeout(Math.max(0, began + 5_000 - Date.now()));
+      });
+      const thawed = (await inbound(b.page)).frames;
+      await expect.poll(async () => (await inbound(b.page)).frames, { timeout: 15_000, message: 'new pictures reach the viewer' }).toBeGreaterThan(thawed + 20);
+      await expect(alice).not.toContainText('Voice server unreachable.', { timeout: 15_000 });
+      await expect(alice).toContainText('You are sharing your screen');
+      await expect(shareView(b.page)).toContainText('alice · LIVE');
+      expect(await capture(a.page)).toEqual({ picks: 1, state: 'live' });
+      expect((await shareRows()).length, 'the same claim').toBe(rows);
+
+      // Stopped while LiveKit is away.
+      await frozen(async () => {
+        const at = Date.now();
+        await alice.getByRole('button', { name: 'Stop sharing' }).click();
+        await expect.poll(async () => (await capture(a.page)).state, { intervals: [50] }).toBe('ended');
+        await expect(alice).toContainText('You stopped sharing.');
+        expect(Date.now() - at, 'how long the stop took').toBeLessThan(4_000);
+      });
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
+      await expect(alice).not.toContainText('Voice server unreachable.', { timeout: 15_000 });
+
+      // Left while LiveKit is away.
+      await share(a);
+      await frozen(async () => {
+        const at = Date.now();
+        await alice.getByRole('button', { name: 'Leave voice' }).click();
+        await expect.poll(async () => (await capture(a.page)).state, { intervals: [50] }).toBe('ended');
+        await expect(alice.getByRole('button', { name: 'Leave voice' })).toHaveCount(0);
+        expect(Date.now() - at, 'how long the leave took').toBeLessThan(6_000);
+      });
+      expect((await capture(a.page)).picks).toBe(2);
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // Issue #3858: the page gives up a room whose reconnect takes more than 20 s
+  // and joins again. The old room's own reconnect was still waiting, and came
+  // back with LiveKit: it put the new connection out, and the page said that
+  // another device had taken over. A device that really does still says so.
+  test('somebody who shared is back in voice after LiveKit froze for 40 s, and only a real second device takes over', async ({ browser }) => {
+    test.setTimeout(180_000);
+    const a = await person(browser, 'alice');
+    const alice = voiceRegion(a.page);
+    let second: Someone | undefined;
+    try {
+      // The page's LiveKit sockets that LiveKit has answered.
+      const answered = new Set<WebSocket>();
+      a.page.on('websocket', (ws) => {
+        if (new URL(ws.url()).pathname.startsWith('/rtc')) ws.on('framereceived', () => answered.add(ws));
+      });
+      await joinVoice(a, 'Join voice');
+      await share(a);
+      vw.pauseLiveKit();
+      await a.page.waitForTimeout(1_000);
+      answered.clear();
+      try {
+        // The stop makes the SDK reconnect from scratch, and the page's new
+        // connection is then the one put out.
+        await a.page.waitForTimeout(4_000);
+        await alice.getByRole('button', { name: 'Stop sharing' }).click();
+        await a.page.waitForTimeout(35_000);
+      } finally {
+        vw.unpauseLiveKit();
+      }
+      const tookOver = await observeShareText(a.page, 'Voice', 'Another device took over');
+      await expect(alice).toContainText('Connected · #', { timeout: 20_000 });
+      // The old room came back 1 to 2 s after the new one was up.
+      await a.page.waitForTimeout(5_000);
+      expect(await tookOver()).toBe(false);
+      expect(answered.size, 'connections to LiveKit since the freeze').toBe(1);
+      await expect(alice).toContainText('Connected · #');
+      expect((await capture(a.page)).state).toBe('ended');
+      await expect(alice.getByRole('button', { name: 'Share screen' })).toBeEnabled();
+
+      second = await person(browser, 'alice');
+      await joinVoice(second, 'Join voice');
+      await expect(alice).toContainText('Another device took over', { timeout: 15_000 });
+      await a.page.waitForTimeout(3_000);
+      await expect(alice).toContainText('Another device took over');
+      await expect(voiceRegion(second.page)).toContainText('Connected · #');
+    } finally {
+      await second?.close();
+      await a.close();
     }
   });
 

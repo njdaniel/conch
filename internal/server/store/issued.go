@@ -38,15 +38,9 @@ import (
 // for them), but are never left open: a disable, a demotion and the sweep
 // each close those the person made or stands behind (openSignInLinksTx).
 //
-// Invites are not covered (issue #3556). One made through somebody else's
-// credential (invites.credential_issuer) stays open when that somebody is
-// disabled or swept, and so does the account of whoever joins through it. It
-// signs nobody in to an account that exists, but a member link may never
-// expire and may land its joiner in a private channel, and the invite list
-// shows it as its maker's alone, so an owner has to look there for the
-// invites of everyone the person gave credentials to. The column can't carry
-// a sweep as it is: it holds one id, and 0 where several people stand behind
-// the credential.
+// Neither are open invites, and the same three close them (issue #3556,
+// invite_credentials.go). Whoever joined through one stays:
+// POST /v1/principals/{id}/disable-invitees ends those.
 
 // issuedByMigration is the schema version that adds the two columns.
 const issuedByMigration = 42
@@ -328,13 +322,14 @@ func issuerInRowTx(ctx context.Context, tx execer, seen chainSteps, r issuedRow,
 }
 
 // RevokedIssued is what RevokeIssued did: the counts the wire answer
-// carries, the sign-in links closed, which only the audit rows say, and the
-// revoked credentials' ids, for the server to close their sockets after the
-// commit.
+// carries, the sign-in links and invites closed, which only the audit rows
+// say, and the revoked credentials' ids, for the server to close their sockets
+// after the commit.
 type RevokedIssued struct {
 	CredentialsRevoked int
 	HooksRevoked       int
 	SignInLinksClosed  int
+	InvitesClosed      int
 	Credentials        []int64
 }
 
@@ -367,6 +362,9 @@ type RevokedIssued struct {
 //     that belongs on the list. A redemption serializes with this on the
 //     write lock: one that came first left a credential, which is revoked
 //     here, and one that comes after finds the link closed.
+//   - Each open invite that issuerID made, or stands behind, is closed and
+//     audited invite_closed with the same reason (issue #3556). Whoever
+//     joined through it first stays.
 //   - One issued_revoked_all row records the call and the counts, even when
 //     all are zero.
 func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerID int64) (RevokedIssued, error) {
@@ -464,8 +462,20 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 		if out.SignInLinksClosed, err = closeIssuedSignInLinksTx(ctx, tx, actor, issuerID, now); err != nil {
 			return err
 		}
+		made, err := countOpenCreatorInvitesTx(ctx, tx, issuerID, selectEveryInvite, now)
+		if err != nil {
+			return err
+		}
+		if err := closeCreatorInvitesTx(ctx, tx, actor, issuerID, selectEveryInvite, InviteCloseIssuedRevoked, now); err != nil {
+			return err
+		}
+		behind, err := closeInvitesBehindTx(ctx, tx, actor, issuerID, InviteCloseIssuedRevoked, now)
+		if err != nil {
+			return err
+		}
+		out.InvitesClosed = made + behind
 		return appendAuditEventTx(ctx, tx, actor, AuditIssuedRevokedAll, principalActor(issuerID),
-			fmt.Sprintf("credentials=%d hooks=%d sign_in_links=%d", out.CredentialsRevoked, out.HooksRevoked, out.SignInLinksClosed), now)
+			fmt.Sprintf("credentials=%d hooks=%d sign_in_links=%d invites=%d", out.CredentialsRevoked, out.HooksRevoked, out.SignInLinksClosed, out.InvitesClosed), now)
 	})
 	if err != nil {
 		return RevokedIssued{}, err

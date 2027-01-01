@@ -1,5 +1,6 @@
 package com.conchspike.push.core
 
+import java.io.File
 import kotlin.system.exitProcess
 
 // The push core's JVM tests (#2866). They run with `./gradlew pushCoreTest`
@@ -235,12 +236,38 @@ fun main() {
         page(listOf(channelSummary(5), channelSummary(5)), "c1", false),
         page(listOf(channelSummary(5, kind = "direct")), "c1", false),
         page(listOf(channelSummary(5, extra = ",\"text\":\"${"x".repeat(161)}\"")), "c1", false),
-        page(listOf(channelSummary(5, extra = ",\"url\":\"https://evil.example\"")), "c1", false),
         page(List(21) { channelSummary(it + 1L) }, "c1", false),
         """{"summaries":null,"more":false}""",
-        """{"summaries":[],"more":false,"extra":1}""",
+        """{"more":false}""",
+        page(listOf(channelSummary(5).replace("\"author_id\":3,", "")), "c1", false),
+        page(listOf(channelSummary(5).replace("\"channel_id\":7,", "")), "c1", false),
+        page(listOf(directSummary(6).replace(",\"conversation_id\":12", "")), "c1", false),
       )
     for (b in bad) eq(null, parsePage(b), b)
+  }
+  case("a key this build does not know, at any level, is ignored and shown nowhere (#3798)") {
+    val url = "\"url\":\"https://evil.example\""
+    val plain = page(listOf(channelSummary(5), directSummary(6)), "c1", false)
+    // Every object of the page gets the key.
+    val more = plain.replace("{", "{$url,")
+    eq(5, more.split(url).size - 1)
+    eq(parsePage(plain)!!, parsePage(more))
+  }
+  case("the server's page with a missed call moves the cursor and shows its message (#3798)") {
+    val body = File("../../../../../pkg/schema/testdata/list-pending-notifications-response-v2-missed-call.json").readText()
+    yes(body.contains("\"missed_calls\""), "the fixture has the list this build does not show")
+    val saved = mutableListOf<String>()
+    var shown = 0
+    eq(DrainEnd.DONE, drain(null, { ok(body) }, { shown += it.summaries.size }, { saved += it }).end)
+    eq(1, shown)
+    eq(listOf("pf_Wn4-7RkQ"), saved)
+  }
+  case("a kind this build does not know is kept in a direct message too, and a known one still has to fit (#3798)") {
+    fun direct(kind: String) = page(listOf(directSummary(6).replace("\"kind\":\"direct\",\"author_id\"", "\"kind\":\"$kind\",\"author_id\"")), "c1", false)
+    val s = parsePage(direct("poll"))!!.summaries.single()
+    eq("poll", s.kind)
+    eq("New activity", render("k", s).line)
+    for (k in listOf("message", "mention", "whisper")) eq(null, parsePage(direct(k)), k)
   }
   case("an unknown context is skipped and an unknown kind kept (the #2240 hook)") {
     val future =
@@ -315,6 +342,28 @@ fun main() {
     onWake(wake(ID_A), true, listOf(profile("a", ID_A)), emptyList(), 0, port)
     eq(0, port.posted.size)
     eq(0, port.generic.size)
+  }
+  case("a feed with nothing but a missed call shows the generic line once, unless quiet_when_unreachable (#3798)") {
+    val call = """{"schema":"conch.missed_call_notification.v1","call_id":"k3Vd9QmTz0Lp7XwR2aNcYb"}"""
+    fun calls(summaries: List<String>, cursor: String, more: Boolean) = ok(page(summaries, cursor, more).replaceFirst("{", "{\"missed_calls\":[$call],"))
+    val empty = ok(page(emptyList(), null, false))
+    fun swept(feed: List<FetchResult>, quiet: Boolean = false): FakePort {
+      val port = FakePort(mapOf("a" to feed))
+      // Two wakes, the second from the cursor the first left.
+      sweep(profile("a", ID_A).copy(quietWhenUnreachable = quiet), port)
+      sweep(profile("a", ID_A).copy(quietWhenUnreachable = quiet, cursor = port.saved.last().second), port)
+      return port
+    }
+    val alone = swept(listOf(calls(emptyList(), "c1", false), empty))
+    eq(listOf("a" to Generic.UNREACHABLE), alone.generic)
+    eq(listOf("a" to null, "a" to "c1"), alone.fetches)
+    eq(0, swept(listOf(calls(emptyList(), "c1", false), empty), quiet = true).generic.size)
+    // Beside a message's own notice, on the same page or a later one: no more.
+    for (feed in listOf(listOf(calls(listOf(directSummary(6)), "c1", false)), listOf(calls(emptyList(), "c1", true), ok(page(listOf(directSummary(6)), "c2", false))))) {
+      val port = swept(feed + empty)
+      eq(1, port.posted.size)
+      eq(0, port.generic.size)
+    }
   }
   case("a failed fetch shows the generic line unless quiet_when_unreachable") {
     val loud = FakePort(emptyMap())

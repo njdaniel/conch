@@ -2006,6 +2006,8 @@ const presenceWith = (sharing: number | null): VoicePresenceV2 => ({
     },
   ],
 });
+// A conchd that cannot reach LiveKit shows nobody.
+const unreachable: VoicePresenceV2 = { ...presenceWith(null), available: false, rooms: [] };
 
 it.each((['browser', 'desktop'] as const).flatMap((platform) => ([
   { platform, resolution: '480p', fallback: '720p' },
@@ -2265,15 +2267,29 @@ describe('sharing through the client', () => {
     expect(t.shares).toEqual(['claim general', 'claim general']);
   });
 
-  // Issue #3825: it shows nobody then, which is no word about the share.
-  it('presence from a conchd that does not reach LiveKit ends it as that', async () => {
+  // Issue #3857: it shows nobody then, which is no word about the share.
+  it('presence from a conchd that does not reach LiveKit leaves the share, and a Leave still ends it', async () => {
     const t = await joined();
     t.client.startShare();
     await settle();
     t.client.presence(presenceWith(7), voicePresenceV2Schema);
-    t.client.presence({ ...presenceWith(null), available: false, rooms: [] }, voicePresenceV2Schema);
+    t.client.presence(unreachable, voicePresenceV2Schema);
     await settle();
-    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'voice_unreachable' });
+    expect(t.client.snapshot().share.kind).toBe('sharing');
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', share: { kind: 'idle', ended: 'left' } });
+    expect(t.shares).toEqual(['claim general', 'claim general', 'stop general']);
+  });
+
+  it('a connection that goes while conchd does not reach LiveKit ends the share as lost', async () => {
+    const t = await joined();
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.client.presence(unreachable, voicePresenceV2Schema);
+    t.rooms[0]?.events?.onDisconnected('lost');
+    await settle();
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'lost' });
   });
 
   it('the room ending the published share is the browser or the server, by cause', async () => {
@@ -2485,7 +2501,7 @@ describe('a share across a renewed room', () => {
     await joined(t);
     t.client.presence(presenceWith(8), voicePresenceV2Schema);
     t.client.watchStream(8, true);
-    t.client.presence({ ...presenceWith(null), available: false, rooms: [] }, voicePresenceV2Schema);
+    t.client.presence(unreachable, voicePresenceV2Schema);
     // LiveKit is back, and nobody in it yet: still no renewal.
     t.client.presence(renewedPresence(), voicePresenceV2Schema);
     expect(t.client.snapshot().watched.has(8)).toBe(true);
@@ -2495,6 +2511,73 @@ describe('a share across a renewed room', () => {
     }
     t.client.presence(presenceWith(null), voicePresenceV2Schema);
     expect(t.client.snapshot().watched.has(8)).toBe(false);
+  });
+
+  // Issue #3857: a watched stream may go on while conchd cannot reach LiveKit.
+  describe('while conchd does not reach LiveKit', () => {
+    async function watched(first: VoicePresenceV2 = presenceWith(8)) {
+      const t = setup([okSession(), okSession()]);
+      await joined(t);
+      t.client.presence(first, voicePresenceV2Schema);
+      t.client.watchStream(8, true);
+      return { ...t, watches: () => t.client.snapshot().watched.has(8) };
+    }
+    const unlisted: VoicePresenceV2 = { ...presenceWith(8), rooms: presenceWith(8).rooms.map((r) => ({ participants: r.participants.filter((p) => p.principal_id === 8) })) };
+
+    it.each([['listed', presenceWith(8)], ['not listed yet', unlisted]] as const)('the watch goes on as long as it takes, this person %s', async (_what, first) => {
+      const t = await watched(first);
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+      t.client.presence(presenceWith(8), voicePresenceV2Schema);
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+    });
+
+    it('the next document that reaches LiveKit ends it, if the stream is gone', async () => {
+      const t = await watched();
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.client.presence(presenceWith(null), voicePresenceV2Schema);
+      expect(t.watches()).toBe(false);
+    });
+
+    it('a wait under way stands still, and starts again with the next document', async () => {
+      const t = await watched();
+      t.client.presence(renewedPresence(), voicePresenceV2Schema);
+      t.clock.advance(resumeLimit - 1);
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+      t.client.presence(renewedPresence(), voicePresenceV2Schema);
+      t.clock.advance(resumeLimit - 1);
+      expect(t.watches()).toBe(true);
+      t.clock.advance(1);
+      expect(t.watches()).toBe(false);
+    });
+
+    it('the wait runs while this page\'s own connection is not up either, and stands still once it is', async () => {
+      const t = await watched();
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.rooms[0]?.events?.onReconnecting();
+      t.clock.advance(5_000);
+      t.rooms[0]?.events?.onReconnected();
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+      // The line down, before the SDK says so.
+      const dead = await watched();
+      dead.client.presence(unreachable, voicePresenceV2Schema);
+      const room = dead.rooms[0];
+      if (room === undefined) throw new Error('no room');
+      room.pathNow = 'down';
+      dead.clock.advance(lineEvery + resumeLimit);
+      expect(dead.watches()).toBe(false);
+      // Gone for good: the page is connecting, and nothing tells it more.
+      const gone = await watched();
+      gone.client.presence(unreachable, voicePresenceV2Schema);
+      gone.rooms[0]?.events?.onReconnecting();
+      gone.clock.advance(resumeLimit);
+      expect(gone.watches()).toBe(false);
+    });
   });
 
   // The renewal seen in presence, this page's own end said otherwise: the

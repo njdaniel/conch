@@ -197,6 +197,8 @@ var validators = map[string]func(string) bool{
 	"OpenJoiningMode":          validOf[OpenJoiningMode](),
 	"ProblemReportOften":       validOf[ProblemReportOften](),
 	"ProblemReportState":       validOf[ProblemReportState](),
+	"ProfileBadgeColour":       validOf[ProfileBadgeColour](),
+	"ProfileBadgeIcon":         validOf[ProfileBadgeIcon](),
 	"SignInLinkPurpose":        validOf[SignInLinkPurpose](),
 	"SocketCloseReason":        validOf[SocketCloseReason](),
 	"InterventionKind":         validOf[InterventionKind](),
