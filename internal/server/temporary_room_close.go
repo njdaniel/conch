@@ -122,6 +122,9 @@ func (p *voicePoller) awaitRoomClose(ctx context.Context, channelID int64) {
 	if closing == nil {
 		return
 	}
+	if p.awaitRoomCloseSeam != nil {
+		p.awaitRoomCloseSeam()
+	}
 	select {
 	case <-closing:
 	case <-ctx.Done():

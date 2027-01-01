@@ -113,4 +113,8 @@ share the notification limiter (reads per sign-in, writes per person).
 
 ## 7. Out of scope
 
-Blocking by name pattern, reporting (#1841), and hiding presence or typing.
+Blocking by name pattern, reporting (#1841), and hiding presence.
+
+Typing indicators (#1829) follow messages: the server sends them whatever the
+blocks, and the blocker's browser leaves a blocked person's line out. The
+blocked person still sees the blocker's, as they still read their messages.

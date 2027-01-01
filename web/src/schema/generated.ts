@@ -8599,6 +8599,38 @@ export const blocksChangedV1 = object<BlocksChangedV1>({
   schema: vocab<typeof blocksChangedV1Schema>({ [blocksChangedV1Schema]: true }),
 });
 
+// schema.TypingRequestV1
+export interface TypingRequestV1 {
+  audience?: Audience;
+  thread_root_id?: number;
+  stopped?: boolean;
+}
+
+export const typingRequestV1 = object<TypingRequestV1>({
+  audience: optional(audience),
+  thread_root_id: optional(int),
+  stopped: optional(bool),
+});
+
+// schema.TypingV1
+export const typingV1Schema = 'conch.typing.v1';
+
+export interface TypingV1 {
+  schema: typeof typingV1Schema;
+  channel_id: number;
+  principal_id: number;
+  thread_root_id?: number;
+  expires_in_ms: number;
+}
+
+export const typingV1 = object<TypingV1>({
+  schema: vocab<typeof typingV1Schema>({ [typingV1Schema]: true }),
+  channel_id: int,
+  principal_id: int,
+  thread_root_id: optional(int),
+  expires_in_ms: int,
+});
+
 // schema.NotificationLevel
 export type NotificationLevel = 'default' | 'off' | 'mentions' | 'all';
 

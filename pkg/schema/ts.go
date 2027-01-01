@@ -877,6 +877,10 @@ var TSTypes = []TSType{
 	{Value: BlockV1{}, Family: "block-v1"},
 	{Value: ListBlocksResponseV1{}, Family: "list-blocks-response-v1"},
 	{Value: BlocksChangedV1{}, Family: "blocks-changed-v1", Schema: BlocksChangedSchemaV1},
+	// Typing indicators (issue #1829): the signal a composer sends and the
+	// frame each person in its audience gets.
+	{Value: TypingRequestV1{}, Family: "typing-request-v1"},
+	{Value: TypingV1{}, Family: "typing-v1", Schema: TypingSchemaV1},
 	// Channel notification settings (issue #1831): a level per channel and
 	// a mute that ends on its own, beside the preferences and never in them.
 	// The rule (ChannelNotificationAlerts) is not a type: the web client's

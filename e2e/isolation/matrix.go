@@ -534,6 +534,28 @@ func coreMatrixRows() []row {
 					Payload: &schema.Payload{Schema: schema.FileAttachmentV1Name, Data: data}})
 			}},
 
+		// Typing (issue #1829) is refused as the same post is.
+		byChannel("POST /v2/channels/{channel}/typing", "types in A's channel", func(_ *world, s subject) probe {
+			return post("/v2/channels/"+s.name+"/typing", schema.TypingRequestV1{})
+		}),
+		{route: "POST /v2/channels/{channel}/typing", what: "types a reply in her own channel to A's message", pick: aMessage,
+			want: answer{http.StatusNotFound, "thread_not_found"},
+			probe: func(w *world, s subject) probe {
+				return post("/v2/channels/"+bChannel(w)+"/typing", schema.TypingRequestV1{ThreadRootID: s.id})
+			}},
+		{route: "POST /v2/channels/{channel}/typing", what: "types a whisper in her own channel to an A member", pick: aMember,
+			want: answer{http.StatusBadRequest, "invalid_audience"},
+			probe: func(w *world, s subject) probe {
+				return post("/v2/channels/"+bChannel(w)+"/typing", schema.TypingRequestV1{
+					Audience: &schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: []int64{s.id}}})
+			}},
+		{route: "POST /v2/channels/{channel}/typing", what: "types in her own channel to A's net", pick: aNet,
+			want: answer{http.StatusNotFound, "net_not_found"},
+			probe: func(w *world, s subject) probe {
+				return post("/v2/channels/"+bChannel(w)+"/typing", schema.TypingRequestV1{
+					Audience: &schema.Audience{Kind: schema.AudienceKindNet, NetID: s.id}})
+			}},
+
 		// B's own views hold nothing of A either.
 		own("GET /v0/channels/{channel}/messages", "reads her own channel (v0)", func(w *world, _ subject) probe { return get("/v0/channels/" + bChannel(w) + "/messages") }),
 		own("GET /v1/channels/{channel}/messages", "reads her own channel (v1)", func(w *world, _ subject) probe { return get("/v1/channels/" + bChannel(w) + "/messages") }),

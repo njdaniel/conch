@@ -109,6 +109,13 @@ func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
 		if trace.principalID == 0 {
 			return
 		}
+		// A typing signal is not recorded (issue #1829): it would say that a
+		// draft was being written, and one every few seconds would push out
+		// of the ring what a report needs. A refused one is an error a
+		// report may need.
+		if trace.route == typingRoute && status < http.StatusBadRequest {
+			return
+		}
 		s.diag.recordRequest(trace.principalID, schema.ServerRequestTraceV1{
 			At: schema.NewTimestamp(s.now()), RequestID: id, Route: trace.route, Status: status,
 		})

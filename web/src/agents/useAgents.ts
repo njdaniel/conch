@@ -7,7 +7,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import * as api from '../api';
 import { channelMoved, channelRef } from '../channelTarget';
 import type { ChannelDocV1, ChannelMemberV1 } from '../schema/channel';
-import type { ChannelNoticeV1 } from '../schema/generated';
+import type { ChannelNoticeV1, TypingV1 } from '../schema/generated';
 import type { CreateInterventionRequestV1 } from '../schema/intervention';
 import type { MessageV2 } from '../schema/message';
 import type { ReadStateV1 } from '../schema/readstate';
@@ -298,6 +298,7 @@ export function useAgents({
   onPermissionsChanged,
   onDirectoryChanged,
   onBlocksChanged,
+  onTyping,
 }: {
   readonly signedIn: boolean;
   readonly channel: string | null;
@@ -336,6 +337,9 @@ export function useAgents({
   // The person's block list may have changed (conch.blocks_changed.v1, issue
   // #1832), or the socket was down and it may have meanwhile.
   readonly onBlocksChanged?: () => void;
+  // Someone writing in this channel, or stopped (conch.typing.v1, issue
+  // #1829). One for another channel is not passed on.
+  readonly onTyping?: (typing: TypingV1) => void;
 }): Agents {
   const [state, dispatch] = useReducer(agentsReducer, initialAgents);
   const [members, setMembers] = useState<readonly ChannelMemberV1[]>([]);
@@ -566,6 +570,10 @@ export function useAgents({
           case 'blocksChanged':
             onBlocksChanged?.();
             break;
+          case 'typing':
+            if (frame.typing.channel_id !== id) return;
+            onTyping?.(frame.typing);
+            break;
         }
       },
       onStatus,
@@ -576,7 +584,7 @@ export function useAgents({
       if (retry !== null) realClock.clearTimeout(retry);
       feed.stop();
     };
-  }, [open, channelId, nameOf, viewer, sessionId, onUnauthorized, onChannel, onManages, onMissing, onReadState, onMessage, onMessageEdited, onChannelNotice, onChannelsChanged, onPermissionsChanged, onDirectoryChanged, onBlocksChanged, replace, healthy]);
+  }, [open, channelId, nameOf, viewer, sessionId, onUnauthorized, onChannel, onManages, onMissing, onReadState, onMessage, onMessageEdited, onChannelNotice, onChannelsChanged, onPermissionsChanged, onDirectoryChanged, onBlocksChanged, onTyping, replace, healthy]);
 
   // The members line is read again each time the socket comes back.
   useEffect(() => {

@@ -42,6 +42,7 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"POST /v1/channels/{channel}/messages":                                                 expectRoomAllowed,
 	"GET /v1/channels/{channel}/messages":                                                  expectRoomAllowed,
 	"POST /v2/channels/{channel}/messages":                                                 expectRoomAllowed,
+	"POST /v2/channels/{channel}/typing":                                                   expectRoomAllowed,
 	"GET /v2/channels/{channel}/messages":                                                  expectRoomAllowed,
 	"GET /v2/channels/{channel}/messages/search":                                           expectRoomAllowed,
 	"POST /v2/channels/{channel}/files":                                                    expectRoomRefused,
