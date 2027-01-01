@@ -611,6 +611,77 @@ describe('sending', () => {
     expect(screen.queryByText('maybe')).toBeNull();
   });
 
+  it('keeps an unconfirmed send and its audience through a reload, and posts it again only on Retry (issue #3813)', async () => {
+    server.nets = { nets: [{ id: 5, channel_id: 7, name: 'alpha', members: [], created_at: at }] };
+    await connect(await openChat());
+    await screen.findByRole('option', { name: 'net alpha' });
+    fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
+    server.post = () => Promise.reject(new TypeError('connection dropped'));
+    fireEvent.change(screen.getByLabelText('Message net alpha'), { target: { value: 'maybe after reload' } });
+    fireEvent.keyDown(screen.getByLabelText('Message net alpha'), { key: 'Enter' });
+    await screen.findByText(/^Not confirmed/);
+    expect(server.posts).toHaveLength(1);
+
+    cleanup();
+    const reopened = await openChat();
+    reopened.open();
+    await waitFor(() => {
+      expect(screen.getByLabelText<HTMLTextAreaElement>('Message net alpha').disabled).toBe(false);
+    });
+    const restored = await screen.findByText('maybe after reload');
+    expect(restored.closest('li')?.textContent).toContain('→ net alpha');
+    expect(restored.closest('li')?.textContent).toContain('Not confirmed');
+    expect(server.posts).toHaveLength(1);
+
+    server.post = (_channel, body) => json({ message: message(nextId++, body, { author_id: 2, audience: { kind: 'net', net_id: 5 } }) }, 201);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Sent');
+    expect(server.posts).toHaveLength(2);
+    expect(server.posts[1]).toEqual({ channel: 'general', body: 'maybe after reload', audience: { kind: 'net', net_id: 5 } });
+  });
+
+  // An answer to a restored send must find that send and no newer one: ids
+  // that start again would let it act on another whisper's composer (#1066).
+  it('gives sends after a reload ids that no restored send has (issue #3813)', async () => {
+    const stored = () => {
+      const kept = JSON.parse(window.sessionStorage.getItem('conch.web.drafts') ?? '{}') as { pending?: Record<string, { body: string; requestId: string }[]> };
+      return kept.pending?.['7'] ?? [];
+    };
+    server.post = () => Promise.reject(new TypeError('answer lost'));
+    await connect(await openChat());
+    type('before');
+    enter();
+    await screen.findByText(/^Not confirmed/);
+    cleanup();
+    await connect(await openChat());
+    type('after');
+    enter();
+    await waitFor(() => { expect(stored().map((send) => send.body)).toEqual(['before', 'after']); });
+    const ids = stored().map((send) => send.requestId);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('drops the restored line without a double when history already holds its message (issue #3813)', async () => {
+    await connect(await openChat());
+    server.post = (_channel, body) => {
+      server.history.general = [message(100, body, { author_id: 2 })];
+      return Promise.reject(new TypeError('answer lost'));
+    };
+    type('actually arrived');
+    enter();
+    await screen.findByText(/^Not confirmed/);
+    expect(window.sessionStorage.getItem('conch.web.drafts')).toContain('actually arrived');
+    cleanup();
+
+    await connect(await openChat());
+    await waitFor(() => {
+      expect(lines().filter((line) => line.includes('actually arrived'))).toHaveLength(1);
+    });
+    expect(screen.queryByText(/^Not confirmed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(server.posts).toHaveLength(1);
+  });
+
   it('reconciles concurrent identical retries against one stored message only once', async () => {
     await connect(await openChat());
     let calls = 0;
