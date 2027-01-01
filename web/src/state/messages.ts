@@ -243,6 +243,15 @@ function hold(base: ChannelChat, incoming: readonly MessageV2[]): ChannelChat {
   return prune({ ...c, byId: new Map([...merged].filter(([id]) => keep.has(id))), trimmed: true });
 }
 
+// holdUnlessOld holds a message, but not the removal of one below the loaded
+// window: that one is no neighbour of the oldest message held. Only the removal
+// is remembered, so Load older goes on where it did, and a stale older page
+// that arrives later shows the message as removed (issue #3855).
+function holdUnlessOld(c: ChannelChat, message: MessageV2): ChannelChat {
+  if (message.removed === true && !c.byId.has(message.id) && c.byId.size > 0 && message.id < oldestId(c)) return remember(c, [message]).channel;
+  return hold(c, [message]);
+}
+
 // prune drops the edit counts and final marks of messages no longer held, so
 // a long-lived channel does not grow without bound. A message evicted and
 // later loaded again (Load older) may undercount and offer Edit until the
@@ -343,11 +352,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         }
         // Only one's own frames may stand for a pending send. The oldest match
         // wins, so identical sends never show twice (issue #490).
-        const held = hold(c, [message]);
+        const held = holdUnlessOld(c, message);
         return action.own === true ? reconcile(held, [message]) : held;
       });
     case 'removed':
-      return known(state, action.channel, (c) => hold(c, [action.message]));
+      return known(state, action.channel, (c) => holdUnlessOld(c, action.message));
     case 'edited':
       return known(state, action.channel, (c) => (c.byId.has(action.message.id) ? hold(c, [action.message]) : c));
     case 'editFinal':
