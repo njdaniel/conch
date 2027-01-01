@@ -88,6 +88,12 @@ export class KeyState {
     return this.#onDisk;
   }
 
+  // opened says that an entry of an earlier run was opened with this run's key,
+  // so that key came from the disk.
+  opened(): void {
+    this.#onDisk = true;
+  }
+
   // check reads the file once.
   async check(): Promise<boolean> {
     if (this.#onDisk) return true;

@@ -92,6 +92,16 @@ describe('waiting for the key', () => {
     expect(reads).toHaveBeenCalledTimes(asked);
   });
 
+  it('an entry of an earlier run that was opened ends the wait', async () => {
+    const key = new KeyState({ read: absent, startedAt: Date.now(), now: Date.now });
+    const answer = vi.fn();
+    void key.wait().then(answer);
+    await vi.advanceTimersByTimeAsync(KEY_EVERY_MS);
+    key.opened();
+    await vi.advanceTimersByTimeAsync(KEY_EVERY_MS);
+    expect(answer).toHaveBeenCalledWith(true);
+  });
+
   it('ends at the bound without the key, and finds it later when asked again', async () => {
     let read = absent;
     const startedAt = Date.now();

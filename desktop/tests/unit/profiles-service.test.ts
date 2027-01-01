@@ -13,7 +13,7 @@ import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; keyState?: Pick<KeyState, 'onDisk' | 'check' | 'wait'>; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void; callInForce?: () => { readonly name: string } | null } = {}) {
+async function setup(options: { vault?: FakeVault; keyState?: Pick<KeyState, 'onDisk' | 'check' | 'wait' | 'opened'>; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void; callInForce?: () => { readonly name: string } | null } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -2898,6 +2898,7 @@ describe('a sign-in saved before its key is on the disk', () => {
       onDisk: false,
       check: () => Promise.resolve(key.onDisk),
       wait: () => new Promise<boolean>((resolve) => { finish = resolve; }),
+      opened: () => { key.onDisk = true; },
       end: async (onDisk: boolean) => {
         key.onDisk = onDisk;
         finish(onDisk);
@@ -2907,10 +2908,10 @@ describe('a sign-in saved before its key is on the disk', () => {
     return key;
   }
 
-  async function signedInEarly() {
+  async function signedInEarly(options: Parameters<typeof setup>[0] = {}) {
     const keyState = lateKey();
     const onProfilesChange = vi.fn();
-    const s = await setup({ keyState, onProfilesChange });
+    const s = await setup({ keyState, onProfilesChange, ...options });
     const id = await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-ada';
     // The sign-in ends while the key is still not there: nobody waits for it.
@@ -2960,6 +2961,57 @@ describe('a sign-in saved before its key is on the disk', () => {
     keyState.onDisk = true;
     expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('signed-out');
     expect(s.log).not.toContain(KEPT);
+  });
+
+  it('a late key does not hide that an earlier sign-in may still be active', async () => {
+    const { s, keyState, word } = await signedInEarly({ revoke: () => Promise.resolve('unsent') });
+    // A second sign-in replaces the saved one, whose server is not told.
+    s.active().held = 'tok-two';
+    await s.service.signedIn(ADA);
+    await vi.waitFor(() => { expect(s.service.view().notice).toBe('revocation-unsent'); });
+    // The next sign-in clears the notice shown, but the word is still owed.
+    await s.service.signedIn(ADA);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    await keyState.end(false);
+    expect(word()).toBe('this-run');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+  });
+
+  it('a sign-out whose entry could not be deleted is not called kept, nor a failure', async () => {
+    const { s, id, keyState, word } = await signedInEarly();
+    s.vault.removeFails = true;
+    await s.service.signOut();
+    // The entry is still there, and the check finds it.
+    expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('signed-out');
+    expect(s.vault.secrets.has(id)).toBe(true);
+    const notice = s.service.view().notice;
+    expect(notice).not.toBe('not-kept');
+    await keyState.end(false);
+    expect(s.service.view().notice).toBe(notice);
+    keyState.onDisk = true;
+    await s.service.checkedView();
+    expect(word()).toBe('signed-out');
+    expect(s.log).not.toContain(KEPT);
+  });
+
+  it('a file that does not answer after a late key holds no check up', async () => {
+    const { s, keyState } = await signedInEarly({ vaultBoundMs: 20 });
+    await keyState.end(false);
+    keyState.check = () => new Promise<boolean>(() => undefined);
+    const answered = await Promise.race([s.service.checkedView(), new Promise<null>((resolve) => { setTimeout(resolve, 1_000, null); })]);
+    expect(answered?.profiles[0]?.signIn).toBe('this-run');
+  });
+
+  it('an entry of an earlier run that opens proves the key; one this run wrote does not', async () => {
+    const { s, id, keyState } = await signedInEarly();
+    await s.service.switchTo(null);
+    await s.service.switchTo(id);
+    expect(s.active().spec.token).toBe('tok-ada');
+    expect(keyState.onDisk).toBe(false);
+    const again = lateKey();
+    const later = await setup({ keyState: again, vault: s.vault, files: s.files.text ?? undefined });
+    expect(later.active().spec.token).toBe('tok-ada');
+    expect(again.onDisk).toBe(true);
   });
 
   it('with the key on the disk already, a sign-in is kept at once', async () => {

@@ -131,7 +131,7 @@ export interface ProfilesDeps {
   // Whether the key that opens what the vault sealed is on the disk yet
   // (keystate.ts, issue #3820). Absent where the key is kept before anything
   // is sealed with it (Linux, macOS).
-  readonly keyState?: Pick<KeyState, 'onDisk' | 'check' | 'wait'>;
+  readonly keyState?: Pick<KeyState, 'onDisk' | 'check' | 'wait' | 'opened'>;
   readonly hooks: TeardownHooks;
   readonly createActivation: (spec: ActivationSpec) => Promise<Activation>;
   // The allowlist and the development flag (issue #946), this app's own
@@ -723,6 +723,9 @@ export class ProfilesService {
         // belongs to the profile, whatever the activation did meanwhile.
         this.#noteRead(profile.id, got, epoch);
         this.#noteKnown(profile.id, got, epoch);
+        // Sealed by an earlier run, opened by this one: the key is the one on
+        // the disk (issue #3820). An entry this run wrote proves nothing.
+        if (got.kind === 'found' && !this.#writesIssued.has(profile.id)) this.#deps.keyState?.opened();
         // Cleanup can finish after this activation has timed out or moved on.
         // Its outcome still belongs to the profile whose entry was handled.
         if (got.kind === 'legacyRemoved') {
@@ -1326,12 +1329,18 @@ export class ProfilesService {
       if (this.#deps.badgeOf?.(id)?.unreachable === true) return 'unreachable';
     }
     if (this.#held.has(id)) return 'this-run';
-    if (this.#inVault.get(id) === true && !this.#signedOut.has(id) && !this.#sweeping.has(id) && !this.#unended.has(id)) {
+    if (this.#isSaved(id)) {
       if (!this.#settling.has(id)) return 'kept';
       return this.#keyLate ? 'this-run' : 'saving';
     }
     if (current !== null && current.token() !== null) return 'window-only';
     return 'signed-out';
+  }
+
+  // isSaved says that the vault has an entry for the profile, and that it is
+  // not one signed out of or being ended.
+  #isSaved(id: string): boolean {
+    return this.#inVault.get(id) === true && !this.#signedOut.has(id) && !this.#sweeping.has(id) && !this.#unended.has(id);
   }
 
   // checkedView is view() after asking the vault, for each saved profile,
@@ -1354,9 +1363,12 @@ export class ProfilesService {
   async #checkVault(): Promise<void> {
     const { store, vault } = this.#deps;
     if (store.corrupt) return;
-    // A key that came after the wait for it ended (issue #3820).
-    if (this.#keyLate && (await this.#deps.keyState?.check()) === true) this.#settled(true);
     const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
+    // A key that came after the wait for it ended (issue #3820).
+    if (this.#keyLate && this.#deps.keyState !== undefined) {
+      const key = await within(this.#deps.keyState.check(), bound);
+      if (key.done && key.value) this.#settled(true);
+    }
     // A put or purge that lands meanwhile knows better than a read that may
     // have come before it: its answer stands.
     const marks = this.#vaultMarks;
@@ -2827,11 +2839,11 @@ export class ProfilesService {
     });
   }
 
-  // settled ends that wait, or finds the key after it. A sign-in no longer in the
-  // vault (signed out or removed meanwhile) is passed over.
+  // settled ends that wait, or finds the key after it. A sign-in signed out of
+  // or removed meanwhile is passed over, and a notice already shown stays.
   #settled(onDisk: boolean): void {
     if (this.#closing || this.#settling.size === 0 || (this.#keyLate && !onDisk)) return;
-    const saved = [...this.#settling].filter((id) => this.#inVault.get(id) === true);
+    const saved = [...this.#settling].filter((id) => this.#isSaved(id));
     const active = this.#switcher.current?.profileId ?? null;
     const here = active !== null && saved.includes(active) && !this.#held.has(active);
     if (onDisk) {
@@ -2842,7 +2854,7 @@ export class ProfilesService {
       if (active !== null && here) this.#logKept(active);
     } else {
       this.#keyLate = true;
-      if (here && this.#notice === null) this.#setNotice('not-kept');
+      if (here && this.#noticeFor(active) === null) this.#setNotice('not-kept');
       this.#deps.log('conch-desktop: the key that opens a saved sign-in did not reach the disk in time', { ring: true });
     }
     this.#deps.onProfilesChange?.();
