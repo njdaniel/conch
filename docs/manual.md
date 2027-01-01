@@ -558,6 +558,10 @@ on a person in the members list or their profile card. The conversation appears
 in their **Direct messages** inbox after the first message. Text DMs work
 without Cloud or LiveKit.
 
+If you read further up in a conversation, a new message leaves you there.
+**Jump to latest** under the messages says how many are newer and takes you to
+them. They count as read once you reach the newest one.
+
 In **Direct messages**, **Who can message me** defaults to **Everyone** who
 is eligible to contact you on that server. You can limit it to **People I
 share a channel with** or choose **Nobody**. DMs are enabled server-wide and

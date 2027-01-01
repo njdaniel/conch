@@ -12600,7 +12600,7 @@ button.reaction-chip[aria-disabled="true"] {
        screen and whole to a screen reader: at two lines and 88 px either one
        covered most of what is left of the log. */
     .lobby.phone .conv-head > .jump-unread,
-    .lobby.phone .log-wrap > .jump {
+    .lobby.phone :is(.log-wrap > .jump, .dm-log + .jump) {
       /* Not the button's flex row, which has no ellipsis. */
       display: block;
       min-height: 44px;
@@ -12615,7 +12615,7 @@ button.reaction-chip[aria-disabled="true"] {
       top: calc(100% + 2px);
     }
 
-    .lobby.phone .log-wrap > .jump {
+    .lobby.phone :is(.log-wrap > .jump, .dm-log + .jump) {
       margin: 2px var(--s2);
     }
 
@@ -12728,6 +12728,11 @@ button.reaction-chip[aria-disabled="true"] {
 
       .lobby.phone .dm-log {
         min-height: 0;
+      }
+
+      /* As for a channel's log below: never zero high beside the cue. */
+      .lobby.phone .dm-log:has(+ .jump) {
+        min-height: 1.5rem;
       }
 
       /* In voice the strip can take all of the column but a line or two. The

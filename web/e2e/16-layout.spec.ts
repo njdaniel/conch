@@ -5838,6 +5838,53 @@ test('P3781 a long direct message scrolls in the page, with the box to write in 
   }
 });
 
+// The way back to the newest message takes its room from the messages, as in a
+// channel: never from the box to write in, and it doesn't come and go.
+for (const [size, options] of [...smallPhones, phoneSizes[2], ['1280×800', { viewport: { width: 1280, height: 800 } }]] as const) {
+  test(`P3878 at ${size} the cue for newer direct messages fits beside the box to write in`, async ({ meet, secrets, world }) => {
+    test.setTimeout(90_000);
+    const { page } = await meet(options);
+    const { open, log } = await longDm(page, world, secrets, `p3878-a-long-name-${Date.now().toString(36)}`);
+    const phone = size !== '1280×800';
+    if (phone) await showView(page, 'Channels');
+    await open();
+    const cue = page.getByRole('button', { name: /^Jump to latest/ });
+    const composer = page.locator('.dm-composer');
+    const files = composer.getByRole('button', { name: /^Remove/ });
+    for (const font of layoutFonts) for (const text of ['100%', '200%'] as const) {
+      await setText(page, font, text);
+      await log.evaluate((el) => { el.scrollTop = el.scrollHeight / 2; });
+      const fits = async (what: string) => {
+        const where = `${size}, ${font}, ${text}, ${what}`;
+        await expect(cue, where).toBeVisible();
+        await expectUncovered(page, cue, `${where}: the cue`);
+        if (phone) await expectComposerClear(composer, page.locator('.dm-header'), mainNav(page), where);
+        else await expectUncovered(page, composer.getByRole('textbox'), `${where}: the text box`);
+        const [list, button, box] = [await boxOf(log, 'the messages'), await boxOf(cue, 'the cue'), await boxOf(composer, 'the composer')];
+        expect(list.height, `${where}: the messages keep a height`).toBeGreaterThan(20);
+        expect(button.y, `${where}: the cue is under the messages`).toBeGreaterThanOrEqual(list.y + list.height - 0.5);
+        expect(button.y + button.height, `${where}: the cue is over the composer`).toBeLessThanOrEqual(box.y + 0.5);
+        const changes = await cue.evaluate(async (el) => {
+          let seen = 0;
+          const watch = new MutationObserver((records) => { seen += records.length; });
+          watch.observe(el.parentElement ?? el, { childList: true });
+          for (let n = 0; n < 20; n++) await new Promise((done) => { requestAnimationFrame(done); });
+          watch.disconnect();
+          return seen;
+        });
+        expect(changes, `${where}: the cue comes and goes`).toBe(0);
+      };
+      await fits('nothing written');
+      await composer.getByRole('textbox').fill(draftOf(8));
+      await composer.locator('input[type="file"]').setInputFiles(grownFiles[0] ?? []);
+      await expect(files).toHaveCount(1);
+      await fits('a long draft and a file');
+      await files.click();
+      await composer.getByRole('textbox').fill('');
+    }
+  });
+}
+
 test('P3781 what takes room in a direct message takes it from the messages, and older ones keep the place', async ({ meet, secrets, world }) => {
   test.setTimeout(90_000);
   const { page } = await meet({ viewport: { width: 1024, height: 700 } });

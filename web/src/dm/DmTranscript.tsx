@@ -28,6 +28,7 @@ import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
+import { JumpToLatest } from '../toLatest';
 import { useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
@@ -437,11 +438,13 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   // whoever sends it here. Only the send itself says so: the newest pending
   // message also changes as a later one is confirmed or discarded.
   const sent = useRef(false);
-  const toEnd = useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
-  useEffect(() => {
-    toEnd(sent.current);
+  const feed = useRef<HTMLElement>(null);
+  const { arrived, jump, newer, clicked } = useTranscriptPlace({ log, feed, shown: state.status === 'ready', oldest: t.messages[0]?.id, newest, onReached: t.reach });
+  // Before it is painted: the cue and the message it counts come together.
+  useLayoutEffect(() => {
+    arrived(sent.current);
     sent.current = false;
-  }, [toEnd, newest, newestPending, state.status]);
+  }, [arrived, newest, newestPending, state.status]);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
@@ -489,7 +492,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     </button>
   ) : null;
   return (
-    <section aria-label={`Conversation with ${peer}`} className="dm-transcript">
+    <section ref={feed} aria-label={`Conversation with ${peer}`} className="dm-transcript">
       {renderHeader === undefined ? <header className="dm-header"><DmPeerHeading conversation={conversation} />{search}</header> : renderHeader(conversation, search)}
       {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}
       {state.access === 'unavailable' || blocked.has(conversation.peer_id) ? <p role="status" className="banner">{cannotMessage}</p> : null}
@@ -514,7 +517,10 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         {t.messages.length === 0 && t.pending.length === 0 ? (
           <p className="empty">No messages yet. Say hello to <span className="dm-empty-peer">{peer}.</span></p>
         ) : null}
-        <ol aria-label="Messages in order, oldest first">
+        <ol
+          aria-label="Messages in order, oldest first"
+          onClickCapture={(event) => { clicked(event.target instanceof Element ? event.target.closest<HTMLElement>('[data-message]') : null); }}
+        >
           {t.messages.map((m) => (
             <Row
               key={m.id}
@@ -538,6 +544,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         </ol>
       </div>
       ) : <p className="empty" role="status">Message history is unavailable on this server.</p>}
+      {historyAvailable && newer > 0 ? <JumpToLatest newer={newer} onJump={jump} /> : null}
       {historyAvailable && canWrite ? (
         <DmComposer
           api={api}

@@ -38,6 +38,7 @@ import type { ChannelNoticeV1 } from './schema/generated';
 import type { LiveStatus, Person, Reading } from './useLiveChannel';
 import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
+import { JumpToLatest, clickHoldsView, messagesBelow, toNewest, useClickedRow, useNewer } from './toLatest';
 import { endOfLog, nearBottom, useWheelAhead } from './wheelAhead';
 import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
 import { fromServer } from './schema/validate';
@@ -788,7 +789,6 @@ function syncStops(list: HTMLElement, stop: number | null) {
 
 const feedRows = ':scope > .messages > li[data-message-id]';
 type FeedPosition = { readonly id: string; readonly offset: number; readonly scrollTop: number };
-type ClickedRow = { readonly id: string; readonly height: number };
 
 function nearEnd(log: HTMLElement): boolean {
   return log.scrollHeight - log.clientHeight - log.scrollTop <= nearBottom;
@@ -861,15 +861,6 @@ function offsetOf(log: HTMLElement, id: string): number | null {
   return row === null ? null : row.getBoundingClientRect().top - log.getBoundingClientRect().top;
 }
 
-function clickHoldsView(log: HTMLElement, click: ClickedRow | null, below: number): boolean {
-  if (click === null) return false;
-  const row = feedRow(log, click.id);
-  if (row === null) return false;
-  const { top, height } = row.getBoundingClientRect();
-  const start = top - log.getBoundingClientRect().top;
-  return height > click.height && start >= 0 && start < below;
-}
-
 function restoreView(log: HTMLElement, held: FeedPosition | null) {
   const offset = held === null ? null : offsetOf(log, held.id);
   if (held !== null && offset !== null && offset !== held.offset) log.scrollTop += offset - held.offset;
@@ -885,30 +876,22 @@ function writingIn(log: HTMLElement): boolean {
   return bottom > view.top && top < view.bottom;
 }
 
-// Find the first message starting below the viewport. Day labels, pending
-// sends and copies of replies in an expanded thread are not additional rows.
-function messagesBelow(log: HTMLElement): number {
-  const rows = log.querySelectorAll<HTMLElement>(feedRows);
-  const bottom = log.getBoundingClientRect().top + log.clientTop + log.clientHeight;
-  let lo = 0;
-  let hi = rows.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if ((rows[mid]?.getBoundingClientRect().top ?? 0) < bottom) lo = mid + 1;
-    else hi = mid;
-  }
-  const below = rows.length - lo;
-  if (below > 0) return below;
-  // The newest message can start on screen but extend well below it.
-  // A reaction update can extend an already visible message. Stop at the
-  // reaction bar so it doesn't add a Jump to latest row that moves the chip
-  // when the reader scrolls it into view to tap.
-  // The editor's growth is not a newer message either (issue #3123): the
-  // editor scrolls itself into view, Save and Cancel included.
-  if (rows[rows.length - 1]?.classList.contains('editing') === true) return 0;
-  const reactions = rows[rows.length - 1]?.querySelector(':scope > .reaction-controls > .reactions');
-  const end = reactions?.getBoundingClientRect().top ?? newestEnd(log);
-  return end !== null && end > bottom + 1 ? 1 : 0;
+// Where a channel's newest message ends for the cue, or null while it is
+// edited. A reaction update can extend an already visible message. Stop at the
+// reaction bar so it doesn't add a Jump to latest row that moves the chip
+// when the reader scrolls it into view to tap.
+// The editor's growth is not a newer message either (issue #3123): the
+// editor scrolls itself into view, Save and Cancel included.
+function newestCueEnd(log: HTMLElement, newest: HTMLElement): number | null {
+  if (newest.classList.contains('editing')) return null;
+  const reactions = newest.querySelector(':scope > .reaction-controls > .reactions');
+  return reactions?.getBoundingClientRect().top ?? newestEnd(log);
+}
+
+// Day labels, pending sends and copies of replies in an expanded thread are
+// not additional rows.
+function newerBelow(log: HTMLElement): number {
+  return messagesBelow(log, log.querySelectorAll<HTMLElement>(feedRows), (newest) => newestCueEnd(log, newest));
 }
 
 // Where the newest message's own text ends, on screen: an expanded thread
@@ -1143,12 +1126,10 @@ export function Conversation({
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
   // The height of the log's rows, as that observer last handled it.
   const sizedRows = useRef(0);
-  // The message the reader clicked in, until the frame after has been drawn.
-  const clicked = useRef<ClickedRow | null>(null);
+  const [clicked, noteClick] = useClickedRow();
   // The reader's place in the open thread, and how far below the top of the
   // view it was when last looked at.
   const threadPlace = useRef<{ readonly place: ThreadPlace; readonly seen: number } | null>(null);
-  const [newer, setNewer] = useState(0);
   // onBottom as of the last render, for the resize observer.
   const reportBottom = useRef(onBottom);
   useLayoutEffect(() => {
@@ -1182,58 +1163,9 @@ export function Conversation({
     view.current = topOfView(el);
     return true;
   }, [canFollow, setFollowing]);
-  // The cue takes its own space below the log, so taking it away moves the
-  // rows. While any press is down in the feed (the log, the cue and an
-  // inline thread) it stays, and goes once the last of them, and the click it
-  // makes, is over: reaching the bottom in the same frame as a press, as a
-  // scroll into view before a tap does, must not move the pressed control out
-  // from under it. Presses are counted by pointer, so a release elsewhere
-  // ends none of them; leaving the page ends them all.
-  const presses = useRef(new Set<number>());
-  const heldCue = useRef(false);
   const feedWrap = useRef<HTMLDivElement>(null);
-  const updateNewer = useCallback((el: HTMLDivElement) => {
-    const next = followedEnd.current !== null || el.clientHeight === 0 ? 0 : messagesBelow(el);
-    heldCue.current = next === 0 && presses.current.size > 0;
-    if (!heldCue.current) setNewer(next);
-  }, []);
-  useEffect(() => {
-    const settle = () => {
-      if (presses.current.size > 0 || !heldCue.current) return;
-      window.setTimeout(() => {
-        if (log.current !== null) updateNewer(log.current);
-      }, 0);
-    };
-    // Captured at the document: an inline thread is a portal, outside the
-    // feed's React tree though inside its DOM.
-    const down = (event: PointerEvent) => {
-      if (event.target instanceof Node && feedWrap.current?.contains(event.target) === true) presses.current.add(event.pointerId);
-    };
-    const end = (event: PointerEvent) => {
-      if (presses.current.delete(event.pointerId)) settle();
-    };
-    const release = () => {
-      presses.current.clear();
-      settle();
-    };
-    const hidden = () => {
-      if (document.visibilityState === 'hidden') release();
-    };
-    document.addEventListener('pointerdown', down, true);
-    window.addEventListener('pointerup', end, true);
-    window.addEventListener('pointercancel', end, true);
-    document.addEventListener('lostpointercapture', end, true);
-    window.addEventListener('blur', release);
-    document.addEventListener('visibilitychange', hidden);
-    return () => {
-      document.removeEventListener('pointerdown', down, true);
-      window.removeEventListener('pointerup', end, true);
-      window.removeEventListener('pointercancel', end, true);
-      document.removeEventListener('lostpointercapture', end, true);
-      window.removeEventListener('blur', release);
-      document.removeEventListener('visibilitychange', hidden);
-    };
-  }, [updateNewer]);
+  const countNewer = useCallback((el: HTMLElement) => followedEnd.current !== null ? 0 : newerBelow(el), []);
+  const [newer, updateNewer, setNewer] = useNewer(log, feedWrap, countNewer);
   const phone = usePhone();
   const [openThread, setOpenThread] = useState<number | null>(null);
   // Feed rows asking a question just now (Remove's confirmation).
@@ -2113,7 +2045,7 @@ export function Conversation({
           restoreView(el, view.current);
         }
         const below = endOfLog(el) - el.scrollTop;
-        const opened = threadHeight !== heldThread || clickHoldsView(el, clicked.current, below);
+        const opened = threadHeight !== heldThread || clickHoldsView(el, clicked.current, (id) => feedRow(el, id), below);
         if (below > 1 && !opened) {
           if (writingIn(el)) {
             // Chrome puts back a place it noted before the reader came to the
@@ -2229,21 +2161,13 @@ export function Conversation({
     place.current = null;
     setJumpUnread(false);
     const el = log.current;
-    // At the end of the log, unless a tall pending send after the newest
-    // message would leave that message above the view: then its end is put
-    // on the bottom edge. The log is then not at its end: it does not
-    // follow (the cue going, the log growing, does not move it again), and
-    // nothing arriving below is taken as read.
     let following = true;
     wheel.forget();
     if (el !== null) {
-      el.scrollTop = el.scrollHeight;
-      const end = newestEnd(el);
-      const top = el.getBoundingClientRect().top + el.clientTop;
-      if (end !== null && end < top) {
-        el.scrollTop -= top + el.clientHeight - end;
-        following = false;
-      }
+      // Short of the end, the log does not follow (the cue going, the log
+      // growing, does not move it again), and nothing arriving below is taken
+      // as read.
+      following = toNewest(el, newestEnd);
       setFollowing(el, following);
     }
     setNewer(0);
@@ -2340,17 +2264,8 @@ export function Conversation({
           ref={list}
           className="messages"
           onClickCapture={(event) => {
-            // Show can replace the row, so keep its id and height before the click.
             const row = itemOf(event.target);
-            const id = row?.dataset.messageId;
-            const click = row === null || id === undefined ? null : { id, height: row.getBoundingClientRect().height };
-            clicked.current = click;
-            if (click === null) return;
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                if (clicked.current === click) clicked.current = null;
-              });
-            });
+            noteClick(row, row?.dataset.messageId);
           }}
           onKeyDown={onItemKey}
           onFocus={(event) => {
@@ -2403,9 +2318,7 @@ export function Conversation({
       {/* Not while the unread notice is up: on a short log the two would
           meet. Dismissing the notice brings the cue back (issue #2684). */}
       {newer > 0 && unreadProblem === '' ? (
-        <button type="button" className="jump primary" onClick={jump}>
-          Jump to latest ({newer} newer {newer === 1 ? 'message' : 'messages'})
-        </button>
+        <JumpToLatest newer={newer} onJump={jump} />
       ) : null}
       </div>
       {chat.dropped > 0 ? (
