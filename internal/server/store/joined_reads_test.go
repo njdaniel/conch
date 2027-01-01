@@ -2,14 +2,20 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // waiting is how many questions wait for the next read of key.
@@ -516,5 +522,393 @@ func TestJoinedUnreadFallsBackToTheReadersOwn(t *testing.T) {
 	cancel()
 	if _, err := f.s.JoinedUnreadMessages(gone, f.ch.ID, Reader{PrincipalID: 1}, UnreadCount{}, limit); err == nil {
 		t.Error("a caller whose context has ended got a count")
+	}
+}
+
+// unreadStatement is one unreadAskedSQL statement observed by unreadDriver.
+type unreadStatement struct {
+	scoped    bool
+	questions [][3]int64
+	failed    bool
+}
+
+// unreadDriver is SQLite with the questions of every unread statement recorded.
+// Tests can delay a statement or fail one by number, without a hook in the store.
+type unreadDriver struct {
+	driver.Driver
+	mu         sync.Mutex
+	statements []unreadStatement
+	delay      time.Duration
+	failAt     int
+}
+
+type unreadConn struct {
+	driver.Conn
+	d *unreadDriver
+}
+
+func (d *unreadDriver) Open(name string) (driver.Conn, error) {
+	c, err := d.Driver.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &unreadConn{Conn: c, d: d}, nil
+}
+
+func (c *unreadConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if !strings.Contains(query, "WITH questions AS MATERIALIZED") {
+		return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+	}
+	list, ok := args[0].Value.(string)
+	if !ok {
+		return nil, fmt.Errorf("unread questions have type %T", args[0].Value)
+	}
+	var questions [][3]int64
+	if err := json.Unmarshal([]byte(list), &questions); err != nil {
+		return nil, fmt.Errorf("decode unread questions: %w", err)
+	}
+	c.d.mu.Lock()
+	c.d.statements = append(c.d.statements, unreadStatement{
+		scoped:    strings.Contains(query, "m.audience_kind IS NULL OR ("),
+		questions: questions,
+	})
+	at := len(c.d.statements)
+	delay, fail := c.d.delay, c.d.failAt == at
+	c.d.statements[at-1].failed = fail
+	c.d.mu.Unlock()
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if fail {
+		return nil, errors.New("test: unread statement failed")
+	}
+	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+}
+
+func (c *unreadConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return c.Conn.(driver.ExecerContext).ExecContext(ctx, query, args)
+}
+
+func (c *unreadConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+}
+
+func (d *unreadDriver) reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.statements = nil
+	d.delay = 0
+	d.failAt = 0
+}
+
+func (d *unreadDriver) snapshot() []unreadStatement {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]unreadStatement(nil), d.statements...)
+}
+
+var unreadDriverID atomic.Int64
+
+// newJoinedUnreadFixture is newAudienceFixture with unread statements observed.
+func newJoinedUnreadFixture(t *testing.T) (*audienceFixture, *unreadDriver) {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &unreadDriver{Driver: db.Driver()}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("sqlite-unread-%d", unreadDriverID.Add(1))
+	sql.Register(name, d)
+	s, err := OpenWithOptions(t.Context(), newTestDBPath(t), OpenOptions{Driver: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	f := &audienceFixture{netFixture: &netFixture{s: s}}
+	ctx := t.Context()
+	if f.ch, err = s.CreateChannel(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	if f.other, err = s.CreateChannel(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct {
+		name string
+		dst  *Principal
+	}{{"alice", &f.alice}, {"bob", &f.bob}, {"carol", &f.carol}, {"dave", &f.dave}, {"erin", &f.erin}, {"frank", &f.frank}} {
+		if *p.dst, err = s.CreatePrincipal(ctx, PrincipalHuman, p.name); err != nil {
+			t.Fatal(err)
+		}
+		if p.dst != &f.carol {
+			if _, err := s.AddChannelMember(ctx, "system", f.ch.ID, p.dst.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.n1 = f.mustNet(t, "n1")
+	f.n2 = f.mustNet(t, "n2")
+	f.put(t, "n1", f.alice, schema.NetRoleMember)
+	f.put(t, "n1", f.bob, schema.NetRoleMonitor)
+	f.put(t, "n1", f.dave, schema.NetRoleMember)
+	f.put(t, "n2", f.alice, schema.NetRoleMember)
+	f.put(t, "n2", f.erin, schema.NetRoleMember)
+	return f, d
+}
+
+// holdUnread leaves a joined read running until the returned function is called.
+func holdUnread(t *testing.T, s *Store, key unreadKey) func() {
+	t.Helper()
+	release := make(chan struct{})
+	var held sync.WaitGroup
+	held.Go(func() {
+		_, _, _ = s.joinedUnread.do(t.Context(), key, unreadAsk{}, func(context.Context, []unreadAsk) ([]UnreadCount, error) {
+			<-release
+			return nil, nil
+		})
+	})
+	eventually(t, "the held unread read", func() bool {
+		s.joinedUnread.mu.Lock()
+		defer s.joinedUnread.mu.Unlock()
+		_, busy := s.joinedUnread.running[key]
+		return busy
+	})
+	return func() {
+		close(release)
+		held.Wait()
+	}
+}
+
+type namedUnreadAnswer struct {
+	name string
+	have UnreadCount
+	got  UnreadCount
+	err  error
+}
+
+// TestJoinedUnreadAsksOneQuestionForOnePerson: sockets of one person with the
+// same mark and cursor ask once. Each still adds its own earlier count.
+func TestJoinedUnreadAsksOneQuestionForOnePerson(t *testing.T) {
+	f, d := newJoinedUnreadFixture(t)
+	reader := Reader{f.frank.ID, true}
+	f.wide(t, f.alice, "one")
+	f.wide(t, f.bob, "two")
+	f.whisper(t, f.alice, "three", f.frank)
+	const limit = 100
+	initial, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, reader, UnreadCount{}, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := initial
+	later.Unread++
+	d.reset()
+
+	key := unreadKey{f.ch.ID, true, limit}
+	release := holdUnread(t, f.s, key)
+	answers := make(chan namedUnreadAnswer, 30)
+	var callers sync.WaitGroup
+	for i := range 30 {
+		callers.Go(func() {
+			have := initial
+			if i%2 == 1 {
+				have = later
+			}
+			got, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, reader, have, limit)
+			answers <- namedUnreadAnswer{have: have, got: got, err: err}
+		})
+	}
+	eventually(t, "all sockets of one person", func() bool { return f.s.joinedUnread.waiting(key) == 30 })
+	release()
+	callers.Wait()
+	close(answers)
+
+	statements := d.snapshot()
+	if len(statements) != 1 || len(statements[0].questions) != 1 {
+		t.Fatalf("30 equal questions made these statements: %+v", statements)
+	}
+	if got := statements[0].questions[0][0]; got != reader.PrincipalID {
+		t.Errorf("the statement asked for reader %d, want %d", got, reader.PrincipalID)
+	}
+	whole, err := f.s.CountVisibleUnreadMessagesAfter(t.Context(), f.ch.ID, reader, initial.Mark.LastReadID, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for a := range answers {
+		if a.err != nil {
+			t.Errorf("socket: %v", a.err)
+			continue
+		}
+		want := min(whole+a.have.Unread-initial.Unread, limit)
+		if a.got.Unread != want || a.got.Mark != initial.Mark {
+			t.Errorf("socket with earlier count %d got %+v, want count %d and mark %+v", a.have.Unread, a.got, want, initial.Mark)
+		}
+	}
+}
+
+func addJoinedReaders(t *testing.T, f *audienceFixture, readers map[string]Reader, n int) {
+	t.Helper()
+	for i := range n {
+		p, err := f.s.CreatePrincipal(t.Context(), PrincipalHuman, fmt.Sprintf("extra-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.AddChannelMember(t.Context(), "system", f.ch.ID, p.ID, 0); err != nil {
+			t.Fatal(err)
+		}
+		readers[fmt.Sprintf("extra %d, scoped", i)] = Reader{p.ID, true}
+		readers[fmt.Sprintf("extra %d, unscoped", i)] = Reader{p.ID, false}
+	}
+}
+
+// TestJoinedUnreadBoundsEachStatement: more readers than a statement holds are
+// counted in order, in statements that each get the full joined-read timeout.
+func TestJoinedUnreadBoundsEachStatement(t *testing.T) {
+	f, d := newJoinedUnreadFixture(t)
+	readers, _ := joinedReaders(t, f)
+	addJoinedReaders(t, f, readers, 100)
+	const limit = 100
+	waiters := map[bool]int{}
+	for _, r := range readers {
+		scoped, _ := visibilityArgs(r)
+		waiters[scoped]++
+	}
+	for scoped, n := range waiters {
+		if n <= 100 {
+			t.Fatalf("scoped %v has only %d readers", scoped, n)
+		}
+	}
+
+	releases := map[bool]func(){}
+	for scoped := range waiters {
+		releases[scoped] = holdUnread(t, f.s, unreadKey{f.ch.ID, scoped, limit})
+	}
+	answers := make(chan namedUnreadAnswer, len(readers))
+	var callers sync.WaitGroup
+	callers.Go(func() {
+		together(readers, func(name string, r Reader) {
+			got, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, r, UnreadCount{}, limit)
+			answers <- namedUnreadAnswer{name: name, got: got, err: err}
+		})
+	})
+	for scoped, n := range waiters {
+		eventually(t, "all readers waiting", func() bool { return f.s.joinedUnread.waiting(unreadKey{f.ch.ID, scoped, limit}) == n })
+	}
+	d.reset()
+	d.mu.Lock()
+	d.delay = 1100 * time.Millisecond
+	d.mu.Unlock()
+	f.s.joinedUnread.timeout = 2 * time.Second
+	for _, release := range releases {
+		release()
+	}
+	callers.Wait()
+	close(answers)
+
+	gotSizes := map[bool][]int{}
+	for _, statement := range d.snapshot() {
+		if statement.failed {
+			t.Errorf("a statement outlived its own time limit: %+v", statement)
+		}
+		gotSizes[statement.scoped] = append(gotSizes[statement.scoped], len(statement.questions))
+	}
+	for scoped, n := range waiters {
+		want := []int{50, 50, n - 100}
+		if !reflect.DeepEqual(gotSizes[scoped], want) {
+			t.Errorf("scoped %v statement sizes %v, want %v", scoped, gotSizes[scoped], want)
+		}
+	}
+	for a := range answers {
+		r := readers[a.name]
+		marks, err := f.s.ReadMarksFor(t.Context(), r.PrincipalID)
+		if err != nil {
+			t.Errorf("%s: %v", a.name, err)
+			continue
+		}
+		want, err := f.s.CountVisibleUnreadMessagesAfter(t.Context(), f.ch.ID, r, marks[f.ch.ID].LastReadID, limit)
+		if err != nil {
+			t.Errorf("%s: %v", a.name, err)
+			continue
+		}
+		if a.err != nil || a.got.Unread != want || a.got.Mark != marks[f.ch.ID] {
+			t.Errorf("%s: got %+v, error %v; want count %d and mark %+v", a.name, a.got, a.err, want, marks[f.ch.ID])
+		}
+	}
+}
+
+// TestJoinedUnreadKeepsAnswersBeforeAFailedStatement: a failed batch costs only
+// its own and later questions their joined answer. Earlier answers are kept.
+func TestJoinedUnreadKeepsAnswersBeforeAFailedStatement(t *testing.T) {
+	f, d := newJoinedUnreadFixture(t)
+	all, _ := joinedReaders(t, f)
+	addJoinedReaders(t, f, all, 100)
+	readers := map[string]Reader{}
+	for name, r := range all {
+		if scoped, _ := visibilityArgs(r); scoped {
+			readers[name] = r
+		}
+	}
+	const limit = 100
+	key := unreadKey{f.ch.ID, true, limit}
+	release := holdUnread(t, f.s, key)
+	answers := make(chan namedUnreadAnswer, len(readers))
+	var callers sync.WaitGroup
+	callers.Go(func() {
+		together(readers, func(name string, r Reader) {
+			got, err := f.s.JoinedUnreadMessages(t.Context(), f.ch.ID, r, UnreadCount{}, limit)
+			answers <- namedUnreadAnswer{name: name, got: got, err: err}
+		})
+	})
+	eventually(t, "all scoped readers waiting", func() bool { return f.s.joinedUnread.waiting(key) == len(readers) })
+	d.reset()
+	d.mu.Lock()
+	d.failAt = 2
+	d.mu.Unlock()
+	release()
+	callers.Wait()
+	close(answers)
+
+	statements := d.snapshot()
+	remaining := len(readers) - 50
+	if len(statements) != 2+remaining {
+		t.Fatalf("%d statements for %d readers and one failure, want %d: %+v", len(statements), len(readers), 2+remaining, statements)
+	}
+	if len(statements[0].questions) != 50 || statements[0].failed {
+		t.Errorf("the first statement did not answer 50 readers: %+v", statements[0])
+	}
+	if len(statements[1].questions) != 50 || !statements[1].failed {
+		t.Errorf("the second statement is not the failing batch: %+v", statements[1])
+	}
+	answered := map[int64]bool{}
+	for _, q := range statements[0].questions {
+		answered[q[0]] = true
+	}
+	for _, statement := range statements[2:] {
+		if len(statement.questions) != 1 || answered[statement.questions[0][0]] {
+			t.Errorf("a reader answered before the failure was asked again: %+v", statement)
+		}
+	}
+	for a := range answers {
+		r := readers[a.name]
+		marks, err := f.s.ReadMarksFor(t.Context(), r.PrincipalID)
+		if err != nil {
+			t.Errorf("%s: %v", a.name, err)
+			continue
+		}
+		want, err := f.s.CountVisibleUnreadMessagesAfter(t.Context(), f.ch.ID, r, marks[f.ch.ID].LastReadID, limit)
+		if err != nil {
+			t.Errorf("%s: %v", a.name, err)
+			continue
+		}
+		if a.err != nil || a.got.Unread != want || a.got.Mark != marks[f.ch.ID] {
+			t.Errorf("%s: got %+v, error %v; want count %d and mark %+v", a.name, a.got, a.err, want, marks[f.ch.ID])
+		}
 	}
 }

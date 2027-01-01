@@ -313,6 +313,28 @@ type unreadAsk struct {
 	have   UnreadCount
 }
 
+// unreadQuestion is the part of an unreadAsk that changes its SQL question.
+// The earlier count is an amount to add to the answer, not part of the question.
+type unreadQuestion struct {
+	reader, mark, through int64
+}
+
+// maxUnreadQuestions bounds the repeated visibility work of one statement.
+// Fifty still joins the sockets awakened by one post without letting a large
+// channel's readers make one statement arbitrarily expensive.
+const maxUnreadQuestions = 50
+
+// unreadBatchError records which callers were answered by statements before
+// the failed one. Its indices are the callers' original places, duplicates
+// included, so those callers need not read again.
+type unreadBatchError struct {
+	err      error
+	answered []bool
+}
+
+func (e *unreadBatchError) Error() string { return e.err.Error() }
+func (e *unreadBatchError) Unwrap() error { return e.err }
+
 // JoinedUnreadMessages is the reader's mark in channelID and
 // CountVisibleUnreadMessagesAfter it, no further than limit, as a joined read
 // (joined_reads.go).
@@ -330,16 +352,20 @@ func (s *Store) JoinedUnreadMessages(ctx context.Context, channelID int64, reade
 		return UnreadCount{}, fmt.Errorf("store: count messages: limit must be positive, got %d", limit)
 	}
 	scoped, _ := visibilityArgs(reader)
-	counts, at, err := s.joinedUnread.do(ctx, unreadKey{channelID, scoped, limit}, unreadAsk{boundReader(reader), have}, func(ctx context.Context, asked []unreadAsk) ([]UnreadCount, error) {
-		return s.unreadOf(ctx, channelID, scoped, asked, limit)
+	counts, at, err := s.joinedUnread.doBatched(ctx, unreadKey{channelID, scoped, limit}, unreadAsk{boundReader(reader), have}, func(ctx context.Context, asked []unreadAsk) ([]UnreadCount, error) {
+		return s.unreadOf(ctx, channelID, scoped, asked, limit, s.joinedUnread.readTimeout())
 	})
 	if err != nil && ctx.Err() == nil {
+		var batchErr *unreadBatchError
+		if errors.As(err, &batchErr) && at < len(batchErr.answered) && batchErr.answered[at] {
+			return counts[at], nil
+		}
 		// The joined count failed, most likely on its time limit: it costs
 		// every asker's messages, also those hidden from them, which limit
 		// does not bound. One reader's count must not fail another's, so
-		// each now counts alone, under its own context. This read too began
-		// after the question was asked.
-		counts, err = s.unreadOf(ctx, channelID, scoped, []unreadAsk{{boundReader(reader), have}}, limit)
+		// each caller without an answer now counts alone, under its own
+		// context. This read too began after the question was asked.
+		counts, err = s.unreadOf(ctx, channelID, scoped, []unreadAsk{{boundReader(reader), have}}, limit, 0)
 		at = 0
 	}
 	if err != nil {
@@ -371,7 +397,73 @@ func unreadAskedSQL(scoped bool) string {
 		FROM asked`
 }
 
-func (s *Store) unreadOf(ctx context.Context, channelID int64, scoped bool, asked []unreadAsk, limit int) ([]UnreadCount, error) {
+// unreadOf asks equal questions once, at most maxUnreadQuestions per statement,
+// and gives each statement its own timeout. A failure stops the read: its error
+// says which callers earlier statements answered, and no later batch is asked.
+func (s *Store) unreadOf(ctx context.Context, channelID int64, scoped bool, asked []unreadAsk, limit int, timeout time.Duration) ([]UnreadCount, error) {
+	unique := make([]unreadAsk, 0, min(len(asked), maxUnreadQuestions))
+	places := make([]int, len(asked))
+	uniqueAt := make(map[unreadQuestion]int, len(asked))
+	for i, a := range asked {
+		q := unreadQuestion{a.reader, a.have.Mark.LastReadID, a.have.through}
+		at, seen := uniqueAt[q]
+		if !seen {
+			at = len(unique)
+			uniqueAt[q] = at
+			// The earlier count belongs to the caller, not the shared question.
+			// It is added when the answers are expanded below.
+			a.have.Unread = 0
+			unique = append(unique, a)
+		}
+		places[i] = at
+	}
+
+	counts := make([]UnreadCount, len(unique))
+	answered := 0
+	for answered < len(unique) {
+		end := min(answered+maxUnreadQuestions, len(unique))
+		batchCtx := ctx
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			batchCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		batch, err := s.unreadBatch(batchCtx, channelID, scoped, unique[answered:end], limit)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
+			out, ok := expandUnreadCounts(counts, places, asked, answered, limit)
+			return out, &unreadBatchError{err: err, answered: ok}
+		}
+		copy(counts[answered:end], batch)
+		answered = end
+	}
+	out, _ := expandUnreadCounts(counts, places, asked, len(unique), limit)
+	return out, nil
+}
+
+// expandUnreadCounts restores caller order and adds each caller's earlier
+// count where the mark still matches, exactly as unreadAskedSQL's adds says.
+func expandUnreadCounts(counts []UnreadCount, places []int, asked []unreadAsk, answered, limit int) ([]UnreadCount, []bool) {
+	out := make([]UnreadCount, len(asked))
+	ok := make([]bool, len(asked))
+	for i, a := range asked {
+		at := places[i]
+		if at >= answered {
+			continue
+		}
+		c := counts[at]
+		if a.have.through > 0 && a.have.Mark.LastReadID == c.Mark.LastReadID {
+			c.Unread = min(c.Unread+a.have.Unread, limit)
+		}
+		out[i], ok[i] = c, true
+	}
+	return out, ok
+}
+
+// unreadBatch makes one statement. Earlier counts are added by unreadOf when
+// it expands the distinct answers to their callers.
+func (s *Store) unreadBatch(ctx context.Context, channelID int64, scoped bool, asked []unreadAsk, limit int) ([]UnreadCount, error) {
 	questions := make([][3]int64, len(asked))
 	for i, a := range asked {
 		questions[i] = [3]int64{a.reader, a.have.Mark.LastReadID, a.have.through}
@@ -396,9 +488,6 @@ func (s *Store) unreadOf(ctx context.Context, channelID int64, scoped bool, aske
 		}
 		if at != 0 {
 			c.Mark.ChannelID, c.Mark.UpdatedAt = channelID, time.UnixMilli(at)
-		}
-		if adds {
-			c.Unread = min(c.Unread+asked[place].have.Unread, limit)
 		}
 		out[place] = c
 		seen++

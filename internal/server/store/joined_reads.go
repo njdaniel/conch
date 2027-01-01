@@ -29,7 +29,8 @@ import (
 // reader's id taken from the list of askers. Each caller is given the answer
 // for the reader it passed, never another's.
 
-// joinedReadTimeout bounds one joined read. The read serves callers whose own
+// joinedReadTimeout bounds one joined read. A read of several statements gives
+// each statement this limit instead. The read serves callers whose own
 // contexts may end while others still wait, so it runs under none of them.
 const joinedReadTimeout = 5 * time.Second
 
@@ -44,8 +45,16 @@ type joinedReads[K comparable, A, V any] struct {
 	// running holds the keys a read is running for, with the questions that
 	// came meanwhile: they wait for the next read, or nil when none did.
 	running map[K]*joinedRead[A, V]
-	// timeout bounds one read; zero is joinedReadTimeout. Only tests set it.
+	// timeout bounds one read, or one statement of a batched read; zero is
+	// joinedReadTimeout. Only tests set it.
 	timeout time.Duration
+}
+
+func (j *joinedReads[K, A, V]) readTimeout() time.Duration {
+	if j.timeout == 0 {
+		return joinedReadTimeout
+	}
+	return j.timeout
 }
 
 // joinedRead is one read and the questions it answers.
@@ -66,7 +75,17 @@ func newJoinedRead[A, V any]() *joinedRead[A, V] {
 // reads are answered together by one read after it, made by the first of
 // them. The value is shared: a caller must not change it. at is the place of
 // the caller's own question among those that were asked.
-func (j *joinedReads[K, A, V]) do(ctx context.Context, key K, ask A, read func(ctx context.Context, asked []A) (V, error)) (v V, at int, err error) {
+func (j *joinedReads[K, A, V]) do(ctx context.Context, key K, ask A, read func(ctx context.Context, asked []A) (V, error)) (V, int, error) {
+	return j.doRead(ctx, key, ask, read, true)
+}
+
+// doBatched is do for a read of several statements. read gives each statement
+// its own time limit instead of do bounding the whole read.
+func (j *joinedReads[K, A, V]) doBatched(ctx context.Context, key K, ask A, read func(ctx context.Context, asked []A) (V, error)) (V, int, error) {
+	return j.doRead(ctx, key, ask, read, false)
+}
+
+func (j *joinedReads[K, A, V]) doRead(ctx context.Context, key K, ask A, read func(ctx context.Context, asked []A) (V, error), wholeReadTimeout bool) (v V, at int, err error) {
 	j.mu.Lock()
 	if j.running == nil {
 		j.running = map[K]*joinedRead[A, V]{}
@@ -109,12 +128,12 @@ func (j *joinedReads[K, A, V]) do(ctx context.Context, key K, ask A, read func(c
 		j.mu.Unlock()
 		close(mine.done)
 	}()
-	timeout := j.timeout
-	if timeout == 0 {
-		timeout = joinedReadTimeout
+	rctx := context.WithoutCancel(ctx)
+	if wholeReadTimeout {
+		var cancel context.CancelFunc
+		rctx, cancel = context.WithTimeout(rctx, j.readTimeout())
+		defer cancel()
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	defer cancel()
 	mine.v, mine.err = read(rctx, mine.asked)
 	return mine.v, 0, mine.err
 }
