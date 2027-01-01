@@ -1,11 +1,14 @@
 // The live feed of one open channel: keeps a socket open, and when it closes
 // reconnects with a fresh ticket and resumes from the newest id held, waiting
 // 1 s, then twice as long each time up to 30 s by default (the TUI's backoff).
+// The browser's word that it is online again ends a wait and starts the
+// backoff over (issue #3826).
 // It owns no timer, socket or ticket itself: the host gives it the clock and
 // `open`, so the tests drive it with a fake of each.
 import type { ApiResult } from '../api';
 import type { ChannelTarget } from '../channelTarget';
 import { heartbeatV1Schema } from '../schema/generated';
+import { OnlineTries, type whenOnline } from './online';
 
 // A close the server meant: policy violation, which conchd uses for lost
 // membership, a revoked credential and a reader too slow. It is not retried.
@@ -106,12 +109,16 @@ export interface FeedOptions {
   readonly reconnectDelayLimit?: () => number;
   // Spreads the waits (see spread); without it they are exact.
   readonly random?: () => number;
+  // Listens for the browser coming back online; replaceable in tests.
+  readonly whenOnline?: typeof whenOnline;
 }
 
 export class Feed {
   private readonly options: FeedOptions;
   private socket: FeedSocket | null = null;
   private timer: unknown = null;
+  private readonly online: OnlineTries;
+  private onlineOff: (() => void) | null = null;
   private watchdog: unknown = null;
   private delay = firstDelay;
   // Each attempt has a number; events from an older one are ignored.
@@ -120,6 +127,7 @@ export class Feed {
 
   constructor(options: FeedOptions) {
     this.options = options;
+    this.online = new OnlineTries(options.whenOnline);
   }
 
   // start (re)starts at once, dropping any socket or wait in progress.
@@ -170,6 +178,8 @@ export class Feed {
   private clearTimer(): void {
     if (this.timer !== null) this.options.clock.clearTimeout(this.timer);
     this.timer = null;
+    this.onlineOff?.();
+    this.onlineOff = null;
   }
 
   private closeSocket(): void {
@@ -230,15 +240,26 @@ export class Feed {
   }
 
   private wait(): void {
-    this.attempt++;
+    const mine = ++this.attempt;
+    this.clearTimer();
     this.clearWatchdog();
     this.options.onStatus('waiting');
+    // The host stopped or restarted the feed from the callback: this wait is
+    // over before it began, and must leave no timer or listener behind.
+    if (mine !== this.attempt) return;
     const wait = Math.min(this.delay, this.options.reconnectDelayLimit?.() ?? maxDelay);
     const delay = this.options.random === undefined ? wait : spread(wait, this.options.random);
     this.delay = Math.min(this.delay * 2, maxDelay);
-    this.timer = this.options.clock.setTimeout(() => {
-      this.timer = null;
+    const retry = () => {
+      this.clearTimer();
       if (!this.stopped) this.attemptNow();
-    }, delay);
+    };
+    this.timer = this.options.clock.setTimeout(retry, delay);
+    // The word often comes before the network carries anything: a try that
+    // fails then is followed by the short waits again, not by a long one.
+    this.onlineOff = this.online.wait(() => {
+      this.delay = firstDelay;
+      retry();
+    });
   }
 }
