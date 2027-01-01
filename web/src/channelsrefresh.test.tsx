@@ -246,7 +246,7 @@ describe('the list follows the server', () => {
 
   it('reads the list again once after a reconnect', async () => {
     const events = await openChat();
-    expect(server.listGets).toBe(1);
+    expect(server.listGets).toBe(2);
     events.drop(1006);
     await waitFor(() => {
       expect(eventsSockets()).toHaveLength(2);
@@ -254,7 +254,7 @@ describe('the list follows the server', () => {
     server.channels = [general, ops, dev];
     (eventsSockets()[1] as FakeSocket).open();
     await screen.findByRole('button', { name: 'dev' });
-    expect(server.listGets).toBe(2);
+    expect(server.listGets).toBe(3);
   });
 
   it('turns frames that overlap a read into exactly one more read, never parallel', async () => {
@@ -345,7 +345,8 @@ describe('the list follows the server', () => {
 });
 
 // The signal goes to the socket of the channel on screen. One sent after that
-// closed and before the next channel's is open reaches nobody (issue #3734).
+// closed and before the next channel's is open reaches nobody (issue #3734),
+// and neither does one sent before the first is open.
 describe('a change while the next channel’s events socket is opening', () => {
   // goTo opens a channel, and gives its events socket before it is open.
   async function goTo(name: string): Promise<FakeSocket> {
@@ -359,20 +360,26 @@ describe('a change while the next channel’s events socket is opening', () => {
   const settled = () => act(async () => {
     await new Promise((r) => setTimeout(r, 50));
   });
-
-  it.each([
+  const changes = [
     { what: 'a renamed channel', then: [general, ops, { ...dev, name: 'dev-2' }], shows: 'dev-2', gone: 'dev' },
     { what: 'a channel they were added to', then: [general, ops, dev, { id: 10, name: 'new', created_at: at }], shows: 'new', gone: null },
     { what: 'a channel they were taken out of', then: [general, ops], shows: 'ops', gone: 'dev' },
     { what: 'a renamed channel, and its old name on a new one', then: [general, ops, { ...dev, name: 'dev-2' }, { id: 10, name: 'dev', created_at: at }], shows: 'dev-2', gone: null },
-  ])('shows $what once it is open', async ({ then, shows, gone }) => {
+  ];
+
+  it.each(changes)('shows $what as the person signed in, once the first is open', async ({ then, shows, gone }) => {
     server.channels = [general, ops, dev];
-    await openChat();
-    const next = await goTo('ops');
+    window.sessionStorage.setItem('conch.web.token', secret);
+    window.location.hash = '#/c/general';
+    render(<App origin={origin} />);
+    await screen.findByRole('button', { name: 'dev' });
+    await waitFor(() => {
+      expect(eventsSockets()).toHaveLength(1);
+    });
     server.channels = then;
     await settled();
     expect(server.listGets).toBe(1);
-    next.open();
+    eventsSockets()[0]?.open();
     await screen.findByRole('button', { name: shows });
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: gone ?? 'nothing' })).toBeNull();
@@ -380,21 +387,37 @@ describe('a change while the next channel’s events socket is opening', () => {
     expect(server.listGets).toBe(2);
   });
 
+  it.each(changes)('shows $what once it is open', async ({ then, shows, gone }) => {
+    server.channels = [general, ops, dev];
+    await openChat();
+    const next = await goTo('ops');
+    server.channels = then;
+    await settled();
+    expect(server.listGets).toBe(2);
+    next.open();
+    await screen.findByRole('button', { name: shows });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: gone ?? 'nothing' })).toBeNull();
+    });
+    expect(server.listGets).toBe(3);
+  });
+
   it('reads the list once for each channel opened, and the block list for none', async () => {
     const events = await openChat();
     await settled();
-    expect(server.listGets).toBe(1);
+    // At sign-in, and when the first socket opened.
+    expect(server.listGets).toBe(2);
     const blocks = server.blockGets;
     (await goTo('ops')).open();
     await settled();
-    expect(server.listGets).toBe(2);
+    expect(server.listGets).toBe(3);
     (await goTo('general')).open();
     await settled();
-    expect(server.listGets).toBe(3);
+    expect(server.listGets).toBe(4);
     expect(server.blockGets).toBe(blocks);
     // The first socket is closed: nothing it says counts.
     events.send(frame);
-    expect(server.listGets).toBe(3);
+    expect(server.listGets).toBe(4);
   });
 
   it('counts a channel opened before the first one’s socket was', async () => {
@@ -411,7 +434,7 @@ describe('a change while the next channel’s events socket is opening', () => {
     expect(server.listGets).toBe(2);
   });
 
-  it('reads the list once for the next person to sign in', async () => {
+  it('reads the list again for the next person to sign in', async () => {
     await openChat();
     (await goTo('ops')).open();
     await settled();
@@ -427,13 +450,14 @@ describe('a change while the next channel’s events socket is opening', () => {
     await waitFor(() => {
       expect(eventsSockets()).toHaveLength(before + 1);
     });
+    expect(server.listGets).toBe(1);
     eventsSockets()[before]?.open();
     await settled();
-    expect(server.listGets).toBe(1);
+    expect(server.listGets).toBe(2);
     // And the next channel they open reads it, as for the first person.
     (await goTo('dev')).open();
     await settled();
-    expect(server.listGets).toBe(2);
+    expect(server.listGets).toBe(3);
   });
 });
 

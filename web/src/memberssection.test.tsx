@@ -17,6 +17,7 @@ import { AIAdminCard, ManifestReads, type ManifestReadControl } from './admin/AI
 import type { ChannelListingV1 } from './schema/channel';
 import type { Permission, PermissionsResponseV1 } from './schema/permission';
 import type { ServerMemberV1, WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -1556,5 +1557,63 @@ describe('what a person issued to others', () => {
     });
     expect(list.querySelectorAll('li').length).toBe(3);
     expect(region.textContent).not.toContain(leak);
+  });
+});
+
+describe('buttons while their request runs (#3777)', () => {
+  const posted = async (calls: readonly Call[], method: string, pattern: RegExp) => {
+    await waitFor(() => {
+      expect(sent(calls, method, pattern)).toHaveLength(1);
+    });
+  };
+
+  it.each([
+    { item: 'Disable sign-in…', button: 'Yes, disable', method: 'POST', route: '/v1/principals/3/disable', fill: null },
+    { item: 'Turn voice off', button: 'Yes, turn voice off', method: 'PUT', route: '/v1/principals/3/voice-permission', fill: null },
+    { item: 'Add to a channel…', button: 'Add to channel', method: 'POST', route: '/v1/channels/channel-p/members', fill: { label: 'Add member-1 to', value: 'channel-p' } },
+    { item: 'Make a link that signs in as this person…', button: 'Make link', method: 'POST', route: '/v1/principals/3/sign-in-links', fill: null },
+  ])('keeps $button focusable and sends one request for two presses', async ({ item, button, method, route, fill }) => {
+    const calls = serve(owner, {
+      routes: {
+        [`${method} ${route}`]: () => held(),
+        'PUT /v1/principals/3/voice-permission?dry_run=1': () => json(brakeDryRun(3, { voice_allowed: false })),
+      },
+    });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await choose(row, 'member-1', item);
+    if (fill !== null) {
+      const select = within(row).getByLabelText(fill.label);
+      await waitFor(() => {
+        expect(within(select).getAllByRole('option').length).toBeGreaterThan(2);
+      });
+      fireEvent.change(select, { target: { value: fill.value } });
+    }
+    const found = await within(row).findByRole<HTMLButtonElement>('button', { name: button });
+    await waitFor(() => {
+      expect(found.disabled).toBe(false);
+    });
+    pressTwice(found);
+    await posted(calls, method, new RegExp(`${route}$`));
+  });
+
+  it('keeps the role button focusable and sends one request for two presses', async () => {
+    const calls = serve(owner, { routes: { 'PUT /v1/principals/3/role': () => held() } });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await choose(row, 'member-1', 'Change role…');
+    fireEvent.click(within(row).getByRole('radio', { name: 'Operator' }));
+    pressTwice(within(row).getByRole('button', { name: 'Make an operator' }));
+    await posted(calls, 'PUT', /role$/);
+  });
+
+  it('keeps Make credential focusable and sends one request for two presses', async () => {
+    const calls = serve(owner, { routes: { 'POST /v1/principals/4/credentials': () => held() } });
+    const region = await open();
+    const row = rowOf(region, 'builder');
+    await choose(row, 'builder', 'Make a credential that acts as this agent…');
+    fireEvent.change(within(row).getByLabelText('Name for it'), { target: { value: 'ci' } });
+    pressTwice(within(row).getByRole('button', { name: 'Make credential' }));
+    await posted(calls, 'POST', /credentials$/);
   });
 });

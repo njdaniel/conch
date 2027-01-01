@@ -14,6 +14,7 @@
 // moment the server answers until Done, and nowhere else.
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { isOwner } from '../memberActions';
 import type { PutAgentManifestRequestV1 } from '../schema/admin';
 import type { Permission } from '../schema/permission';
@@ -329,7 +330,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
             </select>
           </p>
           <div className="actions">
-            <button type="submit" disabled={!ready || stage === 'working'}>
+            <button type="submit" disabled={!ready} {...busyButton(stage === 'working')}>
               Add AI administrator
             </button>
             <button type="button" disabled={stage === 'working'} onClick={reset}>

@@ -12,7 +12,7 @@ import { networkInterfaces } from 'node:os';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
-import { launch, type Launched } from './launch.ts';
+import { launch, windows, type Launched } from './launch.ts';
 
 test.describe('the renderer’s network and capture allowances, with no companion grant', () => {
   let app: Launched;
@@ -86,7 +86,9 @@ test.describe('the renderer’s network and capture allowances, with no companio
     await expect.poll(() => page.evaluate('window.__share')).not.toBe('pending');
     expect(await page.evaluate('window.__armed')).toBe(true);
     expect(await page.evaluate('window.__share')).not.toBe('granted');
-    await expect.poll(() => app.output().slice(before)).toMatch(/display capture refused: (no grant|share unavailable: no screen-cast portal)/);
+    await expect.poll(() => app.output().slice(before)).toMatch(
+      windows ? /display capture refused: (no grant|share unavailable: screen capture is not supported on this platform)/ : /display capture refused: (no grant|share unavailable: no screen-cast portal)/,
+    );
     expect(app.output().slice(before)).not.toMatch(/display capture refused: no share allowance/);
   });
 
