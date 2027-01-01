@@ -4,8 +4,8 @@
 # It need not be exact, and a file that isn't here counts as 10 seconds: add a
 # line for a new one that takes longer.
 840 16-layout
+354 12-screen-share
 323 10-voice
-276 12-screen-share
 244 58-call-workspace
 212 88-voice-strip-stable
 180 32-voice-onset
