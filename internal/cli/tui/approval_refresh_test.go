@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -150,7 +151,7 @@ func TestApprovalRefreshAfterOwnDecision(t *testing.T) {
 			m := approvalModel(t, modeDecision, 80, 24, first)
 			m.approvals = append(m.approvals, own, last)
 			m.selApproval, m.decisionReason, m.decisionSending = 1, "fine", true
-			m, _ = updated(t, m, decisionCast{id: own.ID, raw: "fine"})
+			m, _ = updated(t, m, decisionCast{id: own.ID})
 			m, _ = updated(t, m, approvalsLoaded{approvals: tt.list})
 			if m.keptApproval != nil || m.mode != modeInbox || m.status() != "decision cast" {
 				t.Fatalf("after the own decision: kept %v, mode %v, status %q", m.keptApproval, m.mode, m.status())
@@ -163,6 +164,155 @@ func TestApprovalRefreshAfterOwnDecision(t *testing.T) {
 				t.Errorf("selected approval %d, want %d", got, tt.want)
 			}
 		})
+	}
+}
+
+// castRecorder notes each decision sent, and whether requests have a limit.
+type castRecorder struct {
+	stubAPI
+	t     *testing.T
+	casts *[]int64
+}
+
+func (c castRecorder) CastDecision(ctx context.Context, id int64, _ schema.CastDecisionRequestV1) (schema.CastDecisionResponseV1, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		c.t.Error("a decision waits for the server without a limit")
+	}
+	*c.casts = append(*c.casts, id)
+	return schema.CastDecisionResponseV1{}, nil
+}
+
+func (c castRecorder) ListApprovals(ctx context.Context) (schema.ListApprovalsResponseV1, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		c.t.Error("a read of the inbox waits for the server without a limit")
+	}
+	return schema.ListApprovalsResponseV1{}, nil
+}
+
+// A reason belongs to the approval it was typed for. Whatever closes that
+// approval, and whenever the answer comes, the prompt never goes on to another.
+func TestReasonNeverReachesAnotherApproval(t *testing.T) {
+	typed := func(text string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)} }
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	own, other := testApproval("own", 2), testApproval("other", 2)
+	own.ID, other.ID = 1, 2
+	for _, tt := range []struct {
+		name  string
+		steps func(m Model) Model
+	}{
+		{"typed on while the decision was being sent", func(m Model) Model {
+			m, _ = updated(t, m, typed(" and more"))
+			m, _ = updated(t, m, decisionCast{id: own.ID})
+			m, _ = updated(t, m, approvalsLoaded{approvals: []schema.ApprovalV1{other}})
+			return m
+		}},
+		{"opened again for a second decision, then closed by somebody", func(m Model) Model {
+			m, _ = updated(t, m, decisionCast{id: own.ID})
+			m, _ = updated(t, m, approvalsLoaded{approvals: []schema.ApprovalV1{own, other}})
+			m, _ = updated(t, m, enter)
+			m, _ = updated(t, m, typed("a second reason"))
+			m, _ = updated(t, m, approvalsLoaded{approvals: []schema.ApprovalV1{other}})
+			if m.keptApproval == nil || m.keptApproval.ID != own.ID || m.decisionReason != "a second reason" {
+				t.Fatal("the open prompt left its own approval")
+			}
+			return m
+		}},
+		{"gone from the list before the answer came", func(m Model) Model {
+			m, _ = updated(t, m, approvalsLoaded{approvals: []schema.ApprovalV1{other}})
+			m, _ = updated(t, m, decisionCast{id: own.ID})
+			if m.keptApproval != nil || m.selectedApproval() == nil {
+				t.Fatal("the list did not move on after the own decision")
+			}
+			return m
+		}},
+		{"left while the decision was being sent", func(m Model) Model {
+			m, _ = updated(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			if m.status() != decisionOnItsWay {
+				t.Fatalf("leaving a sent decision said %q", m.status())
+			}
+			m, _ = updated(t, m, tea.KeyMsg{Type: tea.KeyDown})
+			if next, _ := updated(t, m, enter); next.mode != modeInbox {
+				t.Fatal("another prompt opened while a decision was being sent")
+			}
+			return m
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var casts []int64
+			m := approvalModel(t, modeDecision, 80, 24, own)
+			m.api, m.approvals = castRecorder{t: t, casts: &casts}, append(m.approvals, other)
+			m, _ = updated(t, m, typed("a reason for the first"))
+			m, cmd := updated(t, m, enter)
+			if cmd == nil {
+				t.Fatal("the decision was not sent")
+			}
+			_ = cmd()
+			m = tt.steps(m)
+			if m.mode == modeDecision && (m.shownApproval() == nil || m.shownApproval().ID != own.ID) {
+				t.Fatalf("an open prompt moved to approval %v with reason %q", m.shownApproval(), m.decisionReason)
+			}
+			if m, cmd = updated(t, m, enter); cmd != nil {
+				_ = cmd()
+			}
+			if m.mode == modeDecision && m.shownApproval().ID == other.ID && m.decisionReason != "" {
+				t.Errorf("the prompt of another approval opened with %q", m.decisionReason)
+			}
+			if !slices.Equal(casts, []int64{own.ID}) {
+				t.Errorf("decisions went to %v, want only %d", casts, own.ID)
+			}
+		})
+	}
+}
+
+func TestKeysOnAClosedApproval(t *testing.T) {
+	closed, open := testApproval("closed", 2), testApproval("open", 2)
+	closed.ID, open.ID = 1, 2
+	for _, how := range []tea.Msg{
+		approvalsLoaded{approvals: []schema.ApprovalV1{open}},
+		decisionCast{id: closed.ID, err: &cli.ServerError{Code: "approval_terminal"}},
+	} {
+		for _, key := range []tea.KeyType{tea.KeyUp, tea.KeyDown, tea.KeyPgUp, tea.KeyPgDown, tea.KeyEnter, tea.KeyBackspace} {
+			m := approvalModel(t, modeDecision, 80, 24, closed)
+			m.approvals = append(m.approvals, open)
+			m, _ = updated(t, m, how)
+			m, cmd := updated(t, m, tea.KeyMsg{Type: key})
+			if cmd != nil || m.keptApproval == nil || m.keptApproval.ID != closed.ID {
+				t.Errorf("%T then %v: command %v, kept %v", how, key, cmd != nil, m.keptApproval)
+			}
+			_ = m.View()
+		}
+	}
+}
+
+// A list read that began before the decision may still hold the approval.
+func TestApprovalRefreshDiscardsAReadFromBeforeTheDecision(t *testing.T) {
+	var casts []int64
+	app := testApproval("body", 2)
+	m := NewModel(t.Context(), castRecorder{t: t, casts: &casts}, 7, []string{"general"})
+	m.after = func(_ time.Duration, msg tea.Msg) tea.Cmd { return func() tea.Msg { return msg } }
+	m, _ = updated(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m.decisionSending = true
+	m, cmd := updated(t, m, decisionCast{id: app.ID})
+	if cmd != nil {
+		t.Fatal("a second read started beside the first")
+	}
+	m, cmd = updated(t, m, approvalsLoaded{ctx: m.inboxCtx, approvals: []schema.ApprovalV1{app}})
+	if len(m.approvals) != 0 || cmd == nil {
+		t.Fatalf("the old list was shown (%d approvals) or not read again", len(m.approvals))
+	}
+	if _, ok := cmd().(approvalsLoaded); !ok {
+		t.Fatal("the list was not read again")
+	}
+}
+
+func TestLateAnswerNamesItsApproval(t *testing.T) {
+	first, second := testApproval("first", 2), testApproval("second", 2)
+	first.ID, second.ID = 1, 2
+	m := approvalModel(t, modeInbox, 80, 24, first)
+	m.approvals, m.selApproval, m.decisionSending = append(m.approvals, second), 1, true
+	m, _ = updated(t, m, decisionCast{id: first.ID, err: &cli.ServerError{Code: "approval_terminal"}})
+	if want := "Approval 1: " + approvalTerminal; m.status() != want {
+		t.Errorf("status = %q, want %q", m.status(), want)
 	}
 }
 
@@ -210,6 +360,7 @@ func TestApprovalDecisionKeepsReason(t *testing.T) {
 		{"someone else decided", &cli.ServerError{Code: "approval_terminal", Message: "resolved"}, approvalTerminal},
 		{"deadline passed", &cli.ServerError{Code: "approval_terminal", Message: "expired"}, approvalTerminal},
 		{"decision request failed", errors.New("connection lost"), "connection lost"},
+		{"no answer", fmt.Errorf("cli: cast decision: %w", &url.Error{Op: "Post", URL: "http://x", Err: context.DeadlineExceeded}), decisionUnsure},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			app := testApproval("body", 2)
@@ -222,7 +373,7 @@ func TestApprovalDecisionKeepsReason(t *testing.T) {
 			if _, duplicate := updated(t, m, tea.KeyMsg{Type: tea.KeyEnter}); duplicate != nil {
 				t.Fatal("enter sent the same decision twice")
 			}
-			m, _ = updated(t, m, decisionCast{id: app.ID, raw: m.decisionReason, err: tt.err})
+			m, _ = updated(t, m, decisionCast{id: app.ID, err: tt.err})
 			if m.mode != modeDecision || m.decisionReason != "the full reason" || m.status() != tt.want {
 				t.Fatalf("after refusal: mode %v, reason %q, status %q", m.mode, m.decisionReason, m.status())
 			}

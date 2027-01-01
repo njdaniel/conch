@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/coder/websocket"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -163,13 +164,20 @@ type approvalsLoaded struct {
 	err      error
 }
 
-const approvalRefreshInterval = 5 * time.Second
+const (
+	approvalRefreshInterval = 5 * time.Second
+	// How long a read of the list and a decision wait for the server.
+	approvalReadLimit = 10 * time.Second
+	decisionLimit     = 30 * time.Second
+)
 
 type approvalRefreshDue struct{ ctx context.Context }
 
 const (
 	approvalNoLongerOpen = "This approval is no longer open."
-	approvalTerminal     = "Someone else decided this approval, or it ran out."
+	approvalTerminal     = "This approval was already decided, or it ran out."
+	decisionOnItsWay     = "Your decision is on its way. Wait for the answer."
+	decisionUnsure       = "No answer: your decision may have counted. Check before you try again."
 )
 
 type whoAmILoaded struct {
@@ -181,7 +189,6 @@ type whoAmILoaded struct {
 }
 type decisionCast struct {
 	id  int64
-	raw string
 	err error
 }
 
@@ -649,7 +656,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.mode == modeDecision {
 				m.mode = modeInbox
 				m.decisionReason = ""
-				m.setStatus(modeInbox, "canceled decision")
+				if m.decisionSending {
+					m.setStatus(modeInbox, decisionOnItsWay)
+				} else {
+					m.setStatus(modeInbox, "canceled decision")
+				}
 				return m, nil
 			}
 			m.stopApprovalRefresh()
@@ -730,11 +741,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selectApproval(m.selApproval + 1)
 				return m, nil
 			case modeDecision:
-				if len(m.approvals) == 0 || m.selApproval >= len(m.approvals) {
-					return m, nil
-				}
-				app := m.approvals[m.selApproval]
-				if len(app.Options) == 0 {
+				app := m.selectedApproval()
+				if app == nil || len(app.Options) == 0 {
 					return m, nil
 				}
 				m.selOption = min(len(app.Options)-1, m.selOption+1)
@@ -765,6 +773,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if m.decisionSending {
+					m.setStatus(modeInbox, decisionOnItsWay)
 					return m, nil
 				}
 				app := m.selectedApproval()
@@ -785,6 +794,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if m.decisionSending {
+					m.setStatus(modeInbox, decisionOnItsWay)
 					return m, nil
 				}
 				reason := strings.TrimSpace(m.decisionReason)
@@ -796,12 +806,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.setStatus(modeInbox, m.noAuthorStatus("decide"))
 					return m, nil
 				}
-				if len(m.approvals) == 0 || m.selApproval >= len(m.approvals) {
+				app := m.selectedApproval()
+				if app == nil {
 					m.setStatus(modeInbox, "no approval selected")
 					m.mode = modeInbox
 					return m, nil
 				}
-				app := m.approvals[m.selApproval]
 				if m.readOnly[app.ID] {
 					m.setStatus(modeInbox, "view only: you may not decide this")
 					return m, nil
@@ -995,6 +1005,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.approvalsLoadDone(msg)
 	case decisionCast:
 		m.decisionSending = false
+		// The answer may come when another approval is on the screen: then it
+		// says which one it is about.
+		about := ""
+		if app := m.shownApproval(); app != nil && app.ID != msg.id {
+			about = fmt.Sprintf("Approval %d: ", msg.id)
+		}
+		var unanswered *url.Error
 		switch {
 		case cli.IsServerCode(msg.err, "approval_terminal"):
 			if app := m.selectedApproval(); app != nil && app.ID == msg.id {
@@ -1002,15 +1019,23 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.approvals = slices.Concat(m.approvals[:m.selApproval], m.approvals[m.selApproval+1:])
 				m.selApproval = -1
 			}
-			m.setStatus(modeInbox, approvalTerminal)
+			m.setStatus(modeInbox, about+approvalTerminal)
+		case errors.As(msg.err, &unanswered):
+			m.setStatus(modeInbox, about+decisionUnsure)
 		case msg.err != nil:
-			m.setStatus(modeInbox, msg.err.Error())
+			m.setStatus(modeInbox, about+msg.err.Error())
 		default:
 			m.setStatus(modeInbox, "decision cast")
 			m.decidedID = msg.id
-			if m.mode == modeDecision && m.decisionReason == msg.raw {
+			// No other prompt can have been opened while this one was being
+			// sent, so an open one is this approval's: it closes, with whatever
+			// was typed since. A reason never goes on to another approval.
+			if m.mode == modeDecision {
 				m.mode = modeInbox
 				m.decisionReason = ""
+			}
+			if m.keptApproval != nil && m.keptApproval.ID == msg.id {
+				m.keptApproval, m.selApproval, m.bodyOffset = nil, 0, 0
 			}
 		}
 		if (msg.err == nil || cli.IsServerCode(msg.err, "approval_terminal")) && m.inboxCtx != nil {
@@ -1750,7 +1775,9 @@ func (m *Model) refreshApprovals() tea.Cmd {
 	m.inboxReading = true
 	api, ctx := m.api, m.inboxCtx
 	return func() tea.Msg {
-		resp, err := api.ListApprovals(ctx)
+		requestCtx, cancel := context.WithTimeout(ctx, approvalReadLimit)
+		defer cancel()
+		resp, err := api.ListApprovals(requestCtx)
 		return approvalsLoaded{ctx: ctx, approvals: resp.Approvals, readOnly: resp.ReadOnly, err: err}
 	}
 }
@@ -1800,8 +1827,9 @@ func (m Model) approvalsLoadDone(msg approvalsLoaded) (Model, tea.Cmd) {
 		})
 		switch {
 		case m.selApproval >= 0:
-		case selected.ID == m.decidedID:
-			// The approval that took its row is next.
+		case selected.ID == m.decidedID && m.mode == modeInbox:
+			// The approval that took its row is next. An open prompt stays with
+			// its own approval.
 			m.selApproval = max(0, min(row, len(m.approvals)-1))
 			m.bodyOffset = 0
 		default:
@@ -1819,6 +1847,15 @@ func (m Model) selectedApproval() *schema.ApprovalV1 {
 	return &m.approvals[m.selApproval]
 }
 
+// shownApproval is the approval whose details are on the screen: the selected
+// one, or one kept there after it left the list.
+func (m Model) shownApproval() *schema.ApprovalV1 {
+	if m.keptApproval != nil {
+		return m.keptApproval
+	}
+	return m.selectedApproval()
+}
+
 func (m *Model) selectApproval(row int) {
 	if len(m.approvals) == 0 {
 		return
@@ -1833,8 +1870,10 @@ func (m *Model) selectApproval(row int) {
 
 func (m Model) castDecision(approvalID int64, optionID string, reason string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := m.api.CastDecision(m.ctx, approvalID, schema.CastDecisionRequestV1{PrincipalID: m.authorID, OptionID: optionID, Reason: reason})
-		return decisionCast{id: approvalID, raw: m.decisionReason, err: err}
+		ctx, cancel := context.WithTimeout(m.ctx, decisionLimit)
+		defer cancel()
+		_, err := m.api.CastDecision(ctx, approvalID, schema.CastDecisionRequestV1{PrincipalID: m.authorID, OptionID: optionID, Reason: reason})
+		return decisionCast{id: approvalID, err: err}
 	}
 }
 
@@ -2014,10 +2053,7 @@ const bodyGutter = "┊ "
 // screen. ok is false when nothing is selected or the terminal is too small.
 func (m Model) selectedDetails() (details, bool) {
 	width, height := m.size()
-	app := m.selectedApproval()
-	if m.keptApproval != nil {
-		app = m.keptApproval
-	}
+	app := m.shownApproval()
 	if app == nil || width < minApprovalWidth || height < minApprovalHeight {
 		return details{}, false
 	}
