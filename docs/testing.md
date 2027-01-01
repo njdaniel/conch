@@ -45,7 +45,8 @@ flows, not that anyone can hear or see well.
 
 `desktop-windows` installs the app and runs `desktop/tests/smoke` with it
 (#2863, #3784). Covered: sign-in and sign-out, a kept sign-in after a restart
-(sealed by DPAPI) and none without **Keep me signed in on this computer**, an
+(sealed by DPAPI), also after the app was killed right after it said that the
+sign-in is kept (#3820), and none without **Keep me signed in on this computer**, an
 operator's sign-in with and without the authenticator, several servers and the
 switch between them, live messages beside a browser user, attachments, links
 and the clipboard, a server of another release, the badges in the server rail,

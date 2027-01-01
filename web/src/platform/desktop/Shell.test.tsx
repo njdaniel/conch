@@ -446,7 +446,7 @@ describe('with a server active', () => {
     install({ profiles: () => Promise.resolve({ ...active, notice: 'operator-window-only', storage: { kind: 'session-only', reason: 'unavailable' } }) });
     render(<DesktopShell>{child}</DesktopShell>);
     const note = await screen.findByText(/This operator sign-in lasts only in this window/);
-    expect(note.textContent).toContain('12 hours or an hour idle');
+    expect(note.textContent).toContain('The server also ends it after a time, even while the window is open.');
     expect(screen.queryByText('sign-in kept until the app closes')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Manage servers' }));
     expect(screen.getAllByText(/This operator sign-in lasts only in this window/)).toHaveLength(1);

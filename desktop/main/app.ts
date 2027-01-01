@@ -52,6 +52,7 @@ import { installGuards } from './guards.ts';
 import { deliverUpdate, Installed, shouldAskAfterFailure } from './installed.ts';
 import { updateDialogButtons, updateDialogDetail, updateDialogMessage } from '../../web/src/platform/desktop/ui/text.ts';
 import { Ipc } from './ipc.ts';
+import { keyStateFor } from './keystate.ts';
 import { deliverUpgrade, UpdateNotice } from './update-notice.ts';
 import { Links } from './links.ts';
 import { integrationsView } from './integrations.ts';
@@ -76,6 +77,9 @@ import { createVault, type Vault } from './vault/vault.ts';
 // The hooks #771 (native voice) and #772 (share) register their teardown on:
 // run first on every switch and sign-out (profiles/switch.ts).
 export const teardownHooks = new TeardownHooks();
+
+// When this run started: before Chromium first writes its Local State.
+const STARTED_AT = Date.now();
 
 // registerScheme must run before the app is ready.
 export function registerScheme(): void {
@@ -350,6 +354,10 @@ export async function start(): Promise<void> {
   const vault = checked.ok
     ? createVault({ storage: electronStorage(safeStorage), root: join(root, 'vault'), platform: process.platform, isReady: () => app.isReady(), log })
     : refusingVault();
+  // Windows only (keystate.ts, issue #3820). The wait starts now, so that a
+  // sign-in some seconds later mostly finds the answer there.
+  const keyState = keyStateFor(process.platform, app.getPath('sessionData'), STARTED_AT);
+  void keyState?.wait();
 
   trustSystemRoots(tls);
   // The request executor of the activation in force, which the screen
@@ -395,6 +403,7 @@ export async function start(): Promise<void> {
     store,
     callInForce: () => liveCall(),
     vault,
+    ...(keyState === null ? {} : { keyState }),
     hooks: teardownHooks,
     createActivation: async (spec) => {
       const activation = await openActivation(spec);

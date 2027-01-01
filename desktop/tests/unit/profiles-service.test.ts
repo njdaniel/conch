@@ -7,12 +7,13 @@ import { TeardownHooks } from '../../main/profiles/hooks.ts';
 import type { HealthResult } from '../../main/compat.ts';
 import { deliverProfilesChanged, keepHelpFor, ProfilesService, type ProbeResult, type StoredCheck } from '../../main/profiles/service.ts';
 import { PROFILES_CHANGED, PROFILES_EVENTS } from '../../shared/bridge-names.ts';
+import type { KeyState } from '../../main/keystate.ts';
 import { ProfileStore } from '../../main/profiles/store.ts';
 import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void; callInForce?: () => { readonly name: string } | null } = {}) {
+async function setup(options: { vault?: FakeVault; keyState?: Pick<KeyState, 'onDisk' | 'check' | 'wait' | 'opened'>; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void; callInForce?: () => { readonly name: string } | null } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -26,6 +27,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
   const service = new ProfilesService({
     store,
     vault,
+    ...(options.keyState === undefined ? {} : { keyState: options.keyState }),
     hooks,
     createActivation: factory.create,
     probe: () => Promise.resolve(options.probe ?? 'ok'),
@@ -298,14 +300,43 @@ describe('credentials and storage', () => {
     ['member', true, null],
     ['guest', false, null],
   ] as const)('shows the sign-in storage note only for an operator: %s', async (role, lasting, notice) => {
-    const s = await setup();
+    const onNoticeChange = vi.fn();
+    const s = await setup({ onNoticeChange });
     await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-account';
     expect(await s.service.signedIn({ id: 7, name: role, lasting, guest: role === 'guest' })).toBe(true);
     expect(s.service.view().notice).toBe(notice);
-    // Polling the view keeps the same notice, rather than generating another.
-    expect(s.service.view().notice).toBe(notice);
+    // Polling keeps the same notice, rather than clearing, changing or republishing it.
+    onNoticeChange.mockClear();
+    expect((await s.service.checkedView()).notice).toBe(notice);
+    expect(onNoticeChange).not.toHaveBeenCalled();
     await s.service.signOut();
+    expect(s.service.view().notice).toBeNull();
+  });
+
+  it('a sign-in that finishes after its window changed leaves the new window’s notice alone', async () => {
+    const s = await setup();
+    await addAndSwitch(s, ORIGIN_A);
+    const oldWindow = s.active();
+    await addAndSwitch(s, ORIGIN_B);
+    s.active().held = 'tok-op';
+    await s.service.signedIn({ ...ADA, lasting: false, operator: 'totp' });
+    expect(s.service.view().notice).toBe('operator-window-only');
+
+    expect(await s.service.signedIn(ADA, undefined, undefined, oldWindow)).toBe(true);
+    expect(s.service.view().notice).toBe('operator-window-only');
+  });
+
+  it('a member credential replacing a demoted operator’s in the same window clears operator-window-only', async () => {
+    const s = await setup();
+    await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    window.held = 'tok-op';
+    expect(await s.service.signedIn({ ...ADA, lasting: false, operator: 'totp' })).toBe(true);
+    expect(s.service.view().notice).toBe('operator-window-only');
+
+    window.held = 'tok-member';
+    expect(await s.service.signedIn(ADA, 'tok-member', undefined, window)).toBe(true);
     expect(s.service.view().notice).toBeNull();
   });
 
@@ -2883,6 +2914,148 @@ describe('keeping a sign-in across restarts', () => {
 // requires an operator's authenticator, or one older than the field), today's
 // operator rules stand. A kept operator sign-in made under those rules still
 // restores after an upgrade, until it expires.
+// Issue #3820: on Windows the key that opens a saved sign-in reaches the disk
+// some seconds after the app's first start, and a crash before that loses it.
+describe('a sign-in saved before its key is on the disk', () => {
+  const KEPT = 'log: conch-desktop: a sign-in was kept in the keyring';
+  const SAVED = 'log: conch-desktop: a sign-in was saved; the key that opens it is not on the disk yet';
+
+  // The key as the service sees it; end() ends the wait for it.
+  function lateKey() {
+    let finish: (onDisk: boolean) => void = () => undefined;
+    const key = {
+      onDisk: false,
+      check: () => Promise.resolve(key.onDisk),
+      wait: () => new Promise<boolean>((resolve) => { finish = resolve; }),
+      opened: () => { key.onDisk = true; },
+      end: async (onDisk: boolean) => {
+        key.onDisk = onDisk;
+        finish(onDisk);
+        await Promise.resolve();
+      },
+    };
+    return key;
+  }
+
+  async function signedInEarly(options: Parameters<typeof setup>[0] = {}) {
+    const keyState = lateKey();
+    const onProfilesChange = vi.fn();
+    const s = await setup({ keyState, onProfilesChange, ...options });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    // The sign-in ends while the key is still not there: nobody waits for it.
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    const word = (): string | undefined => s.service.view().profiles.find((p) => p.id === id)?.signIn;
+    return { s, id, keyState, onProfilesChange, word };
+  }
+
+  it('is not called kept until the key is there, and the page is told then', async () => {
+    const { s, id, keyState, onProfilesChange, word } = await signedInEarly();
+    expect(s.vault.secrets.get(id)).toBe('tok-ada');
+    expect(word()).toBe('saving');
+    expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('saving');
+    expect(s.service.view().notice).toBeNull();
+    expect(s.log).toContain(SAVED);
+    expect(s.log).not.toContain(KEPT);
+    expect(onProfilesChange).not.toHaveBeenCalled();
+    await keyState.end(true);
+    expect(word()).toBe('kept');
+    expect(onProfilesChange).toHaveBeenCalledOnce();
+    expect(s.log).toContain(KEPT);
+    expect(s.service.view().notice).toBeNull();
+    expect(s.log.join('\n')).not.toContain('tok-ada');
+  });
+
+  it('a key that does not come is told, and one that comes later takes it back', async () => {
+    const { s, keyState, onProfilesChange, word } = await signedInEarly();
+    await keyState.end(false);
+    expect(word()).toBe('this-run');
+    expect(s.service.view().notice).toBe('not-kept');
+    expect(s.log).not.toContain(KEPT);
+    expect(onProfilesChange).toHaveBeenCalledOnce();
+    expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('this-run');
+    keyState.onDisk = true;
+    const view = await s.service.checkedView();
+    expect(view.profiles[0]?.signIn).toBe('kept');
+    expect(view.notice).toBeNull();
+    expect(s.log).toContain(KEPT);
+  });
+
+  it('a sign-out before the key came is not called kept, nor a failure', async () => {
+    const { s, keyState, word } = await signedInEarly();
+    await s.service.signOut();
+    await keyState.end(false);
+    expect(word()).toBe('signed-out');
+    expect(s.service.view().notice).toBeNull();
+    keyState.onDisk = true;
+    expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('signed-out');
+    expect(s.log).not.toContain(KEPT);
+  });
+
+  it('a late key does not hide that an earlier sign-in may still be active', async () => {
+    const { s, keyState, word } = await signedInEarly({ revoke: () => Promise.resolve('unsent') });
+    // A second sign-in replaces the saved one, whose server is not told.
+    s.active().held = 'tok-two';
+    await s.service.signedIn(ADA);
+    await vi.waitFor(() => { expect(s.service.view().notice).toBe('revocation-unsent'); });
+    // The next sign-in clears the notice shown, but the word is still owed.
+    await s.service.signedIn(ADA);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    await keyState.end(false);
+    expect(word()).toBe('this-run');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+  });
+
+  it('a sign-out whose entry could not be deleted is not called kept, nor a failure', async () => {
+    const { s, id, keyState, word } = await signedInEarly();
+    s.vault.removeFails = true;
+    await s.service.signOut();
+    // The entry is still there, and the check finds it.
+    expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('signed-out');
+    expect(s.vault.secrets.has(id)).toBe(true);
+    const notice = s.service.view().notice;
+    expect(notice).not.toBe('not-kept');
+    await keyState.end(false);
+    expect(s.service.view().notice).toBe(notice);
+    keyState.onDisk = true;
+    await s.service.checkedView();
+    expect(word()).toBe('signed-out');
+    expect(s.log).not.toContain(KEPT);
+  });
+
+  it('a file that does not answer after a late key holds no check up', async () => {
+    const { s, keyState } = await signedInEarly({ vaultBoundMs: 20 });
+    await keyState.end(false);
+    keyState.check = () => new Promise<boolean>(() => undefined);
+    const answered = await Promise.race([s.service.checkedView(), new Promise<null>((resolve) => { setTimeout(resolve, 1_000, null); })]);
+    expect(answered?.profiles[0]?.signIn).toBe('this-run');
+  });
+
+  it('an entry of an earlier run that opens proves the key; one this run wrote does not', async () => {
+    const { s, id, keyState } = await signedInEarly();
+    await s.service.switchTo(null);
+    await s.service.switchTo(id);
+    expect(s.active().spec.token).toBe('tok-ada');
+    expect(keyState.onDisk).toBe(false);
+    const again = lateKey();
+    const later = await setup({ keyState: again, vault: s.vault, files: s.files.text ?? undefined });
+    expect(later.active().spec.token).toBe('tok-ada');
+    expect(again.onDisk).toBe(true);
+  });
+
+  it('with the key on the disk already, a sign-in is kept at once', async () => {
+    const keyState = lateKey();
+    keyState.onDisk = true;
+    const s = await setup({ keyState });
+    await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    expect(s.service.view().profiles[0]?.signIn).toBe('kept');
+    expect(s.log).toContain(KEPT);
+    expect(s.log).not.toContain(SAVED);
+  });
+});
+
 describe('operators sign in like members where the server says so (issue #3128)', () => {
   const asMembers = (): Promise<HealthResult> => Promise.resolve({ kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true });
   const required = (): Promise<HealthResult> => Promise.resolve({ kind: 'answered', version: 'v1.0.0' });
