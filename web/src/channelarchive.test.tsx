@@ -221,6 +221,6 @@ describe('the refusal lines', () => {
 
   it('turn an archived upload into the archived line, and other codes keep theirs', () => {
     expect(uploadRefusalLine('a.png', 'channel_archived', 'SERVER WORDS')).toBe(archivedLine);
-    expect(uploadRefusalLine('a.png', 'uploads_disabled', 'off')).toBe('off');
+    expect(uploadRefusalLine('a.png', 'temporary_room_not_allowed', 'off')).toBe('off');
   });
 });
