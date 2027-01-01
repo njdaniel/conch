@@ -588,6 +588,7 @@ export function useVoice({
     // shows the strip as lost (the effect on `joined` below).
     const unreachable = () => {
       lost.current = true;
+      client.presenceLost();
       if (joinedRef.current === null) {
         latest.current = null;
         setSnapshot({ kind: 'unreachable' });
