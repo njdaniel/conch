@@ -114,6 +114,8 @@ func (f *movedNameFixture) channelIDRoutes(t *testing.T) []channelIDRoute {
 		{name: "whisper", method: "POST", path: "/v2/channels/%s/messages", body: fmt.Sprintf(`{"body":"x","audience":{"kind":"principals","principal_ids":[%d]}}`, f.bob.ID), want: created},
 		{name: "reply", method: "POST", path: "/v2/channels/%s/messages", body: fmt.Sprintf(`{"body":"x","thread_root_id":%d}`, f.msg), want: created},
 		{name: "upload", method: "POST", path: "/v2/channels/%s/files?filename=a.txt", body: "bytes", want: created},
+		{name: "typing", method: "POST", path: "/v2/channels/%s/typing", body: `{}`, want: none},
+		{name: "typing in a thread", method: "POST", path: "/v2/channels/%s/typing", body: fmt.Sprintf(`{"thread_root_id":%d}`, f.msg), want: none},
 		{name: "v0 history", method: "GET", path: "/v0/channels/%s/messages", want: ok},
 		{name: "v1 history", method: "GET", path: "/v1/channels/%s/messages", want: ok},
 		{name: "history", method: "GET", path: "/v2/channels/%s/messages", want: ok},

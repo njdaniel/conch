@@ -24,12 +24,19 @@ class VoiceService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val start = intent?.getIntExtra(EXTRA_START, 0) ?: 0
     if (intent?.action == ACTION_STOP) {
-      stopForeground(STOP_FOREGROUND_REMOVE)
-      stopSelf()
-      report("stopped")
+      // A stop ends only the start it belongs to (#3712). A newer start that has
+      // come already keeps the service. For one still on its way, stopSelf does
+      // nothing, because this id is no longer the last.
+      if (start == current) {
+        running = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+      }
+      if (!running) stopSelf(startId)
       return START_NOT_STICKY
     }
+    current = start
     try {
       startForeground(
         NOTIFICATION_ID,
@@ -37,13 +44,13 @@ class VoiceService : Service() {
         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
       )
       running = true
-      report("started")
+      report("started", start)
     } catch (e: Exception) {
       // ForegroundServiceStartNotAllowedException, or a SecurityException when
       // RECORD_AUDIO is not granted: reported by name, never retried.
       running = false
-      report("failed:" + e.javaClass.simpleName)
-      stopSelf()
+      report("failed:" + e.javaClass.simpleName, start)
+      stopSelf(startId)
     }
     // Not sticky: a killed process must not come back in voice (M-K1).
     return START_NOT_STICKY
@@ -86,19 +93,25 @@ class VoiceService : Service() {
       .build()
   }
 
-  private fun report(state: String) {
-    listener?.invoke(state)
+  private fun report(state: String, start: Int = 0) {
+    listener?.invoke(state, start)
   }
 
   companion object {
     const val ACTION_STOP = "com.conchspike.STOP_VOICE"
+    // Which start an intent is, or is the stop of: the number JavaScript gave it.
+    const val EXTRA_START = "start"
     private const val CHANNEL_ID = "voice"
     private const val NOTIFICATION_ID = 1
 
-    // The module's callback for "started", "stopped" and "failed:<class>".
-    @Volatile var listener: ((String) -> Unit)? = null
+    // The module's callback for "started", "failed:<class>" and "task_removed",
+    // with the number of the start it answers (0 for none).
+    @Volatile var listener: ((String, Int) -> Unit)? = null
 
     @Volatile var running = false
       private set
+
+    // The last start that arrived. Main thread only.
+    private var current = 0
   }
 }

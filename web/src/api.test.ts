@@ -2780,6 +2780,38 @@ describe('channelAuthors (design §13.5)', () => {
   });
 });
 
+// The typing signal (issue #1829): who the draft is for, and never its text.
+describe('sendTyping', () => {
+  const whisper: { kind: 'principals'; principal_ids: number[] } = { kind: 'principals', principal_ids: [3, 5] };
+  it.each<[string, Parameters<typeof api.sendTyping>[1], boolean, unknown]>([
+    ['to the channel', {}, false, {}],
+    ['to a whisper', { audience: whisper }, false, { audience: whisper }],
+    ['in a thread, stopped', { threadRootId: 40 }, true, { thread_root_id: 40, stopped: true }],
+  ])('says it %s', async (_what, draft, stopped, body) => {
+    await signedInFrom(window.localStorage, memberToken);
+    const asked: { path: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      asked.push({ path: input as string, body: JSON.parse(init?.body as string) });
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }));
+    expect(await api.sendTyping({ name: 'general', id: 7 }, draft, stopped)).toBe('ok');
+    expect(asked).toEqual([{ path: '/v2/channels/general/typing?channel_id=7', body }]);
+  });
+
+  it.each([
+    ['a 404 with no document', () => new Response('404 page not found', { status: 404 }), 'unsupported'],
+    ['a 405', () => new Response('', { status: 405 }), 'unsupported'],
+    ['a channel that is gone', () => json({ code: 'channel_not_found', message: 'no' }, 404), 'failed'],
+    ['a refusal', () => json({ code: 'forbidden', message: 'no' }, 403), 'failed'],
+    ['a rate limit', () => json({ code: 'rate_limited', message: 'no' }, 429), 'failed'],
+    ['no answer', () => { throw new TypeError('offline'); }, 'failed'],
+  ] as const)('%s is %s', async (_what, answer, want) => {
+    await signedInFrom(window.localStorage, memberToken);
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((done) => { done(answer()); })));
+    expect(await api.sendTyping('general', {}, false)).toBe(want);
+  });
+});
+
 // A request that names a channel sends the id of the channel meant with the
 // name when it is given one, always in the query: an older conchd refuses a
 // body field it does not know, and ignores a query parameter (issue #3736).
@@ -2787,6 +2819,7 @@ describe('the id that goes with a channel name', () => {
   const none = new AbortController().signal;
   const calls: readonly (readonly [string, (channel: ChannelTarget) => Promise<unknown>])[] = [
     ['postMessage', (c) => api.postMessage(c, 'x')],
+    ['sendTyping', (c) => api.sendTyping(c, {}, false)],
     ['editMessage', (c) => api.editMessage(c, 4, 'x')],
     ['moderate', (c) => api.moderate(c, 'removeOwnMessage', 4)],
     ['messageRevisions', (c) => api.messageRevisions(c, 4)],

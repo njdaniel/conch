@@ -8,6 +8,7 @@ import { channelDocSchema, channelDocV1, channelMembersSchema, channelMembersV1,
 import { interventionSchema, interventionV1, type InterventionV1 } from '../schema/intervention';
 import { messageEditedV1, messageEditedV1Schema, messageV2, type MessageEditedV1, type MessageV2 } from '../schema/message';
 import { blocksChangedV1, blocksChangedV1Schema, channelsChangedV1, channelsChangedV1Schema, directoryChangedV1, directoryChangedV1Schema, messageV2Schema, permissionsChangedV1, permissionsChangedV1Schema, readStateV1, readStateV1Schema, type ReadStateV1 } from '../schema/generated';
+import { typingV1, typingV1Schema, type TypingV1 } from '../schema/generated';
 import { channelNoticeV1, channelNoticeV1Schema, type ChannelNoticeV1 } from '../schema/generated';
 import { runSchema, runV1, type RunV1 } from '../schema/run';
 import { sessionRosterSchema, sessionRosterV1, type SessionRosterV1 } from '../schema/session';
@@ -40,7 +41,10 @@ export type EventFrame =
   | { readonly kind: 'directoryChanged' }
   // The person's own block list may have changed (issue #1832): no content,
   // only a hint to read GET /v1/blocks again and replace.
-  | { readonly kind: 'blocksChanged' };
+  | { readonly kind: 'blocksChanged' }
+  // Someone is writing a message this person could read, or has stopped
+  // (issue #1829). Nothing is kept of it, here or on the server.
+  | { readonly kind: 'typing'; readonly typing: TypingV1 };
 
 export function parseEventFrame(data: unknown): EventFrame | null {
   if (typeof data !== 'string') return null;
@@ -84,6 +88,8 @@ export function parseEventFrame(data: unknown): EventFrame | null {
       return directoryChangedV1({ schema: directoryChangedV1Schema }).length === 0 ? { kind: 'directoryChanged' } : null;
     case blocksChangedV1Schema:
       return blocksChangedV1({ schema: blocksChangedV1Schema }).length === 0 ? { kind: 'blocksChanged' } : null;
+    case typingV1Schema:
+      return fromServer(typingV1)(doc).length === 0 ? { kind: 'typing', typing: doc as TypingV1 } : null;
     default:
       return null;
   }

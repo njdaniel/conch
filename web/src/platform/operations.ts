@@ -198,6 +198,7 @@ import {
   removeTOTPResponseV1,
   totpEnrollmentV1,
   totpLoginRequestV1,
+  typingRequestV1,
   voiceCameraV1,
   voiceCompanionRequestV1,
   voiceCompanionResponseV1,
@@ -551,6 +552,8 @@ export const operations = {
   // Messages and files.
   listMessages: op('GET', '/v2/channels/{channel}/messages', 'bearer', { response: reply(listMessagesResponseV2) }),
   postMessage: op('POST', '/v2/channels/{channel}/messages', 'bearer', { request: check(postMessageRequestV2), response: reply(postMessageResponseV2) }),
+  // "X is typing…" (issue #1829). The answer is 204 alone, whoever was told.
+  sendTyping: op('POST', '/v2/channels/{channel}/typing', 'bearer', { request: check(typingRequestV1) }),
   searchMessages: op('GET', '/v2/channels/{channel}/messages/search', 'bearer', { response: reply(searchMessagesResponseV2) }),
   // The author's own recent text (issue #845): the edit, and the earlier
   // versions only the author may read.

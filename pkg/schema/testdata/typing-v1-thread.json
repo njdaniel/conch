@@ -1,0 +1,7 @@
+{
+  "schema": "conch.typing.v1",
+  "channel_id": 2,
+  "principal_id": 7,
+  "thread_root_id": 41,
+  "expires_in_ms": 8000
+}

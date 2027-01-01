@@ -51,7 +51,7 @@ import {
   type PrivateCallStateV1,
   type PrivateCallStopRingingV1,
 } from './schema/generated';
-import type { Validator } from './schema/validate';
+import { fromServer, type Validator } from './schema/validate';
 
 export type PrivateCallFrame = PrivateCallRingingV1 | PrivateCallSnapshotV1 | PrivateCallStateV1 | PrivateCallStopRingingV1;
 
@@ -76,8 +76,10 @@ const callChecks: Readonly<Record<PrivateCallFrame['schema'], Validator<PrivateC
   [privateCallStopRingingV1Schema]: privateCallStopRingingV1,
 };
 
+// Through fromServer, as the client reads an answer: a field a newer server
+// added is dropped and the frame is used (#3798).
 function checked<T>(check: Validator<T>, body: object): T | null {
-  return check(body).length === 0 ? (body as T) : null;
+  return fromServer(check)(body).length === 0 ? (body as T) : null;
 }
 
 // parsePersonFrame is the one reader of the stream's frames. A frame whose

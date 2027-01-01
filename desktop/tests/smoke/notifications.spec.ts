@@ -23,7 +23,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { startConchd, type Disposable } from './conchd.ts';
 import { startSecretBus, type SecretBus } from './keyring.ts';
-import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, windows, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, stopThenClose, windows, type Launched } from './launch.ts';
 
 interface Notice {
   readonly id: number;
@@ -106,8 +106,7 @@ test.describe('a notice about a server not in force', () => {
   });
 
   test.afterAll(async () => {
-    await browser.close();
-    await app.stop();
+    await stopThenClose(app, browser);
     daemon.stop();
     await bus.stop();
     await a.stop();

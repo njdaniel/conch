@@ -21,6 +21,7 @@
 40 35-phone-voice-strip
 40 99-follow-late-growth
 39 86-voice-status
+39 104-typing
 33 11-invites
 33 19-voice-devices
 32 17-voice-microphone

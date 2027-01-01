@@ -11,7 +11,7 @@
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
-import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, stopThenClose, type Launched } from './launch.ts';
 
 const bar = (page: Page) => page.getByRole('banner', { name: 'Server' });
 
@@ -39,8 +39,7 @@ test.describe('rail badges for a server not in force', () => {
   });
 
   test.afterAll(async () => {
-    await browser.close();
-    await app.stop();
+    await stopThenClose(app, browser);
     await a.stop();
     await b.stop();
     removeDir(userData);

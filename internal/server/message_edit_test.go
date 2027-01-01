@@ -735,9 +735,6 @@ func TestMessageEditEventsCoalesce(t *testing.T) {
 	f.srv.setMessageEditLimit(inviteLimit{name: "test", burst: 1000, window: time.Minute})
 	w := &editWorld{scopedFixture: f}
 	msg := f.mustPost(t, "ann", `{"body":"burst"}`)
-	olga := feedOf(t, openSocket(t, f.base, "/v1/events/ws?channel=ops", f.p("olga").token))
-	time.Sleep(300 * time.Millisecond)
-	olga.take(0)
 	var armed atomic.Bool
 	held := make(chan struct{})
 	release := make(chan struct{})
@@ -747,6 +744,9 @@ func TestMessageEditEventsCoalesce(t *testing.T) {
 			<-release
 		}
 	}
+	olga := feedOf(t, openSocket(t, f.base, "/v1/events/ws?channel=ops", f.p("olga").token))
+	time.Sleep(300 * time.Millisecond)
+	olga.take(0)
 	armed.Store(true)
 	w.mustEdit(t, "ann", msg, "burst 0")
 	select {

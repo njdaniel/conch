@@ -478,26 +478,52 @@ func TestTemporaryRoomJoinVersusClose(t *testing.T) {
 		}
 	})
 	// Asked under the store's write lock, after the poller agreed to the
-	// close. ann asked for a session before, so she has a holder row and no
-	// write of hers waits for the commit: only awaitRoomClose keeps a token
-	// from her. A share and a camera carry no token and wait on their audit
-	// row, after which the store is read again (roomRotatedUnder); LiveKit
-	// lists her for those, as when her client comes back just then.
+	// close. ann2's first session waits to write her holder row. ann asked for
+	// a session before, so she has a holder row and no write of hers waits for
+	// the commit: only awaitRoomClose keeps a token from her. A share and a
+	// camera carry no token and wait on their audit row, after which the store
+	// is read again (roomRotatedUnder); LiveKit lists her for those, as when
+	// her client comes back just then.
 	for _, tt := range []struct {
 		name, who, path, body string
+		audit                 string
+		holder                bool
 		back                  bool // LiveKit lists ann again
 		code                  int
 		error                 string
 	}{
-		{name: "a first session", who: "ann2", path: "session", code: http.StatusNotFound, error: "channel_not_found"},
+		{name: "a first session", who: "ann2", path: "session", holder: true, code: http.StatusNotFound, error: "channel_not_found"},
 		{name: "another session", who: "ann", path: "session", code: http.StatusNotFound, error: "channel_not_found"},
 		{name: "a companion", who: "ann", path: "companion", body: `{"publish":"none","subscribe":true}`, code: http.StatusNotFound, error: "channel_not_found"},
-		{name: "a share", who: "ann", path: "share", back: true, code: http.StatusConflict, error: schema.ErrorCodeVoiceNoSession},
-		{name: "a camera", who: "ann", path: "camera", back: true, code: http.StatusConflict, error: schema.ErrorCodeVoiceNoSession},
+		{name: "a share", who: "ann", path: "share", audit: store.AuditVoiceShareStarted, back: true, code: http.StatusConflict, error: schema.ErrorCodeVoiceNoSession},
+		{name: "a camera", who: "ann", path: "camera", audit: store.AuditVoiceCameraStarted, back: true, code: http.StatusConflict, error: schema.ErrorCodeVoiceNoSession},
 	} {
 		t.Run(tt.name+" asked during the commit is refused", func(t *testing.T) {
 			f, ch, room := ready(t)
 			asked := make(chan *httptest.ResponseRecorder, 1)
+			atWait := make(chan struct{})
+			var signal sync.Once
+			step := "awaitRoomClose"
+			switch {
+			case tt.holder:
+				step = "holder write"
+				recordHolder := f.p.recordHolder
+				f.p.recordHolder = func(ctx context.Context, roomID, principalID, credentialID int64) error {
+					signal.Do(func() { close(atWait) })
+					return recordHolder(ctx, roomID, principalID, credentialID)
+				}
+			case tt.audit == "":
+				f.p.awaitRoomCloseSeam = func() { signal.Do(func() { close(atWait) }) }
+			default:
+				step = tt.audit + " audit write"
+				appendAudit := f.p.appendAudit
+				f.p.appendAudit = func(ctx context.Context, actor, action, subject, detail string, at time.Time) (store.AuditEvent, error) {
+					if action == tt.audit {
+						signal.Do(func() { close(atWait) })
+					}
+					return appendAudit(ctx, actor, action, subject, detail, at)
+				}
+			}
 			f.p.roomCloseSeam = func() {
 				if tt.back {
 					f.lk.setRoom(room, fakeParticipant{identity: f.identity("ann"), joinedMs: 1_000})
@@ -505,13 +531,15 @@ func TestTemporaryRoomJoinVersusClose(t *testing.T) {
 				go func() {
 					asked <- f.do(t, http.MethodPost, "/v1/channels/"+ch.Name+"/voice/"+tt.path, f.tokens[tt.who], tt.body)
 				}()
-				// Let the request reach the poller; it cannot be answered
-				// before the commit.
+				// Wait for the request to reach the step the close blocks;
+				// it cannot be answered before the commit.
 				select {
 				case rec := <-asked:
 					t.Errorf("answered %d during the close", rec.Code)
 					asked <- rec
-				case <-time.After(150 * time.Millisecond):
+				case <-atWait:
+				case <-time.After(5 * time.Second):
+					t.Errorf("request did not reach %s during the close", step)
 				}
 			}
 			f.p.closeEmptyRooms(context.Background())

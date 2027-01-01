@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiClient, signInCode, signInTarget, type Fetch, type HttpInit } from '../src/app/client';
+import { ApiClient, requestDeadline, signInCode, signInTarget, type Fetch, type HttpInit } from '../src/app/client';
+import { FakeClock, settle } from './fakes';
 
 interface Call {
   url: string;
@@ -112,8 +113,8 @@ test('transmit reports map statuses as the browser does', async () => {
 });
 
 // A moderator's voice mute (issue #3606) is told in v3 presence alone. This app
-// reads v1, which never gains a field, and refuses one it does not know: the
-// second half says what v1 would break by gaining it.
+// reads v1, which never gains a field: a build from before #3798 refuses one it
+// does not know. This one drops it, as the second half says.
 test('presence asks for v1, which carries no server_muted', async () => {
   const participant = { principal_id: 7, can_publish: true, transmitting: false, joined_at: '2026-12-29T10:00:00Z', camera: true };
   const frame = (p: object) => ({ schema: 'conch.voice_presence.v1', channel_id: 1, configured: true, available: true, rooms: [{ participants: [p] }] });
@@ -125,7 +126,7 @@ test('presence asks for v1, which carries no server_muted', async () => {
   assert.ok((await api.presence('general')).ok);
   assert.equal(calls[1]?.url, 'http://example.test:1/v1/channels/general/voice', 'no schema parameter, so v1');
   body = frame({ ...participant, server_muted: true });
-  assert.deepEqual(await api.presence('general'), { ok: false, failure: 'invalid' });
+  assert.deepEqual(await api.presence('general'), { ok: true, value: frame(participant) });
 });
 
 test('an unauthenticated call is refused without a request', async () => {
@@ -134,3 +135,33 @@ test('an unauthenticated call is refused without a request', async () => {
   assert.ok(!r.ok && r.failure === 'unauthorized');
   assert.equal(calls.length, 0);
 });
+
+// Of the two requests a join waits for (#3712, #3877).
+for (const ask of ['presence', 'voiceSession'] as const) {
+  test(`${ask} without an answer ends at its deadline, and is stopped`, async () => {
+    for (const part of ['the answer', 'its body'] as const) {
+      const clock = new FakeClock();
+      let abort: AbortSignal | undefined;
+      const api = new ApiClient({
+        fetch: (url, init) => {
+          if (url.endsWith('/v1/login')) return Promise.resolve({ status: 200, json: () => Promise.resolve({ next: 'signed_in', principal, credential, token: 'b' }) });
+          abort = init.signal;
+          return part === 'the answer' ? new Promise(() => undefined) : Promise.resolve({ status: 200, json: () => new Promise(() => undefined) });
+        },
+        onSignal: () => undefined,
+        clock,
+      });
+      api.setServer('http://example.test:1');
+      await api.login('sam', 'pw');
+      let over = false;
+      const asked = api[ask]('general').finally(() => (over = true));
+      clock.advance(requestDeadline - 1);
+      await settle();
+      assert.equal(over, false);
+      clock.advance(1);
+      assert.deepEqual(await asked, { ok: false, failure: 'network' }, part);
+      assert.equal(abort?.aborted, true);
+      assert.equal(clock.pending, 0);
+    }
+  });
+}

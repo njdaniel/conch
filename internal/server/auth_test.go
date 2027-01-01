@@ -362,6 +362,7 @@ var routeAgentManifest = map[string]bool{
 	"POST /v1/sessions/{id}/runs":                                           true,
 	"POST /v2/channels/{channel}/files":                                     true,
 	"POST /v2/channels/{channel}/messages":                                  true,
+	"POST /v2/channels/{channel}/typing":                                    true,
 	"POST /v2/channels/{channel}/translations":                              true,
 	"POST /v2/invites":                                                      true,
 	"PUT /v1/channels/{id}/settings":                                        true,
@@ -634,6 +635,7 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/channels/{channel}/messages":                            {classAuth, "/v1/channels/general/messages", `{}`, 400},
 	"GET /v1/channels/{channel}/messages":                             {classAuth, "/v1/channels/general/messages", "", 200},
 	"POST /v2/channels/{channel}/messages":                            {classAuth, "/v2/channels/general/messages", `{}`, 400},
+	"POST /v2/channels/{channel}/typing":                              {classAuth, "/v2/channels/general/typing", `{}`, 204},
 	"GET /v2/channels/{channel}/messages":                             {classAuth, "/v2/channels/general/messages", "", 200},
 	"GET /v2/channels/{channel}/messages/search":                      {classAuth, "/v2/channels/general/messages/search?q=hi", "", 200},
 	// Files (issue #23). The fixture leaves uploads disabled, so a member is
@@ -1530,6 +1532,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				}
 				if isMessageEditRoute(rt.pattern) {
 					want = http.StatusBadRequest // message_edit_requires_auth: no one to be the author
+				}
+				if rt.pattern == typingRoute {
+					want = http.StatusBadRequest // typing_requires_auth: no one to be writing
 				}
 				if isInviteRoute(rt.pattern) || rt.pattern == "GET /v2/invites/{id}/joiners" {
 					want = http.StatusUnauthorized // like whoami: no one to make or own an invite

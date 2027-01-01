@@ -1,0 +1,9 @@
+{
+  "audience": {
+    "kind": "principals",
+    "principal_ids": [
+      4,
+      7
+    ]
+  }
+}
