@@ -374,6 +374,19 @@ func (h *personHub) publishAll(doc schema.TranslationResetV1) {
 	}
 }
 
+// listening reports who has a person socket, as of now.
+func (h *personHub) listening() func(principalID int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make(map[int64]bool, len(h.subs))
+	for sub := range h.subs {
+		if !sub.gone {
+			ids[sub.principalID] = true
+		}
+	}
+	return func(principalID int64) bool { return ids[principalID] }
+}
+
 func (h *personHub) enqueue(principalID int64, f personFrame) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

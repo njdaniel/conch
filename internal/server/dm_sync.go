@@ -156,6 +156,38 @@ func (s *Server) publishDMRead(ctx context.Context, reader, convID int64) {
 	}
 }
 
+// publishDMRename tells the people subject writes with that their conversation
+// may show another name (issue #3816). Call it after the rename committed. It
+// says no name: a page reads the conversation again and is shown what the
+// reader may see. The store names exactly those whose read shows the name, and
+// the socket checks their access again before it writes.
+//
+// The cost is bounded by who is connected, not by how many conversations
+// subject has: one frame for each connected peer. A person renames themselves
+// at most renamesPerDay times a day.
+//
+// The person's own pages take their name from GET /v1/whoami, which they read
+// again on the directory signal (directoryPrincipalChanged).
+func (s *Server) publishDMRename(ctx context.Context, subject int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsRecheckTimeout)
+	defer cancel()
+	readers, err := s.store.DMNameReaders(ctx, subject, s.person.listening())
+	if err != nil {
+		slog.ErrorContext(ctx, "dms: find the readers of a changed name", "error", err)
+		return
+	}
+	for _, r := range readers {
+		s.publishDMFrame(ctx, r.Reader, readerDMChange{
+			DMChangedV1: schema.DMChangedV1{
+				Schema:         schema.DMChangedSchemaV1,
+				ConversationID: r.ConversationID,
+				Kind:           schema.DMChangeParticipant,
+			},
+			readerID: r.Reader,
+		})
+	}
+}
+
 // publishDMMessage runs after the write commits, even if its HTTP client
 // disconnected. The store checks both viewers before anything is enqueued.
 func (s *Server) publishDMMessage(ctx context.Context, msg store.DMMessage) {
