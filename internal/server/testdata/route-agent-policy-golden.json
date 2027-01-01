@@ -4724,6 +4724,22 @@
       "message": "translation is not available on this server"
     }
   },
+  "POST /v2/channels/{channel}/typing": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v2/channels/{channel}/typing capability=messages.post target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 204
+    },
+    "human": {
+      "status": 204
+    }
+  },
   "POST /v2/invites": {
     "agent_no_manifest": {
       "status": 403,

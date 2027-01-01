@@ -100,6 +100,9 @@ func (s *Server) routeTable() []route {
 		// Scoped messages (issue #116). The v2 list and socket are the only
 		// readers that can be given a message with an audience.
 		rt("POST /v2/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV2)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
+		// Typing signals (issue #1829): held to the checks of a v2 post, an
+		// agent's manifest among them, and stored nowhere.
+		rt("POST /v2/channels/{channel}/typing", accessAuthenticated, hf(s.handleTyping)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		rt("GET /v2/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessagesV2)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		rt("GET /v2/channels/{channel}/messages/search", accessAuthenticated, hf(s.handleSearchMessagesV2)).policy(agentsManifest, breakGlassRefused).room(roomsAllowed),
 		// Files (issue #23). The two routes that fetch are for humans only:

@@ -169,8 +169,11 @@ type eventsSub struct {
 	// blocksChanged owes a human socket one conch.blocks_changed.v1
 	// (notifyBlocksChanged, issue #1832): a flag, as the three above are.
 	blocksChanged bool
-	refs          []eventRef
-	gone          bool
+	// typing is the typing owed to the socket (notifyTyping, issue #1829),
+	// apart from refs so that it can never fill that queue.
+	typing []typingSignal
+	refs   []eventRef
+	gone   bool
 }
 
 // subscribe registers a subscriber, owed its first roster: that roster goes
@@ -333,7 +336,7 @@ func (h *eventsHub) dropLocked(sub *eventsSub) {
 	delete(h.subs, sub)
 	if !sub.gone {
 		sub.gone = true
-		sub.refs = nil
+		sub.refs, sub.typing = nil, nil
 		close(sub.dropped)
 	}
 }
@@ -1114,6 +1117,11 @@ func (e *eventsStream) flush(ctx context.Context) bool {
 	}
 	for _, ref := range refs {
 		if !e.sendRef(ctx, ref) {
+			return false
+		}
+	}
+	for _, sig := range e.sub.takeTyping() {
+		if !e.sendTyping(ctx, sig) {
 			return false
 		}
 	}
