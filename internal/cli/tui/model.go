@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/coder/websocket"
-	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -177,7 +176,7 @@ const (
 	approvalNoLongerOpen = "This approval is no longer open."
 	approvalTerminal     = "This approval was already decided, or it ran out."
 	decisionOnItsWay     = "Your decision is on its way. Wait for the answer."
-	decisionUnsure       = "No answer: your decision may have counted. Check before you try again."
+	decisionUnsure       = "No answer: it may have counted. Check before trying again."
 )
 
 type whoAmILoaded struct {
@@ -1011,7 +1010,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if app := m.shownApproval(); app != nil && app.ID != msg.id {
 			about = fmt.Sprintf("Approval %d: ", msg.id)
 		}
-		var unanswered *url.Error
 		switch {
 		case cli.IsServerCode(msg.err, "approval_terminal"):
 			if app := m.selectedApproval(); app != nil && app.ID == msg.id {
@@ -1020,7 +1018,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selApproval = -1
 			}
 			m.setStatus(modeInbox, about+approvalTerminal)
-		case errors.As(msg.err, &unanswered):
+		case cli.Unanswered(msg.err):
 			m.setStatus(modeInbox, about+decisionUnsure)
 		case msg.err != nil:
 			m.setStatus(modeInbox, about+msg.err.Error())

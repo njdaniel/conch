@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -579,6 +580,31 @@ func routeMissing(err error) bool {
 func IsServerCode(err error, code string) bool {
 	var se *ServerError
 	return errors.As(err, &se) && se.Code == code
+}
+
+// Unanswered reports whether a request that failed with err may have been
+// carried out all the same: it was sent, and no whole answer of the server's
+// came back (nothing, a broken one, or a 5xx from something in between), or
+// the server failed on the way. A connection that was never made is not one of these.
+func Unanswered(err error) bool {
+	var status *statusError
+	if errors.As(err, &status) {
+		return status.status >= http.StatusInternalServerError
+	}
+	// A refusal comes before the write; internal_error can also come after it.
+	if IsServerCode(err, "internal_error") {
+		return true
+	}
+	var conn *net.OpError
+	if errors.As(err, &conn) && conn.Op == "dial" {
+		return false
+	}
+	var (
+		request *url.Error
+		syntax  *json.SyntaxError
+	)
+	return errors.As(err, &request) || errors.As(err, &syntax) || errors.As(err, &conn) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // ServerError is a refusal the server explained in its error body. Its text

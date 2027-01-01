@@ -1282,3 +1282,62 @@ func TestMessageSendsNormalizeLineBreaks(t *testing.T) {
 		}
 	}
 }
+
+// A decision that may have counted is told from one that did not (#3936).
+func TestUnanswered(t *testing.T) {
+	cut := func(w http.ResponseWriter, head string) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = buf.WriteString(head)
+		_ = buf.Flush()
+		_ = conn.Close()
+	}
+	refuse := func(status int, code string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(schema.Error{Code: code, Message: "no"})
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		handle http.HandlerFunc
+		want   bool
+	}{
+		{"cut before the answer", func(w http.ResponseWriter, _ *http.Request) { cut(w, "") }, true},
+		{"cut inside the answer", func(w http.ResponseWriter, _ *http.Request) {
+			cut(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"appro")
+		}, true},
+		{"no answer in time", func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+		}, true},
+		{"a proxy's error page", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, true},
+		{"a page in place of the answer", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }, true},
+		{"refused by the server", refuse(http.StatusConflict, "approval_terminal"), false},
+		{"failed in the server", refuse(http.StatusInternalServerError, "internal_error"), true},
+		{"signed out", refuse(http.StatusUnauthorized, "unauthorized"), false},
+		{"refused without a document", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }, false},
+		{"never connected", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handle)
+			defer srv.Close()
+			if tt.handle == nil {
+				srv.Close()
+			}
+			c, err := NewClient(srv.URL, srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			_, err = c.CastDecision(ctx, 1, schema.CastDecisionRequestV1{PrincipalID: 7, OptionID: "yes", Reason: "fine"})
+			if err == nil || Unanswered(err) != tt.want {
+				t.Errorf("Unanswered(%v) = %v, want %v", err, Unanswered(err), tt.want)
+			}
+		})
+	}
+}
