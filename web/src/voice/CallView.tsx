@@ -62,6 +62,7 @@ import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
 import { fullscreenVideo } from './fullscreen';
+import { LeaveFullScreen } from './LeaveFullScreen';
 import { LiveBadge, sharingLabel } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
@@ -659,8 +660,9 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, main, com
     return () => { client.attachCamera(principal, null); };
   }, [client, on, me, principal]);
 
-  // Leaving full screen, the browser drops focus: it comes back to Full
-  // screen, so that the next Escape is the view's, and returns to the grid.
+  // Leaving full screen, the browser drops focus, and Leave full screen goes
+  // with whatever focus it had: it comes back to Full screen, so that the next
+  // Escape is the view's, and returns to the grid.
   const fullButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!main) return;
@@ -674,7 +676,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, main, com
       if (!full) return;
       full = false;
       const at = document.activeElement;
-      if (at === null || at === document.body) fullButton.current?.focus();
+      if (at === null || at === document.body || at.closest('.leave-fullscreen') !== null) fullButton.current?.focus();
     };
     document.addEventListener('fullscreenchange', onChange);
     return () => {
@@ -721,6 +723,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, main, com
         {/* After the enlarge button, which covers the tile, so it is drawn
             over it and comes after it by Tab. */}
         {main ? null : popOut('call-pip', 'vh')}
+        {main ? <LeaveFullScreen frame={frame} /> : null}
       </figure>
       {main ? <div className="call-tile-controls"><button ref={fullButton} type="button" onClick={fullscreen}><Glyph name="fullscreen" /><span className="label">Full screen</span></button>{popOut(undefined, 'label')}</div> : null}
       {pip.failed && on && !me ? <p role="status" className="hint">Picture-in-picture could not open. Try again when the picture is playing.</p> : null}

@@ -5,16 +5,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from 'react';
 import * as api from './api';
 import { memberName } from './guestName';
-import { Feed, type FeedStatus } from './state/feed';
+import { backoff, Feed, type FeedStatus } from './state/feed';
 import type { ConnectionAction } from './state/connection';
 import { parseFrame, type ChatAction } from './state/messages';
 import type { ChannelMemberV1 } from './schema/channel';
 import type { PrincipalKind } from './schema/principal';
 
 // loading: reading history or connecting for the first time. reconnecting: the
-// socket closed and the client is retrying, so what is shown may be out of
-// date. failed: history could not be read; nothing is retried until asked.
-export type LiveStatus = 'loading' | 'open' | 'reconnecting' | 'failed';
+// socket closed, or the history could not be read, and the client is retrying,
+// so what is shown may be out of date.
+export type LiveStatus = 'loading' | 'open' | 'reconnecting';
 
 export interface Person {
   readonly name: string;
@@ -124,16 +124,21 @@ export function useLiveChannel({
     setMonitored(new Set());
     setNetsFor(null);
 
-    void api.listNets(name()).then((result) => {
-      if (!live) return;
-      if (!result.ok) {
-        if (result.code === api.channelNotFound) onMissing(id);
-        return;
-      }
-      setNets(new Map(result.value.map((n) => [n.id, n.name])));
-      setNetsFor(id);
-      setMonitored(new Set(result.value.filter((n) => n.members.some((m) => m.principal_id === meId && m.role === 'monitor')).map((n) => n.id)));
-    });
+    let netsRead = false;
+    function readNets() {
+      void api.listNets(name()).then((result) => {
+        if (!live) return;
+        if (!result.ok) {
+          if (result.code === api.channelNotFound) onMissing(id);
+          return;
+        }
+        netsRead = true;
+        setNets(new Map(result.value.map((n) => [n.id, n.name])));
+        setNetsFor(id);
+        setMonitored(new Set(result.value.filter((n) => n.members.some((m) => m.principal_id === meId && m.role === 'monitor')).map((n) => n.id)));
+      });
+    }
+    readNets();
 
     // The channel's notices (issue #3189), read with its history and again
     // after a reconnect, since a frame may have been missed meanwhile. They are
@@ -235,37 +240,52 @@ export function useLiveChannel({
       }
     }
 
-    dispatchChat({ type: 'historyLoading', channel: name() });
-    void api.loadMessages(name()).then((result) => {
-      if (!live) return;
-      if (!result.ok) {
-        if (result.failure === 'unauthorized') {
-          onUnauthorized();
+    // A read that fails is asked again by itself (issue #3810): only a socket
+    // that opens starts the rest, and there is none until this has answered.
+    // The page says meanwhile that it cannot load the messages, and offers to
+    // try at once.
+    function readHistory(tries: number) {
+      retryRefresh = null;
+      void api.loadMessages(name()).then((result) => {
+        if (!live) return;
+        if (!result.ok) {
+          if (result.failure === 'unauthorized') {
+            onUnauthorized();
+            return;
+          }
+          if (result.failure === 'network') dispatchConnection({ type: 'lost' });
+          if (result.code === api.channelNotFound) onMissing(id);
+          dispatchChat({ type: 'historyFailed', channel: name() });
+          setStatus('reconnecting');
+          retryRefresh = realClock.setTimeout(() => {
+            readHistory(tries + 1);
+          }, backoff(tries));
           return;
         }
-        if (result.failure === 'network') dispatchConnection({ type: 'lost' });
-        if (result.code === api.channelNotFound) onMissing(id);
-        dispatchChat({ type: 'historyFailed', channel: name() });
-        setStatus('failed');
-        return;
-      }
-      dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
-      readNotices();
-      feed = new Feed({
-        channel: opened,
-        // Each attempt names the channel as it is called then.
-        open: (_channel, after, events) => api.openSocket(name(), after, events),
-        clock: realClock,
-        after: () => getAfter(name()),
-        onFrame: (data) => {
-          const message = parseFrame(data, id);
-          if (message === null) dispatchChat({ type: 'dropped', channel: name() });
-          else dispatchChat({ type: 'received', channel: name(), message, own: message.author_id === meId });
-        },
-        onStatus,
+        // The channel's nets were asked for while the server was away.
+        if (tries > 0 && !netsRead) readNets();
+        dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
+        readNotices();
+        feed = new Feed({
+          channel: name(),
+          // Each attempt names the channel as it is called then.
+          open: (_channel, after, events) => api.openSocket(name(), after, events),
+          clock: realClock,
+          after: () => getAfter(name()),
+          onFrame: (data) => {
+            const message = parseFrame(data, id);
+            if (message === null) dispatchChat({ type: 'dropped', channel: name() });
+            else dispatchChat({ type: 'received', channel: name(), message, own: message.author_id === meId });
+          },
+          onStatus,
+          random: Math.random,
+        });
+        feed.start();
       });
-      feed.start();
-    });
+    }
+
+    dispatchChat({ type: 'historyLoading', channel: name() });
+    readHistory(0);
 
     return () => {
       generation.current++;
@@ -312,14 +332,15 @@ export function useLiveChannel({
           onUnauthorized();
           return;
         }
-        if (result.failure === 'network') dispatchConnection({ type: 'lost' });
+        // Not a lost connection (issue #3810): nothing here tries again, so
+        // nothing would take it back. The sockets tell when the server is gone.
         if (result.code === api.channelNotFound) onMissing(id);
         dispatchChat({ type: 'olderFailed', channel: now });
         return;
       }
       dispatchChat({ type: 'olderLoaded', channel: now, messages: result.value, more: result.value.length >= api.historyLimit });
     });
-  }, [channelId, nameOf, getOldest, dispatchChat, dispatchConnection, onUnauthorized, onMissing]);
+  }, [channelId, nameOf, getOldest, dispatchChat, onUnauthorized, onMissing]);
 
   return { status, people, nets, monitored, netsFor, retry, loadOlder };
 }

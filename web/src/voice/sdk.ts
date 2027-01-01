@@ -222,7 +222,10 @@ export async function connectPrivateCall(
   room.on(RoomEvent.TrackSubscribed, (track) => {
     if (track.kind !== Track.Kind.Audio || track.source !== Track.Source.Microphone || lifetime.signal.aborted) return;
     remote.add(track);
-    track.attach();
+    // livekit-client may hand back the element of an earlier voice, with the
+    // volume channel voice last set on it (issue #3821). A private call has no
+    // volume of its own: the other person is always played in full.
+    track.attach().volume = 1;
   });
   room.on(RoomEvent.TrackUnsubscribed, detach);
   const close = (roomDisconnected: boolean) => {
@@ -1817,8 +1820,13 @@ class LiveKitAdapter implements Room {
         this.reportPlayback();
       })
       .on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
-        // Published again by the SDK after a full reconnect: muted again.
-        if (pub.source === Track.Source.Microphone && !this.wantSending) void pub.mute().catch(() => undefined);
+        if (pub.source !== Track.Source.Microphone) return;
+        // Published again by the SDK after a full reconnect: muted again. The
+        // SDK makes a new publication for the same track and empties the old
+        // one, so it is the new one that a press unmutes from here on (issue
+        // #3565).
+        if (this.publication !== null && pub.track === this.track) this.publication = pub;
+        if (!this.wantSending) void pub.mute().catch(() => undefined);
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
         // The camera went without this adapter taking it down: LiveKit took

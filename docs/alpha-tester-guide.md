@@ -201,6 +201,7 @@ true, so please tell us when it is not.
   on phones and are disabled with data saver. Choose **Watch stream** to view
   the selected share.
 - **Full screen** fills your screen. On a phone, the picture fits the screen.
+  Escape or **Leave full screen** brings the window back.
 - The share's sound has its own volume and **Mute share**, apart from the voices.
   Deafen silences the share too.
 - On a phone, the browser may not play sound by itself. Choose **Tap to play sound**.
