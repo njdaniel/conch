@@ -117,8 +117,10 @@ export interface DmApi {
   saveFile?: (conversation: number, file: number) => Promise<DmResult<null>>;
   preferences?: () => Promise<DmResult<DMPreferencesV1>>;
   setPreferences: (accept: DMAcceptPolicy) => Promise<DmResult<DMPreferencesV1>>;
-  // A subscription to DM updates and signals to re-read. The returned function unsubscribes.
-  live: (listener: (frame: DmFrame) => void) => () => void;
+  // A subscription to DM updates and signals to re-read. The optional callback
+  // reports whether the person stream opens or closes. These are separate from
+  // polling, which can fetch updates without a stream. The return unsubscribes.
+  live: (listener: (frame: DmFrame) => void, onConnection?: (open: boolean) => void) => () => void;
 }
 
 // failureOf maps a refusal's code to what a client does about it.
@@ -298,19 +300,24 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
     // the inbox's and the open transcript's updates as they happen. Polling is
     // only the fallback for while that stream is not connected; the snapshot
     // that follows a reconnect resyncs unread counts and history.
-    live: (listener) => {
+    live: (listener, onConnection) => {
       let connected = false;
+      const connectionChanged = (open: boolean) => {
+        if (connected === open) return;
+        connected = open;
+        onConnection?.(open);
+      };
       const stream = personHub.subscribe({
         receive: (event) => {
           if ('open' in event) {
-            connected = true;
+            connectionChanged(true);
             return;
           }
           if ('frame' in event) {
             const { frame } = event;
             switch (frame.kind) {
               case 'snapshot':
-                connected = true;
+                connectionChanged(true);
                 listener({ type: 'snapshot', snapshot: frame.snapshot });
                 return;
               case 'dm_message':
@@ -334,9 +341,10 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
           }
           // connecting, disconnected and access lost: not connected until the
           // socket opens again, so the poll below covers the gap.
+          const wasConnected = connected;
+          connectionChanged(false);
           if ('accessLost' in event) listener({ type: 'access-lost' });
-          else if (connected) listener({ type: 'lost' });
-          connected = false;
+          else if (wasConnected) listener({ type: 'lost' });
         },
       });
       const timer = window.setInterval(() => {

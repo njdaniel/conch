@@ -121,6 +121,7 @@ test('#3873 asks before saving over an edit from another device', async ({ meet,
   await expect(secondDm.getByText('Saved on my second device', { exact: true })).toBeVisible();
   await expect(draft).toHaveValue('My first device draft');
   await expect(draft).toBeFocused();
+  await first.waitForTimeout(600);
   await save.click();
   await expect(secondDm.getByText('My first device draft', { exact: true })).toBeVisible({ timeout: dmLiveTimeout });
 });

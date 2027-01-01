@@ -5,6 +5,7 @@ import { BlocksProvider, type Blocks } from '../blocks';
 import { PrivateCallProvider } from '../calls/PrivateCallControls';
 import type { PrivateCallAPI } from '../calls/api';
 import { DmInbox } from './DmInbox';
+import { editPausedText, editWaitsText } from '../EditConflict';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1, ListDMMessagesResponseV1 } from '../schema/generated';
 import { dmApi, type DmApi } from './api';
 import { DmMissedCalls, DmProvider } from './DmContext';
@@ -781,7 +782,8 @@ describe('the transcript', () => {
     expect(screen.queryByText(editWarning)).toBeNull();
   });
 
-  it('keeps the draft and focus on the first Save after a live edit, then sends on the second Save', async () => {
+  it('keeps the draft and focus, and only sends after a fresh Save', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
     const f = fake();
     mount(f);
     await ready();
@@ -795,9 +797,91 @@ describe('the transcript', () => {
     expect(box.value).toBe('my draft');
     expect(document.activeElement).toBe(box);
     expect(screen.getByText(editWarning).getAttribute('role')).toBe('status');
-    expect(screen.getByText('from my other device')).toBeDefined();
+    const quote = screen.getByRole('region', { name: 'Newer message text' });
+    expect(quote.textContent).toBe('from my other device');
+    expect(quote.tabIndex).toBe(0);
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(screen.getByText(editWarning).nextElementSibling?.contains(save)).toBe(true);
+    expect(fireEvent.keyDown(save, { key: ' ' })).toBe(false);
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    clock.mockReturnValue(1600);
+    expect(fireEvent.keyDown(save, { key: 'Enter', repeat: true })).toBe(false);
     saveEdit();
     expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
+    await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull(); });
+  });
+
+  it.each(['changed', 'unchanged'] as const)('holds Save until the DM changes have been read again (%s message)', async (source) => {
+    const beforeOpen = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const afterOpen = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const lastPage = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const changed = { ...ownMessage(), revision: 8, body: 'changed during the break' };
+    const changes = vi.fn<DmApi['changes']>()
+      .mockReturnValueOnce(beforeOpen.promise)
+      .mockReturnValueOnce(afterOpen.promise)
+      .mockReturnValueOnce(lastPage.promise);
+    const f = fake({ changes });
+    mount(f);
+    await ready();
+    const box = beginEdit('my draft');
+    const save = screen.getByRole('button', { name: 'Save' });
+    const reason = () => document.getElementById(save.getAttribute('aria-describedby') ?? '')?.textContent;
+    act(() => {
+      f.connection(false);
+      f.frames({ type: 'lost' });
+    });
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(reason()).toBe(editPausedText);
+
+    act(() => { f.connection(true); });
+    expect(reason()).toBe(editWaitsText);
+    await act(async () => {
+      beforeOpen.resolve({ ok: true, value: { messages: [] } });
+      await beforeOpen.promise;
+    });
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(box.value).toBe('my draft');
+
+    const other = { ...peerMessage(), revision: 7 };
+    await act(async () => {
+      afterOpen.resolve({ ok: true, value: { messages: [other], next_after: other.revision } });
+      await afterOpen.promise;
+    });
+    expect(reason()).toBe(editWaitsText);
+    await act(async () => {
+      lastPage.resolve({ ok: true, value: { messages: source === 'changed' ? [changed] : [] } });
+      await lastPage.promise;
+    });
+    expect(save.getAttribute('aria-disabled')).toBeNull();
+    saveEdit();
+    if (source === 'changed') {
+      expect(f.api.edit).not.toHaveBeenCalled();
+      expect(screen.getByText(changed.body)).toBeDefined();
+    } else {
+      expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
+      await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull(); });
+    }
+  });
+
+  it('rebases on its own edit after the DM save answer is lost', async () => {
+    const edit = vi.fn<DmApi['edit']>()
+      .mockResolvedValueOnce({ ok: false, failure: 'network' })
+      .mockResolvedValueOnce({ ok: true, value: { ...ownMessage(), revision: 9, body: 'my next edit' } });
+    const f = fake({ edit });
+    mount(f);
+    await ready();
+    const box = beginEdit('my first edit');
+    saveEdit();
+    await screen.findByRole('alert');
+    receiveEdit(f, 'my first edit');
+    fireEvent.change(box, { target: { value: 'my next edit' } });
+    saveEdit();
+    expect(edit).toHaveBeenCalledTimes(2);
+    expect(edit).toHaveBeenLastCalledWith(12, ownMessage().id, 'my next edit');
     await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull(); });
   });
 

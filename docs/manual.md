@@ -588,11 +588,14 @@ Calls are voice only. The times
 observed with a real LiveKit are in
 [docs/testing.md](testing.md#private-call-release-coverage-alpha24).
 
-Only the author can edit or remove their message. If the message changed on
-another device while you were editing, the browser shows the newer text on
-the first **Save**. Your draft stays open. Save again to replace that version,
-or cancel to keep it. **Remove** replaces its
-body with a removal placeholder for both people. **Hide** removes the
+Only the author can edit or remove their message. In channels and direct
+messages, **Save** waits for the connection and for the browser to catch up.
+The browser keeps your draft while it waits. If the text changed elsewhere, the first
+**Save** brings the warning and both buttons into view. You can scroll the
+newer text in its own box. After a brief pause, press **Save** again to replace
+the version shown, or press **Cancel** to keep it. A double click or a held
+Enter key cannot confirm the replacement. **Remove** replaces the body with a
+removal placeholder for both people. **Hide** removes the
 conversation from your inbox only. conchd has no age-based DM retention job,
 so message bodies remain in the live history until their authors remove them.
 

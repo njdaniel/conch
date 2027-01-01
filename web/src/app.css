@@ -426,12 +426,13 @@ button,
   cursor: pointer;
 }
 
-button:hover:not(:disabled, [data-busy]),
+button:hover:not(:disabled, [data-busy], :where(.editor-actions) > [aria-disabled="true"]),
 .avatar-picker > input:not(:disabled) + .avatar-picker-label:hover {
   background: var(--hover);
 }
 
 button:disabled,
+:where(.editor-actions) > button[aria-disabled="true"],
 button[data-busy],
 input[data-busy],
 .avatar-picker > input:disabled + .avatar-picker-label {
@@ -442,6 +443,7 @@ input[data-busy],
 /* A busy button (busyButton.ts) is not `disabled`, so that it keeps the focus;
    it looks the same, and in forced colours takes the system's grey text too. */
 @media (forced-colors: active) {
+  :where(.editor-actions) > button[aria-disabled="true"],
   button[data-busy] {
     color: GrayText;
     border-color: GrayText;
@@ -458,13 +460,14 @@ button.primary {
 /* A disabled primary button drops its fill, as every other disabled button
    has none to keep: the opacity alone left a green button that looked live. */
 button.primary:disabled,
+:where(.editor-actions) > button.primary[aria-disabled="true"],
 button.primary[data-busy] {
   background: var(--raised);
   border-color: var(--border-strong);
   color: var(--text);
 }
 
-button.primary:hover:not(:disabled, [data-busy]) {
+button.primary:hover:not(:disabled, [data-busy], :where(.editor-actions) > [aria-disabled="true"]) {
   background: var(--accent-hover);
 }
 
@@ -2920,6 +2923,23 @@ label {
 
 .message-editor .hint {
   margin: 0;
+}
+
+/* Leave room for fractional scroll positions at the end of the view. */
+.message-editor:has(.edit-conflict),
+.edit-conflict + .editor-actions {
+  scroll-margin-block-end: 2px;
+}
+
+.edit-conflict-quote {
+  min-inline-size: 0;
+  max-block-size: 5lh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding-inline-start: var(--s2);
+  border-inline-start: 2px solid var(--border);
 }
 
 .editor-actions,

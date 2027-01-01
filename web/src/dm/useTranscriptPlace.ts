@@ -59,6 +59,7 @@ export function useTranscriptPlace(log: RefObject<HTMLElement | null>, shown: bo
     };
     const watch = new ResizeObserver(() => {
       if (el.clientHeight === 0) return;
+      if (el.contains(document.activeElement?.closest('.message-editor:has(.edit-conflict)') ?? null)) { settled = sizesOf(el); note(); return; }
       if (place.current.end) el.scrollTop = el.scrollHeight;
       else putRowBack(el, place.current);
       settled = sizesOf(el);

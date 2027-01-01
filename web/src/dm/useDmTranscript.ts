@@ -11,6 +11,7 @@ import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type He
 
 // What the person may write while their retained history is still readable.
 export type Access = 'ok' | 'unavailable' | 'off';
+type EditSync = 'offline' | 'rereading' | 'ready';
 
 export interface TranscriptState {
   readonly key: string;
@@ -22,6 +23,7 @@ export interface TranscriptState {
   readonly olderFailed: boolean;
   readonly lastRead: number;
   readonly access: Access;
+  readonly editSync: EditSync;
 }
 
 const empty = (key: string): TranscriptState => ({
@@ -34,6 +36,7 @@ const empty = (key: string): TranscriptState => ({
   olderFailed: false,
   lastRead: 0,
   access: 'ok',
+  editSync: 'offline',
 });
 
 // Omit that keeps the union's members apart.
@@ -41,6 +44,7 @@ type Without<A, K extends string> = A extends unknown ? Omit<A, K> : never;
 
 type Action = { readonly key: string } & (
   | { readonly type: 'reset' }
+  | { readonly type: 'editSync'; readonly value: EditSync }
   | { readonly type: 'loaded'; readonly conversation: DMConversationV1; readonly messages: readonly DMMessageV1[]; readonly older: number | null }
   | { readonly type: 'status'; readonly status: 'loading' | 'failed' }
   | { readonly type: 'metadata'; readonly conversation: DMConversationV1 }
@@ -70,6 +74,8 @@ export function reduce(state: TranscriptState, action: Action): TranscriptState 
         lastRead: Math.max(state.lastRead, action.conversation.last_read_id),
       };
     }
+    case 'editSync':
+      return { ...state, editSync: action.value };
     case 'status':
       return { ...state, status: action.status };
     case 'metadata':
@@ -122,6 +128,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const pending = useSyncExternalStore(sends.subscribe, sends.get);
   const recovery = useMemo(() => ({
     after: null as number | null,
+    editSync: 'offline',
+    connection: 0,
     running: false,
     requested: false,
     active: false,
@@ -180,6 +188,11 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     return false;
   }, [act, recovery]);
 
+  const setEditSync = useCallback((value: EditSync) => {
+    recovery.editSync = value;
+    act({ type: 'editSync', value });
+  }, [act, recovery]);
+
   // Only history's baseline and successful changes pages advance this
   // cursor. A write reply or live frame can arrive ahead of unseen changes.
   const catchUp = useCallback(async () => {
@@ -193,6 +206,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
         recovery.requested = false;
         if (reading.retry || missedMark.retry) setReadPoll((poll) => poll + 1);
         const after: number = recovery.after;
+        const connection = recovery.connection;
         const contactRefusal = recovery.contactRefusal;
         const result = await api.changes(conversation, after);
         if (!active()) return;
@@ -216,11 +230,15 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
         }
         recovery.after = revisionOf(messages, after);
         if (next === recovery.after && next > after) recovery.requested = true;
+        // Only the last changes page from this connection makes edits safe.
+        if (!recovery.requested && recovery.editSync === 'rereading' && connection === recovery.connection) {
+          setEditSync('ready');
+        }
       }
     } finally {
       recovery.running = false;
     }
-  }, [api, conversation, act, fail, reading, missedMark, recovery, retrySoon]);
+  }, [api, conversation, act, fail, reading, missedMark, recovery, retrySoon, setEditSync]);
 
   const load = useCallback(async () => {
     // Read the baseline before history so changes concurrent with history
@@ -254,7 +272,6 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   useEffect(() => {
     dispatch({ type: 'reset', key });
     recovery.active = true;
-    void load();
     const sync = () => {
       if (!recovery.active || recovery.revoked) return;
       if (recovery.retryLoad) void load();
@@ -294,7 +311,17 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
           sync();
           return;
       }
+    }, (open) => {
+      recovery.connection++;
+      if (!open) setEditSync('offline');
+      // A transcript joining an open stream starts with a fresh history read.
+      else if (recovery.load === 0) setEditSync('ready');
+      else {
+        setEditSync('rereading');
+        sync();
+      }
     });
+    void load();
     const onFocus = () => {
       const visibleNow = document.visibilityState !== 'hidden';
       setVisible(visibleNow);
@@ -324,7 +351,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
     };
-  }, [api, key, conversation, load, catchUp, act, recovery]);
+  }, [api, key, conversation, load, catchUp, act, recovery, setEditSync]);
 
   // A new inbox snapshot can confirm DMs are on even if it missed the time
   // between the write refusal and the operator turning them back on.
@@ -425,7 +452,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   }, [canWrite, sends, transmit]);
 
   const edit = useCallback(async (message: number, body: string): Promise<DmFailure | null> => {
-    if (!canWrite) return 'unavailable';
+    if (!canWrite || recovery.editSync !== 'ready') return 'unavailable';
     const result = await api.edit(conversation, message, body);
     if (!recovery.active || recovery.revoked) return null;
     if (result.ok) {

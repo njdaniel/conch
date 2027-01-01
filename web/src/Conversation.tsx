@@ -11,6 +11,7 @@ import { announcementLine } from './announcement';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
 import { Composer } from './Composer';
 import { ReplyBox, replyPausedText, replyWaitsText } from './ReplyBox';
+import { editPausedText, editWaitsText } from './EditConflict';
 import { guestName } from './guestName';
 import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
@@ -564,7 +565,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   readonly onJumped?: () => void;
   readonly notices: ReadonlyMap<number, string>;
   readonly onEditLast: (messages: readonly MessageV2[], composer: HTMLTextAreaElement) => boolean;
-  readonly editorFor: (message: MessageV2, onSaved: (saved: MessageV2) => void) => ReactNode;
+  readonly editorFor: (message: MessageV2, onSaved: (saved: MessageV2) => void, readingThread: boolean) => ReactNode;
   readonly rootId: number;
   readonly root: MessageV2 | undefined;
   readonly chat: ChannelChat;
@@ -694,6 +695,9 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   // asked for as soon as the channel is open, settles that (issue #3815).
   const rootCurrent = rereading ? fetched.some((m) => m.id === rootId) : rootMessage !== undefined;
   const repliesPaused = live === 'reconnecting' || (live === 'open' && !rootCurrent);
+  // The fresh thread read matters for edits outside the channel's window.
+  // Loading more replies leaves the page already read in place.
+  const readingThread = previousLive.current !== 'open' || (status !== 'ready' && fetched.length === 0);
   const today = startOfToday();
   return (
     <ReactionScope key={`${String(viewer)}/${channel}/${String(rootId)}`} channel={channel} channelId={messages[0]?.channel_id ?? 0} ids={messages.filter((m) => m.removed !== true).map((m) => m.id)} onUnauthorized={onUnauthorized}>
@@ -720,7 +724,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
         {messages.map((message, i) => (
           <Fragment key={message.id}>
             {sameLocalDay(messages[i - 1]?.created_at, message.created_at) ? null : <DayDivider at={message.created_at} />}
-            <Row today={today} highlighted={message.id === highlightedId} onJumped={onJumped} message={message} onShow={isCollapsed(message) ? reveal : undefined} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); })} />
+            <Row today={today} highlighted={message.id === highlightedId} onJumped={onJumped} message={message} onShow={isCollapsed(message) ? reveal : undefined} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); }, readingThread)} />
           </Fragment>
         ))}
         {pending.map((send, i) => <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? messages.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={announcementOnly ? undefined : onRetrySend} onDismiss={onDismissSend} />)}
@@ -1380,7 +1384,7 @@ export function Conversation({
   // What a discard prompt lets go ahead: another edit, closing the thread,
   // a link to a feed message, or (on a phone) opening a thread.
   type EditNext = EditRequest | 'close-thread' | { readonly feed: number } | { readonly thread: number; readonly from: HTMLElement | null };
-  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly original: string; readonly next: EditNext | null } | null>(null);
+  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly original: string; readonly lastSent: string | null; readonly next: EditNext | null } | null>(null);
   const [editFocus, setEditFocus] = useState(0);
   const [notices, setNotices] = useState<ReadonlyMap<number, string>>(new Map());
   const [now, setNow] = useState(() => Date.now());
@@ -1449,7 +1453,7 @@ export function Conversation({
     if (request.origin === undefined) editOrigins.current.delete(request.id);
     else editOrigins.current.set(request.id, request.origin);
     note(request.id, null);
-    setEdit({ id: request.id, text: message.body, original: message.body, next: null });
+    setEdit({ id: request.id, text: message.body, original: message.body, lastSent: null, next: null });
   };
   const startEdit = (id: number, origin?: EditOrigin) => {
     if (edit?.id === id) {
@@ -1553,12 +1557,20 @@ export function Conversation({
     startEdit(newest.id, { composer, thread });
     return true;
   };
-  const editorFor = (message: MessageV2, onSaved?: (saved: MessageV2) => void): ReactNode => {
+  const editorFor = (message: MessageV2, onSaved?: (saved: MessageV2) => void, readingThread = false): ReactNode => {
     if (announcementOnly || edit?.id !== message.id || onEdited === undefined) return undefined;
     return (
       <MessageEditor
         message={message}
         original={edit.original}
+        lastSent={edit.lastSent}
+        onSent={(lastSent) => {
+          setEdit((current) => (current?.id === message.id ? { ...current, lastSent } : current));
+        }}
+        onOriginal={(original) => {
+          setEdit((current) => (current?.id === message.id ? { ...current, original, lastSent: null } : current));
+        }}
+        paused={live !== 'open' ? editPausedText : rereading || readingThread ? editWaitsText : undefined}
         focusRequest={editFocus}
         channel={channel}
         label={`Edit ${messageName(message, people)}`}
@@ -1627,7 +1639,7 @@ export function Conversation({
     }
     savedEdit.current = null;
     if (message !== undefined && onEdited !== undefined && canEdit(message, viewer, viewerKind, Date.now())) {
-      setEdit({ id: message.id, text: saved.text, original: saved.original ?? message.body, next: null });
+      setEdit({ id: message.id, text: saved.text, original: saved.original ?? message.body, lastSent: null, next: null });
     }
     setEditSettled(true);
   }, [chat.history, chat.byId, chat.older, chat.exhausted, viewerKind, viewer, onEdited, onLoadOlder]);
@@ -1819,7 +1831,7 @@ export function Conversation({
         setReplyDrafts((previous) => new Map(previous).set(openThread, text));
       }}
       onEditLast={(messages, composer) => editLast(messages, composer, openThread)}
-      editorFor={(message, onSaved) => editThread === openThread ? editorFor(message, onSaved) : undefined}
+      editorFor={(message, onSaved, readingThread) => editThread === openThread ? editorFor(message, onSaved, readingThread) : undefined}
       notices={notices}
       onClose={closeThread}
       onReplySend={onReplySend}
@@ -2112,7 +2124,9 @@ export function Conversation({
       // that grows (a picture that has loaded, a reaction, an edit) keeps a
       // reader who was at the end there (issue #3809).
       if (canFollow(el)) {
-        restoreView(el, view.current);
+        if (!el.contains(document.activeElement?.closest('.message-editor:has(.edit-conflict)') ?? null)) {
+          restoreView(el, view.current);
+        }
         const below = endOfLog(el) - el.scrollTop;
         const opened = threadHeight !== heldThread || clickHoldsView(el, clicked.current, below);
         if (below > 1 && !opened) {

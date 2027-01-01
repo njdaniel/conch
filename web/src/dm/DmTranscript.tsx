@@ -10,10 +10,10 @@
 // access the viewer has now. No reactions, threads, mentions or typed
 // payloads: a DM has none. Where the server translates, the other person's
 // messages have a menu with the translation items and Copy (issue #2838).
-import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
-import { EditConflictNotice, useEditConflict } from '../EditConflict';
+import { EditConflictNotice, editPausedText, editWaitsText, revealEditor, useEditConflict } from '../EditConflict';
 import { Glyph } from '../Icons';
 import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
@@ -110,7 +110,7 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, translates, log, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, editPaused, translates, log, onEdit, onRemove }: {
   readonly message: DMMessageV1;
   readonly viewer: number;
   readonly author: string;
@@ -118,6 +118,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly api: DmApi;
   readonly conversation: number;
   readonly canWrite: boolean;
+  readonly editPaused: string | undefined;
   // False while direct messages are off: the server translates none then.
   readonly translates: boolean;
   readonly log: RefObject<HTMLDivElement | null>;
@@ -127,6 +128,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
   const [text, setText] = useState(message.body);
   const [original, setOriginal] = useState(message.body);
+  const [lastSent, setLastSent] = useState<string | null>(null);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const [menuAccess, setMenuAccess] = useState<boolean | null>(null);
@@ -137,7 +139,15 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const row = useRef<HTMLLIElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const conflict = useEditConflict(original, message.body, editor);
+  const form = useRef<HTMLFormElement>(null);
+  const pause = useId();
+  const conflict = useEditConflict(original, message.body, lastSent, (body) => {
+    setOriginal(body);
+    setLastSent(null);
+  }, editor);
+  useLayoutEffect(() => {
+    if (conflict.warning !== null) revealEditor(form.current, conflict.warning);
+  }, [conflict.warning]);
   const keepButton = useRef<HTMLButtonElement>(null);
   const restore = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -162,6 +172,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     if (canWrite) items.push({
       key: 'edit', label: 'Edit', onSelect: () => {
         setOriginal(message.body);
+        setLastSent(null);
         setText(message.body);
         conflict.reset();
         setMode('edit');
@@ -217,11 +228,12 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
 
   async function save(event: SyntheticEvent) {
     event.preventDefault();
-    if (busy || text.trim() === '' || text === message.body) return;
+    if (editPaused !== undefined || busy || text.trim() === '' || text === message.body) return;
     if (conflict.warnBeforeSave()) {
       setProblem('');
       return;
     }
+    setLastSent(text);
     setBusy(true);
     const failure = await onEdit(message.id, text);
     setBusy(false);
@@ -245,7 +257,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
       <MessageLine at={message.created_at} author={author} authorId={message.author_id} avatar={avatar} viewer={viewer} interactive={false}>
         {message.edited_at === undefined || removed ? null : <span className="hint"> (edited)</span>}
         {shownMode === 'edit' ? (
-          <form className="message-editor" onSubmit={(event) => void save(event)} onKeyDown={cancelOnEscape}>
+          <form ref={form} className="message-editor" onSubmit={(event) => void save(event)} onKeyDown={cancelOnEscape}>
             <label>
               Edit message
               <textarea
@@ -256,11 +268,17 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
                 onChange={(event) => { setText(event.target.value); }}
               />
             </label>
+            {editPaused === undefined ? null : <p id={pause} role="status" className="hint">{editPaused}</p>}
+            <EditConflictNotice body={conflict.warning} />
             <div className="editor-actions">
-              <button type="submit" disabled={busy || text.trim() === '' || text === message.body}>Save</button>
+              <button type="submit"
+                disabled={editPaused === undefined && (busy || text.trim() === '' || text === message.body)}
+                aria-disabled={editPaused === undefined ? undefined : true}
+                aria-describedby={editPaused === undefined ? undefined : pause}
+                onKeyDown={conflict.guardSaveKey}
+              >Save</button>
               <button type="button" onClick={end}>Cancel</button>
             </div>
-            <EditConflictNotice body={conflict.warning} />
           </form>
         ) : translation.body !== null ? <div className="dm-body">{translation.body}</div> : (
           <p className="dm-body" {...(translation.originalLang === undefined ? {} : { lang: translation.originalLang, dir: 'auto' })}>{removed ? <em>{message.body}</em> : message.body}</p>
@@ -504,6 +522,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               api={api}
               conversation={conversationId}
               canWrite={canWrite}
+              editPaused={state.editSync === 'offline' ? editPausedText : state.editSync === 'rereading' ? editWaitsText : undefined}
               translates={translates}
               log={log}
               onEdit={t.edit}
