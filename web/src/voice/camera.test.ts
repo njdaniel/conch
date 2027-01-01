@@ -958,6 +958,28 @@ describe('the room renewed (rotation)', () => {
     expect(t.log).not.toContain('next adopt');
   });
 
+  // conchd turns the renewal's record into the operator's, and refuses the
+  // claim (issue #3876). Without the operator the camera says it was turned off.
+  it.each(['before the next connection', 'before conchd answers', 'after conchd refused'] as const)('an operator stops it %s: it ends, and says so', async (when) => {
+    const t = await sending(setup([granted(), refused(409, 'voice_camera_stale')]));
+    t.client.presence(ended('rotated'));
+    if (when === 'before the next connection') t.client.presence(ended('operator'));
+    t.client.connected('general', new StubCamRoom(t.log, 'next'));
+    if (when === 'before conchd answers') t.client.presence(ended('operator'));
+    await settle();
+    if (when === 'after conchd refused') {
+      expect(t.client.current).toEqual({ kind: 'failed', reason: 'stale' });
+      t.client.presence(ended('operator'));
+    }
+    expect(t.room.kept?.stopped).toBe(true);
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'operator' });
+    expect(cameraNote(t.client.current)).toBe('An operator turned off your camera.');
+    expect(t.log).not.toContain('next adopt');
+    // The renewal's record, seen late, does not take the reason back.
+    t.client.presence(ended('rotated'));
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'operator' });
+  });
+
   it('a deleted room before presence says why: held for renewalGrace, adopted once presence says rotated', async () => {
     const t = await sending(setup([granted(), granted(adopted)]));
     t.client.lost(cameraAfter('room_deleted'));

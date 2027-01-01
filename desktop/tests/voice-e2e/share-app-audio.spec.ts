@@ -11,7 +11,7 @@ import { chromium, expect, test as base, type Browser, type Page, type TestInfo 
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { shareSoundArrived } from './share-sound.ts';
 import { keepConnections, patternMoved, patternPixels, recordScreen, saveMedia, screenStats, type Samples } from './watcher.ts';
-import { applicationHz, median, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, sendCallTone, startApplicationTone, startMicrophoneInput } from './echo.ts';
+import { absentBound, applicationHz, median, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, sendCallTone, startApplicationTone, startMicrophoneInput } from './echo.ts';
 
 const applicationName = 'Conch E2E application A';
 const otherApplicationName = 'Conch E2E application B';
@@ -198,9 +198,13 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     // is the runner's; most windows of a sound share still hold the whole tone.
     expect(median(windows.map(({ share }) => share.application)), 'application A is a steady tone in the share').toBeGreaterThan(0.01);
     if (!narrow) expect(median(windows.map(({ share }) => share.otherApplication)), 'application B is a steady tone in the share').toBeGreaterThan(0.01);
-    if (narrow) expect(Math.max(...windows.map(({ share }) => share.otherApplication)), 'the unselected application is absent from the narrowed share').toBeLessThan(0.01);
+    // The two checks that a tone is absent allow for a break in the sound
+    // (#3914), by what the block reads at the control frequency. A tone there
+    // would raise every window, a break in the speakers' sound only its own.
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.pattern)), 'nothing plays the control frequency').toBeLessThan(0.001);
+    if (narrow) expect(Math.max(...windows.map(({ share }) => share.unwanted.otherApplication)), 'the unselected application is absent from the narrowed share').toBeLessThan(absentBound);
     else expect(Math.min(...windows.map(({ share }) => share.levels.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
-    expect(Math.max(...windows.map(({ share }) => share.levels.mic)), 'the call tone is absent from the application share (#1999)').toBeLessThan(0.01);
+    expect(Math.max(...windows.map(({ share }) => share.unwanted.mic)), 'the call tone is absent from the application share (#1999)').toBeLessThan(absentBound);
   } finally {
     speakers.stop();
     try {
@@ -264,7 +268,7 @@ test('an application that starts after the default share began joins it', async 
     await expect.poll(async () =>
       Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.application)),
     { timeout: 20_000, message: 'the first application is in the default share' }).toBeGreaterThan(0.02);
-    expect(Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.otherApplication)), 'the second application has not started').toBeLessThan(0.01);
+    expect(Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.unwanted.otherApplication)), 'the second application has not started').toBeLessThan(absentBound);
 
     late = startApplicationTone(otherApplicationName, otherApplicationHz);
     await expect.poll(() => speakers.tones().otherApplication, { timeout: 10_000, message: 'the late application plays on the speakers' }).toBeGreaterThan(0.02);

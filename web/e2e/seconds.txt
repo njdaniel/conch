@@ -12,6 +12,7 @@
 139 69-share-chooser
 128 23-operator-auth
 111 95-translation
+105 44-camera
 91 89-private-calls
 86 12-phone
 75 67-voice-recovery
@@ -22,7 +23,6 @@
 44 46-camera-phone
 42 35-phone-voice-strip
 41 28-replies
-39 44-camera
 39 96-mute-for-me
 38 104-typing
 38 57-multishare

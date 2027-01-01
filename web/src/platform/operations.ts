@@ -206,6 +206,7 @@ import {
   voicePresenceStateV1,
   voicePresenceV2,
   voicePresenceV3,
+  voiceSessionRequestV1,
   voiceSessionResponseV1,
   voiceShareRequestV2,
   voiceShareV1,
@@ -660,7 +661,10 @@ export const operations = {
 
   // Voice. The session grant holds the join token of the person's own voice:
   // the desktop renderer never holds it (D1-2), so it cannot ask for one.
-  voiceSession: op('POST', '/v1/channels/{channel}/voice/session', 'bearer', { response: reply(voiceSessionResponseV1), renderer: false, credentials: ['rooms'] }),
+  voiceSession: op('POST', '/v1/channels/{channel}/voice/session', 'bearer', { request: check(voiceSessionRequestV1), response: reply(voiceSessionResponseV1), renderer: false, credentials: ['rooms'] }),
+  // Whether a join of the person's own voice is still their current one
+  // (issue #3879): the browser's alone, as the session is.
+  voiceSessionCurrent: op('GET', '/v1/channels/{channel}/voice/session', 'bearer', { renderer: false }),
   voicePresence: op('GET', '/v1/channels/{channel}/voice', 'bearer', { response: presenceReply }),
   voiceTransmit: op('POST', '/v1/channels/{channel}/voice/transmit', 'bearer', { request: check(voiceTransmitReportV1) }),
   // A dedicated operation sends controls for one media connection.

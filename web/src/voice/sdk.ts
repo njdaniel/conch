@@ -2024,9 +2024,12 @@ class Kept implements KeptScreen {
   // the next connection declares and shapes the same.
   readonly resolved: SettledResolution | null;
   onEnded: (() => void) | null = null;
+  // Takes down what the SDK may have published of the capture since.
+  private readonly takeDown: () => void;
 
-  constructor(tracks: readonly LocalTrack[], resolved: SettledResolution | null = null) {
+  constructor(tracks: readonly LocalTrack[], resolved: SettledResolution | null, takeDown: () => void) {
     this.tracks = tracks;
+    this.takeDown = takeDown;
     this.resolved = resolved;
     this.audio = tracks.some((t) => t.source === Track.Source.ScreenShareAudio);
     const video = tracks.find((t) => t.source === Track.Source.ScreenShare);
@@ -2041,6 +2044,7 @@ class Kept implements KeptScreen {
 
   stop = (): void => {
     for (const t of this.tracks) t.stop();
+    this.takeDown();
   };
 }
 
@@ -2094,6 +2098,20 @@ class LiveKitAdapter implements Room {
 
   participantSid(): string | undefined {
     return this.room.localParticipant.sid || undefined;
+  }
+
+  // The participant's sid when a full reconnect began, until it is over.
+  private reconnectSid: string | undefined;
+
+  // checkRestarted says once that LiveKit took a connection made anew (issue
+  // #3879). The SDK has no event for it, but the participant has a new sid as
+  // soon as it does, up to two seconds before Reconnected. Should that
+  // connection fail as well, the next one is told too.
+  private checkRestarted(): void {
+    const sid = this.participantSid();
+    if (this.reconnectSid === undefined || sid === undefined || sid === this.reconnectSid) return;
+    this.reconnectSid = sid;
+    this.events?.onRestarted();
   }
 
   // LiveKit's joined_at for this connection, in whole seconds, as the SDK's
@@ -2246,6 +2264,8 @@ class LiveKitAdapter implements Room {
   // The capture this connection gave up last, until it takes it back: in a
   // full reconnect the SDK publishes it here again, blanked (issue #3874).
   private keptCamera: LocalVideoTrack | null = null;
+  // The same for a share's tracks (issue #3876).
+  private keptScreen: readonly LocalTrack[] = [];
   // The tracks that arrived with a kind their source disagrees with (S1),
   // by sid: never subscribed again.
   private readonly refused = new Set<string>();
@@ -2285,7 +2305,10 @@ class LiveKitAdapter implements Room {
     // where the SDK adds VP8 bitrate parameters to the send section alone.
     if (this.companion) room.options.singlePeerConnection = false;
     room
-      .on(RoomEvent.Reconnecting, events.onReconnecting)
+      .on(RoomEvent.Reconnecting, () => {
+        this.reconnectSid = this.participantSid();
+        events.onReconnecting();
+      })
       // A signal-only resume (the signal socket lost, the media kept) is the
       // same Reconnecting to the person as a full restart: state changes made
       // meanwhile cannot reach the server (issue #1678). It ends in the same
@@ -2293,6 +2316,7 @@ class LiveKitAdapter implements Room {
       // SignalReconnected event.
       .on(RoomEvent.SignalReconnecting, events.onReconnecting)
       .on(RoomEvent.Reconnected, () => {
+        this.checkRestarted();
         // Subscriptions are asked for again on a connection made anew.
         this.subscribeAll();
         this.checkRepublished();
@@ -2387,6 +2411,11 @@ class LiveKitAdapter implements Room {
           if (pub.track !== undefined && pub.track !== this.camera && pub.track !== this.keptCamera) void unpublish(room, pub.track);
           return;
         }
+        if (isShare(pub.source)) {
+          // And a share stopped in that moment.
+          if (pub.track !== undefined && !this.screen.includes(pub.track) && !this.keptScreen.includes(pub.track)) void unpublish(room, pub.track);
+          return;
+        }
         if (pub.source !== Track.Source.Microphone) return;
         // Published again by the SDK after a full reconnect: as the gate is now.
         // The SDK makes a new publication for the same track and empties the old
@@ -2396,6 +2425,8 @@ class LiveKitAdapter implements Room {
         if (kept && this.publication !== null && pub.track !== undefined) this.publication = pub;
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
+        // The SDK's first act on a connection made anew.
+        this.checkRestarted();
         if (pub.source === Track.Source.Microphone) {
           this.microphoneUnpublished(pub);
           return;
@@ -2434,6 +2465,12 @@ class LiveKitAdapter implements Room {
         // and taken down once a publish under way completed) is not reported.
         if (pub.source !== Track.Source.ScreenShare || this.stoppingScreen || this.closed) return;
         if (pub.track !== undefined && !this.screen.includes(pub.track)) return;
+        // A full reconnect, as for the camera above. This comes before the SDK
+        // publishes any track again, so the sound is silent from here on too.
+        if (pub.track !== undefined && room.state === ConnectionState.Reconnecting) {
+          events.onScreenInterrupted();
+          return;
+        }
         window.setTimeout(() => {
           if (!this.captureEnded && !this.closed) events.onScreenEnded('server');
         }, 0);
@@ -3268,21 +3305,30 @@ class LiveKitAdapter implements Room {
     for (const track of tracks) track.mediaStreamTrack.enabled = false;
     // Unpublished, if the room still has them, without being stopped: a
     // connection closed with them published would stop them. This is not
-    // the server withdrawing the share, so it is not reported.
-    this.stoppingScreen = true;
-    try {
-      for (const track of tracks) void this.room.localParticipant.unpublishTrack(track, false).catch(() => undefined);
-    } finally {
-      this.stoppingScreen = false;
+    // the server withdrawing the share, so it is not reported. In a full
+    // reconnect the SDK takes them down itself: one taken down here in the
+    // middle of that makes it fail, and not wait for the microphone either.
+    if (this.room.state !== ConnectionState.Reconnecting) {
+      this.stoppingScreen = true;
+      try {
+        for (const track of tracks) void this.room.localParticipant.unpublishTrack(track, false).catch(() => undefined);
+      } finally {
+        this.stoppingScreen = false;
+      }
     }
     const resolved = this.autoResolved;
     this.autoResolved = null;
-    return new Kept(tracks, resolved);
+    this.keptScreen = tracks;
+    return new Kept(tracks, resolved, () => {
+      if (this.keptScreen === tracks) this.keptScreen = [];
+      for (const track of tracks) void unpublish(this.room, track);
+    });
   }
 
   adoptScreen(kept: KeptScreen): void {
     this.ensureOpen();
     if (!(kept instanceof Kept)) throw new Error('voice: not a capture this page kept');
+    this.keptScreen = [];
     // Sent again as captured, from this connection's publish on.
     for (const track of kept.tracks) track.mediaStreamTrack.enabled = true;
     this.autoResolved = kept.resolved;
@@ -3959,6 +4005,8 @@ class LiveKitAdapter implements Room {
     const kept = this.keptCamera;
     this.keptCamera = null;
     if (kept !== null) void this.room.localParticipant.unpublishTrack(kept, false).catch(() => undefined);
+    for (const track of this.keptScreen) void this.room.localParticipant.unpublishTrack(track, false).catch(() => undefined);
+    this.keptScreen = [];
     this.selfView = null;
     const untapped = this.untap();
     const track = this.track;

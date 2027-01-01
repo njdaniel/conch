@@ -50,6 +50,7 @@ vi.mock('../api', () => ({
     return Promise.resolve({ ok: true, value: preferences });
   },
   createVoiceSession: () => fake.session(),
+  voiceJoinStanding: () => Promise.resolve('unknown'),
   reportVoiceTransmit: () => fake.report(),
   reportVoicePresenceState: fake.reportPresence,
   getVoicePresence: (channel: string) => {

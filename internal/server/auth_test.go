@@ -286,6 +286,7 @@ var routeAgentManifest = map[string]bool{
 	"DELETE /v1/channels/{channel}/voice/companion/audio":                   true,
 	"DELETE /v1/channels/{channel}/voice/share":                             true,
 	"GET /v1/channels/{channel}/voice":                                      true,
+	"GET /v1/channels/{channel}/voice/session":                              true,
 	"GET /v1/voice/occupancy":                                               true,
 	"GET /v1/voice/occupancy/ws":                                            true,
 	"GET /v1/voice/preferences":                                             true,
@@ -648,6 +649,7 @@ var routeExpectations = map[string]routeExpectation{
 	// gets 503 voice_not_configured; AuthOff gets 400 and an agent 403 (both
 	// special-cased below).
 	"POST /v1/channels/{channel}/voice/session": {classAuth, "/v1/channels/general/voice/session", "", 503},
+	"GET /v1/channels/{channel}/voice/session":  {classAuth, "/v1/channels/general/voice/session?join=fixture-join-0001", "", 503},
 	// Transmit reports (issue #135) check the caller as a session does, by
 	// the same code: 503 for a member here, 400 under AuthOff, 403 for an
 	// agent. The body is not read before those answers.

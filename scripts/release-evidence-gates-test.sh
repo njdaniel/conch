@@ -81,16 +81,23 @@ case "$*" in
     "api --paginate --slurp $repo/actions/runs/44/attempts/2/jobs?per_page=100")
         "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" '
             ["check","dogfood-check","p2-hardening-check","p3-local-check","desktop-smoke",
-              "web-e2e (1/3)","web-e2e (2/3)","web-e2e (3/3)"]
+              "web-e2e (1/5)","web-e2e (2/5)","web-e2e (3/5)","web-e2e (4/5)","web-e2e (5/5)"]
             | to_entries | map({id: (.key + 100), name: .value, run_id: 44, head_sha: $sha,
               status: "completed", conclusion: "success"})
             | if $mode == "skipped" then .[0].conclusion = "skipped"
-              elif $mode == "prefix-shard" then .[7].name = "web-e2e (3/3) other"
-              elif $mode == "duplicate-job" then .[7].name = "check"
+              elif $mode == "prefix-shard" then .[9].name = "web-e2e (5/5) other"
+              elif $mode == "duplicate-job" then .[9].name = "check"
+              elif $mode == "missing-shard" then del(.[9])
+              elif $mode == "failed-shard" then .[9].conclusion = "failure"
+              elif $mode == "skipped-shard" then .[9].conclusion = "skipped"
+              elif $mode == "cancelled-shard" then .[9].conclusion = "cancelled"
+              elif $mode == "running-shard" then .[9] |= (.status = "in_progress" | .conclusion = null)
+              elif $mode == "three-shards" then del(.[8, 9]) | .[5:] |= map(.name |= sub("/5"; "/3"))
               elif $mode == "job-from-other-run" then .[0].run_id = 55
               else . end
-            | [{total_count: 8, jobs: .[:4]},
-               {total_count: 8, jobs: (if $mode == "truncated" then .[4:7] else .[4:] end)}]'
+            | length as $n
+            | [{total_count: $n, jobs: .[:4]},
+               {total_count: $n, jobs: (if $mode == "truncated" then .[4:-1] else .[4:] end)}]'
         ;;
     *) printf 'unexpected GitHub API call: %s\n' "$*" >&2; exit 9 ;;
 esac
@@ -112,8 +119,8 @@ for mode in pass wait transient; do
     # shellcheck disable=SC2016 # jq variables
     sed -n 's/^evidence=//p' "$GITHUB_OUTPUT" |
         "${JQ:-jq}" -e --arg sha "$TAG_COMMIT" '.commit == $sha and .ci.run_id == 44 and .ci.run_attempt == 2 and
-            (.ci.results | length == 8 and all(.[]; .conclusion == "success")) and
-            .ci.results["web-e2e (3/3)"].job_id == 107' >/dev/null
+            (.ci.results | length == 10 and all(.[]; .conclusion == "success")) and
+            .ci.results["web-e2e (5/5)"].job_id == 109' >/dev/null
     case "$mode" in
         pass) [[ ! -s $work/ticks ]] ;;
         wait) [[ $(cat "$work/ticks") = 20 ]] ;;
@@ -126,7 +133,7 @@ HOTFIX=1 PR_MODE=one TEST_MODE=pass run_gate || { cat "$work/log" >&2; exit 1; }
 # shellcheck disable=SC2016 # jq variables
 sed -n 's/^evidence=//p' "$GITHUB_OUTPUT" |
     "${JQ:-jq}" -e --arg sha "$TAG_COMMIT" '.commit == $sha and .ci.run_id == 44 and .ci.run_attempt == 2 and
-        (.ci.results | length == 8 and all(.[]; .conclusion == "success"))' >/dev/null
+        (.ci.results | length == 10 and all(.[]; .conclusion == "success"))' >/dev/null
 # Each hotfix fixture: PR_MODE|BRANCH_MODE|TEST_MODE|the expected refusal.
 while IFS='|' read -r pr branch mode expected; do
     if HOTFIX=1 PR_MODE=$pr BRANCH_MODE=$branch TEST_MODE=$mode run_gate || [[ -s $GITHUB_OUTPUT ]] ||
@@ -176,7 +183,13 @@ duplicates|expected exactly one matching main CI run
 truncated|incomplete or duplicate CI API results
 skipped|expected one successful CI job named check
 duplicate-job|expected one successful CI job named check
-prefix-shard|expected one successful CI job named web-e2e (3/3)
+prefix-shard|expected one successful CI job named web-e2e (5/5)
+missing-shard|expected one successful CI job named web-e2e (5/5)
+failed-shard|expected one successful CI job named web-e2e (5/5)
+skipped-shard|expected one successful CI job named web-e2e (5/5)
+cancelled-shard|expected one successful CI job named web-e2e (5/5)
+running-shard|expected one successful CI job named web-e2e (5/5)
+three-shards|expected one successful CI job named web-e2e (1/5)
 job-from-other-run|expected one successful CI job named check
 api-unavailable|could not query main CI run within the wait bound
 no-match|within the wait bound
