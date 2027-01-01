@@ -525,6 +525,24 @@ describe('one-level replies', () => {
     expect(screen.getByRole('button', { name: 'Jump to first unread' })).toBeTruthy();
   });
 
+  it('gives the focus to the message in the phone view when a blocked author removes it', async () => {
+    phoneViewport();
+    const mine = { ...reply(2, 'my answer'), author_id: 2 };
+    const after = (first: MessageV2) => <BlocksProvider value={blocks(3)}>{conversation([first, mine])}</BlocksProvider>;
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
+    const { rerender } = render(after(root()));
+    fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
+    const thread = await screen.findByRole('region', { name: 'Thread' });
+    const box = within(thread).getByRole('textbox', { name: 'Reply in thread' });
+    box.focus();
+    expect(document.activeElement).toBe(box);
+
+    rerender(after({ ...root(), body: 'This message was removed by its author.', removed: true }));
+
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(thread.querySelector('.messages > [data-message-id="1"]'));
+  });
+
   it('keeps a thread under a blocked root shown when the window widens', async () => {
     const setPhone = phoneViewport();
     const mine = { ...reply(2, 'my answer'), author_id: 2 };

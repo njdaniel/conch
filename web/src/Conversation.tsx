@@ -694,16 +694,22 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   const replyTo = rootMessage ?? (lastRoot.current === undefined ? undefined : safe(lastRoot.current));
   const replyRemoved = useRef(false);
   replyRemoved.current = replyTo?.removed === true;
-  // A removal takes away the reply box. Return its focus before it goes.
+  // A removal takes away the reply box. If the focus was in it, the message gets
+  // it, once its row is drawn: a blocked author's is a new one.
+  const replyLost = useRef(false);
   const replyForm = useCallback((form: HTMLFormElement | null) => {
     if (form === null) return;
-    return () => {
-      if (!replyRemoved.current || !form.contains(document.activeElement)) return;
-      const message = form.closest<HTMLElement>('li[data-message-id]')
-        ?? form.closest('.thread-view')?.querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(rootId)}"]`);
-      message?.focus();
-    };
-  }, [rootId]);
+    return () => { if (replyRemoved.current && form.contains(document.activeElement)) replyLost.current = true; };
+  }, []);
+  useLayoutEffect(() => {
+    if (!replyLost.current) return;
+    replyLost.current = false;
+    if (document.activeElement !== document.body) return;
+    const view = heading.current?.closest('.thread-view');
+    const message = view?.closest<HTMLElement>('li[data-message-id]')
+      ?? view?.querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(rootId)}"]`);
+    message?.focus();
+  });
   const rootCollapsed = replyTo !== undefined && isCollapsedFor(blocked, replyTo);
   const writable = live === 'open' || live === 'reconnecting';
   // While older messages are still being read again, the channel's copy of the
@@ -1266,8 +1272,11 @@ export function Conversation({
         const end = followedEnd.current;
         const following = end !== null && Math.min(end, endOfLog(el)) - el.scrollTop <= nearBottom;
         const top = el.getBoundingClientRect().top + el.clientTop;
-        const bounds = pane.getBoundingClientRect();
-        const reading = bounds.bottom > top && bounds.top < top + el.clientHeight;
+        // The reader is in this message or its thread when its row reaches
+        // above the view. With another message at the top, the log's own place
+        // is the one to keep.
+        const row = slot.closest('li[data-message-id]');
+        const reading = row !== null && row.getBoundingClientRect().top < top && pane.getBoundingClientRect().bottom > top;
         const held = threadPlace.current?.place;
         const place = !reading || following ? null : held !== undefined && placeOffset(held, el) !== null ? held : readThreadPlace(pane, el);
         detachedThread.current = {

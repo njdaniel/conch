@@ -310,7 +310,7 @@ async function threadToRead(world: World, secrets: string[], readingBack: boolea
   await memberOf(world, channel, principal.id, true);
   await memberOf(world, channel, viewerId, true);
   const lines = (label: string, count: number) => Array.from({ length: count }, (_, i) => `${label} ${String(i + 1)}`).join('\n');
-  if (!readingBack) await post(world, viewer, channel, lines('Before the thread line', 16));
+  const before = readingBack ? null : await post(world, viewer, channel, lines('Before the thread line', 16));
   const root = await post(world, token, channel, lines('First message line', 24));
   if (readingBack) {
     await reply(world, token, channel, root.id, lines('Reply from the first author', 14));
@@ -321,7 +321,7 @@ async function threadToRead(world: World, secrets: string[], readingBack: boolea
   const answer = await reply(world, viewer, channel, root.id, 'The reply being read');
   if (readingBack) await reply(world, viewer, channel, root.id, lines('Later reply line', 24));
   await post(world, viewer, channel, 'A message after the thread');
-  return { channel, answer, viewer, blockPath: `/v1/blocks/${String(principal.id)}` };
+  return { channel, before, answer, viewer, blockPath: `/v1/blocks/${String(principal.id)}` };
 }
 
 const afterLayout = (page: Page) => page.evaluate(() => new Promise<void>((done) => {
@@ -375,6 +375,34 @@ for (const [change, method, ownAbove] of [
     if (unblocking) await expect(composer).toBeFocused();
   });
 }
+
+test('a block leaves a reader above the open thread where they are', async ({ meet, secrets, world }) => {
+  const { channel, before, answer, viewer, blockPath } = await threadToRead(world, secrets, false);
+  if (before === null) throw new Error('no message above the thread');
+  const { page } = await meet(kept[0][1]);
+  await signIn(page, world, viewer, 'browser-test');
+  await openChannel(page, channel);
+  await row(page, answer.id).getByRole('button', { name: /^Open thread for / }).press('Enter');
+  const log = page.getByRole('log', { name: 'Messages' });
+  const thread = log.locator('.thread-view');
+  const above = row(page, before.id);
+  const offset = () => above.evaluate((el) => el.getBoundingClientRect().bottom - (el.closest('.log')?.getBoundingClientRect().top ?? NaN));
+  for (const [method, status, name] of [['PUT', 200, 'Thread'], ['DELETE', 204, threadName]] as const) {
+    // Its last lines are at the top of the view, the thread is below.
+    await above.evaluate((el) => {
+      const scroller = el.closest('.log');
+      if (scroller === null) throw new Error('log missing');
+      scroller.scrollTop += el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top - 100;
+    });
+    await expect(log).not.toHaveAttribute('data-following');
+    await afterLayout(page);
+    const at = await offset();
+    expect((await call(world, viewer, method, blockPath)).status).toBe(status);
+    await expect(thread).toHaveAccessibleName(name);
+    await afterLayout(page);
+    expect(Math.abs(await offset() - at), `${method}: the message moved from ${String(at)} px`).toBeLessThanOrEqual(1);
+  }
+});
 
 test('unblocking with a thread open keeps the reader at the end', async ({ meet, secrets, world }) => {
   const { channel, answer, viewer, blockPath } = await threadToRead(world, secrets, false);
