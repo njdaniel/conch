@@ -723,6 +723,48 @@ describe('what a reply answers', () => {
     expect(within(line(1)).queryByText(/^Replying to/)).toBeNull();
   });
 
+  it('hides a collapsed root from the reply text and accessible description until Show', () => {
+    const messages = [{ ...root(), body: 'private words' }, { ...reply(2), author_id: 2 }, { ...root(), id: 3 }];
+    render(<BlocksProvider value={blocks(3)}>{conversation(messages)}</BlocksProvider>);
+
+    expect(within(line(2)).getByText('Replying to a blocked message')).toBeTruthy();
+    expect(screen.getByRole('listitem', { description: 'Replying to a blocked message' })).toBe(line(2));
+    expect(line(2).outerHTML).not.toMatch(/bea|private words/);
+
+    fireEvent.click(within(line(1)).getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('listitem', { description: 'Replying to bea: private words' })).toBe(line(2));
+    expect(within(line(3)).getByText('Blocked message')).toBeTruthy();
+  });
+
+  it('restores a quote on unblock and still describes own and missing roots', () => {
+    const messages = [
+      root(), { ...reply(2), author_id: 2 },
+      { ...root(), id: 3, author_id: 2, body: 'my message' }, { ...reply(4), author_id: 2, thread_root_id: 3 },
+      { ...reply(5), author_id: 2, thread_root_id: 99 },
+    ];
+    const page = (value: Blocks) => <BlocksProvider value={value}>{conversation(messages)}</BlocksProvider>;
+    const { rerender } = render(page(blocks(3)));
+    expect(within(line(4)).getByText('Replying to ada: my message')).toBeTruthy();
+    expect(within(line(5)).getByText('Reply in a thread')).toBeTruthy();
+    expect(within(line(2)).getByText('Replying to a blocked message')).toBeTruthy();
+
+    rerender(page(blocks()));
+    expect(within(line(2)).getByText('Replying to bea: root')).toBeTruthy();
+  });
+
+  it('restores the thread name and reply box label when its root is shown there', async () => {
+    const messages = [root(), { ...reply(2), author_id: 2 }];
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages } });
+    render(<BlocksProvider value={blocks(3)}>{conversation(messages)}</BlocksProvider>);
+    fireEvent.click(within(line(2)).getByRole('button', { name: /^Open thread for ada/ }));
+    const thread = await screen.findByRole('region', { name: 'Thread' });
+    expect(within(thread).getByRole('textbox', { name: 'Reply in thread' })).toBeTruthy();
+    fireEvent.click(within(thread).getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(within(thread).getByRole('textbox', { name: 'Reply to bea' })).toBeTruthy();
+    expect(within(line(1)).getByText('Blocked message')).toBeTruthy();
+  });
+
   it('cuts a long first line and renders markup as text', () => {
     view([{ ...root(), body: `<b>x</b>${'y'.repeat(100)}` }, reply(2)]);
     const text = within(line(2)).getByText(/^Replying to/).textContent;

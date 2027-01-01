@@ -178,21 +178,34 @@ export function messageName(message: MessageV2, people: ReadonlyMap<number, Pers
   return `${authorOf(message, people)}'s message, ${clock(message.created_at)}`;
 }
 
-// Message is one message of a log, a thread or search results. A message by
-// someone the viewer blocks (issue #1832) is one collapsed row, "Blocked
-// message", whose Show reveals it in this view only: the state lives in this
-// row and is never stored, so another list, or this one read again, collapses
-// it again. Approval and admin-action cards and tombstones never collapse
-// (isBlockExempt).
-export function Message(props: Omit<Parameters<typeof ShownMessage>[0], 'row'>) {
+type MessageProps = Omit<Parameters<typeof ShownMessage>[0], 'row'>;
+
+// Search results and their context have no reply quotes, so Show can stay
+// with the row there.
+export function Message(props: MessageProps) {
   const { blocked } = useBlocksContext();
   const [revealed, setRevealed] = useState(false);
+  const onShow = !revealed && isCollapsedFor(blocked, props.message) ? () => { setRevealed(true); } : undefined;
+  return <MessageRow {...props} onShow={onShow} />;
+}
+
+// The log and each open thread keep their own reveals for the life of the
+// view, so a quote or a thread label can follow the row's Show button.
+function useMessageVisibility() {
+  const { blocked } = useBlocksContext();
+  const [revealed, setRevealed] = useState<ReadonlySet<number>>(() => new Set());
+  const reveal = useCallback((id: number) => { setRevealed((ids) => new Set(ids).add(id)); }, []);
+  const isCollapsed = useCallback((message: MessageV2) => !revealed.has(message.id) && isCollapsedFor(blocked, message), [blocked, revealed]);
+  return { isCollapsed, reveal };
+}
+
+function MessageRow({ onShow, ...props }: MessageProps & { readonly onShow: ((id: number) => void) | undefined }) {
   // A profile card can return focus to the row after its message collapses.
   const row = useRef<HTMLLIElement>(null);
-  if (!revealed && isCollapsedFor(blocked, props.message)) {
+  if (onShow !== undefined) {
     return (
       <li ref={row} className="message blocked" data-message-id={props.message.id} tabIndex={props.stop === true ? 0 : -1}>
-        <BlockedRow onShow={() => { setRevealed(true); }} />
+        <BlockedRow onShow={() => { onShow(props.message.id); }} />
         {props.thread}
       </li>
     );
@@ -202,11 +215,11 @@ export function Message(props: Omit<Parameters<typeof ShownMessage>[0], 'row'>) 
 
 // Row is a message of a conversation's log or thread. It is drawn again only
 // when one of its props changed, or something it reads by itself (its
-// reactions, its translation, the blocks): a key typed in a message box draws
+// reactions, its translation): a key typed in a message box draws
 // none of them (issue #3817). So everything a row shows that can change must
 // come in one of those two ways, and its props must be values, or objects and
 // functions that stay the same while nothing in them does.
-const Row = memo(Message);
+const Row = memo(MessageRow);
 
 function ShownMessage({
   row,
@@ -254,9 +267,9 @@ function ShownMessage({
   readonly threadOpen?: boolean;
   // How many replies the page holds to this message, when it is a root.
   readonly replies?: number;
-  // What a reply answers, quoted above it in the log: the root as held, or
-  // null when the page does not hold it. Undefined draws nothing.
-  readonly root?: MessageV2 | null;
+  // What a reply answers in the log. A collapsed root is passed as 'blocked',
+  // a missing root as null. Undefined draws nothing.
+  readonly root?: MessageV2 | 'blocked' | null;
   readonly thread?: ReactNode;
   // Edit in the message's menu (issue #845): only when the viewer may edit it
   // here. Non-removed messages always offer copying (#1833).
@@ -315,7 +328,7 @@ function ShownMessage({
     keepView?.();
   }, [swapped, keepView]);
   const body = useDisplayBody(message);
-  const context = replyContext(root, useDisplayBody(root), people);
+  const context = replyContext(root, useDisplayBody(root === 'blocked' ? null : root), people);
   const approval = message.removed === true ? null : approvalOf(message);
   const attachments = message.removed === true ? null : attachmentsOf(message);
   // An image sent with no text has its filename as the body, and the figure
@@ -392,7 +405,7 @@ function ShownMessage({
       {named ? <span className="vh">Mentions you. </span> : null}
       {context === undefined ? null : (
         <p className="reply-context" id={`reply-context-${String(message.id)}`}>
-          {context === null ? 'Reply in a thread' : `Replying to ${context.author}: ${context.excerpt}`}
+          {context}
         </p>
       )}
       <MessageLine
@@ -451,12 +464,6 @@ function ShownMessage({
   );
 }
 
-// ReplyContext is what a reply in the log quotes of its root.
-interface ReplyContext {
-  readonly author: string;
-  readonly excerpt: string;
-}
-
 const excerptLength = 80;
 
 // excerptOf is the first line of a body, cut to about excerptLength characters.
@@ -468,11 +475,14 @@ export function excerptOf(body: string): string {
 }
 
 // replyContext quotes the root from the copy this page holds, which the
-// server sent to this viewer only if they may read it; no copy, no quote. An
-// image-only root is quoted by its shown names, the stored ones matched when
-// they are known (useDisplayBody, see attachmentNames).
-function replyContext(root: MessageV2 | null | undefined, body: string, people: ReadonlyMap<number, Person>): ReplyContext | null | undefined {
-  return root === undefined || root === null ? root : { author: authorOf(root, people), excerpt: excerptOf(body) };
+// server sent to this viewer only if they may read it. An image-only root is
+// quoted by its shown names, the stored ones matched when they are known
+// (useDisplayBody, see attachmentNames).
+function replyContext(root: MessageProps['root'], body: string, people: ReadonlyMap<number, Person>): string | undefined {
+  if (root === undefined) return undefined;
+  if (root === null) return 'Reply in a thread';
+  if (root === 'blocked') return 'Replying to a blocked message';
+  return `Replying to ${authorOf(root, people)}: ${excerptOf(body)}`;
 }
 
 function Pending({
@@ -611,7 +621,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   readonly onDismissSend: (localId: number) => void;
   readonly onUnauthorized?: () => void;
 }) {
-  const { blocked } = useBlocksContext();
+  const { isCollapsed, reveal } = useMessageVisibility();
   const { removed, safe } = useTombstones();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -711,7 +721,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
       ?? view?.querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(rootId)}"]`);
     message?.focus();
   });
-  const rootCollapsed = replyTo !== undefined && isCollapsedFor(blocked, replyTo);
+  const rootCollapsed = replyTo !== undefined && isCollapsed(replyTo);
   const writable = live === 'open' || live === 'reconnecting';
   // While older messages are still being read again, the channel's copy of the
   // root may be one that is gone or out of sight by now. The thread's own read,
@@ -744,7 +754,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
         {messages.map((message, i) => (
           <Fragment key={message.id}>
             {sameLocalDay(messages[i - 1]?.created_at, message.created_at) ? null : <DayDivider at={message.created_at} />}
-            <Row today={today} highlighted={message.id === highlightedId} onJumped={onJumped} message={message} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); })} />
+            <Row today={today} highlighted={message.id === highlightedId} onJumped={onJumped} message={message} onShow={isCollapsed(message) ? reveal : undefined} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); })} />
           </Fragment>
         ))}
         {pending.map((send, i) => <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? messages.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={announcementOnly ? undefined : onRetrySend} onDismiss={onDismissSend} />)}
@@ -938,7 +948,7 @@ function newestEnd(log: HTMLElement): number | null {
 // what it draws from is its props and nothing else: while they stay the same,
 // as they do for a key typed in a message box, none of it is gone through
 // again (issue #3817).
-const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, divider, replyCounts, people, nets, viewer, channel, today, sentMark, openThread, threadAnchor, inlineThread, inlineThreadOpen, notices, editable, editing, editor, onEdit, onOpenThread, onConfirming, onUnauthorized }: {
+const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, divider, replyCounts, isCollapsed, reveal, people, nets, viewer, channel, today, sentMark, openThread, threadAnchor, inlineThread, inlineThreadOpen, notices, editable, editing, editor, onEdit, onOpenThread, onConfirming, onUnauthorized }: {
   readonly list: RefObject<HTMLOListElement | null>;
   readonly items: readonly TimelineItem[];
   readonly chat: ChannelChat;
@@ -949,6 +959,8 @@ const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, d
   readonly unreadId: number | null;
   readonly divider: Ref<HTMLDivElement>;
   readonly replyCounts: ReadonlyMap<number, number>;
+  readonly isCollapsed: (message: MessageV2) => boolean;
+  readonly reveal: (id: number) => void;
   readonly people: ReadonlyMap<number, Person>;
   readonly nets: ReadonlyMap<number, string>;
   readonly viewer: number;
@@ -992,6 +1004,8 @@ const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, d
     const before = previous?.kind === 'message' ? previous.message : undefined;
     const startsDay = !sameLocalDay(previousAt, message.created_at);
     const sentInThread = threadAnchor !== null && (message.id === openThread || message.thread_root_id === openThread);
+    const collapsed = isCollapsed(message);
+    const root = collapsed || message.thread_root_id === undefined ? undefined : chat.byId.get(message.thread_root_id) ?? null;
     return <Fragment key={message.id}>
       {startsDay ? <DayDivider at={message.created_at} /> : null}
       {message.id === unreadId ? (
@@ -1005,8 +1019,9 @@ const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, d
         onConfirming={onConfirming}
         reactionNavigation
         replies={replyCounts.get(message.id) ?? 0}
-        {...(message.thread_root_id === undefined ? {} : { root: chat.byId.get(message.thread_root_id) ?? null })}
+        {...(root === undefined ? {} : { root: root !== null && isCollapsed(root) ? 'blocked' : root })}
         message={message}
+        onShow={collapsed ? reveal : undefined}
         people={people}
         nets={nets}
         viewer={viewer}
@@ -1125,7 +1140,7 @@ export function Conversation({
   // stay the member list alone.
   const authorIds = useMemo(() => [...new Set([...chat.byId.values()].filter((m) => m.guest_author === undefined).map((m) => m.author_id))], [chat.byId]);
   const people = useAuthorNames(channel, authorIds, members, onUnauthorized, channelId);
-  const { blocked } = useBlocksContext();
+  const { isCollapsed, reveal } = useMessageVisibility();
   const log = useRef<HTMLDivElement>(null);
   // The last measured end while following, or null when reading back.
   const followedEnd = useRef<number | null>(0);
@@ -1780,7 +1795,7 @@ export function Conversation({
   const anchorMessage = threadAnchor === null ? undefined : chat.byId.get(threadAnchor);
   // Place the new slot in the block update itself so a closing profile card
   // can return focus to a row that is already back in the log.
-  const anchorCollapsed = anchorMessage !== undefined && isCollapsedFor(blocked, anchorMessage);
+  const anchorCollapsed = anchorMessage !== undefined && isCollapsed(anchorMessage);
   // The phone's thread view, unless an edit or a question in the feed needs
   // the feed (a window narrowed while one was open): the thread then stays
   // inline.
@@ -2369,6 +2384,8 @@ export function Conversation({
             unreadId={unreadId}
             divider={divider}
             replyCounts={replyCounts}
+            isCollapsed={isCollapsed}
+            reveal={reveal}
             people={people}
             nets={nets}
             viewer={viewer}

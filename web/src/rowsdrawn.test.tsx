@@ -206,7 +206,7 @@ describe('a change draws the rows that show it, at once', () => {
       expect(row(3).previousElementSibling?.textContent).toBe('New messages');
       expect(row(3).classList.contains('cont')).toBe(false);
     } },
-    { name: 'a block', change: (page) => ({ ...page, blocks: { ...noBlocks, blocked: new Set([cal]) } }), rows: [1, 3, 4], shows: () => { expect(row(2).textContent).toContain('Blocked message'); } },
+    { name: 'a block', change: (page) => ({ ...page, blocks: { ...noBlocks, blocked: new Set([cal]) } }), rows: [], shows: () => { expect(row(2).textContent).toContain('Blocked message'); } },
     { name: 'the right to remove', change: (page) => ({ ...page, members: [{ principal_id: 2, name: 'ada', kind: 'human', created_at: at, manages: true }] }), rows: all, shows: () => {
       fireEvent.click(within(row(4)).getByRole('button', { name: /^More actions for / }));
       expect(within(row(4)).getByRole('menuitem', { name: 'Remove message' })).toBeTruthy();
@@ -221,6 +221,22 @@ describe('a change draws the rows that show it, at once', () => {
     act(() => { change(next); });
     expect(rows()).toEqual(expected);
     shows();
+  });
+
+  it('blocking a root updates its quote without redrawing unrelated rows', async () => {
+    await open();
+    act(() => { change((page) => ({ ...page, blocks: { ...noBlocks, blocked: new Set([bea]) } })); });
+    expect(rows()).toEqual([2]);
+    expect(row(2).textContent).toContain('Replying to a blocked message');
+    for (const id of [1, 4]) expect(within(row(id)).getByText('Blocked message')).toBeTruthy();
+  });
+
+  it('Show redraws only the revealed message and its quote', async () => {
+    await open({ ...first(), blocks: { ...noBlocks, blocked: new Set([bea]) } });
+    fireEvent.click(within(row(1)).getByRole('button', { name: 'Show' }));
+    expect(rows()).toEqual([1, 2]);
+    expect(row(2).textContent).toContain('Replying to bea: text 1');
+    expect(within(row(4)).getByText('Blocked message')).toBeTruthy();
   });
 
   it('a picture', async () => {
