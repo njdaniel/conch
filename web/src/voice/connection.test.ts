@@ -464,10 +464,17 @@ function setup(
   const claimsWaiting: (() => void)[] = [];
   // What the page asked of the viewer route, in order, and the body it sent.
   const viewerLog: string[] = [];
+  const online = new Set<() => void>();
   const client = new VoiceClient(
     {
       clock,
       mode: pushToTalk,
+      whenOnline: (tryNow) => {
+        online.add(tryNow);
+        return () => {
+          online.delete(tryNow);
+        };
+      },
       ...(volumesReady === undefined ? {} : { volumesReady }),
       createViewer: (channel) => {
         viewerLog.push(`POST ${channel} publish=none`);
@@ -536,7 +543,10 @@ function setup(
     },
     () => clock.now,
   );
-  return { client, clock, rooms, asked, reports, reportedIn, shares, shareQualities, shareAnswers, log, answer, trace, camLog, claimsWaiting, viewerLog, order };
+  const emitOnline = () => {
+    for (const listener of [...online]) listener();
+  };
+  return { client, clock, rooms, asked, reports, reportedIn, shares, shareQualities, shareAnswers, log, answer, trace, camLog, claimsWaiting, viewerLog, order, emitOnline, onlineCount: () => online.size };
 }
 
 const cameraGranted: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-10-16T00:00:01.000Z' } };
@@ -1381,6 +1391,7 @@ describe('disconnects', () => {
     const t = await joined();
     t.rooms[0]?.events?.onDisconnected('lost');
     expect(t.client.snapshot().phase).toBe('unavailable');
+    expect(t.onlineCount()).toBe(1);
     t.clock.advance(999);
     await settle();
     expect(t.asked).toHaveLength(1);
@@ -1388,6 +1399,83 @@ describe('disconnects', () => {
     await settle();
     expect(t.asked).toHaveLength(2);
     expect(t.client.snapshot().phase).toBe('connected');
+    expect(t.onlineCount()).toBe(0);
+  });
+
+  it('an online event during the retry wait joins at once and once only', async () => {
+    const t = setup([okSession(), okSession()], [], 1);
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot().phase).toBe('unavailable');
+    expect(t.asked).toHaveLength(1);
+    expect(t.onlineCount()).toBe(1);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(2);
+    expect(t.client.snapshot().phase).toBe('connecting');
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(2);
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connected');
+    expect(t.rooms).toHaveLength(2);
+  });
+
+  it('an online event starts the waits over, for a network that carries nothing yet', async () => {
+    const t = setup(Array.from({ length: 7 }, () => okSession()), [], 6);
+    t.client.join('general');
+    await settle();
+    for (const wait of [1000, 2000, 4000]) {
+      t.clock.advance(wait);
+      await settle();
+    }
+    expect(t.asked).toHaveLength(4);
+    t.emitOnline();
+    await settle();
+    expect(t.asked).toHaveLength(5);
+    t.clock.advance(999);
+    await settle();
+    expect(t.asked).toHaveLength(5);
+    t.clock.advance(1);
+    await settle();
+    expect(t.asked).toHaveLength(6);
+  });
+
+  it('an online event after Leave during the retry wait does nothing', async () => {
+    const t = setup([okSession(), okSession()], [], 1);
+    t.client.join('general');
+    await settle();
+    expect(t.onlineCount()).toBe(1);
+    const leaving = t.client.leave();
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    await leaving;
+    expect(t.client.snapshot().phase).toBe('idle');
+    t.clock.advance(60_000);
+    await settle();
+    expect(t.asked).toHaveLength(1);
+  });
+
+  it('an online event while connected, reconnecting, refused or stopped does nothing', async () => {
+    const t = await joined();
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    t.rooms[0]?.events?.onReconnecting();
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    t.rooms[0]?.events?.onReconnected();
+    t.rooms[0]?.events?.onDisconnected('duplicate_identity');
+    expect(t.client.snapshot().phase).toBe('stopped');
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    const refused = setup([{ ok: false, failure: 'invalid', status: 404 }]);
+    refused.client.join('general');
+    await settle();
+    expect(refused.onlineCount()).toBe(0);
+    refused.emitOnline();
+    expect(refused.asked).toHaveLength(1);
   });
 
   it('an unreachable LiveKit is unavailable, and retried with a fresh session', async () => {

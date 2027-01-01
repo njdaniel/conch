@@ -83,6 +83,7 @@ import type { CameraClaimResult, ShareClaimResult, TransmitAnswer, VoiceSessionR
 import type { CompanionEndReason, CompanionGrantError, CompanionGrantResult, CompanionPageEnd, CompanionShareUnavailable } from '../platform/desktop/bridge';
 import { voicePresenceV3Schema, type VoicePresence, type VoiceTransmitState } from '../schema/voice';
 import type { Clock } from '../state/feed';
+import { OnlineTries, type whenOnline } from '../state/online';
 import { CameraClient, cameraOff, cameraOn, findCamera, type Camera, type CameraLoss, type CameraProfile, type CameraRoom, type CameraState } from './camera';
 import { deviceReason, errorName, findDevice, goneErrors, outputMoved, outputRefused, type Microphone, type Output } from './devices';
 import { afterDisconnect, afterRefusal, afterViewerRefusal, cameraAfter, retryDelay, type DisconnectCause, type Next } from './disconnect';
@@ -490,6 +491,8 @@ export interface CompanionEnv {
 export interface VoiceEnv {
   readonly clock: Clock;
   readonly random: () => number;
+  // Listens for the browser coming back online; replaceable in tests.
+  readonly whenOnline?: typeof whenOnline;
   readonly createSession: (channel: string) => Promise<VoiceSessionResult>;
   // The viewer grant, and its removal (issue #936). Without them a watch
   // beside another client is refused, never made as the person's own p<id>.
@@ -817,6 +820,8 @@ export class VoiceClient {
   private attempt = 0;
   private failures = 0;
   private retryTimer: unknown = null;
+  private readonly online: OnlineTries;
+  private retryOnlineOff: (() => void) | null = null;
   private reconnectTimer: unknown = null;
   private levelTimer: unknown = null;
   private connectedAt = 0;
@@ -953,6 +958,7 @@ export class VoiceClient {
   constructor(env: VoiceEnv, now: () => number = () => Date.now()) {
     this.env = env;
     this.now = now;
+    this.online = new OnlineTries(env.whenOnline);
     this.processing = env.processing ?? memoryStore();
     this.modes = env.mode ?? null;
     this.preferredShareQuality = env.shareQuality ?? (env.companion === undefined ? defaultShareQuality : companionDefaultQuality);
@@ -2281,11 +2287,18 @@ export class VoiceClient {
     this.reconnectTimer = null;
   }
 
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) this.env.clock.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retryOnlineOff?.();
+    this.retryOnlineOff = null;
+  }
+
   private clearTimers(): void {
-    for (const t of [this.retryTimer, this.reconnectTimer, this.levelTimer]) {
+    this.clearRetryTimer();
+    for (const t of [this.reconnectTimer, this.levelTimer]) {
       if (t !== null) this.env.clock.clearTimeout(t);
     }
-    this.retryTimer = null;
     this.reconnectTimer = null;
     this.levelTimer = null;
   }
@@ -2505,12 +2518,19 @@ export class VoiceClient {
       case 'retry': {
         const wait = retryDelay(this.failures++, this.env.random);
         this.set({ phase: 'unavailable', why: 'Voice is unavailable; trying again' });
-        this.retryTimer = this.env.clock.setTimeout(() => {
-          this.retryTimer = null;
+        const retry = () => {
+          this.clearRetryTimer();
           if (mine !== this.attempt) return;
           this.set({ phase: 'connecting' });
           void this.connect(mine);
-        }, wait);
+        };
+        this.retryTimer = this.env.clock.setTimeout(retry, wait);
+        // As in the feed: back online ends the wait, and the backoff starts
+        // over, for a network that carries nothing yet (issue #3826).
+        this.retryOnlineOff = this.online.wait(() => {
+          this.failures = 0;
+          retry();
+        });
         break;
       }
     }

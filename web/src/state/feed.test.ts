@@ -37,19 +37,36 @@ interface Attempt {
 }
 
 // harness: each open() is one ticket + socket; the test decides how it ends.
-function harness(after: () => number = () => 0) {
+function harness(after: () => number = () => 0, onStatus?: (status: FeedStatus, feed: Feed) => void) {
   const clock = new FakeClock();
   const attempts: Attempt[] = [];
   const resolvers: ((r: ApiResult<FeedSocket>) => void)[] = [];
   const statuses: FeedStatus[] = [];
   const frames: unknown[] = [];
+  const online = new Set<() => void>();
   const open: OpenSocket = (_channel, a, events) =>
     new Promise((resolve) => {
       const attempt: Attempt = { after: a, events, closed: false };
       attempts.push(attempt);
       resolvers.push(resolve);
     });
-  const feed = new Feed({ channel: 'ops', open, clock, after, onFrame: (d) => frames.push(d), onStatus: (s) => statuses.push(s) });
+  const feed = new Feed({
+    channel: 'ops',
+    open,
+    clock,
+    after,
+    onFrame: (d) => frames.push(d),
+    onStatus: (s) => {
+      statuses.push(s);
+      onStatus?.(s, feed);
+    },
+    whenOnline: (tryNow) => {
+      online.add(tryNow);
+      return () => {
+        online.delete(tryNow);
+      };
+    },
+  });
   const socketFor = (i: number): FeedSocket => ({
     close: () => {
       const attempt = attempts[i];
@@ -61,7 +78,10 @@ function harness(after: () => number = () => 0) {
     await Promise.resolve();
     await Promise.resolve();
   };
-  return { clock, attempts, statuses, frames, feed, settle };
+  const emitOnline = () => {
+    for (const listener of [...online]) listener();
+  };
+  return { clock, attempts, statuses, frames, feed, settle, emitOnline, onlineCount: () => online.size };
 }
 
 describe('the reconnect machine', () => {
@@ -104,6 +124,97 @@ describe('the reconnect machine', () => {
     h.attempts[2]?.events.onOpen();
     h.attempts[2]?.events.onClose(1006);
     expect(h.clock.pending).toEqual([1000]);
+  });
+
+  it('an online event retries at once and starts the backoff over', async () => {
+    const h = harness();
+    h.feed.start();
+    for (const [i, wait] of [1000, 2000, 4000].entries()) {
+      await h.settle(i);
+      h.attempts[i]?.events.onClose(1006);
+      expect(h.clock.pending).toEqual([wait]);
+      h.clock.advance(wait);
+    }
+    await h.settle(3);
+    h.attempts[3]?.events.onClose(1006);
+    expect(h.clock.pending).toEqual([8000]);
+    expect(h.onlineCount()).toBe(1);
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(5);
+    expect(h.onlineCount()).toBe(0);
+    for (const [i, wait] of [1000, 2000].entries()) {
+      await h.settle(4 + i);
+      h.attempts[4 + i]?.events.onClose(1006);
+      expect(h.clock.pending).toEqual([wait]);
+      h.clock.advance(wait);
+      expect(h.attempts).toHaveLength(6 + i);
+    }
+  });
+
+  it('a network that comes and goes does not make a try each time', async () => {
+    const h = harness();
+    h.feed.start();
+    await h.settle(0);
+    h.attempts[0]?.events.onClose(1006);
+    for (let i = 0; i < 5; i++) {
+      h.emitOnline();
+      await h.settle(1);
+      if (i === 0) h.attempts[1]?.events.onClose(1006);
+    }
+    expect(h.attempts).toHaveLength(2);
+    expect(h.onlineCount()).toBe(1);
+  });
+
+  it('leaves no timer and no listener when the host stops it as it begins to wait', async () => {
+    const h = harness(undefined, (status, feed) => {
+      if (status === 'waiting') feed.stop();
+    });
+    h.feed.start();
+    await h.settle(0);
+    h.attempts[0]?.events.onClose(1006);
+    expect(h.clock.pending).toEqual([]);
+    expect(h.onlineCount()).toBe(0);
+  });
+
+  it('an online event while connecting, open, denied or unauthorized does nothing', async () => {
+    const h = harness();
+    h.feed.start();
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(1);
+    await h.settle(0);
+    h.attempts[0]?.events.onOpen();
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(1);
+    h.attempts[0]?.events.onClose(1008);
+    expect(h.statuses.at(-1)).toBe('denied');
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(1);
+    h.feed.start();
+    await h.settle(1, { ok: false, failure: 'unauthorized' });
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(2);
+    expect(h.onlineCount()).toBe(0);
+  });
+
+  it('an online event after stop or a restart does nothing and leaves no listener', async () => {
+    const h = harness();
+    h.feed.start();
+    await h.settle(0);
+    h.attempts[0]?.events.onClose(1006);
+    expect(h.onlineCount()).toBe(1);
+    h.feed.stop();
+    expect(h.onlineCount()).toBe(0);
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(1);
+    h.feed.start();
+    await h.settle(1);
+    h.attempts[1]?.events.onClose(1006);
+    expect(h.onlineCount()).toBe(1);
+    h.feed.start();
+    expect(h.attempts).toHaveLength(3);
+    expect(h.onlineCount()).toBe(0);
+    h.emitOnline();
+    expect(h.attempts).toHaveLength(3);
   });
 
   it('resumes from the newest id held at the time of each attempt', async () => {
