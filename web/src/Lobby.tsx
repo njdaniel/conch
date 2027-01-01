@@ -140,6 +140,7 @@ export function Lobby({
   renderSettings,
   onInviteTo,
   onLeft,
+  onLeaveLost,
   channelNotifications,
   onUnauthorized,
   onAddPerson,
@@ -218,6 +219,7 @@ export function Lobby({
   readonly renderSettings?: (channel: ChannelV0, change: SettingsChange, close: () => void) => ReactNode;
   readonly onInviteTo?: (channel: ChannelV0) => void;
   readonly onLeft?: (name: string) => void;
+  readonly onLeaveLost?: () => void;
   // Each channel's notifications, in its ⋯ menu (issue #1831); absent, none.
   readonly channelNotifications?: ChannelNotificationControls;
   readonly onUnauthorized?: () => void;
@@ -1009,6 +1011,7 @@ export function Lobby({
                   {...(renderSettings === undefined ? {} : { renderSettings })}
                   {...(onInviteTo === undefined ? {} : { onInvite: onInviteTo })}
                   {...(onLeft === undefined ? {} : { onLeft })}
+                  {...(onLeaveLost === undefined ? {} : { onLeaveLost })}
                   {...(channelNotifications === undefined ? {} : { notifications: channelNotifications })}
                   {...(onUnauthorized === undefined ? {} : { onUnauthorized })}
                   onJoinVoice={(channel) => {

@@ -314,6 +314,7 @@ function ShownMessage({
   const mayRemoveOwn = useMayRemoveOwn() && message.author_id === viewer && !/^conch\.(approval|admin_action)(\.|$)/.test(message.payload?.schema ?? '');
   const mayRemove = mayModerate || mayRemoveOwn;
   const [removing, setRemoving] = useState(false);
+  const [removalProblem, setRemovalProblem] = useState<string | null>(null);
   useEffect(() => { if (message.removed === true || !mayRemove) setRemoving(false); }, [message.removed, mayRemove]);
   const confirming = removing && mayRemove;
   useEffect(() => {
@@ -357,7 +358,7 @@ function ShownMessage({
       },
     }]),
     ...(addReaction === undefined ? [] : [addReaction]),
-    ...(mayRemove ? [{ key: 'remove-message', label: mayRemoveOwn ? 'Remove' : 'Remove message', onSelect: () => { setRemoving(true); } }] : []),
+    ...(mayRemove ? [{ key: 'remove-message', label: mayRemoveOwn ? 'Remove' : 'Remove message', onSelect: () => { setRemovalProblem(null); setRemoving(true); } }] : []),
     // A translation item hands focus back to the More actions button, as
     // Copy does: the menu item it was on goes with the menu, and a sheet it
     // opens returns focus there when it closes.
@@ -432,7 +433,8 @@ function ShownMessage({
           onOpenThread(message.id, event.currentTarget);
         }}>{replies === 1 ? '1 reply' : `${String(replies)} replies`}</button>}
       </ReactionBar>
-      {removing && mayRemove ? <ModerationConfirm op={mayRemoveOwn ? "removeOwnMessage" : "removeMessage"} id={message.id} name={who} channel={channel} channelId={message.channel_id} onUnauthorized={onUnauthorized} onClose={() => { setRemoving(false); more.current?.focus(); }} /> : null}
+      {removing && mayRemove && message.removed !== true ? <ModerationConfirm op={mayRemoveOwn ? "removeOwnMessage" : "removeMessage"} id={message.id} name={who} channel={channel} channelId={message.channel_id} onUnauthorized={onUnauthorized} onLost={setRemovalProblem} onClose={() => { setRemoving(false); more.current?.focus(); }} /> : null}
+      {message.removed === true && removalProblem !== null ? <p role="status">{removalProblem}</p> : null}
       {thread}
     </li>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { serverLine } from './Invite';
 import { MAX_CHANNEL_TOPIC_LENGTH, type ChannelV0 } from './schema/channel';
@@ -17,9 +18,9 @@ function topicLength(topic: string): number {
 // What the person is told when the topic is over the limit.
 const tooLong = `A topic is at most ${String(MAX_CHANNEL_TOPIC_LENGTH)} characters.`;
 
-// refusalLine is the plain words for a topic the server did not set.
+// refusalLine is the plain words when setting a topic does not get a yes.
 function refusalLine(result: Extract<api.InviteResult<ChannelV0>, { ok: false }>): string {
-  if (result.failure === 'network') return 'Cannot reach the server. Try again.';
+  if (lostAnswer(result)) return writeRefusalLine(result, '', 'the topic was changed');
   if (result.code === 'invalid_request') return serverLine(result.message, topicRule);
   if (result.code === 'forbidden') return 'You no longer manage this channel.';
   if (result.code === api.channelNotFound) return 'That channel is gone, or you can no longer see it.';
@@ -28,15 +29,15 @@ function refusalLine(result: Extract<api.InviteResult<ChannelV0>, { ok: false }>
 
 // "Set topic" (issue #1504): an operator or this channel's manager sets or
 // clears the topic from the channel's ⋯ menu, in place under its row, one
-// request per submit however often a button is pressed. Nothing changes on
-// the page until the server has said yes; the channel's answer is handed to
-// onSet and the form closes. A refusal leaves the topic as typed, to be
-// corrected. Text over the limit is never cut: it is counted, said so, and
-// not sent.
+// request per submit however often a button is pressed. On a yes the
+// channel's answer is handed to onSet and the form closes. A refusal leaves
+// the topic as typed, to be corrected. Text over the limit is never cut: it
+// is counted, said so, and not sent.
 export function SetTopic({
   channel,
   onSet,
   onUnauthorized,
+  onLost,
   onClose,
 }: {
   // The channel being changed, as the list holds it now; its topic prefills.
@@ -45,6 +46,7 @@ export function SetTopic({
   readonly onSet: (channel: ChannelV0) => void;
   // The session has ended: the caller signs in again.
   readonly onUnauthorized: () => void;
+  readonly onLost?: () => void;
   // Escape, Cancel and a topic set close the form; the caller puts focus back
   // on the channel's ⋯.
   readonly onClose: () => void;
@@ -86,6 +88,7 @@ export function SetTopic({
         onUnauthorized();
         return;
       }
+      if (lostAnswer(result)) onLost?.();
       if (!live.current) return;
       setBusy(false);
       setLine(refusalLine(result));

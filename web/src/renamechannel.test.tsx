@@ -436,7 +436,6 @@ describe('an operator renames the open channel', () => {
       () => Promise.resolve(json({ code: 'channel_exists', message: 'taken' }, 409)),
       'That name is taken',
     ],
-    ['no answer at all', () => Promise.reject(new TypeError('failed')), 'Cannot reach the server. Try again.'],
   ])('says so for %s, keeps the name as typed and renames nothing', async (_case, answer, line) => {
     server.rename = answer;
     await open();
@@ -453,6 +452,24 @@ describe('an operator renames the open channel', () => {
     expect(renames()).toHaveLength(1);
     // The same name may be sent again as it stands.
     expect(within(screen.getByRole('form', { name: 'Rename channel' })).getByRole('button', { name: 'Rename channel' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('#3938 reads the rename back by id and keeps the typed name after a lost answer', async () => {
+    server.rename = async (id, body) => {
+      await applyRename(id, body);
+      throw new TypeError('cut');
+    };
+    await open();
+    openForm('general');
+    type(' lounge');
+    const reads = () => server.calls.filter((call) => call.method === 'GET' && call.path === '/v1/channels').length;
+    const before = reads();
+    fireEvent.click(within(screen.getByRole('form', { name: 'Rename channel' })).getByRole('button', { name: 'Rename channel' }));
+    await within(nav()).findByText('No answer from the server. This page cannot tell whether the channel was renamed.');
+    await movedTo('lounge', 'general');
+    expect(field().value).toBe(' lounge');
+    expect(reads()).toBe(before + 1);
+    expect(renames()).toHaveLength(1);
   });
 
   it('renamed by someone else meanwhile: says what it is called now, moves the page there and keeps the name typed', async () => {

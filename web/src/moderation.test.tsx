@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { ModerationConfirm, ModerationScope, moderationQuestion } from './Moderation';
+import { ModerationConfirm, ModerationReads, ModerationScope, moderationQuestion } from './Moderation';
 import { Message } from './Conversation';
 import { later } from './dm/testkit';
 import { Members, type MemberControlsProps } from './Members';
@@ -84,6 +84,22 @@ it('shows the actual server refusal and does not repeat a write automatically', 
   await screen.findByText('a manager may lift only their own ban');
   expect(api.moderate).toHaveBeenCalledOnce();
   expect(screen.getByText(/Unban does not re-add/)).toBeDefined();
+});
+
+it.each([
+  ['kickVoice', 'Remove from voice', 'Ada was removed from voice'],
+  ['banMember', 'Ban from channel', 'Ada was banned from the channel'],
+  ['unbanMember', 'Unban', 'the ban on Ada was lifted'],
+  ['removeMessage', 'Remove message', 'the message was removed'],
+  ['removeOwnMessage', 'Remove message', 'the message was removed'],
+] as const)('#3938 reads the facts again after a lost %s answer', async (op, label, outcome) => {
+  vi.mocked(api.moderate).mockResolvedValue({ ok: false, failure: 'network' });
+  const reread = vi.fn();
+  render(<ModerationReads.Provider value={reread}><ModerationConfirm op={op} channel="ops" id={2} name="Ada" onClose={vi.fn()} /></ModerationReads.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  await screen.findByText(`No answer from the server. This page cannot tell whether ${outcome}.`);
+  expect(reread).toHaveBeenCalledExactlyOnceWith(op);
+  expect(api.moderate).toHaveBeenCalledOnce();
 });
 
 it('ban list is an explicit read, offers only own-manager unbans and keeps idempotent feedback', async () => {

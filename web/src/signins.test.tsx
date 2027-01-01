@@ -538,7 +538,6 @@ describe('your sign-ins', () => {
   });
 
   it.each([
-    ['cannot be reached', (): Response => { throw new TypeError('Failed to fetch'); }, 'Cannot reach the server. The sign-in was not ended; try again.'],
     ['refuses', () => json({ code: 'internal_error', message: 'no' }, 500), 'The server refused. The sign-in was not ended.'],
   ])('keeps the sign-in listed, and says so, when the server %s', async (_case, handler, line) => {
     serve({ ...listed(), '/v1/credentials/mine/8': handler });
@@ -548,6 +547,36 @@ describe('your sign-ins', () => {
     fireEvent.click(within(link).getByRole('button', { name: 'Yes, end it' }));
     await within(region).findByText(line);
     expect(within(region).getByText('sign-in link 3', { selector: 'span' })).toBeDefined();
+  });
+
+  it('#3938 reads the sign-ins again after a lost answer to ending one', async () => {
+    let ended = false;
+    let asked = false;
+    const calls = serve({
+      '/v1/credentials/mine': () => json({ credentials: signIns.filter((signIn) => !ended || signIn.id !== 8) }),
+      '/v1/credentials/mine/8': () => {
+        if (!asked) {
+          asked = true;
+          return json({ code: 'forbidden', message: 'no' }, 403);
+        }
+        ended = true;
+        throw new TypeError('cut');
+      },
+    });
+    const region = await signInAndOpen();
+    const link = await item(region, 'sign-in link 3');
+    fireEvent.click(within(link).getByRole('button', { name: 'End this sign-in' }));
+    fireEvent.click(within(link).getByRole('button', { name: 'Yes, end it' }));
+    await within(region).findByText('The server refused. The sign-in was not ended.');
+    fireEvent.click(within(link).getByRole('button', { name: 'End this sign-in' }));
+    fireEvent.click(within(link).getByRole('button', { name: 'Yes, end it' }));
+    await within(region).findByText('No answer from the server. This page cannot tell whether the sign-in was ended.');
+    await waitFor(() => {
+      expect(within(region).getAllByRole('listitem')).toHaveLength(2);
+    });
+    expect(within(region).queryByText('sign-in link 3', { selector: 'span' })).toBeNull();
+    expect(reads(calls)).toHaveLength(2);
+    expect(ends(calls)).toHaveLength(2);
   });
 
   it('drops a sign-in the server no longer knows as the caller’s', async () => {
@@ -630,6 +659,50 @@ describe('add a device', () => {
     const region = await signInAndOpen();
     return within(region).findByRole('region', { name: 'Add a device' });
   }
+
+  it('#3938 keeps a coded refusal, then lists a device link whose answer was lost', async () => {
+    let attempts = 0;
+    const calls = serve({
+      '/v1/whoami': () => json(accountWho),
+      '/v1/sign-in-links/mine': (method) => {
+        if (method === 'GET') return json({ sign_in_links: attempts === 2 ? [link] : [] });
+        attempts++;
+        if (attempts === 1) return json({ code: 'too_many_device_links', message: 'no' }, 409);
+        throw new TypeError('cut');
+      },
+    });
+    const section = within(await openAddDevice());
+    await section.findByText('None open.');
+    const field = section.getByLabelText<HTMLInputElement>('Name for the device (optional)');
+    fireEvent.change(field, { target: { value: 'phone' } });
+    fireEvent.click(section.getByRole('button', { name: 'Make a device link' }));
+    await section.findByText('You already have as many open device links as you may. Close one below first.');
+    fireEvent.click(section.getByRole('button', { name: 'Make a device link' }));
+    await section.findByText('No answer from the server. This page cannot tell whether the link was made. It may exist now: look for it below before you make another.');
+    await section.findByRole('button', { name: 'Close link', description: 'phone' });
+    expect(field.value).toBe('phone');
+    expect(calls.filter((call) => call.path === '/v1/sign-in-links/mine').map((call) => call.method)).toEqual(['GET', 'POST', 'POST', 'GET']);
+  });
+
+  it('#3938 keeps a coded close refusal, then reads the device links after a lost close answer', async () => {
+    let attempts = 0;
+    const calls = serve({
+      '/v1/whoami': () => json(accountWho),
+      '/v1/sign-in-links/mine': () => json({ sign_in_links: attempts === 2 ? [] : [link] }),
+      '/v1/sign-in-links/mine/21': () => {
+        attempts++;
+        if (attempts === 1) return json({ code: 'forbidden', message: 'no' }, 403);
+        throw new TypeError('cut');
+      },
+    });
+    const section = within(await openAddDevice());
+    fireEvent.click(await section.findByRole('button', { name: 'Close link' }));
+    await section.findByText('Could not close that link.');
+    fireEvent.click(section.getByRole('button', { name: 'Close link' }));
+    await section.findByText('No answer from the server. This page cannot tell whether the link was closed.');
+    await section.findByText('None open.');
+    expect(calls.filter((call) => call.path.startsWith('/v1/sign-in-links/mine')).map((call) => call.method)).toEqual(['GET', 'DELETE', 'DELETE', 'GET']);
+  });
 
   it('asks for the password first, then makes the link, hidden until Reveal, and forgets it on Done', async () => {
     const sent = device();

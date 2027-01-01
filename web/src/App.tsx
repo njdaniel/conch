@@ -1,4 +1,4 @@
-import { ModerationScope } from './Moderation';
+import { ModerationReads, ModerationScope, type ModerationOperation } from './Moderation';
 // The browser client's top level: sign-in, the operator warning, then the
 // lobby. The auth, connection and channels reducers hold the state; src/api.ts
 // does every call and is the only code that sees the credential.
@@ -1104,7 +1104,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const cameraAllowed = voiceAllowed && principal.permissions !== undefined && canDo(principal, 'use_camera');
   // How many are in each channel's voice (issue #596): one socket for the
   // page, for the list and the strip. Never opened for someone without voice.
-  const occupancy = useOccupancy({ signedIn, voiceAllowed, reachable: connection === 'connected', onUnauthorized });
+  const rereadVoice = useRef<(() => void) | null>(null);
+  const occupancy = useOccupancy({ signedIn, voiceAllowed, reachable: connection === 'connected', onUnauthorized, reread: rereadVoice });
+  const rereadMessages = live.retry;
+  const rereadModeration = useCallback((op: ModerationOperation) => {
+    if (op === 'kickVoice') rereadVoice.current?.();
+    if (op === 'removeMessage' || op === 'removeOwnMessage') rereadMessages();
+  }, [rereadMessages]);
   // Their names (issue #1103), from the channel's members; the page's own
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
@@ -2187,6 +2193,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         {/* Chat translation (issue #2837): one client per person, asking
             nothing unless whoami says the server offers translation. */}
         <TranslationProvider key={auth.principal.id} available={auth.principal.capabilities?.translation === true} hub={personHub} guest={visit !== null} onUnauthorized={onUnauthorized}>
+        <ModerationReads.Provider value={rereadModeration}>
         <Lobby
           origin={origin}
           name={shownName}
@@ -2475,6 +2482,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 dispatchChannels({ type: 'topic', id: updated.id, topic: updated.topic });
               }}
               onUnauthorized={onUnauthorized}
+              onLost={refreshChannels}
               onClose={close}
             />
           )}
@@ -2496,6 +2504,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             />
           )}
           {...(auth.principal.kind === 'human' && visit === null ? { onLeft: leftChannel } : {})}
+          onLeaveLost={refreshChannels}
           {...(auth.principal.kind === 'human' && visit === null ? {
             channelNotifications: {
               policy: notifications.policy,
@@ -2685,6 +2694,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           onSignOutEverywhere={signOutEverywhere}
           signOutProblem={everywhereFailed}
         />
+        </ModerationReads.Provider>
         </TranslationProvider>
         </BlocksProvider>
         </DmMissedCalls.Provider>
