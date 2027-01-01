@@ -95,7 +95,7 @@ export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
                     <button type="button" aria-label={`Cancel upload of ${name}`} onClick={() => { draft.cancel(item.key); }}>Cancel</button>
                   ) : (
                     <>
-                      {item.status === 'cancelled' || (item.status === 'failed' && item.retryable) ? (
+                      {item.status === 'pending' || item.status === 'cancelled' || (item.status === 'failed' && item.retryable) ? (
                         <button type="button" aria-label={`Retry upload of ${name}`} onClick={() => { draft.retry(item.key); }}>Retry</button>
                       ) : null}
                       <button type="button" data-dm-remove-file aria-label={`Remove ${name}`} onClick={(event) => { remove(item.key, event.currentTarget); }}>Remove</button>

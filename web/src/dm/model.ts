@@ -8,7 +8,7 @@
 // reconnect shows). Messages of one conversation are ordered by id, oldest
 // first. Ids are only comparable inside one conversation.
 import type { DMConversationV1, DMMessageV1 } from '../schema/generated';
-import { loadDmStored, saveDmStored } from '../state/draftStore';
+import { loadDmStored, saveDmStored, type StoredDmPending } from '../state/draftStore';
 import type { DmFailure } from './api';
 import type { DmAttachment, DmDraftMemory } from './drafts';
 
@@ -69,13 +69,17 @@ export function settle(pending: readonly Pending[], arrived: readonly DMMessageV
   return kept.length === pending.length ? pending : kept;
 }
 
+export function pendingFromStored(stored: readonly StoredDmPending[]): Pending[] {
+  return stored.map((send) => ({
+    nonce: send.nonce, at: send.at, body: send.body, draftText: send.draftText ?? send.body,
+    files: send.fileIds.map((id) => ({ id })), status: send.outcome, failure: send.failure, restored: true,
+  }));
+}
+
 // Each conversation keeps its sends across transcript mounts and reloads.
 export function pendingSends(memory?: DmDraftMemory & { readonly conversation: number }) {
   const stored = memory === undefined ? undefined : loadDmStored(memory.principal, memory.scope)?.pending[String(memory.conversation)];
-  let pending: readonly Pending[] = stored?.map((send) => ({
-    nonce: send.nonce, at: send.at, body: send.body, draftText: send.draftText ?? send.body,
-    files: send.fileIds.map((id) => ({ id })), status: send.outcome, failure: send.failure, restored: true,
-  })) ?? [];
+  let pending: readonly Pending[] = pendingFromStored(stored ?? []);
   const listeners = new Set<() => void>();
   let active = true;
   return {
