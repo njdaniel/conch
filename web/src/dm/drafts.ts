@@ -1,16 +1,23 @@
 import { uploadRefusalLine } from '../fileSize';
 import { waitWords } from '../Invite';
+import { maxDraftAttachments } from '../state/attachments';
+import { loadDmStored, saveDmStored } from '../state/draftStore';
 import type { DMFileV1 } from '../schema/generated';
 import type { DmApi, DmFailure } from './api';
 
 // PostDMMessageRequestV1.Validate uses FileAttachmentV1 and MaxFileAttachments.
-export const dmFileLimit = 10;
+export const dmFileLimit = maxDraftAttachments;
+
+export const unnamedFile = 'Attachment';
+
+// Uploaded ids can be used before metadata is available again.
+export type DmAttachment = Pick<DMFileV1, 'id'> & Partial<Pick<DMFileV1, 'filename' | 'size'>>;
 
 type DraftFile = { readonly key: number } & (
   | { readonly status: 'uploading'; readonly chosen: File; readonly controller: AbortController }
   | { readonly status: 'failed'; readonly chosen: File; readonly error: string; readonly retryable: boolean }
   | { readonly status: 'cancelled'; readonly chosen: File }
-  | { readonly status: 'ready' | 'refused'; readonly uploaded: DMFileV1 }
+  | { readonly status: 'ready' | 'refused'; readonly uploaded: DmAttachment }
 );
 
 interface Draft {
@@ -28,18 +35,25 @@ export interface DmEditDraft {
   readonly failure: DmFailure | null;
 }
 
-export function attachedFiles(draft: Draft): readonly DMFileV1[] | null {
-  const files: DMFileV1[] = [];
+export function attachedFiles(draft: Draft): readonly DmAttachment[] | null {
+  // A files-only message needs the names for its body, including after reload.
+  const filesOnly = draft.text.trim() === '';
+  const files: DmAttachment[] = [];
   for (const item of draft.files) {
-    if (!('uploaded' in item)) return null;
+    if (!('uploaded' in item) || (filesOnly && item.uploaded.filename === undefined)) return null;
     files.push(item.uploaded);
   }
   return files;
 }
 
+export interface DmDraftMemory {
+  readonly principal: number;
+  readonly scope: string;
+}
+
 // One owner per conversation. Only the owner starts and cancels requests,
 // even when two mounted views refer to the same draft.
-export function dmDraft(api: DmApi | null, conversation: number, text = '') {
+export function dmDraft(api: DmApi | null, conversation: number, text = '', memory?: DmDraftMemory) {
   let draft: Draft = { text, files: [], skipped: [] };
   let edit: DmEditDraft | null = null;
   let nextKey = 0;
@@ -47,20 +61,58 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
   const listeners = new Set<() => void>();
   const editListeners = new Set<() => void>();
   const retryTimers = new Map<number, number>();
+  const metadata = new Set<number>();
 
-  function update(next: Draft) {
+  function restore() {
+    if (memory === undefined) return;
+    const kept = loadDmStored(memory.principal, memory.scope)?.drafts[String(conversation)];
+    if (kept === undefined) return;
+    update({ text: kept.text, files: kept.fileIds.map((id) => ({ key: ++nextKey, status: 'ready', uploaded: { id } })), skipped: [] }, false);
+    const saved = kept.edit;
+    if (saved !== undefined) updateEdit({ id: saved.message, text: saved.text, original: saved.original, saving: false, lastSent: null, failure: null }, false);
+  }
+
+  function remember() {
+    if (!active || memory === undefined) return;
+    const fileIds = draft.files.flatMap((item) => 'uploaded' in item ? [item.uploaded.id] : []);
+    saveDmStored(memory.principal, memory.scope, conversation, {
+      draft: { text: draft.text, fileIds, ...(edit === null ? {} : { edit: { message: edit.id, text: edit.text, original: edit.original } }) },
+    });
+  }
+
+  function update(next: Draft, keep = true) {
     draft = next;
+    if (keep) remember();
     for (const listener of listeners) listener();
   }
 
-  function updateEdit(next: DmEditDraft | null) {
+  function updateEdit(next: DmEditDraft | null, keep = true) {
     if (edit === next) return;
+    const changed = edit?.id !== next?.id || edit?.text !== next?.text || edit?.original !== next?.original;
     edit = next;
+    if (keep && changed) remember();
     for (const listener of editListeners) listener();
   }
 
   function replaceFile(key: number, next: DraftFile) {
     update({ ...draft, files: draft.files.map((item) => item.key === key ? next : item) });
+  }
+
+  function resolveFiles() {
+    if (api === null || !active) return;
+    for (const item of draft.files) {
+      if (!('uploaded' in item) || item.uploaded.filename !== undefined || metadata.has(item.key)) continue;
+      metadata.add(item.key);
+      void api.fileMeta(conversation, item.uploaded.id).then((result) => {
+        metadata.delete(item.key);
+        if (!active || !draft.files.includes(item)) return;
+        // Without an answer it gets a name of its own, or a files-only message
+        // could never be sent. The server says on Send if the file is gone.
+        const found = result.ok && result.value.id === item.uploaded.id;
+        const uploaded = found ? result.value : { ...item.uploaded, filename: unnamedFile };
+        update({ ...draft, files: draft.files.map((file) => file === item ? { ...item, uploaded } : file) }, false);
+      });
+    }
   }
 
   async function upload(key: number, chosen: File) {
@@ -96,6 +148,18 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
     }
   }
 
+  function stop() {
+    active = false;
+    for (const item of draft.files) {
+      if (item.status === 'uploading') item.controller.abort();
+    }
+    for (const timer of retryTimers.values()) window.clearTimeout(timer);
+    retryTimers.clear();
+    update({ text: '', files: [], skipped: [] }, false);
+    updateEdit(null, false);
+  }
+
+  restore();
   return {
     get: () => draft,
     subscribe: (listener: () => void) => {
@@ -149,36 +213,38 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
       update({ ...draft, files });
     },
     sent: () => { update({ text: '', files: [], skipped: [] }); },
-    restoreRefused: (text: string, files: readonly DMFileV1[]): boolean => {
+    resolveFiles,
+    restoreRefused: (text: string, files: readonly DmAttachment[]): boolean => {
       if (!active || draft.text !== '' || draft.files.length > 0) return false;
       update({ ...draft, text, files: files.map((uploaded) => ({ key: ++nextKey, status: 'refused', uploaded })) });
+      resolveFiles();
       return true;
     },
-    start: () => { active = true; },
-    stop: () => {
-      active = false;
-      for (const item of draft.files) {
-        if (item.status === 'uploading') item.controller.abort();
-      }
-      for (const timer of retryTimers.values()) window.clearTimeout(timer);
-      retryTimers.clear();
-      update({ text: '', files: [], skipped: [] });
-      updateEdit(null);
+    start: () => {
+      if (active) return;
+      active = true;
+      restore();
+    },
+    stop,
+    forget: () => {
+      if (!active) return;
+      stop();
+      active = true;
+      remember();
     },
   };
 }
 
 export type DmDraft = ReturnType<typeof dmDraft>;
 
-export function dmDrafts(api: DmApi | null) {
-  const held = new Map<string, DmDraft>();
+export function dmDrafts(api: DmApi | null, memory?: DmDraftMemory) {
+  const held = new Map<number, DmDraft>();
   return {
     forConversation: (conversation: number): DmDraft => {
-      const key = `dm:${String(conversation)}`;
-      const existing = held.get(key);
+      const existing = held.get(conversation);
       if (existing !== undefined) return existing;
-      const draft = dmDraft(api, conversation);
-      held.set(key, draft);
+      const draft = dmDraft(api, conversation, '', memory);
+      held.set(conversation, draft);
       return draft;
     },
     cancelUploads: () => {

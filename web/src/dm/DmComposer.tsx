@@ -3,12 +3,12 @@
 // breaks the line) and none that do not (no mentions, whispers, threads or
 // typed payloads: a DM carries text and files alone). A draft is kept per
 // conversation by the provider, so switching away and back keeps it.
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react';
 import { Glyph } from '../Icons';
 import { formatSize } from '../fileSize';
-import type { DMFileV1 } from '../schema/generated';
 import { isDmOperationServed } from './api';
-import { attachedFiles, dmFileLimit, type DmDraft } from './drafts';
+import { attachedFiles, dmFileLimit, unnamedFile, type DmAttachment, type DmDraft } from './drafts';
+import { fileNotAttachable } from './model';
 
 export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
   readonly name: string;
@@ -16,7 +16,7 @@ export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
   readonly inputRef?: Ref<HTMLTextAreaElement>;
   readonly onDraft?: (text: string) => void;
   // Once the transcript queues the send, it owns the text and attachments.
-  readonly onSend: (text: string, files: readonly DMFileV1[]) => boolean;
+  readonly onSend: (text: string, files: readonly DmAttachment[]) => boolean;
 }) {
   const messageId = useId();
   const [state, setState] = useState(draft.get);
@@ -27,9 +27,11 @@ export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
     sync();
     return unsubscribe;
   }, [draft]);
+  useEffect(() => { draft.resolveFiles(); }, [draft]);
   const picker = useRef<HTMLInputElement>(null);
   const attached = attachedFiles(state);
   const canSend = attached !== null && (state.text.trim() !== '' || attached.length > 0);
+  const firstUnnamedRefusal = state.files.find((item) => item.status === 'refused' && item.uploaded.filename === undefined);
   const full = state.files.length >= dmFileLimit;
   const countError = `Only ${String(dmFileLimit)} files can be attached to one message.`;
 
@@ -68,13 +70,13 @@ export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
       {state.files.length === 0 ? null : (
         <ul className="draft-attachments dm-draft-attachments" aria-label="Attached files">
           {state.files.map((item) => {
-            const name = 'uploaded' in item ? item.uploaded.filename : item.chosen.name;
+            const name = 'uploaded' in item ? item.uploaded.filename ?? unnamedFile : item.chosen.name;
             const size = 'uploaded' in item ? item.uploaded.size : item.chosen.size;
             return (
               <li key={item.key} className="draft-attachment">
                 <div className="dm-draft-file-info">
                   <span className="draft-attachment-name" title={name}>{name}</span>
-                  <span className="hint draft-attachment-size">{formatSize(size)}</span>
+                  {size === undefined ? null : <span className="hint draft-attachment-size">{formatSize(size)}</span>}
                 </div>
                 {item.status === 'uploading' ? (
                   <span role="status" aria-label={`Uploading ${name}`} className="hint">Uploading…</span>
@@ -82,8 +84,10 @@ export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
                 {item.status === 'failed' ? (
                   <span role="alert" className="draft-attachment-error">{item.error}</span>
                 ) : null}
-                {item.status === 'refused' ? (
-                  <span role="alert" className="draft-attachment-error">Check {name}. The server refused an attachment.</span>
+                {item.status === 'refused' && (item.uploaded.filename !== undefined || item === firstUnnamedRefusal) ? (
+                  <span role="alert" className="draft-attachment-error">
+                    {item.uploaded.filename === undefined ? fileNotAttachable : `Check ${item.uploaded.filename}. ${fileNotAttachable}`}
+                  </span>
                 ) : null}
                 {item.status === 'cancelled' ? <span className="hint">Upload cancelled.</span> : null}
                 <div className="dm-draft-file-actions">

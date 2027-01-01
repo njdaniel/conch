@@ -27,7 +27,7 @@ import { useCopy } from '../useCopy';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
-import { canRetrySend, cannotMessage, noAccess, peerName, removedBody, type Pending, type PendingSends } from './model';
+import { canRetrySend, cannotMessage, fileNotAttachable, noAccess, peerName, removedBody, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { JumpToLatest } from '../toLatest';
 import { transcriptRows, useTranscriptPlace } from './useTranscriptPlace';
@@ -399,14 +399,15 @@ function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: P
 }
 
 function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
+  const names = pending.files.flatMap((file) => file.filename === undefined ? [] : [file.filename]);
+  const attachmentRefusal = names.length === 0 ? fileNotAttachable : `${fileNotAttachable} Check ${names.join(', ')}.`;
   const line =
     pending.status === 'sending' ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
-        : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
-          : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.'
-            : pending.failure === 'file_not_attachable'
-              ? `The server refused an attachment. Check ${pending.files.map((file) => file.filename).join(', ')}.`
-              : 'Not sent.';
+        : pending.failure === 'file_not_attachable' ? `${pending.restored === true ? 'Failed. ' : ''}${attachmentRefusal}`
+          : pending.restored === true ? 'Failed.'
+            : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
+              : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.' : 'Not sent.';
   return (
     <li className="message dm-message pending" data-pending={pending.nonce}>
       <MessageLine at={pending.at} author={author} authorId={viewer} avatar={avatar} viewer={viewer} interactive={false}>

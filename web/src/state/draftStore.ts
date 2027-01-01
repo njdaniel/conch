@@ -1,14 +1,17 @@
 // What has been typed and not sent, kept for the tab across a reload (issues
 // #1039 and #3813). It is in sessionStorage, per tab: a reload or a tab the
 // browser restores finds it, closing the tab ends it. It holds text and ids,
-// by the signed-in person's id and the channel's id (so a rename keeps it),
-// an open edit by message id, and sends not confirmed yet. Uploaded file ids
-// are kept, never file bytes or names. Never a credential, token or code.
+// by the signed-in person's id and the channel or conversation id,
+// an open edit by message id, and sends not confirmed yet. Attachment lists
+// keep only uploaded file ids. A pending send keeps the body it sent, including
+// file names when they are the body of a files-only message. No file bytes,
+// credentials, tokens or codes are stored.
 //
 // Every access is guarded: with storage refused the page keeps its drafts and
 // pending sends in memory, as before, and says nothing.
 import { MAX_POST_REQUEST_BYTES, type Audience, type Payload } from '../schema/message';
 import { fileAttachmentPayloadSchema } from '../schema/file';
+import { MAX_DM_CLIENT_NONCE_BYTES } from '../schema/generated';
 import { maxDraftAttachments } from './attachments';
 import type { PendingSend } from './messages';
 
@@ -61,6 +64,29 @@ export interface StoredPending {
   readonly requestId?: string;
 }
 
+export interface StoredDmDraft {
+  readonly text: string;
+  readonly fileIds: readonly number[];
+  readonly edit?: StoredEdit & { readonly original: string };
+}
+
+export interface StoredDmPending {
+  readonly nonce: string;
+  readonly at: string;
+  readonly body: string;
+  // Only separate from body for a files-only send.
+  readonly draftText?: string;
+  readonly fileIds: readonly number[];
+  readonly outcome: 'failed' | 'unconfirmed';
+  readonly failure?: 'file_not_attachable';
+}
+
+interface StoredDms {
+  readonly scope: string;
+  readonly drafts: Readonly<Record<string, StoredDmDraft>>;
+  readonly pending: Readonly<Record<string, readonly StoredDmPending[]>>;
+}
+
 export interface Stored {
   readonly principal: number;
   // Channel id to draft.
@@ -74,6 +100,8 @@ export interface Stored {
   readonly replies: Readonly<Record<string, Readonly<Record<string, string>>>>;
   // Channel id to its sends still needing an answer or a chosen retry.
   readonly pending: Readonly<Record<string, readonly StoredPending[]>>;
+  // Older pages read the channel fields without this optional section.
+  readonly dms?: StoredDms;
 }
 
 // The room a stored draft leaves for the rest of a post request (the
@@ -131,6 +159,10 @@ function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+function fileIdsOf(value: unknown): number[] | null {
+  return Array.isArray(value) && value.length <= maxDraftAttachments && value.every(positiveId) && new Set(value).size === value.length ? [...value] : null;
+}
+
 function audienceOf(value: unknown): Audience | null | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return null;
@@ -180,6 +212,24 @@ interface PendingCandidate {
   readonly value: unknown;
 }
 
+// The input is newest first. Keep whole sends so Retry keeps the same request.
+function keepPending<T>(sorted: readonly T[], keyOf: (send: T) => string, sizeOf: (send: T) => number): T[] {
+  let bytes = 0;
+  const kept: T[] = [];
+  const keys = new Set<string>();
+  for (const send of sorted) {
+    if (kept.length >= maxStoredPending) break;
+    const key = keyOf(send);
+    if (keys.has(key)) continue;
+    const size = sizeOf(send);
+    if (bytes + size > pendingBudgetBytes) continue;
+    keys.add(key);
+    bytes += size;
+    kept.push(send);
+  }
+  return kept;
+}
+
 // boundedPending validates every line and keeps the newest whole ones within
 // both budgets, whether they came from the page or from edited storage.
 function boundedPending(principal: number, candidates: readonly PendingCandidate[]): Record<string, StoredPending[]> {
@@ -190,23 +240,67 @@ function boundedPending(principal: number, candidates: readonly PendingCandidate
     return send === null ? [] : [send];
   });
   valid.sort((a, b) => b.at - a.at || b.localId - a.localId);
-  let bytes = 0;
-  const kept: StoredPending[] = [];
-  const localIds = new Set<string>();
-  for (const send of valid) {
-    if (kept.length >= maxStoredPending) break;
-    const key = `${String(send.channelId)}:${String(send.localId)}`;
-    if (localIds.has(key)) continue;
-    const size = jsonBytes(send.body, encoder);
-    if (bytes + size > pendingBudgetBytes) continue;
-    localIds.add(key);
-    bytes += size;
-    kept.push(send);
-  }
+  const kept = keepPending(valid, (send) => `${String(send.channelId)}:${String(send.localId)}`, (send) => jsonBytes(send.body, encoder));
   kept.sort((a, b) => a.at - b.at || a.localId - b.localId);
   const pending: Record<string, StoredPending[]> = {};
   for (const send of kept) pending[String(send.channelId)] = [...(pending[String(send.channelId)] ?? []), send];
   return pending;
+}
+
+function dmDraftOf(value: unknown, encoder: TextEncoder): StoredDmDraft | null {
+  if (!isRecord(value)) return null;
+  const text = typeof value.text === 'string' ? capped(value.text) : '';
+  const fileIds = fileIdsOf(value.fileIds) ?? [];
+  const edit = value.edit;
+  if (isRecord(edit) && positiveId(edit.message) && typeof edit.text === 'string' &&
+    typeof edit.original === 'string' && jsonBytes(edit.original, encoder) <= MAX_POST_REQUEST_BYTES) {
+    return { text, fileIds, edit: { message: edit.message, text: capped(edit.text), original: edit.original } };
+  }
+  return text === '' && fileIds.length === 0 ? null : { text, fileIds };
+}
+
+function dmPendingOf(value: unknown, encoder: TextEncoder): StoredDmPending | null {
+  if (!isRecord(value) || typeof value.nonce !== 'string' || value.nonce.length > MAX_DM_CLIENT_NONCE_BYTES ||
+    !/^[A-Za-z0-9_-]+$/.test(value.nonce) || typeof value.at !== 'string' || !Number.isFinite(Date.parse(value.at))) return null;
+  if (typeof value.body !== 'string' || value.body.trim() === '' || jsonBytes(value.body, encoder) > pendingBudgetBytes) return null;
+  if (value.outcome !== 'failed' && value.outcome !== 'unconfirmed') return null;
+  const fileIds = fileIdsOf(value.fileIds);
+  if (fileIds === null) return null;
+  const draftText = typeof value.draftText === 'string' && value.draftText.trim() === '' ? capped(value.draftText) : undefined;
+  return {
+    nonce: value.nonce, at: value.at, body: value.body, fileIds, outcome: value.outcome,
+    ...(draftText === undefined ? {} : { draftText }),
+    ...(value.outcome === 'failed' && value.failure === 'file_not_attachable' ? { failure: value.failure } : {}),
+  };
+}
+
+function dmsOf(value: unknown): StoredDms | undefined {
+  if (!isRecord(value) || typeof value.scope !== 'string' || value.scope === '') return undefined;
+  const encoder = new TextEncoder();
+  const drafts: Record<string, StoredDmDraft> = {};
+  if (isRecord(value.drafts)) {
+    for (const [id, stored] of Object.entries(value.drafts)) {
+      if (!positiveId(Number(id)) || String(Number(id)) !== id) continue;
+      const draft = dmDraftOf(stored, encoder);
+      if (draft !== null) drafts[id] = draft;
+    }
+  }
+  const candidates: { id: string; send: StoredDmPending; at: number }[] = [];
+  if (isRecord(value.pending)) {
+    for (const [id, sends] of Object.entries(value.pending)) {
+      if (!positiveId(Number(id)) || String(Number(id)) !== id || !Array.isArray(sends)) continue;
+      for (const stored of sends) {
+        const send = dmPendingOf(stored, encoder);
+        if (send !== null) candidates.push({ id, send, at: Date.parse(send.at) });
+      }
+    }
+  }
+  candidates.reverse().sort((a, b) => b.at - a.at);
+  const kept = keepPending(candidates, ({ id, send }) => `${id}:${send.nonce}`,
+    ({ send }) => jsonBytes(send.body, encoder) + (send.draftText === undefined ? 0 : jsonBytes(send.draftText, encoder)));
+  const pending: Record<string, StoredDmPending[]> = {};
+  for (const { id, send } of kept.reverse()) (pending[id] ??= []).push(send);
+  return { scope: value.scope, drafts, pending };
 }
 
 function read(): Stored | null {
@@ -250,33 +344,48 @@ function read(): Stored | null {
         for (const send of sends) candidates.push({ channelId: Number(id), value: send });
       }
     }
-    return { principal: parsed.principal, drafts, targets, edits, replies, pending: boundedPending(parsed.principal, candidates) };
+    const dms = dmsOf(parsed.dms);
+    return { principal: parsed.principal, drafts, targets, edits, replies, pending: boundedPending(parsed.principal, candidates), ...(dms === undefined ? {} : { dms }) };
   } catch {
     return null;
   }
 }
 
-// write keeps the snapshot. If it cannot (refused, or the quota is full) it
-// tries once without the pending sends, which can be large, so that they don't
-// take the drafts with them. If that fails too the old one is removed rather
-// than left: it would bring back text that has since been sent or deleted, and
-// the page goes on in memory.
-function write(stored: Stored): void {
+function tryWrite(stored: Stored): boolean {
   try {
-    if (Object.keys(stored.drafts).length === 0 && Object.keys(stored.targets).length === 0 && Object.keys(stored.edits).length === 0 && Object.keys(stored.replies).length === 0 && Object.keys(stored.pending).length === 0) {
+    const { dms } = stored;
+    const hasDms = dms !== undefined && (Object.keys(dms.drafts).length > 0 || Object.keys(dms.pending).length > 0);
+    if (Object.keys(stored.drafts).length === 0 && Object.keys(stored.targets).length === 0 && Object.keys(stored.edits).length === 0 && Object.keys(stored.replies).length === 0 && Object.keys(stored.pending).length === 0 && !hasDms) {
       window.sessionStorage.removeItem(key);
-      return;
+      return true;
     }
     // No replies or pending sends, no key: the record stays what it was before
     // they existed.
     const snapshot: Record<string, unknown> = { ...stored };
     if (Object.keys(stored.replies).length === 0) delete snapshot.replies;
     if (Object.keys(stored.pending).length === 0) delete snapshot.pending;
+    if (!hasDms) delete snapshot.dms;
     window.sessionStorage.setItem(key, JSON.stringify(snapshot));
+    return true;
   } catch {
-    clearStored();
-    if (Object.keys(stored.pending).length > 0) write({ ...stored, pending: {} });
+    return false;
   }
+}
+
+// At quota, give channel drafts and sends first claim on the space. Give up
+// DM sends first, then DM drafts. Open pages still hold them in memory.
+function write(stored: Stored, dmOnly = false): void {
+  if (tryWrite(stored)) return;
+  const { dms, ...channels } = stored;
+  if (dms !== undefined) {
+    if (Object.keys(dms.pending).length > 0 && tryWrite({ ...channels, dms: { ...dms, pending: {} } })) return;
+    if (tryWrite(channels)) return;
+  }
+  // A DM write must never evict a channel's existing snapshot. Channel writes
+  // still try without pending sends, then clear stale text if even that fails.
+  if (dmOnly) return;
+  clearStored();
+  if (Object.keys(channels.pending).length > 0) tryWrite({ ...channels, pending: {} });
 }
 
 // clearStored removes everything kept, at sign-out and when the person signing
@@ -294,10 +403,12 @@ export function loadStored(principal: number): Stored {
   const stored = read();
   if (stored === null || stored.principal !== principal) {
     if (stored !== null) clearStored();
-    return { principal, drafts: {}, targets: {}, edits: {}, replies: {}, pending: {} };
+    return empty(principal);
   }
   return stored;
 }
+
+const empty = (principal: number): Stored => ({ principal, drafts: {}, targets: {}, edits: {}, replies: {}, pending: {} });
 
 // saveDrafts replaces the kept drafts and audiences (by channel id), leaving
 // open edits, replies and pending sends.
@@ -374,4 +485,36 @@ export function pruneStored(principal: number, keep: (channelId: number) => bool
     replies: without(was.replies, kept),
     pending: without(was.pending, kept),
   });
+}
+
+// DM owners can still have an answer on the way during a sign-in change.
+// Only the page's sign-in lifecycle can discard another account's snapshot.
+export function loadDmStored(principal: number, scope: string): StoredDms | undefined {
+  const stored = read();
+  return stored?.principal === principal && stored.dms?.scope === scope ? stored.dms : undefined;
+}
+
+export function saveDmStored(principal: number, scope: string, conversation: number, change: {
+  readonly draft?: StoredDmDraft;
+  readonly pending?: readonly StoredDmPending[];
+}): void {
+  const stored = read() ?? empty(principal);
+  if (stored.principal !== principal || !positiveId(principal) || !positiveId(conversation)) return;
+  const was = stored.dms?.scope === scope ? stored.dms : { scope, drafts: {}, pending: {} };
+  const id = String(conversation);
+  const dms = dmsOf({
+    scope,
+    drafts: change.draft === undefined ? was.drafts : { ...was.drafts, [id]: change.draft },
+    pending: change.pending === undefined ? was.pending : { ...was.pending, [id]: change.pending },
+  });
+  write({ ...stored, dms }, true);
+}
+
+export function pruneDmStored(principal: number, scope: string, keep: (conversation: number) => boolean): void {
+  const stored = read();
+  const dms = stored?.dms;
+  if (stored?.principal !== principal || dms?.scope !== scope) return;
+  const kept = (id: string) => keep(Number(id));
+  if (Object.keys(dms.drafts).every(kept) && Object.keys(dms.pending).every(kept)) return;
+  write({ ...stored, dms: { scope, drafts: without(dms.drafts, kept), pending: without(dms.pending, kept) } }, true);
 }

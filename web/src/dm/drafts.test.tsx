@@ -1,14 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dmTransport } from '../api';
+import { clearStored, loadDmStored } from '../state/draftStore';
 import { createDmSession, failureOf, type DmApi, type DmFailure, type DmResult } from './api';
 import { DmComposer } from './DmComposer';
 import { DmContext, DmProvider, useDm, useDmValue } from './DmContext';
 import { DmRoute } from './DmRoute';
 import { dmDraft } from './drafts';
-import { removedBody } from './model';
+import { canRetrySend, pendingSends, removedBody, settle } from './model';
 import type { InboxStatus } from './useDmInbox';
+import { useDmTranscript } from './useDmTranscript';
 import { fake, file, later, me, mockOperationAvailability, ownMessage, peerMessage, snapshot } from './testkit';
 
 const scope = 'https://a.example|3';
@@ -46,6 +48,7 @@ beforeEach(() => { mockOperationAvailability({ uploadDmFile: true }); });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  clearStored();
 });
 
 describe('DM draft edits', () => {
@@ -405,7 +408,7 @@ describe('DM draft files', () => {
     expect(screen.getByRole('button', { name: 'Remove agenda.pdf' })).toBeDefined();
   });
 
-  it('keeps draft text and files out of browser storage', async () => {
+  it('keeps drafts in memory when the provider uses an injected API', async () => {
     const { api } = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('memory-only.txt')) });
     const storage = vi.spyOn(Storage.prototype, 'setItem');
     const { rerender } = render(routes(api, 12));
@@ -712,7 +715,7 @@ describe('DM draft files', () => {
     await waitFor(() => { expect(screen.queryByRole('button', { name: 'Remove first.txt' })).toBeNull(); });
   });
 
-  it('names a file the server will not attach and keeps the text when the file is removed', async () => {
+  it('shows the server’s refusal and keeps the text when the file is removed', async () => {
     const send = vi.fn<DmApi['send']>()
       .mockResolvedValueOnce({ ok: false, failure: failureOf(409, 'dm_file_not_attachable') })
       .mockResolvedValueOnce({ ok: true, message: { ...ownMessage(), body: 'Keep these words', file_ids: undefined } });
@@ -724,7 +727,7 @@ describe('DM draft files', () => {
     const sendButton = screen.getByRole('button', { name: 'Send' });
     fireEvent.click(sendButton);
 
-    expect((await screen.findByRole('alert')).textContent).toContain('expired.txt');
+    expect((await screen.findByRole('alert')).textContent).toBe('Check expired.txt. The server refused an attachment.');
     fireEvent.click(screen.getByRole('button', { name: 'Remove expired.txt' }));
     expect((await ready()).value).toBe('Keep these words');
     fireEvent.click(sendButton);
@@ -746,7 +749,7 @@ describe('DM draft files', () => {
     const sendButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
     fireEvent.click(sendButton);
     expect(send.mock.calls[0]?.[1].body).toBe('expired.txt');
-    expect((await screen.findByRole('alert')).textContent).toContain('expired.txt');
+    expect((await screen.findByRole('alert')).textContent).toBe('Check expired.txt. The server refused an attachment.');
     expect(box.value).toBe(typed);
     fireEvent.click(screen.getByRole('button', { name: 'Remove expired.txt' }));
     expect(box.value).toBe(typed);
@@ -769,7 +772,7 @@ describe('DM draft files', () => {
     await act(async () => { answer.resolve({ ok: false, failure: 'file_not_attachable' }); await answer.promise; });
 
     const log = within(screen.getByRole('log', { name: 'Messages' }));
-    expect(log.getByRole('alert').textContent).toContain('first.txt');
+    expect(log.getByRole('alert').textContent).toBe('The server refused an attachment. Check first.txt.');
     expect(log.getByText(typed || 'first.txt')).toBeDefined();
     const edit = log.getByRole<HTMLButtonElement>('button', { name: 'Edit draft' });
     expect(edit.disabled).toBe(true);
@@ -780,5 +783,137 @@ describe('DM draft files', () => {
     expect(box.value).toBe(typed);
     expect(document.activeElement).toBe(box);
     expect(screen.getByRole('button', { name: 'Remove first.txt' })).toBeDefined();
+  });
+});
+
+describe('DM owners across a reload', () => {
+  const memory = { principal: me, scope, conversation: 12 };
+
+  it('restores typed text, uploaded ids and the edit base without restarting an upload', async () => {
+    const onWay = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>().mockResolvedValueOnce(uploaded('kept.txt')).mockReturnValueOnce(onWay.promise);
+    const fileMeta = vi.fn<DmApi['fileMeta']>().mockResolvedValue(uploaded('kept.txt'));
+    const { api } = fake({ uploadFile, fileMeta });
+    const before = dmDraft(api, 12, '', memory);
+    before.setText(draftText);
+    before.add([new File(['private contents'], 'kept.txt'), new File(['still uploading'], 'late.txt')]);
+    await Promise.resolve();
+    before.setEdit(null, { id: 52, text: 'Edited text', original: 'Edit base', lastSent: 'Edited text', saving: true, failure: null });
+    before.stop();
+    expect(uploadFile.mock.calls[1]?.[4].aborted).toBe(true);
+    onWay.resolve(uploaded('late.txt', 42));
+    await onWay.promise;
+
+    const after = dmDraft(api, 12, '', memory);
+    expect(after.get().text).toBe(draftText);
+    expect(after.getEdit()).toEqual({ id: 52, text: 'Edited text', original: 'Edit base', lastSent: null, saving: false, failure: null });
+    expect(after.get().files).toMatchObject([{ uploaded: { id: 41 } }]);
+    after.resolveFiles();
+    after.resolveFiles();
+    await Promise.resolve();
+    expect(fileMeta).toHaveBeenCalledExactlyOnceWith(12, 41);
+    expect(after.get().files).toMatchObject([{ uploaded: { id: 41, filename: 'kept.txt' } }]);
+    expect(uploadFile).toHaveBeenCalledTimes(2);
+    expect(loadDmStored(me, scope)?.drafts['12']?.fileIds).toEqual([41]);
+    expect(window.sessionStorage.getItem('conch.web.drafts')).not.toMatch(/kept\.txt|late\.txt|private contents/);
+    after.forget();
+    expect(loadDmStored(me, scope)).toBeUndefined();
+  });
+
+  it('restores failed and interrupted sends with their exact nonce and settles delivered history', () => {
+    const before = pendingSends(memory);
+    const at = '2026-12-20T09:00:00.000Z';
+    before.update(() => [
+      { nonce: 'interrupted', at, body: 'sent.txt', draftText: '', files: [uploaded('sent.txt').value], status: 'sending' },
+      { nonce: 'failed', at, body: 'Keep these words', draftText: 'Keep these words', files: [], status: 'failed', failure: 'rate_limited' },
+    ]);
+    before.stop();
+    before.update(() => []);
+    const after = pendingSends(memory);
+    expect(after.get()).toMatchObject([
+      { nonce: 'interrupted', status: 'unconfirmed', body: 'sent.txt', draftText: '', files: [{ id: 41 }] },
+      { nonce: 'failed', status: 'failed', body: 'Keep these words' },
+    ]);
+    expect(after.get().every(canRetrySend)).toBe(true);
+    expect(loadDmStored(me, scope)?.pending['12']?.[0]).toMatchObject({ body: 'sent.txt', fileIds: [41] });
+    after.update((held) => settle(held, [{ ...ownMessage(), client_nonce: 'interrupted' }]));
+    expect(pendingSends(memory).get().map((send) => send.nonce)).toEqual(['failed']);
+  });
+
+  it('waits for the restored file name before sending a files-only draft', async () => {
+    const metadata = later<Awaited<ReturnType<DmApi['fileMeta']>>>();
+    const { api } = fake({
+      uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')),
+      fileMeta: vi.fn<DmApi['fileMeta']>().mockReturnValue(metadata.promise),
+    });
+    const before = dmDraft(api, 12, '', memory);
+    before.add([new File(['x'], 'agenda.pdf')]);
+    await Promise.resolve();
+    before.stop();
+    const after = dmDraft(api, 12, '', memory);
+    const send = vi.fn(() => true);
+    render(<DmComposer name="Grace" draft={after} onSend={send} />);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+    expect(button.disabled).toBe(true);
+    fireEvent.keyDown(await ready(), { key: 'Enter' });
+    expect(send).not.toHaveBeenCalled();
+
+    await act(async () => { metadata.resolve(uploaded('agenda.pdf')); await metadata.promise; });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(send).toHaveBeenCalledExactlyOnceWith('', [uploaded('agenda.pdf').value]);
+  });
+
+  it('can send a files-only draft whose file name cannot be read after a reload', async () => {
+    const { api } = fake({
+      uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')),
+      fileMeta: vi.fn<DmApi['fileMeta']>().mockResolvedValue({ ok: false, failure: 'not_found' }),
+    });
+    const before = dmDraft(api, 12, '', memory);
+    before.add([new File(['x'], 'agenda.pdf')]);
+    await Promise.resolve();
+    before.stop();
+    const send = vi.fn(() => true);
+    render(<DmComposer name="Grace" draft={dmDraft(api, 12, '', memory)} onSend={send} />);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+    expect(button.disabled).toBe(true);
+    await waitFor(() => { expect(button.disabled).toBe(false); });
+    fireEvent.click(button);
+    expect(send).toHaveBeenCalledExactlyOnceWith('', [{ id: 41, filename: 'Attachment' }]);
+  });
+
+  it.each(['unauthorized', 'not_found', 'forbidden', 'own_sign_in_required'] as const)(
+    'only forgets the conversation on a transcript %s if it confirms lost access',
+    async (failure) => {
+      const get = vi.fn<DmApi['get']>().mockResolvedValue({ ok: false, failure });
+      const { api } = fake({ get });
+      const draft = dmDraft(api, 12, '', memory);
+      draft.setText(draftText);
+      const sends = pendingSends(memory);
+      sends.update(() => [{ nonce: 'one', at: new Date().toISOString(), body: 'Text', draftText: 'Text', files: [], status: 'unconfirmed' }]);
+      const before = loadDmStored(me, scope);
+      const blocked = new Set<number>();
+      const { result } = renderHook(() =>
+        useDmTranscript(api, scope, 12, true, true, blocked, undefined, sends, 0, null, undefined, draft));
+      await waitFor(() => { expect(result.current.state.status).toBe(failure === 'own_sign_in_required' ? failure : 'gone'); });
+      expect(result.current.canWrite).toBe(false);
+      const retained = failure === 'unauthorized';
+      expect(draft.get().text).toBe(retained ? draftText : '');
+      expect(sends.get()).toHaveLength(retained ? 1 : 0);
+      expect(loadDmStored(me, scope)).toEqual(retained ? before : undefined);
+    },
+  );
+
+  it('keeps working drafts and sends in memory when the browser refuses storage', () => {
+    for (const method of ['getItem', 'setItem', 'removeItem'] as const) {
+      vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw new Error('storage denied'); });
+    }
+    const draft = dmDraft(null, 12, '', memory);
+    draft.setText(draftText);
+    expect(draft.get().text).toBe(draftText);
+    const sends = pendingSends(memory);
+    sends.update(() => [{ nonce: 'one', at: new Date().toISOString(), body: 'Text', draftText: 'Text', files: [], status: 'sending' }]);
+    expect(sends.get()).toHaveLength(1);
+    expect(pendingSends(memory).get()).toHaveLength(0);
   });
 });

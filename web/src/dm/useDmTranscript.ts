@@ -5,9 +5,9 @@
 // can never show another conversation's messages (no matter what is late).
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { newClientNonce, onCredentialReplacing } from '../api';
-import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
+import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
-import type { DmDraft } from './drafts';
+import type { DmAttachment, DmDraft } from './drafts';
 import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
 
 // What the person may write while their retained history is still readable.
@@ -110,7 +110,7 @@ export interface Transcript {
   readonly messages: readonly DMMessageV1[];
   readonly pending: readonly Pending[];
   readonly canWrite: boolean;
-  readonly send: (body: string, files: readonly DMFileV1[]) => boolean;
+  readonly send: (body: string, files: readonly DmAttachment[]) => boolean;
   readonly retry: (nonce: string) => Promise<void>;
   readonly discard: (nonce: string) => void;
   readonly edit: (message: number, body: string) => Promise<DmFailure | null>;
@@ -183,6 +183,10 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (failure === 'not_found' || failure === 'unauthorized' || failure === 'forbidden' || failure === 'own_sign_in_required') {
       recovery.revoked = true;
       recovery.after = null;
+      if (failure !== 'unauthorized') {
+        sends.update((held) => held.length === 0 ? held : []);
+        draft?.forget();
+      }
       act({ type: 'revoked', status: failure === 'own_sign_in_required' ? failure : 'gone' });
       return true;
     }
@@ -192,7 +196,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       act({ type: 'access', access: 'unavailable' });
     }
     return false;
-  }, [act, recovery]);
+  }, [act, draft, recovery, sends]);
 
   const setEditSync = useCallback((value: EditSync) => {
     recovery.editSync = value;
@@ -457,19 +461,24 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       if (recovery.after !== null && result.message.revision > recovery.after + 1) void catchUp();
       return;
     }
-    if (result.failure === 'file_not_attachable' && files.length > 0 &&
+    if (result.failure === 'file_not_attachable' && send.restored !== true && files.length > 0 &&
       sends.get().some((item) => item.nonce === nonce) && draft?.restoreRefused(send.draftText, files)) {
       discard(nonce);
       return;
     }
     const status = result.failure === 'unconfirmed' || result.failure === 'network' ? 'unconfirmed' : 'failed';
-    sends.update((held) => held.map((p) => p.nonce === nonce ? { ...p, status, failure: result.failure } : p));
+    sends.update((held) => held.some((p) => p.nonce === nonce)
+      ? held.map((p) => p.nonce === nonce ? { ...p, status, failure: result.failure, restored: false } : p)
+      : held);
     if (recovery.active && result.failure !== 'unconfirmed') fail(result.failure);
   }, [api, conversation, act, discard, recovery, catchUp, sends, fail, draft]);
 
-  const send = useCallback((draftText: string, files: readonly DMFileV1[]): boolean => {
-    const body = draftText.trim() === '' ? files.map((file) => file.filename).join(', ') : draftText;
-    if (!canWrite || body.trim() === '') return false;
+  const send = useCallback((draftText: string, files: readonly DmAttachment[]): boolean => {
+    if (!canWrite) return false;
+    const filesOnly = draftText.trim() === '';
+    if (filesOnly && files.some((file) => file.filename === undefined)) return false;
+    const body = filesOnly ? files.map((file) => file.filename).join(', ') : draftText;
+    if (body.trim() === '') return false;
     const nonce = newClientNonce();
     const pending: Pending = { nonce, at: new Date().toISOString(), body, draftText, files, status: 'sending' };
     sends.update((held) => [...held, pending]);

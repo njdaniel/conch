@@ -272,7 +272,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // conchd keeps volumes and mutes for the sign-ins it opens DMs to: a person's
   // own. whoami says which this is, so no page asks what is known to be refused.
   const volumesKept = visit !== null ? 'guest' : principal?.capabilities?.dm === true ? 'server' : 'own_sign_in';
-  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
+  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
   // sends the page back to sign-in. Anything else is asked again by itself:
