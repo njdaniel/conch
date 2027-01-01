@@ -209,7 +209,9 @@ func (c Config) passwordOnlyAllowed() bool {
 }
 
 // Broadcaster is the delivery seam invoked after a message is persisted.
-// The server's WebSocket hub implements it; Config.Broadcaster taps it.
+// The server's WebSocket hub implements it; Config.Broadcaster taps it. New
+// messages reach it one at a time, in the order of their ids. It must not
+// block: the posts after the message wait for it (deliverMessage).
 type Broadcaster interface {
 	BroadcastMessage(context.Context, schema.MessageV0)
 }
@@ -496,6 +498,11 @@ type Server struct {
 	// after the channel was resolved and checked and before the insert, so a
 	// test can rename the channel in that gap (issue #3736). Nil in conchd.
 	beforeMessageInsert func()
+	// posted holds the order in which new messages are sent, and
+	// beforeDelivery, when set by a test, runs in the poster's own handler
+	// between the commit and the sending (message_delivery.go).
+	posted         postQueue
+	beforeDelivery func(store.Message)
 	// gzWorkers is the static-file compression pool (static.go): the host's
 	// when Config.Host shares one, otherwise this Server's own.
 	gzWorkers chan struct{}
@@ -579,6 +586,7 @@ func New(cfg Config, st *store.Store) *Server {
 	s.events = newEventsHub()
 	s.person = newPersonHub()
 	st.OnPrivateCallUpdate(s.privateCallCommitted)
+	st.OnMessagePosted(s.messagePosted)
 	s.dmSnapshotSource = s.dmSnapshot
 	s.dmFrameAccess = st.DMFrameAllowed
 	s.metrics = newServerMetrics(s)

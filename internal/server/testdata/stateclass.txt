@@ -136,6 +136,7 @@ server.Server.agentVoice per_cell whether agents are let into voice; set once in
 server.Server.makesRooms immutable a compiled constant (temporaryRoomCreationReady) that only this package's tests turn on; holds no community data
 server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.beforeDelivery per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeMessageInsert per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforePasswordWrite per_cell test hook on the Server; set per instance in tests, nil in production
@@ -190,6 +191,7 @@ server.Server.permissionAuditViews per_cell state of this Server (one cell)
 server.Server.person per_cell state of this Server (one cell)
 server.Server.pingInterval per_cell state of this Server (one cell)
 server.Server.pingTimeout per_cell state of this Server (one cell)
+server.Server.posted per_cell this Server's messages that are stored and not sent yet (#3831), one cell's; lives as long as the Server
 server.Server.pushSender instance_budget owns the push wake limiter (push/limiter.go), built per Server, so keyed (community, registration); under a host each wake also takes the host's fair-share wake rate (HostServices.budgets.pushWakes, 600/min across cells) under Config.ShareKey (S-F5, #3286)
 server.Server.reactionBeforeRead per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.reactionLimits per_cell state of this Server (one cell)
