@@ -19,6 +19,7 @@ import { keyOf, placeKey } from './client';
 import { createdAt, FakeApi, FakeHub, general, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
 import { TranslationSettings } from './TranslationSettings';
 import { TranslationNotes } from './ConversationNotes';
+import { later } from '../dm/testkit';
 import { held, pressTwice } from '../pressTwice.testing';
 
 afterEach(() => {
@@ -424,7 +425,7 @@ describe('Settings → Language and translation (design §6.1)', () => {
   });
 
   it('shows where text goes and saves the preference whole', async () => {
-    const r = await section();
+    const r = await section((api) => { api.prefsAnswer = { ...api.prefsAnswer, never_translate: ['en'] }; });
     const region = screen.getByRole('region', { name: 'Language and translation' });
     expect(region.textContent).toContain('translate.lan:5000');
     expect(region.textContent).toContain("run by this server's operator");
@@ -434,6 +435,52 @@ describe('Settings → Language and translation (design §6.1)', () => {
     await act(async () => { await settle(); });
     expect(r.api.puts.at(-1)).toEqual({ target: 'fr', auto: true, never_translate: ['en'], disclosure_ack_provider_id: 'p1' });
     expect(within(region).getByText('Saved.')).toBeTruthy();
+  });
+
+  it('keeps every edit made during a save for the next save', async () => {
+    const r = await section((api) => { api.prefsAnswer = { ...api.prefsAnswer, never_translate: ['en'] }; });
+    const answer = later<Awaited<ReturnType<typeof r.api.putPreferences>>>();
+    vi.spyOn(r.api, 'putPreferences').mockReturnValueOnce(answer.promise);
+    const region = within(screen.getByRole('region', { name: 'Language and translation' }));
+    const target = region.getByLabelText('Preferred reading language');
+    const auto = region.getByLabelText('Translate messages automatically');
+    const languages = within(region.getByRole('group', { name: "Don't translate" }));
+    const spanish = languages.getByLabelText('Spanish');
+    fireEvent.change(target, { target: { value: 'fr' } });
+    fireEvent.click(region.getByRole('button', { name: 'Save' }));
+    expect(r.api.putPreferences).toHaveBeenCalledWith({
+      target: 'fr', auto: false, never_translate: ['en'], disclosure_ack_provider_id: 'p1',
+    });
+
+    fireEvent.change(target, { target: { value: 'es' } });
+    fireEvent.click(auto);
+    fireEvent.click(spanish);
+    await act(async () => {
+      answer.resolve({ ok: true, value: { target: 'fr', auto: false, never_translate: ['en'], disclosure_ack_provider_id: 'p1' } });
+      await answer.promise;
+    });
+    expect(region.getByRole('status').textContent).toBe('Not saved yet.');
+    expect(target).toHaveProperty('value', 'es');
+    expect(auto).toHaveProperty('checked', true);
+    expect(spanish).toHaveProperty('checked', true);
+
+    fireEvent.click(region.getByRole('button', { name: 'Save' }));
+    await act(settle);
+    expect(r.api.puts.at(-1)).toMatchObject({ target: 'es', auto: true, never_translate: ['en', 'es'] });
+    expect(region.getByRole('status').textContent).toBe('Saved.');
+    fireEvent.click(spanish);
+    expect(region.getByRole('status').textContent).not.toBe('Saved.');
+
+    const english = languages.getByLabelText('English');
+    fireEvent.click(english);
+    vi.mocked(r.api.putPreferences).mockResolvedValueOnce({ ok: true, value: { target: 'es', auto: true, disclosure_ack_provider_id: 'p1' } });
+    fireEvent.click(region.getByRole('button', { name: 'Save' }));
+    await act(settle);
+    expect(r.api.putPreferences).toHaveBeenLastCalledWith({
+      target: 'es', auto: true, never_translate: [], disclosure_ack_provider_id: 'p1',
+    });
+    expect(english).toHaveProperty('checked', false);
+    expect(region.getByRole('status').textContent).toBe('Saved.');
   });
 
   it.each([

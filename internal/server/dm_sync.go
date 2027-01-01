@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -152,6 +154,128 @@ func (s *Server) publishDMRead(ctx context.Context, reader, convID int64) {
 				Kind:           schema.DMChangeRead,
 			},
 			readerID: reader,
+		})
+	}
+}
+
+// dmRenameDelay is how long a rename waits before its peers are looked up. A
+// lookup that started at once would compete with the answer being sent, and
+// make it measurably slower when a peer is connected.
+const dmRenameDelay = 100 * time.Millisecond
+
+// dmRenames tells of renames in the background, so that how long a rename's
+// answer takes says nothing of who is connected or what they have read: the
+// route only notes the person. One goroutine at most runs, and only while
+// there is somebody to tell of. A person noted again while they wait is told
+// of once, with a read made after the last rename, so many renames in a row
+// pile up nothing.
+type dmRenames struct {
+	tell func(ctx context.Context, subject int64)
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	// mu guards waiting, running and closed.
+	mu      sync.Mutex
+	waiting map[int64]struct{}
+	running bool
+	closed  bool
+}
+
+func newDMRenames(tell func(ctx context.Context, subject int64)) *dmRenames {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &dmRenames{tell: tell, ctx: ctx, cancel: cancel, waiting: make(map[int64]struct{})}
+}
+
+// add notes that subject's new name is committed. It never waits for a read.
+func (d *dmRenames) add(subject int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	d.waiting[subject] = struct{}{}
+	if !d.running {
+		d.running = true
+		d.wg.Go(d.run)
+	}
+}
+
+func (d *dmRenames) run() {
+	for {
+		select {
+		case <-time.After(dmRenameDelay):
+		case <-d.ctx.Done(): // and next says that it is over
+		}
+		subject, ok := d.next()
+		if !ok {
+			return
+		}
+		d.tell(d.ctx, subject)
+	}
+}
+
+// next takes one person out of those waiting. With none left, or once
+// stopped, the goroutine is over, and the next add starts another.
+func (d *dmRenames) next() (subject int64, ok bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.closed {
+		for subject = range d.waiting {
+			delete(d.waiting, subject)
+			return subject, true
+		}
+	}
+	d.running = false
+	return 0, false
+}
+
+// stop cancels the read in flight, drops who is still waiting and returns
+// once the goroutine is over. The sockets close then too, and a page reads
+// everything again when it reconnects.
+func (d *dmRenames) stop() {
+	d.mu.Lock()
+	d.closed = true
+	d.mu.Unlock()
+	d.cancel()
+	d.wg.Wait()
+}
+
+// publishDMRename tells the people subject writes with that their conversation
+// may show another name (issue #3816). dmRenames calls it after the rename
+// committed. It says no name: a page reads the conversation again and is shown
+// what the reader may see. The store names exactly those whose read shows the
+// name. Before it writes, the socket checks again the credential, the person,
+// that they may see the conversation and that their DMs are on, but not
+// whether they hid it or its name still shows. A change of those in between
+// can send a signal too many, which is harmless, as it has no name.
+//
+// The cost is bounded by who is connected, not by how many conversations
+// subject has: one frame for each connected peer, and none for a socket that
+// has the same one waiting. A person renames themselves at most renamesPerDay
+// times a day; an operator's renames have no limit, and dmRenames joins them.
+//
+// The person's own pages take their name from GET /v1/whoami, which they read
+// again on the directory signal (directoryPrincipalChanged).
+func (s *Server) publishDMRename(ctx context.Context, subject int64) {
+	readCtx, cancel := context.WithTimeout(ctx, wsRecheckTimeout)
+	defer cancel()
+	readers, err := s.store.DMNameReaders(readCtx, subject, s.person.listening())
+	if err != nil {
+		if ctx.Err() == nil { // not the server stopping
+			slog.ErrorContext(ctx, "dms: find the readers of a changed name", "error", err)
+		}
+		return
+	}
+	for _, r := range readers {
+		s.publishDMFrame(ctx, r.Reader, readerDMChange{
+			DMChangedV1: schema.DMChangedV1{
+				Schema:         schema.DMChangedSchemaV1,
+				ConversationID: r.ConversationID,
+				Kind:           schema.DMChangeParticipant,
+			},
+			readerID: r.Reader,
 		})
 	}
 }

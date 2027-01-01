@@ -13,7 +13,7 @@ import { DmMissedCalls, DmProvider } from './DmContext';
 import { DmRoute } from './DmRoute';
 import { DmTranscript } from './DmTranscript';
 import { removedBody } from './model';
-import { conversation, fake, fixture, later, me, mockOperationAvailability, ownMessage, peerMessage, removedMessage, snapshot, type Fake } from './testkit';
+import { conversation, fake, fixture, later, me, mockOperationAvailability, ownMessage, peerMessage, removedMessage, snapshot, snapshotNaming, type Fake } from './testkit';
 
 const scope = 'https://a.example|3';
 
@@ -215,7 +215,10 @@ describe('the transcript', () => {
 
   it('puts Back, the peer heading and the named Call button in one header', async () => {
     const name = 'bob';
-    const f = fake({ get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), peer_name: name } }) });
+    const f = fake({
+      get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), peer_name: name } }),
+      snapshot: vi.fn<DmApi['snapshot']>().mockResolvedValue({ ok: true, value: snapshotNaming(name) }),
+    });
     const invite = vi.fn<PrivateCallAPI['invite']>();
     const calls: PrivateCallAPI = {
       subscribe: vi.fn(),

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { held, pressTwice } from './pressTwice.testing';
@@ -12,7 +12,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 type Call = { readonly method: string; readonly path: string; readonly body: unknown };
 
-function serve(me: { id: number; kind: string; name: string; role: string }, rename: (name: string) => Response | Promise<Response>) {
+function serve(me: { id: number; kind: string; name: string; role: string }, rename: (name: string) => Response | Promise<Response>, whoami = (body: unknown): Response | Promise<Response> => json(body)) {
+  let now = me;
   const calls: Call[] = [];
   vi.stubGlobal(
     'fetch',
@@ -22,10 +23,14 @@ function serve(me: { id: number; kind: string; name: string; role: string }, ren
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       calls.push({ method, path, body });
       if (new Headers(init?.headers).get('Authorization') !== `Bearer ${secret}`) return Promise.resolve(json({}, 401));
-      if (path === '/v1/whoami') return Promise.resolve(json(me));
+      if (path === '/v1/whoami') return Promise.resolve(whoami(now));
       if (path === '/v1/channels') return Promise.resolve(json({ channels: [] }));
       if (method === 'PUT' && path === `/v1/principals/${String(me.id)}/name`) {
-        return Promise.resolve(rename((body as { name: string }).name));
+        // The next whoami has the name this answers.
+        return Promise.resolve(rename((body as { name: string }).name)).then(async (answer) => {
+          if (answer.ok) now = { ...me, name: ((await answer.clone().json()) as { principal: { name: string } }).principal.name };
+          return answer;
+        });
       }
       return Promise.resolve(json({}, 404));
     }),
@@ -64,6 +69,27 @@ afterEach(() => {
 });
 
 describe('change your name', () => {
+  it('keeps the new name when a whoami asked for before it answers after it', async () => {
+    const late: (() => void)[] = [];
+    let hold = false;
+    serve(member, (name) => json({ principal: { id: 2, kind: 'human', name, created_at } }), (body) =>
+      hold ? new Promise((resolve) => { late.push(() => { resolve(json(body)); }); }) : json(body));
+    const form = await signInAndOpen();
+    hold = true;
+    fireEvent.focus(window);
+    await waitFor(() => { expect(late).toHaveLength(1); });
+    hold = false;
+    submit(form, 'Ada Lovelace');
+    await screen.findByText('Your name is now Ada Lovelace');
+    const status = within(screen.getByRole('status', { name: 'Status' }));
+    expect(status.getByText('Ada Lovelace')).toBeDefined();
+    await act(async () => {
+      late[0]?.();
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    });
+    expect(status.getByText('Ada Lovelace')).toBeDefined();
+  });
+
   it('sends one PUT with the new name, and the lobby shows the name the server answered', async () => {
     const calls = serve(member, (name) => json({ principal: { id: 2, kind: 'human', name, created_at } }));
     const form = await signInAndOpen();

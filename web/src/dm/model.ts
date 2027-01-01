@@ -18,6 +18,11 @@ export const removedBody = 'This message was removed by its author.';
 
 export const peerName = (conversation: DMConversationV1): string => conversation.peer_name?.trim() ? conversation.peer_name : 'Former member';
 
+// conversation with the peer's name as row has it, none included.
+export const withNameOf = (conversation: DMConversationV1, row: DMConversationV1): DMConversationV1 =>
+  row.peer_name === conversation.peer_name ? conversation
+    : { ...conversation, peer_name: row.peer_name ?? '' };
+
 export type Held = ReadonlyMap<number, DMMessageV1>;
 
 // supersedes says whether next should replace held (undefined: nothing held).

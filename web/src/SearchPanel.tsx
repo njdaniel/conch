@@ -12,6 +12,11 @@ interface Context {
   readonly error: boolean;
 }
 
+interface SearchPage {
+  readonly words: string;
+  readonly before?: number | undefined;
+}
+
 export function SearchPanel({ channelId, channel, live, people, nets, viewer, onClose, onMissing, onUnauthorized }: {
   readonly channelId: number;
   readonly channel: string;
@@ -48,10 +53,10 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
     setContext(null);
   }, []);
 
-  const attempted = useRef('');
+  const attempted = useRef<SearchPage | null>(null);
   const search = useCallback(async (words: string, before?: number) => {
     const current = ++request.current;
-    attempted.current = words;
+    attempted.current = { words, before };
     setBusy(true);
     setError(false);
     if (before === undefined) setNextBefore(undefined);
@@ -76,6 +81,9 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
       }
       return;
     }
+    // A reconnect refreshes completed searches from the first page. If a
+    // page is pending or failed, it retries that page instead.
+    attempted.current = { words };
     setQuery(words);
     setResults((previous) => {
       const combined = before === undefined ? result.value.messages.map(safeNow.current) : [...previous, ...result.value.messages.map(safeNow.current)];
@@ -92,7 +100,8 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
       setBusy(false);
     }
     previousLive.current = live;
-    if (reconnect && attempted.current !== '') void search(attempted.current);
+    const page = attempted.current;
+    if (reconnect && page !== null) void search(page.words, page.before);
   }, [live, search, closeContext]);
 
   useEffect(() => {
@@ -168,7 +177,8 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
           <div className="banner problem" role="alert">
             <p>Cannot search this channel.</p>
             <button type="button" onClick={() => {
-              void search(attempted.current);
+              const page = attempted.current;
+              if (page !== null) void search(page.words, page.before);
             }}>Try again</button>
           </div>
         ) : null}
