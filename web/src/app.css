@@ -10180,9 +10180,43 @@ button.link {
   gap: var(--s1);
 }
 
+/* Temporary voice rooms (Permissions V2 B7b, issue #3258): the settings form
+   and the lobbies. The limits are the permissions page's. */
+.rooms-form,
+.rooms-lobbies,
+.rooms-lobbies ul {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.rooms-lobbies ul {
+  list-style: none;
+  padding: 0;
+}
+
+.rooms-lobbies li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.rooms-lobbies li strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rooms-form .signout-confirm .actions {
+  margin-top: var(--s2);
+}
+
 @media (max-width: 699px) {
   .admin-console button,
-  .admin-console input[type='text'] {
+  .admin-console input[type='text'],
+  .admin-console input[type='number'] {
     min-height: 2.75rem;
   }
 

@@ -186,14 +186,30 @@ const (
 // MaxTemporaryRoomGraceSeconds, 60 by default; the host may set a lower
 // ceiling. The quotas are not here: they are limits (LimitTemporaryRoomsAtOnce
 // and the other three).
+//
+// Two optional fields say what the settings do on this server (issue #3258).
+// Neither is a setting: a write names neither.
+//
+//   - Available is true when this version of the server can make rooms at all.
+//     Absent, it cannot, whatever Enabled says, and a page offers no switch
+//     that would do nothing. A server from before the field makes none.
+//   - RoomsOpen is how many temporary rooms are open now, which switching the
+//     feature off would close. Absent, the reader was not told: only a holder
+//     of change_server_settings is, on a server that can make rooms.
 type TemporaryRoomSettingsV1 struct {
-	Enabled      bool  `json:"enabled"`
-	GraceSeconds int64 `json:"grace_seconds"`
+	Enabled      bool   `json:"enabled"`
+	GraceSeconds int64  `json:"grace_seconds"`
+	Available    bool   `json:"available,omitempty"`
+	RoomsOpen    *int64 `json:"rooms_open,omitempty"`
 }
 
-// Validate reports whether GraceSeconds is within its bounds. Whether it is
-// within the host's ceiling is the server's to decide.
+// Validate reports whether GraceSeconds is within its bounds and RoomsOpen,
+// when given, is not negative. Whether the grace period is within the host's
+// ceiling is the server's to decide.
 func (s TemporaryRoomSettingsV1) Validate() error {
+	if s.RoomsOpen != nil && *s.RoomsOpen < 0 {
+		return fmt.Errorf("schema: temporary room rooms_open must not be negative, got %d", *s.RoomsOpen)
+	}
 	return validateTemporaryRoomGrace(s.GraceSeconds)
 }
 

@@ -50,4 +50,10 @@ export {
   type PermissionLimitChangeV1,
   type PermissionAuditActivityV1,
   type PermissionAuditPageV1,
+  // The temporary-room settings (Permissions V2 B7b, #3258).
+  temporaryRoomSettingsV1,
+  MIN_TEMPORARY_ROOM_GRACE_SECONDS,
+  MAX_TEMPORARY_ROOM_GRACE_SECONDS,
+  type TemporaryRoomSettingsV1,
+  type PutTemporaryRoomSettingsRequestV1,
 } from './generated';

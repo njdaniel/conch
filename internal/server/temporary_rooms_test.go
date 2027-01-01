@@ -80,6 +80,68 @@ func TestTemporaryRoomSettingsRoute(t *testing.T) {
 	}
 }
 
+// TestTemporaryRoomsOpenCount: how many rooms are open is told to a holder of
+// change_server_settings with the settings, and to a holder of read_audit_log
+// with the permission audit view, and to nobody else (issue #3258). It counts
+// the live rooms only, invite-only ones included, and a server that makes no
+// room says neither that nor that rooms are available.
+func TestTemporaryRoomsOpenCount(t *testing.T) {
+	f := newRoomRouteFixture(t)
+	settings := func(tok string) schema.TemporaryRoomSettingsV1 {
+		t.Helper()
+		rec := f.do(t, http.MethodGet, temporaryRoomSettingsPath, tok, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET settings = %d %s", rec.Code, rec.Body)
+		}
+		return decodeBody[schema.TemporaryRoomSettingsV1](t, rec)
+	}
+	want := func(when string, n int64) {
+		t.Helper()
+		if got := settings(f.rootTok); !got.Available || got.RoomsOpen == nil || *got.RoomsOpen != n {
+			t.Errorf("%s: settings = %+v, want available with %d rooms open", when, got, n)
+		}
+		page := permissionAuditPage(t, f.authFixture, f.rootTok, "?category=permissions&limit=1")
+		if a := page.Activity; a == nil || a.TemporaryRoomsOpen == nil || *a.TemporaryRoomsOpen != n {
+			t.Errorf("%s: activity = %+v, want %d rooms open", when, a, n)
+		}
+	}
+	want("no room", 0)
+	startRoom(t, f.authFixture, f.memberTok, "town-square", `{"name":"one"}`)
+	second := startRoom(t, f.authFixture, f.carolTok, "town-square", `{"name":"two","access":"invite_only"}`)
+	want("a public and an invite-only room", 2)
+
+	// The number is not for everyone who may read the settings, and neither
+	// the settings nor the view is a member's or a room owner's.
+	if got := settings(f.opTok); !got.Available || got.RoomsOpen != nil {
+		t.Errorf("an operator without change_server_settings reads %+v, want available and no number", got)
+	}
+	assertErrorBody(t, f.do(t, http.MethodGet, "/v1/audit/permissions", f.opTok, ""), http.StatusForbidden, schema.ErrorCodePermissionDenied)
+	for _, tok := range []string{f.memberTok, f.member2Tok, f.guestTok, f.agTok} {
+		assertErrorBody(t, f.do(t, http.MethodGet, temporaryRoomSettingsPath, tok, ""), http.StatusForbidden, "forbidden")
+		if rec := f.do(t, http.MethodGet, "/v1/audit/permissions", tok, ""); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "temporary_rooms_open") {
+			t.Errorf("the audit view = %d %s, want 403 and no count", rec.Code, rec.Body)
+		}
+	}
+
+	if rec := f.do(t, http.MethodDelete, putRoomPath(second.ID), f.rootTok, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("end a room = %d %s", rec.Code, rec.Body)
+	}
+	want("one ended", 1)
+	rec := f.do(t, http.MethodPut, temporaryRoomSettingsPath, f.rootTok, `{"enabled":false}`)
+	if got := decodeBody[schema.TemporaryRoomSettingsV1](t, rec); rec.Code != http.StatusOK || got.Enabled || !got.Available || got.RoomsOpen == nil || *got.RoomsOpen != 0 {
+		t.Errorf("switching off = %d %+v, want off with no room open", rec.Code, got)
+	}
+	want("switched off", 0)
+
+	f.srv.makesRooms = temporaryRoomCreationReady
+	if temporaryRoomCreationReady {
+		t.Fatal("this server makes rooms: drop this last part with the constant")
+	}
+	if got := settings(f.rootTok); got.Available || got.RoomsOpen != nil {
+		t.Errorf("a server that makes no room = %+v, want neither available nor a number", got)
+	}
+}
+
 // grantOperators gives the operator role perms, as the owner.
 func grantOperators(t *testing.T, f *channelV1Fixture, perms ...schema.Permission) {
 	t.Helper()
