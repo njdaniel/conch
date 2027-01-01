@@ -1797,6 +1797,22 @@ describe('message editing', () => {
     expect(init?.body).toBe(JSON.stringify({ body: 'hello' }));
   });
 
+  it('ends a channel edit at the request deadline even if its answer never comes', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn<(_: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(() => new Promise(() => undefined));
+      vi.stubGlobal('fetch', request);
+      const saving = editMessage('red', 42, 'hello');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(saving).resolves.toEqual({ ok: false, failure: 'network' });
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['a window closed', () => json({ code: 'message_edit_window_closed', message: 'too old' }, 409), { ok: false, failure: 'refused', code: 'message_edit_window_closed' }],
     ['a rate limit, with how long', () => json({ code: 'rate_limited', message: 'slow down', retry_after_seconds: 4 }, 429), { ok: false, failure: 'refused', code: 'rate_limited', retryAfter: 4 }],

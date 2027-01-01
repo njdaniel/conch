@@ -14,6 +14,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
 import { EditConflictNotice, editPausedText, editWaitsText, revealEditor, useEditConflict } from '../EditConflict';
+import { deferEditAction, EditSaveWait, useEditPosition, type EditHandoff } from '../MessageEdit';
 import { Glyph } from '../Icons';
 import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
@@ -246,12 +247,6 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     if (lastFocus.current?.isConnected === false) lastFocus.current = null;
   }, [focusEditor, menuOpen, message.id, shownMode]);
 
-  // The menu it was chosen in is gone. Where the focus is says later whether
-  // the reader still waits here.
-  useLayoutEffect(() => {
-    if (waits && document.activeElement === document.body) more.current?.focus({ preventScroll: true });
-  }, [waits]);
-
   function focusBack() {
     const active = document.activeElement;
     if (row.current !== null && (active === document.body || row.current.contains(active))) {
@@ -272,6 +267,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     end();
   }
 
+  const { start: trackSave } = useEditPosition();
   async function save(event: SyntheticEvent) {
     event.preventDefault();
     if (edit === null || draft.getEdit() !== edit || editPaused !== undefined || edit.saving || edit.text.trim() === '' || edit.text === message.body) return;
@@ -280,11 +276,13 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
       return;
     }
     const saving = { ...edit, lastSent: edit.text, saving: true, failure: null };
+    const checkPosition = trackSave(form.current);
     draft.setEdit(edit, saving);
     const failure = await onEdit(message.id, edit.text);
+    const moved = checkPosition();
     if (draft.getEdit() !== saving) return;
     if (failure === null) {
-      focusBack();
+      if (!moved) focusBack();
       draft.setEdit(saving, null);
     } else {
       draft.setEdit(saving, { ...saving, saving: false, failure });
@@ -353,7 +351,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
           <button ref={keepButton} type="button" onClick={end}>Keep</button>
         </span>
       ) : null}
-      {waits ? <p role="status" className="hint">Saving your other edit. This one opens after it.</p> : null}
+      {waits ? <EditSaveWait anchor={more} /> : null}
       {removeProblem === '' ? null : <p role="alert" className="hint">{removeProblem}</p>}
     </li>
   );
@@ -528,45 +526,46 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   // The message chosen for the next edit while the one at hand is unsaved: the
   // question, or with saving, the wait for its save. Every save ends, if only
   // at the request's deadline. Saving from the editor itself ends the question.
-  const [nextEdit, setNextEdit] = useState<{ readonly from: number; readonly to: number; readonly saving: boolean } | null>(null);
-  if (nextEdit !== null && (!canWrite || (edit === null ? !nextEdit.saving : nextEdit.from !== edit.id || (edit.saving && !nextEdit.saving)))) setNextEdit(null);
+  const [nextEdit, setNextEdit] = useState<EditHandoff<{ readonly from: number; readonly to: number }> | null>(null);
+  const { start: trackHandoff, finish: finishHandoff } = useEditPosition();
+  if (nextEdit !== null && (!canWrite || (edit === null ? !nextEdit.saving : nextEdit.action.from !== edit.id || (edit.saving && !nextEdit.saving)))) setNextEdit(null);
 
   const startEdit = useCallback((id: number, discard?: number) => {
     const message = state.messages.get(id);
     const held = filesAndText.getEdit();
     if (!canWrite || message === undefined || message.removed === true || message.author_id !== viewer) return;
     if (held?.id === id || (discard !== undefined && held?.id !== discard)) return;
-    // It can't be taken back, and if it fails its text is still wanted.
-    if (held?.saving === true) {
-      setNextEdit({ from: held.id, to: id, saving: true });
-      return;
-    }
     const previous = held === null ? undefined : state.messages.get(held.id);
-    if (discard === undefined && held !== null && held.text !== held.original &&
-      (previous?.removed === true || held.text !== previous?.body)) {
-      setNextEdit({ from: held.id, to: id, saving: false });
-      return;
+    if (held !== null) {
+      const next = deferEditAction({ from: held.id, to: id }, held.saving, discard === undefined && held.text !== held.original &&
+        (previous?.removed === true || held.text !== previous?.body));
+      if (next !== null) {
+        if (next.saving) trackHandoff(log.current?.querySelector(`[data-message="dm:${String(conversationId)}:${String(id)}"]`) ?? null);
+        setNextEdit(next);
+        return;
+      }
     }
     setNextEdit(null);
     focusEditor.current = id;
     filesAndText.setEdit(held, { id, text: message.body, original: message.body, lastSent: null, saving: false, failure: null });
-  }, [canWrite, filesAndText, state.messages, viewer]);
+  }, [canWrite, conversationId, filesAndText, state.messages, trackHandoff, viewer]);
   useLayoutEffect(() => {
+    if (nextEdit === null) finishHandoff();
     if (nextEdit?.saving !== true || edit?.saving === true) return;
     // Nobody who has moved on, to write in the box below for one, loses the
     // focus to this.
     const active = document.activeElement;
-    const waiting = active === document.body || active?.closest('[data-message]')?.getAttribute('data-message') === `dm:${String(conversationId)}:${String(nextEdit.to)}`;
+    const waiting = !finishHandoff() && (active === document.body || active?.closest('[data-message]')?.getAttribute('data-message') === `dm:${String(conversationId)}:${String(nextEdit.action.to)}`);
     if (edit !== null) {
       setNextEdit(waiting ? { ...nextEdit, saving: false } : null);
       return;
     }
     setNextEdit(null);
-    startEdit(nextEdit.to);
+    startEdit(nextEdit.action.to);
     if (!waiting) focusEditor.current = null;
-  }, [conversationId, edit, nextEdit, startEdit]);
-  const discardPrompt = nextEdit === null || nextEdit.saving || nextEdit.from !== edit?.id ? undefined : {
-    onDiscard: () => { startEdit(nextEdit.to, nextEdit.from); },
+  }, [conversationId, edit, finishHandoff, nextEdit, startEdit]);
+  const discardPrompt = nextEdit === null || nextEdit.saving || nextEdit.action.from !== edit?.id ? undefined : {
+    onDiscard: () => { startEdit(nextEdit.action.to, nextEdit.action.from); },
     onKeep: () => { setNextEdit(null); },
   };
   // Direct messages on: while they are off, history is all there is.
@@ -690,7 +689,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               draft={filesAndText}
               edit={edit?.id === m.id ? edit : null}
               discard={edit?.id === m.id ? discardPrompt : undefined}
-              waits={nextEdit?.saving === true && nextEdit.to === m.id}
+              waits={nextEdit?.saving === true && nextEdit.action.to === m.id}
               focusEditor={focusEditor}
               editPaused={state.editSync === 'offline' ? editPausedText : state.editSync === 'rereading' ? editWaitsText : undefined}
               translates={translates}

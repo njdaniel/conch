@@ -263,6 +263,7 @@ import { fromServer, type Validator } from './schema/validate';
 import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId, type Params } from './platform/operations';
 import { previewResponseV1, type PreviewResponseV1 } from './schema/preview';
 import { platform } from './platform';
+import { withRequestDeadline } from './requestDeadline';
 import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './platform/types';
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { channelNotFound, type ChannelTarget } from './channelTarget';
@@ -2700,31 +2701,33 @@ export type EditResult =
 // editMessage replaces the text of one's own message. It is never repeated
 // here: Save again is the person's.
 export async function editMessage(channel: ChannelTarget, id: number, body: string): Promise<EditResult> {
-  const request: EditMessageRequestV1 = { body };
-  const reply = await authedSend(channelCall('editMessage', channel, { id }), request);
-  if (reply.kind === 'none') return { ok: false, failure: 'network' };
-  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
-  const res = reply.res;
-  if (res.status >= 500) return { ok: false, failure: 'network' };
-  if (!res.ok) {
-    try {
-      const doc: unknown = await res.json();
-      if (fromServer(errorV0)(doc).length === 0) {
-        const { code, retry_after_seconds: retryAfter } = doc as ErrorV0;
-        return { ok: false, failure: 'refused', code, ...(retryAfter === undefined ? {} : { retryAfter }) };
+  return withRequestDeadline(async (signal): Promise<EditResult> => {
+    const request: EditMessageRequestV1 = { body };
+    const reply = await authedSend(channelCall('editMessage', channel, { id }), request, false, signal);
+    if (reply.kind === 'none') return { ok: false, failure: 'network' };
+    if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+    const res = reply.res;
+    if (res.status >= 500) return { ok: false, failure: 'network' };
+    if (!res.ok) {
+      try {
+        const doc: unknown = await res.json();
+        if (fromServer(errorV0)(doc).length === 0) {
+          const { code, retry_after_seconds: retryAfter } = doc as ErrorV0;
+          return { ok: false, failure: 'refused', code, ...(retryAfter === undefined ? {} : { retryAfter }) };
+        }
+      } catch {
+        // No document, or not one.
       }
-    } catch {
-      // No document, or not one.
+      return { ok: false, failure: 'refused' };
     }
-    return { ok: false, failure: 'refused' };
-  }
-  try {
-    const parsed: unknown = await res.json();
-    if (fromServer(editMessageResponseV1)(parsed).length === 0) return { ok: true, message: (parsed as EditMessageResponseV1).message };
-  } catch {
-    // Fall through: the body was cut off.
-  }
-  return { ok: false, failure: 'network' };
+    try {
+      const parsed: unknown = await res.json();
+      if (fromServer(editMessageResponseV1)(parsed).length === 0) return { ok: true, message: (parsed as EditMessageResponseV1).message };
+    } catch {
+      // Fall through: the body was cut off.
+    }
+    return { ok: false, failure: 'network' };
+  }, { ok: false, failure: 'network' });
 }
 
 // messageRevisions reads one's own message's earlier versions, oldest first.

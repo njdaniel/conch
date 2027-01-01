@@ -223,6 +223,32 @@ describe('DM draft edits', () => {
     expect(api.edit).toHaveBeenCalledOnce();
   });
 
+  it.each(['stayed', 'scrolled', 'clicked', 'focused elsewhere'] as const)('returns focus after Save according to whether the DM reader %s', async (movement) => {
+    const message = ownMessage();
+    const answer = later<Awaited<ReturnType<DmApi['edit']>>>();
+    const { api } = fake({ edit: vi.fn(() => answer.promise) });
+    render(routes(api, 12));
+    const composer = await ready();
+    const row = messageRow(message.body);
+    editMessage(row);
+    const log = screen.getByRole('log', { name: 'Messages' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    if (movement === 'scrolled') {
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+    }
+    if (movement === 'clicked') fireEvent.click(log);
+    if (movement === 'focused elsewhere') composer.focus();
+    await act(async () => {
+      answer.resolve({ ok: true, value: { ...message, body: draftText, revision: 9 } });
+      await answer.promise;
+    });
+    const target = movement === 'stayed' ? row.getByRole('button', { name: /^More actions/ })
+      : movement === 'focused elsewhere' ? composer : document.body;
+    expect(editor()).toBeNull();
+    expect(document.activeElement).toBe(target);
+  });
+
   it('ends the question with a save from the editor, and with Escape leaves the editor open', async () => {
     const first = ownMessage();
     const second = { ...first, id: first.id + 1, body: 'Another message' };
