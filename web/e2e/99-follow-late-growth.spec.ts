@@ -99,6 +99,14 @@ async function nextIsSeen(world: World, page: Page, at: Room, token: string, tex
   }).toEqual([said.id, 0]);
 }
 
+// One notch of the wheel up, over the middle of something.
+async function turnOver(page: Page, over: Locator): Promise<void> {
+  const box = await over.boundingBox();
+  if (box === null) throw new Error('nothing to turn the wheel over');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -120);
+}
+
 for (const [where, options, text] of [
   ['a desktop', desktop, null],
   ['a phone', phone, null],
@@ -336,16 +344,10 @@ test('P3863 the wheel over a picture or a menu leaves the reader at the end', { 
   const log = messages(page);
   await expect.poll(() => loaded(log)).toBe(1);
   await atEnd(page, 'at the end to begin with');
-  const turnOver = async (over: Locator) => {
-    const box = await over.boundingBox();
-    if (box === null) throw new Error('nothing to turn the wheel over');
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.wheel(0, -120);
-  };
 
   await log.getByRole('button', { name: 'Enlarge shown.png' }).click();
   const viewer = page.getByRole('dialog', { name: 'shown.png' });
-  await turnOver(viewer);
+  await turnOver(page, viewer);
   await page.keyboard.press('Escape');
   await expect(viewer).toHaveCount(0);
   await nextIsSeen(world, page, at, at.reader.token, 'After the viewer');
@@ -356,7 +358,7 @@ test('P3863 the wheel over a picture or a menu leaves the reader at the end', { 
     await row.hover();
     await row.getByRole('button', { name: /^More actions for / }).click();
     const menu = log.getByRole('menu');
-    await turnOver(menu);
+    await turnOver(page, menu);
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
     await nextIsSeen(world, page, at, at.reader.token, 'After the menu');
@@ -365,10 +367,44 @@ test('P3863 the wheel over a picture or a menu leaves the reader at the end', { 
   // Firefox goes through the history with it, and not through the log.
   if (browserName === 'firefox') {
     await page.keyboard.down('Alt');
-    await turnOver(log);
+    await turnOver(page, log);
     await page.keyboard.up('Alt');
     await nextIsSeen(world, page, at, at.reader.token, 'After Alt');
   }
+});
+
+// The same turn, and the log gets taller before the page has given up on it.
+test('P3863 a log that gets taller right after the wheel still follows', { tag: '@cross' }, async ({ browserName, meet, secrets, world }) => {
+  const at = await room(world, secrets);
+  const { page } = await meet(desktop);
+  const sent = await attach(world, at.author.token, at.channel, 'Look at this', [await picture(page, 'shown.png')]);
+  await signIn(page, world, at.reader.token, at.reader.name);
+  await openChannel(page, at.channel);
+  const log = messages(page);
+  await expect.poll(() => loaded(log)).toBe(1);
+  await atEnd(page, 'at the end to begin with');
+
+  await log.getByRole('button', { name: 'Enlarge shown.png' }).click();
+  const viewer = page.getByRole('dialog', { name: 'shown.png' });
+  await turnOver(page, viewer);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await atEnd(page, 'at the end in the larger window');
+  await nextIsSeen(world, page, at, at.reader.token, 'After the larger window');
+
+  // Firefox scrolls the log under an open menu.
+  if (browserName !== 'chromium') return;
+  const draft = page.getByRole('textbox', { name: /^Message / });
+  await draft.fill('one\ntwo\nthree\nfour\nfive');
+  await atEnd(page, 'at the end over a long draft');
+  const row = rowOf(log, sent.id);
+  await row.hover();
+  await row.getByRole('button', { name: /^More actions for / }).click();
+  await turnOver(page, log.getByRole('menu'));
+  await draft.fill('');
+  await atEnd(page, 'at the end over an empty draft');
+  await nextIsSeen(world, page, at, at.reader.token, 'After the draft');
 });
 
 test('P3809 nothing moves under a reader who writes in the log', { tag: '@cross' }, async ({ meet, secrets, world }) => {

@@ -1036,8 +1036,16 @@ export function Conversation({
     const near = () => Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom;
     if (near()) {
       if (wheel.from(0) <= nearBottom) return true;
+      // The log got taller, or its rows shorter, and the browser moved it to
+      // the new end: nothing of the turn has come yet that following undoes.
+      if (endOfLog(el) < previous && endOfLog(el) - el.scrollTop <= 1) return true;
       wheel.otherwise(() => {
-        if (near() && !writingIn(el)) el.scrollTop = el.scrollHeight;
+        if (!el.isConnected || !near() || writingIn(el)) return;
+        el.scrollTop = el.scrollHeight;
+        // Already at the end, it does not scroll, and no event says so.
+        setFollowing(el, true);
+        view.current = topOfView(el);
+        reportBottom.current(true);
       });
     }
     view.current = topOfView(el);

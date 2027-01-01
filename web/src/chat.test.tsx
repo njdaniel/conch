@@ -2848,6 +2848,32 @@ describe('scrolling', () => {
     else expect(latest()).not.toBeNull();
   });
 
+  // A taller log (a draft cleared, a larger window) has its end further up, and
+  // the browser moves it there. Once it is at its end no scroll event comes.
+  it.each([
+    { what: 'the log gets taller', grown: 1000, client: 400 },
+    { what: 'a row grows and the log gets as much taller', grown: 1260, client: 560 },
+  ])('still follows when $what right after a turn that moves nothing', async ({ grown, client }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    // As in a browser, no further than the end.
+    const end = () => geo.height - geo.client;
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => geo.top, set: (to: number) => { geo.top = Math.min(to, end()); } });
+    fireEvent.wheel(rows, { deltaY: -120 });
+    tall(grown);
+    resized(log);
+    geo.client = client;
+    if (geo.top > end()) {
+      geo.top = end();
+      fireEvent.scroll(log);
+    }
+    resized(log);
+    await frames(20);
+    tall(1500);
+    resized(log);
+    expect(geo.top).toBe(end());
+    expect(latest()).toBeNull();
+  });
+
   // The page's own way to the end counts more than a turn just before it.
   it.each(['sending', 'Jump to latest'])('follows again after %s, right after the wheel', async (way) => {
     const { log, rows, geo, tall } = await oneMessage();
