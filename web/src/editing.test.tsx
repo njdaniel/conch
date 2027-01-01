@@ -85,11 +85,15 @@ const box = (id: number) => within1(id).getByRole('textbox', { name: editName })
 const noBox = (id: number) => within1(id).queryByRole('textbox', { name: editName });
 
 function openEditor(id: number): HTMLTextAreaElement {
+  chooseEdit(id);
+  return box(id) as HTMLTextAreaElement;
+}
+
+function chooseEdit(id: number) {
   const button = more(id);
   if (button === null) throw new Error(`no menu on message ${String(id)}`);
   fireEvent.click(button);
   fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Edit' }));
-  return box(id) as HTMLTextAreaElement;
 }
 
 function openReply(id: number) {
@@ -119,6 +123,157 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('a channel edit already sent', () => {
+  function holdSave() {
+    let answer: (result: api.EditResult) => void = () => undefined;
+    const pending = new Promise<api.EditResult>((resolve) => { answer = resolve; });
+    const request = vi.spyOn(api, 'editMessage').mockReturnValue(pending);
+    return { request, answer: (result: api.EditResult) => act(async () => { answer(result); await pending; }) };
+  }
+
+  function saveByKey(editor: HTMLElement) {
+    fireEvent.change(editor, { target: { value: 'My new words' } });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+  }
+
+  it.each([true, false])('waits to open another edit when the save succeeds: %s', async (ok) => {
+    const original = msg(1);
+    const held = holdSave();
+    render(conversation([original, msg(2)]));
+    saveByKey(openEditor(1));
+    chooseEdit(2);
+
+    expect(within1(2).getByRole('status').textContent).toBe('Saving your other edit. This one opens after it.');
+    expect(document.activeElement).toBe(more(2));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(noBox(2)).toBeNull();
+    await held.answer(ok ? { ok: true, message: { ...original, body: 'My new words' } } : { ok: false, failure: 'network' });
+    expect(within1(2).queryByText(/^Saving your other edit\./)).toBeNull();
+    if (ok) {
+      expect(noBox(1)).toBeNull();
+    } else {
+      const question = screen.getByRole('alertdialog', { name: 'Discard your edit?' });
+      expect(box(1)).toHaveProperty('value', 'My new words');
+      const discard = within(question).getByRole('button', { name: 'Discard' });
+      expect(document.activeElement).toBe(discard);
+      fireEvent.click(discard);
+    }
+    expect(document.activeElement).toBe(box(2));
+    expect(held.request).toHaveBeenCalledOnce();
+  });
+
+  it.each(['open', 'close', 'link'] as const)('waits before a phone thread action: %s', async (action) => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    const root = msg(1, { author_id: 3 });
+    const reply = msg(2, { thread_root_id: 1 });
+    const own = msg(3);
+    const messages = [root, own];
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    const held = holdSave();
+    const { rerender } = render(conversation(messages));
+    const threadName = /^Thread around/;
+    const saving = action === 'open' ? own : reply;
+    if (action === 'open') {
+      saveByKey(openEditor(own.id));
+      openReply(root.id);
+    } else {
+      openReply(root.id);
+      const thread = await screen.findByRole('region', { name: threadName });
+      await within(thread).findByText(reply.body);
+      fireEvent.keyDown(within(thread).getByRole('textbox', { name: 'Reply to bea' }), { key: 'ArrowUp' });
+      saveByKey(within(thread).getByRole('textbox', { name: editName }));
+      if (action === 'link') rerender(conversation(messages, { highlightedId: own.id }));
+      else fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
+    }
+    expect(screen.getByText(/^Saving your other edit\./).getAttribute('role')).toBe('status');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('region', { name: threadName }) !== null).toBe(action !== 'open');
+    await held.answer({ ok: true, message: { ...saving, body: 'My new words' } });
+    expect(screen.queryByText(/^Saving your other edit\./)).toBeNull();
+    expect(screen.queryByRole('region', { name: threadName }) !== null).toBe(action === 'open');
+    if (action === 'link') expect(document.activeElement).toBe(item(own.id));
+  });
+
+  it.each(['stayed', 'scrolled', 'clicked', 'focused elsewhere'] as const)('returns focus after Save according to whether the reader %s', async (movement) => {
+    const original = msg(1);
+    const held = holdSave();
+    render(conversation([original, msg(2)]));
+    saveByKey(openEditor(1));
+    const log = item(1)?.closest<HTMLElement>('.log');
+    if (log === null || log === undefined) throw new Error('Missing channel log');
+    const composer = screen.getByRole('textbox', { name: 'Message #general' });
+    if (movement === 'scrolled') {
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+    }
+    if (movement === 'clicked') fireEvent.click(within1(2).getByText('text 2'));
+    if (movement === 'focused elsewhere') composer.focus();
+    await held.answer({ ok: true, message: { ...original, body: 'My new words' } });
+    expect(noBox(1)).toBeNull();
+    expect(document.activeElement).toBe(movement === 'stayed' ? more(1) : movement === 'focused elsewhere' ? composer : document.body);
+  });
+
+  it('keeps the sent text and the waiting action through a reconnect and a newer copy', async () => {
+    const original = msg(1);
+    const next = msg(2);
+    const held = holdSave();
+    const { rerender } = render(conversation([original, next]));
+    saveByKey(openEditor(1));
+    chooseEdit(2);
+    rerender(conversation([original, next], { live: 'reconnecting' }));
+    const newer = { ...original, body: 'Another device changed this', edited_at: new Date().toISOString() };
+    rerender(conversation([newer, next], { rereading: true }));
+    rerender(conversation([newer, next]));
+    expect(box(1)).toHaveProperty('value', 'My new words');
+    expect(within1(2).getByRole('status').textContent).toBe('Saving your other edit. This one opens after it.');
+    await held.answer({ ok: false, failure: 'network' });
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    fireEvent.keyDown(box(1), { key: 'Enter' });
+    expect(screen.getByRole('region', { name: 'Newer message text' }).textContent).toBe(newer.body);
+    expect(held.request).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the draft on a channel switch during a save and returns without the waiting action', async () => {
+    const original = msg(1);
+    const held = holdSave();
+    const first = (message: MessageV2) => <div key="first">{conversation([message, msg(2)], { channelId: 7 })}</div>;
+    const second = <div key="second">{conversation([], { channelId: 8 })}</div>;
+    const { rerender } = render(first(original));
+    saveByKey(openEditor(1));
+    chooseEdit(2);
+    rerender(second);
+    const saved = { ...original, body: 'My new words' };
+    await held.answer({ ok: true, message: saved });
+    rerender(first(saved));
+    expect(box(1)).toHaveProperty('value', saved.body);
+    expect(within1(1).getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+    expect(noBox(2)).toBeNull();
+    expect(screen.queryByText(/^Saving your other edit\./)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('ends a save even when a reply outside channel history is redrawn after a break', async () => {
+    const root = msg(1, { author_id: 3 });
+    const reply = msg(2, { thread_root_id: 1 });
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    const held = holdSave();
+    const { rerender } = render(conversation([root]));
+    openReply(root.id);
+    const thread = screen.getByRole('region', { name: /^Thread around/ });
+    await within(thread).findByText(reply.body);
+    fireEvent.keyDown(within(thread).getByRole('textbox', { name: 'Reply to bea' }), { key: 'ArrowUp' });
+    saveByKey(within(thread).getByRole('textbox', { name: editName }));
+    rerender(conversation([root], { live: 'reconnecting' }));
+    expect(within(thread).queryByRole('textbox', { name: editName })).toBeNull();
+    rerender(conversation([root]));
+    await within(thread).findByRole('textbox', { name: editName });
+    expect(within(thread).getByRole('button', { name: 'Saving…' })).toBeTruthy();
+    await held.answer({ ok: false, failure: 'network' });
+    expect(within(thread).getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+    expect(within(thread).getByRole('textbox', { name: editName })).toHaveProperty('value', 'My new words');
+  });
 });
 
 describe('which messages offer Edit', () => {

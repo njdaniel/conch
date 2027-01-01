@@ -65,6 +65,9 @@ export interface VoiceState {
 // The events a room reports; the same as the browser's RoomEvents, less the
 // share ones.
 export interface RoomEvents {
+  // LiveKit let this phone in. The microphone is published only after it, and
+  // connect returns after that.
+  onConnected: () => void;
   onReconnecting: () => void;
   onReconnected: () => void;
   onDisconnected: (cause: DisconnectCause) => void;
@@ -130,6 +133,11 @@ export interface ControllerOptions {
 }
 
 export const pollEvery = 3000;
+const noServer = 'Could not reach the server.';
+const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
+// How often a join that never worked is turned away before it ends with the
+// sentence. LiveKit may have replaced the room just then, so it is more than one.
+export const turnedAwayMax = 4;
 const away = 'Voice ended while the app was away. Join again when you want to talk.';
 // Shown when the app returns and an interruption (a call, Siri) has not
 // reported its end. iOS does not always deliver the end to an app that was in
@@ -179,7 +187,12 @@ export class VoiceController {
   // does nothing.
   private attempt = 0;
   private retries = 0;
+  // This join got all the way once, the microphone included.
   private everConnected = false;
+  // LiveKit let this join in once, whatever became of it.
+  private letIn = false;
+  // How often this join was turned away before it got all the way.
+  private turnedAway = 0;
   private held = false;
   private retryTimer: unknown = null;
   private pollTimer: unknown = null;
@@ -262,7 +275,7 @@ export class VoiceController {
     const presence = await this.o.api.presence(channel);
     if (mine !== this.attempt) return;
     if (!presence.ok) {
-      this.fail(presence.failure === 'network' ? 'Could not reach the server.' : 'Could not read who is in this voice room.');
+      this.fail(presence.failure === 'network' ? noServer : 'Could not read who is in this voice room.');
       return;
     }
     if (!presence.value.configured || !presence.value.available) {
@@ -317,6 +330,8 @@ export class VoiceController {
     }
     this.retries = 0;
     this.everConnected = false;
+    this.letIn = false;
+    this.turnedAway = 0;
     await this.connect(channel, mine);
   }
 
@@ -325,7 +340,9 @@ export class VoiceController {
     if (mine !== this.attempt) return;
     if (!session.ok) {
       this.camera.refused();
-      this.act(afterRefusal(session), mine);
+      // No answer from conchd says nothing of voice. A first join says which.
+      const silent = session.failure === 'network' && !this.letIn;
+      this.act(silent ? { kind: 'stop', why: noServer } : afterRefusal(session), mine);
       return;
     }
     const grant = session.value.rooms.find((g) => g.audience === undefined);
@@ -341,6 +358,9 @@ export class VoiceController {
     this.room = room;
     this.transmitter.reset();
     const events: RoomEvents = {
+      onConnected: () => {
+        if (mine === this.attempt && room === this.room) this.letIn = true;
+      },
       onReconnecting: () => {
         if (mine !== this.attempt) return;
         this.set({ phase: 'reconnecting' });
@@ -383,9 +403,8 @@ export class VoiceController {
       if (mine !== this.attempt || room !== this.room) return;
       this.o.log(`connect failed: ${errorName(e)}`);
       this.dropRoom();
-      // A first connection that fails is not retried in a loop: voice is
-      // unavailable (M-R4). One that had worked is retried by the table.
-      this.act(this.everConnected ? { kind: 'retry' } : { kind: 'stop', why: 'Could not connect to voice. Voice may be unavailable on this server.' }, mine);
+      // With no word from the SDK before it: no connection, or no microphone.
+      this.act(this.everConnected ? { kind: 'retry' } : { kind: 'stop', why: unreachable }, mine);
       return;
     }
     if (mine !== this.attempt || room !== this.room) {
@@ -402,7 +421,12 @@ export class VoiceController {
     this.startPolling(channel);
   }
 
-  // act carries out the disconnect table's answer.
+  // act carries out the disconnect table's answer. A first connection that fails
+  // is not retried in a loop: voice is unavailable (M-R4). One that LiveKit had
+  // let in is retried. This is asked here, and not only where connect's error is
+  // caught, because the SDK sends its Disconnected event before that error
+  // (#3748, #3877). A join that is only ever turned away asks conchd again at
+  // once, then with the retry's waits, and ends after turnedAwayMax.
   private act(next: Next, mine: number): void {
     if (mine !== this.attempt) return;
     switch (next.kind) {
@@ -410,11 +434,20 @@ export class VoiceController {
         void this.leave(next.why, false);
         return;
       case 'new_session': {
+        const turned = this.everConnected ? 0 : ++this.turnedAway;
+        if (turned >= turnedAwayMax) {
+          void this.leave(unreachable, false);
+          return;
+        }
         this.dropRoom();
-        void this.afterAway(mine, 0);
+        void this.afterAway(mine, turned < 2 ? 0 : retryDelay(turned - 2, this.o.random));
         return;
       }
       case 'retry': {
+        if (!this.letIn) {
+          void this.leave(unreachable, false);
+          return;
+        }
         this.dropRoom();
         void this.afterAway(mine, retryDelay(this.retries++, this.o.random));
         return;
@@ -473,6 +506,8 @@ export class VoiceController {
     await this.camera.stop('left');
     await this.o.native.stopSession().catch(() => undefined);
     this.clearInterruption();
+    // Left or signed out again meanwhile: that one says how it ended.
+    if (mine !== this.attempt) return;
     this.set({ ...initialFor(this.s), phase: 'idle', channel: this.s.channel, why, warning: null, participants: [], transmitting: false, gateOpen: false });
     // Presence follows the channel on screen again.
     if (this.viewedChannel !== null) this.startPolling(this.viewedChannel);

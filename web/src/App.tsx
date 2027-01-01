@@ -28,6 +28,7 @@ import { RenameChannel } from './RenameChannel';
 import { SetTopic } from './SetTopic';
 import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './dm/DmContext';
 import { scopeKey } from './dm/keys';
+import type { DmDraftHandoff } from './dm/sessionDrafts';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
 import type { ChannelDocV1, ChannelV0 } from './schema/channel';
 import type { ChannelNoticeV1 } from './schema/generated';
@@ -272,7 +273,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // conchd keeps volumes and mutes for the sign-ins it opens DMs to: a person's
   // own. whoami says which this is, so no page asks what is known to be refused.
   const volumesKept = visit !== null ? 'guest' : principal?.capabilities?.dm === true ? 'server' : 'own_sign_in';
-  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
   // sends the page back to sign-in. Anything else is asked again by itself:
@@ -314,7 +314,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // credential is revoked mid-sentence), kept in memory for the same person
   // signing back in, and for nobody else. A sign-out the person chose
   // forgets it.
-  const kept = useRef<{
+  const keptChannels = useRef<{
     readonly principal: number;
     // By channel id, as the audiences are (issue #1039): a channel renamed,
     // or a new one given the old name, while signed out never gets the text.
@@ -361,6 +361,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [targets]);
   const lastSignedIn = useRef<number | null>(null);
   const endedNotice = auth.phase === 'signedOut' ? auth.notice : null;
+  const kept = useRef<DmDraftHandoff['kept']['current']>({ dms: null });
+  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0, undefined, {
+    kept, keepEnded: auth.phase === 'signedOut' ? keptAcross(endedNotice) : undefined,
+  });
 
   useEffect(() => {
     if (auth.phase === 'signedOut') {
@@ -389,7 +393,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           const audience = returned !== undefined ? returned : (pendingTargets.current.get(channel.id) ?? storedAudience(targetFor(targetsNow.current, channel.name)));
           if (audience !== null) audiences[channel.id] = audience;
         }
-        kept.current = keptAcross(endedNotice) && (Object.keys(typed).length > 0 || Object.keys(files.byChannel).length > 0 || Object.keys(pending).length > 0)
+        keptChannels.current = keptAcross(endedNotice) && (Object.keys(typed).length > 0 || Object.keys(files.byChannel).length > 0 || Object.keys(pending).length > 0)
           ? { principal: lastSignedIn.current, drafts: typed, attachments: files, pending, targets: audiences }
           : null;
         lastSignedIn.current = null;
@@ -1513,8 +1517,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => {
     if (principalId === null || !channels.loaded) return;
     lastSignedIn.current = principalId;
-    const was = kept.current;
-    kept.current = null;
+    const was = keptChannels.current;
+    keptChannels.current = null;
     if (was !== null && was.principal === principalId) {
       const pending: Record<string, PendingSend[]> = {};
       for (const [channel, sends] of Object.entries(was.pending)) {

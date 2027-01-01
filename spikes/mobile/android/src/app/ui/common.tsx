@@ -6,7 +6,7 @@ export const colours = palette;
 
 // Every control is at least 44 dp (M-A2). spoken is what a screen reader says
 // instead of the label, where the label alone does not say about whom.
-export function Button(props: { label: string; onPress: () => void; disabled?: boolean; busy?: boolean; kind?: 'primary' | 'plain' | 'danger'; hint?: string; spoken?: string }) {
+export function Button(props: { label: string; onPress: () => void; disabled?: boolean; busy?: boolean; kind?: 'primary' | 'plain' | 'danger'; hint?: string; spoken?: string; onPressIn?: () => void }) {
   const kind = props.kind ?? 'plain';
   // A disabled primary button drops its fill, as the browser app's does: the
   // opacity alone would leave a green button that looks live. A busy one is
@@ -20,6 +20,7 @@ export function Button(props: { label: string; onPress: () => void; disabled?: b
       accessibilityHint={props.hint}
       accessibilityState={{ disabled: props.disabled === true, busy: props.busy === true }}
       disabled={props.disabled}
+      onPressIn={props.onPressIn}
       onPress={props.onPress}
       style={({ pressed }) => [
         styles.button,

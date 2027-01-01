@@ -12,6 +12,7 @@
 import type { ApiFailure, CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../logic/api';
 import { afterAuthSignal } from '../logic/auth';
 import type { AuthSignal, AuthStep } from '../logic/auth';
+import type { Clock } from '../logic/clock';
 import { authorization, build, type Built, type RequestName } from '../logic/requests';
 import type {
   ListChannelsResponse,
@@ -61,6 +62,8 @@ export interface ClientOptions {
   readonly onSignal: (signal: AuthSignal, steps: readonly AuthStep[]) => void;
   // A line for the diagnostics: route name and status only, never a URL.
   readonly note?: (message: string) => void;
+  // The clock of the requests' deadline. Without it there is no deadline.
+  readonly clock?: Clock;
 }
 
 export class ApiClient {
@@ -131,14 +134,17 @@ export class ApiClient {
     return this.getJson('listChannels', {}, listChannelsResponse, 'whoami_401');
   }
 
-  async presence(channel: string): Promise<Result<VoicePresenceV1>> {
-    return this.getJson('voicePresence', { channel }, voicePresenceV1, 'whoami_401');
+  presence(channel: string): Promise<Result<VoicePresenceV1>> {
+    return withDeadline<Result<VoicePresenceV1>>(this.options.clock, (abort) => this.getJson('voicePresence', { channel }, voicePresenceV1, 'whoami_401', abort), { ok: false, failure: 'network' }, requestDeadline);
   }
 
-  async voiceSession(channel: string): Promise<VoiceSessionResult> {
-    const reply = await this.send('voiceSession', { channel }, {}, undefined, true);
-    if (!reply.ok) return reply;
-    return this.read(reply.value, voiceSessionResponseV1);
+  voiceSession(channel: string): Promise<VoiceSessionResult> {
+    const ask = async (abort: AbortSignal): Promise<VoiceSessionResult> => {
+      const reply = await this.send('voiceSession', { channel }, {}, undefined, true, abort);
+      if (!reply.ok) return reply;
+      return this.read(reply.value, voiceSessionResponseV1);
+    };
+    return withDeadline<VoiceSessionResult>(this.options.clock, ask, { ok: false, failure: 'network' }, requestDeadline);
   }
 
   // reportTransmit is one transmit report; the ReportQueue calls it.
@@ -169,8 +175,8 @@ export class ApiClient {
 
   // ---- internals
 
-  private async getJson<T>(name: RequestName, params: Record<string, string>, check: Validator<T>, signal: AuthSignal): Promise<Result<T>> {
-    const reply = await this.send(name, params, {}, undefined, true, undefined, signal);
+  private async getJson<T>(name: RequestName, params: Record<string, string>, check: Validator<T>, signal: AuthSignal, abort?: AbortSignal): Promise<Result<T>> {
+    const reply = await this.send(name, params, {}, undefined, true, abort, signal);
     if (!reply.ok) return reply;
     return this.read(reply.value, check);
   }
@@ -230,6 +236,30 @@ export class ApiClient {
     }
     const code = await refusalCode(res);
     return code === undefined ? { ok: false, failure: 'invalid', status: res.status } : { ok: false, failure: 'invalid', status: res.status, code };
+  }
+}
+
+// How long the two requests a join waits for may take, the body included
+// (#3712, #3877). The app gives fetch no other limit, so without this one
+// "Joining" stays up for as long as the server doesn't answer.
+export const requestDeadline = 10_000;
+
+// withDeadline gives run's answer, or late once ms have passed, and then stops
+// the request.
+async function withDeadline<T>(clock: Clock | undefined, run: (abort: AbortSignal) => Promise<T>, late: T, ms: number): Promise<T> {
+  const controller = new AbortController();
+  if (clock === undefined) return run(controller.signal);
+  let timer: unknown;
+  const over = new Promise<T>((resolve) => {
+    timer = clock.setTimeout(() => {
+      resolve(late);
+      controller.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([run(controller.signal), over]);
+  } finally {
+    clock.clearTimeout(timer);
   }
 }
 

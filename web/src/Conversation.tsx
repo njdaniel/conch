@@ -23,7 +23,7 @@ import { Linkified, previewText } from './Linkified';
 import { useDisplayBody } from './spoilerFiles';
 import { ImageAttachment } from './ImageAttachment';
 import { loadStored, saveEdit, saveReplies } from './state/draftStore';
-import { canEdit, EditedMarker, editEnds, editsLeft, editWindowMs, MessageEditor } from './MessageEdit';
+import { canEdit, deferEditAction, EditedMarker, editEnds, editsLeft, EditSaveWait, editWindowMs, MessageEditor, useEditPosition, type EditHandoff } from './MessageEdit';
 import { ActionsMenu, useOpeners, type MenuItem } from './MessageMenu';
 import { AdminApprovals } from './AdminApprovals';
 import { approvalPayloadSchema, approvalV1, type ApprovalV1 } from './schema/approval';
@@ -47,6 +47,7 @@ import { TranslationNotes } from './translation/ConversationNotes';
 import { useCopy } from './useCopy';
 import { audienceScope, type DraftAttachment } from './state/attachments';
 import { TypingLine, useTyping } from './TypingLine';
+import { ChannelTopic } from './ChannelTopic';
 
 // KeepView is the conversation's own scroll keeper, which a row calls when a
 // translation swaps its text (chat translation design §6.2): a reader in older
@@ -247,6 +248,7 @@ function ShownMessage({
   today,
   editor,
   notice,
+  waitsForEdit = false,
   stop = false,
   reactionNavigation = false,
   highlighted = false,
@@ -285,6 +287,7 @@ function ShownMessage({
   readonly editor?: ReactNode;
   // A line about the message, under it: an edit that could not be made.
   readonly notice?: string | null;
+  readonly waitsForEdit?: boolean;
   // This message is the log's one tab stop (issue #1040); the rest are -1.
   readonly stop?: boolean;
   readonly reactionNavigation?: boolean;
@@ -414,6 +417,7 @@ function ShownMessage({
       {message.removed === true || (copied.notice === '' && translation.announcement === '') ? null : <p role="status" {...(copied.notice === '' ? { className: 'vh' } : {})}>{copied.notice === '' ? translation.announcement : copied.notice}</p>}
       {copied.manual}
       {notice === undefined || notice === null ? null : <p role="status" className="edit-notice">{notice}</p>}
+      {waitsForEdit ? <EditSaveWait anchor={more} /> : null}
       {items.length === 0 ? null : (
         <ActionsMenu label={`More actions for ${who}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} {...(inSearch ? {} : { placement: 'chat' as const })} />
       )}
@@ -563,11 +567,12 @@ function focusThreadStart(heading: HTMLHeadingElement) {
   heading.focus({ preventScroll: true });
 }
 
-function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, channelId, live, rereading, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
+function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, channelId, live, rereading, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, waitsForEdit, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
   readonly notices: ReadonlyMap<number, string>;
   readonly onEditLast: (messages: readonly MessageV2[], composer: HTMLTextAreaElement) => boolean;
+  readonly waitsForEdit: number | undefined;
   readonly editorFor: (message: MessageV2, onSaved: (saved: MessageV2) => void, readingThread: boolean) => ReactNode;
   readonly rootId: number;
   readonly root: MessageV2 | undefined;
@@ -738,7 +743,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
         {messages.map((message, i) => (
           <Fragment key={message.id}>
             {sameLocalDay(messages[i - 1]?.created_at, message.created_at) ? null : <DayDivider at={message.created_at} />}
-            <Row today={today} highlighted={message.id === highlightedId} onJumped={onJumped} message={message} onShow={isCollapsed(message) ? reveal : undefined} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); }, readingThread)} />
+            <Row today={today} highlighted={message.id === highlightedId} onJumped={onJumped} message={message} onShow={isCollapsed(message) ? reveal : undefined} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} waitsForEdit={message.id === waitsForEdit} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); }, readingThread)} />
           </Fragment>
         ))}
         {pending.map((send, i) => <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? messages.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={announcementOnly ? undefined : onRetrySend} onDismiss={onDismissSend} />)}
@@ -923,7 +928,7 @@ function newestEnd(log: HTMLElement): number | null {
 // what it draws from is its props and nothing else: while they stay the same,
 // as they do for a key typed in a message box, none of it is gone through
 // again (issue #3817).
-const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, divider, replyCounts, isCollapsed, reveal, people, nets, viewer, channel, today, sentMark, openThread, threadAnchor, inlineThread, inlineThreadOpen, notices, editable, editing, editor, onEdit, onOpenThread, onConfirming, onUnauthorized }: {
+const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, divider, replyCounts, isCollapsed, reveal, people, nets, viewer, channel, today, sentMark, openThread, threadAnchor, inlineThread, inlineThreadOpen, notices, editable, editing, editor, waitsForEdit, onEdit, onOpenThread, onConfirming, onUnauthorized }: {
   readonly list: RefObject<HTMLOListElement | null>;
   readonly items: readonly TimelineItem[];
   readonly chat: ChannelChat;
@@ -952,6 +957,7 @@ const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, d
   // The message being edited here, and its editor.
   readonly editing: number | undefined;
   readonly editor: ReactNode;
+  readonly waitsForEdit: number | undefined;
   readonly onEdit: ((id: number) => void) | undefined;
   readonly onOpenThread: (id: number, from: HTMLElement) => void;
   readonly onConfirming: (id: number, open: boolean) => void;
@@ -1010,6 +1016,7 @@ const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, d
         threadOpen={inlineThreadOpen && message.thread_root_id === openThread}
         onEdit={editable(message) ? onEdit : undefined}
         notice={notices.get(message.id) ?? null}
+        waitsForEdit={message.id === waitsForEdit}
         editor={message.id === editing ? editor : undefined}
         thread={message.id === threadAnchor ? inlineThread : null}
       />
@@ -1337,7 +1344,21 @@ export function Conversation({
   // What a discard prompt lets go ahead: another edit, closing the thread,
   // a link to a feed message, or (on a phone) opening a thread.
   type EditNext = EditRequest | 'close-thread' | { readonly feed: number } | { readonly thread: number; readonly from: HTMLElement | null };
-  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly original: string; readonly lastSent: string | null; readonly next: EditNext | null } | null>(null);
+  const [edit, setEdit] = useState<{
+    readonly id: number;
+    readonly text: string;
+    readonly original: string;
+    readonly lastSent: string | null;
+    readonly saving: symbol | null;
+    readonly next: EditHandoff<EditNext> | null;
+    readonly focusOnOpen: boolean;
+  } | null>(null);
+  const currentEdit = useRef(edit);
+  useLayoutEffect(() => {
+    currentEdit.current = edit;
+    return () => { currentEdit.current = null; };
+  }, [edit]);
+  const { start: trackHandoff, finish: finishHandoff } = useEditPosition();
   const [editFocus, setEditFocus] = useState(0);
   const [notices, setNotices] = useState<ReadonlyMap<number, string>>(new Map());
   const [now, setNow] = useState(() => Date.now());
@@ -1396,7 +1417,7 @@ export function Conversation({
     const fetched = threadEditMessages.current.get(id);
     return fetched !== undefined && (held === undefined || isLater(fetched, held)) ? fetched : held;
   }, []);
-  const acceptEdit = (request: EditRequest) => {
+  const acceptEdit = (request: EditRequest, focusOnOpen = true) => {
     const message = heldForEdit(request.id);
     if (edit !== null) editOrigins.current.delete(edit.id);
     if (message === undefined) {
@@ -1406,30 +1427,47 @@ export function Conversation({
     if (request.origin === undefined) editOrigins.current.delete(request.id);
     else editOrigins.current.set(request.id, request.origin);
     note(request.id, null);
-    setEdit({ id: request.id, text: message.body, original: message.body, lastSent: null, next: null });
+    setEdit({ id: request.id, text: message.body, original: message.body, lastSent: null, saving: null, next: null, focusOnOpen });
+  };
+  const defer = (action: EditNext, target: HTMLElement | null) => {
+    if (edit === null) return false;
+    const was = heldForEdit(edit.id);
+    const next = deferEditAction(action, edit.saving !== null, was !== undefined && edit.text !== was.body);
+    if (next === null) return false;
+    if (next.saving) trackHandoff(target, log.current);
+    setEdit({ ...edit, next });
+    return true;
+  };
+  const proceed = (id: number, next: EditNext, moved = false) => {
+    if (typeof next !== 'string' && 'id' in next) {
+      acceptEdit(next, !moved);
+      return;
+    }
+    editOrigins.current.delete(id);
+    setEdit(null);
+    if (next === 'close-thread') finishCloseThread();
+    else if ('feed' in next) finishCloseThread(next.feed);
+    else {
+      opener.current = next.from;
+      setOpenThread(next.thread);
+    }
   };
   const startEdit = (id: number, origin?: EditOrigin) => {
     if (edit?.id === id) {
       // Re-entering the same edit preserves its text and surface.
+      if (!edit.focusOnOpen) setEdit({ ...edit, focusOnOpen: true });
       setEditFocus((previous) => previous + 1);
       return;
     }
     if (heldForEdit(id) === undefined) return;
     const request = { id, origin };
-    const was = edit === null ? undefined : heldForEdit(edit.id);
-    if (edit !== null && was !== undefined && edit.text !== was.body) {
-      setEdit({ ...edit, next: request });
-      return;
-    }
+    const target = origin?.composer ?? log.current?.querySelector<HTMLElement>(`[data-message-id="${String(id)}"]`) ?? null;
+    if (defer(request, target)) return;
     acceptEdit(request);
   };
   const closeThread = (destination?: number) => {
     if (edit !== null && editThread === openNow.current) {
-      const was = heldForEdit(edit.id);
-      if (was !== undefined && edit.text !== was.body) {
-        setEdit({ ...edit, next: destination === undefined ? 'close-thread' : { feed: destination } });
-        return;
-      }
+      if (defer(destination === undefined ? 'close-thread' : { feed: destination }, threadHost.querySelector('.thread-view'))) return;
       editOrigins.current.delete(edit.id);
       setEdit(null);
     }
@@ -1448,11 +1486,7 @@ export function Conversation({
       return;
     }
     if (phone && edit !== null && editThread !== id) {
-      const was = heldForEdit(edit.id);
-      if (was !== undefined && edit.text !== was.body) {
-        setEdit({ ...edit, next: { thread: id, from } });
-        return;
-      }
+      if (defer({ thread: id, from }, from?.closest('.message') ?? log.current)) return;
       editOrigins.current.delete(edit.id);
       setEdit(null);
     }
@@ -1492,10 +1526,12 @@ export function Conversation({
   useEffect(() => {
     if (linkedId !== undefined) followLink(linkedId, linkedThread);
   }, [linkedId, linkedThread, highlightRequest]);
-  const closeEdit = useCallback((id: number) => {
-    focusBack.current = id;
+  const closeEdit = useCallback((id: number, moved = false) => {
+    finishHandoff();
+    focusBack.current = moved ? null : id;
+    if (moved) editOrigins.current.delete(id);
     setEdit((current) => (current?.id === id ? null : current));
-  }, []);
+  }, [finishHandoff]);
 
   // Choose the newest own message first, then check eligibility: an expired,
   // removed or exhausted newest message must never expose an older one.
@@ -1512,13 +1548,42 @@ export function Conversation({
   };
   const editorFor = (message: MessageV2, onSaved?: (saved: MessageV2) => void, readingThread = false): ReactNode => {
     if (announcementOnly || edit?.id !== message.id || onEdited === undefined) return undefined;
+    const action = edit.next?.action;
+    const saving = edit.saving !== null;
+    const waitAction = !saving || action === undefined ? undefined : action === 'close-thread' ? 'close-thread'
+      : 'thread' in action ? 'open-thread' : 'feed' in action ? 'open-message' : undefined;
     return (
       <MessageEditor
         message={message}
         original={edit.original}
         lastSent={edit.lastSent}
+        saving={saving}
+        waitAction={waitAction}
+        focusOnOpen={edit.focusOnOpen}
         onSent={(lastSent) => {
-          setEdit((current) => (current?.id === message.id ? { ...current, lastSent } : current));
+          const attempt = Symbol();
+          setEdit((current) => (current?.id === message.id ? { ...current, lastSent, saving: attempt, next: null } : current));
+          return (result, moved, editorPresent) => {
+            const current = currentEdit.current;
+            if (current?.saving !== attempt) return;
+            const movedWhileWaiting = finishHandoff();
+            if (!result.ok) {
+              const next = movedWhileWaiting || current.next === null ? null : { ...current.next, saving: false };
+              setEdit({ ...current, saving: null, next });
+              return;
+            }
+            const saved = result.message;
+            // A break can take a thread row away until it is read again.
+            if (editorPresent) {
+              if (threadEditMessages.current.has(saved.id)) threadEditMessages.current.set(saved.id, saved);
+              onSaved?.(saved);
+              onEdited(saved);
+            }
+            const waiting = current.next?.action;
+            if (waiting !== undefined) proceed(message.id, waiting, movedWhileWaiting);
+            else if (editorPresent) closeEdit(message.id, moved);
+            else setEdit({ ...current, saving: null, next: null });
+          };
         }}
         onOriginal={(original) => {
           setEdit((current) => (current?.id === message.id ? { ...current, original, lastSent: null } : current));
@@ -1534,34 +1599,15 @@ export function Conversation({
         onCancel={() => {
           closeEdit(message.id);
         }}
-        onSaved={(saved) => {
-          if (threadEditMessages.current.has(saved.id)) threadEditMessages.current.set(saved.id, saved);
-          onSaved?.(saved);
-          onEdited(saved);
-          closeEdit(message.id);
-        }}
-        onGone={(line) => {
+        onGone={(line, moved) => {
           note(message.id, line);
-          closeEdit(message.id);
+          closeEdit(message.id, moved);
         }}
         onUnauthorized={onUnauthorized}
         atLimit={editsKnown(chat, message.id) >= MAX_MESSAGE_EDITS}
         onFinal={() => { onEditFinal?.(message.id); }}
-        discard={edit.next === null ? undefined : {
-          onDiscard: () => {
-            const next = edit.next;
-            if (next === null) return;
-            if (next === 'close-thread' || 'feed' in next || 'thread' in next) {
-              editOrigins.current.delete(edit.id);
-              setEdit(null);
-              if (next === 'close-thread') finishCloseThread();
-              else if ('feed' in next) finishCloseThread(next.feed);
-              else {
-                opener.current = next.from;
-                setOpenThread(next.thread);
-              }
-            } else acceptEdit(next);
-          },
+        discard={saving || action === undefined ? undefined : {
+          onDiscard: () => { proceed(edit.id, action); },
           onKeep: () => {
             setEdit((current) => (current === null ? null : { ...current, next: null }));
           },
@@ -1592,16 +1638,17 @@ export function Conversation({
     }
     savedEdit.current = null;
     if (message !== undefined && onEdited !== undefined && canEdit(message, viewer, viewerKind, Date.now())) {
-      setEdit({ id: message.id, text: saved.text, original: saved.original ?? message.body, lastSent: null, next: null });
+      setEdit({ id: message.id, text: saved.text, original: saved.original ?? message.body, lastSent: null, saving: null, next: null, focusOnOpen: true });
     }
     setEditSettled(true);
   }, [chat.history, chat.byId, chat.older, chat.exhausted, viewerKind, viewer, onEdited, onLoadOlder]);
   useEffect(() => {
     if (edit !== null && chat.byId.get(edit.id)?.removed === true) {
+      finishHandoff();
       focusBack.current = edit.id;
       setEdit(null);
     }
-  }, [chat.byId, edit]);
+  }, [chat.byId, edit, finishHandoff]);
   const editMessage = edit?.id ?? null;
   const editText = edit?.text ?? '';
   const editOriginal = edit?.original ?? '';
@@ -1761,6 +1808,8 @@ export function Conversation({
     view.current = topOfView(el);
     updateNewer(el);
   }, [setFollowing, threadPage, updateNewer]);
+  const action = edit?.next?.saving === true ? edit.next.action : undefined;
+  const waitingEdit = action !== undefined && typeof action !== 'string' && 'id' in action ? action : undefined;
   const thread = openThread === null || threadAnchor === null ? null : (
     <ThreadView
       highlightedId={highlightedId !== null && chat.byId.get(highlightedId)?.thread_root_id === openThread ? highlightedId : null}
@@ -1784,6 +1833,7 @@ export function Conversation({
         setReplyDrafts((previous) => new Map(previous).set(openThread, text));
       }}
       onEditLast={(messages, composer) => editLast(messages, composer, openThread)}
+      waitsForEdit={waitingEdit?.origin?.thread === openThread ? waitingEdit.id : undefined}
       editorFor={(message, onSaved, readingThread) => editThread === openThread ? editorFor(message, onSaved, readingThread) : undefined}
       notices={notices}
       onClose={closeThread}
@@ -2226,7 +2276,7 @@ export function Conversation({
           <h2 id={headingId} tabIndex={-1}>
             {channel}
           </h2>
-          {topic === undefined || topic === '' ? null : <p className="channel-topic">{topic}</p>}
+          <ChannelTopic channel={channelId ?? channel} topic={topic} />
         </div>
         {onSearch === undefined ? null : <button id="channel-search-open" type="button" onClick={onSearch}>Search</button>}
       </header>
@@ -2333,6 +2383,7 @@ export function Conversation({
             notices={notices}
             editable={editable}
             editing={editing?.id}
+            waitsForEdit={waitingEdit?.origin?.thread != null ? undefined : waitingEdit?.id}
             editor={editing === undefined ? undefined : editorFor(editing)}
             onEdit={onEdited === undefined ? undefined : editRow}
             onOpenThread={openRow}

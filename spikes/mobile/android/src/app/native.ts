@@ -7,11 +7,11 @@ import type { NativeEvent } from './bridge';
 import type { NativePort } from './controller';
 
 interface Raw {
-  startService(): Promise<string>;
-  stopService(): Promise<void>;
+  startService(start: number): Promise<string>;
+  stopService(start: number): Promise<void>;
   serviceRunning(): Promise<boolean>;
-  requestFocus(): Promise<boolean>;
-  abandonFocus(): Promise<void>;
+  requestFocus(start: number): Promise<boolean>;
+  abandonFocus(start: number): Promise<void>;
   keepRecording(on: boolean): void;
   sampled(ms: number): Promise<boolean>;
   routes(): Promise<string[]>;
@@ -33,12 +33,12 @@ export const nativePort: NativePort = {
     const camera = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);
     return camera === PermissionsAndroid.RESULTS.GRANTED;
   },
-  async startService() {
-    await raw.startService();
+  async startService(start) {
+    await raw.startService(start);
   },
-  stopService: () => raw.stopService(),
-  requestFocus: () => raw.requestFocus(),
-  abandonFocus: () => raw.abandonFocus(),
+  stopService: (start) => raw.stopService(start),
+  requestFocus: (start) => raw.requestFocus(start),
+  abandonFocus: (start) => raw.abandonFocus(start),
 };
 
 // keepRecording holds the device's recording for the open microphone's level

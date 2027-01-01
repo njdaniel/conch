@@ -312,7 +312,8 @@ test('#3896 keeps DM text while sign-in is checked and when whoami omits the DM 
   await showView(page, 'Channels');
   await expect(page.getByRole('navigation', { name: 'Direct messages' })).toContainText('Direct messages are unavailable here.');
   expect(await storedText(page)).toContain('Keep this while signing in.');
-  await page.unroute(whoami);
+  // The page asks whoami more than once: let a held answer finish first.
+  await page.unrouteAll({ behavior: 'wait' });
   await page.reload();
   await openDm(page, peer.principal.name);
   await expect(composer).toHaveValue('Keep this while signing in.');

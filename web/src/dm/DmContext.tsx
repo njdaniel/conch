@@ -7,8 +7,9 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSync
 import { pruneDmStored } from '../state/draftStore';
 import { publishUnread } from '../state/unread';
 import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
-import { dmDrafts, type DmDrafts } from './drafts';
-import { pendingSends, type PendingSends } from './model';
+import type { DmDrafts } from './drafts';
+import type { PendingSends } from './model';
+import { useDmDraftOwners, type DmDraftHandoff } from './sessionDrafts';
 import { useDmInbox, type Inbox } from './useDmInbox';
 
 export interface DmValue {
@@ -49,7 +50,7 @@ export function DmProvider({ scope, me, api, children }: { readonly scope: strin
 const noSubscription = () => () => undefined;
 const noRefusal = () => null;
 
-export function useDmValue(capability: boolean | undefined, scope: string, me: number, source?: DmApi) {
+export function useDmValue(capability: boolean | undefined, scope: string, me: number, source?: DmApi, handoff?: DmDraftHandoff) {
   const allowed = capability === true;
   const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope, me]);
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
@@ -65,36 +66,21 @@ export function useDmValue(capability: boolean | undefined, scope: string, me: n
     publishUnread('dms', null);
   }, []);
   // Text and files share a lifetime. A temporary inbox error can recover;
-  // losing DM access or changing sign-in ends the drafts.
+  // losing DM access ends the drafts. Each sign-in has its own owners.
   const { status, enabled } = inbox.state;
   // Older servers can omit the capability. Clear only on confirmed loss.
   const lost = capability === false || refusal !== null || status === 'forbidden' || status === 'own_sign_in_required';
-  const draftApi = lost || status === 'revoked' ? null : api;
+  // With a handoff, let the page take the drafts when the 401 ends the sign-in.
+  const draftApi = lost || (status === 'revoked' && handoff === undefined) ? null : api;
   // The page's sign-in lifecycle owns browser storage for its own API.
   const memory = useMemo(() => draftApi !== null && source === undefined ? { principal: me, scope } : undefined, [draftApi, source, me, scope]);
-  const drafts = useMemo(() => dmDrafts(draftApi, memory), [draftApi, memory, scope, me]);
-  const sends = useMemo(() => new Map<number, PendingSends>(), [drafts]);
-  useLayoutEffect(() => {
-    drafts.start();
-    for (const owner of sends.values()) owner.start();
-    return () => {
-      drafts.stop();
-      for (const owner of sends.values()) owner.stop();
-    };
-  }, [drafts, sends]);
+  const { drafts, sendsFor } = useDmDraftOwners(draftApi, memory, scope, me, lost, handoff);
   useLayoutEffect(() => {
     if (!enabled) drafts.cancelUploads();
   }, [enabled, drafts]);
   useLayoutEffect(() => {
     if (lost && me > 0 && source === undefined) pruneDmStored(me, scope, () => false);
   }, [lost, me, scope, source]);
-  const sendsFor = (conversation: number) => {
-    const existing = sends.get(conversation);
-    if (existing !== undefined) return existing;
-    const owner = pendingSends(memory === undefined ? undefined : { ...memory, conversation });
-    sends.set(conversation, owner);
-    return owner;
-  };
   const dm: DmValue | null = api === null ? null : { api, scope, me, inbox, drafts, sendsFor };
   const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? 'capability_missing';
   return { dm, dmAccess, selectDm: inbox.select };

@@ -223,6 +223,32 @@ describe('DM draft edits', () => {
     expect(api.edit).toHaveBeenCalledOnce();
   });
 
+  it.each(['stayed', 'scrolled', 'clicked', 'focused elsewhere'] as const)('returns focus after Save according to whether the DM reader %s', async (movement) => {
+    const message = ownMessage();
+    const answer = later<Awaited<ReturnType<DmApi['edit']>>>();
+    const { api } = fake({ edit: vi.fn(() => answer.promise) });
+    render(routes(api, 12));
+    const composer = await ready();
+    const row = messageRow(message.body);
+    editMessage(row);
+    const log = screen.getByRole('log', { name: 'Messages' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    if (movement === 'scrolled') {
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+    }
+    if (movement === 'clicked') fireEvent.click(log);
+    if (movement === 'focused elsewhere') composer.focus();
+    await act(async () => {
+      answer.resolve({ ok: true, value: { ...message, body: draftText, revision: 9 } });
+      await answer.promise;
+    });
+    const target = movement === 'stayed' ? row.getByRole('button', { name: /^More actions/ })
+      : movement === 'focused elsewhere' ? composer : document.body;
+    expect(editor()).toBeNull();
+    expect(document.activeElement).toBe(target);
+  });
+
   it('ends the question with a save from the editor, and with Escape leaves the editor open', async () => {
     const first = ownMessage();
     const second = { ...first, id: first.id + 1, body: 'Another message' };
@@ -862,6 +888,28 @@ describe('DM owners across a reload', () => {
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     expect(send).toHaveBeenCalledExactlyOnceWith('', [uploaded('agenda.pdf').value]);
+  });
+
+  it.each(['network', 'rate_limited', 'not_sent'] as const)('asks for the file name again after %s', async (failure) => {
+    const fileMeta = vi.fn<DmApi['fileMeta']>().mockResolvedValueOnce({ ok: false, failure }).mockResolvedValue(uploaded('agenda.pdf'));
+    const { api } = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')), fileMeta });
+    const before = dmDraft(api, 12, '', memory);
+    before.add([new File(['x'], 'agenda.pdf')]);
+    await Promise.resolve();
+    before.stop();
+    vi.useFakeTimers();
+    try {
+      const after = dmDraft(api, 12, '', memory);
+      after.resolveFiles();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(after.get().files).toMatchObject([{ uploaded: { id: 41 } }]);
+      expect(fileMeta).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(after.get().files).toMatchObject([{ uploaded: { id: 41, filename: 'agenda.pdf' } }]);
+      after.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('can send a files-only draft whose file name cannot be read after a reload', async () => {

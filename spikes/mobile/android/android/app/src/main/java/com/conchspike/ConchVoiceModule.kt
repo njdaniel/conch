@@ -46,9 +46,16 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
   private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
   private val main = Handler(Looper.getMainLooper())
   private var focus: AudioFocusRequest? = null
+  // Whose focus it is, and which request: its listener can speak late.
+  private var focusOf = 0
+  private var focusTurn = 0
   private var receiver: BroadcastReceiver? = null
   private var devices: AudioDeviceCallback? = null
-  private var pending: Promise? = null
+  // The join that asked for the service last. What an older one asked for and is
+  // still in the queue is dropped: the person has left it.
+  @Volatile private var newest = 0
+  // The starts that wait for the service's answer, by their number.
+  private val pending = mutableMapOf<Int, Promise>()
   private var lifecycle: Application.ActivityLifecycleCallbacks? = null
   // The app's activities now started, by identity. A set, not a count: a
   // start this module missed, or an activity destroyed without a stop, cannot
@@ -116,15 +123,14 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
     audio.registerAudioDeviceCallback(callback, main)
     devices = callback
 
-    VoiceService.listener = { state ->
+    VoiceService.listener = { state, start ->
       main.post {
         // Not an answer to startService: the task was swiped away.
         if (state == "task_removed") {
           emit("service", "task_removed")
           return@post
         }
-        val p = pending
-        pending = null
+        val p = pending.remove(start)
         if (state.startsWith("failed:")) p?.reject("service_failed", state.removePrefix("failed:")) else p?.resolve(state)
       }
     }
@@ -142,31 +148,31 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
 
   // Starts the foreground service. JS calls this from the Join press, with the
   // activity visible and RECORD_AUDIO granted; a start the OS refuses rejects
-  // with the exception's class name.
+  // with the exception's class name. start is its number: a stop names it, and
+  // ends no other. A start that is still on its way does not hold up the next.
   @ReactMethod
-  fun startService(promise: Promise) {
+  fun startService(start: Double, promise: Promise) {
+    newest = start.toInt()
     main.post {
-      // One start at a time: a second would overwrite the first's promise and
-      // leave it unsettled.
-      if (pending != null) {
-        promise.reject("service_busy", "A voice service start is already in progress")
+      if (start.toInt() != newest) {
+        promise.reject("service_superseded", "A newer join has asked for the voice service")
         return@post
       }
-      pending = promise
+      pending[start.toInt()] = promise
       try {
-        context.startForegroundService(Intent(context, VoiceService::class.java))
+        context.startForegroundService(Intent(context, VoiceService::class.java).putExtra(VoiceService.EXTRA_START, start.toInt()))
       } catch (e: Exception) {
-        pending = null
+        pending.remove(start.toInt())
         promise.reject("service_failed", e.javaClass.simpleName)
       }
     }
   }
 
   @ReactMethod
-  fun stopService(promise: Promise) {
+  fun stopService(start: Double, promise: Promise) {
     main.post {
       if (VoiceService.running) {
-        context.startService(Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
+        context.startService(Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_STOP).putExtra(VoiceService.EXTRA_START, start.toInt()))
       }
       promise.resolve(null)
     }
@@ -193,9 +199,15 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
   // the gain after it as "gained". The OS's hint to resume is not a thing the
   // app acts on: JS only lifts the block.
   @ReactMethod
-  fun requestFocus(promise: Promise) {
+  fun requestFocus(start: Double, promise: Promise) {
     main.post {
+      if (start.toInt() != newest) {
+        promise.resolve(false)
+        return@post
+      }
       abandon()
+      focusOf = start.toInt()
+      val turn = ++focusTurn
       val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(
           AudioAttributes.Builder()
@@ -206,6 +218,8 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
         .setAcceptsDelayedFocusGain(false)
         .setWillPauseWhenDucked(false)
         .setOnAudioFocusChangeListener({ change ->
+          // Said of a request given back meanwhile: it is not about this one.
+          if (turn != focusTurn) return@setOnAudioFocusChangeListener
           when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> emit("focus", "lost")
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> emit("focus", "lost_transient")
@@ -220,10 +234,11 @@ class ConchVoiceModule(private val context: ReactApplicationContext) : ReactCont
     }
   }
 
+  // Gives back the focus asked for under this number, and no other's.
   @ReactMethod
-  fun abandonFocus(promise: Promise) {
+  fun abandonFocus(start: Double, promise: Promise) {
     main.post {
-      abandon()
+      if (focusOf == start.toInt()) abandon()
       promise.resolve(null)
     }
   }

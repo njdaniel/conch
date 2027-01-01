@@ -1,15 +1,16 @@
 /// <reference types="node" />
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CameraClaimResult } from '../src/logic/api';
+import type { CameraClaimResult, VoiceSessionResult } from '../src/logic/api';
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { CameraWants } from '../src/app/camera/policy';
-import { VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
+import { androidWait, departureBound, giveBackWait, turnedAwayMax, VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
 import { appStateOf, deliver } from '../src/app/bridge';
 import { defaultTail, phoneMax } from '../src/logic/gate';
 import { reportWait } from '../src/logic/mic';
 import type { VoicePresenceV1, VoiceSessionResponseV1, VoiceTransmitState } from '../src/logic/schema/generated';
 import { tapAgain } from '../src/app/camera/controls';
+import type { DisconnectCause } from '../src/logic/disconnect';
 import { FakeClock, settle } from './fakes';
 
 const me = 7;
@@ -67,11 +68,28 @@ class FakeCamera implements CameraRoom {
   }
 }
 
+// How a room's connect goes.
+type Connect = (events: RoomEvents) => Promise<void>;
+
+// A connect that fails as livekit-client 2.22.3 does it (Room.ts, connectFn):
+// its Disconnected event first, and then the error of the call.
+const refused = (cause: DisconnectCause = 'lost'): Connect => (events) => {
+  events.onDisconnected(cause);
+  return Promise.reject(new Error('ConnectionError'));
+};
+
 class FakeRoom implements RoomPort {
   events: RoomEvents | null = null;
+  left = false;
   readonly camera: FakeCamera;
   wants: CameraWants[] = [];
-  constructor(private readonly log: string[]) {
+  constructor(
+    private readonly log: string[],
+    private readonly connects: Connect = (events) => {
+      events.onConnected();
+      return Promise.resolve();
+    },
+  ) {
     this.camera = new FakeCamera(log);
   }
   watchCameras(wants: CameraWants): void {
@@ -80,7 +98,7 @@ class FakeRoom implements RoomPort {
   connect(_url: string, _token: string, publish: boolean, events: RoomEvents): Promise<void> {
     this.events = events;
     this.log.push(`room connect publish=${publish}`);
-    return Promise.resolve();
+    return this.connects(events);
   }
   setSending(on: boolean): Promise<void> {
     this.log.push(on ? 'unmute' : 'mute');
@@ -93,9 +111,12 @@ class FakeRoom implements RoomPort {
   }
   disconnect(): Promise<void> {
     this.log.push('room disconnect');
+    this.left = true;
     return Promise.resolve();
   }
 }
+
+type Step = 'presence' | 'permissions' | 'service' | 'focus' | 'session' | 'room' | 'stop' | 'abandon';
 
 interface Rig {
   c: VoiceController;
@@ -122,6 +143,16 @@ function rig(
     prompt?: (clock: FakeClock, c: () => VoiceController) => Promise<boolean>;
     livekitUrl?: string;
     held?: string[];
+    // How each room's connect goes, and conchd's answer to each request for a
+    // session, in order; after the last, they succeed.
+    connects?: Connect[];
+    sessions?: VoiceSessionResult[];
+    // What a step of the join waits for before it is done.
+    wait?: (step: Step) => Promise<void> | undefined;
+    // What the phone holds now: the service and the audio focus.
+    holds?: Set<'service' | 'focus'>;
+    // How long after the call Android carries out a stop, or an abandoned focus.
+    takes?: number;
   } = {},
 ): Rig {
   const clock = new FakeClock();
@@ -130,13 +161,29 @@ function rig(
   const reports: VoiceTransmitState[] = [];
   const claims: CameraClaimResult[] = [];
   let self: VoiceController | null = null;
+  const held = options.holds ?? new Set();
+  // As VoiceService.kt and ConchVoiceModule.kt do it: Android takes the requests
+  // in the order of the calls, and what is given back names its own. (No number
+  // would be everything.)
+  const last: { service?: number; focus?: number } = {};
+  const giveBack = (what: 'service' | 'focus', start: number | undefined): void => {
+    const end = (): void => {
+      if (start === undefined || start === last[what]) held.delete(what);
+    };
+    if (options.takes === undefined) end();
+    else clock.setTimeout(end, options.takes);
+  };
+  const done = <T,>(step: Step, value: () => T): Promise<T> => {
+    const wait = options.wait?.(step);
+    return wait === undefined ? Promise.resolve(value()) : wait.then(value);
+  };
   const api: VoiceApi = {
     presence: (channel) => {
       log.push('presence');
       options.asked?.push(channel);
       const value = presence(options.idsByChannel?.[channel] ?? options.ids ?? []);
       const rooms = value.rooms.map((r) => ({ ...r, participants: r.participants.map((p) => ({ ...p, ...(options.cameraPeers?.includes(p.principal_id) === true ? { camera: true } : {}) })) }));
-      return Promise.resolve({ ok: true, value: { ...value, rooms, ...(options.cameraEnded === undefined ? {} : { camera_ended: options.cameraEnded }) } } as const);
+      return done('presence', () => ({ ok: true, value: { ...value, rooms, ...(options.cameraEnded === undefined ? {} : { camera_ended: options.cameraEnded }) } } as const));
     },
     claimCamera: (channel, named) => {
       log.push(`claim ${channel} ${named ?? 'new'}`);
@@ -146,7 +193,7 @@ function rig(
       log.push(`release ${channel} ${named}`);
       return Promise.resolve(null);
     },
-    voiceSession: () => (log.push('session'), Promise.resolve({ ok: true, value: session(options.canPublish ?? true, options.livekitUrl) } as const)),
+    voiceSession: () => (log.push('session'), done('session', () => options.sessions?.shift() ?? { ok: true, value: session(options.canPublish ?? true, options.livekitUrl) } as const)),
     reportTransmit: (_c, state) => {
       log.push(`report ${state}`);
       reports.push(state);
@@ -159,18 +206,22 @@ function rig(
       if (options.prompt !== undefined) return options.prompt(clock, () => self as VoiceController);
       return Promise.resolve(options.camera !== false);
     },
-    ensurePermissions: () => (log.push('permissions'), Promise.resolve(options.mic ?? 'granted')),
-    startService: () => (log.push('service start'), options.service === false ? Promise.reject(new Error('ForegroundServiceStartNotAllowedException')) : Promise.resolve()),
-    stopService: () => (log.push('service stop'), Promise.resolve()),
+    ensurePermissions: () => (log.push('permissions'), done('permissions', () => options.mic ?? 'granted')),
+    startService: (start) => (log.push('service start'), last.service = start, options.service === false ? Promise.reject(new Error('ForegroundServiceStartNotAllowedException')) : done('service', () => void (last.service === start && held.add('service')))),
+    stopService: (start) => (log.push('service stop'), giveBack('service', start), done('stop', () => undefined)),
     // Each request takes the next answer of options.focus; granted by default.
-    requestFocus: () => (log.push('focus'), Promise.resolve(options.focus?.shift() ?? true)),
-    abandonFocus: () => (log.push('focus abandoned'), Promise.resolve()),
+    requestFocus: (start) => (log.push('focus'), last.focus = start, done('focus', () => {
+      const granted = options.focus?.shift() ?? true;
+      if (granted && last.focus === start) held.add('focus');
+      return granted;
+    })),
+    abandonFocus: (start) => (log.push('focus abandoned'), giveBack('focus', start), done('abandon', () => undefined)),
   };
   const c = new VoiceController({
     api,
     native,
     newRoom: () => {
-      const r = new FakeRoom(log);
+      const r = new FakeRoom(log, options.connects?.shift());
       rooms.push(r);
       return r;
     },
@@ -415,6 +466,481 @@ test('a connection lost in the foreground is retried through conchd with the gat
   assert.equal(bg.c.state.phase, 'idle');
   assert.match(bg.c.state.why ?? '', /app was away/);
   assert.equal(bg.log.filter((l) => l === 'session').length, 1, 'no rejoin from the background');
+});
+
+// ---- a first connection that fails (#3748, M-R4)
+
+const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
+const sessions = (r: Rig) => r.log.filter((l) => l === 'session').length;
+
+const firstFailures: readonly { name: string; why?: string; options: Parameters<typeof rig>[0] }[] = [
+  { name: 'the SDK reports the connection lost, then the error', options: { connects: [refused()] } },
+  { name: 'the SDK reports a shutdown, then the error', options: { connects: [refused('server_shutdown')] } },
+  { name: 'only the error', options: { connects: [() => Promise.reject(new Error('ConnectionError'))] } },
+  { name: 'conchd cannot be reached for the session', why: 'Could not reach the server.', options: { sessions: [{ ok: false, failure: 'network' }] } },
+  { name: 'conchd finds voice unavailable', options: { sessions: [{ ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' }] } },
+];
+
+for (const f of firstFailures) {
+  test(`a first connection that fails ends with the sentence, out of voice, and can be joined again: ${f.name}`, async () => {
+    const r = rig(f.options);
+    const phases: string[] = [];
+    r.c.subscribe(() => phases.push(r.c.state.phase));
+    await r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, f.why ?? unreachable);
+    assert.ok(!phases.includes('reconnecting'), 'it never says Reconnecting');
+    assert.equal(r.log.filter((l) => l === 'room disconnect').length, r.rooms.length, 'the room is let go of, and the call audio with it');
+    assert.ok(r.log.includes('focus abandoned'));
+    assert.ok(r.log.includes('service stop'));
+    r.clock.advance(120_000);
+    await settle();
+    assert.equal(sessions(r), 1, 'nothing is tried again on its own');
+
+    await joined(r);
+    assert.equal(r.c.state.why, null);
+    assert.equal(sessions(r), 2);
+  });
+}
+
+const worked: readonly { name: string; cause: DisconnectCause }[] = [
+  { name: 'lost', cause: 'lost' },
+  { name: 'LiveKit shutting down', cause: 'server_shutdown' },
+  // The channel's room was replaced: conchd names another one.
+  { name: 'a move to another room', cause: 'room_deleted' },
+  { name: 'a removal conchd answers with a session', cause: 'participant_removed' },
+];
+
+for (const w of worked) {
+  test(`a connection that had worked is tried until it is back: ${w.name}`, async () => {
+    const unavailable: VoiceSessionResult = { ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' };
+    const connects: Connect[] = [];
+    const answers: VoiceSessionResult[] = [];
+    const r = rig({ connects, sessions: answers });
+    await joined(r);
+    connects.push(refused(), refused());
+    answers.push({ ok: true, value: session() }, unavailable);
+    r.rooms[0]?.events?.onDisconnected(w.cause);
+    for (const tried of [2, 3, 4]) {
+      await settle();
+      assert.equal(r.c.state.phase, 'reconnecting');
+      assert.equal(r.c.state.why, null);
+      for (let waited = 0; waited < 4000 && sessions(r) < tried; waited += 250) {
+        r.clock.advance(250);
+        await settle();
+      }
+      assert.equal(sessions(r), tried);
+    }
+    // (The wait doubles each time.)
+    r.clock.advance(10_000);
+    await settle();
+    assert.equal(r.c.state.phase, 'connected');
+    assert.ok(!r.log.includes('service stop'), 'voice was never left');
+  });
+}
+
+test('LiveKit let the phone in, and the connection is lost while the microphone is published: tried again', async () => {
+  const r = rig({
+    connects: [(events) => {
+      events.onConnected();
+      events.onDisconnected('lost');
+      return Promise.reject(new Error('ConnectionError'));
+    }, refused()],
+  });
+  await r.c.join('general');
+  await settle();
+  for (const tried of [2, 3]) {
+    assert.equal(r.c.state.phase, 'reconnecting');
+    assert.equal(r.c.state.why, null);
+    r.clock.advance(2000);
+    await settle();
+    assert.equal(sessions(r), tried);
+  }
+  assert.equal(r.c.state.phase, 'connected');
+});
+
+test('LiveKit let the phone in, and the microphone cannot be had: the sentence, with no retry', async () => {
+  const r = rig({
+    connects: [(events) => {
+      events.onConnected();
+      return Promise.reject(new Error('NotReadableError'));
+    }],
+  });
+  await r.c.join('general');
+  await settle();
+  r.clock.advance(120_000);
+  await settle();
+  assert.equal(r.c.state.phase, 'idle');
+  assert.equal(r.c.state.why, unreachable);
+  assert.equal(sessions(r), 1);
+});
+
+// Turned away while connecting, or once let in but before the microphone is there.
+const aways: readonly { name: string; connect: Connect }[] = (['room_deleted', 'participant_removed'] as const).flatMap((cause) => [
+  { name: cause, connect: refused(cause) },
+  { name: `${cause}, once let in`, connect: (events: RoomEvents) => (events.onConnected(), refused(cause)(events)) },
+]);
+
+for (const a of aways) {
+  test(`a first join that is only turned away asks at once, then with waits, and ends with the sentence: ${a.name}`, async () => {
+    const r = rig({ connects: Array.from({ length: 20 }, () => a.connect) });
+    await r.c.join('general');
+    await settle();
+    // random() is 0.5, so each wait is three quarters of 1 s, 2 s.
+    for (const wait of [0, 750, 1500]) {
+      const before = sessions(r);
+      if (wait > 0) {
+        r.clock.advance(wait - 1);
+        await settle();
+        assert.equal(sessions(r), before, 'not before its wait');
+      }
+      assert.equal(r.c.state.phase, 'reconnecting');
+      r.clock.advance(wait > 0 ? 1 : 0);
+      await settle();
+      assert.equal(sessions(r), before + 1);
+    }
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, unreachable);
+    assert.ok(r.log.includes('service stop'));
+    r.clock.advance(120_000);
+    await settle();
+    assert.equal(sessions(r), turnedAwayMax);
+
+    // The next Join counts from the start.
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, 'reconnecting');
+  });
+}
+
+test('a room replaced just at the join: the next session works', async () => {
+  const r = rig({ connects: [refused('room_deleted')] });
+  await r.c.join('general');
+  await settle();
+  r.clock.advance(0);
+  await settle();
+  assert.equal(r.c.state.phase, 'connected');
+});
+
+test('a room replaced while in voice is followed at once, however often', async () => {
+  const r = rig();
+  await joined(r);
+  for (let i = 0; i < 3 * turnedAwayMax; i++) {
+    r.rooms.at(-1)?.events?.onDisconnected('room_deleted');
+    await settle();
+    r.clock.advance(0);
+    await settle();
+    assert.equal(r.c.state.phase, 'connected');
+  }
+});
+
+const goings: readonly { name: string; go: (r: Rig) => void }[] = [
+  { name: 'Leave', go: (r) => void r.c.leave() },
+  { name: 'signing out', go: (r) => void r.c.tearDown() },
+  { name: 'the app swiped away', go: (r) => { deliver(r.c, { type: 'service', state: 'task_removed', detail: '' }); } },
+];
+
+for (const g of goings) {
+  // The SDK ends an attempt it is told to give up with the same event and error.
+  for (const when of ['before the connection fails', 'in the same moment', 'after it, while voice is being left'] as const) {
+    test(`${g.name} ${when}: no sentence afterwards`, async () => {
+      let fail = (): void => undefined;
+      const r = rig({
+        connects: [(events) => new Promise((_resolve, reject) => {
+          fail = () => {
+            events.onDisconnected('lost');
+            reject(new Error('ConnectionError'));
+          };
+        })],
+      });
+      void r.c.join('general');
+      await settle();
+      assert.equal(r.c.state.phase, 'joining');
+      const said: string[] = [];
+      r.c.subscribe(() => {
+        if (r.c.state.phase === 'idle' && r.c.state.why !== null) said.push(r.c.state.why);
+      });
+      if (when === 'after it, while voice is being left') {
+        fail();
+        // Up to the focus being given back, which is where the leaving waits.
+        for (let i = 0; i < 20 && !r.log.includes('focus abandoned'); i++) await Promise.resolve();
+        assert.ok(r.log.includes('focus abandoned') && !r.log.includes('service stop'));
+        g.go(r);
+      } else {
+        g.go(r);
+        if (when === 'before the connection fails') await settle();
+        fail();
+      }
+      // (Leave waits at most this long for a last report.)
+      await settle();
+      r.clock.advance(5000);
+      await settle();
+      assert.equal(r.c.state.phase, 'idle');
+      assert.deepEqual(said, []);
+      assert.equal(r.c.state.why, null);
+      assert.ok(r.log.includes('service stop'));
+      assert.equal(sessions(r), 1);
+    });
+  }
+}
+
+// ---- leaving while joining (#3712)
+
+// Each step of a join waits, and the person leaves during it.
+const joinSteps: readonly { step: Step; phase: string }[] = [
+  { step: 'presence', phase: 'checking' },
+  { step: 'permissions', phase: 'joining' },
+  { step: 'service', phase: 'joining' },
+  { step: 'focus', phase: 'joining' },
+  { step: 'session', phase: 'joining' },
+  { step: 'room', phase: 'joining' },
+];
+
+// waitAt holds the first go at one step until let() is called.
+function waitAt(step: Step): { let: () => void; options: NonNullable<Parameters<typeof rig>[0]>; holds: Set<'service' | 'focus'> } {
+  let go = (): void => undefined;
+  const late = new Promise<void>((resolve) => (go = resolve));
+  let waited = false;
+  const wait = (at: Step): Promise<void> | undefined => {
+    if (at !== step || waited) return undefined;
+    waited = true;
+    return late;
+  };
+  const holds = new Set<'service' | 'focus'>();
+  const connects: Connect[] = step === 'room' ? [(events) => late.then(() => { events.onConnected(); })] : [];
+  return { let: () => { go(); }, options: { wait, holds, connects }, holds };
+}
+
+for (const { step, phase } of joinSteps) {
+  test(`Leave while the join waits for ${step}: out at once, and what comes late is given back`, async () => {
+    const w = waitAt(step);
+    const r = rig(w.options);
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, phase);
+    void r.c.leave();
+    await settle();
+    // No time has passed: nothing is waited for.
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, null);
+    const asked = sessions(r);
+    w.let();
+    await settle();
+    r.clock.advance(60_000);
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, null);
+    assert.deepEqual([...w.holds], [], 'neither the service nor the focus is kept');
+    assert.equal(sessions(r), asked, 'and nothing more is asked for');
+    assert.ok(r.rooms.every((room) => room.left), 'no room is left open');
+  });
+
+  for (const when of ['before the new join', 'during it'] as const) {
+    test(`a join after that, with the late ${step} coming ${when}, has all it needs`, async () => {
+      const w = waitAt(step);
+      const r = rig(w.options);
+      void r.c.join('general');
+      await settle();
+      void r.c.leave();
+      await settle();
+      if (when === 'before the new join') w.let();
+      void r.c.join('general');
+      await settle();
+      w.let();
+      await settle();
+      assert.equal(r.c.state.phase, 'connected');
+      assert.deepEqual([...w.holds].sort(), ['focus', 'service']);
+      assert.deepEqual(r.rooms.filter((room) => !room.left), r.rooms.slice(-1), 'one room, the new one');
+    });
+  }
+}
+
+for (const step of ['service', 'focus'] as const) {
+  test(`what ends an old ${step} ends it alone, however late Android does it`, async () => {
+    const w = waitAt(step);
+    const r = rig({ ...w.options, takes: 700 });
+    void r.c.join('general');
+    await settle();
+    void r.c.leave();
+    await settle();
+    void r.c.join('general');
+    await settle();
+    w.let();
+    await settle();
+    r.clock.advance(700);
+    await settle();
+    assert.equal(r.c.state.phase, 'connected');
+    assert.deepEqual([...w.holds].sort(), ['focus', 'service']);
+  });
+
+  test(`Android never answers about the ${step}: the join ends and says so, and the next one works`, async () => {
+    const w = waitAt(step);
+    const r = rig(w.options);
+    void r.c.join('general');
+    await settle();
+    r.clock.advance(androidWait - 1);
+    await settle();
+    assert.equal(r.c.state.phase, 'joining');
+    r.clock.advance(1);
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.match(r.c.state.why ?? '', /Android took too long/);
+    assert.equal(sessions(r), 0);
+    await joined(r);
+    w.let();
+    await settle();
+    assert.deepEqual([...w.holds].sort(), ['focus', 'service'], 'the late answer takes nothing from the new join');
+    await r.c.leave();
+    assert.deepEqual([...w.holds], []);
+  });
+
+  test(`an answer about the ${step} after the wait, with no new join, is given back`, async () => {
+    const w = waitAt(step);
+    const r = rig(w.options);
+    void r.c.join('general');
+    await settle();
+    r.clock.advance(androidWait);
+    await settle();
+    w.let();
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.deepEqual([...w.holds], []);
+  });
+
+  test(`a cancelled join whose ${step} is never answered does not hold up the next`, async () => {
+    const r = rig(waitAt(step).options);
+    void r.c.join('general');
+    await settle();
+    void r.c.leave();
+    await settle();
+    await joined(r);
+  });
+}
+
+test('Leave ends although Android never says that the focus and the service are back', async () => {
+  const r = rig({ wait: (step) => (step === 'stop' || step === 'abandon' ? new Promise(() => undefined) : undefined) });
+  await joined(r);
+  void r.c.leave();
+  for (let i = 0; i < 2; i++) {
+    await settle();
+    r.clock.advance(giveBackWait);
+  }
+  await settle();
+  assert.equal(r.c.state.phase, 'idle');
+});
+
+for (const how of ['leave', 'tearDown'] as const) {
+  test(`the app coming back during ${how} does not ask for a lost focus again`, async () => {
+    const w = waitAt('abandon');
+    const r = rig(w.options);
+    await joined(r);
+    deliver(r.c, { type: 'focus', state: 'lost', detail: '' });
+    void r.c[how]();
+    await settle();
+    assert.ok(r.log.includes('focus abandoned'));
+    assert.equal(r.c.state.phase, 'connected', 'still on its way out');
+    r.c.appState('active');
+    await settle();
+    w.let();
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.deepEqual([...w.holds], [], 'nobody would give it back');
+  });
+}
+
+test('the app coming back twice asks for a lost focus once, and again after no answer', async () => {
+  let asked = 0;
+  const r = rig({ wait: (step) => (step === 'focus' && ++asked === 2 ? new Promise(() => undefined) : undefined) });
+  await joined(r);
+  deliver(r.c, { type: 'focus', state: 'lost', detail: '' });
+  r.c.appState('active');
+  r.c.appState('active');
+  await settle();
+  assert.equal(asked, 2);
+  assert.deepEqual(r.c.state.blocked, ['interruption']);
+  r.clock.advance(androidWait);
+  await settle();
+  r.c.appState('active');
+  await settle();
+  assert.equal(asked, 3);
+  assert.deepEqual(r.c.state.blocked, []);
+});
+
+test('a join begun while the last credential is still being taken down is kept', async () => {
+  const w = waitAt('abandon');
+  const r = rig(w.options);
+  void r.c.tearDown();
+  await settle();
+  await joined(r);
+  w.let();
+  await settle();
+  assert.equal(r.c.state.phase, 'connected');
+  assert.deepEqual([...w.holds].sort(), ['focus', 'service']);
+});
+
+test('the focus asked for again in voice, and granted after Leave, is given back', async () => {
+  let go = (): void => undefined;
+  const holds = new Set<'service' | 'focus'>();
+  let asked = 0;
+  const r = rig({ holds, wait: (step) => (step === 'focus' && ++asked === 2 ? new Promise((resolve) => (go = resolve)) : undefined) });
+  await joined(r);
+  deliver(r.c, { type: 'focus', state: 'lost', detail: '' });
+  r.c.appState('active');
+  await settle();
+  assert.equal(asked, 2);
+  void r.c.leave();
+  await settle();
+  go();
+  await settle();
+  assert.deepEqual([...holds], []);
+});
+
+const listed: readonly { name: string; connect?: Connect; goneAfter: number; phase: string; warned: boolean }[] = [
+  // LiveKit may have let the phone in although the SDK has not said so yet.
+  { name: 'left while connecting, and gone with the next pass', connect: () => new Promise(() => undefined), goneAfter: 1400, phase: 'connected', warned: false },
+  { name: 'this phone, and gone with the next pass', goneAfter: 1400, phase: 'connected', warned: false },
+  { name: 'still there after the bound, so another device', goneAfter: Infinity, phase: 'confirm', warned: true },
+];
+
+for (const l of listed) {
+  test(`joining again while the server still lists the person: ${l.name}`, async () => {
+    const ids: number[] = [];
+    const r = rig({ ids, connects: l.connect === undefined ? [] : [l.connect] });
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.rooms.length, 1);
+    ids.push(me);
+    await r.c.leave();
+    const left = r.clock.now;
+    const warnings: string[] = [];
+    r.c.subscribe(() => {
+      if (r.c.state.warning !== null) warnings.push(r.c.state.warning);
+    });
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, 'checking');
+    while (r.clock.now < left + departureBound) {
+      r.clock.advance(100);
+      if (r.clock.now - left >= l.goneAfter) ids.length = 0;
+      await settle();
+    }
+    assert.equal(r.c.state.phase, l.phase);
+    assert.equal(warnings.length > 0, l.warned);
+  });
+}
+
+test('joining again elsewhere, or later, warns at once about another device', async () => {
+  for (const [channel, wait] of [['random', 0], ['general', departureBound]] as const) {
+    const ids: number[] = [];
+    const r = rig({ ids });
+    await joined(r);
+    ids.push(me);
+    await r.c.leave();
+    r.clock.advance(wait);
+    await r.c.join(channel);
+    assert.equal(r.c.state.phase, 'confirm', channel);
+  }
 });
 
 test('opening the app never joins voice', () => {
