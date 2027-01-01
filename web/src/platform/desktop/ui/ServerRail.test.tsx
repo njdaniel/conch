@@ -283,6 +283,52 @@ describe('switching', () => {
 });
 
 describe('keys', () => {
+  it('searches for a dialog only for a shortcut, which still stops behind one', async () => {
+    const fake = install({ switchTo: () => Promise.resolve(false) });
+    draw();
+    await settle();
+    const composer = document.createElement('textarea');
+    composer.id = 'composer-text';
+    document.body.append(composer);
+    const searches = vi.spyOn(document, 'querySelectorAll');
+    const shortcuts: KeyboardEventInit[] = [
+      { key: '2', code: 'Digit2', ctrlKey: true },
+      { key: 'ArrowDown', ctrlKey: true, shiftKey: true },
+      { key: 'ArrowUp', ctrlKey: true, shiftKey: true },
+    ];
+    try {
+      for (const target of [composer, document.body]) {
+        searches.mockClear();
+        fireEvent.keyDown(target, { key: 'a' });
+        expect(searches).not.toHaveBeenCalled();
+      }
+      for (const shortcut of shortcuts) {
+        searches.mockClear();
+        fireEvent.keyDown(document.body, shortcut);
+        expect(searches).toHaveBeenCalled();
+        await settle();
+      }
+
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      document.body.append(dialog);
+      try {
+        fake.profileSwitch.mockClear();
+        for (const shortcut of shortcuts) {
+          searches.mockClear();
+          fireEvent.keyDown(document.body, shortcut);
+          expect(searches).toHaveBeenCalled();
+          expect(fake.profileSwitch).not.toHaveBeenCalled();
+        }
+      } finally {
+        dialog.remove();
+      }
+    } finally {
+      searches.mockRestore();
+      composer.remove();
+    }
+  });
+
   it('Ctrl+1 … Ctrl+9 switch to entries 1–9', async () => {
     const fake = install({ switchTo: () => Promise.resolve(false) });
     draw();

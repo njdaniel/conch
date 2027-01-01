@@ -5,7 +5,7 @@ import * as api from './api';
 import { isArchived } from './archived';
 import { matchChannels, nextUnread, sidebarOrder, stepChannel } from './channelOrder';
 import { Glyph, PrivateMark } from './Icons';
-import { ariaShortcut, isMac, matchesShortcut, navigationShortcuts, shortcutLabel } from './KeyboardShortcuts';
+import { ariaShortcut, isMac, matchesShortcut, navigationShortcuts, shortcutLabel, type Shortcut } from './KeyboardShortcuts';
 import type { ChannelListingV1, ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
 import { isTyping } from './voice/keys';
@@ -50,13 +50,18 @@ function inComposer(target: EventTarget | null): boolean {
 // is added once. anyField: the keys type nothing in any field (F6), so they
 // work in every text field, not only the composer; IME composition and open
 // dialogs still leave them alone.
-export function usePageShortcuts(onKey: (event: globalThis.KeyboardEvent) => void, { anyField = false }: { readonly anyField?: boolean } = {}): void {
+//
+// onKey hears only the keys named in shortcuts. Every other key is let go
+// first: it is most likely somebody typing, and looking for an open dialog
+// searches the whole page, every loaded message included (issue #3865).
+export function usePageShortcuts(shortcuts: readonly Shortcut[], onKey: (event: globalThis.KeyboardEvent) => void, { anyField = false }: { readonly anyField?: boolean } = {}): void {
   const modal = usePageModal();
-  const latest = useRef({ modal, onKey });
-  latest.current = { modal, onKey };
+  const latest = useRef({ modal, onKey, shortcuts });
+  latest.current = { modal, onKey, shortcuts };
   useEffect(() => {
     function handleKey(event: globalThis.KeyboardEvent) {
       const now = latest.current;
+      if (!now.shortcuts.some((shortcut) => matchesShortcut(event, shortcut))) return;
       if (event.isComposing || (!anyField && isTyping(event.target) && !inComposer(event.target)) || now.modal || dialogOpen()) return;
       now.onKey(event);
     }
@@ -193,8 +198,10 @@ export function ChannelNav({
   }, [open, canBrowse, refresh, channels]);
 
   // The shortcuts.
-  usePageShortcuts((event) => {
-    const keys = navigationShortcuts;
+  const keys = navigationShortcuts;
+  usePageShortcuts([
+    keys.switcher.shortcut, keys.nextChannel.shortcut, keys.previousChannel.shortcut, keys.nextUnread.shortcut, keys.previousUnread.shortcut,
+  ], (event) => {
     if (matchesShortcut(event, keys.switcher.shortcut)) {
       event.preventDefault();
       openSwitcher();

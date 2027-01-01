@@ -191,6 +191,48 @@ describe('searching', () => {
   });
 });
 
+describe('shortcut dialog checks', () => {
+  const shortcuts: KeyboardEventInit[] = [
+    { key: 'k', ctrlKey: true },
+    { key: 'ArrowDown', altKey: true },
+    { key: 'ArrowUp', altKey: true },
+    { key: 'ArrowDown', altKey: true, shiftKey: true },
+    { key: 'ArrowUp', altKey: true, shiftKey: true },
+  ];
+
+  it('searches for a dialog only for a shortcut, which still stops behind one', () => {
+    const { onOpen } = setup({ unread: new Map([['book-club', 2]]) });
+    const searches = vi.spyOn(document, 'querySelectorAll');
+    for (const target of [screen.getByLabelText('Message'), document.body]) {
+      searches.mockClear();
+      key({ key: 'a' }, target);
+      expect(searches).not.toHaveBeenCalled();
+    }
+    for (const shortcut of shortcuts) {
+      searches.mockClear();
+      key(shortcut);
+      expect(searches).toHaveBeenCalled();
+      if (shortcut.key === 'k') key({ key: 'Escape' }, box());
+    }
+
+    const other = document.createElement('div');
+    other.setAttribute('role', 'dialog');
+    document.body.append(other);
+    try {
+      onOpen.mockClear();
+      for (const shortcut of shortcuts) {
+        searches.mockClear();
+        key(shortcut);
+        expect(searches).toHaveBeenCalled();
+        expect(onOpen).not.toHaveBeenCalled();
+        expect(screen.queryByRole('combobox', { name: 'Find a channel' })).toBeNull();
+      }
+    } finally {
+      other.remove();
+    }
+  });
+});
+
 describe('moving between channels', () => {
   it('Alt+Down and Alt+Up move through the sidebar order', () => {
     const { onOpen } = setup();
