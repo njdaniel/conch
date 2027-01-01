@@ -12,9 +12,13 @@ import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { hiddenMuteNote } from '../src/voice/phoneHide';
 import { keepPageOpenNote } from '../src/calls/BrowserCallControls';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
+import type { MuteScene } from './server-mute-layout';
 import type { NativeVoiceHelper } from '../src/platform/desktop/bridge';
-import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { createCredentialResponseV1, createPrincipalResponse, loginResponseV1, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
+import { voiceOccupancyV1, voicePresenceV2, voicePresenceV3, type VoiceOccupancyV1, type VoicePresenceV2, type VoicePresenceV3 } from '../src/schema/voice';
+import {
+  createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, redeemInviteResponseV1,
+  searchDMMessagesResponseV1, type DMMessageV1, type ListDMMessagesResponseV1, type SearchDMMessagesResponseV1,
+} from '../src/schema/generated';
 import {
   accountPassword, channelButton, chooseMicrophone, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, fakeNativeVoice, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
@@ -166,7 +170,7 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
-async function buildLayoutFixture(entry: 'watching-layout.tsx' | 'voice-bar-layout.tsx'): Promise<string> {
+async function buildLayoutFixture(entry: 'watching-layout.tsx' | 'voice-bar-layout.tsx' | 'server-mute-layout.tsx'): Promise<string> {
   const web = resolve(import.meta.dirname, '..');
   const bundle = await build({
     root: web,
@@ -1238,6 +1242,8 @@ interface Presence {
   // show sends a new document on every socket the page has open, optionally
   // with a screen publisher whose camera is also on.
   show: (who: readonly number[], sharing?: { id: number; camera?: boolean }) => void;
+  // moderate sends the same people as v3 presence, with whom a moderator muted.
+  moderate: (who: readonly number[], muted: readonly number[]) => void;
 }
 
 // With occupancy, the occupancy feed says the same people, so the channel
@@ -1268,6 +1274,14 @@ async function servePresence(page: Page, world: World, token: string, channel: s
     expect(voiceOccupancyV1(doc), 'the faked occupancy document').toEqual([]);
     return JSON.stringify(doc);
   };
+  const moderated = (people: readonly number[], muted: readonly number[]): string => {
+    const presence: VoicePresenceV3 = {
+      schema: 'conch.voice_presence.v3', channel_id: real.channel_id, configured: true, available: true,
+      rooms: [{ participants: people.map((id) => ({ principal_id: id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...(muted.includes(id) ? { server_muted: true } : {}) })) }],
+    };
+    expect(voicePresenceV3(presence), 'the faked v3 presence document').toEqual([]);
+    return JSON.stringify(presence);
+  };
   let current = doc(who);
   let currentOccupancy = occupied(who);
   const sockets: WebSocketRoute[] = [];
@@ -1297,6 +1311,10 @@ async function servePresence(page: Page, world: World, token: string, channel: s
       currentOccupancy = occupied(people, sharing);
       for (const ws of sockets) ws.send(current);
       for (const ws of occupancySockets) ws.send(currentOccupancy);
+    },
+    moderate: (people, muted) => {
+      current = moderated(people, muted);
+      for (const ws of sockets) ws.send(current);
     },
   };
 }
@@ -2411,6 +2429,190 @@ test.describe('P2846 the browser voice bar', () => {
         await setText(page, font, scale);
         await expectWords(page, label, `you · talking at ${size}, ${font}, ${scale}`, chip);
       }
+    });
+  }
+});
+
+// Mute for everyone (#3609): the mark, the line the muted person reads and the
+// word on a chip come and go, and nothing else moves by them: no control, no
+// person's chip, tile or row, and no line of another. Every state is measured
+// against the same call with nobody muted, one after another.
+//
+// moved lists what is elsewhere than it was. The elements are matched by their
+// place in the page's order, so one that appears or goes is reported too; the
+// marks themselves are not among them.
+const callParts = [
+  'section[aria-label="Voice"]', '.voice-bar', '.voice-controls', '.voice-controls button', '.voice-state', '.voice-roster li', '.voice-roster .face', '.voice-phase-line',
+  '.voice-open', '.voice-open-line', '.talk', '.call-tile', '.call-tile .call-name', '.stage', '.conversation', '.composer', '.channels li', '.channels button', '.members li', '.member-actions',
+] as const;
+type Places = Record<string, readonly (readonly number[])[]>;
+const placesOf = (page: Page): Promise<Places> => page.evaluate((parts) => Object.fromEntries(parts.map((part) => [
+  part,
+  Array.from(document.querySelectorAll(part)).map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }).filter(([, , w]) => w !== 0),
+])), callParts);
+function moved(what: string, before: Places, now: Places): readonly string[] {
+  return callParts.flatMap((part) => {
+    const was = before[part] ?? [];
+    const is = now[part] ?? [];
+    if (was.length !== is.length) return [`${what}: ${String(was.length)} of ${part} became ${String(is.length)}`];
+    return is.flatMap((box, i) => box.some((v, edge) => Math.abs(v - (was[i]?.[edge] ?? 0)) > 0.5) ? [`${what}: ${part} ${String(i)} from ${(was[i] ?? []).join(', ')} to ${box.join(', ')}`] : []);
+  });
+}
+const moderatedLine = "Muted by a moderator. Others can't hear you.";
+const muteSizes = [
+  ['1280×800', { viewport: { width: 1280, height: 800 } }],
+  ["the desktop app's narrow 420×800", { viewport: { width: 420, height: 800 } }],
+  phoneSizes[2], phoneSizes[0],
+] as const;
+test.describe('P3609 a mute for everyone', () => {
+  let script: string;
+  test.beforeAll(async () => { script = await buildLayoutFixture('server-mute-layout.tsx'); });
+
+  for (const font of layoutFonts) for (const [size, options] of muteSizes) {
+    test(`P3609 in the browser at ${size} a mark or its end moves nothing (${font})`, async ({ meet, world }) => {
+      const { page } = await meet(options);
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+      await useLayoutFont(page, world.appUrl, font);
+      await page.goto(world.appUrl);
+      const show = async (scene: MuteScene) => {
+        await page.evaluate(async (s) => {
+          window.showMutes?.(s);
+          await new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); });
+        }, scene);
+      };
+      const wrong: string[] = [];
+      const [alice, bo, long, robot] = [7, 8, 9, 10] as const;
+      const taken = { listenOnly: true } as const;
+      const phone = options.viewport.width < 700;
+      for (const view of phone ? ['Voice', 'Channels', 'Chat'] as const : ['Chat'] as const) {
+        if (phone) await showView(page, view);
+        await show({});
+        const quiet = await placesOf(page);
+        expect(quiet[phone && view !== 'Voice' ? (view === 'Chat' ? '.voice-open' : '.channels li') : '.voice-controls button']?.length, `${view}: the parts are drawn`).toBeGreaterThan(0);
+        // The call before, and after a moderator's mute or its end.
+        const own = { muted: [bo, long] } as const;
+        const talking: MuteScene = { state: { talking: true, transmitting: true }, sending: [alice, bo] };
+        const scenes: readonly (readonly [string, MuteScene, MuteScene])[] = [
+          ['Bo muted', {}, { moderated: [bo] }],
+          ['the long name muted', {}, { moderated: [long] }],
+          ['everybody else muted, two of them muted already', own, { ...own, moderated: [bo, long, robot] }],
+          ['Alice and Bo muted as they talk', talking, { state: taken, moderated: [alice, bo] }],
+          ['Alice muted, before presence says so', {}, { state: taken }],
+          ['Alice muted', {}, { state: taken, moderated: [alice] }],
+          ['Alice muted, and by herself before', { state: { muted: true }, muted: [alice] }, { state: { ...taken, muted: true }, moderated: [alice], muted: [alice] }],
+          ['the mute lifted', { state: taken, moderated: [alice, bo, long, robot] }, {}],
+        ];
+        for (const [what, before, after] of scenes) {
+          await show(before);
+          const was = await placesOf(page);
+          await show(after);
+          wrong.push(...moved(`${view}, ${what}`, was, await placesOf(page)));
+          const line = page.locator('.voice-tx:visible');
+          if (after.moderated?.includes(alice) === true && view !== 'Channels' && await line.count() > 0) {
+            await expect(line).toHaveText(moderatedLine);
+            const fit = await line.evaluate((el) => ({ wide: el.scrollWidth - el.clientWidth, high: el.scrollHeight - el.clientHeight }));
+            expect(Math.max(fit.wide, fit.high), `${view}, ${what}: the line is whole`).toBeLessThanOrEqual(0);
+          }
+        }
+        await show({ state: taken, moderated: [alice, bo, long, robot] });
+        if (phone && view !== 'Voice') {
+          // The strip has no room for the line: it is over it for a moment,
+          // whole and in the window, and takes no press from what is under it.
+          const over = page.locator('.strip-said');
+          await expect(over).toHaveText(moderatedLine);
+          const box = await boxOf(over, 'the line over the strip');
+          const strip = await boxOf(page.getByRole('region', { name: 'Voice', exact: true }), 'the strip');
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(options.viewport.width);
+          expect(box.y + box.height, 'the line covers no control of the strip').toBeLessThanOrEqual(strip.y + 0.5);
+          expect(await over.evaluate((el) => {
+            const at = el.getBoundingClientRect();
+            el.style.pointerEvents = 'auto';
+            const seen = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+            el.style.pointerEvents = '';
+            return el.contains(seen);
+          }), 'the line is drawn over the page').toBe(true);
+        }
+        await expectFits(page, `${view} with everybody muted at ${size}`);
+      }
+      expect(wrong, 'what moved').toEqual([]);
+    });
+  }
+
+  // The desktop app's own panel, from the helper's word and presence, with the
+  // channel list and the member list beside it. The viewer manages the channel.
+  for (const [size, options] of [...muteSizes, ["the desktop app's least 360×480", { viewport: { width: 360, height: 480 } }] as const]) {
+    test(`P3609 in the desktop app at ${size} a mark or its end moves nothing, and the three lists agree`, async ({ meet, secrets, world }) => {
+      const tag = `p3609-${String(Date.now())}`;
+      await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: tag });
+      const me = await member(world, tag, `${tag}-me`, { can_decide: false, manages: true });
+      const other = await member(world, tag, `${tag}-with-a-name-that-is-rather-long`);
+      secrets.push(me.token, other.token);
+      const { page } = await meet({ viewport: options.viewport });
+      const presence = await servePresence(page, world, me.token, tag, [me.id, other.id], { occupancy: true });
+      let reads = 0;
+      let muted: readonly number[] = [];
+      await page.route(/\/v1\/channels\/[^/]+\/voice\/mutes(\?|$)/, (route) => {
+        reads += 1;
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ mutes: muted.map((id) => ({ principal_id: id, name: 'somebody', muted_by: me.id, created_at: '2026-10-18T00:00:00Z' })) }) });
+      });
+      const helper = await fakeNativeVoice(page);
+      await useDesktopLayout(page, world.appUrl, () => signIn(page, world, me.token, me.name));
+      await openChannel(page, tag);
+      const said = async (over: Partial<NativeVoiceHelper>) => {
+        const ready: NativeVoiceHelper = { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready' };
+        await helper.show({ status: 'running', generation: 1, channel: tag, retryable: false, helper: { ...ready, ...over } });
+      };
+      const phone = options.viewport.width < 700;
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
+      const all = [me.id, other.id];
+      const wrong: string[] = [];
+      for (const font of layoutFonts) {
+        await page.evaluate((f) => { document.documentElement.style.setProperty('--font', `'${f}', sans-serif`); }, font);
+        for (const view of phone ? ['Voice', 'Channels', 'Chat'] as const : ['Chat'] as const) {
+          await showView(page, view);
+          const marks = page.locator('.server-muted:visible');
+          const settle = async (count: 'none' | 'some') => {
+            if (count === 'none') await expect(marks).toHaveCount(0);
+            else if (!phone || view !== 'Chat') await expect(marks.first()).toBeVisible();
+            await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+          };
+          await said({});
+          muted = [];
+          presence.moderate(all, []);
+          await settle('none');
+          const quiet = await placesOf(page);
+          expect(quiet[view === 'Channels' ? '.channels li' : view === 'Voice' || !phone ? '.voice-controls button' : '.conversation']?.length, `${view}: the parts are drawn`).toBeGreaterThan(0);
+          muted = [other.id];
+          presence.moderate(all, muted);
+          await settle('some');
+          wrong.push(...moved(`${font}, ${view}, the other muted`, quiet, await placesOf(page)));
+          await said({ transmitting: true });
+          muted = all;
+          presence.moderate(all, muted);
+          await said({ blocked: ['no_publish_grant'] });
+          await settle('some');
+          const line = voice.locator('.voice-sub:visible');
+          if (await line.count() > 0) await expect(line).toHaveText(moderatedLine);
+          await expect(voice.getByText('TALKING').filter({ visible: true })).toHaveCount(0);
+          wrong.push(...moved(`${font}, ${view}, both muted`, quiet, await placesOf(page)));
+          await expectFits(page, `the desktop app's ${view} with everybody muted at ${size}`);
+          if (!phone) {
+            // The call's list and the members', which the list of the muted fills.
+            await expect(page.locator('.channels .server-muted')).toHaveCount(2);
+            await expect(page.locator('.member-details .server-muted')).toHaveCount(2);
+          }
+          muted = [];
+          presence.moderate(all, muted);
+          await said({});
+          await settle('none');
+          if (await line.count() > 0) await expect(line).toHaveText('You can talk again.');
+          wrong.push(...moved(`${font}, ${view}, lifted`, quiet, await placesOf(page)));
+        }
+      }
+      expect(wrong, 'what moved').toEqual([]);
+      // Read as the channel and its member list opened, and not again since.
+      expect(reads).toBeLessThanOrEqual(3);
     });
   }
 });
@@ -5514,6 +5716,296 @@ for (const [size, options] of smallPhones) test(`P3646 at ${size} a direct messa
   }
 });
 
+// ---------------------------------------------------------------- issue #3781
+
+// In a wide window a direct message conversation was as tall as its messages,
+// and so was the page: the box to write in was under the window, and the
+// conversation opened at its oldest message.
+//
+// longDm opens a conversation of 100 messages. The server takes 20 sends at
+// once from one person, so the history is answered here, a page at a time as
+// the server pages it; the conversation, its members and what the test sends
+// are real.
+async function longDm(page: Page, world: World, secrets: string[], tag: string) {
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+  secrets.push(code);
+  const redeem = (name: string) => ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name, password: accountPassword });
+  const me = await redeem(`${tag}-me`);
+  const peer = await redeem(`${tag}-peer`);
+  secrets.push(me.token, peer.token);
+  const { conversation } = await ok(world, me.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+  const all: DMMessageV1[] = Array.from({ length: 100 }, (_, i) => ({
+    schema: 'conch.dm_message.v1', id: i + 1, conversation_id: conversation.id, revision: i + 1,
+    author_id: (i % 3 === 0 ? me : peer).principal.id, created_at: new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString(),
+    body: `Message ${String(i + 1)} ${'words '.repeat(i % 7 === 0 ? 40 : 3)}`,
+  }));
+  await page.route(/\/v1\/dms\/\d+\/messages\?/, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const query = new URL(route.request().url()).searchParams;
+    const before = Number(query.get('before') ?? all.length + 1);
+    const messages = all.filter((m) => m.id < before).slice(-Number(query.get('limit'))).reverse();
+    const oldest = messages.at(-1)?.id ?? 1;
+    const answer: ListDMMessagesResponseV1 = { order: 'desc', messages, ...(oldest > 1 ? { next_before: oldest } : {}) };
+    expect(listDMMessagesResponseV1(answer), 'the faked history').toEqual([]);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
+  });
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, me.principal.name);
+  await expect(statusLine(page)).toContainText('Connected');
+  const open = async () => {
+    await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: new RegExp(`^${peer.principal.name}\\b`) }).click();
+    await expect(page.locator('.dm-log li[data-message]')).toHaveCount(50);
+  };
+  return { me, peer, open, log: page.locator('.dm-log') };
+}
+
+// expectDmHolds checks that the messages scroll and the page does not, that
+// the box to write in is in the window, and that the log is at its newest
+// message. Only where tight says so, at 200% text with the voice panel open,
+// may the page be taller than the window, and only once the header, the box
+// and the panel have left the log no more than its least height: by what they
+// need, never by the messages.
+async function expectDmHolds(page: Page, where: string, tight = false): Promise<void> {
+  await expect(async () => {
+    const at = await page.evaluate(() => {
+      const log = document.querySelector<HTMLElement>('.dm-log');
+      const composer = document.querySelector('.dm-composer');
+      const dock = document.querySelector('.dock');
+      if (log === null || composer === null || dock === null) throw new Error('no conversation');
+      const box = composer.getBoundingClientRect();
+      return {
+        page: document.documentElement.scrollHeight, window: window.innerHeight,
+        least: log.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(log).minHeight)),
+        scrolls: log.scrollHeight - log.clientHeight, toEnd: log.scrollHeight - log.clientHeight - log.scrollTop,
+        top: box.top, bottom: box.bottom, dock: dock.getBoundingClientRect().top,
+      };
+    });
+    if (!(tight && at.least)) expect(at.page, `${where}: the page is ${String(at.page)} px tall in a ${String(at.window)} px window`).toBeLessThanOrEqual(at.window + 1);
+    expect(at.scrolls, `${where}: the messages scroll`).toBeGreaterThan(500);
+    expect(at.toEnd, `${where}: px below the newest messages in view`).toBeLessThanOrEqual(1);
+    expect(at.top, `${where}: the box to write in starts in the window`).toBeGreaterThanOrEqual(0);
+    expect(at.bottom, `${where}: the box to write in ends in the window`).toBeLessThanOrEqual(at.window + 0.5);
+    expect(at.bottom, `${where}: the box to write in ends above the voice panel`).toBeLessThanOrEqual(at.dock + 1);
+  }).toPass({ timeout: 5000 });
+}
+
+const dmWindows = [[1440, 900], [1024, 700], [800, 600]] as const;
+
+test('P3781 a long direct message scrolls in the page, with the box to write in in the window', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  const tag = `p3781-${Date.now().toString(36)}`;
+  const { me, open } = await longDm(page, world, secrets, tag);
+  const eachSize = async (place: string, tight = false) => {
+    for (const [width, height] of dmWindows) {
+      await page.setViewportSize({ width, height });
+      await expectDmHolds(page, `${String(width)}×${String(height)}, ${place}`, tight);
+    }
+  };
+  await open();
+  await eachSize('in a browser');
+  for (const font of layoutFonts) {
+    await setText(page, font, '200%');
+    await eachSize(`200% text, ${font}`);
+  }
+  await setText(page, layoutFonts[0], '100%');
+  await drawDesktopStrip(page);
+  await eachSize("under the desktop app's strip");
+
+  // The session stays pending, so the panel is open without LiveKit (#2604).
+  await servePresence(page, world, me.token, tag, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await page.reload();
+    await expect(statusLine(page)).toContainText('Connected');
+    await openChannel(page, tag);
+    await page.getByRole('button', { name: 'Join voice' }).first().click();
+    await expect(page.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+    await open();
+    await eachSize('in voice');
+    for (const font of layoutFonts) {
+      await setText(page, font, '200%');
+      await eachSize(`in voice, ${font}, 200% text`, true);
+    }
+  } finally {
+    release();
+  }
+});
+
+test('P3781 what takes room in a direct message takes it from the messages, and older ones keep the place', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const { page } = await meet({ viewport: { width: 1024, height: 700 } });
+  const { me, peer, open, log } = await longDm(page, world, secrets, `p3781-room-${Date.now().toString(36)}`);
+  await open();
+  await expectDmHolds(page, 'opened');
+  const composer = page.locator('.dm-composer');
+  const text = composer.getByRole('textbox');
+
+  // A longer draft and files.
+  const files = composer.getByRole('button', { name: /^Remove/ });
+  await text.fill(draftOf(8));
+  for (const [i, file] of grownFiles.slice(0, 3).entries()) {
+    await composer.locator('input[type="file"]').setInputFiles(file);
+    await expect(files).toHaveCount(i + 1);
+  }
+  await expectDmHolds(page, 'a draft with three files');
+  while (await files.count() > 0) await files.first().click();
+
+  // A send that failed is a row of the list.
+  await page.route(/\/v1\/dms\/\d+\/messages$/, (route) => route.abort());
+  await text.fill('This one fails');
+  await text.press('Enter');
+  await expect(log.getByRole('button', { name: 'Discard' })).toBeVisible();
+  await expectDmHolds(page, 'a failed send');
+  await log.getByRole('button', { name: 'Discard' }).click();
+
+  // Message 100 is the reader's own: its editor is in the list.
+  const newest = log.locator('li[data-message]').last();
+  await newest.hover();
+  await newest.getByRole('button', { name: /^More actions/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  await expect(newest.getByLabel('Edit message')).toBeFocused();
+  await expectDmHolds(page, 'a message being edited');
+  await newest.getByRole('button', { name: 'Cancel' }).click();
+
+  // Older messages: the one at the top of the view stays where it was.
+  const first = log.locator('li[data-message$=":51"]');
+  await expect(newest.getByLabel('Edit message')).toHaveCount(0);
+  await log.hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, -10_000);
+    expect(await log.evaluate((el) => el.scrollTop)).toBe(0);
+  }).toPass({ timeout: 5000 });
+  const before = await boxOf(first, 'message 51');
+  await log.getByRole('button', { name: 'Load earlier messages' }).click();
+  await expect(log.locator('li[data-message]')).toHaveCount(100);
+  await expect.poll(async () => Math.abs((await boxOf(first, 'message 51')).y - before.y), { message: 'message 51 moved, in px' }).toBeLessThanOrEqual(1);
+  // And in a window of another height it still does.
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await expect.poll(async () => Math.abs((await boxOf(first, 'message 51')).y - before.y), { message: 'message 51 moved, in px' }).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 1024, height: 700 });
+
+  // The notice of a block stands over the list.
+  await expect(async () => {
+    await page.mouse.wheel(0, 20_000);
+    expect(await log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 5000 });
+  await must(world, me.token, 'PUT', `/v1/blocks/${String(peer.principal.id)}`);
+  const notice = page.locator('.dm-transcript > .banner');
+  await expect(notice).toBeVisible();
+  await expect(async () => {
+    const at = await boxOf(notice, 'the notice');
+    const list = await boxOf(log, 'the messages');
+    expect(at.y + at.height, 'the notice is over the messages').toBeLessThanOrEqual(list.y + 0.5);
+    const end = await log.evaluate((el) => ({ below: el.scrollHeight - el.clientHeight - el.scrollTop, page: document.documentElement.scrollHeight - window.innerHeight }));
+    expect(end.page, 'the page with a notice, px over the window').toBeLessThanOrEqual(1);
+    expect(end.below, 'px below the newest messages in view').toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 10_000 });
+});
+
+// The search inside a direct message put its results over the messages at
+// their full height: six made the page taller than a 700 px window (issue
+// #3788). In a wide window the results scroll now, as the messages do.
+test('P3788 many results of a search in a direct message scroll in the page, and the keyboard reaches them all', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  const { peer, open, log } = await longDm(page, world, secrets, `p3788-${Date.now().toString(36)}`);
+  // The words searched for say how many matches there are.
+  await page.route(/\/v1\/dms\/\d+\/search\?/, async (route) => {
+    const url = new URL(route.request().url());
+    const words = url.searchParams.get('q') ?? '';
+    if (words === 'fails') return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+    const newest = Number(url.searchParams.get('before') ?? Number(words) + 1) - 1;
+    const messages: DMMessageV1[] = Array.from({ length: Math.min(newest, 50) }, (_, i) => ({
+      schema: 'conch.dm_message.v1', id: newest - i, conversation_id: Number(url.pathname.split('/')[3]), revision: 1,
+      author_id: peer.principal.id, created_at: new Date(Date.UTC(2026, 9, 1, 0, newest - i)).toISOString(),
+      body: `Match ${String(newest - i)} ${'words '.repeat(i % 7 === 3 ? 40 : 3)}`,
+    }));
+    const answer: SearchDMMessagesResponseV1 = { messages, ...(newest > 50 ? { next_before: newest - 49 } : {}) };
+    expect(searchDMMessagesResponseV1(answer), 'the faked results').toEqual([]);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
+  });
+  await open();
+  await page.locator('.dm-search-button').click();
+  const search = page.getByRole('region', { name: 'Search this conversation' });
+  const results = search.getByRole('list', { name: 'Search results' });
+  const rows = results.getByRole('listitem');
+  const find = async (words: string) => {
+    await search.getByRole('searchbox').fill(words);
+    await search.getByRole('button', { name: 'Search', exact: true }).click();
+  };
+  const hidden = (list: Locator) => list.evaluate((el) => el.scrollHeight - el.clientHeight);
+
+  for (const place of clientPlaces) {
+    if (place === "under the desktop app's strip") await drawDesktopStrip(page);
+    for (const [width, height] of dmWindows) {
+      await page.setViewportSize({ width, height });
+      const where = `${String(width)}×${String(height)}, ${place}`;
+      for (const count of [100, 6]) {
+        await find(String(count));
+        await expect(rows).toHaveCount(Math.min(count, 50));
+        await expectDmHolds(page, `${where}, ${String(count)} matches`);
+        await expectUncovered(page, search.getByRole('button', { name: 'Close search' }), `${where}: Close search`);
+        await expectUncovered(page, rows.first(), `${where}: the newest match`);
+        if (count === 100) {
+          expect(await hidden(results), `${where}: the results scroll`).toBeGreaterThan(500);
+          await expectUncovered(page, search.getByRole('button', { name: 'More results' }), `${where}: More results`);
+        }
+      }
+      // What was right before stays: one match is whole, and the messages have
+      // the room it does not need. So have they beside no match and an error.
+      await find('1');
+      await expect(rows).toHaveCount(1);
+      await expectDmHolds(page, `${where}, one match`);
+      expect(await hidden(results), `${where}: one match is whole`).toBeLessThanOrEqual(1);
+      for (const [words, line] of [['0', 'Nothing found for “0”.'], ['fails', 'Search failed. Try again.']] as const) {
+        await find(words);
+        await expect(search.getByText(line)).toBeVisible();
+        await expectDmHolds(page, `${where}, ${line}`);
+      }
+      const gap = (await boxOf(log, 'the messages')).y - await search.evaluate((el) => el.getBoundingClientRect().bottom);
+      expect(Math.abs(gap), `${where}: px between the search and the messages`).toBeLessThanOrEqual(1);
+    }
+  }
+
+  // By keyboard alone, from the box: the list is a stop after Close search and
+  // scrolls to its last row, and More results is the next stop.
+  const inList = (row: Locator) => row.evaluate((el) => {
+    const list = el.parentElement?.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return list !== undefined && box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+  });
+  await find('100');
+  await expect(rows).toHaveCount(50);
+  await search.getByRole('searchbox').press('Enter');
+  await search.getByRole('button', { name: 'Close search' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(results).toBeFocused();
+  await page.keyboard.press('End');
+  await expect.poll(() => inList(rows.last()), { message: 'the last match of the first page is in view' }).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(search.getByRole('button', { name: 'More results' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(rows).toHaveCount(100);
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(rows.last()).toContainText('Match 1 ');
+  await expect.poll(() => inList(rows.last()), { message: 'the last match is in view' }).toBe(true);
+  // Another search starts at its newest match.
+  await find('80');
+  await expect(rows.first()).toContainText('Match 80 ');
+  expect(await results.evaluate((el) => el.scrollTop), 'the new results start at the top').toBe(0);
+  await results.focus();
+  await page.keyboard.press('Escape');
+  await expect(search).toHaveCount(0);
+});
+
 // At 200% text the top bar was wider than these phones: Settings and the voice
 // state were past the edge, where nothing scrolls, and so was Call in a direct
 // message. In voice the strip took so many rows that Leave voice ended under
@@ -5673,6 +6165,189 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
     }
   });
 }
+
+// Mute for everyone (issue #3609) in the phone's layout of large text (#2861,
+// #3646, #3647): the strip's state button is a row there, so a word in it that
+// is wider or narrower than the one it replaces moves the channel's name, and
+// with the camera on "Muted" ran past the edge.
+//
+// expectMark checks that a mark, scrolled to, is on the screen with all of its
+// shield, and that nothing is drawn over it. In the channel list it lets a
+// press through to the row, so it takes one only while it is asked.
+async function expectMark(page: Page, mark: Locator, what: string): Promise<void> {
+  await mark.evaluate((el: HTMLElement) => { el.style.pointerEvents = 'auto'; });
+  await expectUncovered(page, mark, what);
+  await mark.evaluate((el: HTMLElement) => { el.style.pointerEvents = ''; });
+  await expectWords(page, mark, what);
+  const icon = await boxOf(mark.locator('svg'), `${what}, its shield`);
+  const box = await boxOf(mark, what);
+  expect(Math.min(icon.width, icon.height), `${what}: the shield can be seen`).toBeGreaterThanOrEqual(12);
+  expect(icon.x, `${what}: the shield is in its mark`).toBeGreaterThanOrEqual(box.x - 0.5);
+  expect(icon.x + icon.width, `${what}: the shield is in its mark`).toBeLessThanOrEqual(box.x + box.width + 0.5);
+}
+
+test.describe('P3609 a mute for everyone at large text', () => {
+  let script: string;
+  test.beforeAll(async () => { script = await buildLayoutFixture('server-mute-layout.tsx'); });
+
+  for (const [size, options] of smallPhones) for (const font of layoutFonts) {
+    test(`P3609 at ${size} and 200% text the strip, the marks and a person's menu are whole, and nothing moves (${font})`, async ({ meet, world }) => {
+      const { page } = await meet(options);
+      const [alice, bo, long, robot] = [7, 8, 9, 10] as const;
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+      // The list of the muted, which the person's menu reads: as presence says.
+      let muted: readonly number[] = [];
+      await page.route('**/v1/whoami', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ id: alice, kind: 'human', name: 'Alice', role: 'member' }) }));
+      await page.route('**/voice/mutes*', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ mutes: muted.map((id) => ({ principal_id: id, name: 'somebody', muted_by: alice, created_at: '2026-10-18T00:00:00Z' })) }) }));
+      await page.goto(world.appUrl);
+      await setText(page, font, '200%');
+      await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+      const at = (what: string) => `${size}, ${font}, ${what}`;
+      const show = async (scene: MuteScene) => {
+        muted = scene.moderated ?? [];
+        await page.evaluate(async (s) => {
+          window.showMutes?.(s);
+          await new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); });
+        }, scene);
+      };
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
+      const strip = page.locator('.dock');
+      const over = page.locator('.strip-said');
+      const composer = page.getByRole('form', { name: 'Message composer' });
+      const taken = { listenOnly: true } as const;
+      const everybody = [alice, bo, long, robot];
+      const wrong: string[] = [];
+
+      await showView(page, 'Chat');
+      const cameras = [['', {}], [', with the camera on', { cameraTrack: 'published', camera: { kind: 'sending' } }]] as const;
+      for (const [camera, on] of cameras) {
+        await show({ state: on });
+        await expect(over).toHaveCount(0);
+        const state = page.locator('.voice-open');
+        const quiet = await placesOf(page);
+        const places: readonly (readonly [string, MuteScene])[] = [
+          ['Sending', { state: { ...on, talking: true, transmitting: true }, sending: [alice] }],
+          ['Muted', { state: { ...on, ...taken }, moderated: everybody }],
+        ];
+        for (const [word, scene] of places) {
+          await show(scene);
+          const what = at(`"${word}"${camera}`);
+          wrong.push(...moved(what, quiet, await placesOf(page)));
+          await expectWhole(page, state, `${what}, its button`);
+          const says = state.locator('.voice-open-sending').filter({ visible: true });
+          await expect(says).toHaveText(word);
+          await expectWords(page, says, what);
+          // Its words, and the name beside them, in the button and apart.
+          const button = await boxOf(state, 'the button');
+          const drawn = await boxOf(says, word);
+          const name = await boxOf(state.locator('.voice-open-line'), "the channel's name");
+          expect(drawn.x, `${what} is in its button`).toBeGreaterThanOrEqual(button.x);
+          expect(drawn.x + drawn.width, `${what} ends before the channel's name`).toBeLessThanOrEqual(name.x + 0.5);
+          expect(name.x + name.width, `${what}: the channel's name is in the button`).toBeLessThanOrEqual(button.x + button.width);
+          // Some letters of the name are left beside either word.
+          expect(name.width, `${what} leaves the channel's name room`).toBeGreaterThanOrEqual(32);
+          if (camera !== '') {
+            const glyph = await boxOf(state.locator('.voice-open-phase svg'), 'the camera');
+            expect(glyph.x + glyph.width, `${what} is beside the camera`).toBeLessThanOrEqual(drawn.x + 0.5);
+          }
+        }
+
+        // The whole line, over the strip and not on it, in the window; a press
+        // still reaches what is under it, and it goes by itself.
+        await expect(over).toHaveText(moderatedLine);
+        const line = await boxOf(over, 'the line over the strip');
+        const dock = await boxOf(strip, 'the strip');
+        const bar = await boxOf(page.locator('.topbar'), 'the top bar');
+        expect(line.x, at('the line starts in the window')).toBeGreaterThanOrEqual(0);
+        expect(line.x + line.width, at('the line ends in the window')).toBeLessThanOrEqual(options.viewport.width);
+        expect(line.y, at('the line is below the top bar')).toBeGreaterThanOrEqual(bar.y + bar.height);
+        expect(line.y + line.height, at('the line covers no control of the strip')).toBeLessThanOrEqual(dock.y + 0.5);
+        const cut = await over.evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight));
+        expect(cut, at('the line is whole')).toBeLessThanOrEqual(0);
+        await expectComposerClear(composer, page.locator('.conv-head'), strip, at('the composer, under the line'));
+        for (const name of ['Open mic', 'Mute', 'Leave voice']) await expectWhole(page, strip.getByRole('button', { name, exact: true }), at(`${name}, under the line`));
+        await expect(over).toHaveCount(0, { timeout: 6_000 });
+        await expectComposerClear(composer, page.locator('.conv-head'), strip, at('the composer, after the line'));
+      }
+
+      await show({ state: taken, moderated: everybody, muted: [bo] });
+      await showView(page, 'Channels');
+      await expect(over).toHaveCount(0, { timeout: 6_000 });
+      const rows = page.locator('.channels .server-muted');
+      await expect(rows).toHaveCount(everybody.length);
+      for (const [i, mark] of (await rows.all()).entries()) await expectMark(page, mark, at(`mark ${String(i)} in the channel list`));
+
+      await showView(page, 'Voice');
+      const chips = page.locator('.voice-roster .face > .server-muted');
+      await expect(chips).toHaveCount(everybody.length);
+      for (const [i, mark] of (await chips.all()).entries()) await expectMark(page, mark, at(`mark ${String(i)} on a chip`));
+      const tiles = page.locator('.call-server-muted');
+      expect(await tiles.count(), at('the tiles are drawn')).toBeGreaterThan(1);
+      for (const [i, mark] of (await tiles.all()).entries()) await expectMark(page, mark, at(`mark ${String(i)} on a tile`));
+      const words = voice.locator('.voice-tx');
+      await expect(words).toHaveText(moderatedLine);
+      await expectWords(page, words, at('the state line'));
+
+      // The menu of the longest name, before the mute and with it.
+      for (const [name, moderated] of [['Mute for everyone', []], ['Unmute for everyone', [long]]] as const) {
+        await show({ moderated });
+        await voice.locator(`.voice-roster li[data-principal="${String(long)}"] .who`).click();
+        const menu = page.locator('.voice-person-sheet');
+        const box = await boxOf(menu, "the person's menu");
+        expect(box.y, at('the menu starts in the window')).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height, at('the menu ends above the tabs')).toBeLessThanOrEqual((await boxOf(mainNav(page), 'the tabs')).y + 1);
+        expect(await menu.evaluate((el) => el.scrollWidth - el.clientWidth), at('the menu has nothing past its side')).toBeLessThanOrEqual(1);
+        for (const button of ['Mute for me', name, 'Remove from voice', 'Close']) {
+          const control = menu.locator('button', { hasText: button });
+          await expect(control).toHaveCount(1);
+          await control.scrollIntoViewIfNeeded();
+          await expectWhole(page, control, at(`${button} in the menu`));
+          await expectWords(page, control, at(`${button} in the menu`));
+        }
+        await menu.getByRole('button', { name: 'Close' }).click();
+        await expect(menu).toHaveCount(0);
+      }
+      await expectFits(page, at('the Voice view'));
+      expect(wrong, 'what moved').toEqual([]);
+    });
+
+    test(`P3609 at ${size} and 200% text the marks in the channel's and the members' lists are whole (${font})`, async ({ meet, secrets, world }) => {
+      const tag = `p3609-${Date.now().toString(36)}`;
+      await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: tag });
+      const me = await member(world, tag, `${tag}-me`, { can_decide: false, manages: true });
+      const other = await member(world, tag, `${tag}-with-a-name-that-is-rather-long`);
+      secrets.push(me.token, other.token);
+      const all = [me.id, other.id];
+      const { page } = await meet(options);
+      await page.route(/\/v1\/channels\/[^/]+\/voice\/mutes(\?|$)/, (route) => route.fulfill({
+        contentType: 'application/json', body: JSON.stringify({ mutes: all.map((id) => ({ principal_id: id, name: 'somebody', muted_by: me.id, created_at: '2026-10-18T00:00:00Z' })) }),
+      }));
+      const presence = await servePresence(page, world, me.token, tag, all, { occupancy: true });
+      await signIn(page, world, me.token, me.name);
+      await setText(page, font, '200%');
+      await openChannel(page, tag);
+      presence.moderate(all, all);
+      const lists = [
+        ['the channel list', '.channels .server-muted', () => showView(page, 'Channels')],
+        ['the member list', '.member-details .server-muted', () => page.getByRole('button', { name: 'Members', exact: true }).click()],
+      ] as const;
+      for (const [list, marks, open] of lists) {
+        await open();
+        await expect(page.locator(marks)).toHaveCount(all.length);
+        for (const [i, mark] of (await page.locator(marks).all()).entries()) {
+          await expectMark(page, mark, `${size}, ${font}, mark ${String(i)} in ${list}`);
+          // Past the panel's edge it is found only by scrolling sideways.
+          expect(await mark.evaluate((el) => {
+            let aside = 0;
+            for (let at = el.parentElement; at !== null; at = at.parentElement) aside += at.scrollLeft;
+            return aside;
+          }), `${size}, ${font}, mark ${String(i)} in ${list} is in view without scrolling sideways`).toBe(0);
+        }
+        await expectFits(page, `${size}, ${font}, ${list}`);
+      }
+    });
+  }
+});
 
 // expectInReach checks that a control can be scrolled to, and is then wholly
 // on the screen above the view tabs.
@@ -5985,3 +6660,46 @@ test.describe('P3698 phone panels at 200% text', () => {
     });
   }
 });
+
+// Issue #3852: a long name without spaces took the channel's header so many
+// lines that the newest message and the composer were behind the view tabs. In
+// Firefox it did so at 200% text, where none of the large text rules applied;
+// at 100% it left a 320×568 phone two messages in any browser.
+for (const [width, height] of [[390, 844], [320, 568]] as const) for (const font of layoutFonts) {
+  test(`P3852 at ${String(width)}×${String(height)} the longest channel name leaves the newest message and the composer in view (${font})`, { tag: '@cross' }, async ({ meet, secrets, world }) => {
+    const stamp = `${Date.now().toString(36)}${font === 'Noto Sans' ? 'n' : 'd'}`;
+    const channel = `${'W'.repeat(100 - stamp.length)}${stamp}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `p3852-${stamp}`);
+    secrets.push(me.token);
+    for (let i = 1; i <= 30; i++) await post(world, me.token, channel, `Line ${String(i)}`);
+    const { page } = await meet({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    const header = page.locator('.conversation-body > .conv-head');
+    const heading = header.getByRole('heading', { name: channel, exact: true });
+    const composer = page.getByRole('form', { name: 'Message composer' });
+    const newest = messages(page).getByText('Line 30', { exact: true });
+    for (const size of ['100%', '200%'] as const) {
+      await setText(page, font, size);
+      const at = (what: string) => `${String(width)}×${String(height)}, ${font}, ${size}, ${what}`;
+      await expect(heading).toHaveText(channel);
+      await expect.poll(async () => (await boxOf(header, 'the header')).height / height, at('the share of the screen the header takes')).toBeLessThanOrEqual(0.16);
+      await expectComposerClear(composer, header, mainNav(page), at('the composer'));
+      await expect(async () => {
+        const line = await boxOf(newest, 'the newest message');
+        expect(line.y, at('the newest message is below the header')).toBeGreaterThanOrEqual((await boxOf(header, 'the header')).y + (await boxOf(header, 'the header')).height - 0.5);
+        expect(line.y + line.height, at('the newest message is above the composer')).toBeLessThanOrEqual((await boxOf(composer, 'the composer')).y + 0.5);
+      }).toPass({ timeout: 10_000 });
+
+      // The whole name can be read in Search, one tap from the header.
+      await header.getByRole('button', { name: 'Search', exact: true }).tap();
+      const panel = page.getByRole('region', { name: `Search #${channel}` });
+      const whole = panel.getByText(`Messages in #${channel}`, { exact: true });
+      await expect(whole).toBeInViewport({ ratio: 1 });
+      await expectWords(page, whole, at('the whole name in Search'), panel);
+      await panel.getByRole('button', { name: 'Close search' }).tap();
+      await expect(header).toBeVisible();
+    }
+  });
+}

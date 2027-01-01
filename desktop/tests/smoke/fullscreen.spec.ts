@@ -6,10 +6,11 @@
 //
 // The window is on a virtual X server of its own, without a window manager:
 // the size of the screen and the return to a maximized window are not
-// checked here.
+// checked here. On Windows it is on the desktop the job runs on.
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
-import { launch, livePage, type Launched } from './launch.ts';
+import { launch, livePage, windows, type Launched } from './launch.ts';
+import { windowsDesktop } from './windows-keys.ts';
 import { virtualDisplay, type VirtualDisplay } from './xvfb.ts';
 
 test.describe('full screen', () => {
@@ -19,7 +20,7 @@ test.describe('full screen', () => {
   let page: Page;
 
   test.beforeAll(async () => {
-    display = await virtualDisplay();
+    display = windows ? windowsDesktop() : await virtualDisplay();
     app = launch({ debugPort: true, env: display.env, args: display.args });
     browser = await chromium.connectOverCDP(await app.cdpUrl());
     page = await livePage(browser);
@@ -84,7 +85,7 @@ test.describe('full screen', () => {
       return [r?.left, r?.top, r?.width, r?.height, window.innerWidth, window.innerHeight];
     });
     expect(filled.slice(0, 4)).toEqual([0, 0, filled[4], filled[5]]);
-    await display.press('Escape');
+    await display.press('Escape', app.child.pid);
     await expect.poll(full).toBeNull();
     await expect.poll(size).toEqual(before);
     // The page's grip on the keyboard goes with its document.
@@ -95,32 +96,35 @@ test.describe('full screen', () => {
     test(`${key} on the button opens it`, async () => {
       await button().press(key);
       await expect.poll(full).toBe('share-frame');
-      await display.press('Escape');
+      await display.press('Escape', app.child.pid);
       await expect.poll(full).toBeNull();
     });
   }
 
   test('a page that asks again as Escape leaves does not get it back, on a click made in full screen', async () => {
-    await button().click();
-    await expect.poll(full).toBe('share-frame');
+    // Listening starts before the first entry: the page has its full screen
+    // element a moment before the event of it, and a listener added between
+    // the two would take the first entry for a return.
     await page.evaluate(() => {
-      const seen = { left: 0, back: 0 };
-      (window as unknown as { __seen: typeof seen }).__seen = seen;
+      const changes: string[] = [];
+      (window as unknown as { __changes: string[] }).__changes = changes;
       document.addEventListener('fullscreenchange', () => {
         if (document.fullscreenElement !== null) {
-          seen.back += 1;
+          changes.push('in');
           return;
         }
-        seen.left += 1;
+        changes.push('out');
         void document.querySelector('.share-frame')?.requestFullscreen().catch(() => undefined);
       });
     });
+    const changes = () => page.evaluate(() => (window as unknown as { __changes: string[] }).__changes);
+    await button().click();
+    await expect.poll(changes).toEqual(['in']);
     await page.mouse.click(200, 200);
-    await display.press('Escape');
-    const seen = () => page.evaluate(() => (window as unknown as { __seen: { left: number; back: number } }).__seen);
-    await expect.poll(async () => (await seen()).left).toBe(1);
+    await display.press('Escape', app.child.pid);
+    await expect.poll(changes).toContain('out');
     await page.waitForTimeout(1_000);
-    expect(await seen()).toEqual({ left: 1, back: 0 });
+    expect(await changes()).toEqual(['in', 'out']);
     // The refused request is still waiting for its answer (above).
     await page.reload();
   });
@@ -136,13 +140,13 @@ test.describe('full screen', () => {
     for (const by of ['Escape', 'button', 'Escape', 'button']) {
       await button().click();
       await expect.poll(full, { message: `full screen before leaving by ${by}` }).toBe('share-frame');
-      if (by === 'Escape') await display.press('Escape');
+      if (by === 'Escape') await display.press('Escape', app.child.pid);
       else await page.getByRole('button', { name: 'Test leave' }).click();
       await page.waitForFunction(() => document.fullscreenElement === null);
     }
     await button().click();
     await expect.poll(full).toBe('share-frame');
-    await display.press('Escape');
+    await display.press('Escape', app.child.pid);
     await expect.poll(full).toBeNull();
   });
 

@@ -19,6 +19,7 @@ import { parseEventFrame } from './agents/frames';
 import type { Permission, PermissionsResponseV1, PermissionsWarning, SetupChoice } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { RecoveryRequestV1 } from './schema/generated';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -345,7 +346,38 @@ describe('password recovery administration', () => {
       { instructions: text }, { instructions: '' },
     ]);
   });
-});
+
+  // Save is off again once the text is saved, so the line that says so takes the focus.
+  it('keeps Save recovery instructions focusable, sends one request, then focuses the line that says it saved', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const calls = serve(settingsOperator, {
+      [`GET ${instructions}`]: () => json({ instructions: 'Ask the operator', operator_help: '' }),
+      [`PUT ${instructions}`]: () => new Promise<Response>((resolve) => { answer = resolve; }),
+    });
+    await signedIn(operatorToken);
+    fireEvent.change(await screen.findByDisplayValue('Ask the operator'), { target: { value: 'Use Signal.' } });
+    pressTwice(screen.getByRole('button', { name: 'Save recovery instructions' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'PUT' && c.path === instructions)).toHaveLength(1);
+    });
+    answer(new Response(null, { status: 204 }));
+    const line = await screen.findByText('Recovery instructions saved.');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(line);
+    });
+  });
+
+  it('keeps Dismiss focusable and sends one request for two presses', async () => {
+    const calls = serve(operator, {
+      [`GET ${requests}`]: () => json({ requests: [pending] }),
+      [`DELETE ${requests}/8`]: () => held(),
+    });
+    await signedIn(operatorToken);
+    pressTwice(await within(queue()).findByRole('button', { name: 'Dismiss request for Ada' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    });
+  });});
 
 describe('the Server section', () => {
   it('shows the server name as read-only text with the host line', async () => {
@@ -1199,5 +1231,18 @@ describe('who can invite', () => {
     cleanup();
     const older = await panelWith(undefined, {}, []);
     expect(within(older).queryByTestId('who-can-invite')).toBeNull();
+  });
+});
+
+describe('buttons while their request runs (#3777)', () => {
+  it('keeps Close link focusable and sends one request for two presses', async () => {
+    const link = { id: 7, kind: 'member', created_by: 5, created_by_name: 'operator-2', created_at: at, expires_at: later, uses: 0, joiners: 0, channels: [], other_channels: 0, credential_lifetime_seconds: 0 };
+    const calls = serve(owner, { 'GET /v2/invites': () => json({ invites: [link] }), 'DELETE /v1/invites/7': () => held() });
+    await signedIn(ownerToken);
+    const region = await joining();
+    pressTwice(await within(region).findByRole('button', { name: 'Close link 7' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'DELETE' && c.path === '/v1/invites/7')).toHaveLength(1);
+    });
   });
 });

@@ -37,24 +37,21 @@ import (
 // --- the commit hook -------------------------------------------------------
 
 // TestNewMessagesReachPushThroughOneHelper is the structural guard: non-test
-// code outside messageCommitted never calls events.notifyMessage, so a new post
-// path cannot skip push; exactly the five post paths call messageCommitted; and
-// no function that edits, removes or reacts to a message does.
+// code outside messageCommitted never calls events.notifyMessage, and only
+// deliverMessage, which the store's callback reaches for every way to post,
+// calls messageCommitted, so a new post path cannot skip push. Nor can one
+// send its own message, out of the order of the ids (issue #3831): only
+// deliverMessage, and the functions for an edit and a removal, give the hub
+// a message. And no function that edits, removes or reacts to a message wakes
+// for a new one.
 func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	postPaths := map[string]bool{
-		// storeAndBroadcastMessage is postMessage's storing half, split out
-		// so a Discord- or Slack-format hook answers in its vendor's shape
-		// (issue #3036).
-		"Server.storeAndBroadcastMessage": true, "Server.storeScopedPost": true, "Server.postReply": true,
-		"grantedChannel.insertMessage": true, "Server.postReplyMCP": true,
-		// A server bot's reply, from REST and MCP alike (issue #2926).
-		"Server.postBotReply": true,
-	}
+	const deliver = "Server.deliverMessage"
+	broadcasters := map[string]bool{deliver: true, "Server.broadcastMessageRemoved": true, "Server.handleEditMessage": true}
 	callers := map[string]int{}
 	dmCallers := 0
 	checked := 0
@@ -98,6 +95,10 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 				case "messageCommitted":
 					committed = true
 					callers[name]++
+				case "BroadcastMessage", "BroadcastMessageV1", "BroadcastMessageV2", "BroadcastReply":
+					if !broadcasters[name] {
+						t.Errorf("%s: %s sends a message itself; a new message goes through deliverMessage", path, name)
+					}
 				case "dmMessageCommitted":
 					dmCallers++
 					if name != "Server.handlePostDMMessage" {
@@ -115,8 +116,8 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 			if notifiesRaw && name != "Server.messageCommitted" {
 				t.Errorf("%s: %s calls events.notifyMessage; a new message goes through messageCommitted", path, name)
 			}
-			if committed && !postPaths[name] {
-				t.Errorf("%s: %s calls messageCommitted and is not one of the post paths", path, name)
+			if committed && name != deliver {
+				t.Errorf("%s: %s calls messageCommitted; a new message goes through deliverMessage", path, name)
 			}
 			if committed && other {
 				t.Errorf("%s: %s wakes for a new message and also for an edit, removal or reaction", path, name)
@@ -126,13 +127,8 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 	if checked < 50 {
 		t.Fatalf("only %d files scanned", checked)
 	}
-	for name := range postPaths {
-		if callers[name] != 1 {
-			t.Errorf("%s calls messageCommitted %d times, want once", name, callers[name])
-		}
-	}
-	if len(callers) != len(postPaths) {
-		t.Errorf("messageCommitted is called from %v, want exactly %d post paths", callers, len(postPaths))
+	if callers[deliver] != 1 {
+		t.Errorf("%s calls messageCommitted %d times, want once", deliver, callers[deliver])
 	}
 	if dmCallers != 1 {
 		t.Errorf("dmMessageCommitted has %d call sites, want 1", dmCallers)

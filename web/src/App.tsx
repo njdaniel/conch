@@ -50,8 +50,9 @@ import { Setup } from './Setup';
 import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
+import { backoff } from './state/feed';
 import { ComposerAttachmentProvider, whisperNotice, type ComposerAttachmentContextValue } from './Composer';
-import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, storedAudience, type StoredTarget } from './state/draftStore';
+import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, savePending, storedAudience, type StoredTarget } from './state/draftStore';
 import { draftFor, draftsReducer, initialDrafts, initialTargets, targetFor, targetsReducer, type Target, type TargetAction } from './state/drafts';
 import type { Audience, MessageV2 } from './schema/message';
 import {
@@ -67,6 +68,7 @@ import {
   type NewDraftAttachment,
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
+import { createSendLanes } from './state/sendLane';
 import { useLiveChannel } from './useLiveChannel';
 import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
@@ -218,24 +220,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A channel's name now, by its id.
   const nameOf = useCallback((id: number) => channelsNow.current.channels.find((c) => c.id === id)?.name ?? null, []);
 
-  // A credential left by an earlier load of this tab is checked once.
+  // A credential left by an earlier load of this tab is checked once it can be:
+  // no answer, or a server that fails (a proxy in front answers 502 while
+  // conchd restarts), says nothing about it, and is asked again (issue #3810).
   const restoring = auth.phase === 'restoring';
   usePageReady(!restoring);
+  const [restoreAsked, setRestoreAsked] = useState(0);
   useEffect(() => {
     if (!restoring) return;
-    let live = true;
-    void api.restore().then((result) => {
-      if (!live) return;
-      if (!result.ok) dispatchAuth({ type: 'failed', failure: result.failure });
-      // An operator credential found where only a member's may last is held
-      // back for the warning, as at sign-in.
-      else if (result.value.warn) dispatchAuth({ type: 'held', principal: result.value.principal });
-      else dispatchAuth({ type: 'verified', principal: result.value.principal });
-    });
-    return () => {
-      live = false;
+    const ended = new AbortController();
+    let retry: number | undefined;
+    const check = (tries: number) => {
+      void api.restore(ended.signal).then((result) => {
+        if (ended.signal.aborted) return;
+        if (!result.ok) {
+          if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
+            dispatchAuth({ type: 'unreachable' });
+            retry = window.setTimeout(() => { check(tries + 1); }, backoff(tries));
+          } else dispatchAuth({ type: 'failed', failure: result.failure });
+        }
+        // An operator credential found where only a member's may last is held
+        // back for the warning, as at sign-in.
+        else if (result.value.warn) dispatchAuth({ type: 'held', principal: result.value.principal });
+        else dispatchAuth({ type: 'verified', principal: result.value.principal });
+      });
     };
-  }, [restoring]);
+    check(0);
+    return () => {
+      ended.abort();
+      window.clearTimeout(retry);
+    };
+  }, [restoring, restoreAsked]);
 
   const signedIn = auth.phase === 'signedIn';
   const principal = auth.phase === 'signedIn' ? auth.principal : null;
@@ -257,29 +272,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
-  // sends the page back to sign-in.
+  // sends the page back to sign-in. Anything else is asked again by itself:
+  // no socket is open before there is a channel, so nothing else would find
+  // out that the server is back (issue #3810).
   useEffect(() => {
     if (!signedIn) return;
     let live = true;
+    let retry: number | undefined;
     if (attempt === 0) dispatchConnection({ type: 'started' });
-    void api.listChannels().then((result) => {
-      if (!live) return;
-      if (result.ok) {
-        dispatchConnection({ type: 'reached' });
-        dispatchChannels({
-          type: 'loaded',
-          channels: result.value,
-          preferred: channelFromHash(window.location.hash),
-          remembered: rememberedChannel(),
-        });
-      } else if (result.failure === 'unauthorized') {
-        dispatchAuth({ type: 'unauthorized' });
-      } else {
-        dispatchConnection({ type: 'lost' });
-      }
-    });
+    const load = (tries: number) => {
+      void api.listChannels().then((result) => {
+        if (!live) return;
+        if (result.ok) {
+          dispatchConnection({ type: 'reached' });
+          dispatchChannels({
+            type: 'loaded',
+            channels: result.value,
+            preferred: channelFromHash(window.location.hash),
+            remembered: rememberedChannel(),
+          });
+        } else if (result.failure === 'unauthorized') {
+          dispatchAuth({ type: 'unauthorized' });
+        } else {
+          dispatchConnection({ type: 'lost' });
+          retry = window.setTimeout(() => { load(tries + 1); }, backoff(tries));
+        }
+      });
+    };
+    load(0);
     return () => {
       live = false;
+      window.clearTimeout(retry);
     };
   }, [signedIn, attempt, dispatchChannels]);
 
@@ -302,9 +325,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     // kept without it would come back addressed to the whole channel.
     readonly targets: Readonly<Record<number, StoredTarget>>;
   } | null>(null);
-  // Whether the drafts kept in this tab for a reload (issue #1039) have been
-  // given back; until then nothing is written, so the empty start cannot
-  // overwrite them.
+  // Whether the drafts and pending sends kept in this tab for a reload (issues
+  // #1039 and #3813) have been given back; until then nothing is written, so
+  // the empty start cannot overwrite them.
   const [draftsReady, setDraftsReady] = useState(false);
   // The audiences kept across a reload that are not yet checked against the
   // channel's nets and members, by channel id. Until then the draft cannot
@@ -838,7 +861,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onDirectoryChanged: directoryChanged,
     onBlocksChanged: blocks.signal,
   });
-  const manifestReads = useManifestReadControl(signedIn, directory.tick);
+  // Each events-socket open reads the permissions again; count it so its
+  // directory answer can lift a 404 stop when the signal was lost (#3843).
+  const manifestReads = useManifestReadControl(signedIn, directory.tick + permissionsTick);
   // The server's word that the directory changed (issue #993): the community
   // panel, the picker and this channel's people are read again and replaced.
   // The open channel's people moved (conch.channel_members.v1): the preview
@@ -1035,7 +1060,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
   // Their pictures, and those of the people in direct messages (issue #3763).
-  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick, reachable: connection === 'connected', onUnauthorized });
+  // The permissions are counted too: they are read at each open of the events
+  // socket, and a directory signal sent while a channel was opened reached no
+  // one here (issue #3841).
+  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick + permissionsTick, reachable: connection === 'connected', onUnauthorized });
 
   // Go to message: run detail closes, and once the conversation is on screen
   // again it shows the message the run answers, with focus on it. A
@@ -1110,11 +1138,21 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [origin, principalId]);
   const principalNow = useRef(principalId);
   principalNow.current = principalId;
+  // Sends come back after a reload with the ids they had (issue #3813), so the
+  // ids of this page must not repeat them: an answer to one would then act on
+  // the other, and could widen a draft's audience (issue #1066).
+  const [pageNonce] = useState(api.newClientNonce);
   const nextRequest = useRef(1);
+  const sendLanes = useRef(createSendLanes());
+  // The generation whose credential the server has refused. The reset that
+  // starts the next one comes only after a render, and until then the lane
+  // would start the next message, lose it to the same 401 and put its text over
+  // the one just given back (issue #3818).
+  const endedGeneration = useRef<number | null>(null);
 
   const activeSend = useCallback((send: FrozenSend): boolean => {
     return mounted.current && originNow.current === send.origin && principalNow.current === send.principal &&
-      attachmentsNow.current.generation === send.generation &&
+      attachmentsNow.current.generation === send.generation && endedGeneration.current !== send.generation &&
       (channelEpochs.current.get(send.channelId) ?? 0) === send.channelEpoch &&
       channelsNow.current.channels.some((channel) => channel.id === send.channelId && channel.name === send.channel);
   }, []);
@@ -1130,14 +1168,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       channel,
       channelEpoch: channelEpochs.current.get(channelId) ?? 0,
       generation: attachmentsNow.current.generation,
-      requestId: `browser-send-${String(nextRequest.current++)}`,
+      requestId: `browser-send-${pageNonce}-${String(nextRequest.current++)}`,
       body,
       ...(normalized === undefined ? {} : { audience: normalized }),
       ...(threadRootId === undefined ? {} : { threadRootId }),
       attachments: frozen,
       ...(frozen.length === 0 ? {} : { payload: attachmentPayload(frozen) }),
     };
-  }, [principalId, origin]);
+  }, [principalId, origin, pageNonce]);
 
   const markSent = useCallback((send: FrozenSend, localId: number, message: MessageV2) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -1153,9 +1191,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [nameOf, dispatchChat]);
 
   // One POST per click. Nothing here sends a message a second time on its own.
-  const post = useCallback((send: FrozenSend, localId: number) => {
-    if (!activeSend(send)) return;
-    void api.postMessage(channelRef(send.channel, send.channelId), send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
+  const post = useCallback((send: FrozenSend, localId: number): Promise<void> => {
+    if (!activeSend(send)) return Promise.resolve();
+    return api.postMessage(channelRef(send.channel, send.channelId), send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
       if (!activeSend(send)) return;
       const name = nameOf(send.channelId) ?? send.channel;
       if (result.ok) {
@@ -1173,6 +1211,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         } else {
           dispatchChat({ type: 'sendFailed', channel: name, localId, outcome: 'failed', requestId: send.requestId });
         }
+        endedGeneration.current = send.generation;
         dispatchAuth({ type: 'unauthorized' });
       } else {
         // A refusal stays as a Failed line with Retry and Dismiss, so the text
@@ -1195,6 +1234,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
     });
   }, [activeSend, nameOf, markSent, dispatchChat, onMissing, refreshChannels]);
+
+  // Only the request waits. post asks activeSend again when the lane starts it,
+  // so a send left behind by a sign-out or a lost channel never goes out.
+  const queuePost = useCallback((send: FrozenSend, localId: number) => {
+    sendLanes.current.enqueue(send.generation, send.channelId, () => post(send, localId));
+  }, [post]);
 
   const uploadOne = useCallback(async (send: FrozenSend, attachment: DraftAttachment): Promise<DraftAttachment> => {
     if (attachment.status === 'ready') return attachment;
@@ -1219,6 +1264,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return { ...attachment, status: 'cancelled', attempt, error: undefined };
     }
     if (result.outcome === 'unauthorized') {
+      endedGeneration.current = send.generation;
       dispatchAuth({ type: 'unauthorized' });
       return { ...attachment, status: 'failed', attempt, error: 'Your sign-in ended before the upload finished.' };
     }
@@ -1256,8 +1302,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       ...(send.threadRootId === undefined ? {} : { threadRootId: send.threadRootId }),
     });
     if (send.threadRootId === undefined) dispatchDrafts({ type: 'edit', channel: name, text: '' });
-    post(send, localId);
-  }, [nameOf, dispatchChat, post]);
+    queuePost(send, localId);
+  }, [nameOf, dispatchChat, queuePost]);
 
   const send = useCallback((channelId: number, channel: string, body: string, audience: Audience | undefined, files: readonly DraftAttachment[], threadRootId?: number) => {
     const plain = freezeSend(channelId, channel, body, audience, files, threadRootId);
@@ -1270,6 +1316,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       beginSend(frozen);
       return;
     }
+    // Known limit (issue #3818): files upload outside the lane. This send joins
+    // only when every upload is ready and beginSend runs, in that completion order.
     dispatchAttachments({ type: 'seal', channel: nameOf(channelId) ?? channel, ...(audience === undefined ? {} : { audience }) });
     void (async () => {
       let attachments = [...frozen.attachments];
@@ -1316,9 +1364,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         return;
       }
       dispatchChat({ type: 'retrying', channel: currentName, localId, requestId: send.requestId });
-      post(send, localId);
+      queuePost(send, localId);
     });
-  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, post]);
+  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, queuePost]);
 
   const retrySend = useCallback((channelId: number, channel: string, localId: number) => {
     const pending = chatFor(chatNow.current, channel).pending.find((p) => p.localId === localId);
@@ -1333,9 +1381,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (pending.phase === 'unconfirmed') reconcile(send, localId, pending.reconcileAfter);
     else {
       dispatchChat({ type: 'retrying', channel: current.name, localId, requestId: send.requestId });
-      post(send, localId);
+      queuePost(send, localId);
     }
-  }, [freezeSend, reconcile, dispatchChat, post]);
+  }, [freezeSend, reconcile, dispatchChat, queuePost]);
 
   // Voice is left first, while the credential still works: the camera's
   // capture stops and its claim is released, naming it, before anything is
@@ -1422,10 +1470,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     };
   }, [visitEnds]);
 
-  // Signed in (issue #714): drafts and pending sends kept from this person's
-  // last sign-in come back; anyone else's are dropped. An interrupted POST is
-  // unconfirmed, so its first retry reconciles before posting again. Pending
-  // sends wait for the channel list and follow their frozen ids across renames.
+  // Signed in (issues #714 and #3813): drafts and pending sends kept from this
+  // person's last sign-in or in this tab's sessionStorage come back; anyone
+  // else's are dropped. An interrupted POST is unconfirmed, so its first retry
+  // reconciles before posting again. Pending sends wait for the channel list
+  // and follow their frozen ids across renames.
   useEffect(() => {
     if (principalId === null || !channels.loaded) return;
     lastSignedIn.current = principalId;
@@ -1464,9 +1513,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (was !== null && was.principal === principalId) {
       for (const [id, target] of Object.entries(was.targets)) hold(Number(id), target);
     }
-    // The drafts this tab kept across a reload (issue #1039), by channel id so
-    // a rename since does not matter. What was typed since wins. What belongs
-    // to a channel the person can no longer open is dropped first.
+    // The drafts and pending sends this tab kept across a reload (issues #1039
+    // and #3813), by channel id so a rename since does not matter. What was
+    // typed since wins. What belongs to a channel the person can no longer open
+    // is dropped first.
     pruneStored(principalId, (id) => channelsNow.current.channels.some((c) => c.id === id));
     const stored = loadStored(principalId);
     const back: Record<string, string> = {};
@@ -1475,6 +1525,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       if (name !== undefined) back[name] = text;
     }
     if (Object.keys(back).length > 0) dispatchDrafts({ type: 'restore', drafts: back });
+    const pending: Record<string, PendingSend[]> = {};
+    for (const [id, sends] of Object.entries(stored.pending)) {
+      const name = channelsNow.current.channels.find((c) => String(c.id) === id)?.name;
+      if (name === undefined) continue;
+      pending[name] = sends.map(({ outcome, ...send }): PendingSend => ({ ...send, status: outcome, phase: outcome, attachments: [] }));
+    }
+    if (Object.keys(pending).length > 0) dispatchChat({ type: 'restored', pending });
     for (const [id, target] of Object.entries(stored.targets)) hold(Number(id), target);
     setDraftsReady(true);
   }, [principalId, channels.loaded, dispatchAttachments, dispatchChat]);
@@ -1493,6 +1550,26 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     saveDrafts(principalId, byId, audiences);
   }, [drafts, targets, channels.channels, draftsReady, principalId]);
+
+  // Keep the pending sends the same way (issue #3813). The chat changes with
+  // every message that arrives, so the tab's storage is written only when the
+  // sends themselves changed.
+  const pendingKept = useRef<{ readonly principal: number; readonly sends: ReadonlyMap<number, readonly PendingSend[]> } | null>(null);
+  useEffect(() => {
+    if (!draftsReady || principalId === null) {
+      pendingKept.current = null;
+      return;
+    }
+    const sends = new Map<number, readonly PendingSend[]>();
+    for (const channel of channels.channels) {
+      const pending = chat.channels[channel.name]?.pending ?? [];
+      if (pending.length > 0) sends.set(channel.id, pending);
+    }
+    const kept = pendingKept.current;
+    if (kept !== null && kept.principal === principalId && kept.sends.size === sends.size && [...sends].every(([id, pending]) => kept.sends.get(id) === pending)) return;
+    pendingKept.current = { principal: principalId, sends };
+    savePending(principalId, Object.fromEntries(sends));
+  }, [chat, channels.channels, draftsReady, principalId]);
 
   // An audience kept across a reload is given back once the open channel's
   // nets and members are here and it still stands: the net is one the person
@@ -1966,7 +2043,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return withVoiceBar(
         <main className="signin">
           <h1>Conch</h1>
-          <p role="status">Checking your sign-in…</p>
+          {auth.unreachable === true ? (
+            <>
+              <p role="status">Cannot reach the server. Trying again…</p>
+              <div className="actions">
+                <button type="button" onClick={() => { setRestoreAsked((n) => n + 1); }}>Try again</button>
+                <button type="button" onClick={() => { dispatchAuth({ type: 'failed', failure: 'network' }); }}>Use another sign-in</button>
+              </div>
+            </>
+          ) : <p role="status">Checking your sign-in…</p>}
         </main>
       );
     case 'signedOut':
@@ -2483,6 +2568,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 announcementOnly={postingRestricted(currentChannel ?? undefined, auth.principal, visit !== null)}
                 chat={chatFor(chat, selected)}
                 live={live.status}
+                rereading={live.rereading}
                 people={live.people}
                 nets={live.nets}
                 monitored={live.monitored}
@@ -2512,6 +2598,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 onEdited={edited}
                 onEditFinal={editFinal}
                 onLoadOlder={live.loadOlder}
+                reading={live.reading}
                 onReload={live.retry}
                 onSearch={() => {
                   setSearchOpen(true);

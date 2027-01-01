@@ -11,6 +11,11 @@
 // Chromium. The test can lock and unlock its existing login collection on
 // the same bus. Nothing outside the throwaway directories is read or written.
 //
+// On Windows there is nothing to isolate and nothing to start: protected
+// storage is DPAPI, always there, and its key lies sealed in the app's own data
+// directory. The bus is then an empty stand-in (issue #3784), and the tests
+// that need a keyring to be missing or locked do not run.
+//
 // The bus socket lives in a short private directory under /tmp, because a
 // Unix socket path is limited to 108 bytes and a test's tmpdir may be long.
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -18,6 +23,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
+import { windows } from './launch.ts';
 
 export interface SecretBus {
   // The environment the app is launched with: the private bus, the throwaway
@@ -39,8 +46,18 @@ function onPath(command: string): boolean {
 
 // Why an isolated Secret Service cannot be made here, or null when it can.
 export function secretBusMissing(): string | null {
+  if (windows) return null;
   const missing = ['dbus-daemon', 'gnome-keyring-daemon', 'busctl'].filter((c) => !onPath(c));
   return missing.length === 0 ? null : `an isolated Secret Service needs ${missing.join(', ')} on PATH`;
+}
+
+// Whether a saved credential is sealed with a key of the protected storage. On
+// Linux Chromium marks the keyring's key (v11). Windows has one kind of key, so
+// what can be said of the file is that no credential (conch_…) is readable in
+// it.
+export function sealed(bytes: Buffer): boolean {
+  if (windows) return bytes.length > 0 && !bytes.includes('conch_');
+  return bytes.subarray(0, 3).toString('latin1') === 'v11';
 }
 
 // A check returns null when ready, or the latest observation for the timeout.
@@ -88,6 +105,11 @@ function stopChild(child: ChildProcess | null): Promise<void> {
 }
 
 export async function startSecretBus(options: { readonly keyring: 'unlocked' | 'none' }): Promise<SecretBus> {
+  if (windows) {
+    const never = () => Promise.reject(new Error('Windows has no keyring to lock'));
+    if (options.keyring === 'none') throw new Error('Windows always has its protected storage');
+    return { env: {}, lock: never, unlock: never, stop: () => Promise.resolve() };
+  }
   const home = mkdtempSync(join(tmpdir(), 'conch-desktop-keyring-'));
   const sock = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'cdk-'));
   chmodSync(sock, 0o700);

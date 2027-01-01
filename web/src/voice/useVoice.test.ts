@@ -1102,6 +1102,17 @@ describe('presence of the channel on screen', () => {
     expect(result.current.snapshot).toEqual({ kind: 'presence', presence: presence([3, 4]) });
   });
 
+  // Issue #3825: why a share ended depends on it (share.ts).
+  it('tells the voice client when the socket is lost', async () => {
+    const { result } = hook();
+    await flush();
+    const told = vi.spyOn(result.current.client, 'presenceLost');
+    open([3]);
+    expect(told).not.toHaveBeenCalled();
+    drop(1001);
+    expect(told).toHaveBeenCalled();
+  });
+
   it('is unreachable when the first attempt fails, as when the server was down from the start', async () => {
     const { result } = hook();
     await flush();

@@ -51,9 +51,15 @@ const (
 // r is the request that opened the socket: the reader is built from it by
 // readerFor at the point of the query, exactly as for the history route, and
 // not kept anywhere (the visibility guard test allows no other source).
+//
+// stored is the newest message id stored when the request came in, 0 if none
+// was since the server started. A live original up to it and up to after is
+// one the client already has: it is a message whose delivery was still under
+// way when the client read it somewhere else, in an earlier replay or in the
+// history. One above stored is new whatever after says, and is sent.
 type wsReplay struct {
-	after int64
-	r     *http.Request
+	after, stored int64
+	r             *http.Request
 }
 
 // historyGate keeps a socket's live frames to its reader's history bound
@@ -184,7 +190,7 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		replay = &wsReplay{after: after, r: r}
+		replay = &wsReplay{after: after, stored: s.posted.newestStored(), r: r}
 	}
 	channel, err := s.store.ChannelByName(ctx, name)
 	if errors.Is(err, store.ErrNotFound) {
@@ -417,20 +423,23 @@ func (s *Server) streamWSV1(ctx context.Context, conn *websocket.Conn, sub *hub.
 // replay's cursor that the client already holds. Every tombstone still passes
 // the history gate, so a bounded reader gets none for what it may not see.
 //
-// The mark does not move once the replay is over. Two posts can reach the hub
-// out of id order, because each handler broadcasts after its own commit, and a
-// mark that followed the live frames would drop the lower id when it came
-// second. Live frames after the replay are sent as they arrive, as they are on
-// a connection that asked for no replay, each through the history gate.
+// The mark does not move once the replay is over, and need not: new messages
+// reach the hub in the order of their ids (deliverPosted, issue #3831), so no
+// original follows one with a higher id. That order is also what makes the
+// highest id a client has received a safe cursor to resume from: no message it
+// may see and has not got has a lower one. Live frames after the replay are
+// sent as they arrive, as they are on a connection that asked for no replay,
+// each through the history gate.
 func (s *Server) streamWSV2(ctx context.Context, conn *websocket.Conn, sub *hub.SubscriptionV2, replay *wsReplay, gate historyGate, principalID, credID int64, recheck <-chan time.Time) {
 	channelID := gate.channelID
-	var replayed int64 // the last id the replay sent; 0 without one
+	var replayed int64 // the last id the replay sent or the client had; 0 without one
 	tombstoned := make(map[int64]struct{})
 	if replay != nil {
 		var ok bool
 		if replayed, ok = s.replayWSV2(ctx, conn, sub, replay, channelID, principalID, credID, recheck, tombstoned); !ok {
 			return
 		}
+		replayed = max(replayed, min(replay.after, replay.stored))
 	}
 	for {
 		// A frame is built holding the cell's fan-out token, never written
@@ -486,8 +495,8 @@ func (s *Server) streamWSV2(ctx context.Context, conn *websocket.Conn, sub *hub.
 // replayWSV2 sends the messages the reader may see after replay.after, in
 // pages through the same visibility function the history route uses, and
 // returns the id of the last one sent (0 if there were none: a live frame is
-// dropped only for an id already sent, never merely for being at or below the
-// client's cursor). ok is false when it has closed conn instead of finishing.
+// not dropped merely for being at or below the client's cursor, see wsReplay).
+// ok is false when it has closed conn instead of finishing.
 //
 // While it runs nobody reads the subscription, so its buffer fills with live
 // frames. That buffer is the bound: a replay that lets wsSendBuffer frames

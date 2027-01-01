@@ -279,6 +279,10 @@ export interface NativeVoice {
   readonly saveTalkBinding?: (request: VoiceTalkBindingRequest) => Promise<VoiceTalkBindingResult>;
   // The screen companion (issue #1581). Absent when the bridge has none.
   readonly companion?: NativeCompanion;
+  // Whether main says this computer can't capture the screen at all, known
+  // before anybody presses Share (issue #3807). Not true for a reason that a
+  // press may get past, nor when main can't say.
+  readonly captureUnsupported?: () => Promise<boolean>;
   // The share's sound (issue #1854). Absent when the bridge has none.
   readonly shareSound?: NativeShareSound;
 }

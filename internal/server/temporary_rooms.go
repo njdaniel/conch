@@ -271,6 +271,9 @@ func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) 
 	for _, gone := range res.Removed {
 		s.memberGone(ctx, id, gone, true)
 	}
+	if req.Access != nil && res.Changed {
+		s.roomAccessSwitched(ctx)
+	}
 	if res.Changed {
 		// As a rename: the room's sockets are sent the channel, and its
 		// members' lists are told to re-read.
@@ -278,6 +281,15 @@ func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) 
 		s.channelRenamedLists(ctx, id)
 	}
 	writeJSON(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: channelFromStore(res.Room)})
+}
+
+// roomAccessSwitched runs after a room's access was switched, before the answer:
+// an agent that joined the room itself has no voice in it once it is
+// invite-only (issue #3249). It is a function of its own for
+// TestEveryWriterOfAnAgentsVoiceHasItsHook, which the route's other hook,
+// memberGone, would satisfy without this one.
+func (s *Server) roomAccessSwitched(ctx context.Context) {
+	s.agentVoiceMoved(ctx)
 }
 
 // decodeRoomBody reads a room request's body, one JSON object of T's fields;

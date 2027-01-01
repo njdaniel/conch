@@ -15,7 +15,7 @@
 // settings and controls (issue #3576), given to the helper (useHelperVolumes).
 // They are offered only while a helper that can do it runs (version 6); an
 // older one plays everyone as they send, and nothing here says otherwise.
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
 import { RosterInList, useReportVoicePhase, VoiceStrip } from '../../phone';
@@ -27,7 +27,9 @@ import type { VoicePresence } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
 import { useChannelJoin } from '../channelJoin';
 import type { Phase } from '../connection';
-import { occupants, sharers } from '../presence';
+import { useLiftsOwnMute, useMayModerateIn } from '../../Moderation';
+import { occupants, serverMutedIn, serverMutes, sharers } from '../presence';
+import { channelNamed, useReadMutes, useRoomMutes, useServerMute } from '../serverMute';
 import { nameOf, occupantState, Options, Roster, useOptionsDisclosure, VoiceIconLabel } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
 import { voiceSilence, type Silence } from '../VoiceSilence';
@@ -37,7 +39,7 @@ import type { VolumesKept } from '../volumes';
 import { useHelperVolumes } from './useHelperVolumes';
 import { usePresence } from './usePresence';
 import { usePresenceState } from '../usePresenceState';
-import { useNativeVoice } from './useNativeVoice';
+import { useNativeVoice, useServerWords } from './useNativeVoice';
 import { lockMutedNote, rejoinKeyWords, talkKeyProblem, updatePendingWords } from './words';
 import { VoiceOptions } from './VoiceOptions';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
@@ -148,10 +150,21 @@ export function NativeVoicePanel({
   // Linux yet, so the silent-share notes are said.
   readonly soundRoute?: boolean;
 }) {
-  const { view, words, actions } = useNativeVoice(source);
+  const { view, words: helperWords, actions } = useNativeVoice(source);
   // The share's sound (issue #1854): main's view of it and the two moments the
   // page owes it; undefined unless main's switch is on.
   const sound = useShareSound(source, companion, view);
+  // Main knows before a press whether this computer can capture at all
+  // (#3807). Only that locks Share off here: Linux's portal reasons keep their
+  // existing grant-and-retry behavior.
+  const [captureUnsupported, setCaptureUnsupported] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void source.captureUnsupported?.().then((is) => { if (current) setCaptureUnsupported(is); });
+    return () => {
+      current = false;
+    };
+  }, [source]);
   const session = hasSession(view);
   const phase = dockPhase(view, session);
   useReportVoicePhase(phase);
@@ -200,10 +213,24 @@ export function NativeVoicePanel({
   // Remember the roster join time for the duplicate-device hint (#558).
   // Presence can take a pass to drop this app's connection after a leave.
   const own = useRef<{ readonly channel: string; readonly joinedAt: string } | null>(null);
-  const room = occupants(presence);
+  const reported = occupants(presence);
   const streams = sharers(presence);
   const liveStreams = new Set(streams.map((s) => s.principal));
-  const mine = room.find((o) => o.principal === viewer);
+  const mine = reported.find((o) => o.principal === viewer);
+  // A moderator's mute of the viewer (issue #3609). Presence says it is one, and
+  // the helper that the microphone has no permission, so the line and the talk
+  // key say what they say in the browser.
+  const joinedId = channels.find((c) => c.name === joined)?.id;
+  const serverMute = useServerMute({
+    room: joined,
+    muted: joinedId === undefined || presence?.channel_id === joinedId ? serverMutedIn(presence, viewer) : null,
+    closed: live ? helper.blocked.includes('no_publish_grant') : null,
+    talking: live && helper.transmitting,
+  });
+  const serverMuted = serverMute.says === 'muted';
+  const words = useServerWords(helperWords, view, view.talkKey?.session, serverMute.says);
+  // Their own chip says what the line says, not presence a moment behind it.
+  const room = serverMute.says === null ? reported : reported.map((o) => (o.principal === viewer ? { ...o, serverMuted } : o));
   if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, joinedAt: mine.joinedAt };
 
   // Presence has no participant SID. If the first entry arrives after Leave,
@@ -324,7 +351,7 @@ export function NativeVoicePanel({
   const unavailable = view.status === 'unavailable';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
-  const transmitting = live && helper.transmitting && !muted && !deafened;
+  const transmitting = live && helper.transmitting && !muted && !deafened && !serverMuted;
   // The helper confirms the local microphone state before presence catches
   // up. Other people's transmission comes from room presence.
   const roster = cutOff ? [] : room.map((o) => session && o.principal === viewer ? { ...o, transmitting } : o).sort((a, b) => a.principal - b.principal);
@@ -341,23 +368,33 @@ export function NativeVoicePanel({
   // viewer's place on another device. Where the list is beside the strip
   // (RosterInList), the strip has no roster and those rows are who is in
   // voice. A row's menu holds the person's volume and Mute for me where the
-  // helper can play them so; this app moderates nothing from the strip. The
-  // room is published again only when what it says changes.
+  // helper can play them so, and for a moderator Mute for everyone and Remove
+  // from voice, as in the browser (issue #3609). The room
+  // is published again only when what it says changes.
   const inList = useContext(RosterInList);
   const listChannel = presence !== null && presence.available ? presence.channel_id : null;
-  const listed = roster.map((o) => ({ principal: o.principal, camera: o.camera && o.principal !== viewer, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
-  const listKey = `${String(listChannel)}|${String(duplicate)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}${o.camera ? ':camera' : ''}`).join(',')}`;
+  const listed = roster.map((o) => ({ principal: o.principal, serverMuted: o.serverMuted === true, camera: o.camera && o.principal !== viewer, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
+  const mayModerate = useMayModerateIn(shown, channel, channels);
+  const liftsOwn = useLiftsOwnMute();
+  const listShown = presence !== null && channels.find((c) => c.id === presence.channel_id)?.name === shown;
+  const shownId = channels.find((c) => c.name === shown)?.id ?? null;
+  useReadMutes(channelNamed(shown, shownId), mayModerate);
+  useRoomMutes(listShown ? shownId : null, useMemo(() => serverMutes(presence), [presence]));
+  const moderate = mayModerate && listShown ? shown : null;
+  const listKey = `${String(listChannel)}|${String(duplicate)}|${moderate ?? ''}|${String(liftsOwn)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}${o.serverMuted ? ':moderated' : ''}${o.camera ? ':camera' : ''}`).join(',')}`;
   const buildRoom = (): SidebarRoom | null => {
     if (listChannel === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
     const silences = new Map<number, Silence>();
     const cameras = new Set<number>();
+    const moderated = new Set<number>();
     for (const o of listed) {
+      if (o.serverMuted) moderated.add(o.principal);
       if (o.silence !== undefined) silences.set(o.principal, o.silence);
       else if (o.mark !== undefined) marks.set(o.principal, o.mark);
       if (o.camera) cameras.add(o.principal);
     }
-    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes, onVolume, onMute, moderate: null };
+    return { channel: listChannel, viewer, marks, silences, serverMuted: moderated, cameras, elsewhere: duplicate, volumes, onVolume, onMute, moderate, liftsOwn };
   };
   const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, volumes, setsVolumes, room: buildRoom() }));
   if (held.key !== `${String(viewer)}/${listKey}` || held.volumes !== volumes || held.setsVolumes !== setsVolumes) setHeld({ key: `${String(viewer)}/${listKey}`, volumes, setsVolumes, room: buildRoom() });
@@ -391,7 +428,7 @@ export function NativeVoicePanel({
     else if (snapshot.kind === 'gone') idle = 'Voice status could not be read.';
     else if (presence !== null && !presence.available) idle = 'Voice is unavailable right now; chat still works.';
   }
-  const shareReason = companion === null ? null : shareDisabledReason({ joined, shown: channel, live });
+  const shareReason = companion === null ? null : shareDisabledReason({ joined, shown: channel, live, captureUnsupported });
   const share = companion === null ? null : <ShareButton companion={companion} joined={joined} reason={shareReason} />;
   const canJoin = canStart && channel !== null && available && (viewed === undefined || presence.channel_id === viewed.id);
   const optionsButton = (
@@ -436,8 +473,9 @@ export function NativeVoicePanel({
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
         {/* In voice, the roster holds the viewer's place until presence lists them,
-            as the browser's does, so the controls under it do not move (#2846). */}
-        {inList ? null : <Roster reserve={session} roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={volumes} onVolume={onVolume ?? undefined} onMute={onMute ?? undefined} />}
+            as the browser's does, so the controls under it do not move (#2846).
+            A moderator's menu of a person is the Voice view's, as there. */}
+        {inList ? null : <Roster channel={shown ?? undefined} channelId={shownId} mayModerate={mayModerate && !outsideVoiceView} reserve={session} roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={volumes} onVolume={onVolume ?? undefined} onMute={onMute ?? undefined} />}
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">

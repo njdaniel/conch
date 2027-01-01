@@ -4,6 +4,7 @@ import * as api from './api';
 import { AvatarSettings } from './AvatarSettings';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_UPLOAD_BYTES, type PrincipalAvatarV1 } from './schema/principal';
 import * as avatarPictures from './useAvatar';
+import { held, pressTwice } from './pressTwice.testing';
 
 const saved: PrincipalAvatarV1 = {
   principal_id: 4, sha256: 'a'.repeat(64), media_type: AVATAR_MEDIA_TYPE, width: 256, height: 256, size: 20, created_at: '2026-12-07T12:00:00Z',
@@ -223,5 +224,22 @@ describe('AvatarSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, remove picture' }));
     await waitFor(() => { expect(unauthorized).toHaveBeenCalledOnce(); });
     expect(changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('while the picture is saved (#3777)', () => {
+  it('keeps Save picture focusable, the sliders off, and sends one request for two presses', async () => {
+    vi.mocked(api.putAvatar).mockReturnValue(held());
+    settings();
+    choose(jpeg());
+    const save = await screen.findByRole('button', { name: 'Save picture' });
+    await waitFor(() => {
+      expect(save.hasAttribute('disabled')).toBe(false);
+    });
+    pressTwice(save);
+    expect(screen.getByRole<HTMLInputElement>('slider', { name: 'Zoom' }).disabled).toBe(true);
+    await waitFor(() => {
+      expect(api.putAvatar).toHaveBeenCalledTimes(1);
+    });
   });
 });

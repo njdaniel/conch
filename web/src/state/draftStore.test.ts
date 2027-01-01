@@ -1,9 +1,86 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { capped, clearStored, draftBudgetBytes, forgetChannelStored, loadStored, pruneStored, saveDrafts, saveEdit, saveReplies } from './draftStore';
+import { capped, clearStored, draftBudgetBytes, forgetChannelStored, loadStored, maxStoredPending, pendingBudgetBytes, pruneStored, saveDrafts, saveEdit, savePending, saveReplies } from './draftStore';
+import type { PendingSend } from './messages';
+
+const pending = (body: string, extra: Partial<PendingSend> = {}): PendingSend => ({
+  localId: 1,
+  channelId: 7,
+  authorId: 2,
+  body,
+  at: 10,
+  status: 'sending',
+  phase: 'posting',
+  attachments: [],
+  reconcileAfter: 4,
+  requestId: 'browser-send-1',
+  ...extra,
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
   window.sessionStorage.clear();
+});
+
+describe('the pending sends kept across a reload (issue #3813)', () => {
+  it('restores an interrupted send as unconfirmed and a refused one as failed, with its audience and reply root', () => {
+    savePending(2, {
+      7: [pending('maybe')],
+      8: [pending('no', { localId: 3, channelId: 8, status: 'failed', phase: 'failed', audience: { kind: 'principals', principal_ids: [4, 3] }, threadRootId: 12 })],
+    });
+    saveDrafts(2, { 7: 'still typing' });
+    expect(loadStored(2).pending).toEqual({
+      '7': [{ localId: 1, channelId: 7, authorId: 2, body: 'maybe', at: 10, outcome: 'unconfirmed', reconcileAfter: 4, requestId: 'browser-send-1' }],
+      '8': [{ localId: 3, channelId: 8, authorId: 2, body: 'no', at: 10, outcome: 'failed', audience: { kind: 'principals', principal_ids: [4, 3] }, threadRootId: 12, reconcileAfter: 4, requestId: 'browser-send-1' }],
+    });
+    expect(loadStored(3).pending).toEqual({});
+  });
+
+  it('keeps text and uploaded file ids, never local file bytes or names', () => {
+    const attachment = {
+      clientId: 1,
+      filename: 'private-name.png',
+      mediaType: 'image/png',
+      size: 12,
+      bytes: new Blob(['secret-bytes']),
+      spoiler: false,
+      status: 'ready',
+      attempt: 1,
+      fileId: 90,
+    } as const;
+    savePending(2, { 7: [pending('caption', { attachments: [attachment], payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [90] } } })] });
+    expect(loadStored(2).pending['7']?.[0]).toMatchObject({ body: 'caption', payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [90] } } });
+    expect(window.sessionStorage.getItem('conch.web.drafts')).not.toContain('private-name.png');
+    expect(window.sessionStorage.getItem('conch.web.drafts')).not.toContain('secret-bytes');
+  });
+
+  it('keeps only the newest lines up to the count limit', () => {
+    const sends = Array.from({ length: maxStoredPending + 1 }, (_, index) => pending(`line ${String(index)}`, { localId: index + 1, at: index }));
+    savePending(2, { 7: sends });
+    const kept = loadStored(2).pending['7'] ?? [];
+    expect(kept).toHaveLength(maxStoredPending);
+    expect(kept[0]?.body).toBe('line 1');
+    expect(kept.at(-1)?.body).toBe(`line ${String(maxStoredPending)}`);
+  });
+
+  it('keeps only whole lines within the per-line and total text byte budgets', () => {
+    savePending(2, { 7: [pending('a'.repeat(pendingBudgetBytes))] });
+    expect(loadStored(2).pending).toEqual({});
+    savePending(2, { 7: [pending('a'.repeat(pendingBudgetBytes - 2)), pending('new', { localId: 2, at: 11 })] });
+    expect(loadStored(2).pending['7']?.map((send) => send.body)).toEqual(['new']);
+  });
+
+  it('drops foreign or malformed lines instead of widening their audience or changing their channel', () => {
+    const good = { localId: 1, channelId: 7, authorId: 2, body: 'kept', at: 10, outcome: 'unconfirmed', attachments: [], reconcileAfter: 4, requestId: 'browser-send-1' };
+    window.sessionStorage.setItem('conch.web.drafts', JSON.stringify({
+      principal: 2,
+      pending: {
+        7: [good, { ...good, localId: 2, authorId: 3 }, { ...good, localId: 3, audience: { kind: 'principals', principal_ids: [3, '4'] } }, { ...good, localId: 4, payload: { schema: 'unknown', data: {} } }],
+        8: [{ ...good, localId: 5 }],
+      },
+    }));
+    expect(loadStored(2).pending['7']?.map((send) => send.localId)).toEqual([1]);
+    expect(loadStored(2).pending['8']).toBeUndefined();
+  });
 });
 
 describe('the drafts kept across a reload', () => {
@@ -29,7 +106,7 @@ describe('the drafts kept across a reload', () => {
 
   it('is given to nobody else, and removed when another person signs in', () => {
     saveDrafts(2, { 7: 'first person’s' });
-    expect(loadStored(3)).toEqual({ principal: 3, drafts: {}, targets: {}, edits: {}, replies: {} });
+    expect(loadStored(3)).toEqual({ principal: 3, drafts: {}, targets: {}, edits: {}, replies: {}, pending: {} });
     expect(window.sessionStorage.length).toBe(0);
   });
 
@@ -82,7 +159,7 @@ describe('the drafts kept across a reload', () => {
     // The net under a whisper, and whether it had come back before, are kept.
     expect(loadStored(2).targets).toEqual({ '7': { net: 5, whisper: [3, 4], protected: true }, '8': { net: 5, whisper: null, protected: false } });
     pruneStored(2, (id) => id === 7);
-    expect(loadStored(2)).toEqual({ principal: 2, drafts: { '7': 'x' }, targets: { '7': { net: 5, whisper: [3, 4], protected: true } }, edits: {}, replies: {} });
+    expect(loadStored(2)).toEqual({ principal: 2, drafts: { '7': 'x' }, targets: { '7': { net: 5, whisper: [3, 4], protected: true } }, edits: {}, replies: {}, pending: {} });
   });
 
   it('removes the old snapshot when a write fails, so sent text does not come back', () => {
@@ -94,6 +171,20 @@ describe('the drafts kept across a reload', () => {
     expect(window.sessionStorage.getItem('conch.web.drafts')).toBeNull();
     saveDrafts(2, {});
     expect(loadStored(2).drafts).toEqual({});
+  });
+
+  it('keeps the drafts when only the pending sends do not fit (issue #3813)', () => {
+    const held = new Map<string, string>();
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation((name) => held.get(name) ?? null);
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation((name) => { held.delete(name); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation((name, value) => {
+      if (value.length > 1000) throw new DOMException('full', 'QuotaExceededError');
+      held.set(name, value);
+    });
+    saveDrafts(2, { 7: 'half a thought' });
+    savePending(2, { 7: [pending('x'.repeat(2000))] });
+    expect(loadStored(2).drafts).toEqual({ '7': 'half a thought' });
+    expect(loadStored(2).pending).toEqual({});
   });
 
   it('ignores what is stored that is not its own shape', () => {

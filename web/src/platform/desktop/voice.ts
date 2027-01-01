@@ -5,7 +5,7 @@
 // opens a room or asks for the microphone: the helper owns all of that.
 import type { VoiceControlTalkMode } from '../../schema/generated';
 import type { NativeCompanion, NativeShareSound, NativeVoice, NativeVoiceOutcome } from '../types';
-import { bridge } from './access';
+import { bridge, settingsBridge } from './access';
 import type {
   CompanionGrantResult,
   DesktopCompanionBridge,
@@ -280,6 +280,14 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
       }
     },
     companion,
+    captureUnsupported: async () => {
+      try {
+        const states = await settingsBridge()?.integrations?.();
+        return states?.rows.some((row) => row.id === 'capture' && row.state === 'unavailable' && row.why === 'capture-unsupported') ?? false;
+      } catch {
+        return false;
+      }
+    },
     shareSound,
     saveTalkBinding: async (request) => {
       const b = get();

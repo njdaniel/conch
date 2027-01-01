@@ -10,6 +10,7 @@ import { App } from './App';
 import { memberRecoveryLine, operatorRecoveryLine } from './Settings';
 import { insecureLine } from './transport';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -597,6 +598,14 @@ describe('joining and guests, for an operator', () => {
     expect(within(region).getByLabelText<HTMLInputElement>('Create an account').checked).toBe(true);
   });
 
+  it('keeps End all guest visits focusable while it counts them, and asks once for two presses (#3777)', async () => {
+    const { calls, region } = await openJoining({ 'POST /v1/guests/end': () => held() });
+    pressTwice(within(region).getByRole('button', { name: 'End all guest visits' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path === '/v1/guests/end')).toHaveLength(1);
+    });
+  });
+
   it('ends every live visit only after a dry run and a yes', async () => {
     const { calls, region } = await openJoining({
       'POST /v1/guests/end': (c) =>
@@ -679,5 +688,26 @@ describe('an operator’s invite admits accounts only', () => {
       expect(calls.some((c) => c.method === 'POST' && c.path === '/v2/invites')).toBe(true);
     });
     expect(calls.find((c) => c.method === 'POST' && c.path === '/v2/invites')?.body).not.toHaveProperty('join_as');
+  });
+});
+
+describe('recovery codes while they are made (#3777)', () => {
+  it.each([
+    { remaining: 0, first: null, button: 'Generate recovery codes' },
+    { remaining: 4, first: 'Generate new recovery codes', button: 'Replace recovery codes' },
+  ])('keeps $button focusable and sends one request for two presses', async ({ remaining, first, button }) => {
+    const calls = serve({
+      ...people({ [memberToken]: memberWho }),
+      'GET /v1/password/recovery/codes': () => json({ remaining }),
+      'POST /v1/password/recovery/codes': () => held(),
+    });
+    await signedIn(memberToken);
+    fireEvent.click(screen.getByRole('button', { name: 'Recovery codes' }));
+    const panel = within(screen.getByRole('region', { name: 'Recovery codes' }));
+    if (first !== null) fireEvent.click(await panel.findByRole('button', { name: first }));
+    pressTwice(await panel.findByRole('button', { name: button }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'POST' && c.path === '/v1/password/recovery/codes')).toHaveLength(1);
+    });
   });
 });

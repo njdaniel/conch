@@ -1,4 +1,4 @@
-import { Children, createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode, type RefCallback, type RefObject } from 'react';
+import { Children, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefCallback, type RefObject } from 'react';
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { EmojiPicker } from './EmojiPicker';
@@ -12,21 +12,37 @@ import { compareReactionTime, emptyReactions, optimisticReactions, reactionReduc
 import type { Person } from './useLiveChannel';
 
 interface Intent { readonly emoji: string; readonly set: boolean; readonly revision: number }
+// RowReactions is what one message's row draws of the reactions.
+interface RowReactions {
+  readonly version: number;
+  readonly counts: readonly ReactionCountV1[];
+  readonly pending: boolean;
+  readonly error: string | undefined;
+  readonly ready: boolean;
+  readonly cooling: boolean;
+  readonly unsupported: boolean;
+}
+// Controls stays the same object while the scope does: what changes is read a
+// row at a time (useRowReactions), so a change of one message's reactions
+// draws that row alone.
 interface Controls {
   readonly channelId: number;
-  readonly version: (id: number) => number;
-  readonly counts: (id: number) => readonly ReactionCountV1[];
-  readonly pending: ReadonlyMap<number, Intent>;
-  readonly errors: ReadonlyMap<number, string>;
-  readonly ready: ReadonlySet<number>;
-  readonly cooling: ReadonlySet<number>;
-  readonly unsupported: boolean;
+  readonly row: (id: number) => RowReactions;
+  readonly subscribe: (listener: () => void) => () => void;
   readonly change: (id: number, emoji: string, set: boolean) => void;
   readonly retry: (id: number) => void;
   readonly accept: (summary: ReactionSummaryV1, revision: number) => void;
 }
 const Context = createContext<Controls | null>(null);
 const none: readonly ReactionCountV1[] = [];
+const noSubscribe = () => () => undefined;
+
+// useRowReactions is one message's reactions, or null outside a scope. Its
+// caller is drawn again only when something of that message changed.
+function useRowReactions(controls: Controls | null, id: number): RowReactions | null {
+  const read = () => controls?.row(id) ?? null;
+  return useSyncExternalStore(controls?.subscribe ?? noSubscribe, read, read);
+}
 
 function reactionFailure(result: { readonly code?: string; readonly retryAfter?: number }): string {
   switch (result.code) {
@@ -61,6 +77,8 @@ export function ReactionScope({ channel, channelId, ids, children, onUnauthorize
   const hydrated = useRef(new Set<number>());
   const confirming = useRef(new Set<number>());
   const buffered = useRef(new Map<number, ReactionSummaryV1>());
+  // What each row last read, and what that was made from.
+  const rows = useRef(new Map<number, { readonly from: readonly unknown[]; readonly row: RowReactions }>());
   const [unsupported, setUnsupported] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const [connected, setConnected] = useState(true);
@@ -119,6 +137,7 @@ export function ReactionScope({ channel, channelId, ids, children, onUnauthorize
     for (const id of confirming.current) if (!held.has(id)) confirming.current.delete(id);
     for (const id of buffered.current.keys()) if (!held.has(id)) buffered.current.delete(id);
     for (const id of locks.current.keys()) if (!held.has(id)) locks.current.delete(id);
+    for (const id of rows.current.keys()) if (!held.has(id)) rows.current.delete(id);
     setPending(new Map(locks.current));
     dispatch({ type: 'prune', ids: held });
     const missing = idsNow.current.filter((id) => !hydrated.current.has(id));
@@ -204,16 +223,41 @@ export function ReactionScope({ channel, channelId, ids, children, onUnauthorize
     if (failed !== undefined && ready.has(id)) change(id, failed.emoji, failed.set);
     else { hydrated.current.delete(id); setEpoch((old) => old + 1); }
   }
-  const controls: Controls = {
-    channelId,
-    version: (id) => state.revisions.get(id) ?? 0,
-    counts: (id) => {
-      const counts = state.summaries.get(id)?.reactions ?? none;
-      const intent = pending.get(id);
-      return intent !== undefined && (state.revisions.get(id) ?? 0) === intent.revision ? optimisticReactions(counts, intent.emoji, intent.set) : counts;
-    },
-    pending, errors, ready, cooling, unsupported, change, retry, accept,
+  // The rows read from here. It is set while the scope draws, so a row drawn in
+  // the same pass has the new values at once; the rest are told before paint.
+  // A row whose own values stayed gets the object it had.
+  const row = (id: number): RowReactions => {
+    const counts = state.summaries.get(id)?.reactions ?? none;
+    const version = state.revisions.get(id) ?? 0;
+    const intent = pending.get(id);
+    const from = [counts, version, intent, errors.get(id), ready.has(id), cooling.has(id), unsupported];
+    const before = rows.current.get(id);
+    if (before?.from.every((value, i) => value === from[i]) === true) return before.row;
+    const next: RowReactions = {
+      version,
+      counts: intent?.revision === version ? optimisticReactions(counts, intent.emoji, intent.set) : counts,
+      pending: intent !== undefined, error: errors.get(id), ready: ready.has(id), cooling: cooling.has(id), unsupported,
+    };
+    rows.current.set(id, { from, row: next });
+    return next;
   };
+  const latest = useRef({ row, change, retry, accept });
+  latest.current = { row, change, retry, accept };
+  const listeners = useRef(new Set<() => void>());
+  useLayoutEffect(() => {
+    for (const listener of [...listeners.current]) listener();
+  }, [state, pending, errors, ready, cooling, unsupported]);
+  const controls = useMemo<Controls>(() => ({
+    channelId,
+    row: (id) => latest.current.row(id),
+    subscribe: (listener) => {
+      listeners.current.add(listener);
+      return () => { listeners.current.delete(listener); };
+    },
+    change: (id, emoji, set) => { latest.current.change(id, emoji, set); },
+    retry: (id) => { latest.current.retry(id); },
+    accept: (summary, revision) => { latest.current.accept(summary, revision); },
+  }), [channelId]);
   return <Context.Provider value={controls}>{children}</Context.Provider>;
 }
 
@@ -225,10 +269,10 @@ interface ReactionPicker {
 // The message's More actions button survives menu dismissal and writes.
 // Keep it as the picker's return target instead of using a menu item.
 export function useReactionPicker(id: number, enabled: boolean, opener: RefObject<HTMLButtonElement | null>) {
-  const controls = useContext(Context);
+  const reactions = useRowReactions(useContext(Context), id);
   const [open, setOpen] = useState(false);
-  const available = enabled && controls !== null && !controls.unsupported;
-  const ready = available && controls.ready.has(id);
+  const available = enabled && reactions !== null && !reactions.unsupported;
+  const ready = available && reactions.ready;
   useEffect(() => {
     if (!ready) setOpen(false);
   }, [ready]);
@@ -236,7 +280,7 @@ export function useReactionPicker(id: number, enabled: boolean, opener: RefObjec
     setOpen(false);
     opener.current?.focus();
   }, [opener]);
-  const disabled = !ready || controls.pending.has(id) || controls.cooling.has(id);
+  const disabled = !ready || reactions.pending || reactions.cooling;
   const addReaction: MenuItem | undefined = available ? {
     key: 'add-reaction',
     label: 'Add reaction',
@@ -248,7 +292,7 @@ export function useReactionPicker(id: number, enabled: boolean, opener: RefObjec
   return {
     addReaction,
     picker: { open: open && ready, close },
-    hasReactionControls: available && (controls.counts(id).length > 0 || controls.errors.has(id)),
+    hasReactionControls: available && (reactions.counts.length > 0 || reactions.error !== undefined),
   };
 }
 
@@ -322,6 +366,7 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
   readonly people: ReadonlyMap<number, Person>; readonly onUnauthorized?: () => void;
 }) {
   const controls = useContext(Context);
+  const reactions = useRowReactions(controls, id);
   const [listing, setListing] = useState<string | null>(null);
   const listOpener = useRef<HTMLButtonElement | null>(null);
   // The main log enters reactions with Right Arrow and keeps explicit -1
@@ -363,16 +408,13 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
     if (opener?.isConnected === true && !opener.disabled) opener.focus();
     else toolbar.current?.closest<HTMLElement>('li[data-message-id]')?.focus();
   }, []);
-  const ready = enabled && controls !== null && !controls.unsupported && controls.ready.has(id);
+  const ready = enabled && reactions !== null && !reactions.unsupported && reactions.ready;
   const showPicker = picker.open && ready;
   useEffect(() => {
     if (showPicker || !ready) setListing(null);
   }, [showPicker, ready]);
-  if (controls === null || controls.unsupported || !enabled) return <>{children}</>;
-  const counts = controls.counts(id);
-  const busy = controls.pending.has(id);
-  const cooling = controls.cooling.has(id);
-  const problem = controls.errors.get(id);
+  if (controls === null || reactions === null || reactions.unsupported || !enabled) return <>{children}</>;
+  const { counts, pending: busy, cooling, error: problem } = reactions;
   const shownList = ready && !showPicker ? listing : null;
   return <div ref={toolbar} onKeyDown={onControlKey} className="reaction-controls" role="group" aria-label={`Reactions for ${label}`} aria-live="off">
     {Children.toArray(children).length === 0 ? null : <div className="message-reaction-actions">{children}</div>}
@@ -397,7 +439,7 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
       ))}
       {problem === undefined ? null : <span role="status" className="reaction-error">{problem} <button type="button" tabIndex={logNavigation ? -1 : 0} data-reaction-control="" disabled={busy || cooling} onClick={() => { controls.retry(id); }}>Retry reaction</button></span>}
       {showPicker ? <EmojiPicker onClose={picker.close} onPick={(emoji) => { picker.close(); controls.change(id, emoji.key, true); }} /> : null}
-      {shownList === null ? null : <ReactorPage key={`${channel}/${shownList}`} channel={channel} channelId={controls.channelId} id={id} emoji={shownList} name={names.get(shownList) ?? 'emoji'} people={people} version={controls.version(id)} onClose={closeList} onUnauthorized={onUnauthorized} />}
+      {shownList === null ? null : <ReactorPage key={`${channel}/${shownList}`} channel={channel} channelId={controls.channelId} id={id} emoji={shownList} name={names.get(shownList) ?? 'emoji'} people={people} version={reactions.version} onClose={closeList} onUnauthorized={onUnauthorized} />}
     </div> : null}
     {busy ? <span className="vh">Saving reaction…</span> : !ready && problem === undefined ? <span className="vh">Loading reactions…</span> : null}
   </div>;

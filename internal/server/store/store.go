@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -1670,6 +1671,29 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// and nothing is backfilled. The statements are in
 	// temporary_room_lifecycle.go.
 	{name: "temporary_room_lifecycle", stmts: temporaryRoomLifecycleMigration},
+	// 96: channel_voice_mutes (issue #3607, docs/design/moderation.md §12.6,
+	// signed off 2026-12-29): whose microphone a moderator muted for everyone
+	// in a channel, on the pattern of channel_bans (migration 45): keyed by
+	// id, no name stored, created_by NULL for a write with authentication
+	// off. Unlike a removed message's row it may be deleted: a mute is
+	// lifted. Nothing is backfilled and no existing row changes.
+	{
+		name: "channel_voice_mutes",
+		stmts: []string{
+			`CREATE TABLE channel_voice_mutes (
+	channel_id   INTEGER NOT NULL REFERENCES channels (id),
+	principal_id INTEGER NOT NULL REFERENCES principals (id),
+	created_by   INTEGER REFERENCES principals (id),
+	created_at   INTEGER NOT NULL,
+	PRIMARY KEY (channel_id, principal_id)
+)`,
+		},
+	},
+	// 97: invite_credentials (issue #3556): the credential an invite was made
+	// with, where several people stand behind it and
+	// invites.credential_issuer says 0. Nothing is backfilled: it was not
+	// recorded. The statements are in invite_credentials.go.
+	{name: "invite_credentials", stmts: inviteCredentialsMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1723,6 +1747,15 @@ type Store struct {
 	// the longest any of them waits (write_queue.go).
 	writeTurn     chan struct{}
 	writeTurnWait time.Duration
+	// writesFull is set while writes fail for want of space (write_full.go).
+	writesFull atomic.Bool
+	// The reads that many events sockets ask for at once and that are
+	// answered together (joined_reads.go).
+	joinedMembers     joinedReads[int64, int64, map[int64]bool]
+	joinedMessages    joinedReads[messageKey, int64, joinedMessage]
+	joinedUnread      joinedReads[unreadKey, unreadAsk, []UnreadCount]
+	joinedSessions    joinedReads[listKey, struct{}, []Session]
+	joinedMemberLists joinedReads[int64, struct{}, []ChannelMember]
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1741,6 +1774,9 @@ type Store struct {
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).
 	adminActionPermission func(action string) (schema.Permission, bool)
+	// messagePosted, when set, is told of each channel message in the order of
+	// their ids (OnMessagePosted, issue #3831).
+	messagePosted func(msg Message, recipients []int64) (deliver func())
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
@@ -1821,6 +1857,9 @@ type OpenOptions struct {
 	// WALAutocheckpointPages is PRAGMA wal_autocheckpoint, in pages. Zero
 	// leaves SQLite's default.
 	WALAutocheckpointPages int
+	// Driver is the name of the database/sql driver. Empty is SQLite's own.
+	// Only tests set it, to one that counts the statements it hands on.
+	Driver string
 }
 
 // DefaultCellOpenOptions are the provisional values the cell host passes (08
@@ -1862,7 +1901,11 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 		dsn += fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)", opts.WALAutocheckpointPages)
 	}
 
-	db, err := sql.Open("sqlite", dsn)
+	driver := opts.Driver
+	if driver == "" {
+		driver = "sqlite"
+	}
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}

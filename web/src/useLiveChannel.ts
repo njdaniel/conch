@@ -2,19 +2,21 @@
 // the newest id held, and tells the page how the connection is. The history
 // comes first so the socket's `after` is known; a message posted in between is
 // replayed by the socket and, being the same id, is shown once.
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject } from 'react';
 import * as api from './api';
 import { channelMoved, channelRef } from './channelTarget';
 import { memberName } from './guestName';
-import { Feed, whenRefused, type FeedStatus } from './state/feed';
+import { backoff, Feed, spread, whenRefused, type FeedStatus } from './state/feed';
 import type { ConnectionAction } from './state/connection';
-import { parseFrame, type ChatAction } from './state/messages';
+import { maxHeld, parseFrame, type ChatAction } from './state/messages';
+import type { MessageV2 } from './schema/message';
 import type { ChannelMemberV1 } from './schema/channel';
 import type { PrincipalKind } from './schema/principal';
 
 // loading: reading history or connecting for the first time. reconnecting: the
-// socket closed and the client is retrying, so what is shown may be out of
-// date. failed: history could not be read; nothing is retried until asked.
+// socket closed, or the history could not be read, and the client is retrying,
+// so what is shown may be out of date. failed: history could not be read, and
+// nothing is retried until asked.
 export type LiveStatus = 'loading' | 'open' | 'reconnecting' | 'failed';
 
 export interface Person {
@@ -31,6 +33,9 @@ export interface Person {
 
 export interface Live {
   readonly status: LiveStatus;
+  // Open again after a break, with the newest messages current, while those
+  // further up are still being read again and may be out of date.
+  readonly rereading: boolean;
   readonly people: ReadonlyMap<number, Person>;
   readonly nets: ReadonlyMap<number, string>;
   // The nets the viewer only monitors: they cannot transmit to them.
@@ -41,7 +46,20 @@ export interface Live {
   readonly retry: () => void;
   // Asks for the page below the oldest message held; a 401 signs out.
   readonly loadOlder: () => void;
+  // Set by the conversation shown, read after a break.
+  readonly reading: Reading;
 }
+
+// Reading is how the conversation on the page has its messages read again after
+// a break (issue #3815). wants says which: from is the oldest id the reader
+// sees or is at work on, or null when the newest page will do; view is the
+// newest id on screen when the newest page would not reach it, or null. note is
+// called just before messages are replaced, so that the conversation can put
+// back what is on screen then.
+export type Reading = RefObject<{
+  readonly wants: () => { readonly from: number | null; readonly view: number | null };
+  readonly note: () => void;
+} | null>;
 
 const realClock = {
   setTimeout: (run: () => void, ms: number) => window.setTimeout(run, ms),
@@ -50,11 +68,21 @@ const realClock = {
   },
 };
 
-// The pause before a failed read is asked again: 1, 2, 4 … 15 s.
+// The pause before a failed read is asked again: 1, 2, 4 … 15 s, spread.
 // movedTries is how often a history read refused because the name moved is asked
 // again by itself, before the page says it failed and offers to try again.
 const movedTries = 3;
-const retryDelay = (tries: number) => Math.min(1000 * 2 ** tries, 15000);
+// The most pages read again after a break, besides the one the reader looks at:
+// as many messages as are ever held.
+const maxRefreshPages = maxHeld / api.historyLimit;
+// One page read again: what it holds, whether there is more below it, and the
+// newest id it answers for.
+interface Page {
+  readonly messages: readonly MessageV2[];
+  readonly more: boolean;
+  readonly upTo: number;
+}
+const retryDelay = (tries: number) => spread(Math.min(1000 * 2 ** tries, 15000));
 
 export function useLiveChannel({
   channel,
@@ -96,6 +124,7 @@ export function useLiveChannel({
   readonly onMissing: (channelId: number) => void;
 }): Live {
   const [status, setStatus] = useState<LiveStatus>('loading');
+  const [rereading, setRereading] = useState(false);
   const [nets, setNets] = useState<ReadonlyMap<number, string>>(new Map());
   const [monitored, setMonitored] = useState<ReadonlySet<number>>(new Set());
   const [netsFor, setNetsFor] = useState<number | null>(null);
@@ -103,6 +132,7 @@ export function useLiveChannel({
   // Moved on when the effect below is cleaned up (another channel, a retry,
   // sign-out): an older page asked for under an earlier one is then dropped.
   const generation = useRef(0);
+  const reading: Reading = useRef(null);
   const meId = me.id;
   const meName = me.name;
   const meKind = me.kind;
@@ -130,6 +160,7 @@ export function useLiveChannel({
     // Moves on at every connection change: a refresh answers only for the connection that asked.
     let connection = 0;
     setStatus('loading');
+    setRereading(false);
     setNets(new Map());
     setMonitored(new Set());
     setNetsFor(null);
@@ -181,29 +212,102 @@ export function useLiveChannel({
       });
     }
 
-    function refresh(tries: number, asked = connection) {
-      if (retryRefresh !== null) realClock.clearTimeout(retryRefresh);
-      retryRefresh = null;
-      void api.loadMessages(target()).then((result) => {
-        if (!live || asked !== connection) return;
-        if (result.ok) {
-          dispatchChat({ type: 'historyRefreshed', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
+    // After a break everything that stays on the page is read again (issue
+    // #3815): a message edited or removed meanwhile, or one the reader may no
+    // longer see, can be any of them, and the socket's replay may not say so.
+    //
+    // The newest page and the one the reader looks at are asked for side by
+    // side. With both here, one page after the other follows, from the newest
+    // down as far as the reader needs, and none once the channel changes or the
+    // connection breaks again. Somebody at the newest message needs one page.
+    //
+    // The newest page is all that sending needs, so the channel is open with
+    // it. Until a page further up has been read again its messages are shown
+    // as they were, under the line that says they may be out of date. Each
+    // page that comes puts right the part it is for at once, so a message that
+    // is gone goes then. At the end all that was read replaces what is held;
+    // what lies above it is dropped, and Load older messages brings it back.
+    //
+    // A page that fails is asked for again on its own: the socket tells about
+    // later changes to those already here.
+    function refresh() {
+      const asked = connection;
+      const since = getAfter(name());
+      const looking = reading.current?.wants().view ?? null;
+      // The page around the reader, until the walk from the newest meets it.
+      let view: Page | null = null;
+      // While that page is out the walk goes no further: an open thread is read
+      // at that time too, and two requests side by side are enough.
+      let waiting = looking !== null;
+      let all: readonly MessageV2[] = [];
+      let more = true;
+      let pages = 0;
+      let finished = false;
+      const stopped = () => !live || asked !== connection || finished;
+      const ask = (before: number | undefined, then: (page: Page) => void, tries = 0) => {
+        void api.loadMessages(target(), before).then((result) => {
+          if (stopped()) return;
+          if (result.ok) {
+            then({ messages: result.value, more: result.value.length >= api.historyLimit, upTo: before === undefined ? since : before - 1 });
+            return;
+          }
+          if (result.failure === 'unauthorized') {
+            onUnauthorized();
+            return;
+          }
+          // A renamed channel answers not-found under the old name: the page
+          // reads the list for the new one, and the retry (under whatever
+          // name() is then) follows. A lost channel ends this effect instead.
+          if (channelMoved(result.code)) onMissing(id);
+          realClock.setTimeout(() => {
+            if (!stopped()) ask(before, then, tries + 1);
+          }, retryDelay(tries));
+        });
+      };
+      const putRight = (page: Page) => {
+        reading.current?.note();
+        dispatchChat({ type: 'historyRefreshed', channel: name(), messages: page.messages, more: page.more, since: page.upTo, part: true });
+      };
+      const walk = (page: Page) => {
+        pages++;
+        all = [...page.messages, ...all];
+        more = page.more;
+        step(page);
+      };
+      // One page has come: joins what was read, then ends or asks for the next.
+      const step = (page: Page) => {
+        const lowest = all[0]?.id ?? 0;
+        if (view !== null && more && lowest <= view.upTo + 1) {
+          all = [...view.messages.filter((m) => m.id < lowest), ...all];
+          more = view.more;
+          view = null;
+        }
+        const oldest = all[0]?.id ?? 0;
+        const from = reading.current?.wants().from ?? null;
+        finished = !more || from === null || from >= oldest || pages >= maxRefreshPages;
+        if (finished) {
+          // An older page on its way belongs below what was held until now.
+          generation.current++;
+          reading.current?.note();
+          dispatchChat({ type: 'historyRefreshed', channel: name(), messages: all, more, since });
           readNotices();
-          setStatus('open');
-          return;
+        } else {
+          putRight(page);
+          if (!waiting) ask(oldest, walk);
         }
-        if (result.failure === 'unauthorized') {
-          onUnauthorized();
-          return;
-        }
-        // A renamed channel answers not-found under the old name: the page
-        // reads the list for the new one, and the retry (under whatever
-        // name() is then) follows. A lost channel ends this effect instead.
-        if (channelMoved(result.code)) onMissing(id);
-        retryRefresh = realClock.setTimeout(() => {
-          refresh(tries + 1, asked);
-        }, retryDelay(tries));
-      });
+        setStatus('open');
+        setRereading(!finished);
+      };
+      ask(undefined, walk);
+      if (looking !== null) {
+        ask(looking + 1, (page) => {
+          view = page;
+          waiting = false;
+          // The newest page is here already: the walk goes on from it.
+          if (pages > 0) step(page);
+          else putRight(page);
+        });
+      }
     }
 
     function onStatus(next: FeedStatus) {
@@ -213,17 +317,18 @@ export function useLiveChannel({
       connected = next === 'open';
       if (was && connected) return;
       connection++;
+      setRereading(false);
       if (retryRefresh !== null) realClock.clearTimeout(retryRefresh);
       retryRefresh = null;
       switch (next) {
         case 'open':
           if (reached) {
             // A removal may be older than the replay cursor, so the held
-            // window is not current until a re-read of it succeeds. Until then
-            // the channel stays "reconnecting" (stale, sending paused), and a
-            // failed read is tried again.
+            // window is not current until a re-read of it succeeds. Until the
+            // newest page has come the channel stays "reconnecting" (stale,
+            // sending paused), and a failed read is tried again.
             setStatus('reconnecting');
-            refresh(0);
+            refresh();
             readNets();
             dispatchConnection({ type: 'reached' });
             break;
@@ -271,7 +376,11 @@ export function useLiveChannel({
       }
     }
 
-    function readHistory(tries: number) {
+    // A read that fails is asked again by itself (issue #3810): only a socket
+    // that opens starts the rest, and there is none until this has answered.
+    // The page says meanwhile that it cannot load the messages, and offers to
+    // try at once. moved counts the refusals for a name that moved.
+    function readHistory(tries: number, moved: number) {
       retryRefresh = null;
       void api.loadMessages(target()).then((result) => {
         if (!live) return;
@@ -286,14 +395,22 @@ export function useLiveChannel({
             // the name found there. A lost channel ends this effect instead.
             onMissing(id);
           }
-          if (channelMoved(result.code) && tries < movedTries) {
-            retryRefresh = realClock.setTimeout(() => {
-              readHistory(tries + 1);
-            }, retryDelay(tries));
+          if (channelMoved(result.code)) {
+            if (moved < movedTries) {
+              retryRefresh = realClock.setTimeout(() => {
+                readHistory(tries, moved + 1);
+              }, retryDelay(moved));
+              return;
+            }
+            dispatchChat({ type: 'historyFailed', channel: name() });
+            setStatus('failed');
             return;
           }
           dispatchChat({ type: 'historyFailed', channel: name() });
-          setStatus('failed');
+          setStatus('reconnecting');
+          retryRefresh = realClock.setTimeout(() => {
+            readHistory(tries + 1, moved);
+          }, backoff(tries));
           return;
         }
         dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
@@ -310,13 +427,14 @@ export function useLiveChannel({
             else dispatchChat({ type: 'received', channel: name(), message, own: message.author_id === meId });
           },
           onStatus,
+          random: Math.random,
         });
         feed.start();
       });
     }
 
     dispatchChat({ type: 'historyLoading', channel: name() });
-    readHistory(0);
+    readHistory(0, 0);
 
     return () => {
       generation.current++;
@@ -364,14 +482,15 @@ export function useLiveChannel({
           onUnauthorized();
           return;
         }
-        if (result.failure === 'network') dispatchConnection({ type: 'lost' });
+        // Not a lost connection (issue #3810): nothing here tries again, so
+        // nothing would take it back. The sockets tell when the server is gone.
         if (channelMoved(result.code)) onMissing(id);
         dispatchChat({ type: 'olderFailed', channel: now });
         return;
       }
       dispatchChat({ type: 'olderLoaded', channel: now, messages: result.value, more: result.value.length >= api.historyLimit });
     });
-  }, [channelId, nameOf, getOldest, dispatchChat, dispatchConnection, onUnauthorized, onMissing]);
+  }, [channelId, nameOf, getOldest, dispatchChat, onUnauthorized, onMissing]);
 
-  return { status, people, nets, monitored, netsFor, retry, loadOlder };
+  return { status, rereading, people, nets, monitored, netsFor, retry, loadOlder, reading };
 }
