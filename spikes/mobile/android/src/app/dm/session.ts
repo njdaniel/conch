@@ -24,12 +24,15 @@ import {
   advance,
   bodyOf,
   byRecent,
+  against,
   canRetry,
   canSave,
   canSend,
   changeLine,
   dmWords,
   fitOf,
+  isSaved,
+  leftOf,
   maxAttached,
   merge,
   mergeRow,
@@ -659,6 +662,7 @@ export class DmSession {
   // at a time.
   conversation(id: number): Conversation {
     this.open?.close();
+    const { run } = this;
     const conversation: Conversation = new Conversation(id, {
       api: this.api,
       pictures: this.pictures,
@@ -699,6 +703,12 @@ export class DmSession {
         this.refused(failure);
       },
       stored: (message) => {
+        this.onMessage(message);
+      },
+      saved: (edit, message) => {
+        if (run === null || run !== this.run) return;
+        if (isSaved(this.edits.get(id), edit)) this.edits.delete(id);
+        if (this.open?.id === id) this.open.saved(edit);
         this.onMessage(message);
       },
       closed: () => {
@@ -876,6 +886,8 @@ interface ConversationPorts {
   // The server stored a send. This conversation may have been closed and
   // opened again since, so the session hands it to the one now open.
   readonly stored: (message: DMMessageV1) => void;
+  // An edit was saved after this conversation was left.
+  readonly saved: (edit: Change, message: DMMessageV1) => void;
   readonly closed: () => void;
 }
 
@@ -974,11 +986,11 @@ export class Conversation {
   }
 
   // close: the screen is gone. An edit with something typed waits for the
-  // conversation to be opened again. So does one on its way to the server: if it
-  // does not get there, what was typed is not lost.
+  // conversation to be opened again, also when this one was being read again or
+  // could not be. Before the first read, one from last time still waits.
   close(): void {
-    const edit = this.changing;
-    if (!this.forgotten && this.status === 'ready') this.ports.keepEdit(edit?.kind === 'edit' && edit.text !== edit.was ? { ...edit, busy: false } : null);
+    const left = leftOf(this.changing);
+    if (!this.forgotten && (left !== null || this.status === 'ready')) this.ports.keepEdit(left);
     this.forget();
     this.ports.closed();
   }
@@ -1003,6 +1015,7 @@ export class Conversation {
     const closed = blocked ? 'blocked' : this.ports.inbox().enabled ? null : 'off';
     // An edit is a write; a removal is always allowed (as in the browser).
     if (closed !== null && this.changing?.kind === 'edit') this.changing = null;
+    if (this.changing !== null && this.status === 'ready') this.changing = against(this.changing, this.held.get(this.changing.message));
     this.shown = {
       status: this.status,
       conversation: info,
@@ -1090,10 +1103,8 @@ export class Conversation {
     this.after = info.value.revision;
     this.older = page.value.next_before ?? null;
     this.lastRead = Math.max(this.lastRead, info.value.last_read_id);
-    const edit = this.ports.edit();
+    this.changing ??= this.ports.edit();
     this.ports.keepEdit(null);
-    // Saved after all: nothing is left to do.
-    if (!page.value.messages.some((m) => m.id === edit?.message && m.body === edit.text)) this.changing ??= edit;
     this.take(page.value.messages);
     this.ports.loaded();
     if (this.catchAgain || revisionOf([...this.held.values()], 0) > this.after) void this.catchUp();
@@ -1123,9 +1134,6 @@ export class Conversation {
     const mine = messages.filter((m) => m.conversation_id === this.id);
     this.held = merge(this.held, mine);
     this.viewer.keep(new Set([...this.held.values()].flatMap((m) => m.file_ids ?? [])));
-    // Removed on another device: there is nothing left to change.
-    const { changing } = this;
-    if (changing !== null && this.held.get(changing.message)?.removed === true) this.changing = null;
     const sends = this.ports.sends();
     const left = settle(sends, mine);
     // setSends draws; without a change there, draw here.
@@ -1288,7 +1296,13 @@ export class Conversation {
     const held = this.held.get(message);
     if (this.forgotten || this.changing?.busy === true || held?.author_id !== this.ports.viewer || held.removed === true) return;
     if (kind === 'edit' && !this.shown.canWrite) return;
-    this.setChange({ kind, message, was: held.body, text: held.body, busy: false, problem: null });
+    this.setChange({ kind, message, was: held.body, text: held.body, sent: null, changed: false, away: null, busy: false, problem: null });
+  }
+
+  // saved: an edit made here before this conversation was last left has got
+  // through after all.
+  saved(edit: Change): void {
+    if (isSaved(this.changing, edit)) this.setChange(null);
   }
 
   type(text: string): void {
@@ -1305,13 +1319,16 @@ export class Conversation {
   async confirm(): Promise<void> {
     const change = this.changing;
     if (change === null || change.busy || (change.kind === 'edit' && !canSave(change))) return;
-    const asked: Change = { ...change, busy: true, problem: null };
+    const asked: Change = { ...change, ...(change.kind === 'edit' ? { sent: change.text } : {}), busy: true, problem: null };
     this.setChange(asked);
     const { api } = this.ports;
     let refusal: DmRefusal | null;
     if (change.kind === 'edit') {
       const result = await api.editDmMessage(this.id, change.message, change.text);
-      if (this.forgotten) return;
+      if (this.forgotten) {
+        if (result.ok) this.ports.saved(asked, result.value);
+        return;
+      }
       if (result.ok) this.onMessage(result.value);
       refusal = result.ok ? null : result;
     } else {

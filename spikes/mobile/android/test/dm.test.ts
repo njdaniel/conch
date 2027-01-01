@@ -865,7 +865,7 @@ for (const [name, kind, answer, line] of kept) {
   });
 }
 
-test('a message removed on another device ends an edit of it, and not the conversation', async () => {
+test('a message removed on another device leaves what was typed to copy, and the conversation open', async () => {
   const { c, mine, server } = await withBoth();
   c.begin('edit', mine.id);
   c.type('hello');
@@ -873,7 +873,67 @@ test('a message removed on another device ends an edit of it, and not the conver
   server.remove(mine);
   await c.confirm();
   await rest();
-  assert.deepEqual([c.state.status, bodies(c), c.state.change], ['ready', ['(removed)', 'hi'], null]);
+  assert.deepEqual([c.state.status, bodies(c), c.state.change?.text, c.state.change?.away], ['ready', ['(removed)', 'hi'], 'hello', 'removed']);
+  // It cannot be saved any more, only discarded.
+  const asked = server.of(`PATCH /v1/dms/12/messages/${mine.id}`);
+  await c.confirm();
+  assert.equal(server.of(`PATCH /v1/dms/12/messages/${mine.id}`), asked);
+  c.stop();
+  assert.equal(c.state.change, null);
+});
+
+// What became of the message while an edit of it was open or waiting. Each is
+// tried with the conversation left and opened again, and with it on the screen.
+const meanwhile: [string, (s: Awaited<ReturnType<typeof withBoth>>) => DMMessageV1, object][] = [
+  ['changed elsewhere', ({ server, mine }) => server.change(mine, { body: 'from the laptop' }), { text: 'hello', was: 'from the laptop', changed: true, away: null }],
+  ['the same text in a newer revision', ({ server, mine }) => server.change(mine, {}), { text: 'hello', was: 'helo', changed: false, away: null }],
+  ['removed', ({ server, mine }) => server.remove(mine), { text: 'hello', was: 'helo', changed: false, away: 'removed' }],
+];
+for (const [name, act, want] of meanwhile) {
+  for (const left of [true, false]) {
+    test(`an edit never replaces a newer text without a word: ${name}, ${left ? 'while it was waiting' : 'while it was open'}`, async () => {
+      const setup = await withBoth();
+      const { dms, mine, server } = setup;
+      server.add(15, 9, 'Linus');
+      setup.c.begin('edit', mine.id);
+      setup.c.type('hello');
+      if (left) dms.conversation(15);
+      const now = act(setup);
+      if (!left) server.push(now);
+      const c = left ? dms.conversation(12) : setup.c;
+      await rest();
+      const { text, was, changed, away } = c.state.change ?? {};
+      assert.deepEqual({ text, was, changed, away }, want);
+      assert.equal(server.of(`PATCH /v1/dms/12/messages/${mine.id}`), 0);
+      // Once it was shown, a save replaces it; what is removed stays removed.
+      await c.confirm();
+      await rest();
+      assert.equal(bodies(c)[0], now.removed === true ? '(removed)' : 'hello');
+    });
+  }
+}
+
+test('an edit with nothing typed follows the message', async () => {
+  const { c, mine, server } = await withBoth();
+  c.begin('edit', mine.id);
+  server.push(server.change(mine, { body: 'from the laptop' }));
+  await rest();
+  assert.deepEqual([c.state.change?.text, c.state.change?.was, c.state.change?.changed], ['from the laptop', 'from the laptop', false]);
+});
+
+test('a save whose answer was lost is seen to have got through, and is no newer text to the one who wrote it', async () => {
+  for (const more of [false, true]) {
+    const { c, mine, server } = await withBoth();
+    server.instead.set(`PATCH /v1/dms/12/messages/${mine.id}`, () => ({ status: 500, body: undefined }));
+    c.begin('edit', mine.id);
+    c.type('hello');
+    await c.confirm();
+    assert.equal(c.state.change?.problem, 'Not changed. No answer from the server.');
+    if (more) c.type('hello there');
+    server.push(server.change(mine, { body: 'hello' }));
+    await rest();
+    assert.deepEqual([c.state.change?.text, c.state.change?.changed], more ? ['hello there', false] : [undefined, undefined]);
+  }
 });
 
 test('with direct messages off an edit ends, and one\'s own message can still be removed', async () => {
@@ -954,11 +1014,82 @@ test('an edit that was being saved when its conversation was left is done, or st
   }
 });
 
+test('an edit known to be saved does not come back, whatever became of its message', async () => {
+  const later: [string, (s: Awaited<ReturnType<typeof withBoth>>) => void][] = [
+    ['changed on another device', ({ server, mine }) => { server.change(mine, { body: 'from the laptop' }); }],
+    ['no longer on the first page', ({ server }) => { for (const n of [1, 2, 3, 4]) server.write(12, grace, `more ${n}`); }],
+  ];
+  for (const [name, act] of later) {
+    for (const reopened of [false, true]) {
+      const setup = await withBoth();
+      const { c, dms, mine, server } = setup;
+      server.add(15, 9, 'Linus');
+      c.begin('edit', mine.id);
+      c.type('hello');
+      const answer = held(server, `PATCH /v1/dms/12/messages/${mine.id}`);
+      void c.confirm();
+      dms.conversation(15);
+      const saved = server.change(mine, { body: 'hello' });
+      act(setup);
+      // The answer can come before the conversation is opened again, or after.
+      let back = reopened ? dms.conversation(12) : null;
+      await rest();
+      if (reopened) assert.equal(back?.state.change?.text, 'hello', name);
+      answer({ status: 200, body: { message: saved } });
+      await rest();
+      back ??= dms.conversation(12);
+      await rest();
+      assert.deepEqual([back.state.status, back.state.change], ['ready', null], `${name}, ${String(reopened)}`);
+    }
+  }
+});
+
+test('an edit whose message is not loaded keeps its text, and goes on once the message is', async () => {
+  const { c, dms, mine, server } = await withBoth();
+  server.add(15, 9, 'Linus');
+  c.begin('edit', mine.id);
+  c.type('hello');
+  dms.conversation(15);
+  for (const n of [1, 2, 3, 4]) server.write(12, grace, `more ${n}`);
+  const back = dms.conversation(12);
+  await rest();
+  assert.deepEqual([back.state.change?.text, back.state.change?.away], ['hello', 'unloaded']);
+  await back.confirm();
+  assert.equal(server.of(`PATCH /v1/dms/12/messages/${mine.id}`), 0);
+  await back.loadOlder();
+  assert.deepEqual([back.state.change?.text, back.state.change?.away], ['hello', null]);
+  await back.confirm();
+  await rest();
+  assert.deepEqual([bodies(back)[0], back.state.change], ['hello', null]);
+});
+
+test('an edit waits also when its conversation is left while it is read again, or could not be', async () => {
+  for (const status of ['loading', 'failed'] as const) {
+    const { c, dms, mine, server } = await withBoth();
+    server.add(15, 9, 'Linus');
+    c.begin('edit', mine.id);
+    c.type('hello');
+    const answer = held(server, 'GET /v1/dms/12');
+    c.reload();
+    if (status === 'failed') answer({ status: 500, body: undefined });
+    await rest();
+    assert.equal(c.state.status, status);
+    dms.conversation(15);
+    // Opened, and left again before it was read: it still waits.
+    dms.conversation(12);
+    dms.conversation(15);
+    server.instead.clear();
+    const back = dms.conversation(12);
+    await rest();
+    assert.deepEqual([back.state.status, back.state.change?.text], ['ready', 'hello'], status);
+  }
+});
+
 const notKept: [string, (s: Awaited<ReturnType<typeof withBoth>>) => Promise<void> | void][] = [
   ['nothing typed', () => undefined],
   ['it was cancelled', ({ c }) => { c.type('x'); c.stop(); }],
   ['it was a removal', ({ c, mine }) => { c.stop(); c.begin('remove', mine.id); }],
-  ['the message was removed meanwhile', ({ c, mine, server, dms }) => { c.type('x'); dms.conversation(15); server.remove(mine); }],
+  ['nothing typed, and the message was removed meanwhile', ({ mine, server, dms }) => { dms.conversation(15); server.remove(mine); }],
   ['signed out meanwhile', async ({ c, dms }) => { c.type('x'); dms.conversation(15); dms.end(); dms.start(me); await rest(); }],
 ];
 for (const [name, act] of notKept) {

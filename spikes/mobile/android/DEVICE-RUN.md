@@ -617,7 +617,8 @@ Android version, and for each row **pass**, **fail** or **not run**.
 | N11 | Tap two notifications of different conversations as fast as you can. | The second one's conversation. |
 | N12 | Turn on airplane mode and tap a notification. | A line that the server could not be reached. |
 | N13 | Hide a conversation in Messages that still has a notification showing, then tap it. | A line that you have hidden it. |
-| N14 | After all rows, the operator reads `adb logcat -d -b all`. | No message text, name, conversation id or principal id from Conch. |
+| N14 | Repeat N9, and before you go back, change the same message in a browser. | The edit is open with your text. A line says that the message changed, with the newer text under it. Save replaces it. |
+| N15 | After all rows, the operator reads `adb logcat -d -b all`. | No message text, name, conversation id or principal id from Conch. |
 
 The app has no switch for previews. A missed call with the caller's name can
 therefore only be seen after the operator sets `preview` for the phone's own

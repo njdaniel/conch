@@ -45,6 +45,8 @@ class Notifier(private val context: Context, private val store: PushStore) {
     )
   }
 
+  private fun showing(): Set<String> = manager.activeNotifications.mapNotNull { it.tag }.toSet()
+
   fun allowed(): Boolean = manager.areNotificationsEnabled()
 
   private fun publicVersion(channel: String, public: Public): Notification =
@@ -76,7 +78,7 @@ class Notifier(private val context: Context, private val store: PushStore) {
         is Where.Channel -> "channel" to w.id
         is Where.Direct -> "direct" to w.conversationId
       }
-    val token = store.addTap(StoredTap(profile.key, profile.origin, profile.principalId, kind, id, r.tap.messageId, nowMs, r.key, r.tap.person), nowMs)
+    val token = store.addTap(StoredTap(profile.key, profile.origin, profile.principalId, kind, id, r.tap.messageId, nowMs, r.key, r.tap.person), showing(), nowMs)
     val call = r.publicVersion == Public.MISSED_CALL
     val n =
       Notification.Builder(context, MESSAGES)
@@ -137,7 +139,8 @@ class Notifier(private val context: Context, private val store: PushStore) {
   }
 
   // withdrawBlocked withdraws the direct messages and missed calls of people
-  // the person has blocked now, and forgets where they pointed (#3338).
+  // the person has blocked now, and forgets where they pointed (#3338). One
+  // posted by a build from before #3338 has no person kept and stays.
   fun withdrawBlocked(blocked: Set<Long>) {
     val tags = blockedTags(store.shown(), blocked).toSet()
     if (tags.isEmpty()) return

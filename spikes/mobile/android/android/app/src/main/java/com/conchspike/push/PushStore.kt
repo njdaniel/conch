@@ -16,6 +16,8 @@ import com.conchspike.push.core.Tombstone
 import com.conchspike.push.core.arr
 import com.conchspike.push.core.associatedData
 import com.conchspike.push.core.bool
+import com.conchspike.push.core.isFresh
+import com.conchspike.push.core.keptTaps
 import com.conchspike.push.core.long
 import com.conchspike.push.core.mayKeep
 import com.conchspike.push.core.obj
@@ -210,23 +212,26 @@ class PushStore(context: Context) {
   }
 
   // addTap keeps a tap target under a new random token and answers the token.
+  // showing is the tags of the notifications on the screen (core keptTaps).
   @Synchronized
-  fun addTap(t: StoredTap, nowMs: Long): String {
+  fun addTap(t: StoredTap, showing: Set<String>, nowMs: Long): String {
     val token = randomToken()
     // A notification that replaces one takes its place here too.
-    val kept = taps().filter { nowMs - it.second.atMs in 0 until TAP_MS && (t.tag == null || it.second.tag != t.tag) }.takeLast(MAX_TAPS - 1) + (token to t)
-    writeTaps(kept)
+    val others = taps().filter { t.tag == null || it.second.tag != t.tag }
+    writeTaps(keptTaps(others, showing, nowMs, { it.second.tag }, { it.second.atMs }) + (token to t))
     return token
   }
 
   // takeTap answers the tap target of a token once, and forgets it. An
-  // unknown, expired or reused token answers null.
+  // unknown, expired or reused token answers null. The others are left alone:
+  // addTap is what clears the old ones.
   @Synchronized
   fun takeTap(token: String, nowMs: Long): StoredTap? {
     val all = taps()
     val hit = all.firstOrNull { it.first == token }?.second
-    writeTaps(all.filter { it.first != token && nowMs - it.second.atMs in 0 until TAP_MS })
-    return if (hit != null && nowMs - hit.atMs in 0 until TAP_MS) hit else null
+    if (hit == null) return null
+    writeTaps(all.filter { it.first != token })
+    return hit.takeIf { isFresh(it.atMs, nowMs) }
   }
 
   // shown answers the notifications that are from one person.
@@ -330,8 +335,6 @@ class PushStore(context: Context) {
     private const val ALIAS = "conch.push.bearer"
     private const val TRANSFORM = "AES/GCM/NoPadding"
     private const val IV_BYTES = 12
-    private const val MAX_TAPS = 64
-    private const val TAP_MS = 7L * 24 * 60 * 60 * 1000
 
     private val random = SecureRandom()
 

@@ -197,14 +197,51 @@ export const isPicture = (file: DMFileV1): boolean => file.media_type.startsWith
 export interface Change {
   readonly kind: 'edit' | 'remove';
   readonly message: number;
-  // The message as it was when the edit began, and as it is typed now.
+  // The message as the person was last shown it, and as it is typed now.
   readonly was: string;
   readonly text: string;
+  // The text last given to the server to save. No answer does not mean that it
+  // was not saved.
+  readonly sent: string | null;
+  // was is newer than what the edit began with: changed on another device.
+  readonly changed: boolean;
+  // Why the edit cannot be saved now. What was typed can still be copied.
+  readonly away: 'removed' | 'unloaded' | null;
   readonly busy: boolean;
   readonly problem: string | null;
 }
 
-export const canSave = (c: Change): boolean => !c.busy && c.text.trim() !== '' && c.text !== c.was;
+export const canSave = (c: Change): boolean => !c.busy && c.away === null && c.text.trim() !== '' && c.text !== c.was;
+
+const hasTyped = (c: Change): boolean => c.kind === 'edit' && c.text !== c.was;
+
+// leftOf is what waits of a change whose conversation is left. One on its way
+// to the server waits too: if it does not get there, nothing typed is lost.
+export const leftOf = (c: Change | null): Change | null => (c !== null && hasTyped(c) ? { ...c, busy: false } : null);
+
+// against compares an open change with the message as the app holds it now;
+// undefined is one that is not loaded. An edit never goes over a newer text
+// without a word. Adapted from the browser (#3873, #3882).
+export function against(c: Change, now: DMMessageV1 | undefined): Change | null {
+  if (c.kind === 'remove') return now?.removed === true ? null : c;
+  // The answer to the save comes first.
+  if (c.busy) return c;
+  if (now === undefined || now.removed === true) {
+    if (!hasTyped(c)) return null;
+    const away = now === undefined ? 'unloaded' : 'removed';
+    return c.away === away ? c : { ...c, away };
+  }
+  const { body } = now;
+  if (body === c.was) return c.away === null ? c : { ...c, away: null };
+  // Saved after all: nothing is left to do.
+  if (c.sent === body && c.text === body) return null;
+  // Nothing typed yet, so there is nothing to keep apart.
+  if (!hasTyped(c)) return { ...c, was: body, text: body, changed: false };
+  return { ...c, was: body, changed: body !== c.sent && body !== c.text, away: null };
+}
+
+// isSaved: the save that got through is all there is to this edit.
+export const isSaved = (c: Change | null | undefined, saved: Change): boolean => c?.kind === 'edit' && c.message === saved.message && c.text === saved.text && c.sent === saved.text;
 
 // ---- the inbox
 
@@ -319,6 +356,10 @@ export const dmWords = {
   too_large: 'This picture is larger than 32 MB, the most this app can send.',
   unreadable: 'Conch could not read this picture. Choose another one.',
   no_picker: 'This phone has no app to choose a picture with.',
+  // An open edit (the browser's words, #3873 and #3882).
+  changed: 'This message changed while you were editing. Save to replace it.',
+  editRemoved: 'The message you were editing was removed. You can still copy your edit.',
+  editUnloaded: 'The message you were editing is not in the loaded history. Scroll up to find it, or copy your edit.',
   lost: 'Not connected. Newer messages may be missing until Conch reconnects.',
 } as const;
 

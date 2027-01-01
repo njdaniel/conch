@@ -554,6 +554,21 @@ fun main() {
     eq(listOf("a|d|6", "a|call|x"), blockedTags(shown, setOf(3L, 8L)))
     eq(emptyList<String>(), blockedTags(shown, emptySet()))
   }
+  case("a notification still on the screen can be withdrawn, however old it is and however many came after it (#3338)") {
+    val day = 24L * 60 * 60 * 1000
+    val now = 30 * day
+    fun kept(list: List<Pair<String, Long>>, showing: Set<String>) = keptTaps(list, showing, now, { it.first }, { it.second }).map { it.first }
+    // The oldest two are still up; the many after them were dismissed.
+    val many = listOf("old" to now - 20 * day, "first" to now - day) + (1..100).map { "n$it" to now - 1000 + it }
+    val left = kept(many, setOf("old", "first"))
+    eq(listOf("old", "first") + (37..100).map { "n$it" }, left)
+    // Once dismissed, they go by age and by number.
+    eq((37..100).map { "n$it" }, kept(many, emptySet()))
+    eq(listOf("b"), kept(listOf("a" to now - 7 * day, "b" to now - 7 * day + 1, "c" to now + 1), emptySet()))
+    eq(emptyList<String>(), kept(emptyList(), setOf("old")))
+    // So a block finds it.
+    eq(listOf("old"), blockedTags(left.map { Shown(it, if (it == "old") 3 else 4) }, setOf(3L)))
+  }
   case("a wake asks for the pending feed and nothing else, a route that renews no sign-in (#3338, #2876)") {
     val asked = mutableListOf<String>()
     val answers = ArrayDeque(listOf(page(listOf(directSummary(6)), "c1", true, listOf(missedCall(1))), page(emptyList(), "c2", false, listOf(missedCall(2)))))

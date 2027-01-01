@@ -40,5 +40,8 @@ export const dmStyles = StyleSheet.create({
   thumb: { width: 56, height: 56, borderRadius: 6, backgroundColor: colours.raised },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 8 },
   add: { paddingHorizontal: 0 },
+  // A text beside an edit: the message's newer one, or the edit itself when it
+  // cannot be saved.
+  newer: { flexGrow: 0, maxHeight: 120, marginBottom: 4 },
   composerInput: { flex: 1, marginTop: 8, maxHeight: 160, paddingVertical: 10 },
 });

@@ -70,6 +70,22 @@ fun readSeen(a: JArr?): List<SeenCall> =
 // posted, and whose it is.
 data class Shown(val tag: String, val person: Long)
 
+// Where the tap of a notification leads is kept for seven days, for the newest
+// 64. What is still on the screen stays as well, however old it is and however
+// many came after it, or a block could not find it to withdraw (Android shows an
+// app's newest 50 or so, so this has an end). A tap still opens nothing after
+// seven days (PushStore.takeTap).
+const val MAX_TAPS = 64
+const val TAP_MS = 7L * 24 * 60 * 60 * 1000
+
+fun isFresh(atMs: Long, nowMs: Long): Boolean = nowMs - atMs in 0 until TAP_MS
+
+// keptTaps: list is oldest first, showing the tags on the screen now.
+fun <T> keptTaps(list: List<T>, showing: Set<String>, nowMs: Long, tag: (T) -> String?, atMs: (T) -> Long): List<T> {
+  val (up, gone) = list.withIndex().partition { tag(it.value) in showing }
+  return (up + gone.filter { isFresh(atMs(it.value), nowMs) }.takeLast(MAX_TAPS)).sortedBy { it.index }.map { it.value }
+}
+
 // blockedTags: of those, the ones to withdraw because the person is blocked
 // now. One already seen cannot be recalled (§4.5).
 fun blockedTags(shown: List<Shown>, blocked: Set<Long>): List<String> = shown.filter { it.person in blocked }.map { it.tag }
