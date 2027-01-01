@@ -771,6 +771,14 @@ function endOfLog(log: HTMLElement): number {
   return Math.max(0, log.scrollHeight - log.clientHeight);
 }
 
+// Whether turning the wheel up over target moves the log, and not a box inside
+// it (a reply box) that scrolls by itself.
+function scrollsLog(log: HTMLElement, target: EventTarget): boolean {
+  let el = target instanceof Element ? target : null;
+  while (el !== null && el !== log && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+  return el === log && log.scrollTop > 0;
+}
+
 // The message at the top of the log's view, its offset below the log's top,
 // and how far the log is scrolled. Only the log's own rows count: an expanded
 // thread repeats ids inside its root's row. Rows are in document order, so a
@@ -990,6 +998,10 @@ export function Conversation({
   const log = useRef<HTMLDivElement>(null);
   // The last measured end while following, or null when reading back.
   const followedEnd = useRef<number | null>(0);
+  // Where the wheel, turned up, takes the log, until it is there. Firefox
+  // tells of the wheel a frame or two before the log moves, and a write to the
+  // scroll in between throws the reader's own away (issue #3863).
+  const wheelTo = useRef<number | null>(null);
   // Where the reader was before older messages were drawn above them, and the
   // oldest id then: the anchor is spent when the oldest changes, not on the
   // renders in between (the request starting).
@@ -1031,7 +1043,8 @@ export function Conversation({
     // The browser can clamp to the end of a taller log before a second
     // resize makes it shorter again. Use the near-end distance at the old
     // or new size, even if the scroll event has yet to fire.
-    if (Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom) return true;
+    const top = Math.min(el.scrollTop, wheelTo.current ?? el.scrollTop);
+    if (Math.min(previous, endOfLog(el)) - top <= nearBottom) return true;
     view.current = topOfView(el);
     setFollowing(el, false);
     reportBottom.current(false);
@@ -2081,9 +2094,16 @@ export function Conversation({
         role="log"
         aria-label="Messages"
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
+        onWheel={(event) => {
+          const el = event.currentTarget;
+          const up = event.deltaY < 0 && !event.ctrlKey && !event.shiftKey && scrollsLog(el, event.target);
+          wheelTo.current = up ? Math.max(0, (wheelTo.current ?? el.scrollTop) + event.deltaY) : null;
+        }}
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
+          // There, or moved down by something else since.
+          if (wheelTo.current !== null && (el.scrollTop <= wheelTo.current + 1 || el.scrollTop > (view.current?.scrollTop ?? Infinity))) wheelTo.current = null;
           const size = sized.current;
           if (followedEnd.current !== null && size !== null
             && (el.offsetWidth !== size.width || el.clientHeight !== size.height || sizedRows.current !== (list.current?.offsetHeight ?? 0))) {

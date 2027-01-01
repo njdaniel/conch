@@ -2773,6 +2773,38 @@ describe('scrolling', () => {
     expect(latest() === null).toBe(to === 1260);
   });
 
+  // Firefox tells of the wheel a frame or two before the log moves, and never
+  // says when that scroll has ended. A row that grows in between must not take
+  // the scroll away (issue #3863). A nudge that stays near the end, or a wheel
+  // that does not move the log, keeps the reader at the end.
+  it.each([
+    { what: 'the wheel turned up', turns: [-120], to: 700 },
+    { what: 'small turns that add up', turns: [-10, -10, -10], to: 700 },
+    { what: 'the first step of a smooth scroll', turns: [-120], tops: [695], to: 695 },
+    { what: 'a nudge not yet drawn', turns: [-3], to: 1260 },
+    { what: 'a nudge', turns: [-3], tops: [697], to: 1260 },
+    { what: 'the wheel turned up, and back at the end by other means', turns: [-120], tops: [650, 700], to: 1260 },
+    { what: 'the wheel turned up and down again', turns: [-120, 120], to: 1260 },
+    { what: 'the wheel turned down', turns: [120], to: 1260 },
+    { what: 'a zoom', turns: [-120], keys: { ctrlKey: true }, to: 1260 },
+    { what: 'the wheel over a box that scrolls by itself', turns: [-120], inside: true, to: 1260 },
+  ])('after $what, a row that grows leaves the log at $to', async ({ turns, tops, keys, inside, to }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    const box = document.createElement('textarea');
+    box.style.overflowY = 'auto';
+    Object.defineProperty(box, 'scrollHeight', { value: 90 });
+    rows.append(box);
+    for (const deltaY of turns) fireEvent.wheel(inside === true ? box : rows, { deltaY, ...keys });
+    for (const top of tops ?? []) {
+      geo.top = top;
+      fireEvent.scroll(log);
+    }
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(to);
+    expect(latest() === null).toBe(to === 1260);
+  });
+
   // Nobody is moved while they write in the log. A box out of view, or one
   // without the focus, holds nothing.
   it.each([
