@@ -4020,9 +4020,20 @@ export type ShareClaimResult =
 // claim (voice-multi-share.md §3.1, §5.1, issue #1509). It is always a
 // concrete resolution: Auto (issue #1659) is a local choice, and the type says
 // so.
-export async function claimVoiceShare(channel: string, quality?: SettledQuality): Promise<ShareClaimResult> {
+//
+// With startedAt the request names the claim it continues (issue #3876):
+// conchd answers with that one, or with its adoption into a renewed room, and
+// otherwise 409 voice_share_stale with nothing started. A conchd from before
+// the name doesn't take the body (400) and starts nothing either.
+export async function claimVoiceShare(channel: string, quality?: SettledQuality, startedAt?: string): Promise<ShareClaimResult> {
   const v3 = quality?.resolution === '480p' || quality?.resolution === '1440p';
-  const request: VoiceShareRequestV2 | undefined = quality === undefined ? undefined : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } };
+  const request: VoiceShareRequestV2 | undefined =
+    quality === undefined && startedAt === undefined
+      ? undefined
+      : {
+          ...(quality === undefined ? {} : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } }),
+          ...(startedAt === undefined ? {} : { started_at: startedAt }),
+        };
   const query = v3 ? queryOf({ schema: voicePresenceV3Schema }) : undefined;
   const reply = await authedPost(call('claimShare', { channel }, query), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };

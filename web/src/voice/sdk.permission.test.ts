@@ -17,7 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
 import type { PrivateCallSessionV1 } from '../schema/generated';
-import type { CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../api';
+import type { CameraClaimResult, ShareClaimResult, TransmitAnswer, VoiceSessionResult } from '../api';
 import { reconnectLimit, VoiceClient, type ModeStore, type VoiceState } from './connection';
 import { defaultHang, type GateMode } from './gate';
 import { FakeClock, settle } from './fakes';
@@ -98,6 +98,7 @@ vi.mock('livekit-client', async (importOriginal) => {
     stop = () => { this.readyState = 'ended'; };
     getSettings = () => ({ deviceId: 'default' });
     getConstraints = () => ({});
+    applyConstraints = () => Promise.resolve();
   }
   class FakeTrack {
     source = 'unknown';
@@ -167,6 +168,12 @@ vi.mock('livekit-client', async (importOriginal) => {
         pub.track = undefined;
         return Promise.resolve(undefined);
       },
+      // The browser's picker: the screen with its sound.
+      createScreenTracks: () => Promise.resolve([['video', 'screen_share'], ['audio', 'screen_share_audio']].map(([kind = '', source = '']) => {
+        const track = new FakeTrack(new FakeMedia(kind));
+        track.source = source;
+        return track;
+      })),
     };
     constructor() { sfu.room = this; }
     on(event: string, fn: (...args: unknown[]) => void) {
@@ -176,7 +183,7 @@ vi.mock('livekit-client', async (importOriginal) => {
     emit(event: string, ...args: unknown[]) { for (const fn of this.handlers.get(event) ?? []) fn(...args); }
     allows(source: string) {
       const p = this.localParticipant.permissions;
-      return p !== undefined && p.canPublish && p.canPublishSources.includes(source === 'camera' ? 1 : 2);
+      return p !== undefined && p.canPublish && p.canPublishSources.includes({ camera: 1, screen_share: 3, screen_share_audio: 4 }[source] ?? 2);
     }
     published(track: FakeTrack, muted = track.isMuted): FakePub {
       const pub = new FakePub(track.source, `TR_${String(++this.sids)}`, track, { muted });
@@ -259,18 +266,21 @@ async function permit(sources: readonly number[], closed: 'after' | 'before' = '
 }
 
 // reconnect is a full reconnect: during runs once the SDK is back in the room
-// and before it publishes again, and failing leaves the microphone out.
+// and before it publishes again, and failing leaves the microphone out. The SDK
+// takes every track down before it publishes the first one again, and fails on
+// one that somebody else took down meanwhile.
 async function reconnect(during?: () => void, failing = false): Promise<void> {
   const r = room();
   r.state = 'reconnecting';
   r.emit('reconnecting');
   during?.();
-  for (const p of [...r.localParticipant.trackPublications.values()]) {
+  const tracks = [...r.localParticipant.trackPublications.values()].filter((p) => p.track !== undefined).map((p) => {
     const { track } = p;
-    if (track === undefined) continue;
+    if (track === undefined) throw new Error('the SDK cannot publish a track again that is gone');
     void r.localParticipant.unpublishTrack(track, false);
-    if (!(failing && p.source === 'microphone') && r.allows(p.source)) r.published(track);
-  }
+    return track;
+  });
+  for (const track of tracks) if (!(failing && track.source === 'microphone') && r.allows(track.source)) r.published(track);
   await settle();
   vi.advanceTimersByTime(5);
   r.state = 'connected';
@@ -322,6 +332,7 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 
 const claimedAt = '2026-12-29T10:00:00.000Z';
 const claimed: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: claimedAt } };
+const claimedShare: ShareClaimResult = { ok: true, value: { principal_id: 7, started_at: claimedAt, audio: true } };
 
 function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode?: GateMode; readonly canPublish?: boolean; readonly answers?: TransmitAnswer[] } = {}) {
   const clock = new FakeClock();
@@ -331,6 +342,10 @@ function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode
   // The claim each camera request named, and conchd's answers to the next ones.
   const claims: (string | undefined)[] = [];
   const cameraAnswers: Promise<CameraClaimResult>[] = [];
+  // The same for a share, and the claims released.
+  const shareClaims: (string | undefined)[] = [];
+  const shareAnswers: Promise<ShareClaimResult>[] = [];
+  const released: string[] = [];
   const client = new VoiceClient({
     clock,
     mode: modes,
@@ -347,8 +362,19 @@ function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode
       return Promise.resolve(answers.shift() ?? 'ok');
     },
     newRoom: newLiveKitRoom,
-    claimShare: () => Promise.resolve({ ok: false, failure: 'network' }),
-    stopShare: () => Promise.resolve(),
+    claimShare: async (_channel, _quality, startedAt) => {
+      shareClaims.push(startedAt);
+      const answer = await (shareAnswers.shift() ?? claimedShare);
+      if (answer.ok) {
+        sfu.sources = [microphone, screen, screenAudio];
+        room().say();
+      }
+      return answer;
+    },
+    stopShare: (_channel, startedAt) => {
+      released.push(startedAt);
+      return Promise.resolve();
+    },
     claimCamera: async (_channel, startedAt) => {
       claims.push(startedAt);
       const answer = await (cameraAnswers.shift() ?? claimed);
@@ -377,7 +403,7 @@ function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode
     clock.advance(ms);
     await settle();
   };
-  return { client, clock, sessions, reports, claims, cameraAnswers, seen, press, release, speak };
+  return { client, clock, sessions, reports, claims, cameraAnswers, shareClaims, shareAnswers, released, seen, press, release, speak };
 }
 
 async function join(t: ReturnType<typeof make>, watchOnly = false): Promise<void> {
@@ -989,6 +1015,201 @@ describe('a camera across a full reconnect', () => {
     expect(picture()).toEqual(['seen']);
     expect(pubs('camera')[0]?.track).toBe(track);
     expect(t.claims).toEqual([undefined, claimedAt]);
+  });
+});
+
+// Issue #3876: and so it does a share, its picture and its sound.
+describe('a share across a full reconnect', () => {
+  // sent is what LiveKit gets of each of the share's tracks.
+  const sent = () =>
+    ['screen_share', 'screen_share_audio'].flatMap((source) =>
+      pubs(source).map((p) => (p.track?.mediaStreamTrack.readyState !== 'live' ? 'dead' : p.track.mediaStreamTrack.enabled ? 'sent' : 'blank')),
+    );
+  const both = [microphone, screen, screenAudio];
+  const captures = () => sfu.medias.filter((m) => m.kind === 'video').length;
+  const capturing = () => sfu.medias.filter((m) => m.kind === 'video' && m.readyState === 'live').length;
+  const refusal = (status: number, code?: string): ShareClaimResult => ({ ok: false, failure: 'invalid', status, ...(code === undefined ? {} : { code }) });
+  async function on() {
+    const t = make();
+    await join(t);
+    t.client.startShare();
+    for (let i = 0; i < 4; i++) await settle();
+    expect(sent()).toEqual(['sent', 'sent']);
+    expect(t.client.snapshot().share).toEqual({ kind: 'sharing', audio: true });
+    await t.press();
+    return t;
+  }
+  // conchd is its next answer, given when the test says.
+  const conchd = (t: ReturnType<typeof make>, answer: ShareClaimResult) => {
+    const wait = deferred();
+    t.shareAnswers.push(wait.promise.then(() => answer));
+    return async () => {
+      wait.resolve();
+      for (let i = 0; i < 4; i++) await settle();
+      vi.advanceTimersByTime(5);
+      await settle();
+    };
+  };
+
+  it.each([
+    ['LiveKit still allows it', both, ['blank', 'blank']],
+    ['LiveKit no longer allows it', [microphone], []],
+  ])('goes on with the same capture once conchd has answered, where %s', async (_what, sources, meanwhile) => {
+    const t = await on();
+    const answer = conchd(t, claimedShare);
+    const before = pubs('screen_share')[0]?.track;
+    t.seen.length = 0;
+    await reconnect(() => {
+      sfu.sources = sources;
+      room().say();
+    });
+    // The microphone is back already: the share holds nothing up.
+    expect(t.client.snapshot()).toMatchObject({ ...ready, share: { kind: 'resuming', reconnecting: true } });
+    expect(sent()).toEqual(meanwhile);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+    await answer();
+    expect(sent()).toEqual(['sent', 'sent']);
+    expect(pubs('screen_share')[0]?.track).toBe(before);
+    expect(t.client.snapshot().share).toEqual({ kind: 'sharing', audio: true });
+    expect(new Set(t.seen.map((s) => s.share.kind))).toEqual(new Set(['sharing', 'resuming', 'publishing']));
+    // Claimed before the picker and after it, and then by name.
+    expect(t.shareClaims).toEqual([undefined, undefined, claimedAt]);
+    expect(captures()).toBe(1);
+    // And again.
+    await reconnect();
+    expect(sent()).toEqual(['sent', 'sent']);
+    expect(t.shareClaims).toEqual([undefined, undefined, claimedAt, claimedAt]);
+    expect(t.released).toEqual([]);
+  });
+
+  it.each([
+    ['its claim has ended', refusal(409, 'voice_share_stale'), 'server', []],
+    ['conchd is an older one', refusal(400, 'invalid_request'), 'server', [claimedAt]],
+    ['the person may no longer share', refusal(403, 'voice_not_allowed'), 'server', [claimedAt]],
+    ['the page has no session there', refusal(409, 'voice_no_session'), 'server', [claimedAt]],
+    ['conchd cannot reach LiveKit', refusal(503, 'voice_unavailable'), 'unavailable', [claimedAt]],
+  ] as const)('ends, lets the screen go and asks for no new share where %s', async (_what, refused, ended, released) => {
+    const t = await on();
+    const answer = conchd(t, refused);
+    await reconnect();
+    expect(sent()).toEqual(['blank', 'blank']);
+    await answer();
+    expect(sent()).toEqual([]);
+    expect(capturing()).toBe(0);
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended });
+    expect(t.shareClaims).toEqual([undefined, undefined, claimedAt]);
+    expect(t.released).toEqual(released);
+  });
+
+  it.each(['before the reconnect', 'before LiveKit is back', 'while conchd is asked'] as const)('stopped %s, it stays off', async (when) => {
+    const t = await on();
+    const answer = conchd(t, claimedShare);
+    const off = () => { t.client.stopShare(); };
+    if (when === 'before the reconnect') off();
+    await reconnect(when === 'before LiveKit is back' ? off : undefined);
+    if (when === 'while conchd is asked') {
+      expect(sent()).toEqual(['blank', 'blank']);
+      off();
+    }
+    await answer();
+    expect(sent()).toEqual([]);
+    expect(capturing()).toBe(0);
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'self' });
+    expect(t.released).toEqual([claimedAt]);
+    expect(captures()).toBe(1);
+  });
+
+  // startReconnect is the SDK taking the share down, before it publishes it.
+  const startReconnect = () => {
+    const r = room();
+    const tracks = ['screen_share_audio', 'screen_share'].flatMap((source) => pubs(source).flatMap((p) => p.track ?? []));
+    r.state = 'reconnecting';
+    r.emit('reconnecting');
+    for (const track of tracks) void r.localParticipant.unpublishTrack(track, false);
+    return tracks;
+  };
+
+  it('stopped just before the SDK publishes it again, it is taken down', async () => {
+    const t = await on();
+    const tracks = startReconnect();
+    t.client.stopShare();
+    await settle();
+    for (const track of tracks) room().published(track);
+    await settle();
+    expect(sent()).toEqual([]);
+    expect(capturing()).toBe(0);
+  });
+
+  it('published once more after it was stopped, it is taken down', async () => {
+    const t = await on();
+    await reconnect();
+    const tracks = [...pubs('screen_share'), ...pubs('screen_share_audio')].flatMap((p) => p.track ?? []);
+    t.client.stopShare();
+    await settle();
+    for (const track of tracks) room().published(track);
+    await settle();
+    expect(sent()).toEqual([]);
+  });
+
+  it('ends where the SDK does not get back, as a lost connection ends a share', async () => {
+    const t = await on();
+    const r = room();
+    for (const track of startReconnect()) r.published(track);
+    await settle();
+    t.clock.advance(reconnectLimit);
+    for (let i = 0; i < 4; i++) await settle();
+    t.clock.advance(1_000);
+    for (let i = 0; i < 8; i++) await settle();
+    expect(room()).not.toBe(r);
+    expect(sent()).toEqual([]);
+    expect(capturing()).toBe(0);
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'lost' });
+    expect(t.shareClaims).toEqual([undefined, undefined]);
+  });
+
+  it('goes to the next connection, still capturing, where the room was renewed meanwhile', async () => {
+    const t = await on();
+    const r = room();
+    for (const track of startReconnect()) r.published(track);
+    const track = pubs('screen_share')[0]?.track;
+    t.client.presence({
+      schema: 'conch.voice_presence.v2',
+      channel_id: 1,
+      configured: true,
+      available: true,
+      rooms: [],
+      share_ended: { reason: 'rotated', started_at: claimedAt, ended_at: '2026-12-29T10:01:00.000Z' },
+    }, null);
+    await settle();
+    expect(sent()).toEqual(['blank', 'blank']);
+    t.clock.advance(reconnectLimit);
+    for (let i = 0; i < 4; i++) await settle();
+    t.clock.advance(1_000);
+    for (let i = 0; i < 8; i++) await settle();
+    expect(room()).not.toBe(r);
+    expect(sent()).toEqual(['sent', 'sent']);
+    expect(pubs('screen_share')[0]?.track).toBe(track);
+    expect(t.client.snapshot().share).toEqual({ kind: 'sharing', audio: true, resumed: true });
+    expect(t.shareClaims).toEqual([undefined, undefined, claimedAt]);
+  });
+
+  // The browser's own Stop sharing ends the capture; the SDK takes it down too.
+  it('ended by the browser as the connection goes, it says so', async () => {
+    const t = await on();
+    const capture = pubs('screen_share')[0]?.track?.mediaStreamTrack as unknown as EventTarget & Media;
+    const r = room();
+    r.state = 'reconnecting';
+    r.emit('reconnecting');
+    capture.readyState = 'ended';
+    for (const p of [...pubs('screen_share'), ...pubs('screen_share_audio')]) if (p.track !== undefined) void r.localParticipant.unpublishTrack(p.track, false);
+    capture.dispatchEvent(new Event('ended'));
+    await settle();
+    vi.advanceTimersByTime(5);
+    await settle();
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'browser' });
+    expect(capturing()).toBe(0);
   });
 });
 

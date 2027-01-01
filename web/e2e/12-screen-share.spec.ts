@@ -17,7 +17,7 @@
 // What this cannot try: a real system's sound, macOS, Windows, Firefox,
 // Safari, iOS and Android. Those cells of the plan's section 2 are for a
 // person with the devices (#474).
-import type { Browser, BrowserContextOptions, Locator, Page, WebSocket } from '@playwright/test';
+import type { Browser, BrowserContextOptions, Locator, Page, WebSocket, WebSocketRoute } from '@playwright/test';
 import type { VoicePresenceV2 } from '../src/schema/voice';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { resumeLimit } from '../src/voice/share';
@@ -235,14 +235,16 @@ test.describe('screen share with LiveKit', () => {
   });
 
   // A person of this spec: enter (people.ts) with the instrument script, and
-  // optionally the late signal and the crowded room.
-  function person(browser: Browser, who: 'alice' | 'bob' | 'carol' | Member, options?: BrowserContextOptions, late?: LateSignal, crowd = 0): Promise<Someone> {
+  // optionally the late signal, the crowded room, and more to do before the
+  // page loads.
+  function person(browser: Browser, who: 'alice' | 'bob' | 'carol' | Member, options?: BrowserContextOptions, late?: LateSignal, crowd = 0, also?: (page: Page) => Promise<void>): Promise<Someone> {
     return enter(browser, vw, typeof who === 'string' ? vw[who] : who, {
       ...(options === undefined ? {} : { context: options }),
       before: async (page) => {
         await page.addInitScript(instrument);
         if (late !== undefined) await routeSignal(page, late);
         if (crowd > 0) await addToRoom(page, crowd);
+        await also?.(page);
       },
     });
   }
@@ -1071,6 +1073,120 @@ test.describe('screen share with LiveKit', () => {
       // counts only its own rows.
       await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
       await expect.poll(async () => (await shareRows()).at(-1)?.action, { timeout: 15_000 }).toBe('voice_share_stopped');
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // Issue #3876, as the camera's (44-camera): LiveKit tells the page to begin
+  // again, and conchd's answer is held back to see and hear what is sent before
+  // it. Chromium's fake screen is grey and beeps.
+  test('a full reconnect to LiveKit sends the same share again, only once conchd has continued the claim; stopped by an operator meanwhile, it stays off', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const before = (await shareRows()).length;
+    let signal: WebSocketRoute | undefined;
+    const startOver = () => { signal?.send(JSON.stringify({ leave: { action: 'RECONNECT' } })); };
+    const asked: (() => Promise<void>)[] = [];
+    const a = await person(browser, 'alice', undefined, undefined, 0, (page) => page.routeWebSocket(/\/rtc/, (ws) => {
+      ws.connectToServer();
+      signal = ws;
+    }));
+    const b = await person(browser, 'bob');
+    try {
+      await a.page.route(/\/voice\/share$/, (route) => {
+        if (route.request().method() === 'POST' && (route.request().postData() ?? '').includes('"started_at"')) asked.push(() => route.continue());
+        else void route.continue();
+      });
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      await share(a);
+      await watching(b);
+      // What bob gets: how bright the picture is, 0 to 255 (-1 for none), and how
+      // loud the sound was at its loudest since the last reading.
+      await b.page.evaluate(() => {
+        const w = window as unknown as { __loudest: number };
+        w.__loudest = 0;
+        const context = new AudioContext();
+        let heard: MediaStream | null = null;
+        let analyser: AnalyserNode | null = null;
+        window.setInterval(() => {
+          const stream = document.querySelector<HTMLAudioElement>('section[aria-label="Shared screen"] audio')?.srcObject;
+          if (stream instanceof MediaStream && stream !== heard && stream.getAudioTracks().length > 0) {
+            heard = stream;
+            analyser = context.createAnalyser();
+            context.createMediaStreamSource(stream).connect(analyser);
+          }
+          const samples = new Float32Array(2048);
+          analyser?.getFloatTimeDomainData(samples);
+          w.__loudest = Math.max(w.__loudest, ...samples);
+        }, 30);
+      });
+      const loudest = () => b.page.evaluate(() => {
+        const w = window as unknown as { __loudest: number };
+        const was = w.__loudest;
+        w.__loudest = 0;
+        return was;
+      });
+      const brightness = () => shareView(b.page).locator('video').evaluate((v) => {
+        const video = v as HTMLVideoElement;
+        if (video.videoWidth === 0) return -1;
+        const canvas = document.createElement('canvas');
+        canvas.width = 16;
+        canvas.height = 9;
+        const ctx = canvas.getContext('2d');
+        if (ctx === null) return -1;
+        ctx.drawImage(video, 0, 0, 16, 9);
+        const { data } = ctx.getImageData(0, 0, 16, 9);
+        return data.reduce((sum, n, i) => (i % 4 === 3 ? sum : sum + n), 0) / (data.length / 4 * 3);
+      });
+      const seenAndHeard = async (what: string) => {
+        await expect.poll(brightness, { message: `bob sees alice's screen ${what}`, timeout: 30_000 }).toBeGreaterThan(20);
+        await expect.poll(loudest, { message: `bob hears it ${what}`, timeout: 15_000 }).toBeGreaterThan(0.01);
+      };
+      await seenAndHeard('at first');
+      // Everything bob's page says of a share that ended or can be watched.
+      await b.page.evaluate(() => {
+        const w = window as unknown as { __said: string[] };
+        w.__said = [];
+        new MutationObserver(() => {
+          const text = document.body.textContent;
+          for (const words of ['stopped sharing', 'Watch stream', 'is sharing a screen']) if (text.includes(words) && !w.__said.includes(words)) w.__said.push(words);
+          if (document.querySelector('section[aria-label="Shared screen"]') === null && !w.__said.includes('no view')) w.__said.push('no view');
+        }).observe(document.body, { subtree: true, childList: true, characterData: true });
+      });
+      const said = () => b.page.evaluate(() => (window as unknown as { __said: string[] }).__said);
+      const voice = voiceRegion(a.page);
+
+      startOver();
+      await expect.poll(() => asked.length, { message: 'conchd is asked', timeout: 20_000 }).toBe(1);
+      await expect(voice).toContainText('Voice is reconnecting. Your share goes on once it is back.');
+      // LiveKit has the share again already, and bob gets nothing of it.
+      await expect.poll(() => vw.sources(vw.alice), { timeout: 15_000 }).toEqual(['MICROPHONE', 'SCREEN_SHARE', 'SCREEN_SHARE_AUDIO']);
+      await expect.poll(brightness, { message: 'bob gets a black picture', timeout: 15_000 }).toBe(0);
+      await loudest();
+      for (let i = 0; i < 10; i++) {
+        await b.page.waitForTimeout(200);
+        expect(await brightness()).toBeLessThan(5);
+      }
+      expect(await loudest(), 'bob hears nothing').toBeLessThan(0.001);
+      await asked.shift()?.();
+      await expect(voice).toContainText('You are sharing your screen with sound.');
+      await expect(voice).not.toContainText('voice room was renewed');
+      await seenAndHeard('again');
+      expect(await said()).toEqual([]);
+      expect(await capture(a.page)).toEqual({ picks: 1, state: 'live' });
+
+      startOver();
+      await expect.poll(() => asked.length, { message: 'conchd is asked again', timeout: 20_000 }).toBe(1);
+      expect(await vw.stopShareAsOperator(vw.alice)).toBe(204);
+      await asked.shift()?.();
+      await expect(voice).toContainText('An operator stopped your share.', { timeout: 15_000 });
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
+      expect(await capture(a.page)).toEqual({ picks: 1, state: 'ended' });
+      await expect.poll(() => vw.sources(vw.alice), { timeout: 10_000 }).toEqual(['MICROPHONE']);
+      const rows = (await shareRows()).slice(before).map((r) => `${r.action} ${/reason=(\w+)/.exec(r.detail)?.[1] ?? ''}`.trim());
+      expect(rows).toEqual(['voice_share_started', 'voice_share_stopped operator']);
+      for (const p of [a, b]) await expectClean(p);
     } finally {
       for (const p of [a, b]) await p.close();
     }

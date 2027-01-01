@@ -131,7 +131,8 @@ const (
 	// removing a published code breaks Go and TypeScript clients at compile
 	// time for no gain, and an older conchd still sends it.
 	ErrorCodeVoiceShareBusy = "voice_share_busy"
-	// ErrorCodeVoiceShareStale: a release named a share (VoiceShareClaimParam)
+	// ErrorCodeVoiceShareStale: a request named a share (a release by
+	// VoiceShareClaimParam, a claim by its body's started_at, issue #3876)
 	// that is no longer the caller's current one, and nothing was changed
 	// (HTTP 409, issue #487). The share it meant has ended already; whatever
 	// share the room has now, someone else's or a newer one of the caller's,
@@ -922,22 +923,41 @@ func (q VoiceShareQuality) Validate() error {
 //
 // What it leaves out is part of the contract: no principal (the authenticated
 // caller), no room or audience (the channel-wide room, the only room with a
-// share), no time (conchd's clock stamps the claim), no sound (the audio is
-// what the caller's grant allows, as before). It is decoded strictly
+// share), no time of its own (conchd's clock stamps the claim), no sound (the
+// audio is what the caller's grant allows, as before). It is decoded strictly
 // (DecodeVoiceShareRequestV1): what it says is recorded with the claim and
 // repeated to every viewer, so a field this type does not declare is refused
-// rather than dropped.
+// rather than dropped. A conchd from before StartedAt therefore answers a
+// request that has it 400, and starts nothing.
 type VoiceShareRequestV1 struct {
 	// Quality is the declared resolution and frame rate; nil declares
 	// nothing.
 	Quality *VoiceShareQuality `json:"quality,omitempty"`
+	// StartedAt names the caller's own claim that the request continues
+	// (issue #3876): its started_at, as the claim's answer gave it. conchd
+	// answers with that claim while it holds it, accepts the adoption of one
+	// that the room's rotation ended moments ago (a new claim with a new
+	// started_at), and otherwise answers 409 voice_share_stale and changes
+	// nothing. nil starts a share if the caller holds none: only the person's
+	// own act asks for that.
+	StartedAt *Timestamp `json:"started_at,omitempty"`
 }
 
 // Validate reports whether the request is well-formed: a present quality is
-// one of the picker's. A request with nothing declared is valid.
+// one of the picker's, and a present name is a time. A request with nothing
+// declared is valid.
 func (r VoiceShareRequestV1) Validate() error {
 	if r.Quality != nil {
-		return r.Quality.Validate()
+		if err := r.Quality.Validate(); err != nil {
+			return err
+		}
+	}
+	return validateVoiceShareClaimName(r.StartedAt)
+}
+
+func validateVoiceShareClaimName(startedAt *Timestamp) error {
+	if startedAt != nil && startedAt.IsZero() {
+		return errors.New("schema: voice share request started_at must not be zero")
 	}
 	return nil
 }

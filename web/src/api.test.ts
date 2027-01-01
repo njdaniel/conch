@@ -1087,6 +1087,25 @@ describe('invites', () => {
     expect(init?.body).toBe(JSON.stringify({ quality }));
   });
 
+  // Issue #3876: the name is in the body, which a conchd from before it
+  // refuses whole. One in the address would be passed over, and a share begun.
+  it('names the claim a share goes on with in the body, and nowhere else', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const quality = { resolution: '1440p', frame_rate: 30 };
+    const share = { principal_id: 2, started_at: at, audio: true, quality };
+    const request = vi
+      .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(json(share))
+      .mockResolvedValueOnce(json({ code: 'voice_share_stale', message: 'that share has already ended' }, 409));
+    vi.stubGlobal('fetch', request);
+    expect(await claimVoiceShare('red', { resolution: '1440p', frameRate: 30 }, at)).toEqual({ ok: true, value: share });
+    expect(await claimVoiceShare('red', undefined, at)).toEqual({ ok: false, failure: 'invalid', status: 409, code: 'voice_share_stale' });
+    expect(request.mock.calls.map(([path, init]) => [path, init?.body])).toEqual([
+      ['/v1/channels/red/voice/share?schema=conch.voice_presence.v3', JSON.stringify({ quality, started_at: at })],
+      ['/v1/channels/red/voice/share', JSON.stringify({ started_at: at })],
+    ]);
+  });
+
   it.each([
     { what: 'absent', stored: null, kept: null, read: { resolution: '1080p', frameRate: 30 } },
     { what: 'auto', stored: '{"resolution":"auto","frameRate":30}', kept: { resolution: 'auto', frameRate: 30 }, read: { resolution: 'auto', frameRate: 30 } },

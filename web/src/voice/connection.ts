@@ -188,6 +188,9 @@ export interface RoomEvents {
   // This page's camera is gone: its device ended the capture, or LiveKit
   // took the source away (camera.ts).
   readonly onCameraEnded: (cause: 'device' | 'server') => void;
+  // The SDK took the share down in a full reconnect, as the camera below: a
+  // capture kept (keepScreen) is kept before this returns.
+  readonly onScreenInterrupted: () => void;
   // The SDK took the camera down in a full reconnect, to publish it again
   // itself: the capture is kept (keepCamera) before this returns.
   readonly onCameraInterrupted: () => void;
@@ -520,7 +523,7 @@ export interface VoiceEnv {
   // after anyway (volumes.ts): asked for at every connection, and waited for
   // before anybody can be heard. Absent, there are none to wait for.
   readonly volumesReady?: () => Promise<void>;
-  readonly claimShare: (channel: string, quality?: SettledQuality) => Promise<ShareClaimResult>;
+  readonly claimShare: (channel: string, quality?: SettledQuality, startedAt?: string) => Promise<ShareClaimResult>;
   // Releases the share whose claim started at startedAt (issue #487).
   readonly stopShare: (channel: string, startedAt: string) => Promise<unknown>;
   // The camera's claim, un-named or naming the claim it continues, and its
@@ -562,6 +565,10 @@ export const reconnectLimit = 20_000;
 // tells presence the room is empty, so LiveKit's room_deleted follows the
 // empty presence within this, if it did not come first.
 export const endingLimit = 5_000;
+// handoffLimit is how long a watched stream is waited for whose sharer is not
+// in the room at all (issue #3876): the 1.5 s conchd keeps their share for, and
+// the 1.5 s it may take to look again.
+export const handoffLimit = 3_000;
 // A connection that lasted this long starts the retry wait over.
 export const healthyAfter = 30_000;
 // openAudio makes the level meter's audio context and resumes it, in this
@@ -872,6 +879,10 @@ export class VoiceClient {
   // those can come back by themselves (follow).
   private readonly streamSinks = new Map<number, ShareSink>();
   private readonly awaiting = new Map<number, unknown>();
+  // The watches whose sharer is out of the room (handoffLimit), each its timer.
+  // streamStarts is when each stream last shown by presence began.
+  private readonly absent = new Map<number, unknown>();
+  private readonly streamStarts = new Map<number, string | undefined>();
   private readonly renewedFor = new Set<number>();
   // voiceUnreachable is the last presence document saying that conchd cannot
   // reach LiveKit (available is false).
@@ -1932,7 +1943,10 @@ export class VoiceClient {
     this.set({ speaking: this.speakingNow() });
     const streams = sharers(p);
     const mine = streams.find((s) => s.principal === this.me);
-    this.share.presence(mine !== undefined ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended, mine?.startedAt, p.available);
+    // A document without this person at all is no word about their share: a full
+    // reconnect takes the connection out of the room for a moment (issue #3876).
+    const here = this.me === null || roster.some((o) => o.principal === this.me);
+    this.share.presence(mine !== undefined ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended, mine?.startedAt, p.available && here);
 
     // Keep the claimed quality during a share and record the negotiated
     // version for the next one.
@@ -1952,7 +1966,7 @@ export class VoiceClient {
     if (this.me !== null) holders.delete(this.me);
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
-    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me), p.available);
+    this.follow(new Map(streams.map((s) => [s.principal, s.startedAt])), new Set(roster.map((o) => o.principal)), p.available);
     const listed = this.me === null || this.state.companion ? undefined : roster.find((o) => o.principal === this.me);
     if (listed !== undefined) this.seenListing = listed.joinedAt;
     const answered = this.room?.joinedAt?.() !== undefined && this.state.phase !== 'reconnecting';
@@ -2008,9 +2022,11 @@ export class VoiceClient {
 
   // follow keeps each watch on its publisher's stream, as the old single
   // watch did for the room's one share. A watched stream gone while this
-  // person is still listed in the room has ended, now, whether or not its
-  // sharer is still listed. One gone with this person (the room was renewed,
-  // and everyone left it) is waited for: the same publisher's stream coming
+  // person and its sharer are still listed in the room has ended, now. If its
+  // sharer is not listed, they left, or a full reconnect has their connection
+  // out of the room for a moment: it ends after handoffLimit if they are not
+  // back with that same stream (issue #3876). One gone with this person (the
+  // room was renewed, and everyone left it) is waited for: the same publisher's stream coming
   // back is watched as before. A stream that is back ends the wait for it, and
   // another publisher's never takes its place (voice-multi-share.md §7.1).
   //
@@ -2035,20 +2051,26 @@ export class VoiceClient {
   // listed without the stream (issue #3825). With LiveKit reached, everyone
   // gone is a renewal, even if this page's own connection then ends as lost and
   // not as room_deleted.
-  private follow(live: ReadonlySet<number>, listed: boolean, available: boolean): void {
+  private follow(live: ReadonlyMap<number, string | undefined>, here: ReadonlySet<number>, available: boolean): void {
+    const listed = this.me !== null && here.has(this.me);
     if (listed) this.listedSinceJoin = true;
     this.voiceUnreachable = !available;
     this.paceAwaiting();
     for (const principal of [...this.state.watched]) {
       if (this.ending.has(principal)) {
         if (listed || live.has(principal)) this.watchStream(principal, false);
-      } else if (live.has(principal)) this.endAwaiting(principal);
+      } else if (live.has(principal)) {
+        if (this.absent.has(principal) && live.get(principal) !== this.streamStarts.get(principal)) this.watchStream(principal, false);
+        else this.endAwaiting(principal);
+      }
       else if (this.awaiting.has(principal)) {
         if (listed && !this.renewedFor.has(principal)) this.watchStream(principal, false);
-      } else if (listed) this.watchStream(principal, false);
+      } else if (listed && !here.has(principal)) this.holdAbsent(principal);
+      else if (listed) this.watchStream(principal, false);
       else if (!this.listedSinceJoin && !this.cannotTell()) this.holdEnding(principal, available);
       else this.awaitShare(principal, available);
     }
+    for (const [principal, startedAt] of live) this.streamStarts.set(principal, startedAt);
   }
 
   // holdEnding ends one watch after endingLimit, unless a renewal takes this
@@ -2063,11 +2085,21 @@ export class VoiceClient {
     }, endingLimit));
   }
 
+  // holdAbsent ends one watch after handoffLimit (follow).
+  private holdAbsent(principal: number): void {
+    if (this.absent.has(principal)) return;
+    this.absent.set(principal, this.env.clock.setTimeout(() => {
+      this.watchStream(principal, false);
+    }, handoffLimit));
+  }
+
   // awaitShare waits for the same publisher's watched share that went with its
   // room; the timer ends that watch alone if it does not return (#1509).
   // renewed: LiveKit deleted the room, as conchd does when it renews one, or
   // presence showed it empty (follow).
   private awaitShare(principal: number, renewed = false): void {
+    // The longer wait takes over from the short one.
+    if (this.absent.has(principal)) this.endAwaiting(principal);
     if (renewed) this.renewedFor.add(principal);
     if (this.awaiting.has(principal)) return;
     this.awaiting.set(principal, this.cannotTell() ? null : this.awaitTimer(principal));
@@ -2105,7 +2137,7 @@ export class VoiceClient {
   private endAwaiting(principal?: number): void {
     if (principal === undefined) this.renewedFor.clear();
     else this.renewedFor.delete(principal);
-    for (const held of [this.awaiting, this.ending]) {
+    for (const held of [this.awaiting, this.ending, this.absent]) {
       if (principal === undefined) {
         for (const timer of held.values()) if (timer !== null) this.env.clock.clearTimeout(timer);
         held.clear();
@@ -2817,6 +2849,9 @@ export class VoiceClient {
         this.camera.ended(cause);
         this.set(this.cameraNow());
         void this.readCameras(mine, room);
+      },
+      onScreenInterrupted: () => {
+        if (mine === this.attempt) this.share.reconnecting();
       },
       onCameraInterrupted: () => {
         if (mine === this.attempt) this.camera.interrupted();

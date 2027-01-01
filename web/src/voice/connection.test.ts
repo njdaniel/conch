@@ -4,7 +4,7 @@ import type { ShareClaimResult, TransmitAnswer, VoiceSessionResult, VoiceViewerR
 import { voicePresenceV2Schema, voicePresenceV3Schema, type VoicePresenceV2 } from '../schema/voice';
 import type { CameraClaimResult } from '../api';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
-import { VoiceClient, openAudio, chosenGone, companionDefaultQuality, companionInsecure, companionQualities, companionEnds, companionQuality, companionLeftWatching, companionLost, companionRefusals, shareQualityRefusedNote, type CompanionEnv, earlierGone, levelEvery, lineEvery, meterEvery, outputMoved, outputRefused, endingLimit, reconnectLimit, reportWait, type CameraTrack, type Microphone, type ModeStore, type Output, type Phase, type Processing, type ProcessingStore, type Room, type RoomEvents, type ShareSink } from './connection';
+import { VoiceClient, openAudio, chosenGone, companionDefaultQuality, companionInsecure, companionQualities, companionEnds, companionQuality, companionLeftWatching, companionLost, companionRefusals, shareQualityRefusedNote, type CompanionEnv, earlierGone, levelEvery, lineEvery, meterEvery, outputMoved, outputRefused, endingLimit, handoffLimit, reconnectLimit, reportWait, type CameraTrack, type Microphone, type ModeStore, type Output, type Phase, type Processing, type ProcessingStore, type Room, type RoomEvents, type ShareSink } from './connection';
 import { shareNote } from './native/words';
 import { qualityLaterNote, resumeLimit, settleQuality, type Captured, type KeptScreen, type SettledQuality, type ShareQuality } from './share';
 import { defaultTail } from './gate';
@@ -2006,6 +2006,8 @@ const presenceWith = (sharing: number | null): VoicePresenceV2 => ({
     },
   ],
 });
+// Somebody else alone is in the room.
+const without = (doc: VoicePresenceV2): VoicePresenceV2 => ({ ...doc, rooms: doc.rooms.map((r) => ({ ...r, participants: r.participants.filter((p) => p.principal_id !== 7) })) });
 // A conchd that cannot reach LiveKit shows nobody.
 const unreachable: VoicePresenceV2 = { ...presenceWith(null), available: false, rooms: [] };
 
@@ -2279,6 +2281,27 @@ describe('sharing through the client', () => {
     await t.client.leave();
     expect(t.client.snapshot()).toMatchObject({ phase: 'idle', share: { kind: 'idle', ended: 'left' } });
     expect(t.shares).toEqual(['claim general', 'claim general', 'stop general']);
+  });
+
+  // Issue #3876: a full reconnect takes this person's connection out of the room
+  // for a moment.
+  it.each([
+    ['says nothing', {}, null],
+    ['says an operator stopped the share', { share_ended: { reason: 'operator', started_at: '2026-10-16T00:00:00.000Z', ended_at: '2026-10-16T00:01:00.000Z' } } as const, 'operator'],
+  ])('presence without this person, which %s, in a full reconnect', async (_what, words, ended) => {
+    const t = await joined();
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.rooms[0]?.events?.onReconnecting();
+    t.client.presence({ ...without(presenceWith(null)), ...words }, voicePresenceV2Schema);
+    await settle();
+    expect(t.client.snapshot().share).toMatchObject(ended === null ? { kind: 'sharing' } : { kind: 'idle', ended });
+    // Back in the room without the share, it has ended.
+    t.rooms[0]?.events?.onReconnected();
+    t.client.presence(presenceWith(null), voicePresenceV2Schema);
+    await settle();
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: ended ?? 'server' });
   });
 
   it('a connection that goes while conchd does not reach LiveKit ends the share as lost', async () => {
@@ -2726,7 +2749,42 @@ describe('watching several streams', () => {
     expect([...t.client.snapshot().watched]).toEqual([8]);
   });
 
-  it('a sharer who leaves while this person stays is let go at once, not waited for', async () => {
+  it.each([
+    ['back with the same stream', twoStreams(), [8, 9]],
+    ['back without it', twoStreams([7, 8, 9], [9]), [9]],
+    ['not back in time', null, [9]],
+  ])('a sharer missing from the room for a moment is waited for: %s', async (_what, next, watched) => {
+    const t = setup();
+    await joined(t);
+    t.client.presence(twoStreams(), voicePresenceV2Schema);
+    t.client.watchStream(8, true);
+    t.client.watchStream(9, true);
+    t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    t.clock.advance(handoffLimit - 1);
+    // A second document without them does not begin the wait again.
+    t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    expect([...t.client.snapshot().watched]).toEqual([8, 9]);
+    if (next === null) t.clock.advance(1);
+    else t.client.presence(next, voicePresenceV2Schema);
+    expect([...t.client.snapshot().watched]).toEqual(watched);
+    t.clock.advance(resumeLimit);
+    expect([...t.client.snapshot().watched]).toEqual(watched);
+  });
+
+  it('a sharer missing from the room that is then renewed is waited for as long as everyone else', async () => {
+    const t = setup([okSession(), okSession()]);
+    await joined(t);
+    t.client.presence(twoStreams(), voicePresenceV2Schema);
+    t.client.watchStream(8, true);
+    t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    t.client.presence(twoStreams([], []), voicePresenceV2Schema);
+    t.clock.advance(resumeLimit - 1);
+    expect([...t.client.snapshot().watched]).toEqual([8]);
+    t.clock.advance(1);
+    expect([...t.client.snapshot().watched]).toEqual([]);
+  });
+
+  it('a sharer who left and comes back with a new share is not watched unasked', async () => {
     const t = setup();
     await joined(t);
     t.client.presence(twoStreams(), voicePresenceV2Schema);
@@ -2735,11 +2793,10 @@ describe('watching several streams', () => {
     t.client.focusShare(8);
     // 8 left voice altogether; 7 and 9 are still here.
     t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    const again = twoStreams();
+    t.client.presence({ ...again, rooms: again.rooms.map((r) => ({ participants: r.participants.map((p) => (p.principal_id === 8 ? { ...p, share_started_at: '2026-10-16T00:30:00.000Z' } : p)) })) }, voicePresenceV2Schema);
     expect([...t.client.snapshot().watched]).toEqual([9]);
     expect(t.client.snapshot().focusedShare).toBeNull();
-    // Nothing waits for 8: back with a new share, it is not watched unasked.
-    t.client.presence(twoStreams(), voicePresenceV2Schema);
-    expect([...t.client.snapshot().watched]).toEqual([9]);
     t.clock.advance(resumeLimit);
     expect([...t.client.snapshot().watched]).toEqual([9]);
   });

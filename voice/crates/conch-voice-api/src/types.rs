@@ -1806,11 +1806,19 @@ mod tests {
             "the share claim's body is the sharer's; conch-voice never shares a screen",
         ),
         (
+            "voice-share-request-v1-named.json",
+            "the share claim's body is the sharer's; conch-voice never shares a screen",
+        ),
+        (
             "voice-share-v2.json",
             "the share claim's answer is the sharer's; conch-voice never shares a screen",
         ),
         (
             "voice-share-request-v2.json",
+            "the share claim's body is the sharer's; conch-voice never shares a screen",
+        ),
+        (
+            "voice-share-request-v2-named.json",
             "the share claim's body is the sharer's; conch-voice never shares a screen",
         ),
         (

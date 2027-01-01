@@ -26,6 +26,8 @@ function deferred<T>(): Deferred<T> {
 const granted: ShareClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-10-16T00:00:00.000Z', audio: true } };
 const busy: ShareClaimResult = { ok: false, failure: 'invalid', status: 409, code: 'voice_share_full' };
 const noSession: ShareClaimResult = { ok: false, failure: 'invalid', status: 409, code: 'voice_no_session' };
+const staleClaim: ShareClaimResult = { ok: false, failure: 'invalid', status: 409, code: 'voice_share_stale' };
+const olderConchd: ShareClaimResult = { ok: false, failure: 'invalid', status: 400, code: 'invalid_request' };
 const unavailable: ShareClaimResult = { ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' };
 
 function setup(claims: ShareClaimResult[] = []) {
@@ -34,6 +36,8 @@ function setup(claims: ShareClaimResult[] = []) {
   const released: string[] = [];
   const states: ShareState[] = [];
   const claimedQualities: (SettledQuality | undefined)[] = [];
+  // The claim each request for one named (issue #3876).
+  const named: (string | undefined)[] = [];
   const room = {
     pick: null as Deferred<Captured> | null,
     pickFails: false,
@@ -95,8 +99,9 @@ function setup(claims: ShareClaimResult[] = []) {
   };
   const share = new ScreenShare(
     {
-      claim: (channel, quality) => {
+      claim: (channel, quality, startedAt) => {
         calls.push(`claim ${channel}`);
+        named.push(startedAt);
         claimedQualities.push(quality);
         const held = room.claim;
         room.claim = null;
@@ -115,7 +120,7 @@ function setup(claims: ShareClaimResult[] = []) {
     },
     clock,
   );
-  return { share, stub, room, calls, released, states, clock, claimedQualities };
+  return { share, stub, room, calls, released, states, clock, claimedQualities, named };
 }
 
 async function sharing(t = setup()) {
@@ -1206,6 +1211,204 @@ describe('resuming a share after the room was renewed', () => {
 // it, so the claim of a deleted room is not released: conchd would only refuse
 // (409 voice_share_stale). The opposite mistake is the worse one, a claim still
 // live that nobody releases: it shows the person as sharing and takes a place.
+// Issue #3876: only the person's act claims without a name. Any other request
+// goes on with the share there is, or with none.
+describe('a claim names the share it goes on with', () => {
+  const at = '2026-10-16T00:00:00.000Z';
+  const rotated: VoiceShareEnded = { reason: 'rotated', started_at: at, ended_at: '2026-10-16T00:01:00.000Z' };
+  const operator: VoiceShareEnded = { ...rotated, reason: 'operator' };
+  const again: ShareClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-10-16T00:01:00.000Z', audio: true } };
+  const less: ShareQuality = { resolution: '720p', frameRate: 15 };
+
+  async function live(claims: ShareClaimResult[] = []) {
+    const t = await sharing(setup([granted, granted, ...claims]));
+    expect(t.named).toEqual([undefined, undefined]);
+    t.share.presence('me');
+    t.named.length = 0;
+    return t;
+  }
+
+  it('a change of quality: one that has ended meanwhile ends the share', async () => {
+    const t = await live([granted, staleClaim]);
+    await t.share.changeQuality(less);
+    expect(t.share.current.kind).toBe('sharing');
+    await t.share.changeQuality({ ...less, frameRate: 30 });
+    expect(t.named).toEqual([at, at]);
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'server' });
+    expect(t.calls).toEqual(['claim general', 'claim general', 'stop screen']);
+  });
+
+  it('a change of quality on an older conchd is asked as it was before', async () => {
+    const t = await live([olderConchd, granted]);
+    await t.share.changeQuality(less);
+    expect(t.named).toEqual([at, undefined]);
+    expect(t.claimedQualities.slice(-2)).toEqual([less, less]);
+    expect(t.share.current.kind).toBe('sharing');
+  });
+
+  it('a change of quality on an older conchd is not asked again once the share is stopped', async () => {
+    const t = await live();
+    const answer = (t.room.claim = deferred<ShareClaimResult>());
+    const change = t.share.changeQuality(less);
+    await t.share.stop('self');
+    answer.resolve(olderConchd);
+    await change;
+    expect(t.named).toEqual([at]);
+  });
+
+  it.each([
+    ['still holds it', granted, 'sharing'],
+    ['says it has ended', staleClaim, 'idle'],
+    ['is an older one', olderConchd, 'sharing'],
+    ['cannot be asked', unavailable, 'sharing'],
+  ] as const)('a reconnect that took nothing down, where conchd %s', async (_what, answer, kind) => {
+    const t = await live([answer]);
+    await t.share.reconnected();
+    expect(t.named).toEqual([at]);
+    expect(t.share.current.kind).toBe(kind);
+  });
+
+  it.each([
+    ['takes it on', again, { kind: 'sharing', audio: true, resumed: true }],
+    ['says it has ended', staleClaim, { kind: 'idle', ended: 'rotated' }],
+    ['is an older one', olderConchd, { kind: 'idle', ended: 'rotated' }],
+  ] as const)('a room renewed, where conchd %s', async (_what, answer, state) => {
+    const t = await live([answer]);
+    t.share.presence('none', rotated);
+    await t.share.lost(true);
+    t.share.connected('general', t.stub);
+    await settle();
+    expect(t.named).toEqual([at]);
+    expect(t.share.current).toEqual(state);
+  });
+
+  describe('in a full reconnect', () => {
+    const waiting = { kind: 'resuming', reconnecting: true };
+
+    it('keeps the capture at once, and publishes it once conchd has answered', async () => {
+      const t = await live([granted]);
+      t.states.length = 0;
+      t.share.reconnecting();
+      expect(t.share.current).toEqual(waiting);
+      // Presence goes on showing the share, and says nothing of it meanwhile.
+      t.share.presence('me', undefined, at);
+      await settle();
+      expect(t.calls).toEqual(['keep']);
+      await t.share.reconnected();
+      expect(t.calls).toEqual(['keep', 'claim general', 'adopt', 'publish']);
+      expect(t.named).toEqual([at]);
+      expect(t.states).toEqual([waiting, { kind: 'publishing' }, { kind: 'sharing', audio: true }]);
+      // The wait is over, and the share is an ordinary one again.
+      t.clock.advance(resumeLimit);
+      await settle();
+      expect(t.share.current).toEqual({ kind: 'sharing', audio: true });
+      await t.share.lost(false);
+      expect(t.share.current).toEqual({ kind: 'idle', ended: 'lost' });
+      expect(t.released).toEqual([at]);
+    });
+
+    it.each(['while it waits', 'while conchd is asked', 'while it is published'] as const)('stopped by an operator %s, it ends and says so', async (when) => {
+      const t = await live([granted]);
+      t.share.reconnecting();
+      const answer = deferred<ShareClaimResult>();
+      const publish = deferred<undefined>();
+      if (when !== 'while it waits') {
+        if (when === 'while conchd is asked') t.room.claim = answer;
+        else t.room.publish = publish;
+        void t.share.reconnected();
+        await settle();
+      }
+      t.share.presence('none', operator);
+      await settle();
+      answer.resolve(granted);
+      publish.resolve(undefined);
+      await settle();
+      await t.share.reconnected();
+      expect(t.share.current).toEqual({ kind: 'idle', ended: 'operator' });
+      expect(t.calls).toContain(when === 'while it is published' ? 'stop screen' : 'stop kept');
+      expect(t.calls.filter((c) => c === 'publish')).toHaveLength(when === 'while it is published' ? 1 : 0);
+      expect(t.released).toEqual([]);
+    });
+
+    it.each(['the reconnect', 'conchd answers', 'conchd refuses'] as const)('a room renewed before %s: the next connection carries the share', async (when) => {
+      const t = await live([again]);
+      t.share.reconnecting();
+      const answer = deferred<ShareClaimResult>();
+      if (when !== 'the reconnect') {
+        t.room.claim = answer;
+        void t.share.reconnected();
+      }
+      t.share.presence('none', rotated);
+      expect(t.share.current).toEqual({ kind: 'resuming' });
+      answer.resolve(when === 'conchd refuses' ? noSession : granted);
+      await t.share.reconnected();
+      await settle();
+      // Nothing is published in the room that was renewed.
+      expect(t.calls).not.toContain('publish');
+      await t.share.lost(true);
+      t.share.connected('general', t.stub);
+      await settle();
+      expect(t.calls.slice(-3)).toEqual(['claim general', 'adopt', 'publish']);
+      expect(t.named.at(-1)).toBe(at);
+      expect(t.share.current).toEqual({ kind: 'sharing', audio: true, resumed: true });
+    });
+
+    it.each(['while it waits', 'while it is published'] as const)('a room deleted %s: the next connection waits for the word that it was renewed', async (when) => {
+      const t = await live(when === 'while it waits' ? [again] : [granted, again]);
+      t.share.reconnecting();
+      if (when === 'while it is published') {
+        t.room.publish = deferred<undefined>();
+        void t.share.reconnected();
+        await settle();
+      }
+      await t.share.lost(true);
+      expect(t.share.current).toEqual({ kind: 'resuming' });
+      const asked = t.named.length;
+      t.share.connected('general', t.stub);
+      await settle();
+      expect(t.named).toHaveLength(asked);
+      t.share.presence('none', rotated);
+      await settle();
+      expect(t.named).toHaveLength(asked + 1);
+      expect(t.share.current).toMatchObject({ kind: 'sharing', resumed: true });
+    });
+
+    it('one stopped and shared anew before the connection is back is claimed again, by its own name', async () => {
+      const t = await live([again, again]);
+      t.share.reconnecting();
+      await t.share.stop('self');
+      await t.share.start('general', t.stub);
+      await t.share.reconnected();
+      expect(t.named).toEqual([undefined, undefined, '2026-10-16T00:01:00.000Z']);
+      expect(t.share.current).toEqual({ kind: 'sharing', audio: true });
+    });
+
+    it('a companion share is not kept: it ends, as before', async () => {
+      const t = setup();
+      t.share.setCompanion(true);
+      await sharing(t);
+      t.share.reconnecting();
+      await settle();
+      expect(t.calls).toEqual(['stop screen']);
+      expect(t.share.current).toEqual({ kind: 'idle', ended: 'server' });
+      await t.share.reconnected();
+      expect(t.calls).toEqual(['stop screen']);
+    });
+
+    it('a share not live yet ends', async () => {
+      const t = setup();
+      t.room.publish = deferred<undefined>();
+      void t.share.start('general', t.stub);
+      await settle();
+      expect(t.share.current.kind).toBe('publishing');
+      t.share.reconnecting();
+      await settle();
+      expect(t.share.current).toEqual({ kind: 'idle', ended: 'server' });
+      expect(t.calls).not.toContain('keep');
+    });
+  });
+});
+
 describe('a claim whose room was deleted', () => {
   const first = '2026-10-16T00:00:00.000Z';
   const second = '2026-10-16T00:01:00.000Z';

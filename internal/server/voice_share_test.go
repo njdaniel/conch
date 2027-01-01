@@ -143,6 +143,16 @@ func (f *presenceFixture) publish(room, who string, screen, audio bool) {
 	f.lk.update(room, f.identity(who), func(p *fakeParticipant) { p.screen, p.screenAudio = screen, audio })
 }
 
+// passGone is two passes over a room somebody left: one at ms, and one when
+// the share's handoff grace has gone by.
+func (f *presenceFixture) passGone(t *testing.T, ms int) {
+	t.Helper()
+	f.at(ms)
+	f.pass(t)
+	f.at(ms + int(voiceShareHandoffGrace.Milliseconds()))
+	f.pass(t)
+}
+
 // granted reports whether the fake LiveKit lets who's connection to room
 // publish the screen-share sources.
 func (f *presenceFixture) granted(t *testing.T, room, who string) bool {
@@ -547,8 +557,7 @@ func TestVoiceShareEnds(t *testing.T) {
 				f.at(2_000)
 				f.pass(t)
 				f.lk.drop(room, f.identity("ann"))
-				f.at(2_500)
-				f.pass(t)
+				f.passGone(t, 2_500)
 			},
 			wantRows: []string{"ann started audio=true", "ann stopped principal=ann reason=left"},
 			gone:     true,
@@ -618,6 +627,60 @@ func TestVoiceShareEnds(t *testing.T) {
 			// Someone else may share now.
 			f.at(40_000)
 			f.mustClaim(t, "ann2")
+		})
+	}
+}
+
+// TestVoiceShareHandoff (issue #3876): a full reconnect takes the sharer's
+// connection out of the room before the next one is in it, and a pass may list
+// the room in between. The share goes on, and ends left only when a pass still
+// misses the sharer voiceShareHandoffGrace after the first that did.
+func TestVoiceShareHandoff(t *testing.T) {
+	const gone, here = false, true
+	type pass struct {
+		ms   int
+		here bool
+	}
+	started := "ann started audio=true"
+	left := "ann stopped principal=ann reason=left"
+	for _, tt := range []struct {
+		name   string
+		passes []pass
+		want   []string
+	}{
+		{"back before the next pass", []pass{{3_000, gone}, {3_400, here}}, []string{started}},
+		{"missed by several passes", []pass{{3_000, gone}, {3_500, gone}, {4_499, gone}, {4_500, here}}, []string{started}},
+		{"replaced twice", []pass{{3_000, gone}, {4_000, here}, {4_600, gone}, {5_000, here}}, []string{started}},
+		{"really gone", []pass{{3_000, gone}, {4_500, gone}}, []string{started, left}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, room := newShareFixture(t)
+			f.at(1_000)
+			share := f.mustClaim(t, "ann")
+			f.publish(room, "ann", true, true)
+			f.at(2_000)
+			f.pass(t)
+			other := mustParticipant(t, f, room, "ann2")
+			for _, p := range tt.passes {
+				in := []fakeParticipant{other}
+				if p.here {
+					in = append(in, fakeParticipant{identity: f.identity("ann"), joinedMs: int64(p.ms), screen: true, screenAudio: true, shareGranted: true})
+				}
+				f.lk.setRoom(room, in...)
+				f.at(p.ms)
+				f.pass(t)
+			}
+			if got := f.shareRows(t); !slices.Equal(got, tt.want) {
+				t.Fatalf("share rows %q, want %q", got, tt.want)
+			}
+			if tt.passes[len(tt.passes)-1].here {
+				if got := f.sharing(t, f.ops); got != "ann+audio" {
+					t.Errorf("presence shows %q sharing, want ann with sound", got)
+				}
+				if got := f.mustClaim(t, "ann"); got != share {
+					t.Errorf("the claim is %+v, want the same %+v", got, share)
+				}
+			}
 		})
 	}
 }
@@ -826,7 +889,7 @@ func TestVoiceShareNotInANetRoom(t *testing.T) {
 	f, room := newShareFixture(t)
 	calls := f.lk.count("UpdateParticipant")
 	net := store.VoiceRoom{ID: 999, ChannelID: f.ops.ID, NetID: 3, RoomName: room + "-net"}
-	if _, err := f.srv.voice.claimShare(context.Background(), net, f.ids["ann"], nil); !errors.Is(err, errVoiceShareNotChannelRoom) {
+	if _, err := f.srv.voice.claimShare(context.Background(), net, f.ids["ann"], nil, nil); !errors.Is(err, errVoiceShareNotChannelRoom) {
 		t.Fatalf("claim in a net room: %v, want errVoiceShareNotChannelRoom", err)
 	}
 	if got := f.lk.count("UpdateParticipant") - calls; got != 0 {

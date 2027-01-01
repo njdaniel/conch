@@ -943,6 +943,7 @@ const events = {
   onOutputMoved: () => undefined,
   onCameraEnded: () => undefined,
   onCameraInterrupted: () => undefined,
+  onScreenInterrupted: () => undefined,
   onCameraChanged: () => undefined,
   onCameraTracks: () => undefined,
 };
