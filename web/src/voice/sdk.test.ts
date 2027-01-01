@@ -2049,6 +2049,35 @@ describe('the SDK adapter', () => {
 });
 
 // Issue #444: watch only, the share and the watch view, through the adapter.
+// Issue #3825: the browser's own word on the way to LiveKit, from whatever this
+// page sends or receives.
+describe('the way to LiveKit', () => {
+  const end = (way: string) => ({ transport: { iceTransport: { state: way } } });
+  const publish = (publications: Map<string, unknown>, track: unknown) => { publications.set('way', { track }); };
+
+  it.each([
+    ['nothing sent or received', undefined, undefined, null],
+    ['the browser does not say', { transport: null }, undefined, null],
+    ['the microphone goes out', end('connected'), undefined, 'up'],
+    ['no answer, looked for again', end('disconnected'), undefined, 'down'],
+    ['given up', end('failed'), undefined, 'down'],
+    ['listening alone, the way down', undefined, end('disconnected'), 'down'],
+    ['listening alone, the way up', undefined, end('completed'), 'up'],
+    ['one of the two ways down', end('connected'), end('disconnected'), 'down'],
+  ] as const)('%s', async (_what, sender, receiver, said) => {
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    publish(state.microphones, { sender });
+    const publications = new Map<string, unknown>();
+    publish(publications, { receiver });
+    state.remote.set('p8', { identity: 'p8', trackPublications: publications } as unknown as { trackPublications: Map<string, StubRemotePub> });
+    expect(room.path?.()).toBe(said);
+    state.microphones.clear();
+    state.remote.clear();
+    await room.close();
+  });
+});
+
 describe('watch only', () => {
   it('captures nothing on connecting, and publishes the microphone muted when asked', async () => {
     const room = newLiveKitRoom();
@@ -4337,6 +4366,145 @@ describe('the speakers of a private call', () => {
     expect(handle.speakers()).toBeNull();
     expect(state.listed.filter(([kind]) => kind === 'audiooutput')).toEqual([]);
     abort.abort();
+  });
+});
+
+// livekit-client hands one detached audio element to the next voice, with the
+// previous room's output still on it (issue #3840).
+describe('a voice element reused from an earlier room', () => {
+  const desk = { id: 'desk', label: 'Desk speakers' };
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() }) as PrivateCallSessionV1;
+  const microphone = (element: HTMLAudioElement, sid = 'TR_voice') => ({
+    kind: 'audio', source: 'microphone', sid,
+    attach: () => element,
+    detach: () => [element],
+  });
+  const arrive = (element: HTMLAudioElement, sid?: string) => {
+    state.handlers.get('ts')?.(microphone(element, sid), { setSubscribed: () => undefined }, { identity: 'p8' });
+  };
+
+  async function channel(output: string | null) {
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    if (output !== null) await room.switchOutput(output);
+    return room;
+  }
+
+  async function call(output: Output | null) {
+    state.devices = [{ kind: 'audiooutput', deviceId: 'desk', label: 'Desk speakers' }];
+    const abort = new AbortController();
+    await connectPrivateCall(grant(), abort.signal, () => undefined, {
+      microphone: null, transmit: true,
+      speakers: { chosen: () => output, watch: () => () => undefined },
+    });
+    await settle();
+    return abort;
+  }
+
+  async function chosenChannel(element: HTMLAudioElement) {
+    const room = await channel(desk.id);
+    arrive(element);
+    // The SDK itself settles a newly attached element on a chosen output.
+    await element.setSinkId(desk.id);
+    return room;
+  }
+
+  it('plays a channel on the system default after a channel on chosen speakers', async () => {
+    const reused = document.createElement('audio');
+    const first = await chosenChannel(reused);
+    await first.close();
+
+    const second = await channel(null);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe('');
+    await second.close();
+  });
+
+  it('plays a channel on the system default after a call on chosen speakers', async () => {
+    const reused = document.createElement('audio');
+    const first = await call(desk);
+    arrive(reused);
+    expect(reused.sinkId).toBe(desk.id);
+    first.abort();
+
+    const second = await channel(null);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe('');
+    await second.close();
+  });
+
+  it('plays a call on the system default after a channel on chosen speakers', async () => {
+    const reused = document.createElement('audio');
+    const first = await chosenChannel(reused);
+    await first.close();
+
+    const second = await call(null);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe('');
+    second.abort();
+  });
+
+  it('plays a channel on chosen speakers after a channel on the system default', async () => {
+    const reused = document.createElement('audio');
+    const first = await channel(null);
+    arrive(reused);
+    await first.close();
+
+    const second = await channel(desk.id);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe(desk.id);
+    await second.close();
+  });
+
+  it.each(['the view is already open', 'the track arrived first'] as const)("plays a share's sound on the system default when %s", async (order) => {
+    const reused = document.createElement('audio');
+    const first = await chosenChannel(reused);
+    await first.close();
+
+    const room = await channel(null);
+    room.setWatches(new Set([8]), null);
+    const sink = { video: document.createElement('video'), audio: reused };
+    const sound = {
+      kind: 'audio', source: 'screen_share_audio', sid: 'TR_share',
+      attach: (element?: HTMLMediaElement) => element ?? reused,
+      detach: () => [],
+    };
+    const pub = { setSubscribed: () => undefined };
+    const sharer = { identity: 'p8' };
+    if (order === 'the view is already open') {
+      room.attachStream(8, sink);
+      state.handlers.get('ts')?.(sound, pub, sharer);
+    } else {
+      state.handlers.get('ts')?.(sound, pub, sharer);
+      room.attachStream(8, sink);
+    }
+    expect(reused.sinkId).toBe('');
+    await room.close();
+  });
+
+  it('keeps playing a channel voice when settling its reused element is refused', async () => {
+    const reused = document.createElement('audio');
+    await reused.setSinkId(desk.id);
+    const refused = vi.spyOn(reused, 'setSinkId').mockRejectedValue(new DOMException('refused', 'NotAllowedError'));
+    const room = await channel(null);
+    expect(() => { arrive(reused); }).not.toThrow();
+    await settle();
+    expect(refused).toHaveBeenCalledWith('');
+    expect(document.body.contains(reused)).toBe(true);
+    await room.close();
+  });
+
+  it('calls nothing and throws nothing where the browser cannot choose an output', async () => {
+    state.outputSelection = false;
+    const reused = document.createElement('audio');
+    await reused.setSinkId(desk.id);
+    const setSink = vi.spyOn(reused, 'setSinkId');
+    const room = await channel(null);
+    expect(() => { arrive(reused); }).not.toThrow();
+    await room.switchOutput(desk.id);
+    expect(setSink).not.toHaveBeenCalled();
+    expect(state.outputs).toEqual([]);
+    await room.close();
   });
 });
 

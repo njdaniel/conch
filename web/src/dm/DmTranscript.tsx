@@ -10,7 +10,7 @@
 // access the viewer has now. No reactions, threads, mentions or typed
 // payloads: a DM has none. Where the server translates, the other person's
 // messages have a menu with the translation items and Copy (issue #2838).
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
 import { Glyph } from '../Icons';
@@ -120,7 +120,6 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   // False while direct messages are off: the server translates none then.
   readonly translates: boolean;
   readonly log: RefObject<HTMLDivElement | null>;
-  // A translation changed the row's height.
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
@@ -368,6 +367,10 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
   );
 }
 
+// A row is drawn again when something of it changes, not with each key typed in
+// the box below (issue #3817).
+const Row = memo(MessageRow);
+
 export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
@@ -473,7 +476,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         {t.messages.length === 0 && t.pending.length === 0 ? <p className="empty">{`No messages yet. Say hello to ${peer}.`}</p> : null}
         <ol aria-label="Messages in order, oldest first">
           {t.messages.map((m) => (
-            <MessageRow
+            <Row
               key={m.id}
               message={m}
               viewer={viewer}

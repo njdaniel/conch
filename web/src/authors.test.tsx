@@ -194,7 +194,7 @@ describe('the author name and the message gestures', () => {
   it('opens the card on a tap but still opens the message menu on a long press', () => {
     vi.useFakeTimers();
     try {
-      render(<Message message={by(1, 2)} people={members} nets={new Map()} viewer={2} channel="general" sent={false} cont={false} actions={[{ key: 'edit', label: 'Edit', onSelect: vi.fn() }]} />);
+      render(<Message message={by(1, 2)} people={members} nets={new Map()} viewer={2} channel="general" sent={false} cont={false} onEdit={vi.fn()} />);
       const name = screen.getByRole('button', { name: 'ada' });
       fireEvent.touchStart(name, { touches: [{ clientX: 10, clientY: 10 }] });
       fireEvent.touchEnd(name);
@@ -223,7 +223,7 @@ describe('the author name and the message gestures', () => {
   it('a long press never opens the card, even when the compatibility mousedown closes the menu first', () => {
     vi.useFakeTimers();
     try {
-      render(<Message message={by(1, 2)} people={members} nets={new Map()} viewer={2} channel="general" sent={false} cont={false} actions={[{ key: 'edit', label: 'Edit', onSelect: vi.fn() }]} />);
+      render(<Message message={by(1, 2)} people={members} nets={new Map()} viewer={2} channel="general" sent={false} cont={false} onEdit={vi.fn()} />);
       const name = screen.getByRole('button', { name: 'ada' });
       fireEvent.touchStart(name, { touches: [{ clientX: 10, clientY: 10 }] });
       act(() => {
