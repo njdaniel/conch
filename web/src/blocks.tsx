@@ -12,9 +12,10 @@
 // the person blocked. Approval and admin-action cards are decisions and are
 // never collapsed or silenced (isBlockExempt); moderation notices and
 // tombstones never come from the author and are never collapsed either.
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { blockPrincipal, guardSignIn, listBlocks, unblockPrincipal } from './api';
 import { backoff } from './state/feed';
+import { dismissOnEscape, useRemovedFocus } from './pageModal';
 import { personHub, type PersonHub } from './state/personHub';
 import { adminActionV1PayloadSchema, approvalV1PayloadSchema, type BlockV1, type MessageV2 } from './schema/generated';
 import { busyButton } from './busyButton';
@@ -243,14 +244,8 @@ export function BlockConfirm({ id, name, onClose }: { readonly id: number; reado
   useEffect(() => {
     cancel.current?.focus();
   }, []);
-  function leave(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onClose();
-  }
   return (
-    <div role="group" aria-labelledby={questionId} className="member-confirm block-confirm" onKeyDown={leave}>
+    <div role="group" aria-labelledby={questionId} className="member-confirm block-confirm" onKeyDown={(event) => { dismissOnEscape(event, onClose); }}>
       <p id={questionId}>{`Block ${name}? ${blockExplanation}`}</p>
       {failed ? <p role="alert">{`Could not block ${name}. Try again.`}</p> : null}
       <div className="actions">
@@ -314,13 +309,15 @@ function ProfileUnblock({ id, name }: { readonly id: number; readonly name: stri
 export function BlockToggle({ id, name, viewer }: { readonly id: number; readonly name: string; readonly viewer?: number }) {
   const { blocked, loaded } = useBlocksContext();
   const [asking, setAsking] = useState(false);
+  const control = useRef<HTMLDivElement>(null);
+  const restore = useRemovedFocus(() => control.current?.querySelector<HTMLElement>('.profile-card-block')?.focus());
   if (!loaded || id === viewer) return null;
-  if (blocked.has(id)) return <ProfileUnblock key={id} id={id} name={name} />;
-  if (asking) return <BlockConfirm id={id} name={name} onClose={() => { setAsking(false); }} />;
   return (
-    <button type="button" className="profile-card-block" onClick={() => { setAsking(true); }}>
-      Block…
-    </button>
+    <div ref={control} className="profile-block-controls" {...restore}>
+      {blocked.has(id) ? <ProfileUnblock key={id} id={id} name={name} />
+        : asking ? <BlockConfirm id={id} name={name} onClose={() => { setAsking(false); }} />
+        : <button type="button" className="profile-card-block" onClick={() => { setAsking(true); }}>Block…</button>}
+    </div>
   );
 }
 

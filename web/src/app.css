@@ -1738,14 +1738,23 @@ label {
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: var(--s4);
+  --drawer-gutter: var(--s5);
   width: min(26rem, 100vw);
   box-sizing: border-box;
-  padding: 0 var(--s5) var(--s5);
-  overflow-y: auto;
   background: var(--surface);
   border-left: 1px solid var(--border);
   box-shadow: var(--shadow);
+}
+
+/* The header takes its own space even when its controls wrap. */
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-height: 0;
+  padding: var(--s4) var(--drawer-gutter) var(--s5);
+  overflow-y: auto;
+  scroll-padding-block: var(--s2);
 }
 
 .drawer-head {
@@ -1768,6 +1777,9 @@ label {
 }
 
 #settings-panel .drawer-head {
+  position: static;
+  flex: none;
+  margin-inline: var(--drawer-gutter);
   gap: var(--s3);
 }
 
@@ -2373,6 +2385,20 @@ label {
 
 .search-results {
   min-height: 4rem;
+}
+
+.search-page-end {
+  display: grid;
+}
+
+.search-page-end > :is(button, p) {
+  min-block-size: 2.75rem;
+  margin: 0;
+}
+
+.search-page-end > p {
+  display: grid;
+  place-items: center;
 }
 
 .search-open {
@@ -11989,6 +12015,9 @@ button.reaction-chip[aria-disabled="true"] {
   align-items: baseline;
   margin: 0.25rem 0;
 }
+.profile-block-controls {
+  display: contents;
+}
 .profile-card-block {
   margin-top: 0.25rem;
 }
@@ -12424,7 +12453,7 @@ button.reaction-chip[aria-disabled="true"] {
   /* Leave room for Settings controls and whole member badges at large text. */
   @container style(--large-text: 1px) {
     #settings-panel {
-      padding-inline: var(--s2);
+      --drawer-gutter: var(--s2);
     }
 
     #settings-panel .drawer-head {

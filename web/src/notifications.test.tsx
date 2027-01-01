@@ -784,6 +784,34 @@ describe('browser permission and cleanup', () => {
     expect(onClear).toHaveBeenCalled();
   });
 
+  it('closes the centre on Escape and returns focus from the list', () => {
+    render(<NotificationCenter alerts={[alert()]} onOpen={vi.fn()} onClear={vi.fn()} />);
+    const bell = screen.getByRole('button', { name: 'Notifications (1)' });
+    fireEvent.click(bell);
+    const row = screen.getByRole('button', { name: /Mention in #general/ });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Escape', isComposing: true });
+    expect(bell.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(row, { key: 'Escape' });
+    expect(bell.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(bell);
+  });
+
+  it.each(['Clear all', 'Mention in #general hello @ada'])('returns focus to the bell when %s disappears, and leaves focus elsewhere alone', (name) => {
+    const tree = (alerts: readonly NotificationAlert[]) => <><button>Elsewhere</button><NotificationCenter alerts={alerts} onOpen={vi.fn()} onClear={vi.fn()} /></>;
+    const { rerender } = render(tree([alert()]));
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications (1)' }));
+    screen.getByRole('button', { name }).focus();
+    rerender(tree([]));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Notifications' }));
+    rerender(tree([alert()]));
+    screen.getByRole('button', { name }).focus();
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    elsewhere.focus();
+    rerender(tree([]));
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   it('reads an image-only spoiler as [spoiler] and its shown name, never the image', () => {
     const body = `${SPOILER_FILE_PREFIX}secret.png`;
     const image: NotificationAlert = {
@@ -983,7 +1011,6 @@ describe('an edited message', () => {
     expect(FakeNotification.all).toHaveLength(0);
   });
 });
-
 
 describe('message sounds', () => {
   it('keeps reconnect backlog alerts silent and resumes sounds for live delivery', async () => {

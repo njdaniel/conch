@@ -1120,9 +1120,9 @@ test('P3368 at desktop widths the user panel is at the foot of the sidebar, not 
 // Issue #3267: in Settings -> Permissions a locked cell's reason (a tooltip
 // that opens under its cell) was drawn over the sticky Settings header while
 // the drawer scrolled, because the tooltip's z-index outranked the header's.
-// Each locked cell is focused and scrolled to just under the header; where its
-// reason's box meets the header's box, the header must be what is on top.
-test('P3267 at 390×844 a locked permission reason never draws over the sticky Settings header', async ({ meet, world }) => {
+// Scroll each focused cell until its reason meets the header. The header must
+// still be on top.
+test('P3267 at 390×844 a locked permission reason never draws over the Settings header', async ({ meet, world }) => {
   const { page } = await meet({ viewport: { width: 390, height: 844 }, hasTouch: true });
   await page.goto(world.appUrl);
   await (await credentialField(page)).fill(world.tokens.operator);
@@ -1142,12 +1142,13 @@ test('P3267 at 390×844 a locked permission reason never draws over the sticky S
     const found = await locked.nth(i).evaluate((box) => {
       const drawerEl = box.closest('[role="dialog"]');
       const head = drawerEl?.querySelector('.drawer-head');
+      const scroller = box.closest('.drawer-body');
       const cell = box.closest('.cell');
       const reason = cell?.querySelector('.reason');
-      if (!(drawerEl instanceof HTMLElement) || !head || !cell || !reason) return 'markup missing';
+      if (!(scroller instanceof HTMLElement) || !head || !cell || !reason) return 'markup missing';
       box.focus({ preventScroll: true });
       // Put the reason's top edge a little above the header's bottom edge.
-      drawerEl.scrollTop += reason.getBoundingClientRect().top - (head.getBoundingClientRect().bottom - 6);
+      scroller.scrollTop += reason.getBoundingClientRect().top - (head.getBoundingClientRect().bottom - 6);
       const h = head.getBoundingClientRect();
       const r = reason.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return 'hidden';

@@ -1,3 +1,4 @@
+import { dismissOnEscape, focusWasLost } from './pageModal';
 import { BlockToggle } from './blocks';
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Avatar } from './Icons';
@@ -65,7 +66,7 @@ export function ProfileCard({ id, person, avatar, viewer, name: surfaceName, cla
     if (!openNow.current) return;
     openNow.current = false;
     change(false);
-    opener.current?.focus();
+    if (focusWasLost(card.current)) opener.current?.focus();
   }, [change]);
   const show = () => {
     if (shown) {
@@ -110,15 +111,16 @@ export function ProfileCard({ id, person, avatar, viewer, name: surfaceName, cla
   }, []);
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key !== 'Escape' && event.key !== 'Tab') return;
+    if (event.key === 'Escape') {
+      dismissOnEscape(event, close);
+      return;
+    }
+    if (event.key !== 'Tab' || event.defaultPrevented || event.nativeEvent.isComposing) return;
     // Tab moves among the card's own controls (the Message action, then Close)
     // and leaves the card only past either end of them.
-    if (event.key === 'Tab') {
-      const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled])')];
-      const edge = event.shiftKey ? controls[0] : controls[controls.length - 1];
-      if (controls.length > 1 && document.activeElement !== edge) return;
-    }
+    const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled])')];
+    const edge = event.shiftKey ? controls[0] : controls[controls.length - 1];
+    if (controls.length > 1 && document.activeElement !== edge) return;
     event.preventDefault();
     event.stopPropagation();
     close();

@@ -4,7 +4,7 @@
 // lobby is the one owner: it derives the state and writes it here, and
 // those elements read it to be inert, so the keyboard cannot reach them behind
 // a modal. Nothing else writes it.
-import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type FocusEvent, type KeyboardEvent } from 'react';
 
 let modal = false;
 const listeners = new Set<() => void>();
@@ -59,3 +59,38 @@ export const LeaveDrawer = createContext<() => void>(() => undefined);
 // drawn over the page. The invite panel, which is painted over the page too,
 // closes then rather than stay up over the drawer, inert.
 export const DrawerOver = createContext(false);
+
+// A layer handles Escape only after its contents have had the key.
+export function dismissOnEscape(event: KeyboardEvent, close: () => void): void {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+  // The browser handles Escape in a native select popup.
+  if (event.target instanceof HTMLSelectElement) return;
+  event.preventDefault();
+  event.stopPropagation();
+  close();
+}
+
+export function focusWasLost(from?: HTMLElement | null): boolean {
+  const at = document.activeElement;
+  return at === null || at === document.body || from?.contains(at) === true;
+}
+
+// Follow the focused control through a render that may remove it. A blur to
+// another control means the person has already moved on.
+export function useRemovedFocus(restore: (removed: HTMLElement) => void) {
+  const focused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const was = focused.current;
+    if (was === null || was.isConnected) return;
+    focused.current = null;
+    if (focusWasLost()) restore(was);
+  });
+  return {
+    onFocus(event: FocusEvent) {
+      focused.current = event.target instanceof HTMLElement ? event.target : null;
+    },
+    onBlur(event: FocusEvent) {
+      if (event.relatedTarget !== null) focused.current = null;
+    },
+  };
+}
