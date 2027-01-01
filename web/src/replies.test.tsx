@@ -2,7 +2,7 @@ import { cloneElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { BlocksProvider } from './blocks';
+import { BlocksProvider, type Blocks } from './blocks';
 import { heldOverText, heldText } from './Composer';
 import { clock, Conversation } from './Conversation';
 import { ModerationScope } from './Moderation';
@@ -78,6 +78,10 @@ function phoneViewport(initial = true) {
       query.dispatchEvent(new Event('change'));
     });
   };
+}
+
+function blocks(...ids: number[]): Blocks {
+  return { blocked: new Set(ids), list: [], loaded: true, block: vi.fn(() => Promise.resolve(true)), unblock: vi.fn(() => Promise.resolve(true)), signal: vi.fn() };
 }
 
 beforeEach(() => {
@@ -521,19 +525,36 @@ describe('one-level replies', () => {
     expect(screen.getByRole('button', { name: 'Jump to first unread' })).toBeTruthy();
   });
 
+  it('gives the focus to the message in the phone view when a blocked author removes it', async () => {
+    phoneViewport();
+    const mine = { ...reply(2, 'my answer'), author_id: 2 };
+    const after = (first: MessageV2) => <BlocksProvider value={blocks(3)}>{conversation([first, mine])}</BlocksProvider>;
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
+    const { rerender } = render(after(root()));
+    fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
+    const thread = await screen.findByRole('region', { name: 'Thread' });
+    const box = within(thread).getByRole('textbox', { name: 'Reply in thread' });
+    box.focus();
+    expect(document.activeElement).toBe(box);
+
+    rerender(after({ ...root(), body: 'This message was removed by its author.', removed: true }));
+
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(thread.querySelector('.messages > [data-message-id="1"]'));
+  });
+
   it('keeps a thread under a blocked root shown when the window widens', async () => {
     const setPhone = phoneViewport();
     const mine = { ...reply(2, 'my answer'), author_id: 2 };
     vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
-    const blocks = { blocked: new Set([3]), list: [], loaded: true, block: vi.fn(() => Promise.resolve(true)), unblock: vi.fn(() => Promise.resolve(true)), signal: vi.fn() };
-    render(<BlocksProvider value={blocks}>{conversation([root(), mine])}</BlocksProvider>);
+    render(<BlocksProvider value={blocks(3)}>{conversation([root(), mine])}</BlocksProvider>);
     expect(messageRow(1).getByText('Blocked message')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
-    const thread = await screen.findByRole('region', { name: threadName });
+    const thread = await screen.findByRole('region', { name: 'Thread' });
     expect(thread.closest('.log')).toBeNull();
 
     setPhone(false);
-    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(screen.getByRole('region', { name: 'Thread' })).toBe(thread);
     expect(thread.isConnected).toBe(true);
     expect(thread.closest('.log > .messages > li.blocked')).not.toBeNull();
   });
@@ -590,6 +611,84 @@ describe('one-level replies', () => {
     fireEvent.change(box, { target: { value: 'half written' } });
     rerender(conversation([root(), reply(2), reply(3)]));
     expect(screen.getByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('value', 'half written');
+  });
+});
+
+describe('blocking a thread author', () => {
+  const privateRoot = { ...root({ kind: 'net', net_id: 4 }), body: 'First message' };
+  const otherReply = reply(2, 'Another message');
+  const myReply = { ...reply(3, 'My reply'), author_id: 2 };
+  const messages = [privateRoot, otherReply, myReply];
+  const withBlocks = (...ids: number[]) => <BlocksProvider value={blocks(...ids)}>{conversation(messages, [], vi.fn(), 'open', 7)}</BlocksProvider>;
+
+  beforeEach(() => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages } });
+  });
+
+  it('keeps the same open thread and collapses both messages by the blocked author', async () => {
+    const { rerender } = render(withBlocks());
+    openReply();
+    const thread = await screen.findByRole('region', { name: threadName });
+    const box = within(thread).getByRole('textbox', { name: 'Reply to bea' });
+    box.focus();
+
+    rerender(withBlocks(3));
+
+    expect(thread.isConnected).toBe(true);
+    expect(screen.getByRole('region', { name: 'Thread' })).toBe(thread);
+    expect(within(thread).getAllByText('Blocked message')).toHaveLength(2);
+    expect(within(thread).queryByText(privateRoot.body)).toBeNull();
+    expect(within(thread).queryByText(otherReply.body)).toBeNull();
+    // Who reads the reply is still said: it names nobody.
+    expect(within(thread).getByText('→ net blue;').closest('p')?.textContent).toBe('Replying to → net blue; the audience cannot be changed.');
+    expect(within(thread).getByText(myReply.body)).toBeTruthy();
+    expect(within(thread).getByRole('textbox', { name: 'Reply in thread' })).toBe(box);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('keeps a half-typed reply through the block and when the thread opens again', async () => {
+    const { rerender, unmount } = render(withBlocks());
+    openReply();
+    const box = await screen.findByRole('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'Half written' } });
+
+    rerender(withBlocks(3));
+
+    expect(screen.getByRole('region', { name: /Thread/ }).contains(box)).toBe(true);
+    expect(box).toHaveProperty('value', 'Half written');
+    unmount();
+    render(withBlocks(3));
+    expect(await screen.findByRole('textbox', { name: 'Reply in thread' })).toHaveProperty('value', 'Half written');
+  });
+
+  it('gives the focus to the message when a blocked author removes it', async () => {
+    const after = (first: MessageV2) => <BlocksProvider value={blocks(3)}>{conversation([first, otherReply, myReply], [], vi.fn(), 'open', 7)}</BlocksProvider>;
+    const { rerender } = render(after(privateRoot));
+    fireEvent.click(messageRow(3).getByRole('button', { name: /^Open thread for ada/ }));
+    const box = await screen.findByRole('textbox', { name: 'Reply in thread' });
+    box.focus();
+    expect(document.activeElement).toBe(box);
+
+    rerender(after({ ...privateRoot, body: 'This message was removed by its author.', removed: true }));
+
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector('.log > .messages > li[data-message-id="1"]'));
+  });
+
+  it('restores the author, root and replies in place when unblocked', async () => {
+    const { rerender } = render(withBlocks(3));
+    fireEvent.click(messageRow(3).getByRole('button', { name: /^Open thread for ada/ }));
+    const heading = await screen.findByRole('heading', { name: 'Thread' });
+    const thread = heading.closest('section');
+
+    rerender(withBlocks());
+
+    const restored = screen.getByRole('region', { name: threadName });
+    expect(restored).toBe(thread);
+    expect(within(restored).getByText(privateRoot.body)).toBeTruthy();
+    expect(within(restored).getByText(otherReply.body)).toBeTruthy();
+    expect(within(restored).getByRole('textbox', { name: 'Reply to bea' })).toBeTruthy();
+    expect(within(restored).queryByText('Blocked message')).toBeNull();
   });
 });
 
@@ -811,6 +910,22 @@ describe('an archived channel (issue #844)', () => {
   });
 });
 
+
+it('focuses the message when its removal takes away the focused reply box', async () => {
+  const first = root();
+  vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [first] } });
+  const { rerender } = view([first]);
+  openReply();
+  const box = await screen.findByRole('textbox', { name: 'Reply to bea' });
+  const message = box.closest('.log > .messages > li');
+  box.focus();
+  expect(document.activeElement).toBe(box);
+
+  rerender(conversation([{ ...first, body: 'This message was removed by its author.', removed: true }]));
+
+  expect(box.isConnected).toBe(false);
+  expect(document.activeElement).toBe(message);
+});
 
 it('scrubs fetched thread copies and late pages when live tombstones arrive', async () => {
   let receive: (message: MessageV2) => void = () => undefined;
