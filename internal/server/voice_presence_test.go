@@ -960,15 +960,14 @@ func TestVoicePresenceSocketStreams(t *testing.T) {
 // TestVoicePresenceSocketRoomShownAgain: a room that could not be read is
 // hidden from the presence socket, and when a later pass reads it again the
 // socket is told, even if the people are the same as before the failure
-// (issue #610). A room with nobody in it shows nothing either way, so that
-// return sends no frame.
+// (issue #610). So it is for a room with nobody in it: its channel was not
+// available while the room was unread, and is again (issue #3857).
 func TestVoicePresenceSocketRoomShownAgain(t *testing.T) {
 	tests := []struct {
 		name string
 		// occupant is who is in the room before it cannot be read.
 		occupant []fakeParticipant
-		// back is the frame wanted when the room is read again; "" means
-		// none is sent.
+		// back is who the frame shows when the room is read again.
 		back string
 		// next changes the room, and after is the frame that gives: a frame
 		// sent where none was due would be read ahead of it.
@@ -1040,25 +1039,22 @@ func TestVoicePresenceSocketRoomShownAgain(t *testing.T) {
 				t.Fatalf("first read: frame = %q, want %q", got, want)
 			}
 
-			// The room cannot be read: its people are hidden. Nobody to hide
-			// in the empty room, so that case sends nothing here.
+			// The room cannot be read: its people are hidden, and the channel
+			// is not available, also when nobody was there before: nobody
+			// knows who is now (issue #3857).
 			f.lk.config(func(l *scriptedLiveKit) { l.listFail = map[string]bool{room: true} })
 			f.clock.Advance(testPassGap)
 			f.pass(t)
-			if len(tc.occupant) > 0 {
-				if got := frame("unreadable"); got != "" {
-					t.Fatalf("unreadable: frame = %q, want nobody", got)
-				}
+			if s := readPresence(t, conn); s.Available {
+				t.Fatalf("unreadable: %+v, want it not available", s)
 			}
 
 			// Read again, with the people the failure left behind.
 			f.lk.config(func(l *scriptedLiveKit) { l.listFail = nil })
 			f.clock.Advance(testPassGap)
 			f.pass(t)
-			if tc.back != "" {
-				if got := frame("read again"); got != tc.back {
-					t.Fatalf("read again: frame = %q, want %q", got, tc.back)
-				}
+			if got := frame("read again"); got != tc.back {
+				t.Fatalf("read again: frame = %q, want %q", got, tc.back)
 			}
 
 			// A frame sent where none was due would be read here, ahead of
@@ -1949,8 +1945,9 @@ func TestVoiceImmediateRemovalIsAuditedWhenLiveKitHadThem(t *testing.T) {
 }
 
 // Recovery from an outage through a sweep does not show what was seen before
-// the outage. Presence is available again as soon as LiveKit answers, but a
-// room shows nobody until it has been read.
+// the outage. Voice is available again as soon as LiveKit answers, but the
+// channel shows nobody, and is not available, until its room has been read
+// (issue #3857).
 func TestVoicePollerRecoveryThroughASweepShowsNobodyUntilRead(t *testing.T) {
 	f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
 	room := f.inUse(t, f.ops)
@@ -1971,16 +1968,15 @@ func TestVoicePollerRecoveryThroughASweepShowsNobodyUntilRead(t *testing.T) {
 	f.lk.setListStatus(0)
 	f.clock.Advance(voiceSweepInterval + voiceBackoffMax)
 	f.sweep(t)
-	s := f.snap(t, f.ops)
-	if !s.Available {
-		t.Fatal("presence is not available after LiveKit answered the sweep")
+	if got := f.srv.voice.health(); got != schema.HealthVoiceOK {
+		t.Fatalf("health after LiveKit answered the sweep = %q", got)
 	}
-	if got := f.who(t, f.ops); got != "" && got != "-" {
-		t.Errorf("after the sweep, before any pass: %q, want nobody (she left during the outage)", got)
+	if s := f.snap(t, f.ops); s.Available || len(s.Rooms) != 0 {
+		t.Errorf("after the sweep, before any pass: %+v, want it not available (she left during the outage)", s)
 	}
 	f.pass(t)
-	if got := f.who(t, f.ops); got != "" && got != "-" {
-		t.Errorf("after the pass: %q", got)
+	if s := f.snap(t, f.ops); !s.Available || len(s.Rooms) != 1 || len(s.Rooms[0].Participants) != 0 {
+		t.Errorf("after the pass: %+v, want it available with nobody", s)
 	}
 	if n := len(f.audits(t, store.AuditVoiceLeft)); n != 1 {
 		t.Errorf("voice_left = %d, want 1", n)
@@ -1988,8 +1984,8 @@ func TestVoicePollerRecoveryThroughASweepShowsNobodyUntilRead(t *testing.T) {
 }
 
 // One room LiveKit cannot answer for is that room's problem. The others are
-// still read and enforced, presence stays available, and the unreadable room
-// shows nobody until it can be read again.
+// still read and enforced, their presence stays available, and the unreadable
+// room shows nobody until it can be read again.
 func TestVoicePollerOneUnreadableRoomIsNotAnOutage(t *testing.T) {
 	f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
 	bad, good := f.inUse(t, f.ops), f.inUse(t, f.ops2)

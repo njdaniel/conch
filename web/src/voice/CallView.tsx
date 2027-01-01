@@ -571,7 +571,7 @@ export function CallView({ client, state, serverMute = null, tiles, viewer = til
                   <button type="button" onClick={() => { onOpen(state.channel as string); }}><span>#{state.channel}</span></button>
                 ) : <>#{state.channel ?? 'voice'}</>}
               </span>
-              {sharingNames.length === 0 ? null : <>{' '}<span>Sharing: {sharingNames.join(', ')}</span></>}
+              {sharingNames.length === 0 ? null : <>{' '}<span className="call-sharing">Sharing: {sharingNames.join(', ')}</span></>}
               {speakerNames.length === 0 ? null : <>{' '}<span>Speaking: {speakerNames.join(', ')}</span></>}
             </p>
             {compact ? <VoiceStatus state={state} showPhase server={serverMute} /> : null}
