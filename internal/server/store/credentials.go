@@ -158,7 +158,9 @@ func insertCredentialTx(ctx context.Context, tx execer, principalID int64, label
 // is appended in the same transaction; its detail names the credential id and
 // label, never the token or hash.
 //
-// It returns ErrPrincipalNotFound or ErrCredentialExpiryPast without writing.
+// It returns ErrPrincipalNotFound or ErrCredentialExpiryPast without writing,
+// and ErrCredentialInvalid when the credential it is asked with has ended
+// (requireActingCredentialTx).
 // When forbidOwner is true, an owner target returns ErrOwnerProtected; the
 // target's mark is checked in the insertion transaction (issue #790).
 func (s *Store) CreateCredential(ctx context.Context, actor string, principalID int64, label string, expiresAt *time.Time, forbidOwner ...bool) (schema.CredentialV1, string, error) {
@@ -196,6 +198,9 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 
 	var out schema.CredentialV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		// The route guard asked act_as_members before the write; ask again
 		// under the write lock, so a permission removed since is seen (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
@@ -344,11 +349,16 @@ func scanCredentials(rows *sql.Rows) ([]schema.CredentialV1, error) {
 // must be covered before any lifecycle state is exposed. Kept sign-ins have an
 // idle bound and are not fixed-expiry credentials, so this path cannot move
 // their hard deadline. No non-kept credential gains kept or renewable state.
+// An acting credential that has ended is ErrCredentialInvalid
+// (requireActingCredentialTx).
 func (s *Store) RenewCredential(ctx context.Context, actor string, credentialID int64, expiresAt time.Time, forbidOwner ...bool) (schema.CredentialV1, error) {
 	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
 	expiresAt = expiresAt.Truncate(time.Millisecond)
 	var out schema.CredentialV1
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
 			return err
 		}
@@ -455,6 +465,8 @@ func (s *Store) RenewCredential(ctx context.Context, actor string, credentialID 
 // (the old credential's expiry has passed) without writing anything. When
 // forbidOwner is true, a credential belonging to an owner also returns
 // ErrCredentialNotFound without writing anything (issue #790, ADR-010 §4.1).
+// An acting credential that has ended is ErrCredentialInvalid
+// (requireActingCredentialTx); a live one may be the one rotated.
 func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID int64, forbidOwner ...bool) (schema.CredentialV1, string, error) {
 	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
 	token, err := newCredentialToken()
@@ -465,6 +477,11 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 	var runs []EndedRun
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs = nil
+		// First, and so before this rotation revokes anything: the acting
+		// credential may be the one rotated.
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		// The route guard asked act_as_members; ask again under the write
 		// lock (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {

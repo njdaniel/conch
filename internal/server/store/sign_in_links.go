@@ -223,12 +223,12 @@ func (s *Store) CreateSignInLink(ctx context.Context, actor string, creatorID, p
 	return out, nil
 }
 
-// requireActingCredentialTx refuses, with ErrCredentialInvalid, a link asked
+// requireActingCredentialTx refuses, with ErrCredentialInvalid, a write asked
 // for with a credential that has ended since the request was authenticated
-// (issue #3673, as #3556 for invites): a disable and a sweep may have come in
-// between, and have closed the links they could see. A context with no
-// credential (the host) passes. The three writers of a link ask under the
-// write lock, before they write anything.
+// (issues #3673 and #3913, as #3556 for invites): a disable and a sweep may
+// have come in between, and have ended what they could see. A context with no
+// credential (the host) passes. The writers of links, credentials and hooks
+// ask under the write lock, before they write anything.
 func requireActingCredentialTx(ctx context.Context, tx execer) error {
 	credID, ok := actingCredential(ctx)
 	if !ok {

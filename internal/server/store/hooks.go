@@ -116,7 +116,8 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 
 // CreateHookWithFormat is CreateHookWithLabel for a hook that reads the given
 // body format (issue #3036); empty means schema.HookFormatConch. An unknown
-// format is an error and stores nothing.
+// format is an error and stores nothing. An acting credential that has ended
+// is ErrCredentialInvalid (requireActingCredentialTx).
 func (s *Store) CreateHookWithFormat(ctx context.Context, actor, token, label string, format schema.HookFormat, channelID, principalID int64, forbidOwner ...bool) (Hook, error) {
 	if err := format.Validate(); err != nil {
 		return Hook{}, fmt.Errorf("store: create hook: %w", err)
@@ -125,6 +126,9 @@ func (s *Store) CreateHookWithFormat(ctx context.Context, actor, token, label st
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActingCredentialTx(ctx, tx); err != nil {
+			return err
+		}
 		// The route guard asked act_as_members; ask again under the write
 		// lock (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {

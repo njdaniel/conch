@@ -128,6 +128,11 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 		return
 	}
+	if errors.Is(err, store.ErrCredentialInvalid) {
+		// The acting credential ended since the request was authenticated.
+		writeUnauthenticated(w)
+		return
+	}
 	if room := (*store.TemporaryRoomError)(nil); errors.As(err, &room) {
 		// A temporary room takes no hook (issue #3235). Said only to someone
 		// in the room or who holds manage_channels (above).
