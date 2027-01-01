@@ -26,8 +26,8 @@ import { useMessageTranslation } from '../translation/MessageTranslation';
 import { useCopy } from '../useCopy';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
-import { dmDraft, type DmDraft } from './drafts';
-import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
+import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
+import { canRetrySend, cannotMessage, noAccess, peerName, removedBody, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { useTranscriptPlace } from './useTranscriptPlace';
 
@@ -112,7 +112,7 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, editPaused, translates, log, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, draft, edit, canStartEdit, editPaused, translates, log, onEdit, onRemove }: {
   readonly message: DMMessageV1;
   readonly viewer: number;
   readonly author: string;
@@ -120,6 +120,9 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly api: DmApi;
   readonly conversation: number;
   readonly canWrite: boolean;
+  readonly draft: DmDraft;
+  readonly edit: DmEditDraft | null;
+  readonly canStartEdit: boolean;
   readonly editPaused: string | undefined;
   // False while direct messages are off: the server translates none then.
   readonly translates: boolean;
@@ -127,12 +130,9 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
-  const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
-  const [text, setText] = useState(message.body);
-  const [original, setOriginal] = useState(message.body);
-  const [lastSent, setLastSent] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [problem, setProblem] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [removeBusy, setRemoveBusy] = useState(false);
   const [menuAccess, setMenuAccess] = useState<boolean | null>(null);
   const mine = message.author_id === viewer;
   const removed = message.removed === true;
@@ -143,17 +143,18 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const editor = useRef<HTMLTextAreaElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const pause = useId();
-  const conflict = useEditConflict(original, message.body, lastSent, (body) => {
-    setOriginal(body);
-    setLastSent(null);
+  const conflict = useEditConflict(edit?.original ?? message.body, message.body, edit?.lastSent ?? null, (body) => {
+    if (edit !== null && !edit.saving) draft.setEdit(edit, { ...edit, original: body, lastSent: null });
   }, editor);
   useLayoutEffect(() => {
     if (conflict.warning !== null) revealEditor(form.current, conflict.warning);
   }, [conflict.warning]);
   const keepButton = useRef<HTMLButtonElement>(null);
+  const focusEditor = useRef(false);
+  const resumeEditorFocus = useRef(false);
   const restore = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
-  const shownMode = removed || (mode === 'edit' && !canWrite) ? 'view' : mode;
+  const shownMode = removed ? 'view' : edit !== null && canWrite ? 'edit' : removing ? 'remove' : 'view';
   const who = mine ? `your message from ${when}` : `${author}'s message from ${when}`;
   const translation = useMessageTranslation({ message, place: { kind: 'dm', conversationId: conversation }, viewer, who, row, offered: !mine && translates });
   const copied = useCopy(removed, more);
@@ -168,19 +169,19 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   // An edit under way when writing stops (direct messages turned off, the
   // other person out of reach) is put away, not ended: it comes back with what
   // was typed if writing does. What stopped it is the conversation's to say.
-  if (mode === 'edit' && !canWrite && problem !== '') setProblem('');
+  if (edit !== null && !canWrite && problem !== '') setProblem('');
   const items: MenuItem[] = [];
   if (hasActions && mine) {
     if (canWrite) items.push({
-      key: 'edit', label: 'Edit', onSelect: () => {
-        setOriginal(message.body);
-        setLastSent(null);
-        setText(message.body);
+      key: 'edit', label: 'Edit', disabled: !canStartEdit,
+      reason: canStartEdit ? undefined : 'Finish your open edit first.',
+      onSelect: () => {
+        focusEditor.current = true;
         conflict.reset();
-        setMode('edit');
+        draft.setEdit(null, { id: message.id, text: message.body, original: message.body, lastSent: null, saving: false });
       },
     });
-    items.push({ key: 'remove', label: 'Remove', onSelect: () => { setMode('remove'); } });
+    items.push({ key: 'remove', label: 'Remove', onSelect: () => { setRemoving(true); } });
   } else if (hasActions) {
     // As in a channel, a translation item hands focus back to the button.
     items.push(...translation.items.map((item) => ({ ...item, onSelect: () => { more.current?.focus(); item.onSelect(); } })));
@@ -194,6 +195,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     if (row.current?.closest('[inert]') !== null) return;
     // A focused action or editor may have been removed in this commit.
     if (lastFocus.current?.isConnected === false && document.activeElement === document.body) {
+      if (!canWrite && !removed && edit !== null) resumeEditorFocus.current = true;
       (more.current ?? row.current).focus({ preventScroll: true });
     }
   }, [canWrite, removed, translatable]);
@@ -201,10 +203,15 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   useLayoutEffect(() => {
     if (row.current?.closest('[inert]') !== null) return;
     if (shownMode === 'edit') {
-      // Chosen from the menu, the focus is in this row or nowhere. An edit that
-      // comes back by itself doesn't take it from another place.
+      // A newly opened conversation leaves focus where it is. A pause in this
+      // view can give focus back to the editor if the reader hasn't moved on.
       const active = document.activeElement;
-      if (active === document.body || row.current.contains(active)) editor.current?.focus();
+      if (focusEditor.current) editor.current?.focus();
+      else if (resumeEditorFocus.current && (active === document.body || row.current.contains(active))) {
+        editor.current?.focus({ preventScroll: true });
+      }
+      focusEditor.current = false;
+      resumeEditorFocus.current = false;
     } else if (shownMode === 'remove') keepButton.current?.focus();
     else if (restore.current) {
       (more.current ?? row.current).focus();
@@ -213,12 +220,17 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     if (lastFocus.current?.isConnected === false) lastFocus.current = null;
   }, [menuOpen, shownMode]);
 
-  function end() {
+  function focusBack() {
     const active = document.activeElement;
-    if (active === document.body || row.current?.contains(active) === true) {
-      if (mode !== 'view') restore.current = true;
+    if (row.current !== null && (active === document.body || row.current.contains(active))) {
+      restore.current = true;
     }
-    setMode('view');
+  }
+
+  function end() {
+    focusBack();
+    if (edit !== null) draft.setEdit(edit, null);
+    setRemoving(false);
     setProblem('');
   }
 
@@ -230,22 +242,28 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
 
   async function save(event: SyntheticEvent) {
     event.preventDefault();
-    if (editPaused !== undefined || busy || text.trim() === '' || text === message.body) return;
+    if (edit === null || draft.getEdit() !== edit || editPaused !== undefined || edit.saving || edit.text.trim() === '' || edit.text === message.body) return;
     if (conflict.warnBeforeSave()) {
       setProblem('');
       return;
     }
-    setLastSent(text);
-    setBusy(true);
-    const failure = await onEdit(message.id, text);
-    setBusy(false);
-    if (failure === null) end();
-    else setProblem(failureLine(failure));
+    const saving = { ...edit, lastSent: edit.text, saving: true };
+    draft.setEdit(edit, saving);
+    const failure = await onEdit(message.id, edit.text);
+    if (draft.getEdit() !== saving) return;
+    if (failure === null) {
+      focusBack();
+      draft.setEdit(saving, null);
+      setProblem('');
+    } else {
+      draft.setEdit(saving, { ...saving, saving: false });
+      setProblem(failureLine(failure));
+    }
   }
   async function confirm() {
-    setBusy(true);
+    setRemoveBusy(true);
     const failure = await onRemove(message.id);
-    setBusy(false);
+    setRemoveBusy(false);
     if (failure === null) end();
     else setProblem(failureLine(failure));
   }
@@ -258,23 +276,23 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
       }}>
       <MessageLine at={message.created_at} author={author} authorId={message.author_id} avatar={avatar} viewer={viewer} interactive={false}>
         {message.edited_at === undefined || removed ? null : <span className="hint"> (edited)</span>}
-        {shownMode === 'edit' ? (
+        {shownMode === 'edit' && edit !== null ? (
           <form ref={form} className="message-editor" onSubmit={(event) => void save(event)} onKeyDown={cancelOnEscape}>
             <label>
               Edit message
               <textarea
                 ref={editor}
                 rows={2}
-                readOnly={busy}
-                value={text}
-                onChange={(event) => { setText(event.target.value); }}
+                readOnly={edit.saving}
+                value={edit.text}
+                onChange={(event) => { draft.setEdit(edit, { ...edit, text: event.target.value }); }}
               />
             </label>
             {editPaused === undefined ? null : <p id={pause} role="status" className="hint">{editPaused}</p>}
             <EditConflictNotice body={conflict.warning} />
             <div className="editor-actions">
               <button type="submit"
-                disabled={editPaused === undefined && (busy || text.trim() === '' || text === message.body)}
+                disabled={editPaused === undefined && (edit.saving || edit.text.trim() === '' || edit.text === message.body)}
                 aria-disabled={editPaused === undefined ? undefined : true}
                 aria-describedby={editPaused === undefined ? undefined : pause}
                 onKeyDown={conflict.guardSaveKey}
@@ -296,12 +314,29 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
       {shownMode === 'remove' ? (
         <span role="group" aria-label="Remove this message?" onKeyDown={cancelOnEscape}>
           Remove this message?{' '}
-          <button type="button" disabled={busy} onClick={() => void confirm()}>Yes, remove</button>
+          <button type="button" disabled={removeBusy} onClick={() => void confirm()}>Yes, remove</button>
           <button ref={keepButton} type="button" onClick={end}>Keep</button>
         </span>
       ) : null}
       {problem === '' ? null : <p role="alert" className="hint">{problem}</p>}
     </li>
+  );
+}
+
+function RecoverEdit({ draft, edit, removed }: { readonly draft: DmDraft; readonly edit: DmEditDraft; readonly removed: boolean }) {
+  return (
+    <div className="message-editor banner">
+      <p role="alert" className="hint">
+        {removed ? removedBody : 'The message you were editing is not in the loaded history.'} You can still copy your edit.
+      </p>
+      <label>
+        Your unsaved edit
+        <textarea readOnly rows={2} value={edit.text} />
+      </label>
+      <div className="editor-actions">
+        <button type="button" onClick={() => { draft.setEdit(edit, null); }}>Discard edit</button>
+      </div>
+    </div>
   );
 }
 
@@ -430,6 +465,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const { blocked } = useBlocksContext();
   const [initialDraft] = useState(() => draftOwner ?? dmDraft(api, conversationId, draft));
   const filesAndText = draftOwner ?? initialDraft;
+  const edit = useSyncExternalStore(filesAndText.subscribeEdit, filesAndText.getEdit);
   useLayoutEffect(() => {
     if (draftOwner !== undefined) return;
     initialDraft.start();
@@ -503,6 +539,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   }
 
   const historyAvailable = state.status === 'ready';
+  const editMessage = edit === null ? undefined : state.messages.get(edit.id);
   const canSearch = historyAvailable && isDmOperationServed('searchDmMessages');
   const search = canSearch ? (
     <button ref={searchButton} type="button" className="dm-search-button" aria-label="Search" title="Search" aria-expanded={searching} onClick={() => { setSearching((on) => !on); }}>
@@ -520,6 +557,9 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         setSearching(false);
         searchButton.current?.focus();
       }} /> : null}
+      {edit !== null && (editMessage === undefined || editMessage.removed === true) ? (
+        <RecoverEdit draft={filesAndText} edit={edit} removed={editMessage?.removed === true} />
+      ) : null}
       {historyAvailable ? (
       <div ref={log} role="log" aria-label="Messages" aria-live="polite" tabIndex={0} className="dm-log">
         {state.older === null ? null : (
@@ -546,6 +586,9 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               api={api}
               conversation={conversationId}
               canWrite={canWrite}
+              draft={filesAndText}
+              edit={edit?.id === m.id ? edit : null}
+              canStartEdit={edit === null}
               editPaused={state.editSync === 'offline' ? editPausedText : state.editSync === 'rereading' ? editWaitsText : undefined}
               translates={translates}
               log={log}

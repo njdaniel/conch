@@ -19,6 +19,14 @@ interface Draft {
   readonly skipped: readonly string[];
 }
 
+export interface DmEditDraft {
+  readonly id: number;
+  readonly text: string;
+  readonly original: string;
+  readonly lastSent: string | null;
+  readonly saving: boolean;
+}
+
 export function attachedFiles(draft: Draft): readonly DMFileV1[] | null {
   const files: DMFileV1[] = [];
   for (const item of draft.files) {
@@ -32,14 +40,22 @@ export function attachedFiles(draft: Draft): readonly DMFileV1[] | null {
 // even when two mounted views refer to the same draft.
 export function dmDraft(api: DmApi | null, conversation: number, text = '') {
   let draft: Draft = { text, files: [], skipped: [] };
+  let edit: DmEditDraft | null = null;
   let nextKey = 0;
   let active = true;
   const listeners = new Set<() => void>();
+  const editListeners = new Set<() => void>();
   const retryTimers = new Map<number, number>();
 
   function update(next: Draft) {
     draft = next;
     for (const listener of listeners) listener();
+  }
+
+  function updateEdit(next: DmEditDraft | null) {
+    if (edit === next) return;
+    edit = next;
+    for (const listener of editListeners) listener();
   }
 
   function replaceFile(key: number, next: DraftFile) {
@@ -87,6 +103,16 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
     },
     setText: (next: string) => {
       if (active && draft.text !== next) update({ ...draft, text: next });
+    },
+    // Typing here needn't redraw the composer. A late reply can only change
+    // the edit that made the request.
+    getEdit: () => edit,
+    subscribeEdit: (listener: () => void) => {
+      editListeners.add(listener);
+      return () => { editListeners.delete(listener); };
+    },
+    setEdit: (held: DmEditDraft | null, next: DmEditDraft | null) => {
+      if (active && edit === held) updateEdit(next);
     },
     add: (files: readonly File[]) => {
       if (!active || files.length === 0) return;
@@ -136,6 +162,7 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
       for (const timer of retryTimers.values()) window.clearTimeout(timer);
       retryTimers.clear();
       update({ text: '', files: [], skipped: [] });
+      updateEdit(null);
     },
   };
 }

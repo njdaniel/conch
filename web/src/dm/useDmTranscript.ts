@@ -470,7 +470,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const edit = useCallback(async (message: number, body: string): Promise<DmFailure | null> => {
     if (!canWrite || recovery.editSync !== 'ready') return 'unavailable';
     const result = await api.edit(conversation, message, body);
-    if (!recovery.active || recovery.revoked) return null;
+    // The draft still needs the answer if the writer switched conversations.
+    if (!recovery.active || recovery.revoked) return result.ok ? null : result.failure;
     if (result.ok) {
       act({ type: 'merge', messages: [result.value] });
       if (recovery.after !== null && result.value.revision > recovery.after + 1) void catchUp();
