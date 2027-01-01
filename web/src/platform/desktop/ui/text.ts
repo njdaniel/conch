@@ -455,6 +455,7 @@ export function updateDialogDetail(callActive: boolean): string {
 // said by colour alone (UX-22).
 export const signInWords: Readonly<Record<ProfileSignIn, string>> = {
   kept: 'Signed in, kept on this computer',
+  saving: 'Signed in, still being saved on this computer',
   'this-run': 'Signed in until the app closes',
   'window-only': 'Signed in for this window only',
   'signed-out': 'Not signed in',

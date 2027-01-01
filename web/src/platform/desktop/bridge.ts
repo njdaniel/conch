@@ -68,6 +68,8 @@ export type ServerAddressRefusal = 'malformed' | 'scheme' | 'userinfo' | 'path' 
 // entry a read could open (vault.has), without decrypting anything; it is a
 // word for the person, never a credential or a promise that one will work.
 //  kept: a sign-in is saved in the keyring for this server;
+//  saving: one is saved, but the key that opens it is not on the disk yet, so
+//    a crash now would lose it (Windows, the app's first seconds, #3820);
 //  this-run: main holds one in memory until the app closes;
 //  window-only: the active window holds one kept nowhere else (an
 //    operator's, ADR-012, or a guest's);
@@ -82,7 +84,7 @@ export type ServerAddressRefusal = 'malformed' | 'scheme' | 'userinfo' | 'path' 
 //    (issue #2727).
 // paused is said of the active server only, and ended of the others: main
 // knows the verdict only for the window in force, and polls only the rest.
-export type ProfileSignIn = 'kept' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused' | 'ended';
+export type ProfileSignIn = 'kept' | 'saving' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused' | 'ended';
 
 // What the server rail may know of a server not in force (issue #2727): only
 // whether anything is unread there and how many approvals wait for the

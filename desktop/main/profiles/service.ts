@@ -52,6 +52,7 @@ import { PROFILES_CHANGED, PROFILES_EVENTS } from '../../shared/bridge-names.ts'
 import type { CompatView, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfilesView, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
+import type { KeyState } from '../keystate.ts';
 import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult, type Verdict } from '../compat.ts';
 import type { Classification, GetResult, PutResult, SessionOnlyReason, Vault } from '../vault/vault.ts';
 import type { BadgePoll, BadgeView, CountsAnswer } from './badges.ts';
@@ -127,6 +128,10 @@ export type StoredCheck = { readonly kind: 'account'; readonly account: Account 
 export interface ProfilesDeps {
   readonly store: ProfileStore;
   readonly vault: Vault;
+  // Whether the key that opens what the vault sealed is on the disk yet
+  // (keystate.ts, issue #3820). Absent where the key is kept before anything
+  // is sealed with it (Linux, macOS).
+  readonly keyState?: Pick<KeyState, 'onDisk' | 'check' | 'wait'>;
   readonly hooks: TeardownHooks;
   readonly createActivation: (spec: ActivationSpec) => Promise<Activation>;
   // The allowlist and the development flag (issue #946), this app's own
@@ -436,6 +441,11 @@ export class ProfilesService {
   // it at once. Display metadata only: nothing reads or keeps a sign-in by it.
   readonly #inVault = new Map<string, boolean>();
   #checking: Promise<void> | null = null;
+  // Profiles whose sign-in this run sealed with a key that was not on the disk
+  // yet (issue #3820): saved, but not kept until it is. #keyLate says that the
+  // wait for it ended without it.
+  readonly #settling = new Set<string>();
+  #keyLate = false;
   // Counts the puts and purges that set #inVault themselves.
   #vaultMarks = 0;
   // The badge poll of issue #2727. members: the profiles whose sign-in main
@@ -1316,7 +1326,10 @@ export class ProfilesService {
       if (this.#deps.badgeOf?.(id)?.unreachable === true) return 'unreachable';
     }
     if (this.#held.has(id)) return 'this-run';
-    if (this.#inVault.get(id) === true && !this.#signedOut.has(id) && !this.#sweeping.has(id) && !this.#unended.has(id)) return 'kept';
+    if (this.#inVault.get(id) === true && !this.#signedOut.has(id) && !this.#sweeping.has(id) && !this.#unended.has(id)) {
+      if (!this.#settling.has(id)) return 'kept';
+      return this.#keyLate ? 'this-run' : 'saving';
+    }
     if (current !== null && current.token() !== null) return 'window-only';
     return 'signed-out';
   }
@@ -1341,6 +1354,8 @@ export class ProfilesService {
   async #checkVault(): Promise<void> {
     const { store, vault } = this.#deps;
     if (store.corrupt) return;
+    // A key that came after the wait for it ended (issue #3820).
+    if (this.#keyLate && (await this.#deps.keyState?.check()) === true) this.#settled(true);
     const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
     // A put or purge that lands meanwhile knows better than a read that may
     // have come before it: its answer stands.
@@ -2389,7 +2404,7 @@ export class ProfilesService {
       this.#held.delete(id);
       this.#signedOut.delete(id);
       this.#noneKept.delete(id);
-      this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
+      this.#logKept(id);
     } else {
       // Not kept: this run only, in memory, and said so.
       this.#held.set(id, token);
@@ -2487,7 +2502,7 @@ export class ProfilesService {
             // revocation notice (issue #3002): it stays.
             if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
           }
-          this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
+          this.#logKept(id);
           return true;
         } else {
           if (this.#switcher.current === current && current.token() === token &&
@@ -2787,6 +2802,7 @@ export class ProfilesService {
     if (r.done && r.value.kind === 'stored') {
       this.#vaultMarks++;
       this.#inVault.set(id, true);
+      this.#settle(id);
     }
     const result: PutResult = r.done ? r.value : { kind: 'failed' };
     // Stored, or cut off at the bound and possibly still landing: the entry
@@ -2796,6 +2812,45 @@ export class ProfilesService {
     // wrote nothing, so an unread entry stays unread.
     if (result.kind === 'stored' || !r.done) this.#unread.delete(id);
     return { ...result, landed };
+  }
+
+  // settle follows a write that stored: until the key is on the disk too, a
+  // killed app could not open what was written, so the sign-in is not called
+  // kept (issue #3820). Nobody waits for it; a clean quit writes the key.
+  #settle(id: string): void {
+    const key = this.#deps.keyState;
+    if (key === undefined || key.onDisk) return;
+    this.#settling.add(id);
+    this.#keyLate = false;
+    void key.wait().then((onDisk) => {
+      this.#settled(onDisk);
+    });
+  }
+
+  // settled ends that wait, or finds the key after it. A sign-in no longer in the
+  // vault (signed out or removed meanwhile) is passed over.
+  #settled(onDisk: boolean): void {
+    if (this.#closing || this.#settling.size === 0 || (this.#keyLate && !onDisk)) return;
+    const saved = [...this.#settling].filter((id) => this.#inVault.get(id) === true);
+    const active = this.#switcher.current?.profileId ?? null;
+    const here = active !== null && saved.includes(active) && !this.#held.has(active);
+    if (onDisk) {
+      const late = this.#keyLate;
+      this.#settling.clear();
+      this.#keyLate = false;
+      if (here && late && this.#notice === 'not-kept') this.#setNotice(null);
+      if (active !== null && here) this.#logKept(active);
+    } else {
+      this.#keyLate = true;
+      if (here && this.#notice === null) this.#setNotice('not-kept');
+      this.#deps.log('conch-desktop: the key that opens a saved sign-in did not reach the disk in time', { ring: true });
+    }
+    this.#deps.onProfilesChange?.();
+  }
+
+  #logKept(id: string): void {
+    if (this.#settling.has(id)) this.#deps.log('conch-desktop: a sign-in was saved; the key that opens it is not on the disk yet', { ring: true });
+    else this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
   }
 
   // reportReplaced says what a write did to the sign-in it replaced, with

@@ -309,6 +309,39 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
   });
 
+  // Issue #3820. The key that opens the sign-in is in Chromium's Local State on
+  // Windows, which is written some 10 s after the start. The app says that the
+  // sign-in is still being saved until then, and is ended here as by a crash as
+  // soon as it says that it is kept.
+  test('a kill right after the app says that the first sign-in is kept: the relaunch is signed in', async () => {
+    test.skip(!windows, 'the key is in the keyring on Linux, not in a file that is written late');
+    test.setTimeout(180_000);
+    bus = await startSecretBus({ keyring: 'unlocked' });
+    run = await start(userData, bus);
+    const page = await addServer(run, server.origin);
+    await expect(keep(page)).toBeChecked();
+    const entry = page.getByRole('navigation', { name: 'Servers' }).locator('button[aria-current="page"]');
+    const keyOnDisk = (): boolean => {
+      try {
+        return readFileSync(join(userData, 'Local State'), 'utf8').includes('"encrypted_key"');
+      } catch {
+        return false;
+      }
+    };
+    await signIn(page, server.member.name, server.member.password);
+    await expect(bar(page)).toContainText(server.member.name);
+    await expect.poll(() => vaultFiles(userData).length).toBe(1);
+    await expect(entry).toHaveAccessibleDescription(/Signed in, kept on this computer$/u, { timeout: 60_000 });
+    expect(keyOnDisk(), 'the key is on the disk when the app says that the sign-in is kept').toBe(true);
+    run.app.child.kill('SIGKILL');
+    await run.app.exited;
+    await run.browser.close();
+
+    run = await start(userData, bus);
+    await expect(run.page.getByRole('heading', { name: 'general' })).toBeVisible();
+    await expect(signInForm(run.page)).toHaveCount(0);
+  });
+
   test('with the choice off: nothing is written, and the relaunch asks again', async () => {
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'unlocked' });
