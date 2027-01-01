@@ -666,8 +666,7 @@ func (p *voicePoller) claimShare(ctx context.Context, room store.VoiceRoom, prin
 	lastEnd, ended := p.shareEnded[key]
 	if claim != nil {
 		current := held != nil && held.startedAt.Equal(claim.Time())
-		adoption := held == nil && ended && lastEnd.Reason == voiceShareStopRotated && lastEnd.StartedAt.Time().Equal(claim.Time()) &&
-			p.now().Sub(lastEnd.EndedAt.Time()) < voiceShareAdoptWindow
+		adoption := held == nil && ended && p.shareAdoptable(lastEnd) && lastEnd.StartedAt.Time().Equal(claim.Time())
 		if !current && !adoption {
 			p.mu.Unlock()
 			r.order.Unlock()
@@ -835,11 +834,11 @@ func (p *voicePoller) claimShare(ctx context.Context, room store.VoiceRoom, prin
 		if claim != nil {
 			// The caller is never told the started_at of this claim, and
 			// only knows the one it adopted: that one may be adopted in the
-			// next room, for what is left of its window, unless a moderator
-			// has stopped this one meanwhile (stopRotatedShareLocked).
+			// next room, for what is left of its window, unless a moderator's
+			// stop or a revocation has ended this one meanwhile.
 			p.mu.Lock()
-			if end := p.shareEnded[key]; end.Reason == voiceShareStopOperator {
-				lastEnd.Reason, lastEnd.EndedAt = end.Reason, end.EndedAt
+			if end, ok := p.shareEnded[key]; ok && end.Reason != voiceShareStopRotated {
+				lastEnd.Reason = end.Reason
 			}
 			p.shareEnded[key] = lastEnd
 			p.mu.Unlock()
@@ -1019,7 +1018,9 @@ func sortedShareHolders(r *voiceRoomState) []int64 {
 // claim recorded after this has looked meets the revocation, already
 // committed, in its own re-read (shareEntitled). It then waits for the
 // withdrawal of any share of theirs a rotation ended in a room still
-// retiring (retiredShare). Call it after the revocation is committed and
+// retiring (retiredShares), and such a share can't be taken on in the next
+// room any more: its recorded end becomes reason too, with no row, as it has
+// one already (issue #3876). Call it after the revocation is committed and
 // before it is answered, with no lock held.
 //
 // Lock order: the room's claims, then its order, then p.mu, as every claim
@@ -1069,10 +1070,57 @@ func (p *voicePoller) endSharesOf(ctx context.Context, principalID, channelID in
 	// (forgetRoom, retireRoom, claimRunning). Its done channels are waited
 	// for, as waitRunningClaims waits for them, each closed by a withdrawal
 	// bounded by LiveKit's call timeouts.
-	var waits []chan struct{}
 	p.mu.Lock()
+	var changed []int64
+	for key, end := range p.shareEnded {
+		if key.principalID == principalID && (channelID == 0 || key.channelID == channelID) && p.shareAdoptable(end) {
+			end.Reason = reason
+			p.shareEnded[key] = end
+			changed = append(changed, key.channelID)
+		}
+	}
+	waits := p.withdrawalsLocked(principalID, channelID, retiredShares)
+	p.mu.Unlock()
+	for _, ch := range changed {
+		p.notify(ch)
+	}
+	for _, d := range waits {
+		<-d
+	}
+}
+
+// shareAdoptable reports whether a share that ended so may still be taken on
+// in the channel's next room, by the claim that names it: a rotation ended it,
+// less than voiceShareAdoptWindow ago.
+func (p *voicePoller) shareAdoptable(end schema.VoiceShareEnded) bool {
+	return end.Reason == voiceShareStopRotated && p.now().Sub(end.EndedAt.Time()) < voiceShareAdoptWindow
+}
+
+// adoptableSharers is everyone with a share that may still be taken on
+// (shareAdoptable): nobody holds it in a room, and a revocation ends it all the
+// same. It reads p.mu only.
+func (p *voicePoller) adoptableSharers() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var pids []int64
+	for key, end := range p.shareEnded {
+		if p.shareAdoptable(end) {
+			pids = append(pids, key.principalID)
+		}
+	}
+	return pids
+}
+
+func retiredShares(r *voiceRoomState) []int64 { return r.retiredShares }
+
+// withdrawalsLocked is the done channels of the rooms, channelID's or with 0
+// any, where a rotation ended what of says is principalID's and its sources may
+// still be being withdrawn. Each closes once LiveKit has answered or its call
+// has timed out. The caller holds p.mu, and waits for them without it.
+func (p *voicePoller) withdrawalsLocked(principalID, channelID int64, of func(*voiceRoomState) []int64) []chan struct{} {
+	var waits []chan struct{}
 	for r := range p.retiring {
-		if !slices.Contains(r.retiredShares, principalID) || (channelID != 0 && r.channelID != channelID) {
+		if !slices.Contains(of(r), principalID) || (channelID != 0 && r.channelID != channelID) {
 			continue
 		}
 		if r.withdrawDone != nil {
@@ -1082,10 +1130,7 @@ func (p *voicePoller) endSharesOf(ctx context.Context, principalID, channelID in
 			waits = append(waits, r.claimDone)
 		}
 	}
-	p.mu.Unlock()
-	for _, d := range waits {
-		<-d
-	}
+	return waits
 }
 
 // endHeldShare ends r's share if principalID holds it, as a stop does: the
@@ -1262,51 +1307,62 @@ func (p *voicePoller) stopShare(ctx context.Context, room store.VoiceRoom, calle
 		}
 		return nil
 	}
-	_, err := p.stopShareIn(ctx, r, callerID, callerID, claim)
-	return err
+	return p.stopShareIn(ctx, r, callerID, callerID, claim)
 }
 
-// stopShareOf is a moderator's stop of targetID's share in the channel,
-// whichever of its rooms it is in. Whether callerID may is the handler's to
-// decide (handleVoiceShareStop), before this is called.
+// voiceStopRounds bounds how many claims of one person a moderator's stop ends:
+// one a room is what there can be, and a client that claims again as fast as it
+// is stopped must not hold the moderator's request.
+const voiceStopRounds = 10
+
+// stopShareOf is a moderator's stop of targetID's share in the channel, in
+// every room of it: one that a rotation has retired in the store stays here,
+// with its share, until it is forgotten, and the person may have another in the
+// next room. Whether callerID may is the handler's to decide
+// (handleVoiceShareStop), before this is called.
 //
 // A share that the room's rotation ended may still be taken on in the next room
 // (claimShare): it is stopped too, by making its recorded end the moderator's.
 // Whether the share is held or only recorded is read under one p.mu, as an
 // adoption changes the one into the other: one under way is found as the held
-// share, and waited for on the room's claims.
+// share, and waited for on the room's claims. What a rotation withdraws from the
+// old room is waited for too, as a revocation does (endSharesOf), so nobody left
+// there sees the share after the answer.
 func (p *voicePoller) stopShareOf(ctx context.Context, channelID, callerID, targetID int64) {
-	for {
+	for range voiceStopRounds {
 		p.mu.Lock()
-		r := p.newestRoomLocked(channelID, func(r *voiceRoomState) bool { return r.shares[targetID] != nil })
+		r := p.oldestRoomLocked(channelID, func(r *voiceRoomState) bool { return r.shares[targetID] != nil })
 		if r == nil {
 			events := p.stopRotatedShareLocked(channelID, callerID, targetID)
+			waits := p.withdrawalsLocked(targetID, channelID, retiredShares)
 			p.mu.Unlock()
 			if len(events) > 0 {
 				p.writeEvents(ctx, events...)
 				p.notify(channelID)
 			}
+			for _, d := range waits {
+				<-d
+			}
 			return
 		}
 		p.mu.Unlock()
-		if stopped, _ := p.stopShareIn(ctx, r, callerID, targetID, nil); stopped {
-			return
-		}
-		// Gone while the room's claims were waited for: rotated, or an
-		// adoption undone. What is left of it is looked for again.
+		// It may be gone once the room's claims are free: rotated, or an
+		// adoption undone. Either way the channel is looked at again.
+		_ = p.stopShareIn(ctx, r, callerID, targetID, nil)
 	}
 }
 
-// newestRoomLocked is the newest room of channelID that holds says yes to, or
-// nil. The caller holds p.mu.
-func (p *voicePoller) newestRoomLocked(channelID int64, holds func(*voiceRoomState) bool) *voiceRoomState {
-	var newest *voiceRoomState
+// oldestRoomLocked is the oldest room of channelID that holds says yes to, or
+// nil: the record a stop leaves is then of the person's newest claim, the one
+// their page knows. The caller holds p.mu.
+func (p *voicePoller) oldestRoomLocked(channelID int64, holds func(*voiceRoomState) bool) *voiceRoomState {
+	var oldest *voiceRoomState
 	for _, r := range p.rooms {
-		if r.channelID == channelID && holds(r) && (newest == nil || r.id > newest.id) {
-			newest = r
+		if r.channelID == channelID && holds(r) && (oldest == nil || r.id < oldest.id) {
+			oldest = r
 		}
 	}
-	return newest
+	return oldest
 }
 
 // stopRotatedShareLocked makes the recorded end of targetID's share the stop of
@@ -1317,11 +1373,10 @@ func (p *voicePoller) newestRoomLocked(channelID int64, holds func(*voiceRoomSta
 func (p *voicePoller) stopRotatedShareLocked(channelID, callerID, targetID int64) []voiceEvent {
 	key := voiceShareEndKey{channelID: channelID, principalID: targetID}
 	end, ok := p.shareEnded[key]
-	now := p.now()
-	if !ok || end.Reason != voiceShareStopRotated || now.Sub(end.EndedAt.Time()) >= voiceShareAdoptWindow {
+	if !ok || !p.shareAdoptable(end) {
 		return nil
 	}
-	end.Reason, end.EndedAt = voiceShareStopOperator, schema.NewTimestamp(now)
+	end.Reason = voiceShareStopOperator
 	p.shareEnded[key] = end
 	return []voiceEvent{{
 		actor: fmt.Sprintf("principal:%d", callerID), action: store.AuditVoiceShareStopped, channelID: channelID,
@@ -1329,12 +1384,12 @@ func (p *voicePoller) stopRotatedShareLocked(channelID, callerID, targetID int64
 	}}
 }
 
-// stopShareIn ends targetID's share in r for callerID, and reports whether it
-// did. The share leaves presence and its row is written before LiveKit is asked
-// to withdraw the sources; a withdrawal that fails is retried by the passes,
-// and a row that cannot be written is logged: a stop is not refused for the
-// sake of its record. claim is stopShare's.
-func (p *voicePoller) stopShareIn(ctx context.Context, r *voiceRoomState, callerID, targetID int64, claim *schema.Timestamp) (bool, error) {
+// stopShareIn ends targetID's share in r for callerID, if there is one. The
+// share leaves presence and its row is written before LiveKit is asked to
+// withdraw the sources; a withdrawal that fails is retried by the passes, and a
+// row that cannot be written is logged: a stop is not refused for the sake of
+// its record. claim is stopShare's.
+func (p *voicePoller) stopShareIn(ctx context.Context, r *voiceRoomState, callerID, targetID int64, claim *schema.Timestamp) error {
 	r.claims.Lock()
 	defer r.claims.Unlock()
 	r.order.Lock()
@@ -1345,9 +1400,9 @@ func (p *voicePoller) stopShareIn(ctx context.Context, r *voiceRoomState, caller
 		p.mu.Unlock()
 		r.order.Unlock()
 		if stale {
-			return false, errVoiceShareStale
+			return errVoiceShareStale
 		}
-		return false, nil
+		return nil
 	}
 	reason, actor := voiceShareStopSelf, c.principalID
 	if c.principalID != callerID {
@@ -1365,7 +1420,7 @@ func (p *voicePoller) stopShareIn(ctx context.Context, r *voiceRoomState, caller
 	// still cannot be withdrawn (withdrawShares): a stopped share does not go
 	// on being watched.
 	p.withdrawAll(ctx, r, c.principalID, r.publishes)
-	return true, nil
+	return nil
 }
 
 // shareStoppedLocked records that the started share c of channelID ended

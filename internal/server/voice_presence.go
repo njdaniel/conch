@@ -3407,8 +3407,9 @@ func (s *Server) voiceChannelArchived(ctx context.Context, channelID int64) {
 }
 
 // channelClaimants is everyone the poller holds a share, a camera claim or a
-// running claim for in a room of channelID, live or retiring, each once, in
-// id order. It reads p.mu only.
+// running claim for in a room of channelID, live or retiring, or whose last one
+// a rotation ended and may still be adopted, each once, in id order. It reads
+// p.mu only.
 func (p *voicePoller) channelClaimants(channelID int64) []int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -3430,6 +3431,16 @@ func (p *voicePoller) channelClaimants(channelID int64) []int64 {
 	for r, pid := range p.retiring {
 		if r.channelID == channelID && pid != 0 {
 			seen[pid] = true
+		}
+	}
+	for key, end := range p.shareEnded {
+		if key.channelID == channelID && p.shareAdoptable(end) {
+			seen[key.principalID] = true
+		}
+	}
+	for key, end := range p.cameraEnded {
+		if key.channelID == channelID && p.cameraAdoptable(end) {
+			seen[key.principalID] = true
 		}
 	}
 	out := make([]int64, 0, len(seen))
