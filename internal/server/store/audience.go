@@ -1188,7 +1188,7 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 	scoped, predArgs := visibilityArgs(reader)
 	var msg Message
 	var recipients []int64
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, &recipients, func(tx execer) error {
 		if reader.PrincipalID > 0 {
 			member, err := isChannelMemberTx(ctx, tx, post.ChannelID, post.AuthorID)
 			if err != nil {
@@ -1371,7 +1371,7 @@ func (s *Store) InsertScopedMessage(ctx context.Context, p ScopedPost) (Message,
 	now := time.Now().Truncate(time.Millisecond)
 	var msg Message
 	var recipients []int64
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, &recipients, func(tx execer) error {
 		author, err := isChannelMemberTx(ctx, tx, p.ChannelID, p.AuthorID)
 		if err != nil {
 			return err
@@ -4367,7 +4367,7 @@ func (s *Store) InsertBotReply(ctx context.Context, p BotReply) (Message, []int6
 	now := time.Now().Truncate(time.Millisecond)
 	var msg Message
 	var recipients []int64
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, &recipients, func(tx execer) error {
 		msg, recipients = Message{}, nil
 		trigger, err := botBoundTx(ctx, tx, p.BotID, p.ChannelID, p.TriggerID, p.Revision)
 		if err != nil {

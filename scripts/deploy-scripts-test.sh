@@ -13,9 +13,13 @@
 #                     and by count for pre-upgrade ones; CONCH_BACKUP_OFFSITE=pulled
 #                     exits 0 with a recent pull login and 3 without one or when
 #                     the journal fails (ops/backup-pull.sh has its own test,
-#                     scripts/backup-pull-test.sh)
+#                     scripts/backup-pull-test.sh); a file deleted between the
+#                     database snapshot and tar makes one retry, while a really
+#                     missing file stops at three tries and is left for the drill
 #   conch-restore.sh  the drill: the message and the file are back and /healthz
-#                     answers ok; the backup's operator token is refused by
+#                     answers ok; a missing or changed file of a channel or
+#                     a direct message fails it, a removed one does not; the
+#                     backup's operator token is refused by
 #                     the restored data (conchd restore, issue #716); a second
 #                     start does nothing more; a tampered archive is refused;
 #                     a conchd that cannot run conchd restore fails the drill
@@ -323,6 +327,29 @@ file_id=$(api "$port" "$token" POST '/v2/channels/ops/files?filename=upload.bin'
     sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
 [ -n "$file_id" ] || fail "the upload returned no id"
 ok "instance running with a message and file $file_id"
+
+# A file of a direct message, which the database names in dm_files. A direct
+# message needs a person's own sign-in, which this test has none of, so the
+# rows conchd would write are written here, and the bytes put where it puts
+# them. The table's triggers still apply.
+for name in alice bob; do
+    api "$port" "$token" POST /v0/principals -H 'Content-Type: application/json' \
+        -d "{\"kind\":\"human\",\"name\":\"$name\"}" >/dev/null
+done
+head -c 4000 /dev/urandom >"$work/dm-upload.bin"
+dm_sum=$(sha256sum "$work/dm-upload.bin" | cut -d' ' -f1)
+mkdir -p "$data_root/alpha/files/${dm_sum:0:2}"
+cp "$work/dm-upload.bin" "$data_root/alpha/files/${dm_sum:0:2}/$dm_sum"
+sqlite3 -cmd '.timeout 10000' "$data_root/alpha/conch.db" >/dev/null <<SQL
+INSERT INTO dm_conversations (id, lo, hi, created_at)
+    SELECT 1, a.id, b.id, 0 FROM principals a, principals b WHERE a.name = 'alice' AND b.name = 'bob';
+INSERT INTO dm_files (conversation_id, uploader_id, filename, media_type, size, sha256, created_at)
+    SELECT 1, id, 'private.bin', 'application/octet-stream', 4000, '$dm_sum', $(date +%s)000
+    FROM principals WHERE name = 'alice';
+SQL
+[ "$(sqlite3 "$data_root/alpha/conch.db" "SELECT count(*) FROM dm_files WHERE sha256 = '$dm_sum'")" = 1 ] ||
+    fail "the direct message's file is not in dm_files"
+ok "instance holds a file of a direct message"
 
 # --- backup -----------------------------------------------------------------
 
@@ -641,6 +668,110 @@ if timeout 20 "$work/bin/conchd-v0.0.1" serve --data "$work/scratch3/data" --lis
     fail "serve started on the data of a failed drill"
 fi
 ok "a drill whose conchd restore fails serves nothing and leaves data that serve refuses"
+
+# Every file the database names, of a channel or of a direct message, is
+# checked (issue #3803). Each case is the latest archive, unpacked, changed and
+# packed again with its own checksum. A case that must fail does so before
+# conchd restore. A removed file has no row: conchd deletes the row and then
+# the bytes, as the sweep of pending uploads does, here by hand.
+channel_sum=$(sha256sum "$work/upload.bin" | cut -d' ' -f1)
+dm_blob=files/${dm_sum:0:2}/$dm_sum
+channel_blob=files/${channel_sum:0:2}/$channel_sum
+tar -tzf "$latest" | grep -x "$dm_blob" >/dev/null || fail "the backup holds no file of a direct message"
+drill_case() { # <name> <conchd> <shell to change the unpacked data, run in it>
+    local dir=$work/case-$1
+    mkdir -p "$dir/data"
+    tar -xzf "$latest" -C "$dir/data"
+    (cd "$dir/data" && eval "$3")
+    tar -czf "$dir/a.tar.gz" -C "$dir/data" .
+    sha256sum "$dir/a.tar.gz" >"$dir/a.tar.gz.sha256"
+    status=0
+    CONCHD=$2 "$deploy/conch-restore.sh" "$dir/a.tar.gz" "$dir/scratch" >"$dir/out" 2>&1 || status=$?
+}
+# name | what is done to the data | what the drill says
+while IFS='|' read -r name change want; do
+    drill_case "$name" "$work/bin/conchd-v0.0.1" "$change"
+    [ "$status" -ne 0 ] || fail "drill with $name passed"
+    grep -qF "conch-restore: FAIL: $want" "$work/case-$name/out" ||
+        fail "drill with $name: wrong reason: $(cat "$work/case-$name/out")"
+done <<CASES
+dm-missing|rm $dm_blob|1 of 2 files are bad: 1 missing, 0 with the wrong size or SHA-256
+dm-truncated|truncate -s 100 $dm_blob|1 of 2 files are bad: 0 missing, 1 with the wrong size or SHA-256
+dm-changed|head -c 4000 /dev/zero >$dm_blob|1 of 2 files are bad: 0 missing, 1 with the wrong size or SHA-256
+channel-missing|rm $channel_blob|1 of 2 files are bad: 1 missing, 0 with the wrong size or SHA-256
+both-bad|rm $dm_blob && truncate -s 100 $channel_blob|2 of 2 files are bad: 1 missing, 1 with the wrong size or SHA-256
+CASES
+drill_case removed "$work/bin/conchd-v0.0.1" \
+    "sqlite3 conch.db 'DELETE FROM dm_files; DELETE FROM files' && rm $dm_blob $channel_blob"
+[ "$status" -eq 0 ] && grep -q '^files:  *0, ' "$work/case-removed/out" ||
+    fail "the drill asked for removed files: $(cat "$work/case-removed/out")"
+# A database from before direct messages. The rest of the drill would need a
+# whole database of that age, so this case stops at conchd restore.
+drill_case old-database "$work/bin/conchd-norestore" "sqlite3 conch.db 'DROP TABLE dm_files'"
+grep -q '^files:  *1, ' "$work/case-old-database/out" && grep -q 'conchd restore failed' "$work/case-old-database/out" ||
+    fail "the drill did not check a database without dm_files: $(cat "$work/case-old-database/out")"
+ok "a missing or changed file of a channel or a direct message fails the drill; a removed one does not"
+
+# A file can disappear after the database snapshot when its pending upload
+# expires or its room is purged (issue #3808). The tar stand-in deletes the
+# channel file and its live row once, between the snapshot and the archive.
+# A new snapshot no longer has the row, so the second archive passes the drill.
+# A clean backup takes one snapshot; a file whose row remains takes three and
+# is kept with a warning, but the drill still refuses it.
+mkdir "$work/backup-race-bin"
+cat >"$work/backup-race-bin/tar" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = -czf ]; then
+    printf 'create\n' >>"$CONCH_TEST_TAR_CALLS"
+    if [ -n "${CONCH_TEST_DELETE_ONCE:-}" ] && [ ! -e "$CONCH_TEST_DELETE_ONCE" ]; then
+        : >"$CONCH_TEST_DELETE_ONCE"
+        rm -- "$CONCH_TEST_DELETE_BLOB"
+        sqlite3 -cmd '.timeout 10000' "$CONCH_TEST_DELETE_DB" \
+            "DELETE FROM files WHERE sha256 = '$CONCH_TEST_DELETE_SUM'"
+    fi
+fi
+exec "$CONCH_TEST_REAL_TAR" "$@"
+STANDIN
+chmod +x "$work/backup-race-bin/tar"
+real_tar=$(command -v tar)
+PATH="$work/backup-race-bin:$PATH" CONCH_TEST_REAL_TAR="$real_tar" \
+    CONCH_TEST_TAR_CALLS="$work/clean-tar.calls" CONCH_BACKUP_DIR="$work/clean-backups" \
+    "$deploy/conch-backup.sh" alpha --local-only >"$work/clean-backup.out" 2>&1 ||
+    { cat "$work/clean-backup.out" >&2; fail "a clean backup with the tar stand-in failed"; }
+[ "$(wc -l <"$work/clean-tar.calls")" -eq 1 ] || fail "a clean backup did not take exactly one snapshot"
+ok "a backup with nothing missing takes one snapshot"
+
+PATH="$work/backup-race-bin:$PATH" CONCH_TEST_REAL_TAR="$real_tar" \
+    CONCH_TEST_TAR_CALLS="$work/race-tar.calls" CONCH_BACKUP_DIR="$work/race-backups" \
+    CONCH_TEST_DELETE_ONCE="$work/delete-once" CONCH_TEST_DELETE_BLOB="$data_root/alpha/$channel_blob" \
+    CONCH_TEST_DELETE_DB="$data_root/alpha/conch.db" CONCH_TEST_DELETE_SUM="$channel_sum" \
+    "$deploy/conch-backup.sh" alpha --local-only >"$work/race-backup.out" 2>&1 ||
+    { cat "$work/race-backup.out" >&2; fail "a backup with a file deleted during it failed"; }
+race_archive=$(ls -1 "$work/race-backups"/alpha/conch-alpha-*.tar.gz | head -n 1)
+CONCHD="$work/bin/conchd-v0.0.1" "$deploy/conch-restore.sh" "$race_archive" "$work/race-scratch" >"$work/race-restore.out" 2>&1 ||
+    { cat "$work/race-restore.out" >&2; fail "the drill refused an archive retried after a file was deleted"; }
+[ "$(wc -l <"$work/race-tar.calls")" -eq 2 ] || fail "a file deleted during backup did not cause exactly one retry"
+ok "a file and its row deleted between the database snapshot and tar: one retry, drill passes"
+
+rm "$data_root/alpha/$dm_blob"
+PATH="$work/backup-race-bin:$PATH" CONCH_TEST_REAL_TAR="$real_tar" \
+    CONCH_TEST_TAR_CALLS="$work/missing-tar.calls" CONCH_BACKUP_DIR="$work/missing-backups" \
+    "$deploy/conch-backup.sh" alpha --local-only >"$work/missing-backup.out" 2>"$work/missing-backup.err" ||
+    { cat "$work/missing-backup.out" "$work/missing-backup.err" >&2; fail "a backup with a really missing file failed"; }
+[ "$(wc -l <"$work/missing-tar.calls")" -eq 3 ] || fail "a really missing file did not stop after three snapshots"
+grep -q '1 file named by the database is missing from the archive' "$work/missing-backup.err" ||
+    fail "the backup did not name the number of missing files on stderr: $(cat "$work/missing-backup.err")"
+grep -q 'keeping the archive after 3 tries' "$work/missing-backup.err" ||
+    fail "the backup did not say it kept the archive after three tries: $(cat "$work/missing-backup.err")"
+missing_archive=$(ls -1 "$work/missing-backups"/alpha/conch-alpha-*.tar.gz | head -n 1)
+[ -f "$missing_archive" ] && [ -f "$missing_archive.sha256" ] || fail "a really missing file left no archive and checksum"
+if CONCHD="$work/bin/conchd-v0.0.1" "$deploy/conch-restore.sh" "$missing_archive" "$work/missing-scratch" >"$work/missing-restore.out" 2>&1; then
+    fail "the drill accepted an archive with a really missing file"
+fi
+grep -q '1 of 1 files are bad: 1 missing, 0 with the wrong size or SHA-256' "$work/missing-restore.out" ||
+    fail "the drill refused the really missing file for the wrong reason: $(cat "$work/missing-restore.out")"
+ok "a really missing file: three snapshots, archive kept with a warning, drill refuses it"
 
 # A tampered archive, a missing checksum and a used scratch directory are refused.
 cp "$latest" "$work/tampered.tar.gz"

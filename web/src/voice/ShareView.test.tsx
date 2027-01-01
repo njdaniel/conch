@@ -16,7 +16,7 @@ import { platform } from '../platform';
 import type { VoicePresenceV2 } from '../schema/voice';
 import { initialChannels } from '../state/channels';
 import type { Person } from '../useLiveChannel';
-import { VoiceClient, type Room, type RoomEvents, type ShareSink } from './connection';
+import { lineEvery, VoiceClient, type Room, type RoomEvents, type ShareSink } from './connection';
 import { FakeClock, noCamera, settle } from './fakes';
 import { resumeLimit, settleQuality, type Captured, type KeptScreen, type SettledQuality, type ShareFeatures, type ShareQuality, type ShareSample } from './share';
 import { controlsIdleMs, ShareReadout, ShareView } from './ShareView';
@@ -667,6 +667,15 @@ describe('watching', () => {
     expect(sink?.audio.muted).toBe(false);
     expect(within(view).getByRole('button', { name: 'Mute share', pressed: false })).toBeTruthy();
     expect(within(view).getByText('Waiting for the picture')).toBeTruthy();
+    // No picture is on its way while the line is known to be down (#3825).
+    const way = { now: 'down' as 'up' | 'down' };
+    Object.assign(t.rooms[0] ?? {}, { path: () => way.now });
+    act(() => { t.clock.advance(lineEvery); });
+    expect(within(view).queryByText('Waiting for the picture')).toBeNull();
+    expect(within(view).getByText('Waiting for the stream to come back')).toBeTruthy();
+    way.now = 'up';
+    act(() => { t.clock.advance(lineEvery); });
+    expect(within(view).getByText('Waiting for the picture')).toBeTruthy();
     act(() => {
       t.rooms[0]?.events?.onStreamTracks(8, { video: true, audio: false });
     });
@@ -1159,11 +1168,12 @@ describe('sharing', () => {
   it('the sharer is told why the server ended the share', async () => {
     for (const [reason, text] of [
       ['operator', 'An operator stopped your share.'],
-      ['left', 'You left voice, so your share ended.'],
+      // Not in the room, by the server; the page did not leave (issue #3825).
+      ['left', 'Your share ended when the voice connection dropped. Share again if you want to.'],
       ['access_lost', "Your share ended: you're no longer allowed to share in this channel."],
       // Not an end while the capture lasts: the share is resumed (issue #516).
       ['rotated', 'The voice room was renewed. Resuming your share…'],
-      ['idle', 'Your share ended because nothing was shared for a while.'],
+      ['idle', 'Your share ended because no picture of it reached the server for a while.'],
     ] as const) {
       const t = setup();
       t.client.join('general');

@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import * as api from './api';
 import { restore } from './api';
 import { badgeText, markInterval, useReadState } from './useReadState';
 import { noFrames } from './useFrames';
@@ -91,13 +92,15 @@ interface Server {
   olderDown: boolean;
   // Set to make a mark request fail with no answer at all.
   putsDown: boolean;
+  // Set to have a proxy answer a mark request with its own page and this status.
+  proxyPage: number | null;
   puts: { channel: string; id: number; url: string }[];
 }
 
 let server: Server;
 
 function install() {
-  server = { events: false, readDelay: null, history: [], historyDelay: null, historyDown: false, read: () => [], refusal: null, gets: 0, pages: [], olderDown: false, putsDown: false, puts: [] };
+  server = { events: false, readDelay: null, history: [], historyDelay: null, historyDown: false, read: () => [], refusal: null, gets: 0, pages: [], olderDown: false, putsDown: false, proxyPage: null, puts: [] };
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal(
     'fetch',
@@ -135,6 +138,7 @@ function install() {
         const id = (JSON.parse(init.body as string) as { last_read_id: number }).last_read_id;
         server.puts.push({ channel, id, url: url.href });
         if (server.putsDown) return Promise.reject(new TypeError('connection refused'));
+        if (server.proxyPage !== null) return Promise.resolve(new Response('<html>Bad Gateway</html>', { status: server.proxyPage, headers: { 'Content-Type': 'text/html', 'Retry-After': '3' } }));
         if (server.refusal !== null) return Promise.resolve(json({ code: server.refusal.code, message: 'no' }, server.refusal.status));
         return Promise.resolve(json(state(channel === 'general' ? 7 : 8, 0, id)));
       }
@@ -1370,5 +1374,134 @@ describe('read-state recovery and retained history', () => {
     store = chatReducer(store, { type: 'received', channel: 'general', message: message(3) as MessageV2 });
     view.rerender(conversation());
     expect(divider()?.parentElement?.nextElementSibling?.getAttribute('data-message-id')).toBe(mark === 0 ? '1' : undefined);
+  });
+
+  describe('a transient mark failure', () => {
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    const fake = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    async function start() {
+      const initial = { ...props(), atBottom: true };
+      const view = renderHook((p) => useReadState(p), { initialProps: initial });
+      await advance(0);
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+      return { initial, view };
+    }
+
+    it('retries a network failure with the newest mark only and keeps the open channel read', async () => {
+      fake();
+      server.read = () => [state(7, 2, 0)];
+      server.putsDown = true;
+      const { initial, view } = await start();
+      await advance(1000);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
+      view.rerender({ ...initial, newest: { id: 3, author: 3 } });
+      server.putsDown = false;
+      await advance(1999);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
+      expect(view.result.current.counts.get('general')).toBeUndefined();
+      await advance(1);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2, 3]);
+      await advance(60_000);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2, 3]);
+      expect(view.result.current.counts.get('general')).toBeUndefined();
+    });
+
+    it.each([429, 500, 503])('retries an HTTP %i failure while the socket stays open', async (status) => {
+      fake();
+      server.refusal = { status, code: status === 429 ? 'rate_limited' : 'internal_error' };
+      await start();
+      await advance(999);
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+      server.refusal = null;
+      await advance(1);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
+    });
+
+    it('grows the delay after each failure instead of retrying in a tight loop', async () => {
+      fake();
+      server.refusal = { status: 500, code: 'internal_error' };
+      await start();
+      await advance(1000);
+      expect(server.puts).toHaveLength(2);
+      await advance(1999);
+      expect(server.puts).toHaveLength(2);
+      await advance(1);
+      expect(server.puts).toHaveLength(3);
+      server.refusal = null;
+      await advance(3999);
+      expect(server.puts).toHaveLength(3);
+      await advance(1);
+      expect(server.puts).toHaveLength(4);
+    });
+
+    // What a proxy answers while conchd restarts: a page, not a Conch document.
+    it.each([429, 500, 502, 503, 504])('retries a mark refused with an HTML page and %i', async (status) => {
+      fake();
+      server.proxyPage = status;
+      await start();
+      server.proxyPage = null;
+      await advance(2999);
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+      await advance(1);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
+    });
+
+    it('honours Retry-After when the mark client exposes it', async () => {
+      fake();
+      const mark = vi.spyOn(api, 'markRead')
+        .mockResolvedValueOnce({ ok: false, failure: 'invalid', status: 429, code: 'rate_limited', retryAfter: 3 })
+        .mockResolvedValue({ ok: true, value: state(7, 0, 2) });
+      try {
+        const initial = { ...props(), atBottom: true };
+        renderHook((p) => useReadState(p), { initialProps: initial });
+        await advance(0);
+        expect(mark).toHaveBeenCalledTimes(1);
+        await advance(2999);
+        expect(mark).toHaveBeenCalledTimes(1);
+        await advance(1);
+        expect(mark).toHaveBeenCalledTimes(2);
+      } finally {
+        mark.mockRestore();
+      }
+    });
+
+    it.each([401, 403, 404, 422])('does not retry a permanent HTTP %i refusal', async (status) => {
+      fake();
+      const mark = vi.spyOn(api, 'markRead')
+        .mockResolvedValueOnce({ ok: false, failure: 'invalid', status: 500, code: 'internal_error' })
+        .mockResolvedValueOnce(status === 401
+          ? { ok: false, failure: 'unauthorized' }
+          : { ok: false, failure: 'invalid', status, code: 'refused' });
+      try {
+        const initial = { ...props(), atBottom: true };
+        renderHook((p) => useReadState(p), { initialProps: initial });
+        await advance(0);
+        expect(mark).toHaveBeenCalledTimes(1);
+        await advance(1000);
+        expect(mark).toHaveBeenCalledTimes(2);
+        await advance(60_000);
+        expect(mark).toHaveBeenCalledTimes(2);
+      } finally {
+        mark.mockRestore();
+      }
+    });
+
+    it.each(['unmount', 'sign-out', 'channel gone'])('stops retrying at %s', async (stop) => {
+      fake();
+      server.putsDown = true;
+      const { initial, view } = await start();
+      await advance(1000);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
+      if (stop === 'unmount') view.unmount();
+      else if (stop === 'sign-out') view.rerender({ ...initial, signedIn: false });
+      else view.rerender({ ...initial, channels: [], open: null });
+      server.putsDown = false;
+      await advance(60_000);
+      expect(server.puts.map((p) => p.id)).toEqual([2, 2]);
+    });
   });
 });
