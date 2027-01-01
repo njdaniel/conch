@@ -106,3 +106,32 @@ test('scrub leaves ordinary log lines readable', () => {
   assert.equal(scrub('lifecycle: app active'), 'lifecycle: app active');
   assert.equal(scrub('http: voicePresence: 200'), 'http: voicePresence: 200');
 });
+
+// Direct messages (#3332): the four things no log may hold, and the words of a
+// search (#3335), each through the path a log line takes.
+const forbidden = { body: 'the cake is hidden', peer_name: 'Grace Hopper', principal_id: 90417, conversation_id: 80532, q: 'the cake', query: 'the cake' } as const;
+
+for (const [key, value] of Object.entries(forbidden)) {
+  test(`diagnostics hide a direct message's ${key} given as context, at any depth`, () => {
+    const d = new Diagnostics();
+    d.add('warn', 'request failed', { [key]: value, nested: [{ [key]: value }], status: 503 });
+    assert.equal(d.export(), `warn: request failed {"${key}":"[redacted]","nested":[{"${key}":"[redacted]"}],"status":503}`);
+  });
+}
+
+const directLines: readonly { name: string; text: string; out: string }[] = [
+  { name: 'a conversation in a path', text: 'GET /v1/dms/80532/messages?before=7 500', out: 'GET /v1/dms/[redacted]?before=7 500' },
+  { name: 'the words of a search in a path', text: 'GET /v1/dms/80532/search?q=the%20cake&before=7 500', out: 'GET /v1/dms/[redacted]?q=[redacted]&before=7 500' },
+  { name: 'a principal in a path', text: 'PUT /v1/blocks/90417', out: 'PUT /v1/blocks/[redacted]' },
+  { name: 'a call in a path', text: 'POST /v1/calls/c4Kq9ZxT2mWb7LpR1vNs3A/accept', out: 'POST /v1/calls/[redacted]' },
+  { name: 'ids in words', text: 'conversation 80532 with peer_id=90417', out: 'conversation [redacted] with peer_id=[redacted]' },
+  { name: 'a whole frame', text: '"conversation_id": 80532', out: '"conversation_id": [redacted]' },
+];
+
+for (const c of directLines) {
+  test(`diagnostics hide ${c.name}`, () => {
+    const d = new Diagnostics();
+    d.add('info', c.text);
+    assert.equal(d.export(), `info: ${c.out}`);
+  });
+}

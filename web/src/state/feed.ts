@@ -1,10 +1,14 @@
 // The live feed of one open channel: keeps a socket open, and when it closes
 // reconnects with a fresh ticket and resumes from the newest id held, waiting
 // 1 s, then twice as long each time up to 30 s by default (the TUI's backoff).
+// The browser's word that it is online again ends a wait and starts the
+// backoff over (issue #3826).
 // It owns no timer, socket or ticket itself: the host gives it the clock and
 // `open`, so the tests drive it with a fake of each.
 import type { ApiResult } from '../api';
+import type { ChannelTarget } from '../channelTarget';
 import { heartbeatV1Schema } from '../schema/generated';
+import { OnlineTries, type whenOnline } from './online';
 
 // A close the server meant: policy violation, which conchd uses for lost
 // membership, a revoked credential and a reader too slow. It is not retried.
@@ -33,11 +37,43 @@ export function isHeartbeat(data: unknown): boolean {
 export const firstDelay = 1000;
 export const maxDelay = 30_000;
 
+// spread shortens a wait by up to half, at random, so that the many pages that
+// lost one server do not all ask it again at the same moment (issue #3810).
+export function spread(ms: number, random: () => number = Math.random): number {
+  return Math.round(ms * (0.5 + random() * 0.5));
+}
+
+// backoff is the wait before a read that failed is asked again: the sockets'
+// 1 s, twice as long each time up to 30 s, spread.
+export function backoff(tries: number, random?: () => number): number {
+  return spread(Math.min(firstDelay * 2 ** tries, maxDelay), random);
+}
+
 export interface SocketEvents {
   readonly onOpen: () => void;
   readonly onFrame: (data: unknown) => void;
   // reason is the close frame's text; conchd says why in it ("session ended").
   readonly onClose: (code: number, reason?: string) => void;
+}
+
+// whenRefused is events that also call refused when the socket closes without
+// ever having opened. A page cannot read why the server refused a socket (the
+// close is 1006 for every reason), but a ticket was given just before, so the
+// server answers: the channel may no longer have the name in the address
+// (issue #3736), and its list says so.
+export function whenRefused(events: SocketEvents, refused: () => void): SocketEvents {
+  let opened = false;
+  return {
+    ...events,
+    onOpen: () => {
+      opened = true;
+      events.onOpen();
+    },
+    onClose: (code, reason) => {
+      events.onClose(code, reason);
+      if (!opened) refused();
+    },
+  };
 }
 
 export interface FeedSocket {
@@ -46,7 +82,7 @@ export interface FeedSocket {
 
 // open asks for a ticket and opens the socket (src/api.ts openSocket). A
 // failure is the ticket call's.
-export type OpenSocket = (channel: string, after: number, events: SocketEvents) => Promise<ApiResult<FeedSocket>>;
+export type OpenSocket = (channel: ChannelTarget, after: number, events: SocketEvents) => Promise<ApiResult<FeedSocket>>;
 
 export interface Clock {
   setTimeout: (run: () => void, ms: number) => unknown;
@@ -71,12 +107,18 @@ export interface FeedOptions {
   readonly silence?: number;
   // A host can shorten the wait based on the view it holds when a retry is scheduled.
   readonly reconnectDelayLimit?: () => number;
+  // Spreads the waits (see spread); without it they are exact.
+  readonly random?: () => number;
+  // Listens for the browser coming back online; replaceable in tests.
+  readonly whenOnline?: typeof whenOnline;
 }
 
 export class Feed {
   private readonly options: FeedOptions;
   private socket: FeedSocket | null = null;
   private timer: unknown = null;
+  private readonly online: OnlineTries;
+  private onlineOff: (() => void) | null = null;
   private watchdog: unknown = null;
   private delay = firstDelay;
   // Each attempt has a number; events from an older one are ignored.
@@ -85,6 +127,7 @@ export class Feed {
 
   constructor(options: FeedOptions) {
     this.options = options;
+    this.online = new OnlineTries(options.whenOnline);
   }
 
   // start (re)starts at once, dropping any socket or wait in progress.
@@ -135,6 +178,8 @@ export class Feed {
   private clearTimer(): void {
     if (this.timer !== null) this.options.clock.clearTimeout(this.timer);
     this.timer = null;
+    this.onlineOff?.();
+    this.onlineOff = null;
   }
 
   private closeSocket(): void {
@@ -195,14 +240,26 @@ export class Feed {
   }
 
   private wait(): void {
-    this.attempt++;
+    const mine = ++this.attempt;
+    this.clearTimer();
     this.clearWatchdog();
     this.options.onStatus('waiting');
-    const delay = Math.min(this.delay, this.options.reconnectDelayLimit?.() ?? maxDelay);
+    // The host stopped or restarted the feed from the callback: this wait is
+    // over before it began, and must leave no timer or listener behind.
+    if (mine !== this.attempt) return;
+    const wait = Math.min(this.delay, this.options.reconnectDelayLimit?.() ?? maxDelay);
+    const delay = this.options.random === undefined ? wait : spread(wait, this.options.random);
     this.delay = Math.min(this.delay * 2, maxDelay);
-    this.timer = this.options.clock.setTimeout(() => {
-      this.timer = null;
+    const retry = () => {
+      this.clearTimer();
       if (!this.stopped) this.attemptNow();
-    }, delay);
+    };
+    this.timer = this.options.clock.setTimeout(retry, delay);
+    // The word often comes before the network carries anything: a try that
+    // fails then is followed by the short waits again, not by a long one.
+    this.onlineOff = this.online.wait(() => {
+      this.delay = firstDelay;
+      retry();
+    });
   }
 }

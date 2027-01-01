@@ -122,4 +122,27 @@ if grep -rlE '^import (android|androidx|com\.facebook|org\.unifiedpush)\.' "$her
     exit 1
 fi
 echo "check: push core is pure Kotlin"
+
+# So are the rules for pictures from outside (#3334, ./gradlew pictureCoreTest).
+if [ ! -d "$here/android/app/src/main/java/com/conchspike/picture/core" ] ||
+    grep -rlE '^import (android|androidx|com\.facebook)\.' "$here/android/app/src/main/java/com/conchspike/picture/core" >/dev/null; then
+    echo "check: FAIL: picture/core is missing or imports a platform class; it must stay pure Kotlin" >&2
+    exit 1
+fi
+echo "check: picture core is pure Kotlin"
+
+# No permission to read photos or storage (#3334, ADR-016's amendment, item
+# 7). This reads the app's own manifests; app/build.gradle's
+# CheckPicturePermissions reads the merged one in every build, so that a
+# library cannot bring one in either.
+manifests=$(find "$here/android/app/src" -name AndroidManifest.xml | sort)
+if ! grep -q 'android.permission.INTERNET' $manifests; then
+    echo "check: FAIL: no permission found in the manifests (the gate read nothing)" >&2
+    exit 1
+fi
+if grep -nE 'android\.permission\.(ACCESS_MEDIA_LOCATION|READ_MEDIA_|(READ|WRITE|MANAGE)_EXTERNAL_STORAGE)' $manifests >&2; then
+    echo "check: FAIL: the app must not ask to read photos or storage; the system picker needs no permission" >&2
+    exit 1
+fi
+echo "check: no photo or storage permission"
 echo "check: OK"

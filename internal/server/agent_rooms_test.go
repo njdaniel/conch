@@ -15,9 +15,10 @@ import (
 )
 
 // Issue #3249 (Permissions V2 B4): an agent in a temporary room, by the
-// lobby's grants, over REST, MCP and the scripted LiveKit. The stop
-// (agentVoiceReady) is opened here as in the other tests of agents in voice;
-// TestAgentVoiceIsStopped holds it for a real server.
+// lobby's grants, over REST, MCP and the scripted LiveKit. Both stops
+// (agentVoiceReady, temporaryRoomCreationReady) are opened here as in the
+// tests of each; TestAgentVoiceIsStopped and TestNoRoomBeforeItCanBeClosed
+// hold them for a real server.
 
 // agentRoomFixture is a closeFixture with robo in the lobby ops2 and granted
 // both halves of voice there, and oper, an operator in the lobby, who made

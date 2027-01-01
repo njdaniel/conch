@@ -359,7 +359,7 @@ describe('Composer and App attachment sending', () => {
     finish();
     await screen.findByText('Sent');
     expect(server.uploads.map((call) => call.filename)).toEqual(['first.png', 'second.png']);
-    expect(server.uploads.map((call) => call.query)).toEqual(['', '']);
+    expect(server.uploads.map((call) => call.query)).toEqual(['?channel_id=7', '?channel_id=7']);
     expect(server.posts[0]?.request.body).toBe('first.png, second.png');
   });
 

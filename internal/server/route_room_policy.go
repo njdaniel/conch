@@ -21,6 +21,9 @@ import (
 // with a route that names a channel in its path and has no decision
 // (mustDeclareRoomPolicy), and TestRouteTable fails any route that neither
 // has one nor is listed there as naming no channel.
+//
+// The server makes no room yet (temporaryRoomCreationReady), so no refusal
+// here is reachable outside tests.
 
 // roomPolicyKind is a route's decision for a temporary room.
 type roomPolicyKind int

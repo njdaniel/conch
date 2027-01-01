@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use conch_voice::livekit::Subscription;
+use conch_voice::quality::TrackStats;
 use conch_voice::sdk::{
     DisconnectReason, Joined, LeaveFeed, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent,
     ShareAudioFeed, ShareAudioTrack, Transport,
@@ -22,6 +23,7 @@ use conch_voice_api::Secret;
 use conch_voice_audio::{FRAME_LEN, Frame, GatedFrame, StereoFrame};
 use tokio::runtime::RuntimeFlavor;
 use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 
 /// One thing the client did to the SDK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,8 +146,8 @@ struct Inner {
     connect_failures: VecDeque<String>,
     /// How many of the next connection attempts never answer.
     connects_hang: u32,
-    /// How long the next connection attempt blocks the thread it is polled on.
-    connect_blocks: Option<Duration>,
+    /// While set, the next connection attempt blocks the thread it is polled on.
+    connect_hold: Option<Arc<SdkCallHold>>,
     /// What the next publishes fail with; when empty they succeed.
     publish_failures: VecDeque<String>,
     /// While set, `publish_microphone` waits here after it has published.
@@ -157,6 +159,12 @@ struct Inner {
     /// While set, the next frame handed over waits here before the SDK takes it.
     send_hold: Option<Arc<SdkCallHold>>,
     admitted_send_hold: Option<Arc<SdkCallHold>>,
+    /// What the media engine counts, for every read from now on.
+    stats: Vec<TrackStats>,
+    /// How many times it was asked.
+    stats_read: usize,
+    /// While set, the next read of it waits here.
+    stats_hold: Option<Arc<Notify>>,
     close_takes: Duration,
     /// While set, `close` waits here, after it has begun, until the test lets it finish.
     close_hold: Option<Arc<Notify>>,
@@ -191,6 +199,10 @@ struct Inner {
     share: ShareSide,
 }
 
+/// The longest a held join blocks its thread if the test cannot let it go. Longer than a
+/// test's waits for what the client does meanwhile, so that those speak first.
+const CONNECT_HELD_AT_MOST: Duration = Duration::from_secs(60);
+
 /// The fake. Cloning it gives another handle on the same one.
 #[derive(Clone)]
 pub struct FakeSdk {
@@ -213,6 +225,24 @@ impl FakeSdk {
 
     // ------------------------------------------------------------ what a test arranges
 
+    /// The media engine counts this from now on.
+    pub fn count_as(&self, stats: Vec<TrackStats>) {
+        self.lock().stats = stats;
+    }
+
+    /// Makes the next read of the engine's counters wait until the returned handle is
+    /// notified.
+    pub fn hold_next_stats(&self) -> Arc<Notify> {
+        let hold = Arc::new(Notify::new());
+        self.lock().stats_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// How many times the engine's counters were asked for.
+    pub fn stats_read(&self) -> usize {
+        self.lock().stats_read
+    }
+
     /// The next connection attempt fails with this text, in which `{token}` stands for the
     /// join token it was given and `{room}` for that token's room: an SDK error on a path
     /// nobody measured.
@@ -225,11 +255,18 @@ impl FakeSdk {
         self.lock().connects_hang += 1;
     }
 
-    /// The next connection attempt blocks the thread it is polled on for this long, and
-    /// then fails: native code in the SDK's join that writes to a standard output nobody
-    /// reads. It does not yield to the runtime; whatever else that thread was to do waits.
-    pub fn block_next_connect(&self, time: Duration) {
-        self.lock().connect_blocks = Some(time);
+    /// The next connection attempt blocks the thread it is polled on until the returned hold
+    /// is released, and then fails: native code in the SDK's join that writes to a standard
+    /// output nobody reads. It does not yield to the runtime; whatever else that thread was
+    /// to do waits.
+    ///
+    /// A test asks the hold whether it [lasts](HeldSdkCall::lasts) once the client has done
+    /// what it was to do meanwhile. That tells a client that waited for the thread from a slow
+    /// computer, which a time limit cannot (#3733).
+    pub fn hold_next_connect(&self) -> HeldSdkCall {
+        let hold = Arc::new(SdkCallHold::default());
+        self.lock().connect_hold = Some(Arc::clone(&hold));
+        HeldSdkCall(hold)
     }
 
     /// The next publish fails with this text, after the room was joined.
@@ -523,7 +560,7 @@ impl FakeSdk {
         self.lock().subscriptions.clone()
     }
 
-    /// When the track was last muted.
+    /// When the track was last muted, by tokio's clock, which a test can pause.
     pub fn last_mute_at(&self) -> Option<Instant> {
         self.lock().last_mute_at
     }
@@ -683,7 +720,7 @@ impl Transport for FakeSdk {
         token: &Secret,
         subscription: &Subscription,
     ) -> Result<Joined<FakeRoom>, SdkError> {
-        let (failure, records, hangs, blocks) = {
+        let (failure, records, hangs, hold) = {
             let mut inner = self.lock();
             inner.calls.push(Call::Connect);
             inner.subscriptions.push(subscription.clone());
@@ -696,12 +733,12 @@ impl Transport for FakeSdk {
                 inner.connect_failures.pop_front(),
                 inner.records.clone(),
                 hangs,
-                inner.connect_blocks.take(),
+                inner.connect_hold.take(),
             )
         };
-        if let Some(time) = blocks {
+        if let Some(hold) = hold {
             // On purpose not an await: the thread itself is held, as by a blocking write.
-            std::thread::sleep(time);
+            hold.wait_at_most(CONNECT_HELD_AT_MOST);
             return Err(SdkError::scrubbed("the join was blocked, and then failed"));
         }
         if hangs {
@@ -821,6 +858,21 @@ impl RoomHandle for FakeRoom {
         }
     }
 
+    fn call_stats(&self) -> impl std::future::Future<Output = Vec<TrackStats>> + Send + 'static {
+        let hold = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.stats_read += 1;
+            inner.stats_hold.take()
+        };
+        let inner = Arc::clone(&self.inner);
+        async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            inner.lock().unwrap().stats.clone()
+        }
+    }
+
     async fn close(self) {
         let (takes, hold) = {
             let mut inner = self.inner.lock().unwrap();
@@ -850,6 +902,11 @@ impl HeldSdkCall {
     /// Whether a frame is held, or was.
     pub fn reached(&self) -> bool {
         self.0.state.lock().unwrap().0
+    }
+
+    /// Whether the call is held at this moment: it has begun, and nothing has let it go.
+    pub fn lasts(&self) -> bool {
+        *self.0.state.lock().unwrap() == (true, false)
     }
 
     /// Waits for the held SDK call to start.
@@ -929,6 +986,20 @@ impl SdkCallHold {
         while !state.1 {
             state = self.changed.wait(state).unwrap();
         }
+    }
+
+    /// As [`SdkCallHold::block`], but lets go by itself after `limit`. A held thread that is
+    /// the test's own can run neither the test nor its time limits, so without this a client
+    /// that puts the call there would hang the test and not fail it.
+    fn wait_at_most(&self, limit: Duration) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.entered.notify_one();
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, limit, |state| !state.1)
+            .unwrap();
+        state.1 = true;
     }
 
     fn waiting(&self) -> bool {

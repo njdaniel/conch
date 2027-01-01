@@ -143,6 +143,7 @@ async fn replay(
         events,
         frames_sent: Arc::new(AtomicU64::new(0)),
         track_lock: open_lock(),
+        stops: Stops::default(),
         listen: Listen::new(
             level_config(config.open_threshold_db, config.open_hang_ms),
             Duration::from_millis(u64::from(config.release_tail_ms)),

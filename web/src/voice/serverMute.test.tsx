@@ -21,7 +21,7 @@ import type { Person } from '../useLiveChannel';
 import { initialVoice, VoiceClient, type VoiceState } from './connection';
 import { FakeClock } from './fakes';
 import { NativeVoicePanel } from './native/NativeVoicePanel';
-import { holdFor, liftedFor, liftedLine, mutedLine, returnWithin, useServerMute } from './serverMute';
+import { channelNamed, holdFor, liftedFor, liftedLine, mutedLine, returnWithin, useMuted, useReadMutes, useRoomMutes, useServerMute } from './serverMute';
 import type { VoiceControl } from './useVoice';
 import { saidOverFor, VoicePanel } from './VoicePanel';
 
@@ -67,7 +67,7 @@ beforeEach(async () => {
     if (!path.includes('/voice/')) return Promise.resolve(json({}, 500));
     calls.push(`${method} ${path}${init?.body == null ? '' : ' with a body'}`);
     if (muted === 'older server') return Promise.resolve(new Response('404 page not found\n', { status: 404 }));
-    const one = /participants\/(\d+)\/mute$/.exec(path);
+    const one = /participants\/(\d+)\/mute\?channel_id=3$/.exec(path);
     if (one === null) return Promise.resolve(json({ mutes: [...muted].map((id) => ({ principal_id: id, name: `n${String(id)}`, muted_by: 1, created_at: at })) }));
     if (refusal !== null) return Promise.resolve(refusal());
     if (method === 'PUT') muted.add(Number(one[1]));
@@ -86,9 +86,10 @@ afterEach(() => {
   sessionStorage.clear();
 });
 const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
-const listOf = 'GET /v1/channels/game%20night/voice/mutes';
-const muteOf = (id: number) => `PUT /v1/channels/game%20night/voice/participants/${String(id)}/mute`;
-const unmuteOf = (id: number) => `DELETE /v1/channels/game%20night/voice/participants/${String(id)}/mute`;
+// Every request says which channel it means, by its id too (issue #3736).
+const listOf = 'GET /v1/channels/game%20night/voice/mutes?channel_id=3';
+const muteOf = (id: number) => `PUT /v1/channels/game%20night/voice/participants/${String(id)}/mute?channel_id=3`;
+const unmuteOf = (id: number) => `DELETE /v1/channels/game%20night/voice/participants/${String(id)}/mute?channel_id=3`;
 
 // ---- the browser's call, with the channel list beside it
 
@@ -167,6 +168,8 @@ describe('who is offered Mute for everyone on a name in the channel list', () =>
 
   it.each<[string, () => Response | Promise<Response>, string]>([
     ['refused', () => json({ code: 'forbidden', message: 'this person decides about the room' }, 403), 'Bob was not muted. this person decides about the room'],
+    // Another channel has the name now (issue #3736): nobody there was muted.
+    ['meant for a channel whose name another one took', () => json({ code: 'channel_mismatch', message: 'the channel name now resolves to another channel' }, 409), "This channel's name changed. Bob was not muted."],
     ['out of reach', () => Promise.reject(new TypeError('offline')), 'Bob was not muted. Cannot reach the server. Try again.'],
   ])('says so when it is %s, and leaves the button as it was', async (_what, answer, line) => {
     refusal = answer;
@@ -573,5 +576,88 @@ describe('the list of the muted', () => {
     vi.stubGlobal('fetch', vi.fn((path: string) => { asked.push(path); return Promise.resolve(json(pages.shift())); }));
     expect(await api.listVoiceMutes('game night')).toEqual({ ok: true, value: [5, 6] });
     expect(asked).toEqual(['/v1/channels/game%20night/voice/mutes', '/v1/channels/game%20night/voice/mutes?after=5']);
+    pages.push({ mutes: [{ principal_id: 5, name: 'a', muted_by: 1, created_at: at }], next_after: 5 }, { mutes: [{ principal_id: 6, name: 'b', muted_by: 1, created_at: at }] });
+    asked.length = 0;
+    expect(await api.listVoiceMutes({ name: 'game night', id: 3 })).toEqual({ ok: true, value: [5, 6] });
+    expect(asked).toEqual(['/v1/channels/game%20night/voice/mutes?channel_id=3', '/v1/channels/game%20night/voice/mutes?after=5&channel_id=3']);
+  });
+
+  // What the page knows of one channel is never said of another that took its
+  // name, and goes with the channel to its new one (issue #3736).
+  const known = (first: { readonly name: string; readonly id: number | null }) => renderHook(({ name, id }) => {
+    const channel = channelNamed(name, id);
+    useReadMutes(channel, true);
+    return useMuted(channel, bob);
+  }, { initialProps: first });
+
+  it('stays with the channel when its name goes to another one', async () => {
+    const ids: Record<string, number> = { ops: 3 };
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((path: string) => {
+      asked.push(path);
+      const [, name = '', id = ''] = /channels\/([^/]+)\/voice\/mutes\?channel_id=(\d+)$/.exec(path) ?? [];
+      if (ids[name] !== Number(id)) return Promise.resolve(json({ code: 'channel_mismatch', message: 'another channel' }, 409));
+      return Promise.resolve(json({ mutes: id === '3' ? [{ principal_id: bob, name: 'b', muted_by: 1, created_at: at }] : [] }));
+    }));
+    const { result, rerender } = known({ name: 'ops', id: 3 });
+    await settle();
+    expect(result.current).toBe(true);
+    ids['ops'] = 4;
+    ids['ops-old'] = 3;
+    // The other channel, under the name: nothing is said before its own list is read.
+    rerender({ name: 'ops', id: 4 });
+    expect(result.current).toBeNull();
+    await settle();
+    expect(result.current).toBe(false);
+    // The same channel, under its new name: known at once.
+    rerender({ name: 'ops-old', id: 3 });
+    expect(result.current).toBe(true);
+    await settle();
+    expect(result.current).toBe(true);
+    expect(asked).toEqual([
+      '/v1/channels/ops/voice/mutes?channel_id=3', '/v1/channels/ops/voice/mutes?channel_id=4', '/v1/channels/ops-old/voice/mutes?channel_id=3',
+    ]);
+  });
+
+  it('is read by the new name although the read by the old one is still under way', async () => {
+    const answers = new Map<string, (r: Response) => void>();
+    vi.stubGlobal('fetch', vi.fn((path: string) => new Promise<Response>((resolve) => { answers.set(path, resolve); })));
+    const { result, rerender } = known({ name: 'ops', id: 3 });
+    await settle();
+    rerender({ name: 'ops-old', id: 3 });
+    await settle();
+    expect([...answers.keys()]).toEqual(['/v1/channels/ops/voice/mutes?channel_id=3', '/v1/channels/ops-old/voice/mutes?channel_id=3']);
+    answers.get('/v1/channels/ops-old/voice/mutes?channel_id=3')?.(json({ mutes: [{ principal_id: bob, name: 'b', muted_by: 1, created_at: at }] }));
+    await settle();
+    expect(result.current).toBe(true);
+    answers.get('/v1/channels/ops/voice/mutes?channel_id=3')?.(json({ code: 'channel_mismatch', message: 'another channel' }, 409));
+    await settle();
+    expect(result.current).toBe(true);
+  });
+
+  it('offers nothing while the name is another channel\'s, or without an id, for which nothing is asked', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((path: string) => { asked.push(path); return Promise.resolve(json({ code: 'channel_mismatch', message: 'another channel' }, 409)); }));
+    const { result, rerender } = known({ name: 'ops', id: null });
+    await settle();
+    expect(asked).toEqual([]);
+    expect(result.current).toBeNull();
+    rerender({ name: 'ops', id: 3 });
+    await settle();
+    expect(asked).toHaveLength(1);
+    expect(result.current).toBeNull();
+  });
+
+  it('takes presence\'s word for the room\'s own channel only, whatever the name', async () => {
+    const { result, rerender } = renderHook(({ on }) => {
+      useReadMutes({ name: 'ops', id: 3 }, true);
+      useReadMutes({ name: 'ops', id: 4 }, true);
+      useRoomMutes(3, new Map([[bob, on]]));
+      return [useMuted({ name: 'ops', id: 3 }, bob), useMuted({ name: 'ops', id: 4 }, bob)];
+    }, { initialProps: { on: false } });
+    await settle();
+    expect(result.current).toEqual([false, false]);
+    rerender({ on: true });
+    expect(result.current).toEqual([true, false]);
   });
 });

@@ -20,6 +20,29 @@ import (
 // permissions document (limits.go), and a lobby is marked through the channel
 // settings route.
 
+// temporaryRoomCreationReady says whether this server makes rooms at all. A
+// room can be joined (issue #3235), closed (issue #3236) and passed on (issue
+// #3237), each by its own checks. It stays false until the rest is in:
+//
+//   - a closed room frees its name (issue #3720);
+//   - a voice session's answer says which channel it is for (issue #3721), and
+//     no client connects to another channel that took the name of the one it
+//     was in (issue #3722) or shows a new room the state of an old one of the
+//     same name (issue #3723);
+//   - everybody has an Android app that accepts a field it does not know (issue
+//     #3798);
+//   - Nick decided whether a lobby's manager may find out, by muting, who is in
+//     an invite-only room (issue #3649).
+//
+// Lifting it is Nick's own decision, in a pull request of its own that removes
+// this constant, with Server.makesRooms, and makes the texts true that say
+// rooms are not available yet. Nothing else removes it on the way.
+//
+// While it is false, POST /v1/channels/{lobby}/temporary-rooms answers 409
+// temporary_rooms_off, whatever the settings say, and writes nothing. It is a
+// constant and not a flag, so no configuration opens it.
+const temporaryRoomCreationReady = false
+
 // handleGetTemporaryRoomSettings serves GET /v1/temporary-rooms/settings,
 // which any operator may read, as the joining settings. With authentication
 // off there is no operator, and it is refused.
@@ -40,24 +63,26 @@ func (s *Server) handleGetTemporaryRoomSettings(w http.ResponseWriter, r *http.R
 }
 
 // answerTemporaryRoomSettings writes settings with what they do on this
-// server (issue #3258): available, since this version makes rooms, and, to a
+// server (issue #3258): available while it makes rooms at all, and then, to a
 // holder of change_server_settings, who may switch the feature off, how many
-// rooms that would close. Any other operator is not told the number. Without
-// LiveKit the answer is the same: no room is started there, but one left from
-// before is still counted and closed by the switch. A number that cannot be
-// read is left out: the settings, or the write just made, are still the answer.
+// rooms that would close. Any other operator is not told the number. A server
+// that makes no room says neither, as one from before the fields. A number
+// that cannot be read is left out: the settings, or the write just made, are
+// still the answer.
 func (s *Server) answerTemporaryRoomSettings(ctx context.Context, w http.ResponseWriter, caller store.Principal, out schema.TemporaryRoomSettingsV1) {
-	out.Available = true
-	holds, err := s.can(ctx, caller, schema.PermChangeServerSettings)
-	var open int64
-	if err == nil && holds {
-		open, err = s.temporaryRoomsOpen(ctx)
-	}
-	switch {
-	case err != nil:
-		slog.ErrorContext(ctx, "temporary rooms: count the open rooms failed", "error", err)
-	case holds:
-		out.RoomsOpen = &open
+	if s.makesRooms {
+		out.Available = true
+		holds, err := s.can(ctx, caller, schema.PermChangeServerSettings)
+		var open int64
+		if err == nil && holds {
+			open, err = s.temporaryRoomsOpen(ctx)
+		}
+		switch {
+		case err != nil:
+			slog.ErrorContext(ctx, "temporary rooms: count the open rooms failed", "error", err)
+		case holds:
+			out.RoomsOpen = &open
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -136,6 +161,10 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 	}
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !s.makesRooms {
+		writeError(w, http.StatusConflict, schema.ErrorCodeTemporaryRoomsOff, "this version of the server cannot make temporary rooms yet")
 		return
 	}
 	room, err := s.store.CreateTemporaryRoom(ctx, caller.ID, r.PathValue("lobby"), s.lk != nil, req, s.now())

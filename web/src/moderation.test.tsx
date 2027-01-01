@@ -128,7 +128,7 @@ describe('safe tombstones', () => {
     expect(parseEventFrame(JSON.stringify({ schema: 'conch.message_removed.v1', message: null }))).toBeNull();
   });
   it('a removed message never renders an editor, attachment, reaction or removal action', async () => {
-    render(<ModerationScope who={who} members={[member]} guest={false}><Message message={tombstone} viewer={1} channel="ops" people={new Map()} nets={new Map()} sent={false} cont={false} editor={<textarea defaultValue="secret" />} actions={[{ key: 'edit', label: 'Edit', onSelect: vi.fn() }]} /></ModerationScope>);
+    render(<ModerationScope who={who} members={[member]} guest={false}><Message message={tombstone} viewer={1} channel="ops" people={new Map()} nets={new Map()} sent={false} cont={false} editor={<textarea defaultValue="secret" />} onEdit={vi.fn()} /></ModerationScope>);
     await act(() => Promise.resolve());
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
@@ -182,7 +182,16 @@ it.each([false, true])('an author can remove their own message, including as a g
   expect(screen.getByText(/Text stays in the database and backups; copies already received cannot be recalled/)).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: 'Remove message' }));
   await screen.findByText('Removed or already absent/removed.');
-  expect(api.moderate).toHaveBeenCalledWith('ops', 'removeOwnMessage', original.id);
+  expect(api.moderate).toHaveBeenCalledWith({ name: 'ops', id: 1 }, 'removeOwnMessage', original.id);
+});
+
+it('says that nothing was removed when another channel has the name (issue #3736)', async () => {
+  vi.mocked(api.moderate).mockResolvedValue({ ok: false, failure: 'invalid', code: 'channel_mismatch', message: 'the channel name now resolves to another channel' });
+  render(<ModerationConfirm op="banMember" id={5} name="Bea" channel="ops" channelId={1} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ban from channel' }));
+  expect(await screen.findByText("This channel's name changed. Nothing was removed or changed.")).toBeDefined();
+  expect(api.moderate).toHaveBeenLastCalledWith({ name: 'ops', id: 1 }, 'banMember', 5);
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
 });
 
 it.each(['conch.approval.v1', 'conch.admin_action.v1', 'conch.approval.v2'])('an author cannot remove a reserved card %s', (schema) => {

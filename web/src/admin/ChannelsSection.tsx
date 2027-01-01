@@ -31,6 +31,8 @@
 // request again: hiding or disabling a control is not enforcement.
 import { useCallback, useContext, useEffect, useId, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
+import { channelMismatch, channelMoved, channelMovedLine } from '../channelTarget';
 import { ChannelSettingsAsk, type SettingsChange } from '../ChannelSettingsAsk';
 import { CreateChannel, nameRule, nameTaken } from '../CreateChannel';
 import { isArchived } from '../archived';
@@ -67,6 +69,8 @@ export function channelRefusal(result: Refusal, nothing: string): string {
     switch (result.code) {
       case 'channel_not_found':
         return `That channel is gone, or you can no longer see it. ${nothing}`;
+      case channelMismatch:
+        return `${channelMovedLine} ${nothing}`;
       case 'principal_not_found':
         return `Nobody on this server has that name, or they cannot be added to a channel. ${nothing}`;
       case 'channel_last_member':
@@ -138,7 +142,7 @@ function Form({
           setValue(e.target.value);
         }}
       />
-      <button type="submit" disabled={busy || value.trim() === ''}>
+      <button type="submit" disabled={value.trim() === ''} {...busyButton(busy)}>
         {submit}
       </button>
       <button type="button" onClick={onCancel}>
@@ -231,7 +235,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
       setLine({ text: channelRefusal(result, nothing), refused: true });
       // A channel that is gone, or no longer called what this page says, is
       // read again.
-      if (result.code === 'channel_not_found' || result.code === 'channel_name_stale') reload();
+      if (channelMoved(result.code) || result.code === 'channel_name_stale') reload();
     });
   }
 
@@ -354,7 +358,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
             onCancel={close}
             onSubmit={(name) => {
               run(
-                () => api.addChannelMember(channel.name, name.trim()),
+                () => api.addChannelMember({ name: channel.name, id: channel.id }, name.trim()),
                 'Nobody was added.',
                 `Added ${name.trim()} to ${channel.name}.`,
                 () => {
@@ -414,10 +418,10 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                       <span>{`Let ${name} manage ${channel.name}? They can add and remove people, rename it and moderate it.`}</span>
                       <button
                         type="button"
-                        disabled={busy}
+                        {...busyButton(busy)}
                         onClick={() => {
                           run(
-                            () => api.putChannelMember(channel.name, m.principal_id, { manages: true }),
+                            () => api.putChannelMember({ name: channel.name, id: channel.id }, m.principal_id, { manages: true }),
                             'Nothing was changed.',
                             `${name} now manages ${channel.name}.`,
                             () => {
@@ -442,13 +446,14 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                   ) : (
                     <button
                       type="button"
-                      disabled={busy}
+                      {...busyButton(busy)}
                       aria-label={`${m.manages === true ? 'Stop' : 'Let'} ${name} ${m.manages === true ? 'managing' : 'manage'} ${channel.name}`}
                       onClick={() => {
+                        if (busy) return;
                         setLine(null);
                         if (m.manages === true) {
                           run(
-                            () => api.putChannelMember(channel.name, m.principal_id, { manages: false }),
+                            () => api.putChannelMember({ name: channel.name, id: channel.id }, m.principal_id, { manages: false }),
                             'Nothing was changed.',
                             `${name} no longer manages ${channel.name}.`,
                             () => {
@@ -469,10 +474,10 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                       <span>{`Remove ${name} from ${channel.name}?`}</span>
                       <button
                         type="button"
-                        disabled={busy}
+                        {...busyButton(busy)}
                         onClick={() => {
                           run(
-                            () => api.removeChannelMember(channel.name, m.principal_id),
+                            () => api.removeChannelMember({ name: channel.name, id: channel.id }, m.principal_id),
                             'Nobody was removed.',
                             `Removed ${name} from ${channel.name}.`,
                             () => {
@@ -589,7 +594,7 @@ export function ChannelsSection({ who, refresh, directoryTick, focus, onChannels
   const loadPeople = useCallback(
     async (channel: ChannelListingV1) => {
       if (!stillOpen()) return;
-      const result = await api.listMembers(channel.name);
+      const result = await api.listMembers({ name: channel.name, id: channel.id });
       if (!stillOpen()) return;
       if (!result.ok && result.failure === 'unauthorized') {
         onUnauthorized();

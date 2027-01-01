@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/njdaniel/conch/internal/server"
 	"github.com/njdaniel/conch/internal/server/livekit"
+	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -172,18 +174,36 @@ func TestRoomsUsage(t *testing.T) {
 	}
 }
 
-// TestRoomsWithoutLiveKit: a server without voice starts no room, and the
-// command says why.
+// TestRoomsWithoutLiveKit: a server that makes rooms and has no voice starts
+// none, and the command says why.
 func TestRoomsWithoutLiveKit(t *testing.T) {
-	e := newAdminEnv(t)
-	for _, args := range [][]string{{"channel", "create", "hall"}, {"channel", "settings", "hall", "--public", "--lobby", "on"}, {"temporary-rooms", "settings", "--enable"}} {
-		if _, _, err := e.admin(t, e.operatorToken, "", args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stdout, _, err := e.cli(t, e.operatorToken, "rooms", "create", "hall")
+	isolateConfig(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(schema.Error{Code: schema.ErrorCodeVoiceNotConfigured, Message: "voice is not configured on this server"})
+	}))
+	defer srv.Close()
+	stdout, _, err := runCLI(t, "", "rooms", "create", "--server", srv.URL, "hall")
 	if !IsServerCode(err, schema.ErrorCodeVoiceNotConfigured) || !strings.Contains(err.Error(), "voice is not configured on this server, and a temporary room needs it") || stdout != "" {
 		t.Errorf("create = %q, %v", stdout, err)
+	}
+}
+
+// makeRoom makes a room of owner's from the lobby hall beside the running
+// server, which makes none yet (temporaryRoomCreationReady in
+// internal/server). The pull request that lifts that makes them with `conch
+// rooms create`.
+func (e *adminEnv) makeRoom(t *testing.T, owner int64, req schema.CreateTemporaryRoomRequestV1) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := st.CreateTemporaryRoom(ctx, owner, "hall", true, req, time.Now()); err != nil {
+		t.Fatalf("make a room: %v", err)
 	}
 }
 
@@ -214,11 +234,8 @@ func TestCloseEveryRoom(t *testing.T) {
 			t.Fatalf("%q: %v", args, err)
 		}
 	}
-	for tok, args := range map[string][]string{e.memberToken: {"rooms", "create", "hall", "--name", "den", "--invite-only"}, e.operatorToken: {"rooms", "create", "hall", "--name", "loft"}} {
-		if _, _, err := e.cli(t, tok, args...); err != nil {
-			t.Fatalf("%q: %v", args, err)
-		}
-	}
+	e.makeRoom(t, e.memberID, schema.CreateTemporaryRoomRequestV1{Name: "den", Access: schema.TemporaryRoomInviteOnly})
+	e.makeRoom(t, e.operatorID, schema.CreateTemporaryRoomRequestV1{Name: "loft"})
 	open := func() []string {
 		t.Helper()
 		stdout, _, err := e.cli(t, e.operatorToken, "channels", "list", "--all", "--json")
@@ -249,10 +266,11 @@ func TestCloseEveryRoom(t *testing.T) {
 	}
 }
 
-// TestRoomsAgainstConchd: the commands on the real server, first with the
-// feature off, then on: a room is made, changed and ended, and the server's
-// refusals are said in the commands' words. Its LiveKit has nobody in any room,
-// so nobody can be made a room's owner.
+// TestRoomsAgainstConchd: the commands on the real server. It makes no room yet
+// (temporaryRoomCreationReady in internal/server), so the creation is refused
+// with everything else in place. A room that is there is changed and ended, and
+// the server's refusals are said in the commands' words. Its LiveKit has nobody
+// in any room, so nobody can be made a room's owner.
 func TestRoomsAgainstConchd(t *testing.T) {
 	e := newVoiceAdminEnv(t)
 	for _, args := range [][]string{{"channel", "create", "hall"}, {"channel", "settings", "hall", "--public", "--lobby", "on"}} {
@@ -260,17 +278,15 @@ func TestRoomsAgainstConchd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := e.cli(t, e.operatorToken, "rooms", "create", "hall"); !IsServerCode(err, schema.ErrorCodeTemporaryRoomsOff) || !strings.Contains(err.Error(), "temporary rooms are off on this server") {
-		t.Errorf("create with the feature off = %v", err)
-	}
 	if _, _, err := e.admin(t, e.operatorToken, "", "temporary-rooms", "settings", "--enable"); err != nil {
 		t.Fatal(err)
 	}
+	three := int64(3)
+	e.makeRoom(t, e.operatorID, schema.CreateTemporaryRoomRequestV1{Name: "den", Capacity: &three})
 	for _, step := range []struct {
 		args []string
 		says string
 	}{
-		{[]string{"rooms", "create", "hall", "--name", "den", "--capacity", "3"}, "started room den (id "},
 		{[]string{"rooms", "set", "den", "--name", "loft"}, "room loft (id "},
 		{[]string{"rooms", "access", "loft", "invite-only"}, "invite only, up to 3 people"},
 	} {
@@ -284,7 +300,7 @@ func TestRoomsAgainstConchd(t *testing.T) {
 		code string
 		line string
 	}{
-		{"a second room", []string{"rooms", "create", "hall"}, schema.ErrorCodeTemporaryRoomQuota, "how many you own at once"},
+		{"create", []string{"rooms", "create", "hall"}, schema.ErrorCodeTemporaryRoomsOff, "its version cannot make them yet"},
 		{"an owner nobody sees in the room", []string{"rooms", "owner", "loft", "2"}, schema.ErrorCodeTemporaryRoomNotAllowed, "this person cannot own the room now"},
 		{"an owner of a channel that is no room", []string{"rooms", "owner", "hall", "2"}, "channel_not_found", "no such temporary room"},
 		{"join a channel that is no room", []string{"rooms", "join", "hall"}, "channel_not_found", "no such temporary room"},

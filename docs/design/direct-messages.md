@@ -67,6 +67,8 @@ Deliver a removal frame to the other participant across a block when they can re
 
 For these signals and frames, the recipient's delivery checks are the same when the peer blocks them, they block the peer, the peer sets their contact preference to `nobody`, or the peer has DMs switched off.
 
+**Block list changes (#3710).** A block or unblock that took effect sends `conch.blocks_changed.v1` (no content) to the blocker's own person streams and to nobody else's. Changes that pile up before a socket writes send one frame. One made while a stream is opening is sent after its snapshots; one made while no stream was open is not replayed, so a client reads `GET /v1/blocks` each time the stream opens ([blocks.md](blocks.md)).
+
 The reconnect snapshot includes visible conversations across a block. An eligible socket that saw a call or uses its selected credential receives the terminal call update across a block under [the call transition rules](#41-transition-table).
 
 ### 2.4 Refusal codes
@@ -248,7 +250,7 @@ Hooks never authenticate on DM or call routes. A person refused by this rule sig
 
 **The sequence gap is accepted.** A DM file's id is its number in the conversation's own sequence, shared by both participants, so a gap between the ids the peer sees tells it that this side staged an upload it has not sent (or that one expired). It says only that an upload exists, never what it is; the alternative, a second numbering for pending uploads that joins the shared one on attach, would give a file two ids and make every attach a renumbering across the wire and the client. The id of an upload that expired unattached can be issued again, since only its uploader could ever name it.
 
-**A blob can outlive a failed commit.** The bytes are placed inside the store's transaction as its last step, so a refused upload places none; but a commit that fails after the bytes were placed leaves them under their hash with no row. The expiry sweep removes bytes only when it expires a row that named them, so such an orphan stays until the same bytes are uploaded and expire again. It is bounded by the number of failed commits, not by anything a person can drive.
+**A blob can outlive a failed commit.** The bytes are placed inside the store's transaction as its last step, so a refused upload places none; but a commit that fails after the bytes were placed leaves them under their hash with no row. The expiry sweep removes bytes only when it expires a row that named them (it notes the hash in the same transaction, so a stop before the bytes are gone loses nothing, #3709), so such an orphan stays until the same bytes are uploaded and expire again. It is bounded by the number of failed commits, not by anything a person can drive.
 
 **The caps and their refusal.** Each principal may hold `--max-pending-uploads` (default 50) pending uploads totalling `--max-pending-upload-bytes` (default 100 MiB) across DM and channel files together, `0` meaning no cap. A separate `--max-total-upload-bytes` (default 1 GiB) caps attached and pending bytes together (#2323), so attaching every upload does not bypass the storage bound. Past any cap the upload is `429 upload_quota_exceeded` (a code of the server, like `file_too_large`; it has no `Retry-After`, since waiting does not help unless an upload expires). They are checked before the body is read when a cap is already reached, and again under the store's write lock, so concurrent uploads cannot pass one together. An agent's attached images are never pending, but do count against the total cap.
 

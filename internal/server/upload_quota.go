@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -58,6 +59,9 @@ const (
 	// defaultUploadSweepInterval is how often the sweep runs. A pending upload
 	// therefore lives at most its TTL plus this.
 	defaultUploadSweepInterval = 10 * time.Minute
+	// blobNoteBatch is how many noted removals are finished in one hold of
+	// blobMu, during which uploads wait.
+	blobNoteBatch = 50
 
 	// fileNameHeader carries an upload's file name, percent-encoded as a URI
 	// component (a space is %20), so it stays out of a reverse proxy's access
@@ -157,19 +161,75 @@ func (s *Server) sweepUploads(ctx context.Context) {
 	if rows == 0 {
 		return
 	}
-	free, err := s.store.UnreferencedBlobs(ctx, hashes)
+	removed := s.finishRemoval(ctx, hashes)
+	slog.InfoContext(ctx, "files: expired pending uploads", "uploads", rows, "blobs_removed", removed)
+}
+
+// finishRemoval removes the bytes of sums, whose rows were deleted, unless
+// another row names them, and then forgets their notes. It returns how many it
+// removed. What it could not check or remove keeps its note for the next pass
+// (sweepBlobNotes). The caller holds blobMu for writing.
+func (s *Server) finishRemoval(ctx context.Context, sums []string) int {
+	free, err := s.store.UnreferencedBlobs(ctx, sums)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "files: find unreferenced bytes failed", "error", err)
 		}
-		return
+		return 0
 	}
-	removed := s.removeBlobs(ctx, free)
-	slog.InfoContext(ctx, "files: expired pending uploads", "uploads", rows, "blobs_removed", removed)
+	removed, failed := s.removeBlobs(ctx, free)
+	done := slices.DeleteFunc(slices.Clone(sums), func(sum string) bool { return slices.Contains(failed, sum) })
+	if err := s.store.ForgetBlobNotes(ctx, done); err != nil && ctx.Err() == nil {
+		slog.ErrorContext(ctx, "files: forget removed bytes failed", "error", err)
+	}
+	return removed
 }
 
-// startUploadSweeper runs sweepUploads on its interval until ctx ends, and
-// returns the function that stops it and waits for it.
+// sweepBlobNotes finishes the removals that a stop or an error cut off: the
+// transaction that deletes a row notes its bytes, and the note is there until
+// they are gone (store.BlobNotes, issue #3709). Bytes without a note are never
+// touched, even if no row names them: the database may have lost the row, or
+// may not be the one these files belong to.
+//
+// An upload may use the bytes of an open note again. On all four routes (a
+// person's or an agent's to a channel, to a conversation, and an agent's
+// post_message with attachments) it holds blobMu for reading from before it
+// places its bytes until its row is committed or refused. This holds blobMu
+// for writing from before it reads the note until the bytes are gone. So
+// either the row is there and the bytes stay, or the upload comes later and
+// places them anew.
+func (s *Server) sweepBlobNotes(ctx context.Context) {
+	if s.filesDir() == "" {
+		return
+	}
+	total, last := 0, ""
+	// batch returns how many notes it read.
+	batch := func() int {
+		s.blobMu.Lock()
+		defer s.blobMu.Unlock()
+		sums, err := s.store.BlobNotes(ctx, last, blobNoteBatch)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.ErrorContext(ctx, "files: read the bytes to remove failed", "error", err)
+			}
+			return 0
+		}
+		if len(sums) > 0 {
+			last = sums[len(sums)-1]
+			total += s.finishRemoval(ctx, sums)
+		}
+		return len(sums)
+	}
+	for batch() == blobNoteBatch {
+	}
+	if total > 0 {
+		slog.InfoContext(ctx, "files: removed bytes left from an earlier deletion", "blobs_removed", total)
+	}
+}
+
+// startUploadSweeper runs sweepBlobNotes and sweepUploads at once and on its
+// interval until ctx ends, and returns the function that stops it and waits
+// for it.
 func (s *Server) startUploadSweeper(ctx context.Context) (stop func()) {
 	interval := s.uploadSweepInterval
 	if interval <= 0 {
@@ -182,13 +242,13 @@ func (s *Server) startUploadSweeper(ctx context.Context) (stop func()) {
 	go func() {
 		defer wg.Done()
 		defer ticker.Stop()
-		s.sweepUploads(ctx)
 		for {
+			s.sweepBlobNotes(ctx)
+			s.sweepUploads(ctx)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.sweepUploads(ctx)
 			}
 		}
 	}()

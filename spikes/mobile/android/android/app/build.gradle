@@ -320,10 +320,61 @@ tasks.register("pushCoreTest", JavaExec) {
     ) + configurations.pushCoreRuntime
     mainClass = "com.conchspike.push.core.PushCoreTestsKt"
 }
+// The picture rules' JVM tests (#3334), made and run the same way: the core is
+// src/main/java/com/conchspike/picture/core, ./gradlew pictureCoreTest.
+tasks.register("pictureCoreTest", JavaExec) {
+    group = "verification"
+    description = "Runs the picture rules' JVM tests (#3334)."
+    dependsOn "compileDebugUnitTestKotlin"
+    classpath = files(
+        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
+        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+    ) + configurations.pushCoreRuntime
+    mainClass = "com.conchspike.picture.core.PictureCoreTestsKt"
+}
 // CI's spike build (assembleSpike) runs them, so a failing core test fails
 // the job that builds the APK.
 tasks.matching { it.name == "assembleSpike" }.configureEach {
-    dependsOn "pushCoreTest"
+    dependsOn "pushCoreTest", "pictureCoreTest"
+}
+
+// The app reads no one's photos or storage (#3334, ADR-016's amendment, item
+// 7): the system picker hands over the one picture the person chose. Fails
+// every build whose merged manifest asks for more, so also one a library
+// brings in. check.sh reads the source manifest with the same names.
+abstract class CheckPicturePermissions extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getManifest()
+
+    @TaskAction
+    void check() {
+        def refused = ~/android\.permission\.(ACCESS_MEDIA_LOCATION|READ_MEDIA_\w+|(READ|WRITE|MANAGE)_EXTERNAL_STORAGE)/
+        def android = new groovy.namespace.QName("http://schemas.android.com/apk/res/android", "name")
+        def asked = new groovy.xml.XmlParser().parse(manifest.get().asFile).children()
+            .findAll { it instanceof Node && it.name().toString().startsWith("uses-permission") }
+            .collect { it.attribute(android) as String }
+        if (asked.isEmpty()) {
+            throw new GradleException("no permission found in the merged manifest: this check read nothing")
+        }
+        def found = asked.findAll { it ==~ refused }
+        if (!found.isEmpty()) {
+            throw new GradleException("the merged manifest asks for ${found.join(", ")}; the app must not read photos or storage (#3334)")
+        }
+    }
+}
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def name = variant.name.capitalize()
+        def check = tasks.register("check${name}PicturePermissions", CheckPicturePermissions) {
+            manifest = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST.INSTANCE)
+        }
+        // On the merging itself, so that every way to an APK or a bundle runs
+        // it, not assemble only.
+        tasks.matching { it.name == "process${name}MainManifest" }.configureEach {
+            finalizedBy check
+        }
+    }
 }
 
 // Every configuration is locked: app/gradle.lockfile names the exact versions.

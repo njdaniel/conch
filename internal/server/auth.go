@@ -636,13 +636,16 @@ func (s *Server) guard(rt route) http.Handler {
 // (issue #3145). Under AuthOff the header is refused and there is no caller
 // to decide on.
 func (s *Server) guarded(rt route) http.Handler {
-	inner := s.guard(rt)
-	// A route that changes an input of the bot frame gate runs inside the
-	// bot gate generation, around everything it decides and writes
-	// (botGateInputRoutes, issue #2926), in every auth mode.
+	// The handler of a route that changes an input of the bot frame gate runs
+	// inside the bot gate generation, around everything it commits
+	// (botGateInputRoutes, issue #2926), in every auth mode. The class check
+	// and the other steps of guard write no such input and come first, so a
+	// request they refuse holds no bot up and its body is not read (issue
+	// #3691).
 	if in, ok := botGateInputRoutes[rt.pattern]; ok {
-		inner = s.botGateInputStep(in, inner)
+		rt.handler = s.botGateInputStep(in, rt)
 	}
+	inner := s.guard(rt)
 	if !s.cfg.authRequired() {
 		return s.previewNeedsAuth(inner)
 	}

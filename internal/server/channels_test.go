@@ -705,8 +705,9 @@ func TestRenameChannelKeepsEverythingByID(t *testing.T) {
 			continue
 		}
 		if pattern == "POST /v1/channels/{lobby}/temporary-rooms" {
-			// The feature is off here, which is told before the lookup, as to
-			// anyone (TestCreateTemporaryRoomRoute covers the lookup, by name).
+			// It makes no room in this version, whatever the channel: it is
+			// refused before the lookup (TestCreateTemporaryRoomRoute covers
+			// the lookup, by name).
 			continue
 		}
 		if pattern == "GET /v2/channels/{channel}/messages/{message_id}/context" {

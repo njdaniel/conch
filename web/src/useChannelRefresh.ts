@@ -27,8 +27,10 @@ export function useChannelRefresh({
   // Whether the loaded list is empty.
   readonly empty: boolean;
   readonly dispatchChannels: (action: ChannelsAction) => void;
-  // A channel the answer names differently from the page's copy.
-  readonly renamed: (id: number, name: string) => void;
+  // The channels the answer names differently from the page's copy, by id, all
+  // at once: one may have the name another had (issue #3723). What the page
+  // keeps by name moves; the list itself is replaced after.
+  readonly renamed: (names: ReadonlyMap<number, string>) => void;
   // A channel the answer no longer lists: everything the page keeps of it is
   // dropped (uploads in flight, attachment drafts).
   readonly forget: (id: number, name: string) => void;
@@ -72,13 +74,12 @@ export function useChannelRefresh({
       } else if (result.ok) {
         const held = channelsNow.current.channels;
         const next = result.value;
-        for (const c of next) {
-          const was = held.find((h) => h.id === c.id);
-          if (was !== undefined && was.name !== c.name) latest.current.renamed(c.id, c.name);
-        }
+        // What is gone goes first: a channel renamed may have its name now.
         for (const was of held) {
           if (!next.some((c) => c.id === was.id)) latest.current.forget(was.id, was.name);
         }
+        const names = next.filter((c) => held.some((h) => h.id === c.id && h.name !== c.name)).map((c): [number, string] => [c.id, c.name]);
+        if (names.length > 0) latest.current.renamed(new Map(names));
         latest.current.dispatchChannels({ type: 'refreshed', channels: next });
         latest.current.reloadReadState();
       } else if (result.failure === 'unauthorized') {

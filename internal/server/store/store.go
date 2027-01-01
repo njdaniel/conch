@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -1746,6 +1747,15 @@ type Store struct {
 	// the longest any of them waits (write_queue.go).
 	writeTurn     chan struct{}
 	writeTurnWait time.Duration
+	// writesFull is set while writes fail for want of space (write_full.go).
+	writesFull atomic.Bool
+	// The reads that many events sockets ask for at once and that are
+	// answered together (joined_reads.go).
+	joinedMembers     joinedReads[int64, int64, map[int64]bool]
+	joinedMessages    joinedReads[messageKey, int64, joinedMessage]
+	joinedUnread      joinedReads[unreadKey, unreadAsk, []UnreadCount]
+	joinedSessions    joinedReads[listKey, struct{}, []Session]
+	joinedMemberLists joinedReads[int64, struct{}, []ChannelMember]
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1764,6 +1774,9 @@ type Store struct {
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).
 	adminActionPermission func(action string) (schema.Permission, bool)
+	// messagePosted, when set, is told of each channel message in the order of
+	// their ids (OnMessagePosted, issue #3831).
+	messagePosted func(msg Message, recipients []int64) (deliver func())
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
@@ -1849,6 +1862,9 @@ type OpenOptions struct {
 	// WALAutocheckpointPages is PRAGMA wal_autocheckpoint, in pages. Zero
 	// leaves SQLite's default.
 	WALAutocheckpointPages int
+	// Driver is the name of the database/sql driver. Empty is SQLite's own.
+	// Only tests set it, to one that counts the statements it hands on.
+	Driver string
 }
 
 // DefaultCellOpenOptions are the provisional values the cell host passes (08
@@ -1890,7 +1906,11 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 		dsn += fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)", opts.WALAutocheckpointPages)
 	}
 
-	db, err := sql.Open("sqlite", dsn)
+	driver := opts.Driver
+	if driver == "" {
+		driver = "sqlite"
+	}
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}

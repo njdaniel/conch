@@ -1,7 +1,6 @@
 package communities
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -23,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -119,12 +119,13 @@ func runTests(m *testing.M) int {
 // fails unless every colliding id came out as the world needs.
 func seedCell(t *testing.T, parent string, s cellSeed) cell {
 	t.Helper()
-	return seedCellIn(t, filepath.Join(parent, string(cellIDOf(s.slug))), s)
+	return seedCellIn(t, parent, cellIDOf(s.slug), s)
 }
 
-// seedCellIn is seedCell into the directory dir.
-func seedCellIn(t *testing.T, dir string, s cellSeed) cell {
+// seedCellIn is seedCell for a cell of the given id.
+func seedCellIn(t *testing.T, parent string, id cellhost.CellID, s cellSeed) cell {
 	t.Helper()
+	dir := filepath.Join(parent, string(id))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func seedCellIn(t *testing.T, dir string, s cellSeed) cell {
 			t.Fatal(err)
 		}
 	}()
-	c := cell{cellSeed: s, id: cellIDOf(s.slug), dir: dir, marker: s.slug + "-private-" + randHex(t, 8)}
+	c := cell{cellSeed: s, id: id, dir: dir, marker: s.slug + "-private-" + randHex(t, 8)}
 	op, _, ownerTok, err := st.BootstrapOperator(ctx, s.ownerName)
 	if err != nil {
 		t.Fatal(err)
@@ -671,62 +672,91 @@ func buildCellhostd(t *testing.T) string {
 	return cellhostdPath
 }
 
-// runCellhostd seeds the colliding world under cellhostd's own names (its
-// cells are c00 and c01, in --dir/c00 and --dir/c01) and runs the binary over
-// it with --seed=false, so the cells it serves are the world's. It returns
-// the front listener's URL and the two cells.
-func runCellhostd(t *testing.T) (string, cell, cell) {
+// cellhostdProc is one run of the cellhostd binary.
+type cellhostdProc struct {
+	cancel context.CancelFunc // kills it
+	cmd    *exec.Cmd
+	// stdout and stderr are all it wrote; stderr is where it logs.
+	stdout, stderr logCapture
+	exited         chan struct{}
+	err            error // of Wait; written before exited is closed
+}
+
+// startCellhostd runs the binary with args until the test ends.
+func startCellhostd(t *testing.T, args ...string) *cellhostdProc {
 	t.Helper()
 	bin := buildCellhostd(t)
-	dir := t.TempDir()
-	c00 := seedCellIn(t, filepath.Join(dir, "c00"), cellSeed{slug: "c00", ownerName: alphaSeed.ownerName})
-	c01 := seedCellIn(t, filepath.Join(dir, "c01"), cellSeed{slug: "c01", ownerName: bravoSeed.ownerName})
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bin, "--dir", dir, "--cells", "2", "--seed=false") // #nosec G204 -- the binary this test built
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	p := &cellhostdProc{cancel: cancel, cmd: exec.CommandContext(ctx, bin, args...), exited: make(chan struct{})} // #nosec G204 -- the binary this test built
+	p.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	p.cmd.Stdout, p.cmd.Stderr = &p.stdout, &p.stderr
+	if err := p.cmd.Start(); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
+	go func() { p.err = p.cmd.Wait(); close(p.exited) }()
 	t.Cleanup(func() {
 		cancel()
-		<-exited
+		<-p.exited
 		if t.Failed() {
-			t.Logf("cellhostd stderr:\n%s", stderr.String())
+			t.Logf("cellhostd stderr:\n%s", p.stderr.String())
 		}
 	})
-	lines := make(chan string)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-		close(lines)
-	}()
+	return p
+}
+
+// url is the listener ("front" or "admin") cellhostd reports on stdout once
+// every cell is active.
+func (p *cellhostdProc) url(t *testing.T, listener string) string {
+	t.Helper()
 	deadline := time.After(60 * time.Second)
 	for {
+		for _, l := range strings.SplitAfter(p.stdout.String(), "\n") {
+			if addr, ok := strings.CutPrefix(l, listener+" "); ok && strings.HasSuffix(addr, "\n") {
+				return "http://" + strings.TrimSpace(addr)
+			}
+		}
 		select {
-		case l, ok := <-lines:
-			if !ok {
-				t.Fatalf("cellhostd exited before it served: %s", stderr.String())
-			}
-			if addr, ok := strings.CutPrefix(l, "front "); ok {
-				// Drain the rest so the binary never blocks on its stdout.
-				go func() {
-					for range lines {
-					}
-				}()
-				return "http://" + addr, c00, c01
-			}
+		case <-p.exited:
+			t.Fatalf("cellhostd exited before it served: %s", p.stderr.String())
 		case <-deadline:
-			t.Fatalf("cellhostd did not serve within a minute: %s", stderr.String())
+			t.Fatalf("cellhostd did not serve within a minute: %s", p.stderr.String())
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// wait is cellhostd's exit error once it has ended by itself or by a signal.
+func (p *cellhostdProc) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case <-p.exited:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("cellhostd did not exit within a minute: %s", p.stderr.String())
+	}
+	return p.err
+}
+
+// stop ends cellhostd as an operator does, and fails unless it stops cleanly.
+func (p *cellhostdProc) stop(t *testing.T) {
+	t.Helper()
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.wait(t); err != nil {
+		t.Fatalf("cellhostd after SIGTERM: %v", err)
+	}
+}
+
+// runCellhostd seeds the colliding world under cellhostd's own names (its
+// cells are c-00 and c-01, at /c/c00/ and /c/c01/, in --dir/c-00 and
+// --dir/c-01) and runs the binary over it with --seed=false, so the cells it
+// serves are the world's. It returns the front listener's URL and the two
+// cells.
+func runCellhostd(t *testing.T) (string, cell, cell) {
+	t.Helper()
+	dir := t.TempDir()
+	c00 := seedCellIn(t, dir, "c-00", cellSeed{slug: "c00", ownerName: alphaSeed.ownerName})
+	c01 := seedCellIn(t, dir, "c-01", cellSeed{slug: "c01", ownerName: bravoSeed.ownerName})
+	return startCellhostd(t, "--dir", dir, "--cells", "2", "--seed=false").url(t, "front"), c00, c01
 }

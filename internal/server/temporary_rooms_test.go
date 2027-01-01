@@ -53,7 +53,7 @@ func TestTemporaryRoomSettingsRoute(t *testing.T) {
 			rec := f.do(t, http.MethodGet, temporaryRoomSettingsPath, tt.token(f), "")
 			if tt.getCode != "" {
 				assertErrorBody(t, rec, tt.getStatus, tt.getCode)
-			} else if got := settingsAnswer(t, rec, tt.putStatus == http.StatusOK); rec.Code != tt.getStatus || got != off {
+			} else if got := decodeBody[schema.TemporaryRoomSettingsV1](t, rec); rec.Code != tt.getStatus || got != off {
 				t.Errorf("GET = %d %+v, want %d %+v", rec.Code, got, tt.getStatus, off)
 			}
 			before := len(f.audit(t))
@@ -70,7 +70,7 @@ func TestTemporaryRoomSettingsRoute(t *testing.T) {
 						t.Errorf("a refused write is audited as a change: %+v", e)
 					}
 				}
-			} else if got := settingsAnswer(t, rec, true); rec.Code != tt.putStatus || got != on {
+			} else if got := decodeBody[schema.TemporaryRoomSettingsV1](t, rec); rec.Code != tt.putStatus || got != on {
 				t.Errorf("PUT = %d %+v, want %d %+v", rec.Code, got, tt.putStatus, on)
 			}
 			if got, err := f.srv.store.TemporaryRoomSettings(context.Background()); err != nil || got != want {
@@ -80,24 +80,12 @@ func TestTemporaryRoomSettingsRoute(t *testing.T) {
 	}
 }
 
-// settingsAnswer is the two settings of an answer of the route, once what it
-// says besides them is checked: rooms are available, and none is open, which
-// only a holder of change_server_settings is told (issue #3258).
-func settingsAnswer(t *testing.T, rec *httptest.ResponseRecorder, told bool) schema.TemporaryRoomSettingsV1 {
-	t.Helper()
-	got := decodeBody[schema.TemporaryRoomSettingsV1](t, rec)
-	if !got.Available || (got.RoomsOpen != nil) != told || told && *got.RoomsOpen != 0 {
-		t.Errorf("the answer %+v, want available, and no room open told: %t", got, told)
-	}
-	got.Available, got.RoomsOpen = false, nil
-	return got
-}
-
 // TestTemporaryRoomsOpenCount: how many rooms are open is told to a holder of
 // change_server_settings with the settings, and to a holder of read_audit_log
 // with the permission audit view, and to nobody else (issue #3258). It counts
 // the live rooms only, invite-only ones included. A server whose LiveKit is gone
-// answers the same: its switch still closes what is left.
+// answers the same: its switch still closes what is left. A server that makes no
+// room says neither that nor that rooms are available.
 func TestTemporaryRoomsOpenCount(t *testing.T) {
 	f := newRoomRouteFixture(t)
 	settings := func(tok string) schema.TemporaryRoomSettingsV1 {
@@ -152,6 +140,14 @@ func TestTemporaryRoomsOpenCount(t *testing.T) {
 	startRoom(t, f.authFixture, f.memberTok, "town-square", `{"name":"three"}`)
 	f.srv.lk = nil
 	want("without LiveKit", 1)
+
+	f.srv.makesRooms = temporaryRoomCreationReady
+	if temporaryRoomCreationReady {
+		t.Fatal("this server makes rooms: drop this last part with the constant")
+	}
+	if got := settings(f.rootTok); got.Available || got.RoomsOpen != nil {
+		t.Errorf("a server that makes no room = %+v, want neither available nor a number", got)
+	}
 }
 
 // grantOperators gives the operator role perms, as the owner.
@@ -198,7 +194,7 @@ func TestTemporaryRoomSettingsWrite(t *testing.T) {
 		rec := f.do(t, http.MethodPut, temporaryRoomSettingsPath, f.rootTok, tt.body)
 		if tt.status != http.StatusOK {
 			assertErrorBody(t, rec, tt.status, "invalid_request")
-		} else if got := settingsAnswer(t, rec, true); rec.Code != http.StatusOK || got != tt.want {
+		} else if got := decodeBody[schema.TemporaryRoomSettingsV1](t, rec); rec.Code != http.StatusOK || got != tt.want {
 			t.Errorf("PUT %s = %d %+v, want %+v", tt.body, rec.Code, got, tt.want)
 		}
 		if got, err := f.srv.store.TemporaryRoomSettings(context.Background()); err != nil || got != tt.want {

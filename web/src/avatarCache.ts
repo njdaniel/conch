@@ -14,6 +14,9 @@ interface Picture extends Snapshot {
 
 interface Watch {
   readonly listeners: Set<() => void>;
+  // How many of them show the picture beside a message, in a people list or
+  // on a card: the rest are small faces that give way to these (#3763).
+  first: number;
   empty: Snapshot;
   evicted: boolean;
 }
@@ -27,18 +30,27 @@ type Load = (id: number, sha256: string, signal: AbortSignal) => Promise<FileRes
 
 const retryDelay = 30_000;
 const retryCap = 120_000;
+// How many small faces are loaded at a time, so that a sidebar with many voice
+// channels makes no burst of requests.
+const facesAtATime = 4;
 const emptyPicture: Snapshot = { generation: 0, url: null };
 
 // The picture map retains at most 200 blobs and object URLs. The attempted
 // keys retain neither. Missing and invalid versions cost one fetch per session.
 // Evicted versions can be loaded again, and transient failures back off.
 // A cleared credential or access scope starts a fresh cache.
+//
+// A small face (in voice, in the direct messages; #3763) asks with `behind`:
+// it waits its turn, takes only a slot nobody is using, and is the first to
+// lose its own when a message's picture needs one.
 export class AvatarCache {
   private readonly pictures = new Map<string, Picture>();
   private readonly attempted = new Set<string>();
   private readonly pending = new Map<string, AbortController>();
   private readonly watches = new Map<string, Watch>();
   private readonly retries = new Map<string, Retry>();
+  private readonly queue = new Map<string, () => void>();
+  private readonly faces = new Set<AbortController>();
   private generation = 0;
 
   constructor(private readonly load: Load, private readonly capacity = 200) {}
@@ -47,12 +59,14 @@ export class AvatarCache {
     return this.pictures.get(key) ?? this.watches.get(key)?.empty ?? emptyPicture;
   }
 
-  subscribe(key: string, listener: () => void): () => void {
-    const watch = this.watches.get(key) ?? { listeners: new Set(), empty: emptyPicture, evicted: false };
+  subscribe(key: string, listener: () => void, behind = false): () => void {
+    const watch = this.watches.get(key) ?? { listeners: new Set(), first: 0, empty: emptyPicture, evicted: false };
     this.watches.set(key, watch);
     watch.listeners.add(listener);
+    if (!behind) watch.first++;
     return () => {
-      watch.listeners.delete(listener);
+      if (!watch.listeners.delete(listener)) return;
+      if (!behind) watch.first--;
       if (watch.listeners.size > 0) return;
       this.watches.delete(key);
       const retry = this.retries.get(key);
@@ -101,16 +115,31 @@ export class AvatarCache {
     this.retries.delete(key);
   }
 
-  private evictionCandidate(recovering: boolean): string | undefined {
+  private evictionCandidate(recovering: boolean, behind: boolean): string | undefined {
+    if (!behind && (!recovering || [...this.pictures.keys()].every((key) => this.watches.has(key)))) {
+      for (const key of this.pictures.keys()) {
+        if (this.watches.get(key)?.first === 0) return key;
+      }
+    }
     // An evicted picture may replace an unused URL. If all slots are in use,
     // wait for one to free up so mounted pictures cannot keep evicting each other.
     for (const key of this.pictures.keys()) {
-      if (!recovering || !this.watches.has(key)) return key;
+      if (!(recovering || behind) || !this.watches.has(key)) return key;
     }
     return undefined;
   }
 
-  async request(key: string, id: number, sha256: string, onUnauthorized: (() => void) | null): Promise<void> {
+  // The next small faces, as many as may load at once. One no longer shown is
+  // skipped, and asks again when it is.
+  private nextFaces(): void {
+    for (const [key, ask] of this.queue) {
+      if (this.faces.size >= facesAtATime) return;
+      this.queue.delete(key);
+      if (this.watches.has(key)) ask();
+    }
+  }
+
+  async request(key: string, id: number, sha256: string, onUnauthorized: (() => void) | null, behind = false): Promise<void> {
     const picture = this.pictures.get(key);
     if (picture !== undefined) {
       this.pictures.delete(key);
@@ -124,7 +153,15 @@ export class AvatarCache {
       return;
     }
     const recovering = this.watches.get(key)?.evicted === true;
-    if (recovering && this.pictures.size >= this.capacity && this.evictionCandidate(true) === undefined) return;
+    if ((recovering || behind) && this.pictures.size >= this.capacity && this.evictionCandidate(recovering, behind) === undefined) {
+      this.waitForSlot(key);
+      return;
+    }
+    if (behind && this.faces.size >= facesAtATime) {
+      this.queue.set(key, () => { void this.request(key, id, sha256, onUnauthorized, true); });
+      return;
+    }
+    this.queue.delete(key);
     if (retry?.timer !== undefined) {
       clearTimeout(retry.timer);
       delete retry.timer;
@@ -134,6 +171,7 @@ export class AvatarCache {
     const { signal } = controller;
     const stopped = () => signal.aborted;
     this.pending.set(key, controller);
+    if (behind) this.faces.add(controller);
     try {
       const result = await this.load(id, sha256, signal).catch(() => ({ ok: false, failure: 'network' }) as const);
       if (stopped()) return;
@@ -155,9 +193,10 @@ export class AvatarCache {
       if (!image.ok || stopped()) return;
       const { width, height } = image.value;
       if (width !== height || width > AVATAR_SIZE) return;
-      const oldest = this.pictures.size >= this.capacity ? this.evictionCandidate(recovering) : undefined;
+      const oldest = this.pictures.size >= this.capacity ? this.evictionCandidate(recovering, behind) : undefined;
       if (this.pictures.size >= this.capacity && oldest === undefined) {
         this.attempted.delete(key);
+        this.waitForSlot(key);
         return;
       }
       const url = URL.createObjectURL(blob);
@@ -178,7 +217,14 @@ export class AvatarCache {
       // An unreadable image or an unavailable object URL leaves the initial.
     } finally {
       if (this.pending.get(key) === controller) this.pending.delete(key);
+      if (this.faces.delete(controller)) this.nextFaces();
     }
+  }
+
+  // Woken when a picture nobody shows any more leaves its slot.
+  private waitForSlot(key: string): void {
+    const watch = this.watches.get(key);
+    if (watch !== undefined) watch.evicted = true;
   }
 
   private remove(key: string): void {
@@ -198,6 +244,8 @@ export class AvatarCache {
   revokeAll(): void {
     for (const controller of this.pending.values()) controller.abort();
     this.pending.clear();
+    this.faces.clear();
+    this.queue.clear();
     for (const picture of this.pictures.values()) URL.revokeObjectURL(picture.url);
     this.pictures.clear();
     this.attempted.clear();

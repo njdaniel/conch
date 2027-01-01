@@ -36,6 +36,7 @@ func newCloseFixture(t *testing.T) *closeFixture {
 	f := &closeFixture{presenceFixture: newPresenceFixture(t, presenceOpts{auth: AuthRequired})}
 	f.p = f.srv.voice
 	f.clock.Set(time.Now().Add(time.Second))
+	f.srv.makesRooms = true
 	openForRooms(t, f.authFixture, f.ops2)
 	if _, err := f.srv.store.AddChannelMember(context.Background(), "system", f.ops2.ID, f.ids["ann2"], 0); err != nil {
 		t.Fatal(err)

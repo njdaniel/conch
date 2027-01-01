@@ -114,6 +114,24 @@ export interface TalkKeyProblem {
   readonly label: string;
 }
 
+// Voice options, when the helper refuses the file with the computer's keys. A
+// join fails on a bad file, but not on a bad folder: a session reads its own
+// snapshot of the file.
+export const talkKeyRefused = 'Your talk key can’t be shown: the file with your keys, voice.toml, or its folder can’t be read, isn’t valid or is open to others. Joining voice may fail until that is fixed.';
+
+// The talk key where main knows of one but not its name.
+export const yourTalkKey = 'your talk key';
+
+// talkKeyInUse is the talk key to hold now: the running session's own, else
+// the saved one. undefined only when no key is set.
+export function talkKeyInUse(view: NativeVoiceView): string | undefined {
+  const key = view.talkKey;
+  const session = view.status === 'running' ? view.helper : undefined;
+  const name = session === undefined ? key?.saved : key?.session;
+  if (name !== undefined) return name;
+  return key !== undefined || (session !== undefined && session.ptt !== 'not_configured') ? yourTalkKey : undefined;
+}
+
 export const talkKeyNotSetUp: TalkKeyProblem = {
   text: "Push-to-talk isn't set up: pressing a key won't send your voice.",
   action: 'Set talk key',

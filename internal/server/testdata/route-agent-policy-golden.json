@@ -3468,7 +3468,7 @@
     "human": {
       "status": 409,
       "code": "temporary_rooms_off",
-      "message": "temporary rooms are off in this community"
+      "message": "this version of the server cannot make temporary rooms yet"
     }
   },
   "POST /v1/credentials/{credential_id}/renew": {

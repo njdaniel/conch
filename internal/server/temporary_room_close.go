@@ -589,14 +589,7 @@ func (s *Server) purgeRoomsPart(ctx context.Context) (more bool) {
 	}
 	removed := 0
 	if len(hashes) > 0 && s.filesDir() != "" {
-		free, err := s.store.UnreferencedBlobs(ctx, hashes)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "temporary rooms: find unreferenced bytes failed", "error", err)
-			}
-			return more
-		}
-		removed = s.removeBlobs(ctx, free)
+		removed = s.finishRemoval(ctx, hashes)
 	}
 	slog.InfoContext(ctx, "temporary rooms: purged", "rooms", rooms, "blobs_removed", removed)
 	return more

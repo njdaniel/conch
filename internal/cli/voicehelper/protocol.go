@@ -111,13 +111,15 @@ func (t *tracker) written(id int64, kind schema.VoiceControlCommandKind) {
 }
 
 // choose fixes the version of the session from the hello the tracker has
-// read: v2 when the helper offers it, else v1. ok is false when the helper
-// offers neither, a helper the owner cannot speak to. It must be called
+// read: v6 when the helper offers it, for set_volumes, else v2, else v1. ok
+// is false when the helper offers none, a helper the owner cannot speak to. It must be called
 // before the owner writes its start.
 func (t *tracker) choose() (version string, ok bool) {
 	switch {
 	case t.hello == nil:
 		return "", false
+	case t.hello.Offers(schema.VoiceControlSchemaV6):
+		t.version = schema.VoiceControlSchemaV6
 	case t.hello.Offers(schema.VoiceControlSchemaV2):
 		t.version = schema.VoiceControlSchemaV2
 	case t.hello.Offers(schema.VoiceControlSchemaV1):
@@ -132,8 +134,11 @@ func (t *tracker) choose() (version string, ok bool) {
 func (t *tracker) v2() bool { return t.version == schema.VoiceControlSchemaV2 }
 
 // parse reads one line in the version in force: the hello, which is v1's
-// shape in both, until the hello has been read, and the chosen version after.
+// shape in all, until the hello has been read, and the chosen version after.
 func (t *tracker) parse(line []byte) (schema.VoiceControlEvent, *schema.VoiceControlStateV2, error) {
+	if t.hello != nil && isV6(t.version) {
+		return parseV6(line)
+	}
 	if t.hello == nil || !t.v2() {
 		ev, err := schema.ParseVoiceControlEvent(line)
 		return ev, nil, err
@@ -158,6 +163,47 @@ func (t *tracker) parse(line []byte) (schema.VoiceControlEvent, *schema.VoiceCon
 		}
 	}
 	return ev, ev2.State, nil
+}
+
+// parseV6 reads a v6 line into the same shapes as a v2 one. What v3 to v5
+// added (share sound, levels, the gate, call quality) the TUI never asks for:
+// its events are skipped and its state fields left out.
+func parseV6(line []byte) (schema.VoiceControlEvent, *schema.VoiceControlStateV2, error) {
+	ev6, err := schema.ParseVoiceControlEventV6(line)
+	if err != nil {
+		return schema.VoiceControlEvent{}, nil, err
+	}
+	if st := ev6.State; st != nil {
+		v2 := &schema.VoiceControlStateV2{
+			Schema: schema.VoiceControlSchemaV2, Kind: schema.VoiceControlEventState, Seq: st.Seq,
+			Phase: st.Phase, Reason: st.Reason, RetryInMS: st.RetryInMS,
+			Capture: st.Capture, Playback: st.Playback, Transmitting: st.Transmitting,
+			Muted: st.Muted, Deafened: st.Deafened, Blocked: st.Blocked,
+			TalkMode: st.TalkMode, PTT: st.PTT, PTTProblem: st.PTTProblem,
+		}
+		return schema.VoiceControlEvent{Seq: st.Seq, State: stateV1Of(v2)}, v2, nil
+	}
+	c := ev6.Carried
+	ev := schema.VoiceControlEvent{Seq: c.Seq, Unknown: schema.VoiceControlEventKind(c.Unknown)}
+	switch {
+	case c.Ack != nil:
+		ev.Ack = &schema.VoiceControlAckV1{
+			Schema: schema.VoiceControlSchemaV1, Kind: schema.VoiceControlEventAck, Seq: c.Ack.Seq,
+			ID: c.Ack.ID, OK: c.Ack.OK, Error: c.Ack.Error,
+		}
+	case c.ProtocolError != nil:
+		ev.ProtocolError = &schema.VoiceControlProtocolErrorV1{
+			Schema: schema.VoiceControlSchemaV1, Kind: schema.VoiceControlEventProtocolError, Seq: c.ProtocolError.Seq,
+			Code: c.ProtocolError.Code,
+		}
+	case c.Levels != nil:
+		ev.Unknown = schema.VoiceControlEventKind(schema.VoiceControlEventV4Levels)
+	case c.GateEvent != nil:
+		ev.Unknown = schema.VoiceControlEventKind(schema.VoiceControlEventV4GateEvent)
+	case c.CallQuality != nil:
+		ev.Unknown = schema.VoiceControlEventKind(schema.VoiceControlEventV4CallQuality)
+	}
+	return ev, nil, nil
 }
 
 // stateV1Of is the v1 part of a v2 state: what the owner's rules and the

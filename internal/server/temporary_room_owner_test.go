@@ -323,6 +323,39 @@ func TestAgentsNeverOwnARoom(t *testing.T) {
 		f.wantOwner(t, "ann2", "with ann2 back")
 		f.wantChanges(t, "ann none none_eligible", "none ann2 filled")
 	})
+	// robo's sponsor owns the room. Gone, they leave neither: robo is paused,
+	// which ends its voice, and the room is the next person's, not robo's.
+	t.Run("nor with its sponsor gone", func(t *testing.T) {
+		f := setup(t)
+		f.addPerson(t, "sponsor", true)
+		ctx := context.Background()
+		if _, err := f.srv.store.AddChannelMember(ctx, "system", f.ops2.ID, f.ids["sponsor"], 0); err != nil {
+			t.Fatal(err)
+		}
+		f.sponsoredBy(t, "sponsor")
+		if rec := f.do(t, http.MethodPost, putRoomPath(f.ch.ID)+"/join", f.tokens["sponsor"], ""); rec.Code != http.StatusCreated {
+			t.Fatalf("join = %d %s", rec.Code, rec.Body)
+		}
+		f.session(t, "sponsor", f.ch)
+		f.talking(map[string]int64{"robo": 1, "sponsor": 10, "ann2": 20})
+		f.after(time.Second)
+		if rec := f.do(t, http.MethodPut, fmt.Sprintf("/v1/temporary-rooms/%d/owner", f.ch.ID), f.tokens["mo"], fmt.Sprintf(`{"principal_id":%d}`, f.ids["sponsor"])); rec.Code != http.StatusNoContent {
+			t.Fatalf("owner = %d %s", rec.Code, rec.Body)
+		}
+		f.wantOwner(t, "sponsor", "named by hand")
+		if _, err := f.srv.store.DisablePrincipal(ctx, principalActorOf(f.root.ID), f.ids["sponsor"]); err != nil {
+			t.Fatal(err)
+		}
+		f.wantOwner(t, "ann2", "the sponsor being disabled")
+		f.wantChanges(t, "ann sponsor reassigned", "sponsor ann2 owner_ineligible")
+		if robo, err := f.srv.store.PrincipalByID(ctx, f.ids["robo"]); err != nil || robo.DisabledAt == nil {
+			t.Errorf("robo = %+v, %v; want it paused", robo, err)
+		}
+		f.after(time.Second)
+		if f.lk.in(f.room, f.identity("robo")) {
+			t.Error("robo is still in the room's voice")
+		}
+	})
 	t.Run("only agents left", func(t *testing.T) {
 		f := setup(t)
 		f.talking(map[string]int64{"robo": 1, "ann2": 20})
@@ -838,6 +871,7 @@ func (f *ownerFixture) inRoomNow(t *testing.T, who string) bool {
 // lobby and the cell, then start, join, add, switch, ban, pass on and end.
 func TestTemporaryRoomFlow(t *testing.T) {
 	f := &closeFixture{presenceFixture: newPresenceFixture(t, presenceOpts{auth: AuthRequired})}
+	f.srv.makesRooms = true
 	f.p = f.srv.voice
 	f.clock.Set(time.Now().Add(time.Second))
 	want := func(status int, method, path, as, body string) *httptest.ResponseRecorder {
@@ -916,6 +950,7 @@ func TestTemporaryRoomTransferFullChain(t *testing.T) {
 	c := &closeFixture{presenceFixture: newPresenceFixture(t, presenceOpts{auth: AuthRequired,
 		ntfy: approvals.NtfyConfig{Server: ntfy.URL, ApprovalsTopic: "approvals", UrgentTopic: "urgent", Timeout: time.Second}})}
 	t.Cleanup(c.srv.approvals.Close)
+	c.srv.makesRooms = true
 	c.p = c.srv.voice
 	c.clock.Set(time.Now().Add(time.Second))
 	openForRooms(t, c.authFixture, c.ops2)

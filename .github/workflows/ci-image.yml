@@ -105,25 +105,101 @@ jobs:
           request() {
             curl -q --silent --show-error --header "Authorization: Bearer $token" "$@"
           }
+          # A status that isn't the expected one is named before the step fails.
+          refused() {
+            echo "GHCR answered HTTP $1 to $2" >&2
+            exit 1
+          }
+
+          # An exact copy from scripts/ci-image-upload-location.sh, where it is
+          # tested: this job has no checkout and runs no repository script.
+
+          # ghcr_upload_url HEADERS: print the URL to upload a blob to, from the response
+          # headers of GHCR's POST .../blobs/uploads/. Anything unexpected is refused,
+          # with only its shape on stderr.
+          #
+          # GHCR answers with a relative "/v2/<image>/blobs/upload/<number>.<uuid>":
+          # "upload", not the "uploads" that the OCI distribution spec calls common.
+          # Until mid-2026 the id was the UUID alone. An absolute URL and "uploads" are
+          # allowed by the spec and stay inside the same area.
+          ghcr_upload_url() {
+              local LC_ALL=C location
+              local id='([0-9]{1,10}\.)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+              location=$(awk 'tolower($0) ~ /^location:/ {
+                  sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print }' <<< "$1")
+              if [[ $location =~ ^(https://ghcr\.io)?/v2/njdaniel/conch-ci-linux/blobs/uploads?/$id$ ]]; then
+                  printf 'https://ghcr.io%s\n' "${location#https://ghcr.io}"
+                  return
+              fi
+              printf 'Unexpected GHCR upload location: %s\n' "$(ghcr_location_shape "$location")" >&2
+              return 1
+          }
+
+          # ghcr_location_shape LOCATION: describe a location without its upload id,
+          # query values, user info or fragment, which can be secret.
+          ghcr_location_shape() {
+              local LC_ALL=C rest=$1 scheme=none host=none path='' query=none extra='' part more
+              if [[ -z $rest ]]; then echo 'empty'; return; fi
+              if [[ $rest == *$'\n'* ]]; then echo 'more than one Location header'; return; fi
+              if [[ $rest == *'#'* ]]; then extra+=', with a fragment'; rest=${rest%%'#'*}; fi
+              if [[ $rest == *'?'* ]]; then
+                  query='' more="${rest#*'?'}&" rest=${rest%%'?'*}
+                  while [[ -n $more ]]; do
+                      part=${more%%&*} more=${more#*&}
+                      if [[ $part =~ ^[A-Za-z_-]{1,32}= ]]; then part=${part%%=*}; else part=$(ghcr_text_shape "$part"); fi
+                      query+="${query:+ }$part"
+                  done
+              fi
+              if [[ $rest =~ ^([A-Za-z][A-Za-z0-9+.-]*):// ]]; then
+                  scheme=${BASH_REMATCH[1]} rest=${rest#*:}
+                  if [[ $scheme != http && $scheme != https ]]; then scheme=other; fi
+              fi
+              if [[ $rest == //* ]]; then
+                  rest=${rest#//} host=${rest%%/*} rest=${rest#"${rest%%/*}"}
+                  if [[ $host == *@* ]]; then extra+=', with user info'; host=${host##*@}; fi
+                  if ! [[ $host =~ ^[A-Za-z0-9.-]{1,100}(:[0-9]{1,5})?$ ]]; then host=$(ghcr_text_shape "$host"); fi
+              fi
+              more="$rest/"
+              while [[ -n $more ]]; do
+                  part=${more%%/*} more=${more#*/}
+                  case $part in
+                      '' | . | .. | v2 | njdaniel | conch-ci-linux | blobs | upload | uploads | manifests) ;;
+                      *) part=$(ghcr_text_shape "$part") ;;
+                  esac
+                  path+="$part${more:+/}"
+              done
+              part="scheme $scheme, host $host, path ${path:-none}, query keys ${query:-none}$extra"
+              printf '%s\n' "${part:0:600}"
+          }
+
+          # ghcr_text_shape TEXT: its length and the kinds of characters in it.
+          ghcr_text_shape() {
+              local LC_ALL=C text=$1 kinds='' mark
+              if [[ $text == *[0-9]* ]]; then kinds+=' 0-9'; fi
+              if [[ $text == *[a-f]* ]]; then kinds+=' a-f'; fi
+              if [[ $text == *[g-z]* ]]; then kinds+=' g-z'; fi
+              if [[ $text == *[A-Z]* ]]; then kinds+=' A-Z'; fi
+              for mark in . _ - '~' = + : % @ ','; do
+                  if [[ $text == *"$mark"* ]]; then kinds+=" $mark"; fi
+              done
+              if [[ $text == *[!0-9A-Za-z._~=+:%@,-]* ]]; then kinds+=' other'; fi
+              printf '<%d characters:%s>' "${#text}" "$kinds"
+          }
+          # End of the copy.
+
           while IFS=$'\t' read -r digest size; do
             blob="blobs/sha256/${digest#sha256:}"
             [[ -f $blob && ! -L $blob && $(stat -c %s "$blob") == "$size" ]]
             printf '%s  %s\n' "${digest#sha256:}" "$blob" | sha256sum --check --strict
             status=$(request --head --output /dev/null --write-out '%{http_code}' "$endpoint/blobs/$digest")
             if [ "$status" = 200 ]; then continue; fi
-            [[ $status = 404 ]]
+            [[ $status = 404 ]] || refused "$status" 'the blob check'
             headers=$(request --fail --request POST --dump-header - --output /dev/null "$endpoint/blobs/uploads/")
-            location=$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
-            if [[ $location == /* ]]; then location="$registry$location"; fi
-            upload_path=${location#"$endpoint"}
-            if [[ $upload_path == "$location" ||
-                  ! $upload_path =~ ^/blobs/uploads?/[A-Za-z0-9_-]+(\?[^#[:space:]]*)?$ ]]; then
-              echo 'Unexpected GHCR upload location' >&2
-              exit 1
-            fi
+            # The accepted location never has a query of its own.
+            location=$(ghcr_upload_url "$headers")
             status=$(request --upload-file "$blob" --header 'Content-Type: application/octet-stream' \
-              --url-query "digest=$digest" --output /dev/null --write-out '%{http_code}' "$location")
-            [[ $status = 201 ]]
+              --output /dev/null --write-out '%{http_code}' "$location?digest=$digest")
+            [[ $status = 201 ]] || refused "$status" 'the blob upload'
           done <<< "$descriptors"
 
           put_manifest() {
@@ -132,7 +208,11 @@ jobs:
               --write-out '%{http_code}' "$endpoint/manifests/$1")
             served=$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' \
               "$RUNNER_TEMP/ci-image-response")
-            [[ $status = 201 && $served = "$BUILT_DIGEST" ]]
+            [[ $status = 201 ]] || refused "$status" 'the manifest upload'
+            if [[ $served != "$BUILT_DIGEST" ]]; then
+              echo 'GHCR stored the manifest under another digest' >&2
+              exit 1
+            fi
           }
           put_manifest "$BUILT_DIGEST"
           # These are aliases for browsing the package. The subject and the

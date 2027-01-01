@@ -6,6 +6,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { parseEventFrame } from './agents/frames';
+import * as image from './image';
+import { clearAvatars } from './useAvatar';
 import { directoryCoalesce } from './useDirectoryChanged';
 
 const origin = 'http://127.0.0.1:8080';
@@ -41,12 +43,29 @@ class FakeSocket {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const person = (id: number, name: string) => ({ id, kind: 'human', name, role: 'member', created_at: at });
 const member = (id: number, name: string) => ({ principal_id: id, created_at: at, name, kind: 'human' });
+const agent = { id: 4, kind: 'agent', name: 'builder', created_at: at };
+const manifest = {
+  manifest: {
+    schema: 'conch.agent_manifest.v1',
+    principal_id: 4,
+    display_name: 'builder',
+    tier: 'A',
+    permissions: ['manage_members'],
+    created_at: at,
+    updated_at: at,
+  },
+};
 
 interface Server {
   directory: unknown[];
   directoryGets: number;
+  manifestGranted: boolean;
+  manifestGets: number;
   members: unknown[];
   scope: 'everyone' | 'shared_channels';
+  channels: { readonly id: number; readonly name: string; readonly created_at: string }[];
+  operator: boolean;
+  voice: boolean;
 }
 let server: Server;
 
@@ -54,8 +73,13 @@ function install() {
   server = {
     directory: [person(2, 'ada'), person(3, 'bob'), person(4, 'cyd')],
     directoryGets: 0,
+    manifestGranted: false,
+    manifestGets: 0,
     members: [member(2, 'ada'), member(3, 'bob'), member(4, 'cyd')],
     scope: 'everyone',
+    channels: [general],
+    operator: false,
+    voice: false,
   };
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal(
@@ -64,16 +88,21 @@ function install() {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, origin);
       if (new Headers(init?.headers).get('Authorization') !== `Bearer ${secret}`) return Promise.resolve(json({}, 401));
       const path = url.pathname;
-      if (path === '/v1/whoami') return Promise.resolve(json({ id: 2, kind: 'human', name: 'ada', role: 'member', voice_allowed: false }));
-      if (path === '/v1/channels') return Promise.resolve(json({ channels: [general] }));
+      if (path === '/v1/whoami') return Promise.resolve(json({ id: 2, kind: 'human', name: 'ada', role: server.operator ? 'operator' : 'member', ...(server.operator ? { permissions: ['manage_members'] } : {}), voice_allowed: server.voice }));
+      if (path === '/v1/channels') return Promise.resolve(json({ channels: server.channels }));
       if (path === '/v1/directory/members') {
         server.directoryGets++;
         return Promise.resolve(json({ members: server.directory, scope: server.scope }));
+      }
+      if (path === '/v1/principals/4/manifest') {
+        server.manifestGets++;
+        return Promise.resolve(server.manifestGranted ? json(manifest) : json({}, 404));
       }
       if (path === '/v1/ws-tickets') return Promise.resolve(json({ ticket: ticketValue, expires_at: at }, 201));
       if (path === '/v1/sessions' && init?.method === 'POST') {
         return Promise.resolve(json({ schema: 'conch.session.v1', id: 100, principal_id: 2, kind: 'human', name: 'ada', client: 'browser', state: 'online', status: 'online', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false }, 201));
       }
+      if (/^\/v1\/principals\/\d+\/avatar$/.test(path)) return Promise.resolve(new Response('picture', { headers: { ETag: `"${url.searchParams.get('v') ?? ''}"` } }));
       if (path === '/v1/read-state') return Promise.resolve(json({ read_state: [] }));
       const m = /^\/v[12]\/channels\/([^/]+)\/(members|nets|messages|read-state)$/.exec(path);
       if (m?.[2] === 'members') return Promise.resolve(json({ members: server.members }));
@@ -125,6 +154,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearAvatars();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -250,6 +281,103 @@ describe('the community follows the server', () => {
     await waitFor(() => {
       expect(server.directoryGets).toBeGreaterThan(reads);
     });
+  });
+
+  // The signal goes to the socket of the channel that was open. Sent while
+  // another one is opened, it reaches no one here and is not sent again (#3841).
+  it('has the new picture of somebody in voice after a channel is opened, with no frame', async () => {
+    vi.spyOn(image, 'validateImage').mockResolvedValue({ ok: true, value: { format: 'png', width: 4, height: 4 } });
+    vi.stubGlobal('URL', class extends URL {
+      static override createObjectURL = () => 'blob:picture';
+      static override revokeObjectURL = () => undefined;
+    });
+    server.voice = true;
+    server.channels = [general, { id: 8, name: 'ops', created_at: at }];
+    server.members = [member(2, 'ada')];
+    await openChat();
+    const occupancy = await waitFor(() => {
+      const found = FakeSocket.all.find((s) => s.url.includes('/v1/voice/occupancy/ws'));
+      if (found === undefined) throw new Error('no occupancy socket');
+      return found;
+    });
+    occupancy.open();
+    occupancy.send({ schema: 'conch.voice_occupancy.v1', configured: true, available: true, channels: [{ channel_id: 7, in_voice: 1, principal_ids: [3] }] });
+    // Their picture has an empty alt: it is found by its element.
+    const picture = () => screen.getByRole('list', { name: 'In voice in #general' }).querySelector('.avatar img');
+    await screen.findByRole('list', { name: 'In voice in #general' });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(picture()).toBeNull();
+
+    server.directory = [person(2, 'ada'), { ...person(3, 'bob'), avatar_sha256: 'a'.repeat(64) }, person(4, 'cyd')];
+    const before = FakeSocket.all.length;
+    fireEvent.click(screen.getByRole('button', { name: 'ops' }));
+    await waitFor(() => {
+      expect(FakeSocket.all.slice(before).some((s) => s.url.includes('/v1/events/ws?'))).toBe(true);
+    });
+    for (const socket of FakeSocket.all.slice(before)) socket.open();
+    await waitFor(() => {
+      expect(picture()?.getAttribute('src')).toBe('blob:picture');
+    });
+  });
+
+  const openChannel = async (name: string) => {
+    const before = FakeSocket.all.length;
+    fireEvent.click(screen.getByRole('button', { name }));
+    await waitFor(() => {
+      expect(FakeSocket.all.slice(before).some((s) => s.url.includes('/v1/events/ws?'))).toBe(true);
+    });
+    for (const socket of FakeSocket.all.slice(before)) socket.open();
+  };
+
+  // A manifest 404 stops the card until a post-change directory answer lists
+  // the agent. Opening a channel supplies that answer even when the signal was lost (#3843).
+  it('reads a refused manifest again after another channel is opened, with no frame', async () => {
+    server.operator = true;
+    server.channels = [general, { id: 8, name: 'ops', created_at: at }];
+    server.directory = [person(2, 'ada'), agent];
+    await openChat();
+    await waitFor(() => {
+      expect(server.manifestGets).toBeGreaterThan(0);
+    });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(screen.queryByRole('group', { name: 'AI administrator builder' })).toBeNull();
+    const manifests = server.manifestGets;
+    const directories = server.directoryGets;
+
+    server.manifestGranted = true;
+    await openChannel('ops');
+    await waitFor(() => {
+      expect(server.directoryGets).toBeGreaterThan(directories);
+    });
+    expect(await screen.findByRole('group', { name: 'AI administrator builder' })).toBeTruthy();
+    expect(server.manifestGets).toBe(manifests + 1);
+  });
+
+  it('tries an agent whose card stays hidden at most once for each channel opened', async () => {
+    server.operator = true;
+    server.channels = [general, { id: 8, name: 'ops', created_at: at }, { id: 9, name: 'random', created_at: at }, { id: 10, name: 'dev', created_at: at }];
+    server.directory = [person(2, 'ada'), agent];
+    await openChat();
+    await waitFor(() => {
+      expect(server.manifestGets).toBeGreaterThan(0);
+    });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(screen.queryByRole('group', { name: 'AI administrator builder' })).toBeNull();
+    const stopped = server.manifestGets;
+
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(server.manifestGets).toBe(stopped);
+    for (const [index, name] of ['ops', 'random', 'dev'].entries()) {
+      const directories = server.directoryGets;
+      await openChannel(name);
+      await waitFor(() => {
+        expect(server.directoryGets).toBeGreaterThan(directories);
+        expect(server.manifestGets).toBe(stopped + index + 1);
+      });
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+      expect(server.manifestGets).toBe(stopped + index + 1);
+    }
+    expect(screen.queryByRole('group', { name: 'AI administrator builder' })).toBeNull();
   });
 
   it('no longer reads on a tab coming back, and has no Refresh button', async () => {

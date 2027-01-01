@@ -9,7 +9,7 @@
 // secret shows on a page (expectClean). It owns no world: the caller starts
 // one (voice-world.ts) and passes it in. A spec closes a person with leave (or
 // Someone.close), never with context.close alone: see closeAll in fixtures.ts.
-import type { Browser, BrowserContext, BrowserContextOptions, Page } from '@playwright/test';
+import type { Browser, BrowserContext, BrowserContextOptions, Locator, Page } from '@playwright/test';
 import { closeAll, expect, openChannel, rememberPushToTalk, showView, signIn } from './fixtures';
 import { secretLines, withoutJoinTokenInSocketRefusals } from './console-lines';
 import { watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
@@ -168,6 +168,19 @@ export async function inbound(page: Page, options: { perTrack?: boolean } = {}):
     }
     return perTrack ? { frames, width, audioBytes, tracks } : { frames, width, audioBytes };
   }, options.perTrack === true);
+}
+
+// nextPicture says whether another picture comes on video within five seconds.
+// The sharer's own preview is paused between its pictures (#2878), so
+// "not paused" doesn't tell a live one from a frozen one.
+export function nextPicture(video: Locator): Promise<boolean> {
+  return video.evaluate((el: HTMLVideoElement) => new Promise<boolean>((resolve) => {
+    const late = window.setTimeout(() => { resolve(false); }, 5000);
+    el.requestVideoFrameCallback(() => {
+      window.clearTimeout(late);
+      resolve(el.videoWidth > 0);
+    });
+  }));
 }
 
 // What a secret is, for expectClean's message (issue #1955), never the secret

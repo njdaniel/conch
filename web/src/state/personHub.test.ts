@@ -113,6 +113,42 @@ describe('the person hub', () => {
     expect(h.sockets).toHaveLength(2);
   });
 
+  it('neither opens nor keeps a connection for a passive subscriber, which hears the one others hold', async () => {
+    const h = harness();
+    const quiet = h.record();
+    const leaveQuiet = h.hub.subscribe({ ...quiet, passive: true });
+    await h.settle();
+    expect(h.sockets).toHaveLength(0);
+    const leave = h.hub.subscribe(h.record());
+    await h.settle();
+    h.sockets[0]?.events.onOpen();
+    h.sockets[0]?.events.onFrame(snapshotFrame);
+    expect(quiet.seen.map((e) => Object.keys(e).find((k) => k !== 'connection'))).toEqual(['connecting', 'open', 'frame']);
+    leave();
+    expect(h.sockets[0]?.closed).toBe(true);
+    // The next one opens a fresh connection, and the passive one hears it too.
+    const leaveNext = h.hub.subscribe(h.record());
+    await h.settle();
+    expect(h.sockets).toHaveLength(2);
+    expect(quiet.seen.at(-1)).toEqual({ connection: 2, connecting: true });
+    // Leaving, it closes nothing.
+    leaveQuiet();
+    expect(h.sockets[1]?.closed).toBe(false);
+    leaveNext();
+    expect(h.sockets[1]?.closed).toBe(true);
+  });
+
+  it('does not ask again for a passive subscriber after access was lost', async () => {
+    const h = harness();
+    h.hub.subscribe(h.record());
+    await h.settle();
+    h.sockets[0]?.events.onOpen();
+    h.sockets[0]?.events.onClose(1008);
+    h.hub.subscribe({ ...h.record(), passive: true });
+    await h.settle();
+    expect(h.sockets).toHaveLength(1);
+  });
+
   it('caps the reconnect wait at 3 s while a subscriber has an unsettled call, and not otherwise', async () => {
     for (const urgent of [true, false]) {
       const h = harness();

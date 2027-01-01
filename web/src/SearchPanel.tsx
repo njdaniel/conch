@@ -1,6 +1,7 @@
 import { useTombstones } from './Moderation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from './api';
+import { channelMoved, channelRef } from './channelTarget';
 import { Message } from './Conversation';
 import type { MessageV2 } from './schema/message';
 import type { LiveStatus, Person } from './useLiveChannel';
@@ -54,7 +55,7 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
     setBusy(true);
     setError(false);
     if (before === undefined) setNextBefore(undefined);
-    const result = await api.searchMessages(channel, words, before);
+    const result = await api.searchMessages(channelRef(channel, channelId), words, before);
     if (current !== request.current) return;
     setBusy(false);
     if (!result.ok) {
@@ -67,7 +68,7 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
       }
       setError(true);
       if (before === undefined) setResults([]);
-      if (result.code === 'channel_not_found') {
+      if (channelMoved(result.code)) {
         setResults([]);
         setNextBefore(undefined);
         closeContext();
@@ -112,11 +113,12 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
     const current = ++contextRequest.current;
     returnTo.current = id;
     setContext({ id, messages: [], error: false });
-    const [before, after] = await Promise.all([api.loadMessages(channel, id), api.loadMessagesAfter(channel, id - 1)]);
+    const target = channelRef(channel, channelId);
+    const [before, after] = await Promise.all([api.loadMessages(target, id), api.loadMessagesAfter(target, id - 1)]);
     if (current !== contextRequest.current) return;
     if (!before.ok || !after.ok) {
       const unauthorized = (!before.ok && before.failure === 'unauthorized') || (!after.ok && after.failure === 'unauthorized');
-      const missing = (!before.ok && before.code === 'channel_not_found') || (!after.ok && after.code === 'channel_not_found');
+      const missing = (!before.ok && channelMoved(before.code)) || (!after.ok && channelMoved(after.code));
       if (unauthorized || missing) {
         setResults([]);
         setNextBefore(undefined);

@@ -30,7 +30,7 @@ var roomRefusals = map[string]refusalLines{
 		"forbidden":                        communityOnly,
 		"channel_not_found":                commonRefusals["channel_not_found"] + ": a temporary room starts from a lobby you are in",
 		"channel_exists":                   "there is already a channel with that name, perhaps one you are not in; choose another name",
-		schema.ErrorCodeTemporaryRoomsOff:  "temporary rooms are off on this server",
+		schema.ErrorCodeTemporaryRoomsOff:  "temporary rooms are off on this server, or its version cannot make them yet",
 		schema.ErrorCodeTemporaryRoomQuota: roomQuota,
 		schema.ErrorCodeVoiceNotConfigured: errVoiceNotConfigured.Error() + ", and a temporary room needs it",
 	},

@@ -3,7 +3,7 @@
 // the server last said them, and whether this server has such rooms at all.
 //
 // `available` is the server's own word (TemporaryRoomSettingsV1): a server
-// from before the rooms leaves it out, whatever its switch says. The
+// that cannot make a room yet leaves it out, whatever its switch says. The
 // console then offers nothing that would do nothing: no settings screen, and
 // a permission row that says the rooms are not available yet.
 import { useCallback, useEffect, useRef, useState } from 'react';

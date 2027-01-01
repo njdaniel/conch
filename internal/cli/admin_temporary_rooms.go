@@ -115,9 +115,8 @@ func adminTemporaryRoomSettings(ctx context.Context, r *adminRun) error {
 	return r.say("%s\n", temporaryRoomDisclosure)
 }
 
-// temporaryRoomsUnavailable is said of a server from before temporary rooms,
-// whose version makes none, whatever the switch says (issue #3258): the browser
-// says the same.
+// temporaryRoomsUnavailable is said of a server whose version makes no room,
+// whatever the switch says (issue #3258): the browser says the same.
 const temporaryRoomsUnavailable = "not available on this server yet: these settings count once a later release adds temporary rooms"
 
 // temporaryRoomsOpenLine is how many temporary rooms are open now, as the

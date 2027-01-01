@@ -1,12 +1,12 @@
 // Issue #3258 (Permissions V2 B7b): the console's views of temporary voice
 // rooms, against the real server.
 //
-// The real server says that it has them. One from before them says nothing of
-// it, and the first test tells the page that (withoutRooms, below): there is no
-// settings screen, and a permission row that says why. This server has no
-// LiveKit and so starts no room, so the page is told how many are open
-// (withRooms): the settings, the lobby mark and the limits are still the real
-// server's, read and written there.
+// The server of today cannot make a temporary room and says so by leaving
+// `available` out of its settings, so the first test is what an admin really
+// sees: no settings screen, and a permission row that says why. For the rest
+// the page is told that the server has rooms, and how many are open
+// (withRooms, below): the settings, the lobby mark and the limits are still
+// the real server's, read and written there.
 import type { BrowserContextOptions, Page } from '@playwright/test';
 import { createChannelResponse } from '../src/schema/channel';
 import { createCredentialResponseV1, createPrincipalResponse } from '../src/schema/credential';
@@ -35,22 +35,8 @@ async function operatorIn(page: Page, world: World, token: string): Promise<void
   await expect(statusLine(page)).toContainText('Connected');
 }
 
-// withoutRooms has the page told what a server from before temporary rooms
-// says: the settings without `available` and the number.
-async function withoutRooms(page: Page): Promise<void> {
-  await page.route(`**${settingsPath}`, async (route) => {
-    const response = await route.fetch();
-    if (!response.ok()) {
-      await route.fulfill({ response });
-      return;
-    }
-    const { enabled, grace_seconds } = (await response.json()) as { readonly enabled: boolean; readonly grace_seconds: number };
-    await route.fulfill({ response, json: { enabled, grace_seconds } });
-  });
-}
-
-// withRooms has the page told how many temporary rooms are open. Everything
-// else in the answers is the server's own.
+// withRooms has the page told that this server has temporary rooms, and how
+// many are open. Everything else in the answers is the server's own.
 async function withRooms(page: Page, open: () => number): Promise<void> {
   await page.route(`**${settingsPath}`, async (route) => {
     const response = await route.fetch();
@@ -58,7 +44,7 @@ async function withRooms(page: Page, open: () => number): Promise<void> {
       await route.fulfill({ response });
       return;
     }
-    const json = { ...((await response.json()) as object), rooms_open: open() };
+    const json = { ...((await response.json()) as object), available: true, rooms_open: open() };
     expect(temporaryRoomSettingsV1(json), 'the faked settings').toEqual([]);
     await route.fulfill({ response, json });
   });
@@ -76,10 +62,10 @@ async function withRooms(page: Page, open: () => number): Promise<void> {
 }
 
 for (const [size, options, phone] of [['1440×900', wide, false], [phoneSizes[2][0], phoneSizes[2][1], true]] as const) {
-  test(`P3258 at ${size} a server from before temporary rooms says so, and offers no switch for them`, async ({ meet, world }) => {
+  test(`P3258 at ${size} a server that has no temporary rooms yet says so, and offers no switch for them`, async ({ meet, world }) => {
+    expect((await settingsOf(world)).available, 'this server cannot make rooms yet').toBeUndefined();
     const before = await permissionsOf(world);
     const { page } = await meet(options);
-    await withoutRooms(page);
     await operatorIn(page, world, world.tokens.operator);
     await page.getByRole('button', { name: 'Settings' }).click();
     if (phone) await page.getByRole('button', { name: 'Roles and permissions', exact: true }).tap();
@@ -106,7 +92,6 @@ for (const [size, options, phone] of [['1440×900', wide, false], [phoneSizes[2]
 
 test('P3258 the owner turns temporary rooms on, finds the lobby, changes a limit, and is told what turning them off closes', async ({ meet, world }) => {
   const before = await settingsOf(world);
-  expect(before, 'the real server has temporary rooms').toMatchObject({ available: true, rooms_open: 0 });
   const lobby = `p3258-lobby-${Date.now().toString(36)}`;
   const channel = (await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: lobby })).channel;
   let open = 2;

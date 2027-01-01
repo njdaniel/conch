@@ -2,7 +2,7 @@
 // again after a reconnect (issue #3599). The requests and the socket are faked
 // at the api module, and the clock is Vitest's. No network, no browser.
 import { act, cleanup, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as api from './api';
 import type { SocketEvents } from './state/feed';
 import { useLiveChannel } from './useLiveChannel';
@@ -115,6 +115,9 @@ afterEach(() => {
 
 describe("the open channel's nets", () => {
   it('tries a failed read again after 1, 2, 4, 8 and then 15 s until it succeeds', async () => {
+    // The longest of each spread wait (issue #3810).
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+    onTestFinished(() => { random.mockRestore(); });
     answers(offline, serverError, offline, offline, offline, offline, nets('alpha'));
     const { result } = await open();
     let count = 1;
@@ -192,7 +195,7 @@ describe("the open channel's nets", () => {
     expect(asked()).toBe(2);
     rerender({ channelId: 8 });
     await pass(60_000);
-    expect(vi.mocked(api.listNets).mock.calls).toEqual([['general'], ['general'], ['ops']]);
+    expect(vi.mocked(api.listNets).mock.calls).toEqual([[{ name: 'general', id: 7 }], [{ name: 'general', id: 7 }], [{ name: 'ops', id: 8 }]]);
   });
 
   it('asks no more once the page has gone', async () => {
@@ -219,7 +222,7 @@ describe("the open channel's nets", () => {
     expect(result.current.netsFor).toBeNull();
     expect(result.current.nets.size).toBe(0);
     await pass(60_000);
-    expect(vi.mocked(api.listNets).mock.calls).toEqual([['general'], ['ops'], ['ops']]);
+    expect(vi.mocked(api.listNets).mock.calls).toEqual([[{ name: 'general', id: 7 }], [{ name: 'ops', id: 8 }], [{ name: 'ops', id: 8 }]]);
     expect(result.current.nets.get(5)).toBe('ops net');
   });
 

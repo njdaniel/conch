@@ -338,6 +338,7 @@ func TestRoomRefusalsOverREST(t *testing.T) {
 func TestDoorAddsNobodyToARoom(t *testing.T) {
 	ctx := context.Background()
 	d := newDoorFixture(t, schema.PermManageChannels)
+	d.srv.makesRooms = true
 	lobby, err := d.srv.store.CreateChannel(ctx, "lounge")
 	if err != nil {
 		t.Fatal(err)
@@ -379,6 +380,7 @@ func newDoorRoomFixture(t *testing.T) (d *doorFixture, lobby store.Channel, room
 	t.Helper()
 	ctx := context.Background()
 	d = newDoorFixture(t, schema.PermManageChannels)
+	d.srv.makesRooms = true
 	var err error
 	if lobby, err = d.srv.store.CreateChannel(ctx, "lounge"); err != nil {
 		t.Fatal(err)
@@ -761,6 +763,7 @@ func TestRoomRemovalEndsMedia(t *testing.T) {
 func TestTemporaryRoomAccessFullChain(t *testing.T) {
 	ctx := context.Background()
 	d := newDoorFixture(t, schema.PermManageMembers)
+	d.srv.makesRooms = true
 	lobby, err := d.srv.store.CreateChannel(ctx, "lounge")
 	if err != nil {
 		t.Fatal(err)

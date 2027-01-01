@@ -8,6 +8,7 @@
 // request again.
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
 import { canDo, permissionName } from './permissions';
 import { personRefusal } from './PersonActions';
@@ -152,7 +153,7 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
           <div role="group" aria-label={`Remove access from ${name}`} className="member-confirm">
             <p>{`Remove ${name}'s access? Its credentials and connections end at once. You can enable it again later.`}</p>
             <div className="actions">
-              <button type="button" disabled={busy} onClick={remove}>
+              <button type="button" {...busyButton(busy)} onClick={remove}>
                 Yes, remove access
               </button>
               <button

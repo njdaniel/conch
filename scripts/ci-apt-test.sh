@@ -278,6 +278,46 @@ out=$(cd "$s/proj" && CI_APT_STRICT=1 STUB=$s RUNNER_TEMP=$s/tmp PATH="$s/bin:$P
 [ "$rc" -eq 0 ] || fail "$case: exit $rc: $out"
 [ "$(cat "$s/at-install" 2>/dev/null)" = "$(printf '%s\n' libgood1_2.0_amd64.deb partial)" ] || fail "$case: the cache at the install: $(cat "$s/at-install" 2>/dev/null)"
 
+# Ubuntu 26.04 (#3705): apt names a cached .deb of the amd64v3 variant
+# ..._amd64v3.deb, and its index record says Architecture: amd64. Each row:
+# file, the version, the SHA-256 the index gives for name:amd64 ("own" is the
+# file's, "other" is not, "both" is two records with the file's second, "none"
+# is no record) and whether the file is kept.
+case="restored cache: architecture variants"
+setup verify-variant
+mkdir -p "$s/cache" "$s/index"
+variants='libgood1_1%3a2.0-1_amd64v3.deb 1:2.0-1 own keep
+libplain1_1.0_amd64.deb 1.0 own keep
+libtwo1_1.0_amd64v3.deb 1.0 both keep
+libbad0_3.1_amd64v3.deb 3.1 other delete
+libgone2_0.9_amd64v3.deb 0.9 none delete
+libnext1_1.0_amd64v4.deb 1.0 own delete
+libodd1_1.0_amd64v33.deb 1.0 own delete
+libarm1_1.0_arm64v3.deb 1.0 own delete'
+other=$(printf 'other bytes\n' | sha256sum | cut -d' ' -f1)
+while read -r file version sum _; do
+    f=$s/cache/$file name=${file%%_*}
+    printf '%s\n' "$file" >"$f"
+    case $sum in
+    own) index_record "$f" "$name" "$version" amd64 ;;
+    other) index_record "$f" "$name" "$version" amd64 "$other" ;;
+    both)
+        index_record "$f" "$name" "$version" amd64 "$other"
+        printf '\nPackage: %s\nArchitecture: amd64\nVersion: %s\nSHA256: %s\nArchitecture-Variant: amd64v3\n' \
+            "$name" "$version" "$(sha256sum <"$f" | cut -d' ' -f1)" >>"$s/index/$name:amd64=$version"
+        ;;
+    esac
+done <<<"$variants"
+run --cache "$s/cache" install libgood1
+[ "$rc" -eq 0 ] || fail "$case: exit $rc: $out"
+while read -r file _ _ want; do
+    got=delete
+    if grep -qxF -- "$file" "$s/at-install"; then got=keep; fi
+    [ "$got" = "$want" ] || fail "$case: $file at the install: $got, want $want"
+done <<<"$variants"
+grep -q '3 .debs match the signed index, 5 other entries deleted (1 mismatched)' <<<"$out" || fail "$case: no summary: $out"
+grep -q 'libbad0_3.1_amd64v3.deb does not match the SHA-256 in the signed index' <<<"$out" || fail "$case: no warning: $out"
+
 case="playwright-deps: some missing"
 setup pw-missing
 plan npx.1 1 "npm warn exec something" "Missing system dependencies (2):" "  libavif16" "  libwoff1"

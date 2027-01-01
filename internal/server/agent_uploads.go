@@ -242,6 +242,9 @@ func (s *Server) agentUploadChannel(w http.ResponseWriter, r *http.Request, agen
 		writeError(w, http.StatusForbidden, errForbidden.Code, agentFilesRefusal)
 		return schema.AgentManifestV1{}, store.Channel{}, false
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return schema.AgentManifestV1{}, store.Channel{}, false
+	}
 	return m, channel, true
 }
 

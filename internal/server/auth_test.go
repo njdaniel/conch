@@ -1020,7 +1020,7 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/channels/{id}/name":  {classManager, "/v1/channels/9999/name", `{}`, 404},
 	"PUT /v1/channels/{id}/topic": {classManager, "/v1/channels/9999/topic", `{"topic":5}`, 404},
 	// The temporary-room routes (issue #3234): the room is looked up by its
-	// id before the body, and the feature is off.
+	// id before the body, and the server makes no room yet.
 	"DELETE /v1/temporary-rooms/{id}":           {classManager, "/v1/temporary-rooms/9999", "", 404},
 	"GET /v1/temporary-rooms/{id}/messages":     {classOp, "/v1/temporary-rooms/9999/messages", "", 404},
 	"PUT /v1/temporary-rooms/{id}":              {classManager, "/v1/temporary-rooms/9999", `{"capacity":4}`, 404},

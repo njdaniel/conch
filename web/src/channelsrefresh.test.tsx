@@ -49,6 +49,8 @@ const readState = (channel_id: number, unread: number) => ({ schema: 'conch.read
 const message = (id: number, body: string) => ({ schema: 'conch.message.v2', id, channel_id: 7, author_id: 3, created_at: at, body });
 
 interface Server {
+  who: { id: number; name: string };
+  blockGets: number;
   channels: unknown[];
   unread: Record<number, number>;
   listGets: number;
@@ -63,7 +65,7 @@ interface Server {
 let server: Server;
 
 function install() {
-  server = { channels: [general, ops], unread: {}, listGets: 0, hold: null, holdOnce: null, holdHistory: null };
+  server = { who: { id: 2, name: 'ada' }, blockGets: 0, channels: [general, ops], unread: {}, listGets: 0, hold: null, holdOnce: null, holdHistory: null };
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal(
     'fetch',
@@ -71,7 +73,7 @@ function install() {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, origin);
       if (new Headers(init?.headers).get('Authorization') !== `Bearer ${secret}`) return Promise.resolve(json({}, 401));
       const path = url.pathname;
-      if (path === '/v1/whoami') return Promise.resolve(json({ id: 2, kind: 'human', name: 'ada', role: 'member', voice_allowed: false }));
+      if (path === '/v1/whoami') return Promise.resolve(json({ ...server.who, kind: 'human', role: 'member', voice_allowed: false }));
       if (path === '/v1/channels') {
         server.listGets++;
         const answer = server.channels;
@@ -79,6 +81,7 @@ function install() {
         server.holdOnce = null;
         return (once ?? server.hold ?? Promise.resolve()).then(() => json({ channels: answer }));
       }
+      if (path === '/v1/blocks') server.blockGets++;
       if (path === '/v1/ws-tickets') return Promise.resolve(json({ ticket: ticketValue, expires_at: at }, 201));
       if (path === '/v1/sessions' && init?.method === 'POST') {
         return Promise.resolve(json({ schema: 'conch.session.v1', id: 100, principal_id: 2, kind: 'human', name: 'ada', client: 'browser', state: 'online', status: 'online', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false }, 201));
@@ -243,7 +246,7 @@ describe('the list follows the server', () => {
 
   it('reads the list again once after a reconnect', async () => {
     const events = await openChat();
-    expect(server.listGets).toBe(1);
+    expect(server.listGets).toBe(2);
     events.drop(1006);
     await waitFor(() => {
       expect(eventsSockets()).toHaveLength(2);
@@ -251,7 +254,7 @@ describe('the list follows the server', () => {
     server.channels = [general, ops, dev];
     (eventsSockets()[1] as FakeSocket).open();
     await screen.findByRole('button', { name: 'dev' });
-    expect(server.listGets).toBe(2);
+    expect(server.listGets).toBe(3);
   });
 
   it('turns frames that overlap a read into exactly one more read, never parallel', async () => {
@@ -339,6 +342,123 @@ describe('the list follows the server', () => {
     // The whole App renders before the 5 s wait above: the test's own budget
     // must be larger than that wait, or a loaded runner times it out (#1279).
   }, 60_000); // slow on CI runners (#1940)
+});
+
+// The signal goes to the socket of the channel on screen. One sent after that
+// closed and before the next channel's is open reaches nobody (issue #3734),
+// and neither does one sent before the first is open.
+describe('a change while the next channel’s events socket is opening', () => {
+  // goTo opens a channel, and gives its events socket before it is open.
+  async function goTo(name: string): Promise<FakeSocket> {
+    const before = eventsSockets().length;
+    fireEvent.click(screen.getByRole('button', { name }));
+    await waitFor(() => {
+      expect(eventsSockets()).toHaveLength(before + 1);
+    });
+    return eventsSockets()[before] as FakeSocket;
+  }
+  const settled = () => act(async () => {
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  const changes = [
+    { what: 'a renamed channel', then: [general, ops, { ...dev, name: 'dev-2' }], shows: 'dev-2', gone: 'dev' },
+    { what: 'a channel they were added to', then: [general, ops, dev, { id: 10, name: 'new', created_at: at }], shows: 'new', gone: null },
+    { what: 'a channel they were taken out of', then: [general, ops], shows: 'ops', gone: 'dev' },
+    { what: 'a renamed channel, and its old name on a new one', then: [general, ops, { ...dev, name: 'dev-2' }, { id: 10, name: 'dev', created_at: at }], shows: 'dev-2', gone: null },
+  ];
+
+  it.each(changes)('shows $what as the person signed in, once the first is open', async ({ then, shows, gone }) => {
+    server.channels = [general, ops, dev];
+    window.sessionStorage.setItem('conch.web.token', secret);
+    window.location.hash = '#/c/general';
+    render(<App origin={origin} />);
+    await screen.findByRole('button', { name: 'dev' });
+    await waitFor(() => {
+      expect(eventsSockets()).toHaveLength(1);
+    });
+    server.channels = then;
+    await settled();
+    expect(server.listGets).toBe(1);
+    eventsSockets()[0]?.open();
+    await screen.findByRole('button', { name: shows });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: gone ?? 'nothing' })).toBeNull();
+    });
+    expect(server.listGets).toBe(2);
+  });
+
+  it.each(changes)('shows $what once it is open', async ({ then, shows, gone }) => {
+    server.channels = [general, ops, dev];
+    await openChat();
+    const next = await goTo('ops');
+    server.channels = then;
+    await settled();
+    expect(server.listGets).toBe(2);
+    next.open();
+    await screen.findByRole('button', { name: shows });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: gone ?? 'nothing' })).toBeNull();
+    });
+    expect(server.listGets).toBe(3);
+  });
+
+  it('reads the list once for each channel opened, and the block list for none', async () => {
+    const events = await openChat();
+    await settled();
+    // At sign-in, and when the first socket opened.
+    expect(server.listGets).toBe(2);
+    const blocks = server.blockGets;
+    (await goTo('ops')).open();
+    await settled();
+    expect(server.listGets).toBe(3);
+    (await goTo('general')).open();
+    await settled();
+    expect(server.listGets).toBe(4);
+    expect(server.blockGets).toBe(blocks);
+    // The first socket is closed: nothing it says counts.
+    events.send(frame);
+    expect(server.listGets).toBe(4);
+  });
+
+  it('counts a channel opened before the first one’s socket was', async () => {
+    window.sessionStorage.setItem('conch.web.token', secret);
+    window.location.hash = '#/c/general';
+    render(<App origin={origin} />);
+    await waitFor(() => {
+      expect(eventsSockets()).toHaveLength(1);
+    });
+    const next = await goTo('ops');
+    server.channels = [general, ops, dev];
+    next.open();
+    await screen.findByRole('button', { name: 'dev' });
+    expect(server.listGets).toBe(2);
+  });
+
+  it('reads the list again for the next person to sign in', async () => {
+    await openChat();
+    (await goTo('ops')).open();
+    await settled();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, sign out' }));
+    fireEvent.change(await screen.findByLabelText('Credential'), { target: { value: secret } });
+    server.who = { id: 4, name: 'grace' };
+    server.channels = [general, dev];
+    server.listGets = 0;
+    const before = eventsSockets().length;
+    fireEvent.click(screen.getByRole('button', { name: 'Use credential' }));
+    await waitFor(() => {
+      expect(eventsSockets()).toHaveLength(before + 1);
+    });
+    expect(server.listGets).toBe(1);
+    eventsSockets()[before]?.open();
+    await settled();
+    expect(server.listGets).toBe(2);
+    // And the next channel they open reads it, as for the first person.
+    (await goTo('dev')).open();
+    await settled();
+    expect(server.listGets).toBe(3);
+  });
 });
 
 describe('a frame is not list information', () => {

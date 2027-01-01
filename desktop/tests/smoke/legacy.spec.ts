@@ -16,7 +16,7 @@
 // does: skipped and said so without them on a developer's machine, a failure
 // with CI set.
 import { createCipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 
@@ -25,7 +25,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 import { startConchd, type Disposable } from './conchd.ts';
 import { listFiles } from './files.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { launch, livePage, type Launched } from './launch.ts';
+import { launch, livePage, privateDir, removeDir, windows, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
 
@@ -88,6 +88,7 @@ async function start(userData: string, bus: SecretBus): Promise<Run> {
 }
 
 test.describe('a sign-in an older build saved with the built-in key (issue #2217)', () => {
+  test.skip(windows, 'a Linux keyring: only Chromium on Linux has a built-in key, and only there did an older build save with it');
   test.skip(missing !== null && process.env['CI'] === undefined, missing ?? '');
 
   let server: Disposable;
@@ -106,7 +107,7 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
   });
 
   test.beforeEach(() => {
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : '.', 'conch-desktop-legacy-'));
+    userData = privateDir('conch-desktop-legacy-');
   });
 
   test.afterEach(async () => {
@@ -119,7 +120,7 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
       run = null;
       await bus?.stop();
       bus = null;
-      rmSync(userData, { recursive: true, force: true });
+      removeDir(userData);
     }
   });
 

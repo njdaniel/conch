@@ -13,6 +13,7 @@ import { inboxRows } from './admin/RequestsInbox';
 import type { AgentScopeRequestV1, AuditEventV1, KnownAgentScopeVoidReason, MemberLinkRequestV1, PermissionAuditPageV1, RecoveryRequestV1 } from './schema/generated';
 import type { Permission } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 // The permissions page (#3254) reads the audit view's activity once when it
 // opens, with limit=1; the history's own reads are every other one.
@@ -219,6 +220,18 @@ describe('the requests inbox', () => {
     expect(await within(inbox()).findByText('Applied: scout now has the access that was approved.')).toBeDefined();
     expect(await within(inbox()).findByText('No open requests.')).toBeDefined();
     expect(calls.filter((c) => c.path === '/v1/agents/scope-requests/5/apply')).toHaveLength(1);
+  });
+
+  it('keeps Apply focusable and sends one request for two presses (#3777)', async () => {
+    const calls = serve(owner, {
+      'GET /v1/agents/scope-requests': () => json({ requests: [{ ...scopeRequest, state: 'approved' }], requests_on: true }),
+      'POST /v1/agents/scope-requests/5/apply': () => held(),
+    });
+    await signedIn();
+    pressTwice(await within(inbox()).findByRole('button', { name: 'Apply the approved access for scout' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path === '/v1/agents/scope-requests/5/apply')).toHaveLength(1);
+    });
   });
 
   // Every reason of the schema (the Record makes the type check ask for a new
@@ -461,6 +474,17 @@ describe('the permission history', () => {
       fireEvent.click(within(region).getByRole('button', { name: 'Try again' }));
     });
     expect(await within(region).findByText('Nothing recorded here yet.')).toBeDefined();
+  });
+
+  it('keeps Show older focusable and reads one page for two presses', async () => {
+    const calls = serve(owner, {
+      'GET /v1/audit/permissions': (call) => (call.query.get('before') === '20' ? held() : json(page('all', [event(21, 'permissions_changed'), event(20, 'setup_chosen')], 20))),
+    });
+    const region = await open();
+    pressTwice(await within(region).findByRole('button', { name: 'Show older' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => isHistoryRead(c) && c.query.get('before') === '20')).toHaveLength(1);
+    });
   });
 });
 

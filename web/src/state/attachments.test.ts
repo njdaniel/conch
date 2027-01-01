@@ -159,7 +159,7 @@ describe('attachment drafts', () => {
   it('moves every audience with a channel rename and leaves the old name empty', () => {
     let state = add(initialAttachmentDrafts, 'ops', whisper([2, 1]), file('one.png'));
     state = add(state, 'dev', whisper([2, 1]), file('other.png'));
-    state = attachmentDraftsReducer(state, { type: 'renamed', from: 'ops', to: 'ops-room' });
+    state = attachmentDraftsReducer(state, { type: 'renamed', names: new Map([['ops', 'ops-room']]) });
     expect(attachmentsFor(state, 'ops-room', whisper([1, 2])).map((a) => a.filename)).toEqual(['one.png']);
     expect(attachmentsFor(state, 'ops', whisper([1, 2]))).toEqual([]);
     expect(attachmentsFor(state, 'dev', whisper([1, 2])).map((a) => a.filename)).toEqual(['other.png']);

@@ -12,8 +12,9 @@ default. The suites that need a server start their own throwaway `conchd`.
 | --- | --- | --- | --- | --- | --- |
 | `web/e2e` in Chromium (`web-e2e`, three shards) | every pull request, and pushes to `main` (see below), with `--grep-invert @heavy` | the browser client against a fixture community: sign-in, messages, admin, browser voice, camera and screen share on Chromium's fake devices, with the pinned LiveKit in Docker | Firefox and WebKit (they run in the heavy lane, below); real microphones, cameras and screens; a LAN or a second machine; real AI agents (scripted ones only) | `make web-e2e` (once: `cd web && npx playwright install chromium`) | traces of failed tests, `web-e2e-test-results-N`, 7 days |
 | `web/e2e` heavy lane (`e2e-heavy.yml`) | daily on `main`, and on demand for any branch | the tests tagged `@heavy`: those over the pull request budget, and deliberate fault or blackhole tests | the same limits as the row above | `make web-e2e-heavy` | traces of failed tests, `e2e-heavy-test-results`, 7 days |
-| `voice-check` | every pull request | the voice control plane: a real `conchd`, the real `conch` CLI, three `conch-voice` clients and a real LiveKit; the core unaffected with LiveKit down | a human's ears; real audio devices; PipeWire | `go run ./e2e/voice` (Docker) | the log |
+| `voice-check` | every pull request | the voice control plane: a real `conchd`, the real `conch` CLI, three `conch-voice` clients and a real LiveKit; the core unaffected with LiveKit down; an agent in voice, on a `conchd` built for that scenario, and refused by the ordinary one (`go run ./e2e/voice agents` runs it alone) | a human's ears; real audio devices; PipeWire | `go run ./e2e/voice` (Docker) | the log |
 | `desktop-voice-check` | every pull request | the Linux desktop shell's voice and screen companion against the web client and LiveKit | a real display or sound card; a second machine (#1584) | `make desktop-voice-e2e` (Docker) | the log |
+| `linux-voice-e2e` | every pull request, and nightly (`linux-voice-nightly.yml`) | the packaged Linux app and its voice helper in a private Sway session: a share that doesn't freeze, survives others joining and leaving, and doesn't echo; full screen; push-to-talk from virtual keyboards | XWayland's key source, a real compositor's focus, real devices ([linux-desktop.md](design/linux-desktop.md)) | `cd desktop && ../scripts/ci-wayland-session.sh npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts` | statistics, recordings and logs of failed tests, `linux-voice-e2e-test-results` |
 | `isolation-check` | every pull request | access between groups: what a principal outside a group can and cannot reach, with LiveKit rooms | the browser; more than the scripted principals | `go run ./e2e/isolation` (Docker) | the log |
 | `community-check` | every pull request | the community model's newcomer scenario: invite, sign-in, default channel, a private channel (separate principals) | the browser's rendering of it | `go run ./e2e/community` (Docker) | the log |
 | `p3-local-check` | every pull request | the P3 fixture community, on loopback and then non-loopback | anything beyond one machine's network stack | `go run ./e2e/p3-local`, then `go run ./e2e/p3-local --non-loopback` | the log |
@@ -21,7 +22,8 @@ default. The suites that need a server start their own throwaway `conchd`.
 | `nets-check` | every pull request | nets and whispers over the public API | voice media | `go run ./e2e/nets` | the log |
 | `dogfood-check` | pull requests labelled `approval-path`, and every push to `main` | the approval chain: an agent over MCP requests, ntfy fires, a human resolves with `conch approve`, the audit chain is asserted | a real AI agent (scripted); a phone's notification | `go run ./e2e/dogfood` | the log |
 | `conch-bot-check` | every pull request | the reference bot as a client of the public API | other bots | `go run ./e2e/conch-bot` | the log |
-| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
+| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in and chat translation against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
+| `desktop-windows` | every pull request | the Windows installer, and the same smoke tests as `desktop-smoke` with the app it installed, except those listed under [Windows](#the-desktop-app-on-windows) | a real person's PC: sound devices, talk keys in games, screen sharing (#903) | on a Windows machine, with `CONCH_SMOKE_APP` naming the installed `Conch.exe`: `cd desktop && npx playwright test` | the log |
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs
@@ -38,6 +40,32 @@ principals or sessions of one principal as each suite says, but all run on one
 machine; none crosses a LAN or a VM. Audio and video are fake devices (a tone
 file, Chromium's test pattern), so a green run says the media path connects and
 flows, not that anyone can hear or see well.
+
+## The desktop app on Windows
+
+`desktop-windows` installs the app and runs `desktop/tests/smoke` with it
+(#2863, #3784). Covered: sign-in and sign-out, a kept sign-in after a restart
+(sealed by DPAPI) and none without **Keep me signed in on this computer**, an
+operator's sign-in with and without the authenticator, several servers and the
+switch between them, live messages beside a browser user, attachments, links
+and the clipboard, a server of another release, the badges in the server rail,
+full screen, one app per data directory, `conch://` links, a private CA in the
+computer's trust store, chat translation, and the voice dock with a stand-in
+for the voice helper.
+
+Not run on Windows, each with its reason where it is skipped:
+
+| Test | Why | Where it is covered |
+| --- | --- | --- |
+| the notice about another server, and its click | read and clicked over D-Bus | `tests/unit/notifications.test.ts`; #903 |
+| the tray's menu after a failed save | read over D-Bus, the window closed over X11 | `tests/unit/lifecycle-windows.test.ts`; #903 |
+| a missing or locked keyring, session-only storage, sign-ins of an older build | Windows always has its protected storage | not applicable |
+| file modes, and a removal that fails | Windows has no such modes; the data directory must lie in the user's profile | `tests/unit/data-root.test.ts` |
+| the renderer's sandbox | read from Linux's `/proc` | nothing automatic |
+| the talk key's setup | a device of `/dev/input` | #903 |
+| the caution at the screen share's quality | the Windows app cannot share a screen yet, and that it says so is checked | #903 |
+
+Real sound devices, talk keys in games and screen sharing stay with #903.
 
 ## By-hand coverage that automation does not replace
 
@@ -270,7 +298,7 @@ browser test of their own. The browser voice specs use plain members.
 | `W68a` | `68-restricted-operator`: R1669 an operator with manage_channels off is offered no rename, archive, visibility change or private-channel view, and the server refuses each | the channel menu is exactly Invite people, Leave channel, Favorite; the person menu in Settings is nine items, none of them Add to a channel…; no Channels section, no Every channel list; from the page, Rename channel, Ban from channel and Remove from channel are 403 `forbidden`, Make private, Make default, Archive and `GET /v1/directory/channels?scope=all` are 403 `permission_denied` naming `manage_channels`, and a private channel it is not in is 404 `channel_not_found` for adding a member and listing members; the cells are restored and read back |
 | `W68b` | `68-restricted-operator`: R1669 an operator with manage_members off is offered no removal, disabling or role change, and the server refuses each | `act_as_members` goes with it (it needs `manage_members`); the person menu in Settings is exactly Add to a channel…, so no voice or member-link switch, sign-out, Disable sign-in…, Remove from server… or act-as item; the channel menu and the channel member panel's Remove from voice, Ban from channel and Remove from channel stay (they are `manage_channels`'s); from the page, remove from server, disable, enable, voice and member-link switches, credential list, making a person and the joining settings are 403 `permission_denied` naming `manage_members`, and Change role is 403 `forbidden`; the cells are restored and read back |
 | `W73` | `73-local-dms` (#2035): two local password sign-ins discover each other through Message and exchange DMs with Cloud unreachable and LiveKit absent | after Bob comes back online, polling recovers the two unread messages and opening the conversation shows them and clears the badge. History and the read mark survive reload. After conchd restarts on the same database, the single unread message and the full history survive |
-| `W89` | `89-private-calls` (#2036): private 1:1 calls over the voice world's real LiveKit, Cloud unreachable | two humans, the callee's second device and an outsider; ring on both devices and the other ring stops on an answer; accept, join and hang up; decline and cancel; a ring that times out and a missed call after reconnect (`@heavy`); the outsider has no ring, call, DM or grant (404), cannot invite on the pair's conversation, and is not in LiveKit; the pages of the join, decline and cancel, block and outsider tests (the outsider's included) pass `expectClean` with every device's credential, room name and join token as secrets (no secret, console error or failed request); the revocation, closed-page and restart pages are not scanned, as their requests fail by design; a block and the per-person and server-wide DM switches refuse calling; LiveKit lists one MICROPHONE per person and the page never asked for a camera or display; a revoked credential leaves the room; a closed page ends the call for the peer (`@heavy`); conchd restarted mid-ring and mid-call. One `test.fixme` for the dropped join below |
+| `W89` | `89-private-calls` (#2036): private 1:1 calls over the voice world's real LiveKit, Cloud unreachable | two humans, the callee's second device and an outsider; ring on both devices and the other ring stops on an answer; accept, join and hang up; decline and cancel; a ring that times out and a missed call after reconnect (`@heavy`); the outsider has no ring, call, DM or grant (404), cannot invite on the pair's conversation, and is not in LiveKit; the pages of the join, decline and cancel, block and outsider tests (the outsider's included) pass `expectClean` with every device's credential, room name and join token as secrets (no secret, console error or failed request); the revocation, closed-page and restart pages are not scanned, as their requests fail by design; a block and the per-person and server-wide DM switches refuse calling; LiveKit lists one MICROPHONE per person and the page never asked for a camera or display; a revoked credential leaves the room; a closed page ends the call for the peer (`@heavy`); conchd restarted mid-ring and mid-call; somebody turned down to 0 in a channel is heard in full in a call, measured on the element that plays them (#3821), which is on the speakers chosen for voice (#3824); a microphone whose capture ends is said, nothing is heard until the person asks for one, and their mute holds on it (#3822); LiveKit frozen is said on both pages as their own interrupted connection and goes away once they hear each other again, and a page that is gone is said to the other (#3823). One `test.fixme` for the dropped join below |
 
 ### Go keys
 
@@ -356,6 +384,8 @@ the polling step is 100 to 300 ms):
 | hang up | peer page ended; room gone from LiveKit | 30 ms; 0.6 to 0.9 s | one poller pass |
 | operator revokes the callee's credential | callee out of the room; caller's page ended; room gone | 0.11 s; 0.11 s; 0.4 to 0.7 s | "about 4 s plus one pass" (design 6) |
 | the same | LiveKit's `/rtc/validate` answer for the callee's join token (200 while the call was live) | 404 "room does not exist", 0.4 to 0.7 s after the revoke | token 15 s plus 60 s leeway |
+| LiveKit stops answering mid-call | both pages say their connection was interrupted | 6.8 s | the browser's own 5 s without an answer, then one look a second |
+| the other page gone mid-call | the page says so | 3.8 s | said after 3 s |
 | callee closes the page mid-call | callee out of the room; caller's page ended; room removed | 10 ms; 21.1 s; 22.0 s | 20 s reconnect grace |
 | invite with nobody answering | caller's page says the call went unanswered | 40.3 to 40.9 s | ring deadline 40 s |
 | conchd restarted mid-ring | ring gone on both pages | 1.2 s (restart itself 0.23 s) | the failed sweep at start |
@@ -434,7 +464,9 @@ expression over titles and tags, so a tag that merely contains `@heavy` (say
 - **Pull request lane:** `web-e2e`, three shards on `ubuntu-latest`, bounded at
   30 minutes. Budget: a new LiveKit spec file adds at most about 2 minutes to
   its shard, and a shard stays under about 20 minutes. A spec over that is
-  `@heavy`.
+  `@heavy`. `scripts/web-e2e-part.sh` divides the spec files between the shards
+  by the seconds in `web/e2e/seconds.txt`; give a new file that takes over 10
+  seconds a line there.
 - **Heavy lane:** `.github/workflows/e2e-heavy.yml` on `ubuntu-latest`, daily
   (GitHub runs schedules on `main` only) and on `workflow_dispatch`. To run it
   on a branch: Actions, e2e-heavy, Run workflow, pick the branch (or `gh
@@ -616,6 +648,12 @@ tools and the checked Electron zip. The publisher produces one image from the
 All direct downloads, including the browsers, are pinned by SHA-256. Ubuntu
 packages are verified against signed apt metadata. PR B will use this same
 image for CI and release `desktop-deb`, so one attested subject covers both.
+
+The publish job has no checkout. Its check on the upload location that GHCR
+answers with is a copy of `scripts/ci-image-upload-location.sh`: change that
+file, then the copy. The rest of the push script must match
+`scripts/testdata/ci-image-push.txt`. `make ci-image-check` tests the location
+check and compares all of it.
 
 The build log prints each target's inventory from
 `/usr/local/share/conch-ci/package-manifest.tsv`.

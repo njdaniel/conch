@@ -26,6 +26,7 @@ import (
 type adminEnv struct {
 	url           string
 	operatorToken string
+	operatorID    int64
 	memberToken   string
 	memberID      int64
 	dbPath        string // the server's database
@@ -48,7 +49,7 @@ func newAdminEnvWith(t *testing.T, cfg server.Config) *adminEnv {
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	_, _, operatorToken, err := st.BootstrapOperator(ctx, "root")
+	operator, _, operatorToken, err := st.BootstrapOperator(ctx, "root")
 	if err != nil {
 		t.Fatalf("bootstrap operator: %v", err)
 	}
@@ -64,7 +65,7 @@ func newAdminEnvWith(t *testing.T, cfg server.Config) *adminEnv {
 	srv := server.New(cfg, st)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &adminEnv{url: ts.URL, operatorToken: operatorToken, memberToken: memberToken, memberID: member.ID, dbPath: dbPath}
+	return &adminEnv{url: ts.URL, operatorToken: operatorToken, operatorID: operator.ID, memberToken: memberToken, memberID: member.ID, dbPath: dbPath}
 }
 
 // admin runs `conch admin <args> --server <url>` with token as CONCH_TOKEN.

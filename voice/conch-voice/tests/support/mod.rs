@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 pub mod fake;
+pub mod held;
 pub mod keyboard;
 pub mod managed;
 pub mod reaped;
@@ -39,6 +40,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use self::fake::FakeSdk;
+use self::held::Held;
 use self::stub::{FAKE_LOGIN, Stub};
 
 /// The channel every test joins.
@@ -306,6 +308,8 @@ pub struct Rig {
     mic_names: Names,
     /// The name the speakers were opened with, each time.
     sink_names: Names,
+    /// Keeps the session loop from running while a test says so.
+    pub session_loop: Held,
     session: JoinHandle<Result<(), Error>>,
 }
 
@@ -415,14 +419,15 @@ impl Rig {
             Output::new(setup.json, writer)
         };
         let (inputs, received) = mpsc::unbounded_channel();
-        let session = tokio::spawn(session::join(
+        let session_loop = Held::default();
+        let session = tokio::spawn(session_loop.clone().over(session::join(
             settings,
             api,
             sdk.clone(),
             Arc::clone(&scrubber),
             received,
             output,
-        ));
+        )));
         Self {
             sdk,
             conchd,
@@ -434,6 +439,7 @@ impl Rig {
             mic_closed,
             mic_names,
             sink_names,
+            session_loop,
             session,
         }
     }

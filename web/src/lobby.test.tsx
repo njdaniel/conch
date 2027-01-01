@@ -9,9 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { platform } from './platform';
+import type { NativeVoiceHelper, NativeVoiceView } from './platform/desktop/bridge';
 import { DesktopOS } from './platform/os';
+import type { NativeVoice } from './platform/types';
 import { VoicePhase, VoiceSheet, VoiceWatching } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
+import { OpenTranslationSettings } from './joiningSettings';
+import { TranslationProvider } from './translation/context';
+import { rig } from './translation/fakes';
+import { TranslationSettings } from './translation/TranslationSettings';
 import { initialChannels } from './state/channels';
 import type { ConnectionState } from './state/connection';
 
@@ -36,7 +42,8 @@ function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
   loaded = false,
   connection = 'connected',
   conversation = <Probe name="conversation" />,
-}: { loaded?: boolean; connection?: ConnectionState; conversation?: ReactNode } = {}) {
+  appearance,
+}: { loaded?: boolean; connection?: ConnectionState; conversation?: ReactNode; appearance?: ReactNode } = {}) {
   return (
     <DesktopOS.Provider value={os}><Lobby
       overlay={overlay}
@@ -47,6 +54,7 @@ function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
       unread={new Map()}
       connection={connection}
       conversation={conversation}
+      appearance={appearance}
       panel={<p>Nobody</p>}
       voice={voice}
       invites={null}
@@ -124,6 +132,88 @@ describe('Keyboard shortcuts', () => {
   });
 });
 
+// native stands in for the desktop app's voice, with what main says of its talk key.
+function native(view: Partial<NativeVoiceView>) {
+  const now: NativeVoiceView = { status: 'idle', generation: 1, channel: null, retryable: false, ...view };
+  Object.assign(platform, { nativeVoice: { snapshot: () => now, subscribe: () => () => undefined } as unknown as NativeVoice });
+}
+afterEach(() => { Object.assign(platform, { nativeVoice: undefined }); });
+const session = (ptt: NativeVoiceHelper['ptt'] = 'ready'): Partial<NativeVoiceView> => ({
+  status: 'running', channel: 'general',
+  helper: { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt },
+});
+
+describe('the desktop app’s talk key in Keyboard shortcuts (issue #2767)', () => {
+  it.each<[string, Partial<NativeVoiceView>, string]>([
+    ['saved, not in voice', { talkKey: { saved: 'Mouse 5' } }, 'Mouse 5'],
+    ['the session’s, not the one saved since', { ...session(), talkKey: { saved: 'Mouse 5', session: 'Right Ctrl' } }, 'Right Ctrl'],
+    ['the session’s, changed outside the app', { ...session(), talkKey: { session: 'Right Ctrl', state: 'unknown' } }, 'Right Ctrl'],
+    ['the session’s has no name, the saved one has', { ...session(), talkKey: { saved: 'Mouse 5' } }, 'your talk key'],
+    ['the session’s has no name, and none is saved now', session(), 'your talk key'],
+    ['not known yet', { talkKey: { state: 'unknown' } }, 'your talk key'],
+    ['without a name', { talkKey: { state: 'unnamed' } }, 'your talk key'],
+    ['in a refused file', { talkKey: { state: 'refused' } }, 'your talk key'],
+    ['none', {}, 'not set'],
+    ['none, in voice', session('not_configured'), 'not set'],
+  ])('%s', (_name, view, want) => {
+    native(view);
+    render(lobbyTree(null, null));
+    fireEvent.keyDown(document.body, { key: '/', ctrlKey: true });
+    const voice = within(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).getByRole('region', { name: 'Voice' });
+    expect(within(voice).getByText('Hold to talk').nextElementSibling?.textContent).toBe(want);
+  });
+});
+
+describe('Settings at Language and translation (issue #2863)', () => {
+  function Ask() {
+    const open = useContext(OpenTranslationSettings);
+    return <button type="button" onClick={(event) => { open?.(event.currentTarget); }}>About translation</button>;
+  }
+  async function opened(appearance: ReactNode) {
+    const r = rig();
+    await r.client.start();
+    const top = vi.fn();
+    Object.assign(HTMLElement.prototype, { scrollIntoView: top });
+    const tree = (conversation: ReactNode) => (
+      <TranslationProvider client={r.client}>{lobbyTree(null, null, undefined, { conversation, appearance })}</TranslationProvider>
+    );
+    const view = render(tree(<Ask />));
+    fireEvent.click(screen.getByRole('button', { name: 'About translation' }));
+    return { top, gone: () => { view.rerender(tree(null)); } };
+  }
+  const close = () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Settings' })).getByRole('button', { name: 'Close' })); };
+  const settingsButton = () => screen.getByRole('button', { name: /^Settings/ });
+  afterEach(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); });
+
+  it('opens at the section, with its heading focused at the top, and gives focus back', async () => {
+    const { top } = await opened(<TranslationSettings />);
+    const heading = screen.getByRole('heading', { name: 'Language and translation' });
+    expect(document.activeElement).toBe(heading);
+    expect(top.mock.contexts).toEqual([heading]);
+    expect(top).toHaveBeenCalledWith({ block: 'start' });
+    close();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'About translation' }));
+    // The next ordinary opening starts at the top, and ends at its own button.
+    settingsButton().focus();
+    fireEvent.click(settingsButton());
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Settings' }));
+    close();
+    expect(document.activeElement).toBe(settingsButton());
+  });
+
+  it('gives focus to the Settings button when the message is gone', async () => {
+    const { gone } = await opened(<TranslationSettings />);
+    gone();
+    close();
+    expect(document.activeElement).toBe(settingsButton());
+  });
+
+  it('opens at the top when the section is not there', async () => {
+    await opened(null);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Settings' }));
+  });
+});
+
 describe('F6 region cycling', () => {
   // jsdom lays nothing out: every element is given a box, so only hidden and
   // inert decide which regions are shown.
@@ -168,6 +258,15 @@ describe('F6 region cycling', () => {
     window.sessionStorage.setItem('conch.web.voice.key', 'F6');
     expect(fireEvent.keyDown(conversation, { key: 'F6' })).toBe(true);
     expect(document.activeElement).toBe(conversation);
+  });
+
+  it.each<[string, NativeVoiceView['talkKey'], boolean]>([
+    ['leaves F6 to the session’s talk key', { saved: 'Mouse 5', session: 'F6' }, true],
+    ['takes F6 while only the next session has it', { saved: 'F6', session: 'Mouse 5' }, false],
+  ])('%s in the desktop app', (_name, talkKey, left) => {
+    native({ ...session(), ...(talkKey === undefined ? {} : { talkKey }) });
+    render(lobbyTree(null, null, undefined, { loaded: true }));
+    expect(fireEvent.keyDown(document.body, { key: 'F6' })).toBe(left);
   });
 });
 

@@ -35,6 +35,10 @@ func (c *Client) ListBlocks(ctx context.Context) (schema.ListBlocksResponseV1, e
 	return out, nil
 }
 
+// BlocksUnsupported reports whether err is an unversioned 404/405 from a
+// server whose mux predates blocks.
+func BlocksUnsupported(err error) bool { return routeMissing(err) }
+
 // Block adds principalID to the caller's list; a repeat answers the entry
 // as it was.
 func (c *Client) Block(ctx context.Context, principalID int64) (schema.BlockV1, error) {

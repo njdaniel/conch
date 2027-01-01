@@ -106,6 +106,12 @@ const paths = {
       <path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01" />
     </>
   ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5.5M12 7.5h.01" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6 6 18" />,
   bell: <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />,
   fullscreen: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
@@ -149,9 +155,10 @@ export function PrivateMark() {
 
 // A person's picture or initial in a coloured circle. CSS reads the initial
 // from data-initial, including on the element positioned below the agent
-// marker. Screen readers read the name beside the avatar.
-export function Avatar({ id, name, avatar, agent = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean }) {
-  const url = useAvatar(id, avatar);
+// marker. Screen readers read the name beside the avatar. A place that has a
+// principal's id and not their picture draws a Face (pictures.tsx).
+export function Avatar({ id, name, avatar, agent = false, behind = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean; readonly behind?: boolean }) {
+  const url = useAvatar(id, avatar, behind);
   const initial = Array.from(name.trim())[0]?.toUpperCase() ?? '?';
   return (
     <span className={`avatar hue-${String(Math.abs(id) % 6)}${agent ? ' agent-avatar' : ''}`} data-initial={url === null ? initial : undefined} aria-hidden="true">

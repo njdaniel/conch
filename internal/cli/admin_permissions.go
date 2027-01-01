@@ -26,9 +26,10 @@ import (
 var permissionDescriptions = map[schema.Permission]string{
 	schema.PermActAsMembers: "can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told",
 	schema.PermReadAuditLog: "sees every member and every private channel's name in the audit trail",
-	// Row 13 (Permissions V2 B3, issue #3230): its plain-language name and the
-	// restricted-server disclosure of design 03 §6.2, word for word.
-	schema.PermCreateTemporaryRooms: "Start temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.",
+	// Row 13 (Permissions V2 B3, issue #3230): its plain-language name, that
+	// nothing uses it yet (issue #3414), and the restricted-server disclosure
+	// of design 03 §6.2, word for word.
+	schema.PermCreateTemporaryRooms: "Start temporary voice rooms. Not available yet: turning this on changes nothing until a later release adds them. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.",
 }
 
 // warningTexts say what a warning of the document means. A warning this

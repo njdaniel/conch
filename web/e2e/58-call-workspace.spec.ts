@@ -6,7 +6,8 @@
 import type { Browser, BrowserContextOptions, Locator, Page, Request } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
-import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
+import { answered } from './livekit-admin';
+import { enter, inbound as inboundStats, joinVoice, leave, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
 
@@ -135,6 +136,16 @@ test.describe('the persistent call workspace', () => {
     stopWorld?.();
   });
 
+  // Every test starts in an empty room. One whose page closed without its
+  // "leave" reaching LiveKit (people.ts, leave) stays listed until LiveKit
+  // times them out, about 20 s, still sharing: a later test then draws one
+  // tile more than it counts on, and its layout does not fit.
+  test.beforeEach(async ({ }, info) => {
+    const within = 45_000;
+    info.setTimeout(info.timeout + within);
+    await expect.poll(() => answered(vw.participants()), { timeout: within, message: 'the voice room is empty before the test' }).toEqual([]);
+  });
+
   // The member cell of use_camera, restored after every revocation check.
   async function memberCamera(on: boolean): Promise<void> {
     const read = await vw.api(vw.operator, 'GET', '/v1/permissions');
@@ -255,7 +266,7 @@ test.describe('the persistent call workspace', () => {
     const stop = share.getByRole('button', { name: 'Stop watching', exact: true });
     await expect(stop).toHaveText('Stop watching');
     await expect(stop.locator('svg')).toHaveCount(0);
-    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen' })).toBeVisible();
+    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
     const g = await share.evaluate((share) => {
       const stage = share.closest('.stage');
       const frame = share.querySelector('.share-frame');
@@ -331,7 +342,7 @@ test.describe('the persistent call workspace', () => {
     for (const control of [
       view.getByRole('button', { name: /^(Mute|Unmute) share$/ }),
       view.getByRole('slider', { name: 'Share volume' }),
-      view.getByRole('button', { name: 'Full screen' }),
+      view.getByRole('button', { name: 'Full screen', exact: true }),
       view.getByRole('button', { name: 'Stop watching' }),
       view.getByRole('button', { name: 'Pop out' }),
     ]) {
@@ -440,7 +451,7 @@ test.describe('the persistent call workspace', () => {
       // the tab order), back on a pointer move.
       await wakeShown(b.page);
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
-      await expect(shareView(b.page).getByRole('button', { name: 'Full screen' })).toHaveCount(1);
+      await expect(shareView(b.page).getByRole('button', { name: 'Full screen', exact: true })).toHaveCount(1);
       await wakeShown(b.page);
       // Tab into them: the row is shown and stays while focus is in it.
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
@@ -570,7 +581,7 @@ test.describe('the persistent call workspace', () => {
         };
         const mute = view.getByRole('button', { name: /^(Mute|Unmute) share$/ });
         const slider = view.getByRole('slider', { name: 'Share volume' });
-        const full = view.getByRole('button', { name: 'Full screen' });
+        const full = view.getByRole('button', { name: 'Full screen', exact: true });
         const stop = view.getByRole('button', { name: 'Stop watching' });
         // The state each control would change.
         const state = (): Promise<string> => page.evaluate(() => {
@@ -1048,11 +1059,12 @@ test.describe('the persistent call workspace', () => {
       const shown = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks()[0] : undefined;
       return {
         sameTrack: mine !== undefined && shown !== undefined && mine.id === shown.id,
-        playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+        playing: video.readyState >= 2 && video.videoWidth > 0,
         muted: video.muted,
         sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
       };
     }), { message: `${where}: the preview plays the local capture`, timeout: 30_000 }).toEqual({ sameTrack: true, playing: true, muted: true, sound: 0 });
+    expect(await nextPicture(preview(page)), `${where}: the preview's pictures keep coming`).toBe(true);
   };
   const measureOwn = (page: Page) => ownStage(page).evaluate((own) => {
       const stage = own.closest('.stage');

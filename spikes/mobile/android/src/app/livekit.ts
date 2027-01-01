@@ -30,6 +30,7 @@ import {
   TrackEvent,
   createLocalAudioTrack,
 } from 'livekit-client';
+import { CallAudio } from '../logic/callAudio';
 import type { DisconnectCause } from '../logic/disconnect';
 import type { Mutable } from '../logic/mic';
 import { RoomMicrophone, type MicTrack } from '../logic/microphone';
@@ -62,6 +63,9 @@ export async function startAudio(): Promise<void> {
 export async function stopAudio(): Promise<void> {
   await AudioSession.stopAudioSession();
 }
+
+// The phone has one call audio, and connections can overlap (callAudio.ts).
+const callAudio = new CallAudio({ start: startAudio, stop: stopAudio });
 
 function causeOf(reason: DisconnectReason | undefined): DisconnectCause {
   switch (reason) {
@@ -133,7 +137,8 @@ export class LiveKitRoom implements RoomPort {
 
   async connect(url: string, token: string, publish: boolean, events: RoomEvents): Promise<void> {
     this.events = events;
-    await startAudio();
+    // Left while the audio was starting: nobody is to be let in (#3711).
+    if (!(await callAudio.start(this))) throw new Error('closed');
     const room = this.room;
     const microphone = this.newMicrophone(publish, events);
     this.microphone = microphone;
@@ -266,7 +271,7 @@ export class LiveKitRoom implements RoomPort {
       await this.room.disconnect(true);
     } finally {
       track?.stop();
-      await stopAudio().catch(() => undefined);
+      await callAudio.letGo(this).catch(() => undefined);
     }
   }
 
