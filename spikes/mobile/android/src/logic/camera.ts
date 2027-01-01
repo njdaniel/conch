@@ -237,6 +237,14 @@ export function failureNote(reason: CameraFailure): string {
   }
 }
 
+// explains reports whether told, the reason in the person's presence, says more
+// of an end than the app knew itself: LiveKit took the camera away, conchd no
+// longer held the claim, or the room was renewed and the camera then ended for
+// another reason (as web/src/voice/camera.ts).
+function explains(end: CameraEnd | CameraFailure, told: CameraEnd): boolean {
+  return end === 'server' || ((end === 'stale' || end === 'rotated') && told !== 'rotated');
+}
+
 // What the person is told of each end, or null where they know already.
 export function endNote(end: CameraEnd): string | null {
   switch (end) {
@@ -525,7 +533,11 @@ export class CameraClient {
     const down = room?.stopCamera() ?? Promise.resolve();
     await Promise.all([this.bounded(down, unpublishWait), this.bounded(this.inFlight, claimWait)]);
     await this.releaseHeld();
-    if (mine === this.attempt) this.set(isFailure(end) ? { kind: 'failed', reason: end } : { kind: 'off', ended: end });
+    if (mine !== this.attempt) return;
+    // Presence may have said why in the meantime (issue #3930): then the
+    // reason counts, as it does when it comes after the stop.
+    if (this.told !== null && explains(end, this.told)) this.set({ kind: 'off', ended: this.told });
+    else this.set(isFailure(end) ? { kind: 'failed', reason: end } : { kind: 'off', ended: end });
   }
 
   // ended is the room saying the capture is gone: the device ended it (lost,
@@ -549,10 +561,13 @@ export class CameraClient {
   // claimed again.
   presence(ended: VoiceCameraEnded | undefined): void {
     if (ended === undefined || this.claimed === null || !sameInstant(ended.started_at, this.claimed)) return;
-    if (this.told !== null) return;
-    this.told = toldEnd(ended.reason);
-    if (this.state.kind === 'off' && this.state.ended === 'server') {
-      this.set({ kind: 'off', ended: this.told });
+    const end = toldEnd(ended.reason);
+    // After the room's renewal, another reason is the later word.
+    if (this.told !== null && (this.told !== 'rotated' || end === 'rotated')) return;
+    this.told = end;
+    const over = this.state.kind === 'off' ? this.state.ended : this.state.kind === 'failed' ? this.state.reason : null;
+    if (over !== null && explains(over, end)) {
+      this.set({ kind: 'off', ended: end });
       return;
     }
     if (this.idle() || this.state.kind === 'stopping') return;
