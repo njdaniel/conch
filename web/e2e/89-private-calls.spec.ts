@@ -9,7 +9,7 @@
 // The two tests that wait out a server timer (the 40 s ring, the 20 s grace)
 // are @heavy. Not here: LiveKit restarted (a follow-up),
 // camera and screen share in a call (#2053, #2054).
-import type { Browser, BrowserContext, Page } from '@playwright/test';
+import type { Browser, BrowserContext, Page, WebSocketRoute } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
 import { makeMemberLink } from './api';
 import { accountPassword, closeAll, expect, openChannel, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
@@ -209,11 +209,12 @@ test.describe('private calls over real LiveKit', () => {
 
   // device is one signed-in browser of human: a context of its own, a password
   // sign-in (so a credential of its own), Cloud unreachable.
-  async function device(browser: Browser, human: Human): Promise<Device> {
+  async function device(browser: Browser, human: Human, before?: (page: Page) => Promise<void>): Promise<Device> {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
     try {
       await isolate(context);
       const page = await context.newPage();
+      await before?.(page);
       await page.addInitScript(recordCapture);
       await page.addInitScript(recordSounds);
       const watch = await watchPage(page, vw);
@@ -769,6 +770,57 @@ test.describe('private calls over real LiveKit', () => {
       await expect(ctl(a.page)).not.toContainText('interrupted');
     } finally {
       if (frozen) vw.unpauseLiveKit();
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  // Issue #3830: LiveKit starts the page's connection over, and its answer to
+  // the microphone published again is slow: the person unmutes before it comes.
+  test('somebody who unmutes while their microphone is being published again is heard (#3830)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    // LiveKit's frames (SignalResponse, livekit_rtc.proto; e2e/signal-tokens.ts):
+    // a leave that asks for a full reconnect, and the first byte of a
+    // track_published.
+    const startOver = JSON.stringify({ leave: { action: 'RECONNECT' } });
+    const trackPublished = (frame: unknown) => frame instanceof Uint8Array && frame[0] === 0x32;
+    let signal: WebSocketRoute | undefined;
+    let holding = false;
+    const held: (() => void)[] = [];
+    const slow = (page: Page) => page.routeWebSocket(/\/rtc/, (ws) => {
+      const server = ws.connectToServer();
+      signal = ws;
+      ws.onMessage((m) => { server.send(m); });
+      server.onMessage((m) => {
+        if (holding && trackPublished(m)) held.push(() => { ws.send(m); });
+        else ws.send(m);
+      });
+      ws.onClose((code, reason) => { void server.close({ code, reason }); });
+      server.onClose((code, reason) => { void ws.close({ code, reason }); });
+    });
+    const [alice, bob] = await people('late', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const a = await device(browser, alice, slow);
+    const b = await device(browser, bob);
+    const heard = (message: string) => expect.poll(() => loudness(b.page), { message, timeout: 15_000 });
+    try {
+      await ring(a, bob, [b]);
+      await answerAndJoin(a, b);
+      await heard('heard before').toBeGreaterThan(audible);
+      await button(a.page, 'Mute').click();
+      await heard('muted').toBeLessThan(0.001);
+      holding = true;
+      signal?.send(startOver);
+      await expect.poll(() => held.length, { message: 'the microphone is being published again', timeout: 20_000 }).toBe(1);
+      await button(a.page, 'Unmute').click();
+      await expect(button(a.page, 'Mute')).toBeVisible();
+      // After LiveKit's first lists of the people (under 0.5 s), which mend the
+      // mute where the microphone is published by then.
+      await a.page.waitForTimeout(2_000);
+      held.forEach((answer) => { answer(); });
+      await heard('heard once it is published').toBeGreaterThan(audible);
+      await button(a.page, 'Mute').click();
+      await heard('muted again').toBeLessThan(0.001);
+    } finally {
       await Promise.all([a.close(), b.close()]);
     }
   });

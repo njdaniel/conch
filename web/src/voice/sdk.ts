@@ -371,6 +371,22 @@ export async function disconnectForGood(room: LiveKitRoom): Promise<void> {
   }
 }
 
+// settleMicrophone makes a publication of the microphone what the gate says as
+// it arrives, in channel voice and in a private call alike: muted, unless sends
+// says the person may be heard, which is asked again at the last moment.
+//
+// The publication can arrive late. After a full reconnect the SDK publishes the
+// microphone again with the mute of the moment it asked, and a change made while
+// LiveKit's answer is under way reaches neither the new publication nor LiveKit:
+// the SDK tells it for the old one (LocalParticipant.onTrackMuted reads the
+// track's sid). Somebody who unmuted then could stay muted in LiveKit, and
+// silent for everybody, until they muted and unmuted again (issue #3830). That
+// is done here where LiveKit's answer says muted.
+function settleMicrophone(pub: LocalTrackPublication, sends: () => boolean): void {
+  if (sends() && !pub.isMuted && pub.trackInfo?.muted !== true) return;
+  void pub.mute().then(() => (sends() ? pub.unmute() : undefined)).catch(() => undefined);
+}
+
 export async function connectPrivateCall(
   grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void, start: PrivateCallStart = { microphone: null, transmit: true },
 ): Promise<PrivateCallMediaHandle> {
@@ -478,6 +494,11 @@ export async function connectPrivateCall(
     changed();
   }, { touch: true, shown: () => { hidden = false; } });
   lifetime.signal.addEventListener('abort', unwatch, { once: true });
+  // Published, and again by the SDK after a full reconnect, perhaps after the
+  // person muted, unmuted or used the key meanwhile.
+  room.on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
+    if (pub.source === Track.Source.Microphone) settleMicrophone(pub, () => sends() && pub.track === microphone && !lifetime.signal.aborted);
+  });
   // Unmuted by someone else (the room API) while it should be silent: muted
   // again, as channel voice does. An unmute of our own comes while it sends.
   room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
@@ -2270,11 +2291,12 @@ class LiveKitAdapter implements Room {
           void this.unpublishMicrophone(pub.track);
           return;
         }
-        // Published again by the SDK after a full reconnect: muted again. The
-        // SDK makes a new publication for the same track and empties the old
-        // one, so it is the new one that a press unmutes from here on.
+        // Published again by the SDK after a full reconnect: as the gate is now.
+        // The SDK makes a new publication for the same track and empties the old
+        // one, so it is the new one that a press unmutes from here on. One that
+        // comes only after Reconnected is not kept (checkRepublished).
         if (this.publication !== null && pub.track !== undefined) this.publication = pub;
-        if (!this.wantSending) void pub.mute().catch(() => undefined);
+        settleMicrophone(pub, () => this.wantSending);
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
         if (pub.source === Track.Source.Microphone) {

@@ -9,9 +9,14 @@
 //   - a publish refused by the permission known fails at once with a 403; one
 //     under way as the permission goes is counted as made, or never answered;
 //   - a full reconnect takes every track down and publishes it again, as a new
-//     publication of the same track, and only logs one that fails.
+//     publication of the same track, and only logs one that fails;
+//   - a track's mute is told to LiveKit for the publication it last had: one
+//     made while a publication is under way reaches no publication (seen on
+//     LiveKit 1.14.1, issue #3830).
 // No network, no browser, no microphone, and time is the test's.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
+import type { PrivateCallSessionV1 } from '../schema/generated';
 import type { CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../api';
 import { VoiceClient, type ModeStore, type VoiceState } from './connection';
 import { defaultHang, type GateMode } from './gate';
@@ -30,6 +35,8 @@ interface StubPub {
   readonly source: string;
   readonly trackSid: string;
   track: StubTrack | undefined;
+  // What LiveKit says of its mute.
+  readonly trackInfo: { muted: boolean };
 }
 
 const camera = 1;
@@ -91,11 +98,18 @@ vi.mock('livekit-client', async (importOriginal) => {
   class FakeTrack {
     source = 'unknown';
     isMuted = false;
+    // The publication it last had.
+    pub: FakePub | undefined;
     constructor(public mediaStreamTrack: FakeMedia) {}
     on = () => this;
     off = () => this;
-    mute = () => { this.isMuted = true; return Promise.resolve(this); };
-    unmute = () => { this.isMuted = false; return Promise.resolve(this); };
+    mute = () => this.set(true);
+    unmute = () => this.set(false);
+    private set(muted: boolean) {
+      if (this.isMuted !== muted && this.pub !== undefined) this.pub.trackInfo.muted = muted;
+      this.isMuted = muted;
+      return Promise.resolve(this);
+    }
     stop = () => { this.mediaStreamTrack.stop(); };
     attach = () => undefined;
     detach = () => [];
@@ -157,8 +171,9 @@ vi.mock('livekit-client', async (importOriginal) => {
       const p = this.localParticipant.permissions;
       return p !== undefined && p.canPublish && p.canPublishSources.includes(source === 'camera' ? 1 : 2);
     }
-    published(track: FakeTrack): FakePub {
-      const pub = new FakePub(track.source, `TR_${String(++this.sids)}`, track);
+    published(track: FakeTrack, muted = track.isMuted): FakePub {
+      const pub = new FakePub(track.source, `TR_${String(++this.sids)}`, track, { muted });
+      track.pub = pub;
       this.localParticipant.trackPublications.set(pub.trackSid, pub);
       this.emit(real.RoomEvent.LocalTrackPublished, pub);
       return pub;
@@ -177,7 +192,8 @@ vi.mock('livekit-client', async (importOriginal) => {
     disconnect() { this.state = 'disconnected'; return Promise.resolve(); }
   }
   class FakePub {
-    constructor(readonly source: string, readonly trackSid: string, public track: FakeTrack | undefined) {}
+    constructor(readonly source: string, readonly trackSid: string, public track: FakeTrack | undefined, readonly trackInfo: { muted: boolean }) {}
+    get isMuted() { return this.track?.isMuted ?? false; }
     mute = async () => { await this.track?.mute(); };
     unmute = async () => { await this.track?.unmute(); };
   }
@@ -192,13 +208,13 @@ vi.mock('livekit-client', async (importOriginal) => {
   };
 });
 
-const { newLiveKitRoom, permissionWait } = await import('./sdk');
+const { connectPrivateCall, newLiveKitRoom, permissionWait } = await import('./sdk');
 
 interface StubRoom {
   state: string;
   say: () => void;
   emit: (event: string, ...args: unknown[]) => void;
-  published: (track: StubTrack) => StubPub;
+  published: (track: StubTrack, muted?: boolean) => StubPub;
   localParticipant: { trackPublications: Map<string, StubPub>; unpublishTrack: (track: StubTrack, stop?: boolean) => Promise<undefined> };
 }
 const room = () => sfu.room as StubRoom;
@@ -247,10 +263,39 @@ async function reconnect(during?: () => void, failing = false): Promise<void> {
   await settle();
 }
 
-// heard is what LiveKit gets of the microphone: a publication it has, unmuted,
-// of a capture that runs. held is whether anything of the page still has the
+// late is a full reconnect whose microphone LiveKit has not answered yet: arrive
+// is the answer, with the mute the SDK asked for before it.
+async function late(): Promise<{ readonly arrive: () => Promise<StubPub>; readonly reconnected: () => Promise<void> }> {
+  const r = room();
+  r.state = 'reconnecting';
+  r.emit('reconnecting');
+  await settle();
+  const track = pubs('microphone')[0]?.track;
+  if (track === undefined) throw new Error('no microphone was published');
+  void r.localParticipant.unpublishTrack(track, false);
+  await settle();
+  const asked = track.isMuted;
+  return {
+    arrive: async () => {
+      const pub = r.published(track, asked);
+      await settle();
+      await settle();
+      return pub;
+    },
+    reconnected: async () => {
+      vi.advanceTimersByTime(5);
+      r.state = 'connected';
+      r.emit('reconnected');
+      await settle();
+      await settle();
+    },
+  };
+}
+
+// heard is what LiveKit gets of the microphone: a publication it has, unmuted
+// at both ends, of a capture that runs. held is whether anything of the page still has the
 // microphone open, which is what the browser's indicator shows.
-const heard = () => pubs('microphone').some((p) => p.track !== undefined && !p.track.isMuted && p.track.mediaStreamTrack.readyState === 'live');
+const heard = () => pubs('microphone').some((p) => p.track !== undefined && !p.track.isMuted && !p.trackInfo.muted && p.track.mediaStreamTrack.readyState === 'live');
 const held = (kind = 'audio') => sfu.medias.filter((m) => m.kind === kind && m.readyState === 'live').length > 0;
 
 function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
@@ -792,6 +837,106 @@ describe('a change during a join, a publish or a reconnect', () => {
     expect(t.client.snapshot()).toMatchObject(ready);
     await t.press();
     expect(heard()).toBe(true);
+  });
+});
+
+// Issue #3830: the SDK says it is back once one track's publication fails (the
+// camera's), and the microphone's own comes after.
+describe('a microphone published again only after the reconnect', () => {
+  it.each<{ readonly what: string; readonly act: (t: ReturnType<typeof make>) => Promise<void> | void; readonly live: boolean }>([
+    { what: 'a key pressed since is heard', act: (t) => t.press(), live: true },
+    { what: 'a key pressed and let go is not', act: async (t) => { await t.press(); await t.release(); }, live: false },
+    { what: 'a key held since before is not', act: () => undefined, live: false },
+    { what: 'somebody muted is not', act: async (t) => { t.client.setMuted(true); await t.press(); }, live: false },
+    { what: 'somebody a moderator muted is not', act: async (t) => { t.client.setServerMuted(true); await t.press(); }, live: false },
+    { what: 'a phone page that was hidden is not', act: async (t) => { await t.press(); t.client.lost(); t.client.muteHidden(); await settle(); }, live: false },
+    { what: 'somebody who left is not', act: async (t) => { await t.client.leave(); await t.press(); }, live: false },
+  ])('$what, and the page says so', async ({ act, live }) => {
+    const t = make();
+    await join(t);
+    await t.press();
+    const { arrive, reconnected } = await late();
+    await reconnected();
+    if (live) await t.release();
+    await act(t);
+    const says = () => [heard(), t.client.snapshot().transmitting];
+    expect(says()).toEqual([live, live]);
+    // The late one is taken down again: the page has published its own by then.
+    await arrive();
+    expect(says()).toEqual([live, live]);
+    expect(pubs('microphone').length).toBeLessThan(2);
+  });
+
+  it.each([true, false])('the adapter makes one that arrives what the gate says: open %s', async (open) => {
+    const events = new Proxy({}, { get: () => () => undefined }) as Parameters<ReturnType<typeof newLiveKitRoom>['connect']>[4];
+    const adapter = newLiveKitRoom();
+    await adapter.connect('wss://lk.example', 'join-token', 'room-name', true, events);
+    await adapter.setSending(!open);
+    const { arrive } = await late();
+    await adapter.setSending(open);
+    await arrive();
+    expect(heard()).toBe(open);
+    await adapter.setSending(!open);
+    expect(heard()).toBe(!open);
+    await adapter.close();
+  });
+});
+
+// A private call does not shut its microphone for a reconnect, so a change can
+// be made while LiveKit has still to answer.
+describe('a private call whose microphone is published again late', () => {
+  type Call = Awaited<ReturnType<typeof connectPrivateCall>>;
+  const visibility = (value: 'visible' | 'hidden') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  afterEach(() => { Reflect.deleteProperty(document, 'visibilityState'); });
+
+  it.each<{ readonly what: string; readonly transmit: boolean; readonly before?: (c: Call) => void; readonly during: (c: Call, end: AbortController) => void; readonly live: boolean }>([
+    { what: 'nothing changed in open mic', transmit: true, during: () => undefined, live: true },
+    { what: 'unmuted', transmit: true, before: (c) => { c.setMuted(true); }, during: (c) => { c.setMuted(false); }, live: true },
+    { what: 'muted', transmit: true, during: (c) => { c.setMuted(true); }, live: false },
+    { what: 'muted and unmuted', transmit: true, during: (c) => { c.setMuted(true); c.setMuted(false); }, live: true },
+    { what: 'the key not pressed', transmit: false, during: () => undefined, live: false },
+    { what: 'the key pressed', transmit: false, during: (c) => { c.setTalking(true); }, live: true },
+    { what: 'the key pressed and let go', transmit: false, during: (c) => { c.setTalking(true); c.setTalking(false); }, live: false },
+    { what: 'the key pressed by somebody muted', transmit: false, before: (c) => { c.setMuted(true); }, during: (c) => { c.setTalking(true); }, live: false },
+    { what: 'the page hidden on a phone', transmit: true, during: () => { visibility('hidden'); }, live: false },
+    { what: 'hung up', transmit: true, before: (c) => { c.setMuted(true); }, during: (c, end) => { c.setMuted(false); end.abort(); }, live: false },
+  ])('$what: heard $live', async ({ transmit, before, during, live }) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse) and (hover: none)', addEventListener: () => undefined, removeEventListener: () => undefined }));
+    const end = new AbortController();
+    const grant = { ...callSession, identity: 'p7', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+    const handle = await connectPrivateCall(grant, end.signal, () => undefined, { microphone: null, transmit });
+    before?.(handle);
+    await settle();
+    const first = pubs('microphone')[0];
+    const { arrive } = await late();
+    during(handle, end);
+    await settle();
+    const second = await arrive();
+    expect(heard()).toBe(live);
+    expect(second.track?.isMuted === false && held()).toBe(live);
+    // The old one's end, told only now, changes nothing.
+    room().emit('localTrackUnpublished', first);
+    await settle();
+    expect(heard()).toBe(live);
+    end.abort();
+    expect(held()).toBe(false);
+  });
+
+  it('a change made just as it arrives is the one that counts', async () => {
+    const end = new AbortController();
+    const grant = { ...callSession, identity: 'p7', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+    const handle = await connectPrivateCall(grant, end.signal, () => undefined, { microphone: null, transmit: false });
+    const { arrive } = await late();
+    handle.setTalking(true);
+    await settle();
+    const arrived = arrive();
+    handle.setTalking(false);
+    await arrived;
+    expect(heard()).toBe(false);
+    end.abort();
   });
 });
 
