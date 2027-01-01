@@ -6,6 +6,8 @@ import type { DMConversationV1, DMMessageV1, DMSnapshotV1 } from './schema/gener
 interface Callbacks {
   receive: (message: DMMessageV1, conversation: DMConversationV1, preview: boolean, live: boolean) => void;
   remove: (conversation: number, message: number) => void;
+  // The person's own read mark, moved here or on another device.
+  read: (conversation: number, lastRead: number) => void;
   clear: () => void;
 }
 
@@ -61,6 +63,13 @@ export function useDmNotificationEvents(api: DmApi | null, scope: string, callba
       if (message.id <= (through.get(row.id) ?? 0) || messagesSeen(row.id).has(message.id)) return;
       messagesSeen(row.id).add(message.id);
       if (message.id > row.last_read_id && message.removed !== true) latest.current.callbacks.receive(message, row, preview, live);
+    };
+    // A mark only moves forward, so an older answer never takes it back. A
+    // message at or before it, delivered late, is then not announced.
+    const marked = (conversation: DMConversationV1) => {
+      const row = rows.get(conversation.id);
+      if (row !== undefined && row.last_read_id < conversation.last_read_id) rows.set(row.id, { ...row, last_read_id: conversation.last_read_id });
+      latest.current.callbacks.read(conversation.id, conversation.last_read_id);
     };
     const advance = (id: number, last: number) => {
       through.set(id, last);
@@ -127,14 +136,17 @@ export function useDmNotificationEvents(api: DmApi | null, scope: string, callba
           }
         }
       }
-      for (const row of snapshot.values()) rows.set(row.id, row);
+      for (const row of snapshot.values()) {
+        rows.set(row.id, { ...row, last_read_id: Math.max(row.last_read_id, rows.get(row.id)?.last_read_id ?? 0) });
+        marked(row);
+      }
       if (!initialized) {
         initialized = true;
         for (const row of snapshot.values()) advance(row.id, row.last_message_id);
         return true;
       }
       for (const row of snapshot.values()) {
-        if (!current(version) || !await recover(row, version)) return !current(version);
+        if (!current(version) || !await recover(rows.get(row.id) ?? row, version)) return !current(version);
       }
       return true;
     };
@@ -190,6 +202,17 @@ export function useDmNotificationEvents(api: DmApi | null, scope: string, callba
       }
     };
 
+    // The stream says only that the conversation changed; its read says how
+    // far the person has read.
+    const changed = async (conversation: number) => {
+      const version = epoch;
+      const result = await api.get(conversation);
+      if (!current(version)) return;
+      if (result.ok) marked(result.value);
+      else if (accessLost(result.failure)) revoke();
+      else if (result.failure !== 'not_found') void sync();
+    };
+
     void readPreview();
     void sync();
     const unsubscribe = api.live((frame) => {
@@ -207,6 +230,9 @@ export function useDmNotificationEvents(api: DmApi | null, scope: string, callba
           window.clearTimeout(retry);
           lookups.clear();
           latest.current.callbacks.clear();
+          break;
+        case 'changed':
+          void changed(frame.conversation);
           break;
         case 'access-lost':
           revoke();

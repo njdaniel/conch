@@ -50,6 +50,7 @@ import { Setup } from './Setup';
 import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
+import { backoff } from './state/feed';
 import { ComposerAttachmentProvider, whisperNotice, type ComposerAttachmentContextValue } from './Composer';
 import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, savePending, storedAudience, type StoredTarget } from './state/draftStore';
 import { draftFor, draftsReducer, initialDrafts, initialTargets, targetFor, targetsReducer, type Target, type TargetAction } from './state/drafts';
@@ -218,24 +219,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A channel's name now, by its id.
   const nameOf = useCallback((id: number) => channelsNow.current.channels.find((c) => c.id === id)?.name ?? null, []);
 
-  // A credential left by an earlier load of this tab is checked once.
+  // A credential left by an earlier load of this tab is checked once it can be:
+  // no answer, or a server that fails (a proxy in front answers 502 while
+  // conchd restarts), says nothing about it, and is asked again (issue #3810).
   const restoring = auth.phase === 'restoring';
   usePageReady(!restoring);
+  const [restoreAsked, setRestoreAsked] = useState(0);
   useEffect(() => {
     if (!restoring) return;
-    let live = true;
-    void api.restore().then((result) => {
-      if (!live) return;
-      if (!result.ok) dispatchAuth({ type: 'failed', failure: result.failure });
-      // An operator credential found where only a member's may last is held
-      // back for the warning, as at sign-in.
-      else if (result.value.warn) dispatchAuth({ type: 'held', principal: result.value.principal });
-      else dispatchAuth({ type: 'verified', principal: result.value.principal });
-    });
-    return () => {
-      live = false;
+    const ended = new AbortController();
+    let retry: number | undefined;
+    const check = (tries: number) => {
+      void api.restore(ended.signal).then((result) => {
+        if (ended.signal.aborted) return;
+        if (!result.ok) {
+          if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
+            dispatchAuth({ type: 'unreachable' });
+            retry = window.setTimeout(() => { check(tries + 1); }, backoff(tries));
+          } else dispatchAuth({ type: 'failed', failure: result.failure });
+        }
+        // An operator credential found where only a member's may last is held
+        // back for the warning, as at sign-in.
+        else if (result.value.warn) dispatchAuth({ type: 'held', principal: result.value.principal });
+        else dispatchAuth({ type: 'verified', principal: result.value.principal });
+      });
     };
-  }, [restoring]);
+    check(0);
+    return () => {
+      ended.abort();
+      window.clearTimeout(retry);
+    };
+  }, [restoring, restoreAsked]);
 
   const signedIn = auth.phase === 'signedIn';
   const principal = auth.phase === 'signedIn' ? auth.principal : null;
@@ -257,29 +271,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
-  // sends the page back to sign-in.
+  // sends the page back to sign-in. Anything else is asked again by itself:
+  // no socket is open before there is a channel, so nothing else would find
+  // out that the server is back (issue #3810).
   useEffect(() => {
     if (!signedIn) return;
     let live = true;
+    let retry: number | undefined;
     if (attempt === 0) dispatchConnection({ type: 'started' });
-    void api.listChannels().then((result) => {
-      if (!live) return;
-      if (result.ok) {
-        dispatchConnection({ type: 'reached' });
-        dispatchChannels({
-          type: 'loaded',
-          channels: result.value,
-          preferred: channelFromHash(window.location.hash),
-          remembered: rememberedChannel(),
-        });
-      } else if (result.failure === 'unauthorized') {
-        dispatchAuth({ type: 'unauthorized' });
-      } else {
-        dispatchConnection({ type: 'lost' });
-      }
-    });
+    const load = (tries: number) => {
+      void api.listChannels().then((result) => {
+        if (!live) return;
+        if (result.ok) {
+          dispatchConnection({ type: 'reached' });
+          dispatchChannels({
+            type: 'loaded',
+            channels: result.value,
+            preferred: channelFromHash(window.location.hash),
+            remembered: rememberedChannel(),
+          });
+        } else if (result.failure === 'unauthorized') {
+          dispatchAuth({ type: 'unauthorized' });
+        } else {
+          dispatchConnection({ type: 'lost' });
+          retry = window.setTimeout(() => { load(tries + 1); }, backoff(tries));
+        }
+      });
+    };
+    load(0);
     return () => {
       live = false;
+      window.clearTimeout(retry);
     };
   }, [signedIn, attempt, dispatchChannels]);
 
@@ -1035,7 +1057,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
   // Their pictures, and those of the people in direct messages (issue #3763).
-  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick, reachable: connection === 'connected', onUnauthorized });
+  // The permissions are counted too: they are read at each open of the events
+  // socket, and a directory signal sent while a channel was opened reached no
+  // one here (issue #3841).
+  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick + permissionsTick, reachable: connection === 'connected', onUnauthorized });
 
   // Go to message: run detail closes, and once the conversation is on screen
   // again it shows the message the run answers, with focus on it. A
@@ -1999,7 +2024,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return withVoiceBar(
         <main className="signin">
           <h1>Conch</h1>
-          <p role="status">Checking your sign-in…</p>
+          {auth.unreachable === true ? (
+            <>
+              <p role="status">Cannot reach the server. Trying again…</p>
+              <div className="actions">
+                <button type="button" onClick={() => { setRestoreAsked((n) => n + 1); }}>Try again</button>
+                <button type="button" onClick={() => { dispatchAuth({ type: 'failed', failure: 'network' }); }}>Use another sign-in</button>
+              </div>
+            </>
+          ) : <p role="status">Checking your sign-in…</p>}
         </main>
       );
     case 'signedOut':
