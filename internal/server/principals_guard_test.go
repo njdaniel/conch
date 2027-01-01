@@ -356,6 +356,9 @@ var principalReads = []principalRead{
 	// #3235: how many members of a temporary room hold a place, which leaves
 	// the disabled ones out. A count for the capacity check, never served.
 	{"store/temporary_room_access.go", "roomHasPlaceTx", 1, readOwnOrInternal},
+	// #3662: whether the member an add names is an agent, in the write itself;
+	// nothing of the row is answered.
+	{"store/temporary_room_access.go", "addSelfJoinedAgentTx", 1, readOwnOrInternal},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.
