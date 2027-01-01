@@ -495,8 +495,8 @@ export function Lobby({
 
   // Ctrl+/ (Cmd+/ on macOS) opens the shortcut sheet, by the same rule as
   // Ctrl+K: in the composer or outside any text field (issue #2721).
-  usePageShortcuts((event) => {
-    if (event.defaultPrevented || !matchesShortcut(event, navigationShortcuts.help.shortcut)) return;
+  usePageShortcuts([navigationShortcuts.help.shortcut], (event) => {
+    if (event.defaultPrevented) return;
     event.preventDefault();
     const at = document.activeElement;
     openShortcuts(at instanceof HTMLElement && at !== document.body ? at : null);
@@ -505,10 +505,9 @@ export function Lobby({
   // sidebar, the conversation, the composer, the members panel, the voice
   // area. F6 types nothing, so it works from any field. A talk key set to F6
   // keeps F6: talking wins, and the event goes on to the talk key's listener.
-  usePageShortcuts((event) => {
+  usePageShortcuts([navigationShortcuts.nextRegion.shortcut, navigationShortcuts.previousRegion.shortcut], (event) => {
     if (event.defaultPrevented) return;
     const next = matchesShortcut(event, navigationShortcuts.nextRegion.shortcut);
-    if (!next && !matchesShortcut(event, navigationShortcuts.previousRegion.shortcut)) return;
     if (talkKeyName() === navigationShortcuts.nextRegion.shortcut.key) return;
     // The conversation contains the composer, so the closest stop to the
     // focus says where to start; DOM order is the cycle's order. A stop

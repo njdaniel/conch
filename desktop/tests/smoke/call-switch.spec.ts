@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, fillSecret, launch, livePage, temporary } from './launch.ts';
+import { APP, fillSecret, launch, livePage, stopThenClose, temporary } from './launch.ts';
 import { installStandIn } from './stand-in.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
@@ -108,9 +108,11 @@ test('switching servers while in voice asks first: Stay keeps the call, Leave en
         await expect(page.getByLabel('Name', { exact: true })).toBeVisible();
         await expect(page.getByRole('button', { name: 'Leave voice' })).toHaveCount(0);
       } finally {
-        await browser.close();
+        await stopThenClose(app, browser);
       }
     } finally {
+      // Already stopped unless the browser never connected; a second stop is
+      // harmless.
       await app.stop();
       await other.stop();
       await server.stop();

@@ -164,14 +164,25 @@ type ChannelMemberV1 struct {
 	// which a manager may still remove. A client shows "approver since they
 	// created it" when it and can_decide are both true. Additive.
 	Creator bool `json:"creator,omitempty"`
+	// Badges are the profile badges the member wears, as
+	// ServerMemberV1.Badges: they belong to the person or agent, not to this
+	// membership. Additive.
+	Badges []ProfileBadgeV1 `json:"badges,omitempty"`
 }
 
-// Validate checks the row's avatar_sha256 alone (issue #974): absent or
-// "" is no avatar; present, it is a SHA-256 in lowercase hex, and an agent
-// row carries none. The rest of a row is checked by ChannelMembersV1.Validate,
-// which calls this; the REST body's looser rules are unchanged.
+// Validate checks the row's avatar_sha256 (issue #974) and its badges (issue
+// #3789), by the rules of ServerMemberV1.Validate. The rest of a row is checked
+// by ChannelMembersV1.Validate, which calls this; the REST body's looser rules
+// are unchanged.
 func (m ChannelMemberV1) Validate() error {
-	return validateAvatarRef(fmt.Sprintf("channel member %d", m.PrincipalID), m.Kind, m.AvatarSHA256)
+	what := fmt.Sprintf("channel member %d", m.PrincipalID)
+	if err := validateAvatarRef(what, m.Kind, m.AvatarSHA256); err != nil {
+		return err
+	}
+	if err := validateRowBadges(m.Badges); err != nil {
+		return fmt.Errorf("schema: %s: %w", what, err)
+	}
+	return nil
 }
 
 // ListChannelMembersResponseV1 is the body of GET /v1/channels/{channel}/members.
@@ -206,7 +217,8 @@ type ChannelMembersV1 struct {
 // principal_id, a created_at, a name and a known kind. The server always fills
 // the name and kind, so this document requires them where the older REST
 // body does not. An agent never carries can_decide or avatar_sha256, and an
-// avatar_sha256 is a SHA-256 in lowercase hex. Order is not checked.
+// avatar_sha256 is a SHA-256 in lowercase hex. A row's badges are checked as
+// ServerMemberV1.Validate says. Order is not checked.
 //
 // Via is not judged. Its vocabulary is client-tolerant, and a client
 // validates this document as it arrives (the CLI's event reader), so a value

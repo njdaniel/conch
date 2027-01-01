@@ -1,0 +1,18 @@
+{
+  "badges": [
+    {
+      "id": 2,
+      "name": "Early bird",
+      "icon": "sun",
+      "colour": "orange",
+      "holders": 0
+    },
+    {
+      "id": 4,
+      "name": "Game night",
+      "icon": "dice",
+      "colour": "green",
+      "holders": 12
+    }
+  ]
+}
