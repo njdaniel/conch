@@ -89,14 +89,22 @@ async function atEnd(page: Page, what: string): Promise<void> {
 }
 
 // The next message is on screen, and it alone moves the read mark to itself.
-async function nextIsSeen(world: World, page: Page, at: Room, token: string): Promise<void> {
-  const said = await post(world, at.author.token, at.channel, 'And the next message');
+async function nextIsSeen(world: World, page: Page, at: Room, token: string, text = 'And the next message'): Promise<void> {
+  const said = await post(world, at.author.token, at.channel, text);
   await expect(messages(page).getByText(said.body, { exact: true })).toBeInViewport({ ratio: 1 });
   await atEnd(page, 'at the end after the next message');
   await expect.poll(async () => {
     const mark = (await readState(world, token)).find((state) => state.channel_id === said.channel_id);
     return mark === undefined ? undefined : [mark.last_read_id, mark.unread];
   }).toEqual([said.id, 0]);
+}
+
+// One notch of the wheel up, over the middle of something.
+async function turnOver(page: Page, over: Locator): Promise<void> {
+  const box = await over.boundingBox();
+  if (box === null) throw new Error('nothing to turn the wheel over');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -120);
 }
 
 for (const [where, options, text] of [
@@ -323,6 +331,80 @@ test('P3809 a reader who has just scrolled away is not pulled back by a picture'
   await frames(page);
   await expect(log.getByText('Earlier line 3', { exact: true })).toBeInViewport();
   await expect(cue(page)).toBeVisible();
+});
+
+// The wheel over something that covers the log, or keeps the scroll to itself,
+// moves nothing: the reader is still at the end when the next message comes.
+test('P3863 the wheel over a picture or a menu leaves the reader at the end', { tag: '@cross' }, async ({ browserName, meet, secrets, world }) => {
+  const at = await room(world, secrets);
+  const { page } = await meet(desktop);
+  const sent = await attach(world, at.author.token, at.channel, 'Look at this', [await picture(page, 'shown.png')]);
+  await signIn(page, world, at.reader.token, at.reader.name);
+  await openChannel(page, at.channel);
+  const log = messages(page);
+  await expect.poll(() => loaded(log)).toBe(1);
+  await atEnd(page, 'at the end to begin with');
+
+  await log.getByRole('button', { name: 'Enlarge shown.png' }).click();
+  const viewer = page.getByRole('dialog', { name: 'shown.png' });
+  await turnOver(page, viewer);
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await nextIsSeen(world, page, at, at.reader.token, 'After the viewer');
+
+  // Chromium leaves the log alone under an open menu; Firefox scrolls it.
+  if (browserName === 'chromium') {
+    const row = rowOf(log, sent.id);
+    await row.hover();
+    await row.getByRole('button', { name: /^More actions for / }).click();
+    const menu = log.getByRole('menu');
+    await turnOver(page, menu);
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await nextIsSeen(world, page, at, at.reader.token, 'After the menu');
+  }
+
+  // Firefox goes through the history with it, and not through the log.
+  if (browserName === 'firefox') {
+    await page.keyboard.down('Alt');
+    await turnOver(page, log);
+    await page.keyboard.up('Alt');
+    await nextIsSeen(world, page, at, at.reader.token, 'After Alt');
+  }
+});
+
+// The same turn, and the log gets taller before the page has given up on it.
+test('P3863 a log that gets taller right after the wheel still follows', { tag: '@cross' }, async ({ browserName, meet, secrets, world }) => {
+  const at = await room(world, secrets);
+  const { page } = await meet(desktop);
+  const sent = await attach(world, at.author.token, at.channel, 'Look at this', [await picture(page, 'shown.png')]);
+  await signIn(page, world, at.reader.token, at.reader.name);
+  await openChannel(page, at.channel);
+  const log = messages(page);
+  await expect.poll(() => loaded(log)).toBe(1);
+  await atEnd(page, 'at the end to begin with');
+
+  await log.getByRole('button', { name: 'Enlarge shown.png' }).click();
+  const viewer = page.getByRole('dialog', { name: 'shown.png' });
+  await turnOver(page, viewer);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await atEnd(page, 'at the end in the larger window');
+  await nextIsSeen(world, page, at, at.reader.token, 'After the larger window');
+
+  // Firefox scrolls the log under an open menu.
+  if (browserName !== 'chromium') return;
+  const draft = page.getByRole('textbox', { name: /^Message / });
+  await draft.fill('one\ntwo\nthree\nfour\nfive');
+  await atEnd(page, 'at the end over a long draft');
+  const row = rowOf(log, sent.id);
+  await row.hover();
+  await row.getByRole('button', { name: /^More actions for / }).click();
+  await turnOver(page, log.getByRole('menu'));
+  await draft.fill('');
+  await atEnd(page, 'at the end over an empty draft');
+  await nextIsSeen(world, page, at, at.reader.token, 'After the draft');
 });
 
 test('P3809 nothing moves under a reader who writes in the log', { tag: '@cross' }, async ({ meet, secrets, world }) => {

@@ -37,6 +37,7 @@ import type { ChannelNoticeV1 } from './schema/generated';
 import type { LiveStatus, Person, Reading } from './useLiveChannel';
 import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
+import { useWheelAhead } from './wheelAhead';
 import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
 import { fromServer } from './schema/validate';
 import { useMessageTranslation } from './translation/MessageTranslation';
@@ -1102,6 +1103,7 @@ export function Conversation({
   const log = useRef<HTMLDivElement>(null);
   // The last measured end while following, or null when reading back.
   const followedEnd = useRef<number | null>(0);
+  const wheel = useWheelAhead();
   // Where the reader was before older messages were drawn above them, and the
   // oldest id then: the anchor is spent when the oldest changes, not on the
   // renders in between (the request starting).
@@ -1143,12 +1145,26 @@ export function Conversation({
     // The browser can clamp to the end of a taller log before a second
     // resize makes it shorter again. Use the near-end distance at the old
     // or new size, even if the scroll event has yet to fire.
-    if (Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom) return true;
+    const near = () => Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom;
+    if (near()) {
+      if (wheel.from(0) <= nearBottom) return true;
+      // The log got taller, or its rows shorter, and the browser moved it to
+      // the new end: nothing of the turn has come yet that following undoes.
+      if (endOfLog(el) < previous && endOfLog(el) - el.scrollTop <= 1) return true;
+      wheel.otherwise(() => {
+        if (!el.isConnected || !near() || writingIn(el)) return;
+        el.scrollTop = el.scrollHeight;
+        // Already at the end, it does not scroll, and no event says so.
+        setFollowing(el, true);
+        view.current = topOfView(el);
+        reportBottom.current(true);
+      });
+    }
     view.current = topOfView(el);
     setFollowing(el, false);
     reportBottom.current(false);
     return false;
-  }, [setFollowing]);
+  }, [setFollowing, wheel]);
   const followEnd = useCallback((el: HTMLDivElement) => {
     if (!canFollow(el)) return false;
     el.scrollTop = el.scrollHeight;
@@ -2150,6 +2166,7 @@ export function Conversation({
     // follow (the cue going, the log growing, does not move it again), and
     // nothing arriving below is taken as read.
     let following = true;
+    wheel.forget();
     if (el !== null) {
       el.scrollTop = el.scrollHeight;
       const end = newestEnd(el);
@@ -2203,6 +2220,11 @@ export function Conversation({
         role="log"
         aria-label="Messages"
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
+        onWheel={(event) => {
+          const el = event.currentTarget;
+          const end = followedEnd.current ?? Infinity;
+          wheel.turned(event, el, () => Math.min(followedEnd.current ?? end, endOfLog(el)) - el.scrollTop);
+        }}
         onScroll={(event) => {
           if (threadPage) return;
           const el = event.currentTarget;
@@ -2339,6 +2361,7 @@ export function Conversation({
         onEditLast={(composer) => editLast(shown, composer)}
         atBottom={() => {
           const el = log.current;
+          wheel.forget();
           if (el !== null) {
             el.scrollTop = el.scrollHeight;
             setFollowing(el, true);
