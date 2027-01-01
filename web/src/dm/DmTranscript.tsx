@@ -150,10 +150,10 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   // An access change dismisses the old action list. A fresh menu can still
   // offer Remove when editing is unavailable.
   if (menuAccess !== null && (removed || menuAccess !== canWrite)) setMenuAccess(null);
-  if (mode === 'edit' && !canWrite) {
-    setMode('view');
-    setProblem('');
-  }
+  // An edit under way when writing stops (direct messages turned off, the
+  // other person out of reach) is put away, not ended: it comes back with what
+  // was typed if writing does. What stopped it is the conversation's to say.
+  if (mode === 'edit' && !canWrite && problem !== '') setProblem('');
   const items: MenuItem[] = [];
   if (hasActions && mine) {
     if (canWrite) items.push({
@@ -179,8 +179,12 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
 
   useLayoutEffect(() => {
     if (row.current?.closest('[inert]') !== null) return;
-    if (shownMode === 'edit') editor.current?.focus();
-    else if (shownMode === 'remove') keepButton.current?.focus();
+    if (shownMode === 'edit') {
+      // Chosen from the menu, the focus is in this row or nowhere. An edit that
+      // comes back by itself doesn't take it from another place.
+      const active = document.activeElement;
+      if (active === document.body || row.current.contains(active)) editor.current?.focus();
+    } else if (shownMode === 'remove') keepButton.current?.focus();
     else if (restore.current) {
       (more.current ?? row.current).focus();
       restore.current = false;

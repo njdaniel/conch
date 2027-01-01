@@ -34,6 +34,7 @@ export function DmRoute({ conversationId, view, onClose, viewing = true, viewerN
     <DMCallControls
       conversationId={conversationId}
       peer={conversation === undefined ? undefined : peerName(conversation)}
+      enabled={inbox.state.enabled}
       renderHeader={(invite) => (
         <header className="dm-header">
           {onClose === undefined ? null : <button type="button" className="dm-back" data-dm-entry onClick={onClose}>Back</button>}

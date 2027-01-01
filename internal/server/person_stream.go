@@ -33,8 +33,10 @@ import (
 // whose one job is to carry channel documents, and "this socket never carries
 // a channel frame" would depend on a branch inside it. Here it is structural:
 // the only way a frame reaches a socket is through a registered DM frame, a
-// committed call revision, a translation frame (below), or the owner's own
-// block-list signal (notifyBlocksChanged). It carries no
+// committed call revision, a translation frame (below), or one of the
+// two signals without content: the owner's own block-list signal
+// (notifyBlocksChanged) and the direct-message settings signal
+// (notifyDMSettingsChanged). It carries no
 // channel's message, roster or event stream; the one exception is a reader's
 // own translation of a channel message, addressed to that reader and checked
 // against their current access before it is written.
@@ -59,6 +61,13 @@ import (
 // a flag, so changes that pile up owe one frame. A change made while the
 // stream is opening is sent after the snapshots. One made while no socket was
 // open is not replayed: the client reads GET /v1/blocks when the stream opens.
+//
+// conch.dm_settings_changed.v1 (issue #3782) goes to one person's sockets when
+// their own direct-message switch was turned, and to everybody's when the
+// server-wide one was. It is owed as a flag too, and sent after the snapshots
+// if the stream is still opening. It names nobody and no value, and it is not
+// a DM frame: dmFrameAccess, which refuses everything while direct messages
+// are off, does not judge it. The client reads the DM snapshot again.
 //
 // Delivery needs current access, decided when a frame is about to be written,
 // not when it was queued (direct-messages.md §3.2). The credential must be
@@ -262,6 +271,9 @@ type personSub struct {
 	// blocksChanged is owed one conch.blocks_changed.v1
 	// (notifyBlocksChanged, issue #3710): a flag, as resnapshot is.
 	blocksChanged bool
+	// dmSettingsChanged is owed one conch.dm_settings_changed.v1
+	// (notifyDMSettingsChanged, issue #3782): a flag, as resnapshot is.
+	dmSettingsChanged bool
 }
 
 // newInstanceID is 128 random bits as lowercase hex.
@@ -413,6 +425,47 @@ func (h *personHub) notifyBlocksChanged(ownerID int64) {
 		default:
 		}
 	}
+}
+
+// notifyDMSettingsChanged owes every person socket of principalID one
+// conch.dm_settings_changed.v1 (issue #3782): their own direct-message switch
+// was turned. No other principal's socket is flagged or woken, so nobody they
+// write with learns of it. It never blocks and never reads the store.
+func (h *personHub) notifyDMSettingsChanged(principalID int64) {
+	if principalID <= 0 {
+		return // not a principal: nobody, and never everybody
+	}
+	h.oweDMSettings(func(sub *personSub) bool { return sub.principalID == principalID })
+}
+
+// notifyAllDMSettingsChanged is notifyDMSettingsChanged for the server-wide
+// switch: it applies to everybody, so every person socket is owed the signal.
+func (h *personHub) notifyAllDMSettingsChanged() {
+	h.oweDMSettings(func(*personSub) bool { return true })
+}
+
+func (h *personHub) oweDMSettings(concerns func(*personSub) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.subs {
+		if sub.gone || !concerns(sub) {
+			continue
+		}
+		sub.dmSettingsChanged = true
+		select {
+		case sub.wake <- struct{}{}:
+		default: // already signalled
+		}
+	}
+}
+
+// takeDMSettings reports and clears an owed conch.dm_settings_changed.v1.
+func (sub *personSub) takeDMSettings() bool {
+	sub.hub.mu.Lock()
+	defer sub.hub.mu.Unlock()
+	owed := sub.dmSettingsChanged && !sub.gone
+	sub.dmSettingsChanged = false
+	return owed
 }
 
 // takeBlocks reports and clears an owed conch.blocks_changed.v1.
@@ -714,6 +767,7 @@ func (p *personStream) stillAllowed(ctx context.Context) bool {
 func (p *personStream) flush(ctx context.Context) bool {
 	resync := p.sub.takeResnapshot()
 	blocks := p.sub.takeBlocks()
+	dmSettings := p.sub.takeDMSettings()
 	frames, live := p.sub.take()
 	if !live {
 		p.s.closePersonDropped(ctx, p.conn, p.principalID, p.credID)
@@ -771,7 +825,10 @@ func (p *personStream) flush(ctx context.Context) bool {
 	}
 	// After the queued frames: what a block ends (a ringing call) was
 	// published before the signal was owed, and is sent first.
-	return !blocks || p.sendDoc(ctx, schema.BlocksChangedV1{Schema: schema.BlocksChangedSchemaV1})
+	if blocks && !p.sendDoc(ctx, schema.BlocksChangedV1{Schema: schema.BlocksChangedSchemaV1}) {
+		return false
+	}
+	return !dmSettings || p.sendDoc(ctx, schema.DMSettingsChangedV1{Schema: schema.DMSettingsChangedSchemaV1})
 }
 
 func (p *personStream) sendDoc(ctx context.Context, doc personDoc) bool {

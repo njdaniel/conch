@@ -159,9 +159,9 @@ test('C5 access lost while pending in a DM: the view clears and nothing is shown
   await expect(page.getByText(translated(body))).toHaveCount(0);
 });
 
-// An open page is not told of the switch: it learns of it with its next
-// snapshot. What it asked for before must not come all the same.
-test('C5 direct messages switched off while pending: the original stays, nothing is shown later, and the menu goes', async ({ meet, secrets }) => {
+// The open page is told of the switch (#3782), both ways, with no reload. What
+// it asked for before must not come all the same.
+test('C5 direct messages switched off while pending: the page says so, the original stays, nothing is shown later, and the menu goes', async ({ meet, secrets }) => {
   const who = await reader(secrets, { target: 'en', auto: false });
   const body = spanish(6);
   await who.say(body);
@@ -171,21 +171,20 @@ test('C5 direct messages switched off while pending: the original stays, nothing
   await choose(page, body, 'Translate');
   await expect(row(page, body).getByText('Translating…')).toBeVisible();
   const allow = (on: boolean) => server.ok(server.operator, 'PUT', `/v1/principals/${String(who.id)}/dm-permission`, null, { dm_allowed: on });
+  const notice = transcript(page).getByText('Direct messages are off.');
+  const message = transcript(page).getByRole('textbox', { name: 'Message to ada' });
+  await message.fill('half a thou');
   await allow(false);
+  await expect(notice).toBeVisible();
+  await expect(message).toHaveCount(0);
+  await expect(row(page, body).getByRole('button')).toHaveCount(0);
   await page.waitForTimeout(6_000);
   await expect(row(page, body).getByText(body, { exact: true })).toBeVisible();
   await expect(page.getByText(translated(body))).toHaveCount(0);
-  const reopen = async () => {
-    await page.reload();
-    await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: /^ada\b/ }).click();
-    await expect(row(page, body).getByText(body, { exact: true })).toBeVisible({ timeout: 15_000 });
-  };
-  await reopen();
-  await expect(transcript(page).getByText('Direct messages are off.')).toBeVisible();
-  await expect(row(page, body).getByRole('button')).toHaveCount(0);
   provider.delayMs = 0;
   await allow(true);
-  await reopen();
+  await expect(notice).toHaveCount(0);
+  await expect(message).toHaveValue('half a thou');
   await choose(page, body, 'Translate');
   await expect(row(page, translated(body))).toBeVisible({ timeout: 15_000 });
 });
