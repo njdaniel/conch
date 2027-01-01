@@ -152,14 +152,11 @@ func (k *Kit) Prepare(ctx context.Context) (lkBin, skip string, err error) {
 	}
 	ictx, icancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer icancel()
-	if out, err := Docker(ictx, "pull", "--quiet", Image); err != nil {
+	if skip, err := k.pullImage(ictx, dockerPullBackoff); skip != "" || err != nil {
 		if ctx.Err() != nil {
 			return "", "", errInterrupted
 		}
-		if LooksOffline(out) {
-			return "", "cannot pull the LiveKit image (no network?): " + OneLine(out, err), nil
-		}
-		return "", "", fmt.Errorf("cannot pull the pinned LiveKit image %s: %s", Image, OneLine(out, err))
+		return "", skip, err
 	}
 	dir, err := k.host.Mkdir("lkbin-")
 	if err != nil {
@@ -207,6 +204,68 @@ func probeDocker(ctx context.Context, try, total, gap time.Duration) (string, er
 		case <-time.After(gap):
 		}
 	}
+}
+
+// dockerPullBackoff is the pause before each retry. Tests use shorter pauses.
+var dockerPullBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+// pullImage uses the local image if Docker knows it by digest. Otherwise it
+// tries the pull once plus once after each pause, within ctx.
+func (k *Kit) pullImage(ctx context.Context, backoff []time.Duration) (string, error) {
+	if _, err := Docker(ctx, "image", "inspect", Image); err == nil {
+		return "", nil
+	}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		out, err := Docker(ctx, "pull", "--quiet", Image)
+		if err == nil {
+			return "", nil
+		}
+		if out == "" {
+			out = err.Error()
+		}
+		line := strings.Join(strings.Fields(k.host.Redact(out)), " ")
+		if len(line) > 160 {
+			line = "..." + line[len(line)-160:]
+		}
+		k.host.Say("     LiveKit pull attempt %d of %d failed: %s", attempt+1, len(backoff)+1, line)
+		failure := fmt.Errorf("cannot pull the pinned LiveKit image %s: %s", Image, line)
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%w: %w", failure, ctx.Err())
+		}
+		lower := strings.ToLower(out)
+		for _, reason := range []string{"not found", "manifest unknown", "name unknown", "does not exist", "no matching manifest",
+			"digest mismatch", "does not match", "did not match", "unexpected digest", "failed size validation",
+			"filesystem layer verification failed", "pull access denied", "unauthorized", "authentication required",
+			"context canceled", "context cancelled"} {
+			if strings.Contains(lower, reason) {
+				return "", failure
+			}
+		}
+		if certainlyOffline(lower) || (attempt == len(backoff) && LooksOffline(out)) {
+			return "cannot pull the LiveKit image (no network?): " + line, nil
+		}
+		if attempt == len(backoff) {
+			return "", failure
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("%w (stopped retrying: %w)", failure, ctx.Err())
+		case <-time.After(backoff[attempt]):
+		}
+	}
+}
+
+func certainlyOffline(lower string) bool {
+	for _, w := range []string{"no such host", "network is unreachable", "no route to host", "could not resolve host",
+		"temporary failure in name resolution", "cannot connect to the docker daemon"} {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // LooksOffline reports whether a failed pull is about reaching the registry,
