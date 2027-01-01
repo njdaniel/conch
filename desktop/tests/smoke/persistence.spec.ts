@@ -41,7 +41,7 @@ import { fromServer } from '../../../web/src/schema/validate.ts';
 import { startConchd, type Disposable } from './conchd.ts';
 import { listFiles, readEveryFile } from './files.ts';
 import { sealed as isSealed, secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { fillSecret, launch, livePage, openOperatorSection, privateDir, removeDir, windows, type Launched } from './launch.ts';
+import { fillSecret, launch, livePage, openOperatorSection, privateDir, removeDir, stopThenClose, windows, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
 const keptIn = windows ? 'Your sign-in will be kept on this computer, sealed by Windows for your account.' : 'Your sign-in will be kept in the system keyring.';
@@ -106,11 +106,7 @@ async function start(userData: string, bus: SecretBus): Promise<Run> {
 }
 
 async function quit(run: Run): Promise<void> {
-  try {
-    await run.browser.close();
-  } finally {
-    await run.app.stop();
-  }
+  await stopThenClose(run.app, run.browser);
 }
 
 // The quit before a relaunch, with nothing readable left by it. It looks before

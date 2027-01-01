@@ -104,6 +104,7 @@ type decl struct {
 	value   string // the validator's name
 	family  string
 	schema  string
+	request bool // what a client sends: schema.TSType.Request
 	payload string
 	union   *schema.TSUnion
 	state   int // unwritten, writing or written
@@ -169,7 +170,7 @@ func generate(types []schema.TSType, unions []schema.TSUnion, vocab map[string][
 		if err != nil {
 			return nil, err
 		}
-		d.family, d.schema, d.payload = t.Family, t.Schema, payloads[d.typ]
+		d.family, d.schema, d.request, d.payload = t.Family, t.Schema, t.Request, payloads[d.typ]
 		if d.family != "" {
 			if families[d.family] {
 				return nil, fmt.Errorf("fixture family %q is listed twice", d.family)
@@ -372,6 +373,11 @@ func (g *generator) writeStruct(d *decl) error {
 	if err != nil {
 		return err
 	}
+	if d.request {
+		if err := g.knownOnly(d, fields); err != nil {
+			return err
+		}
+	}
 	b := &g.body
 	fmt.Fprintf(b, "\n// schema.%s\n", d.typ.Name())
 	if d.payload != "" {
@@ -414,6 +420,8 @@ func (g *generator) writeStruct(d *decl) error {
 		g.writeRules(d, fields, "", translationResetRules)
 	case reflect.TypeFor[schema.TranslationSpoilerPartV1]():
 		g.writeRules(d, fields, "", translationSpoilerPartRules)
+	case reflect.TypeFor[schema.ProfileBadgeRequestV1]():
+		g.writeRules(d, fields, profileBadgeRequestPrelude, profileBadgeRequestRules)
 	default:
 		fmt.Fprintf(b, "export const %s = ", d.value)
 		g.writeObject(d.name, fields, "")
@@ -522,6 +530,22 @@ const translationSpoilerPartRules = `  if (v.kind === 'spoiler') {
   }
   if (v.text === '') {
     problems.push(path + '.text: want text');
+  }
+`
+
+// profileBadgeRequestPrelude is what ProfileBadgeRequestV1's rule needs: the
+// name's pattern, and the letters and accents that nobody can see.
+const profileBadgeRequestPrelude = `const profileBadgeName = new RegExp(PROFILE_BADGE_NAME_PATTERN, 'u');
+const invisibleCharacter = /\p{Default_Ignorable_Code_Point}/u;
+
+`
+
+// profileBadgeRequestRules is ValidateProfileBadgeName. A character is a code
+// point, as in Go, so the name is counted by its spread.
+const profileBadgeRequestRules = `  if (v.name === '' || [...v.name].length > MAX_PROFILE_BADGE_NAME_LENGTH) {
+    problems.push(path + '.name: want 1 to ' + String(MAX_PROFILE_BADGE_NAME_LENGTH) + ' characters');
+  } else if (!profileBadgeName.test(v.name) || invisibleCharacter.test(v.name)) {
+    problems.push(path + ".name: want only letters, digits, - ' & . ! + and spaces between them");
   }
 `
 
@@ -883,6 +907,39 @@ func (g *generator) vocabulary(t reflect.Type, where string) (expr, error) {
 		fmt.Fprintf(b, "export const %s = %s<%s>({\n  %s,\n});\n", value, check, known, strings.Join(entries, ",\n  "))
 	}
 	return expr{ts: name, check: value}, nil
+}
+
+// knownOnly makes each field of a request (schema.TSType.Request) whose type is
+// a tolerant vocabulary take the known values alone, writing the strict
+// validator known<Name> of each such vocabulary once.
+func (g *generator) knownOnly(d *decl, fields []field) error {
+	for i, f := range fields {
+		inner := f.goType
+		for inner.Kind() == reflect.Slice {
+			inner = inner.Elem()
+		}
+		name := inner.Name()
+		if inner.Kind() != reflect.String || !g.vocabs[name] || g.modes[name] != schema.TSTolerant {
+			continue
+		}
+		if inner != f.goType {
+			return fmt.Errorf("%s.%s: a request's list of a tolerant vocabulary is not supported", d.typ.Name(), f.key)
+		}
+		known, value := "Known"+name, "known"+name
+		if g.names[value] == "" {
+			if err := g.claim(value, name); err != nil {
+				return err
+			}
+			g.used["vocab"] = true
+			var entries strings.Builder
+			for _, m := range g.vocab[name] {
+				fmt.Fprintf(&entries, "  %s: true,\n", key(m))
+			}
+			fmt.Fprintf(&g.body, "\n// The known values of schema.%s alone, which is all a request may carry.\nexport const %s = vocab<%s>({\n%s});\n", name, value, known, entries.String())
+		}
+		fields[i].expr = expr{ts: known, check: value}
+	}
+	return nil
 }
 
 // reserved is every word TypeScript refuses as the name of a constant or a

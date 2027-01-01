@@ -21,7 +21,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { startConchd, type Disposable } from './conchd.ts';
 import { readEveryFile } from './files.ts';
-import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, windows, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, stopThenClose, windows, type Launched } from './launch.ts';
 import { delayProxy, type DelayProxy } from './proxy.ts';
 
 const SESSION_ONLY = ['--password-store=basic'] as const;
@@ -76,8 +76,7 @@ test.describe('saved server profiles', () => {
   });
 
   test.afterAll(async () => {
-    await browser.close();
-    await app.stop();
+    await stopThenClose(app, browser);
     await proxyA.stop();
     await proxyB.stop();
     await a.stop();
@@ -292,8 +291,7 @@ test.describe('saved server profiles', () => {
 
   test('a restart on session-only storage asks to sign in again, says why, and leaves no token bytes under the data root', async () => {
     test.skip(windows, 'a Linux keyring: Windows always has its protected storage, so there is no session-only one');
-    await browser.close();
-    await app.stop();
+    await stopThenClose(app, browser);
     const files = readEveryFile(userData, (file, bytes) => {
       expect(bytes.includes(a.member.token), file).toBe(false);
       expect(bytes.includes(b.other.password), file).toBe(false);
