@@ -54,6 +54,41 @@ async function atEnd(page: Page, log: Locator): Promise<void> {
   expect(await gap(log)).toBeLessThanOrEqual(1);
 }
 
+test('P3888 Enter on Jump to latest keeps Tab in the direct message', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { page } = await meet({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+  const { log, receive } = await open(page, world, secrets);
+  const newest = log.locator('li[data-message]').last();
+  const jump = page.getByRole('button', { name: /^Jump to latest/ });
+  await log.evaluate((el) => { el.scrollTop -= 450; });
+  await expect(jump).toBeVisible();
+  await jump.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(jump).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(jump).toHaveCount(0);
+  expect.soft(await newest.evaluate((row) => row === document.activeElement ? 'newest row' : document.activeElement?.tagName), 'focus after Enter').toBe('newest row');
+  expect.soft(await newest.evaluate((row) => row.matches(':focus-visible')), 'keyboard focus ring').toBe(true);
+  await page.keyboard.press('Tab');
+  expect.soft(await log.evaluate((el) => el.contains(document.activeElement)
+    || document.activeElement === document.querySelector('.dm-composer textarea') ? 'conversation' : document.activeElement?.className), 'focus after Tab').toBe('conversation');
+  await atEnd(page, log);
+  await receive('After jumping');
+  await expect(log.getByText('After jumping', { exact: true })).toBeInViewport({ ratio: 1 });
+  await atEnd(page, log);
+
+  for (const press of ['click', 'tap'] as const) {
+    if (press === 'tap') await page.setViewportSize({ width: 390, height: 844 });
+    await log.evaluate((el) => { el.scrollTop -= 450; });
+    await expect(jump).toBeVisible();
+    await jump[press]();
+    await expect(jump).toHaveCount(0);
+    await expect(newest).toBeFocused();
+    expect(await newest.evaluate((row) => row.matches(':focus-visible')), `focus ring after ${press}`).toBe(false);
+    await atEnd(page, log);
+  }
+});
+
 // The newest message grows as the page is told of the next turn of the wheel,
 // as by a translation or an edit that comes just then. With still, something
 // keeps that turn from moving the log.

@@ -4,8 +4,8 @@
 // which a log at its end doesn't push out of view (issue #3848).
 //
 // Input: the log and its messages' rows. Output: the cue and how many messages
-// it counts. It owns that count and the note of the last click; where the log
-// is scrolled to, and whether it follows its end, is the log's own.
+// it counts. It owns that count, the focus handoff and the note of the last
+// click. The log owns its scroll position and whether it follows its end.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 // How many messages start below the view, or 1 if the newest has started and
@@ -99,9 +99,29 @@ export function useNewer(log: RefObject<HTMLElement | null>, feed: RefObject<HTM
   return [newer, update, setNewer] as const;
 }
 
-export function JumpToLatest({ newer, onJump }: { readonly newer: number; readonly onJump: () => void }) {
+export function JumpToLatest({ newer, onJump, log, rowSelector }: {
+  readonly newer: number;
+  readonly onJump: () => void;
+  readonly log: RefObject<HTMLElement | null>;
+  readonly rowSelector: string;
+}) {
+  const cue = useCallback((button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    return () => {
+      const doc = button.ownerDocument;
+      const el = log.current;
+      if (doc.activeElement !== button || el === null) return;
+      // Check focus before React removes the button, then use the rows from
+      // the finished update. An editor or dialog can take focus meanwhile.
+      queueMicrotask(() => {
+        if (button.isConnected || !el.isConnected || doc.activeElement !== doc.body) return;
+        const rows = el.querySelectorAll<HTMLElement>(rowSelector);
+        (rows[rows.length - 1] ?? el).focus({ preventScroll: true });
+      });
+    };
+  }, [log, rowSelector]);
   return (
-    <button type="button" className="jump primary" onClick={onJump}>
+    <button ref={cue} type="button" className="jump primary" onClick={onJump}>
       Jump to latest ({newer} newer {newer === 1 ? 'message' : 'messages'})
     </button>
   );

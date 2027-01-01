@@ -34,7 +34,8 @@ interface Place {
 const opening: Place = { end: 0, row: null, offset: 0, top: 0 };
 
 // The messages of the conversation: a send under way is not one yet.
-const rowsOf = (log: HTMLElement) => log.querySelectorAll<HTMLElement>('ol > [data-message]');
+export const transcriptRows = ':scope > ol > li[data-message]';
+const rowsOf = (log: HTMLElement) => log.querySelectorAll<HTMLElement>(transcriptRows);
 const newestEnd = (log: HTMLElement) => Array.from(rowsOf(log)).at(-1)?.getBoundingClientRect().bottom ?? null;
 // Whether the newest message ends in the view: also short of the log's end with
 // one's own failed send under it, and not at the end if that one is tall. One

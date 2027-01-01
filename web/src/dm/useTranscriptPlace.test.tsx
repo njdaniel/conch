@@ -2,9 +2,10 @@
 // taller, also right after the wheel (issue #3867). jsdom has no layout and no
 // ResizeObserver: the test says how tall things are and when that is noticed.
 import { useRef } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useTranscriptPlace } from './useTranscriptPlace';
+import { JumpToLatest } from '../toLatest';
+import { transcriptRows, useTranscriptPlace } from './useTranscriptPlace';
 
 let observed: (() => void) | null = null;
 class FakeObserver {
@@ -25,12 +26,13 @@ function Transcript({ shown = true, ends = [1000], asks }: { readonly shown?: bo
   if (!shown) return null;
   return (
     <div ref={feed}>
-      <div ref={log} role="log">
+      <div ref={log} role="log" tabIndex={0}>
         <ol onClickCapture={(event) => { place.clicked((event.target as Element).closest('li')); }}>
-          {ends.map((end, n) => <li key={end} className="dm-message" data-message={String(n)}>{asks !== undefined && n === ends.length - 1 ? <div className={asks} /> : 'text'}</li>)}
+          {ends.map((end, n) => <li key={end} tabIndex={-1} className="dm-message" data-message={String(n)}>{asks !== undefined && n === ends.length - 1 ? <div className={asks} /> : 'text'}</li>)}
         </ol>
       </div>
-      {place.newer === 0 ? null : <button type="button" onClick={place.jump}>{`${String(place.newer)} newer`}</button>}
+      {place.newer === 0 ? null : <JumpToLatest newer={place.newer} onJump={place.jump} log={log} rowSelector={transcriptRows} />}
+      <textarea aria-label="Write a direct message" />
     </div>
   );
 }
@@ -232,20 +234,68 @@ it('goes to the end when it is drawn again after it was hidden', () => {
 });
 
 describe('the cue for a reader further up', () => {
-  const cue = () => screen.queryByRole('button')?.textContent;
+  const latest = /^Jump to latest/;
+  const cue = () => screen.queryByRole('button', { name: latest })?.textContent;
+  const lastRow = (log: HTMLElement) => {
+    const row = within(log).getAllByRole('listitem').at(-1);
+    if (row === undefined) throw new Error('no message row');
+    return row;
+  };
+
+  it.each(['jump', 'scroll', 'write'] as const)('hands off the direct message cue focus after %s', async (way) => {
+    const { log, end, messages, resized, scrolled, geo } = open();
+    messages([400, 800, 1000]);
+    resized();
+    scrolled(100);
+    const newest = lastRow(log);
+    const focus = vi.spyOn(newest, 'focus');
+    const jump = screen.getByRole('button', { name: latest });
+    const composer = screen.getByRole('textbox', { name: 'Write a direct message' });
+    jump.focus();
+    if (way === 'write') composer.focus();
+    expect(document.activeElement).toBe(way === 'write' ? composer : jump);
+
+    await act(async () => {
+      if (way === 'jump') fireEvent.click(jump);
+      else scrolled(end());
+      await Promise.resolve();
+    });
+
+    expect(cue()).toBeUndefined();
+    expect(document.activeElement).toBe(way === 'write' ? composer : newest);
+    expect(geo.top).toBe(end());
+    if (way === 'write') expect(focus).not.toHaveBeenCalled();
+    else expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+  });
+
+  it('focuses the log if the message row is gone with the cue', async () => {
+    const { log, end, scrolled } = open();
+    scrolled(100);
+    const jump = screen.getByRole('button', { name: latest });
+    jump.focus();
+
+    await act(async () => {
+      lastRow(log).removeAttribute('data-message');
+      scrolled(end());
+      await Promise.resolve();
+    });
+
+    expect(cue()).toBeUndefined();
+    expect(document.activeElement).toBe(log);
+  });
 
   it('counts what came in, leaves them in place, and goes to the newest', () => {
     const { geo, end, messages, resized, scrolled } = open();
     messages([400, 800, 1000]);
     resized();
     scrolled(100);
-    expect(cue()).toBe('2 newer');
+    expect(cue()).toBe('Jump to latest (2 newer messages)');
     reached.mockClear();
     messages([400, 800, 1000, 1100]);
     act(() => { toEnd(false); });
     resized();
     expect(geo.top).toBe(100);
-    expect(cue()).toBe('3 newer');
+    expect(cue()).toBe('Jump to latest (3 newer messages)');
     expect(reached).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button'));
     expect(geo.top).toBe(end());
@@ -262,7 +312,7 @@ describe('the cue for a reader further up', () => {
     messages([400, 800, 1000]);
     resized();
     scrolled(600);
-    expect(cue()).toBe('1 newer');
+    expect(cue()).toBe('Jump to latest (1 newer message)');
     geo.client = 260;
     scrolled(480);
     resized();
@@ -276,7 +326,7 @@ describe('the cue for a reader further up', () => {
     resized();
     scrolled(100);
     resized();
-    expect(cue()).toBe('2 newer');
+    expect(cue()).toBe('Jump to latest (2 newer messages)');
     scrolled(700);
     expect(cue()).toBeUndefined();
     // The browser's own move, and the row, before the observer.
@@ -350,7 +400,7 @@ describe('the cue for a reader further up', () => {
     act(() => { toEnd(false); });
     resized();
     scrolled(600);
-    expect(cue()).toBe('1 newer');
+    expect(cue()).toBe('Jump to latest (1 newer message)');
     expect(reached).not.toHaveBeenCalled();
     scrolled(end());
     expect(cue()).toBeUndefined();
@@ -372,7 +422,7 @@ describe('the cue for a reader further up', () => {
     messages([700, 1000]);
     resized();
     scrolled(600);
-    expect(cue()).toBe('1 newer');
+    expect(cue()).toBe('Jump to latest (1 newer message)');
     messages([700, 1000], 'message-editor');
     scrolled(600);
     expect(cue()).toBeUndefined();

@@ -30,7 +30,7 @@ import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
 import { canRetrySend, cannotMessage, noAccess, peerName, removedBody, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { JumpToLatest } from '../toLatest';
-import { useTranscriptPlace } from './useTranscriptPlace';
+import { transcriptRows, useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
@@ -708,7 +708,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         </ol>
       </div>
       ) : <p className="empty" role="status">Message history is unavailable on this server.</p>}
-      {historyAvailable && newer > 0 ? <JumpToLatest newer={newer} onJump={jump} /> : null}
+      {historyAvailable && newer > 0 ? <JumpToLatest newer={newer} onJump={jump} log={log} rowSelector={transcriptRows} /> : null}
       {historyAvailable && canWrite ? (
         <DmComposer
           name={peer}

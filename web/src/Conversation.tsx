@@ -2248,7 +2248,7 @@ export function Conversation({
         className="log"
         role="log"
         aria-label="Messages"
-        {...(shown.length === 0 ? { tabIndex: 0 } : {})}
+        tabIndex={shown.length === 0 ? 0 : -1}
         onWheel={(event) => {
           const el = event.currentTarget;
           wheel.turned(event, el, () => followedEnd.current);
@@ -2354,7 +2354,7 @@ export function Conversation({
       {/* Not while the unread notice is up: on a short log the two would
           meet. Dismissing the notice brings the cue back (issue #2684). */}
       {newer > 0 && unreadProblem === '' ? (
-        <JumpToLatest newer={newer} onJump={jump} />
+        <JumpToLatest newer={newer} onJump={jump} log={log} rowSelector={feedRows} />
       ) : null}
       </div>
       {archived ? null : <TypingLine channelId={channelId} people={people} viewer={viewer} />}
