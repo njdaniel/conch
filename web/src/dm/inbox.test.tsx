@@ -169,12 +169,12 @@ describe('the inbox', () => {
   ] as const)('explains why the inbox is unavailable after %s', async (failure, reason) => {
     const snapshot = vi.fn<DmApi['snapshot']>().mockResolvedValue({ ok: false, failure });
     render(provide(fake({ snapshot }).api, <DmInbox />));
+    await screen.findByText(`Direct messages are unavailable here. ${reason}`);
     const nav = screen.getByRole('navigation', { name: 'Direct messages' });
-    await within(nav).findByText(`Direct messages are unavailable here. ${reason}`);
     expect(within(nav).queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
     expect(within(nav).queryByRole('button', { name: 'Try again' })).toBeNull();
-    act(() => { window.dispatchEvent(new Event('focus')); });
-    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(() => { window.dispatchEvent(new Event('focus')); return Promise.resolve(); });
+    expect(snapshot).toHaveBeenCalledTimes(failure === 'forbidden' ? 2 : 1);
   });
 
   it('moves between rows with the arrow keys and opens one with Enter’s click', async () => {

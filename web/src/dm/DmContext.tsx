@@ -54,34 +54,34 @@ export function useDmValue(capability: boolean | undefined, scope: string, me: n
   const allowed = capability === true;
   const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope, me]);
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
-  const api = allowed && refusal === null ? session?.api ?? source ?? null : null;
-  const inbox = useDmInbox(api, scope);
+  const api = allowed && refusal !== 'own_sign_in_required' ? session?.api ?? source ?? null : null;
+  const inbox = useDmInbox(api, scope, refusal === 'forbidden');
+  const { status, enabled } = inbox.state;
+  const suspended = refusal === 'forbidden' || status === 'forbidden';
   // For the desktop app's inbox row of this server (issue #3037): whether
   // any conversation is unread, not which.
-  const anyUnread = api === null ? null : inbox.unread > 0;
+  const anyUnread = api === null || suspended ? null : inbox.unread > 0;
   useEffect(() => {
     publishUnread('dms', anyUnread);
   }, [anyUnread]);
   useEffect(() => () => {
     publishUnread('dms', null);
   }, []);
-  // Text and files share a lifetime. A temporary inbox error can recover;
-  // losing DM access ends the drafts. Each sign-in has its own owners.
-  const { status, enabled } = inbox.state;
-  // Older servers can omit the capability. Clear only on confirmed loss.
-  const lost = capability === false || refusal !== null || status === 'forbidden' || status === 'own_sign_in_required';
+  // A route refusal hides the inbox and transcript while the same sign-in
+  // checks access again. Confirmed loss still ends the drafts.
+  const lost = capability === false || refusal === 'own_sign_in_required' || status === 'own_sign_in_required';
   // With a handoff, let the page take the drafts when the 401 ends the sign-in.
   const draftApi = lost || (status === 'revoked' && handoff === undefined) ? null : api;
   // The page's sign-in lifecycle owns browser storage for its own API.
   const memory = useMemo(() => draftApi !== null && source === undefined ? { principal: me, scope } : undefined, [draftApi, source, me, scope]);
   const { drafts, sendsFor } = useDmDraftOwners(draftApi, memory, scope, me, lost, handoff);
   useLayoutEffect(() => {
-    if (!enabled) drafts.cancelUploads();
-  }, [enabled, drafts]);
+    if (!enabled || suspended) drafts.cancelUploads();
+  }, [enabled, suspended, drafts]);
   useLayoutEffect(() => {
     if (lost && me > 0 && source === undefined) pruneDmStored(me, scope, () => false);
   }, [lost, me, scope, source]);
-  const dm: DmValue | null = api === null ? null : { api, scope, me, inbox, drafts, sendsFor };
-  const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? 'capability_missing';
+  const dm: DmValue | null = api === null || suspended ? null : { api, scope, me, inbox, drafts, sendsFor };
+  const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? (suspended ? 'forbidden' : 'capability_missing');
   return { dm, dmAccess, selectDm: inbox.select };
 }

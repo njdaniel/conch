@@ -110,6 +110,7 @@ export interface Transcript {
   readonly messages: readonly DMMessageV1[];
   readonly pending: readonly Pending[];
   readonly canWrite: boolean;
+  readonly sendPaused: boolean;
   readonly send: (body: string, files: readonly DmAttachment[]) => boolean;
   readonly retry: (nonce: string) => Promise<void>;
   readonly discard: (nonce: string) => void;
@@ -183,7 +184,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (failure === 'not_found' || failure === 'unauthorized' || failure === 'forbidden' || failure === 'own_sign_in_required') {
       recovery.revoked = true;
       recovery.after = null;
-      if (failure !== 'unauthorized') {
+      if (failure !== 'unauthorized' && failure !== 'forbidden') {
         sends.update((held) => held.length === 0 ? held : []);
         draft?.forget();
       }
@@ -446,6 +447,9 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
 
   const canWrite = enabled && state.status === 'ready' && state.access === 'ok' &&
     state.conversation !== null && !blocked.has(state.conversation.peer_id);
+  // A fresh REST read suffices before the stream first opens. After a break,
+  // wait for the same catch-up that lets edits resume, over the stream or polling.
+  const sendingPaused = useCallback(() => recovery.connection > 0 && recovery.editSync !== 'ready', [recovery]);
 
   const discard = useCallback((nonce: string) => {
     sends.update((held) => held.filter((p) => p.nonce !== nonce));
@@ -474,7 +478,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   }, [api, conversation, act, discard, recovery, catchUp, sends, fail, draft]);
 
   const send = useCallback((draftText: string, files: readonly DmAttachment[]): boolean => {
-    if (!canWrite) return false;
+    if (!canWrite || recovery.revoked || sendingPaused()) return false;
     const filesOnly = draftText.trim() === '';
     if (filesOnly && files.some((file) => file.filename === undefined)) return false;
     const body = filesOnly ? files.map((file) => file.filename).join(', ') : draftText;
@@ -484,14 +488,14 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     sends.update((held) => [...held, pending]);
     void transmit(pending);
     return true;
-  }, [canWrite, sends, transmit]);
+  }, [canWrite, recovery, sendingPaused, sends, transmit]);
 
   const retry = useCallback(async (nonce: string) => {
     const send = sends.get().find((p) => p.nonce === nonce);
-    if (!canWrite || send === undefined || !canRetrySend(send)) return;
+    if (!canWrite || recovery.revoked || sendingPaused() || send === undefined || !canRetrySend(send)) return;
     sends.update((held) => held.map((p) => p.nonce === nonce ? { ...p, status: 'sending' } : p));
     await transmit(send);
-  }, [canWrite, sends, transmit]);
+  }, [canWrite, recovery, sendingPaused, sends, transmit]);
 
   const edit = useCallback(async (message: number, body: string): Promise<DmFailure | null> => {
     if (!canWrite || recovery.editSync !== 'ready') return 'unavailable';
@@ -537,6 +541,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     pending,
     messages,
     canWrite,
+    sendPaused: sendingPaused(),
     send,
     retry,
     discard,

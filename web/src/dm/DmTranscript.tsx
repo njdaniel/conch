@@ -12,6 +12,7 @@
 // messages have a menu with the translation items and Copy (issue #2838).
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
+import { useComposerFiles } from '../Composer';
 import { MessageLine } from '../Conversation';
 import { EditConflictNotice, editPausedText, editWaitsText, revealEditor, useEditConflict } from '../EditConflict';
 import { deferEditAction, EditSaveWait, useEditPosition, type EditHandoff } from '../MessageEdit';
@@ -396,7 +397,7 @@ function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: P
   );
 }
 
-function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
+function PendingRow({ pending, draft, viewer, author, avatar, canWrite, sendPaused, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly sendPaused: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
   const names = pending.files.flatMap((file) => file.filename === undefined ? [] : [file.filename]);
   const attachmentRefusal = names.length === 0 ? fileNotAttachable : `${fileNotAttachable} Check ${names.join(', ')}.`;
   const line =
@@ -414,7 +415,7 @@ function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry,
       <span role={pending.status === 'sending' ? 'status' : 'alert'} className="hint">{line}</span>
       {pending.status === 'sending' ? null : (
         <div className="msg-actions">
-          {canWrite && canRetrySend(pending) ? <button type="button" onClick={onRetry}>Retry</button> : null}
+          {canWrite && canRetrySend(pending) ? <button type="button" disabled={sendPaused} onClick={onRetry}>Retry</button> : null}
           {canWrite && pending.failure === 'file_not_attachable' ? <ReviseRefusedSend pending={pending} draft={draft} onRestored={onRestored} /> : null}
           <button type="button" onClick={onDiscard}>Discard</button>
         </div>
@@ -519,6 +520,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   }, [draftOwner, initialDraft]);
   const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead, filesAndText);
   const { state, canWrite } = t;
+  const files = useComposerFiles(canWrite && !t.sendPaused ? filesAndText.add : null);
+  const fileError = files.error === null ? null : <p role="alert" className="notice">{files.error}</p>;
   const [searching, setSearching] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const composerBox = useRef<HTMLTextAreaElement>(null);
@@ -614,20 +617,22 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   }
   if (state.status === 'loading') {
     return (
-      <section aria-label="Conversation" className="dm-transcript" aria-busy="true">
+      <section aria-label="Conversation" className="dm-transcript" aria-busy="true" {...files.drop}>
         {renderHeader?.()}
         <p className="empty">Loading conversation…</p>
+        {fileError}
       </section>
     );
   }
   if (state.status === 'failed' || conversation === null) {
     return (
-      <section aria-label="Conversation" className="dm-transcript">
+      <section aria-label="Conversation" className="dm-transcript" {...files.drop}>
         {renderHeader?.()}
         <div className="problem">
           <p className="empty" role="alert">Cannot load this conversation</p>
           <button type="button" onClick={t.reload}>Try again</button>
         </div>
+        {fileError}
       </section>
     );
   }
@@ -641,7 +646,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     </button>
   ) : null;
   return (
-    <section ref={feed} aria-label={`Conversation with ${peer}`} className="dm-transcript" tabIndex={-1}>
+    <section ref={feed} aria-label={`Conversation with ${peer}`} className="dm-transcript" tabIndex={-1}
+      {...(canWrite && isDmOperationServed('uploadDmFile') ? files.drop : {})}>
       {renderHeader === undefined ? <header className="dm-header"><DmPeerHeading conversation={conversation} />{search}</header> : renderHeader(conversation, search)}
       {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}
       {state.access === 'unavailable' || blocked.has(conversation.peer_id) ? <p role="status" className="banner">{cannotMessage}</p> : null}
@@ -700,7 +706,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
             />
           ))}
           {t.pending.map((p) => (
-            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} onRestored={() => {
+            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} sendPaused={t.sendPaused} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} onRestored={() => {
               t.discard(p.nonce);
               composerBox.current?.focus();
             }} />
@@ -714,6 +720,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
           name={peer}
           draft={filesAndText}
           inputRef={composerBox}
+          paused={t.sendPaused}
+          onFiles={(incoming) => { void files.add(incoming); }}
           onDraft={draftOwner === undefined ? (next) => { onDraft(conversationId, next); } : undefined}
           onSend={(draftText, files) => {
             sent.current = t.send(draftText, files);
@@ -721,6 +729,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
           }}
         />
       ) : null}
+      {canWrite ? fileError : null}
     </section>
   );
 }

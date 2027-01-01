@@ -103,11 +103,13 @@ export function reduceInbox(state: InboxState, action: Action): InboxState {
       return {
         ...state,
         status: 'ready',
+        selected: state.status === 'forbidden' && !action.conversations.some((c) => c.id === state.selected) ? null : state.selected,
         conversations: action.conversations.map((c) => mergeRow(state.conversations.find((h) => h.id === c.id), c)).sort(byRecent),
       };
     case 'enabled':
       return { ...state, enabled: action.enabled, snapshotVersion: state.snapshotVersion + 1 };
     case 'status':
+      if (action.status === 'forbidden') return { ...start(state.scope), status: action.status, selected: state.selected };
       return { ...(action.status === 'failed' ? state : start(state.scope)), status: action.status };
     case 'upsert':
       return { ...state, conversations: put(state.conversations, action.conversation) };
@@ -150,7 +152,7 @@ export interface Inbox {
   readonly read: (state: DMReadStateV1) => void;
 }
 
-export function useDmInbox(api: DmApi | null, scope: string): Inbox {
+export function useDmInbox(api: DmApi | null, scope: string, forbidden = false): Inbox {
   const [raw, dispatch] = useReducer(reduceInbox, scope, start);
   const state = raw.scope === scope ? raw : start(scope);
   const held = useRef(state);
@@ -170,13 +172,18 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
     requests.timer = window.setTimeout(() => {
       requests.timer = null;
       const { status } = held.current;
-      if (status !== 'ready' && status !== 'loading' && status !== 'failed') return;
+      if (status === 'forbidden' && document.visibilityState !== 'visible') return;
+      if (status !== 'ready' && status !== 'loading' && status !== 'failed' && status !== 'forbidden') return;
       void refreshAgain();
     }, 5_000);
   }, [requests]);
   const again = useRef<() => Promise<void>>(() => Promise.resolve());
 
   const fail = useCallback((failure: DmFailure) => {
+    if (held.current.status === 'forbidden' && failure !== 'unauthorized' && failure !== 'own_sign_in_required') {
+      retrySoon(() => again.current());
+      return;
+    }
     if (failure === 'unauthorized' || failure === 'own_sign_in_required' || failure === 'forbidden' || failure === 'unsupported' || failure === 'not_found') {
       requests.open++;
       requests.requested = false;
@@ -184,6 +191,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       requests.timer = null;
       const status = failure === 'unauthorized' ? 'revoked' : failure;
       act({ type: 'status', status });
+      if (status === 'forbidden') retrySoon(() => again.current());
     } else {
       if (held.current.status !== 'ready') act({ type: 'status', status: 'failed' });
       retrySoon(() => again.current());
@@ -253,6 +261,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         const version = ++requests.revision;
         const isCurrent = () => version === requests.revision;
         const result = await api.snapshot();
+        if (requests.running !== run) return;
         // A local change or a frame moved on while this was out: read again.
         if (!isCurrent()) {
           requests.requested = true;
@@ -274,11 +283,15 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
     requests.active = true;
     void refresh();
     const sync = () => {
-      if (held.current.status === 'ready' || held.current.status === 'loading' || held.current.status === 'failed') void refresh();
+      if (held.current.status === 'ready' || held.current.status === 'loading' || held.current.status === 'failed' || held.current.status === 'forbidden') void refresh();
     };
     const stop = api.live((frame: DmFrame) => {
       switch (frame.type) {
         case 'snapshot': {
+          if (held.current.status === 'forbidden') {
+            sync();
+            return;
+          }
           const version = ++requests.revision;
           void applyRows(frame.snapshot, () => version === requests.revision);
           return;
@@ -334,6 +347,10 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       window.removeEventListener('focus', onFocus);
     };
   }, [api, scope, refresh, applyRows, requests]);
+
+  useEffect(() => {
+    if (forbidden) fail('forbidden');
+  }, [forbidden, fail]);
 
   const select = useCallback((id: number | null) => {
     requests.open++;

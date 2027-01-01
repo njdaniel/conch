@@ -76,6 +76,21 @@ afterEach(() => {
 });
 
 describe('composer image drafts', () => {
+  it.each(['drop', 'picker'])('says when an early file from the %s cannot be attached', (source) => {
+    const { container } = render(<Harness onSend={vi.fn()} enabled={false} />);
+    const files = [image('early.png')];
+    if (source === 'drop') {
+      const form = container.querySelector('form') as HTMLFormElement;
+      const dataTransfer = { files, types: ['Files'] };
+      expect(fireEvent.dragOver(form, { dataTransfer })).toBe(false);
+      expect(fireEvent.drop(form, { dataTransfer })).toBe(false);
+    } else {
+      fireEvent.change(screen.getByLabelText('Choose files'), { target: { files } });
+    }
+    expect(screen.getByRole('alert').textContent).toBe('Wait for the server to connect, then add the file again.');
+    expect(screen.queryByText('early.png')).toBeNull();
+  });
+
   it('feeds paste, drop and picker through one preview flow without sending', async () => {
     const onSend = vi.fn();
     const { container } = render(<Harness onSend={onSend} />);
