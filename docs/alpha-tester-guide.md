@@ -158,7 +158,8 @@ Good to know:
 - On a phone, voice keeps working only while the Conch page is open on the screen.
   Locking the phone or switching apps cuts it.
 - You can be in voice on one device at a time. Joining from a second device takes
-  over, and the first one says another device took over.
+  over, and the first one says "You joined voice on another device." It stays out
+  until you press **Join voice** there again.
 - **Voice is unavailable right now; chat still works** means the voice service is
   down for a moment. Conch keeps trying by itself.
 

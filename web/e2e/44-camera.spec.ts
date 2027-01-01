@@ -70,6 +70,37 @@ async function framesIn(page: Page): Promise<number> {
   });
 }
 
+// brightnessOf is how bright the picture a page plays under that name is, 0 to
+// 255; -1 for none.
+const brightnessOf = (page: Page, name: string) => callView(page).getByLabel(name).evaluate((v) => {
+  const video = v as HTMLVideoElement;
+  if (video.videoWidth === 0) return -1;
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 9;
+  const ctx = canvas.getContext('2d');
+  if (ctx === null) return -1;
+  ctx.drawImage(video, 0, 0, 16, 9);
+  const { data } = ctx.getImageData(0, 0, 16, 9);
+  return data.reduce((sum, n, i) => (i % 4 === 3 ? sum : sum + n), 0) / (data.length / 4 * 3);
+}, undefined, { timeout: 500 }).catch(() => -1);
+
+// soundsIn is the energy of each sound this page is sent, by stream. One that
+// ends is no longer listed.
+const soundsIn = (page: Page) => page.evaluate(async () => {
+  const energy: Record<string, number> = {};
+  for (const pc of (window as unknown as { __pcs: RTCPeerConnection[] }).__pcs) {
+    if (pc.signalingState === 'closed') continue;
+    (await pc.getStats()).forEach((r: { id: string; type: string; kind?: string; totalAudioEnergy?: number }) => {
+      if (r.type === 'inbound-rtp' && r.kind === 'audio') energy[r.id] = r.totalAudioEnergy ?? 0;
+    });
+  }
+  return energy;
+});
+
+// louder is the most that any one stream has grown by since.
+const louder = (now: Record<string, number>, since: Record<string, number>) => Math.max(0, ...Object.entries(now).map(([id, energy]) => energy - (since[id] ?? 0)));
+
 test.describe('the camera with LiveKit', () => {
   let vw: VoiceWorld;
   let stopWorld: (() => void) | undefined;
@@ -120,7 +151,11 @@ test.describe('the camera with LiveKit', () => {
     const cameraCalls: string[] = [];
     page.on('request', (req) => {
       const url = new URL(req.url());
-      if (url.pathname.endsWith('/voice/camera')) cameraCalls.push(`${req.method()} ${url.search}`);
+      if (!url.pathname.endsWith('/voice/camera')) return;
+      // But for the join each claim comes from (#3879), which is random.
+      if (req.method() === 'POST') expect(url.searchParams.get('join')).toMatch(/^[0-9a-f]{32}$/);
+      url.searchParams.delete('join');
+      cameraCalls.push(`${req.method()} ${url.search}`);
     });
     const member = typeof who === 'string' ? vw[who] : who;
     await signIn(page, vw, member.token, member.name);
@@ -240,20 +275,7 @@ test.describe('the camera with LiveKit', () => {
       await join(b);
       await cameraOn(a);
       await voiceRegion(b.page).getByRole('button', { name: 'Show video (1)' }).click();
-      const tile = callView(b.page).getByLabel("alice's camera");
-      // How bright the picture bob sees is, 0 to 255; -1 for none.
-      const brightness = () => tile.evaluate((v) => {
-        const video = v as HTMLVideoElement;
-        if (video.videoWidth === 0) return -1;
-        const canvas = document.createElement('canvas');
-        canvas.width = 16;
-        canvas.height = 9;
-        const ctx = canvas.getContext('2d');
-        if (ctx === null) return -1;
-        ctx.drawImage(video, 0, 0, 16, 9);
-        const { data } = ctx.getImageData(0, 0, 16, 9);
-        return data.reduce((sum, n, i) => (i % 4 === 3 ? sum : sum + n), 0) / (data.length / 4 * 3);
-      }).catch(() => -1);
+      const brightness = () => brightnessOf(b.page, "alice's camera");
       await expect.poll(brightness, { timeout: 30_000 }).toBeGreaterThan(40);
       const voice = voiceRegion(a.page);
 
@@ -383,7 +405,7 @@ test.describe('the camera with LiveKit', () => {
       await expect(voiceRegion(b.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       // A is displaced: it does not reconnect, its track is ended, and it
       // does not say it sends.
-      await expect(voiceRegion(a.page)).toContainText('Another device took over your place in this voice room', { timeout: 15_000 });
+      await expect(voiceRegion(a.page)).toContainText('You joined voice on another device.', { timeout: 15_000 });
       await expect.poll(() => camStates(a.page)).toEqual(['ended']);
       await expect(voiceRegion(a.page)).not.toContainText('Sending video');
       await expect(voiceRegion(a.page)).not.toContainText('Camera in use');
@@ -413,4 +435,83 @@ test.describe('the camera with LiveKit', () => {
       await b.close();
     }
   });
+
+  // Issue #3879. LiveKit keeps the connection that came last, and the old
+  // page's SDK connects anew by itself. Its new socket is held back until the
+  // page the person moved to is in the room, and then for some time more.
+  for (const after of [0, 40, 500, 3_000]) {
+    test(`moving to another page while the old one reconnects, its new connection ${String(after)} ms after: the page chosen last is in voice, and the old one sends neither sound nor picture`, async ({ browser }) => {
+      test.setTimeout(120_000);
+      const member = await vw.addMember(`moves-after-${String(after)}`);
+      let signal: WebSocketRoute | undefined;
+      let hold = false;
+      let held: (() => void) | undefined;
+      const a = await person(browser, member, undefined, undefined, async (page) => {
+        // The open microphone: nobody holds a key, and the fake one beeps.
+        await page.addInitScript(() => { window.localStorage.setItem('conch.web.voice.mode.v1', 'open'); });
+        await page.routeWebSocket(/\/rtc/, (ws) => {
+          const go = () => {
+            ws.connectToServer();
+            signal = ws;
+          };
+          if (hold) held = go;
+          else go();
+        });
+      });
+      const c = await person(browser, 'carol');
+      let inRoom: (() => void) | undefined;
+      const answered = new Promise<void>((resolve) => { inRoom = resolve; });
+      const b = await person(browser, member);
+      b.page.on('websocket', (ws) => {
+        if (new URL(ws.url()).pathname.startsWith('/rtc')) ws.on('framereceived', () => inRoom?.());
+      });
+      try {
+        await join(a);
+        await join(c);
+        await cameraOn(a);
+        await voiceRegion(c.page).getByRole('button', { name: 'Show video (1)' }).click();
+        const picture = () => brightnessOf(c.page, `${member.name}'s camera`);
+        await expect.poll(picture, { timeout: 30_000 }).toBeGreaterThan(40);
+        const quiet = await soundsIn(c.page);
+        await expect.poll(async () => louder(await soundsIn(c.page), quiet), { message: 'carol hears the old page', timeout: 30_000 }).toBeGreaterThan(1e-5);
+
+        hold = true;
+        signal?.send(JSON.stringify({ leave: { action: 'RECONNECT' } }));
+        await expect.poll(() => held !== undefined, { timeout: 20_000 }).toBe(true);
+        await expect(voiceRegion(a.page)).toContainText('Reconnecting');
+        await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
+        await answered;
+        if (after > 0) await b.page.waitForTimeout(after);
+        // What carol was sent before counts for nothing.
+        const before = await soundsIn(c.page);
+        hold = false;
+        held?.();
+        let brightest = -1;
+        let loudest = 0;
+        const until = Date.now() + 8_000;
+        while (Date.now() < until) {
+          brightest = Math.max(brightest, await picture());
+          loudest = Math.max(loudest, louder(await soundsIn(c.page), before));
+          await c.page.waitForTimeout(50);
+        }
+        expect.soft(brightest, 'the old page sends no picture').toBeLessThan(5);
+        expect.soft(loudest, 'the old page sends no sound').toBeLessThan(1e-6);
+
+        await expect(voiceRegion(a.page)).toContainText('You joined voice on another device.');
+        await expect(voiceRegion(a.page).getByRole('button', { name: 'Join voice' })).toBeVisible();
+        expect(await camStates(a.page)).toEqual(['ended']);
+        await expect(voiceRegion(b.page)).toContainText(/Connected · #voice-room/);
+        await expect.poll(() => vw.sources(member), { timeout: 10_000 }).toEqual(['MICROPHONE']);
+        // It stays so.
+        await b.page.waitForTimeout(3_000);
+        await expect(voiceRegion(b.page)).toContainText(/Connected · #voice-room/);
+        await expect(voiceRegion(a.page)).toContainText('You joined voice on another device.');
+        for (const p of [a, b, c]) await expectClean(p);
+      } finally {
+        await a.close();
+        await b.close();
+        await c.close();
+      }
+    });
+  }
 });

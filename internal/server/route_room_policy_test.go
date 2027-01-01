@@ -61,6 +61,7 @@ var routeRoomPolicies = map[string]roomPolicy{
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":                         {kind: roomRefused, message: "a temporary room cannot have nets"},
 	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}":                      {kind: roomRefused, message: "a temporary room cannot have nets"},
 	"POST /v1/channels/{channel}/voice/session":                                            expectRoomPath,
+	"GET /v1/channels/{channel}/voice/session":                                             expectRoomPath,
 	"POST /v1/channels/{channel}/voice/transmit":                                           expectRoomPath,
 	"PUT /v1/channels/{channel}/voice/presence-state":                                      expectRoomPath,
 	"POST /v1/channels/{channel}/voice/share":                                              expectRoomPath,

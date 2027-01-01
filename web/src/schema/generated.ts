@@ -1591,6 +1591,17 @@ export const voiceRoomGrant = object<VoiceRoomGrant>({
   audience: optional(audience),
 });
 
+// schema.VoiceSessionRequestV1
+export interface VoiceSessionRequestV1 {
+  join_id?: string;
+  rejoin?: boolean;
+}
+
+export const voiceSessionRequestV1 = object<VoiceSessionRequestV1>({
+  join_id: optional(str),
+  rejoin: optional(bool),
+});
+
 // schema.VoiceSessionResponseV1
 export interface VoiceSessionResponseV1 {
   livekit_url: string;
@@ -2002,10 +2013,12 @@ export const voiceCompanionAudioV1 = object<VoiceCompanionAudioV1>({
 // schema.VoiceShareRequestV1
 export interface VoiceShareRequestV1 {
   quality?: VoiceShareQuality;
+  started_at?: string;
 }
 
 export const voiceShareRequestV1 = object<VoiceShareRequestV1>({
   quality: optional(voiceShareQuality),
+  started_at: optional(timestamp),
 });
 
 // schema.VoiceShareV1
@@ -2039,10 +2052,12 @@ export const voiceShareV2 = object<VoiceShareV2>({
 // schema.VoiceShareRequestV2
 export interface VoiceShareRequestV2 {
   quality?: VoiceShareQualityV3;
+  started_at?: string;
 }
 
 export const voiceShareRequestV2 = object<VoiceShareRequestV2>({
   quality: optional(voiceShareQualityV3),
+  started_at: optional(timestamp),
 });
 
 // schema.VoiceShareV3

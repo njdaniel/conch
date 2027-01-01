@@ -1037,6 +1037,8 @@ func TestVoiceNotAllowed(t *testing.T) {
 		name, method, path, body string
 	}{
 		{"session", http.MethodPost, "/v1/channels/%s/voice/session", ""},
+		// Malformed on purpose, as the companion's below.
+		{"session question", http.MethodGet, "/v1/channels/%s/voice/session?join=x", ""},
 		{"transmit", http.MethodPost, "/v1/channels/%s/voice/transmit", `{"state":"started"}`},
 		{"presence state", http.MethodPut, "/v1/channels/%s/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`},
 		// A malformed body: the refusal comes before the body is read (issue #933).

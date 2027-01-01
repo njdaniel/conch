@@ -16,6 +16,10 @@ export type Next =
   | { readonly kind: 'retry' }
   | { readonly kind: 'stop'; readonly why: string };
 
+// What a page says whose person has joined on another device, or in another
+// tab, since (issue #3879). It is true whether or not that one came into voice.
+export const movedAway = 'You joined voice on another device.';
+
 export function afterDisconnect(cause: DisconnectCause): Next {
   switch (cause) {
     case 'room_deleted':
@@ -23,8 +27,9 @@ export function afterDisconnect(cause: DisconnectCause): Next {
       // Conchd decides: it issues a session or says why not.
       return { kind: 'new_session' };
     case 'duplicate_identity':
-      // Reconnecting would only displace the other device in turn.
-      return { kind: 'stop', why: 'Another device took over your place in this voice room' };
+      // Reconnecting would only displace the other device in turn. A page whose
+      // join conchd says is still the person's current one does (connection.ts).
+      return { kind: 'stop', why: movedAway };
     case 'server_shutdown':
     case 'lost':
       return { kind: 'retry' };
@@ -63,6 +68,7 @@ export function afterRefusal(r: Refusal): Next {
   if (r.failure === 'unauthorized') return { kind: 'stop', why: 'You are signed out' };
   if (r.code === 'voice_not_configured') return { kind: 'stop', why: 'Voice is not set up on this server' };
   if (r.code === 'voice_unavailable') return { kind: 'retry' };
+  if (r.code === 'voice_session_replaced') return { kind: 'stop', why: movedAway };
   switch (r.status) {
     case 400:
       return { kind: 'stop', why: 'Voice needs a server that signs people in' };
