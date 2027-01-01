@@ -392,18 +392,27 @@ test('7: at 360 px wide marked member lists keep every row control in its row an
     let checked = 0;
     for (const [what, rows] of lists) {
       expect(await rows.count(), `${what} has rows`).toBeGreaterThan(0);
-      for (const row of await rows.all()) {
-        await row.scrollIntoViewIfNeeded();
-        const more = row.getByRole('button', { name: /^Actions for / });
-        if ((await more.count()) === 0) continue;
-        const rowBox = await row.boundingBox();
-        const moreBox = await more.boundingBox();
-        if (rowBox === null || moreBox === null) throw new Error(`${what}: a row or its ⋯ control has no box`);
-        const where = `${what}: ⋯ at x ${String(moreBox.x)}, ${String(moreBox.width)} wide, in a row at x ${String(rowBox.x)}, ${String(rowBox.width)} wide`;
-        expect(moreBox.x, where).toBeGreaterThanOrEqual(0);
-        expect(moreBox.x + moreBox.width, where).toBeLessThanOrEqual(360);
-        expect(moreBox.x, where).toBeGreaterThanOrEqual(rowBox.x - 1);
-        expect(moreBox.x + moreBox.width, where).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
+      // All rows in one call to the page: the lists hold everybody the specs
+      // before this one made, and a call or more for each row took longer than
+      // the test may.
+      const measured = await rows.getByRole('button', { name: /^Actions for / }).evaluateAll((buttons) =>
+        buttons.map((more) => {
+          const row = more.closest('li.member-row, li.community-member');
+          row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          const box = (el: Element | null) => {
+            const r = el?.getBoundingClientRect();
+            return r === undefined || r.width === 0 || r.height === 0 ? null : { x: r.x, width: r.width };
+          };
+          return { more: box(more), row: box(row) };
+        }),
+      );
+      for (const { more, row } of measured) {
+        if (row === null || more === null) throw new Error(`${what}: a row or its ⋯ control has no box`);
+        const where = `${what}: ⋯ at x ${String(more.x)}, ${String(more.width)} wide, in a row at x ${String(row.x)}, ${String(row.width)} wide`;
+        expect(more.x, where).toBeGreaterThanOrEqual(0);
+        expect(more.x + more.width, where).toBeLessThanOrEqual(360);
+        expect(more.x, where).toBeGreaterThanOrEqual(row.x - 1);
+        expect(more.x + more.width, where).toBeLessThanOrEqual(row.x + row.width + 1);
         checked++;
       }
     }
