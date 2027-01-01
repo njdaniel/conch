@@ -153,4 +153,43 @@ describe('a room ended while the SDK reconnects', () => {
     await settle();
     expect(engine.isClosed).toBe(true);
   });
+
+  // A resume takes the old session up again. The engine stays closed, and only
+  // its client is open.
+  it.each([
+    ['after disconnectForGood is left and closed', disconnectForGood, 'after', true],
+    ['during disconnectForGood is left and closed', disconnectForGood, 'during', true],
+    ['after the SDK\'s disconnect alone stays', (room: Room) => room.disconnect(true), 'after', false],
+  ] as const)('a resume that comes up %s', async (_what, disconnect, when, closed) => {
+    const room = new Room({ singlePeerConnection: false, reconnectPolicy: { nextRetryDelayInMs: () => 0 } });
+    const { engine } = room;
+    const { client } = engine;
+    vi.stubGlobal('RTCPeerConnection', Peer);
+    let open = true;
+    vi.spyOn(client, 'isDisconnected', 'get').mockImplementation(() => !open);
+    const close = vi.spyOn(client, 'close').mockImplementation(() => { open = false; return Promise.resolve(); });
+    const left = vi.spyOn(client, 'sendLeave').mockResolvedValue(undefined);
+    vi.spyOn(client, 'join').mockResolvedValue({ subscriberPrimary: true, serverVersion: 'test' } as Awaited<ReturnType<typeof client.join>>);
+    let comesUp: () => void = () => undefined;
+    const resume = vi.spyOn(client, 'reconnect').mockImplementation(() => new Promise((resolve) => {
+      comesUp = () => { open = true; resolve(undefined); };
+    }));
+    await engine.join('wss://lk.example', 'tok-abcdef', options, undefined, true);
+    const transports = engine.pcManager;
+    if (transports === undefined) throw new Error('LiveKit made no transports');
+    // Connected, so that the SDK resumes rather than starts over.
+    Object.defineProperty(transports, 'currentState', { value: 2 });
+    room.state = ConnectionState.Reconnecting;
+    client.onClose?.('gone');
+    await settle();
+    expect(resume).toHaveBeenCalledTimes(1);
+
+    if (when === 'during') close.mockImplementationOnce(() => { open = false; comesUp(); return settle().then(() => undefined); });
+    await disconnect(room);
+    const before = when === 'after' ? left.mock.calls.length : 1;
+    if (when === 'after') comesUp();
+    await settle();
+    expect(open).toBe(!closed);
+    expect(left.mock.calls.length - before).toBe(closed ? 1 : 0);
+  });
 });

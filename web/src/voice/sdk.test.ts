@@ -734,7 +734,7 @@ vi.mock('livekit-client', () => {
     PublishTrackError,
     DisconnectReason: { ROOM_DELETED: 5, PARTICIPANT_REMOVED: 4, DUPLICATE_IDENTITY: 2, SERVER_SHUTDOWN: 3 },
     ConnectionState: { Disconnected: 'disconnected' },
-    EngineEvent: { SignalConnected: 'signalConnected' },
+    EngineEvent: { SignalConnected: 'signalConnected', SignalResumed: 'signalResumed' },
     LogLevel: { warn: 3 },
     LoggerNames: { Default: 'livekit' },
     Track: {
@@ -1243,7 +1243,7 @@ describe('a private call microphone', () => {
 // kinds of room are left so.
 describe('a room left for good', () => {
   afterEach(() => { state.engine = undefined; });
-  const engine = () => ({ client: { connectOptions: undefined as unknown, sendLeave: () => Promise.resolve() }, isClosed: true, on: vi.fn(), close: () => Promise.resolve() });
+  const engine = () => ({ client: { connectOptions: undefined as unknown, sendLeave: () => Promise.resolve(), isDisconnected: true }, isClosed: true, on: vi.fn().mockReturnThis(), close: () => Promise.resolve() });
 
   it.each([
     ['channel voice', async () => {

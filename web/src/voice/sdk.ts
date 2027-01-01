@@ -342,8 +342,10 @@ async function soundReceived(remote: ReadonlySet<RemoteTrack>): Promise<number |
 // into it. connect sets its client's connectOptions between that wait and
 // opening its socket (SignalClient.ts:435): on a room being ended, setting it
 // throws, which fails that connect before anything reaches LiveKit. A connect
-// past that point is closed by the disconnect; the join of one that slips
-// through is left and closed again as it comes up. sdkClosedRoom.test.ts runs
+// past that point is closed by the disconnect; one that slips through, a join or
+// a resume of the old session, is left and closed again as it comes up. A
+// resume leaves the engine closed and only its client open, so the client is
+// closed by itself too. sdkClosedRoom.test.ts runs
 // the SDK itself, and fails when a new version has changed any of this.
 export async function disconnectForGood(room: LiveKitRoom): Promise<void> {
   // Gone once the room is disconnected, so taken before.
@@ -360,11 +362,11 @@ export async function disconnectForGood(room: LiveKitRoom): Promise<void> {
   } finally {
     if (engine !== undefined) {
       const closeAgain = () => {
-        void engine.client.sendLeave().catch(() => undefined).then(() => engine.close()).catch(() => undefined);
+        void engine.client.sendLeave().catch(() => undefined).then(() => engine.close()).then(() => engine.client.close()).catch(() => undefined);
       };
       // Listened for only now: the disconnect takes every listener off.
-      engine.on(EngineEvent.SignalConnected, closeAgain);
-      if (!engine.isClosed) closeAgain();
+      engine.on(EngineEvent.SignalConnected, closeAgain).on(EngineEvent.SignalResumed, closeAgain);
+      if (!engine.isClosed || !engine.client.isDisconnected) closeAgain();
     }
   }
 }
