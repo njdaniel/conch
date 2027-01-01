@@ -404,6 +404,15 @@ impl FakeSdk {
         assert!(self.emit(SdkEvent::Republished), "no room is joined");
     }
 
+    /// The SDK's own full reconnect, whole, in the order it is told in: LiveKit takes the
+    /// connection made anew, and the track is published again and enabled.
+    pub fn reconnect_in_full(&self) {
+        assert!(self.emit(SdkEvent::Reconnecting), "no room is joined");
+        assert!(self.emit(SdkEvent::Restarted), "no room is joined");
+        self.republish();
+        assert!(self.emit(SdkEvent::Reconnected), "no room is joined");
+    }
+
     /// The server changes what this participant may publish, and closes the microphone's
     /// track if that is no longer allowed, as the real one does: the client keeps its
     /// publication and is told the permission only (#3391). One event for each call.

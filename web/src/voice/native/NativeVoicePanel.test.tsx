@@ -832,7 +832,7 @@ describe('NativeVoicePanel', () => {
     it('is absent when the view is not retryable', () => {
       strip(new Fake({ status: 'failed', generation: 1, channel: 'general', retryable: false, problem: 'duplicate_identity' }));
       expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-      expect(screen.getByText(/already in this call elsewhere/)).toBeTruthy();
+      expect(screen.getByText(/you joined voice on another device/)).toBeTruthy();
     });
   });
 

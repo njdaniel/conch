@@ -136,11 +136,12 @@ So a device that was offline when the person moved on took voice back, with its 
 | The old one's SDK reconnects, and conchd has restarted in between | As before: the connection that came last stays, and the other stops. The old one's camera and share stay off, because their claims went with the restart. |
 | An older page beside a new one | If the new one was pressed last, it stays. If the older one was, the current join is unknown (its session names none), and it is as before. |
 | Two new pages on an older conchd | As before: the connection that came last stays, and the other stops. |
-| The person moved to `conch-voice` | The same. The browser's reconnect can still put the helper out, but its camera and share stay off. |
+| The person moved to `conch-voice`, or away from it | The same: it is a device like any other (#3894). |
+| An older `conch-voice` beside a page | It names no join. The page's reconnect can put it out, but the page's camera and share stay off. |
 
 **The memory** is conchd's own, as the camera's claims are. It outlives the person's leaving voice, because a device that was offline meanwhile would otherwise come back. It is bounded by one id for each membership. An id goes when the person leaves, is removed or banned from the channel or is disabled, and when the channel is archived or closed. A `join_id` is 16 to 64 characters of `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_`. It is never logged, never in an audit row and never in an answer.
 
-**Who sends it.** The browser does. `conch-voice` and the phone apps don't yet. Two tabs of one browser are two devices, as before: the tab that joined last has voice. A press that conchd hasn't answered with a session is asked again as the same press. Private calls don't use this.
+**Who sends it.** The browser does, and `conch-voice` (#3894), where each run is one press. The phone apps don't yet. Two tabs of one browser are two devices, as before: the tab that joined last has voice. A press that conchd hasn't answered with a session is asked again as the same press. Private calls don't use this.
 
 **The price for one device alone** is one small request for each full reconnect. Its microphone comes back one round trip to conchd later.
 

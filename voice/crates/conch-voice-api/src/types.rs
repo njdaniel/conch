@@ -596,6 +596,89 @@ impl VoiceRoomGrant {
     }
 }
 
+/// The name of one press of Join (`schema.VoiceSessionRequestV1.JoinID`, issue #3879): 16
+/// to 64 ASCII letters, digits, `-` and `_`.
+///
+/// `conchd` keeps the last one it gave a session to, and so knows which of a person's
+/// devices is theirs in voice. It is no credential and admits nobody, but it is nobody's
+/// business either: `Debug` writes a placeholder, there is no `Display`, and no error of this
+/// crate repeats it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct JoinId(String);
+
+/// The shortest and the longest name of a join, in characters.
+const JOIN_ID_CHARS: std::ops::RangeInclusive<usize> = 16..=64;
+
+impl JoinId {
+    /// The name made of 128 random bits, in hexadecimal. The bits are the caller's: this
+    /// crate has no source of them.
+    pub fn from_random(bits: u128) -> Self {
+        Self(format!("{bits:032x}"))
+    }
+
+    /// The name itself, for the scrubber that keeps it out of the output. Never format it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for JoinId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<join>")
+    }
+}
+
+impl<'de> Deserialize<'de> for JoinId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        let usable = JOIN_ID_CHARS.contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if usable {
+            Ok(Self(name))
+        } else {
+            Err(serde::de::Error::custom(
+                "a join_id that is not 16 to 64 letters, digits, '-' and '_'",
+            ))
+        }
+    }
+}
+
+/// The optional body of `POST /v1/channels/{channel}/voice/session`
+/// (`schema.VoiceSessionRequestV1`, issue #3879): which join the session is for. The default,
+/// which names none, is sent as no body at all.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct VoiceSessionRequestV1 {
+    /// The press of Join.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_id: Option<JoinId>,
+    /// That no press made the request: `conchd` refuses it
+    /// ([`Error::SessionReplaced`](crate::Error::SessionReplaced)) while another join is the
+    /// person's current one. It needs a `join_id`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rejoin: bool,
+}
+
+wire_object!(VoiceSessionRequestV1, "a voice session request object", unknown = refused, {
+    join_id: maybe,
+    rejoin: optional,
+});
+
+impl VoiceSessionRequestV1 {
+    /// Checks what `schema.VoiceSessionRequestV1.Validate` checks beyond the join's name,
+    /// which is valid by its type: a rejoin names its join.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.rejoin && self.join_id.is_none() {
+            return Err(invalid("voice session request")(
+                "rejoin needs a join_id".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The body of `POST /v1/channels/{channel}/voice/session`: everything needed to connect
 /// (`schema.VoiceSessionResponseV1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1582,6 +1665,9 @@ mod tests {
         fn session(name: &str) {
             round_trip::<VoiceSessionResponseV1>(name, VoiceSessionResponseV1::validate);
         }
+        fn session_request(name: &str) {
+            round_trip::<VoiceSessionRequestV1>(name, VoiceSessionRequestV1::validate);
+        }
         fn presence(name: &str) {
             round_trip::<VoicePresenceV1>(name, VoicePresenceV1::validate);
         }
@@ -1662,6 +1748,10 @@ mod tests {
             });
         }
         vec![
+            // Which join a session is for (issue #3879).
+            ("voice-session-request-v1.json", session_request),
+            ("voice-session-request-v1-rejoin.json", session_request),
+            ("voice-session-request-v1-empty.json", session_request),
             ("voice-session-response-v1.json", session),
             ("voice-session-response-v1-net.json", session),
             ("voice-session-response-v1-companion.json", session),
@@ -1825,18 +1915,6 @@ mod tests {
             "voice-share-v3.json",
             "the share claim's answer is the sharer's; conch-voice never shares a screen",
         ),
-        (
-            "voice-session-request-v1.json",
-            "the session request's body names a join; conch-voice sends none yet (issue #3879)",
-        ),
-        (
-            "voice-session-request-v1-rejoin.json",
-            "the session request's body names a join; conch-voice sends none yet (issue #3879)",
-        ),
-        (
-            "voice-session-request-v1-empty.json",
-            "the session request's body names a join; conch-voice sends none yet (issue #3879)",
-        ),
         // Voice occupancy (issue #596): how many are in each channel's voice, who
         // (issue #1103) and who is sharing (issue #2555), for a channel list. The voice client joins one channel it is
         // told and shows no list.
@@ -1929,6 +2007,44 @@ mod tests {
             "voice preferences are read by the renderer and the CLI, never by the voice client",
         ),
     ];
+
+    #[test]
+    fn a_join_is_named_by_the_schemas_rules_and_never_shown() {
+        let join = JoinId::from_random(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        assert_eq!(join.expose(), "0123456789abcdef0123456789abcdef");
+        // The bits at the front are not lost.
+        assert_eq!(JoinId::from_random(1).expose().len(), 32);
+        let request = VoiceSessionRequestV1 {
+            join_id: Some(join),
+            rejoin: true,
+        };
+        let shown = format!("{request:?} {request:#?}");
+        assert!(!shown.contains("0123456789abcdef"), "{shown}");
+
+        for (name, usable) in [
+            ("a".repeat(15), false),
+            ("a".repeat(16), true),
+            ("a".repeat(64), true),
+            ("a".repeat(65), false),
+            ("AZaz09-_AZaz09-_".to_owned(), true),
+            ("fixture join 0001".to_owned(), false),
+            ("fixture.join.0001".to_owned(), false),
+            ("f\u{ef}xture-join-0001".to_owned(), false),
+        ] {
+            let read = serde_json::from_value::<JoinId>(json!(name));
+            assert_eq!(read.is_ok(), usable, "{name}");
+            if let Err(error) = read {
+                assert!(!error.to_string().contains(&name), "{error}");
+            }
+        }
+        for body in [
+            json!({"rejoin": true}),
+            json!({"rejoin": true, "join_id": null}),
+        ] {
+            let read = serde_json::from_value::<VoiceSessionRequestV1>(body.clone());
+            assert!(!read.is_ok_and(|r| r.validate().is_ok()), "{body}");
+        }
+    }
 
     #[test]
     fn every_voice_fixture_in_pkg_schema_is_claimed_by_a_type() {

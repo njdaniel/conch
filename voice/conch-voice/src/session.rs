@@ -28,6 +28,13 @@
 //!   the microphone is published anew and muted. Only then does the reason end, and like
 //!   every reason it opens nothing by ending. If the publish fails the session listens only,
 //!   until the permission changes again, a reconnect, or the next session.
+//! - **A connection that no press made waits for `conchd`'s word** (issue #3894,
+//!   `standing.rs`). After the SDK's full reconnect ([`SdkEvent::Restarted`]), and after a
+//!   session that was asked for again, the client goes on being not connected, with the gate
+//!   shut, until `conchd` has said that this is still the person's device in voice, or has not
+//!   answered in 3 s. If they have joined on another device since, the client stops. Put out
+//!   by LiveKit for another connection of the same person, it asks first, and comes back only
+//!   on a yes.
 //! - **`Reconnecting` is not connected.** The gate is forced shut from that moment until
 //!   `Reconnected`. If that has not come within the grace period (20 s) the loop closes the
 //!   connection itself and goes back to `conchd`.
@@ -121,7 +128,7 @@ use conch_voice_api::Destination;
 use conch_voice_api::{
     CallQualityV4, Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6,
     VoiceControlErrorCode, VoiceControlPhase, VoiceControlPlayback, VoiceControlReason,
-    VoiceTransmitState,
+    VoiceSessionRequestV1, VoiceTransmitState,
 };
 use conch_voice_audio::{LevelConfig, MicState, MicWatch};
 use conch_voice_control::{
@@ -148,6 +155,7 @@ use crate::sdk::{DisconnectReason, MicFeed, MicTrack, RoomHandle, SdkError, SdkE
 use crate::secrets::Scrubber;
 use crate::share_audio::{Answer as ShareAnswer, Link, STOP_LIMIT, ShareAudio};
 use crate::share_capture::ShareSource;
+use crate::standing::{self, Answer as Word, Standing, StandingTimes, Verdict};
 use crate::stops::{self, Stop, Watched};
 use crate::transmit::{self, BoxedMic, Transmitter, TxCommand, TxEvent};
 
@@ -348,6 +356,9 @@ pub struct Timings {
     pub reports: ReportTimings,
     /// The presence socket's retries.
     pub presence: PresenceTimings,
+    /// How long `conchd` is waited for when it must say whether this is still the person's
+    /// device in voice, and how soon it is asked again (`standing.rs`).
+    pub standing: StandingTimes,
     /// A random number for the policy's jitter.
     pub jitter: fn() -> u32,
     /// What the transmit task measures capture gaps, the open microphone's hang, and the
@@ -377,6 +388,7 @@ impl Default for Timings {
             wait_divisor: 1,
             reports: ReportTimings::default(),
             presence: PresenceTimings::default(),
+            standing: StandingTimes::default(),
             jitter: random,
             transmit_clock: transmit::TxClock::real(),
             mic_retry_first: MIC_RETRY_FIRST,
@@ -633,6 +645,8 @@ pub fn session_outcome(error: &ApiError) -> Option<(Outcome, &'static str)> {
         ApiError::ChannelNotFound(_) => (Outcome::NotAMember, "not_a_member"),
         ApiError::NotConfigured(_) => (Outcome::VoiceNotConfigured, "voice_not_configured"),
         ApiError::Unavailable(_) => (Outcome::VoiceUnavailable, "voice_unavailable"),
+        // The person is in voice on another device: what LiveKit's own word for it leads to.
+        ApiError::SessionReplaced(_) => (Outcome::DuplicateIdentity, "duplicate_identity"),
         ApiError::Timeout
         | ApiError::BodyTimeout
         | ApiError::Connect { .. }
@@ -724,6 +738,7 @@ async fn establish<T: Transport>(
     client: Client,
     transport: Arc<T>,
     destination: Destination,
+    request: VoiceSessionRequestV1,
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     limits: AttemptLimits,
@@ -731,7 +746,10 @@ async fn establish<T: Transport>(
     // Request a fresh, destination-scoped grant immediately before each connection.
     let (url, token, room, identity, can_publish, subscription, companion) = match destination {
         Destination::Channel(channel) => {
-            let session = client.session(&channel).await.map_err(Failure::Session)?;
+            let session = client
+                .session_for(&channel, &request)
+                .await
+                .map_err(Failure::Session)?;
             let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
             let subscription = Subscription::for_session(&session, share_audio_owner);
             let companion = session.companion_identity().is_some();
@@ -906,6 +924,11 @@ struct Live<T: Transport> {
     tracks: BTreeMap<String, String>,
     /// When the SDK said `Reconnecting`, until it says `Reconnected`.
     reconnecting_since: Option<Instant>,
+    /// Whether the user has been told of this connection: it is held back while `conchd` is
+    /// asked about one that no press made.
+    shown: bool,
+    /// Whether the SDK said `Reconnected` and what that puts right is still to be done.
+    renewed: bool,
     /// Whether a track beyond the bounds was ignored on this connection, which is said
     /// once.
     ignored_a_track: bool,
@@ -930,6 +953,9 @@ enum Phase<T: Transport> {
     Settled,
     /// A connection that ended is being left; then the policy decides.
     Closing(Boxed<()>, Ended),
+    /// LiveKit put the connection out for another one of the same person's, and it has been
+    /// left: `conchd` is asked whose the place is.
+    Displaced(Boxed<Word>),
 }
 
 /// What became of the phase.
@@ -937,6 +963,7 @@ enum Progress<T: Transport> {
     Ask,
     Established(Result<Established<T>, Failure>),
     Closed(Ended),
+    Judged(Word),
 }
 
 /// Waits for the current phase to need attention. Dropping this future loses nothing: the
@@ -954,6 +981,7 @@ async fn progress<T: Transport>(phase: &mut Phase<T>) -> Progress<T> {
             closing.as_mut().await;
             Progress::Closed(ended.clone())
         }
+        Phase::Displaced(asked) => Progress::Judged(asked.as_mut().await),
     }
 }
 
@@ -1105,6 +1133,9 @@ struct Session<T: Transport> {
     transmitter: Transmitter<Feed<T>>,
     receiver: receive::Receiver,
     reports: Reports,
+    /// The press of Join this run is, and the question whether it is still the person's
+    /// current one. `None` in a private call, which names none.
+    standing: Option<Standing>,
     /// A press whose `started` is not yet answered. The press itself does not wait for it.
     opening: Option<Opening>,
     rosters: mpsc::UnboundedReceiver<Presence>,
@@ -1362,6 +1393,15 @@ impl<T: Transport> Session<T> {
             ),
             Destination::Call(_) => (Reports::disabled(), mpsc::unbounded_channel().1),
         };
+        let standing = match &destination {
+            Destination::Channel(channel) => Some(Standing::new(
+                conchd.client.clone(),
+                channel.clone(),
+                timings.standing,
+                &scrubber,
+            )),
+            Destination::Call(_) => None,
+        };
         let (ptt, first) = Ptt::with_limits(max_transmit, push_to_talk_max, talk_mode);
         let mut out = out;
         out.set_talk_mode(talk_mode);
@@ -1391,6 +1431,7 @@ impl<T: Transport> Session<T> {
             transmitter,
             receiver,
             reports,
+            standing,
             opening: None,
             rosters,
             phase: Phase::Ask(None),
@@ -1455,6 +1496,8 @@ impl<T: Transport> Session<T> {
                 // overtaken by the publish it is about.
                 published = mended(&mut self.mending) => self.on_mended(published),
                 Some(event) = self.transmitter.events.recv() => self.on_transmit(event),
+                // Whether this is still the person's device in voice.
+                event = standing::next(&mut self.standing) => self.on_standing(event),
                 progress = progress(&mut self.phase) => self.on_progress(progress),
                 input = self.inputs.recv(), if self.inputs_open => {
                     let (input, _stop) = input.unzip();
@@ -1652,10 +1695,12 @@ impl<T: Transport> Session<T> {
         match progress {
             Progress::Ask => {
                 self.show(Connection::Connecting);
+                let request = self.standing.as_mut().map(Standing::request);
                 self.phase = Phase::Establishing(Box::pin(establish(
                     self.client.clone(),
                     Arc::clone(&self.transport),
                     self.destination.clone(),
+                    request.unwrap_or_default(),
                     Arc::clone(&self.scrubber),
                     self.share_audio_owner,
                     AttemptLimits {
@@ -1665,8 +1710,14 @@ impl<T: Transport> Session<T> {
                     },
                 )));
             }
-            Progress::Established(Ok(established)) => self.connected(established),
+            Progress::Established(Ok(established)) => {
+                self.admitted();
+                self.connected(established);
+            }
             Progress::Established(Err(failure)) => {
+                if !matches!(failure, Failure::Session(_)) {
+                    self.admitted();
+                }
                 // The attempt is over; whatever comes next replaces this.
                 self.phase = Phase::Settled;
                 match failure {
@@ -1729,8 +1780,101 @@ impl<T: Transport> Session<T> {
             }
             Progress::Closed(ended) => {
                 self.phase = Phase::Settled;
-                self.decide(ended);
+                match &self.standing {
+                    Some(standing) if ended.outcome == Outcome::Displaced => {
+                        self.phase = Phase::Displaced(Box::pin(standing.asked()));
+                    }
+                    _ => self.decide(ended),
+                }
             }
+            // Only a plain yes brings the client back. Any other answer, and none, is another
+            // device's place, or may be: two clients that each came back without one would put
+            // each other out in turn, with an older `conchd` for example.
+            Progress::Judged(word) => {
+                self.phase = Phase::Settled;
+                self.decide(Ended {
+                    outcome: match word {
+                        Word::Current => Outcome::Displaced,
+                        Word::Replaced | Word::Unknown | Word::None => Outcome::DuplicateIdentity,
+                    },
+                    reason: "duplicate_identity",
+                    detail: None,
+                });
+            }
+        }
+    }
+
+    /// `conchd` gave this run's join a session.
+    fn admitted(&mut self) {
+        if let Some(standing) = self.standing.as_mut() {
+            standing.admitted();
+        }
+    }
+
+    /// Something came of the question whether this is still the person's device in voice.
+    fn on_standing(&mut self, event: standing::Event) {
+        let verdict = self.standing.as_mut().and_then(|held| held.on(event));
+        match verdict {
+            Some(Verdict::GoOn) => self.back(),
+            // The connection is left like any other that is over, and the policy stops.
+            Some(Verdict::Stop) => self.disconnected(Ended {
+                outcome: Outcome::DuplicateIdentity,
+                reason: "duplicate_identity",
+                detail: None,
+            }),
+            None => {}
+        }
+    }
+
+    /// Whether this connection waits for `conchd`'s word and is not one to the user yet.
+    fn held(&self) -> bool {
+        self.standing.as_ref().is_some_and(Standing::holds)
+    }
+
+    /// The connection is there, and nothing holds it back any more: the user is connected,
+    /// for the first time on this connection or again. It opens nothing by itself: the
+    /// machine wants a fresh press, or in open mode a fresh onset, and every reason of the
+    /// user's own or a moderator's stays. Nothing happens while the SDK reconnects, or while
+    /// the connection is held: this is called again when either is over.
+    fn back(&mut self) {
+        if self.held() {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.reconnecting_since.is_some() {
+            return;
+        }
+        let first = !std::mem::replace(&mut live.shown, true);
+        let renewed = std::mem::take(&mut live.renewed);
+        // A republish that failed leaves no track to send on, and is reported nowhere else.
+        // While the SDK reconnects once more it proves nothing.
+        let gone = renewed
+            && live.room.is_connected()
+            && live
+                .track
+                .as_ref()
+                .is_some_and(|track| !track.is_published());
+        if gone {
+            self.withdraw_microphone();
+        }
+        self.show(Connection::Connected);
+        // Only now, with the track muted: until this the machine answers a press with "not
+        // connected". A republished track was muted and disabled before this: the SDK
+        // reports the republish first, and events are handled in order.
+        self.tell(PttInput::Connected(true));
+        if first {
+            // A share's sound refused while not connected is not kept: it is off now, and the
+            // owner asks again.
+            self.share.connected();
+        }
+        if renewed {
+            let connected = self.is_connected();
+            let link = share_link::<T>(self.live.as_ref(), connected);
+            self.share.reconnected(&link);
+            // What the reconnect put off, or a publish that failed before it.
+            self.mend_microphone();
         }
     }
 
@@ -1760,16 +1904,18 @@ impl<T: Transport> Session<T> {
             companion,
             tracks: BTreeMap::new(),
             reconnecting_since: None,
+            shown: false,
+            renewed: false,
             ignored_a_track: false,
         });
         self.phase = Phase::Settled;
-        self.show(Connection::Connected);
-        // Only now, with the track muted: until this the machine answers a press with
-        // "not connected".
-        self.tell(PttInput::Connected(true));
-        // A share's sound refused while not connected is not kept: it is off now, and the
-        // owner asks again.
-        self.share.connected();
+        // A rejoin is made without a press, like the SDK's own reconnect.
+        if let Some(standing) = self.standing.as_mut()
+            && standing.rejoined()
+        {
+            standing.ask();
+        }
+        self.back();
     }
 
     /// Hands the transmit task the audio source of a track that was published and muted.
@@ -2054,28 +2200,21 @@ impl<T: Transport> Session<T> {
                     }
                 }
             }
+            // LiveKit has taken a connection the SDK made anew, and may have put another
+            // device of the person's out for it.
+            Some(SdkEvent::Restarted) => {
+                // The gate is shut since `Reconnecting`. Should the SDK ever say this at
+                // another time, it is shut now.
+                self.tell(PttInput::Connected(false));
+                if let Some(standing) = self.standing.as_mut() {
+                    standing.ask();
+                }
+            }
             Some(SdkEvent::Reconnected) => {
                 if let Some(live) = self.live.as_mut() {
                     live.reconnecting_since = None;
-                    // A republish that failed leaves no track to send on, and is reported
-                    // nowhere else. While the SDK reconnects once more it proves nothing.
-                    let gone = live.room.is_connected()
-                        && live
-                            .track
-                            .as_ref()
-                            .is_some_and(|track| !track.is_published());
-                    if gone {
-                        self.withdraw_microphone();
-                    }
-                    self.show(Connection::Connected);
-                    // A republished track was muted and disabled before this: the SDK
-                    // reports the republish first, and events are handled in order.
-                    self.tell(PttInput::Connected(true));
-                    let connected = self.is_connected();
-                    let link = share_link::<T>(self.live.as_ref(), connected);
-                    self.share.reconnected(&link);
-                    // What the reconnect put off, or a publish that failed before it.
-                    self.mend_microphone();
+                    live.renewed = true;
+                    self.back();
                 }
             }
             // The share's track, never the microphone's: its own mute is applied again.
@@ -2161,7 +2300,13 @@ impl<T: Transport> Session<T> {
                         _ => {}
                     }
                 }
-                let (outcome, reason) = disconnect_outcome(reason);
+                let (mut outcome, reason) = disconnect_outcome(reason);
+                // Another connection of the person's came after this one: a device they moved
+                // to, or one they left behind whose SDK reconnected. `conchd` knows which
+                // (`Phase::Displaced`).
+                if outcome == Outcome::DuplicateIdentity && self.standing.is_some() {
+                    outcome = Outcome::Displaced;
+                }
                 self.disconnected(Ended {
                     outcome,
                     reason,
@@ -2188,6 +2333,9 @@ impl<T: Transport> Session<T> {
         // connection.
         self.share.disconnected();
         self.mending = None;
+        if let Some(standing) = self.standing.as_mut() {
+            standing.end();
+        }
         let Some(live) = self.live.take() else {
             return;
         };
@@ -2803,6 +2951,11 @@ impl<T: Transport> Session<T> {
             let reason = reason.filter(|reason| reason.is_retry());
             return (VoiceControlPhase::Reconnecting, reason, None);
         }
+        // `conchd` is asked: the client may be back in a moment. No reason is given, as the
+        // protocol has none for it and knows this state from the SDK's own reconnects.
+        if matches!(self.phase, Phase::Displaced(_)) {
+            return (VoiceControlPhase::Reconnecting, None, None);
+        }
         match &self.shown {
             None => (VoiceControlPhase::Starting, None, None),
             Some(Connection::Connecting) => (VoiceControlPhase::Connecting, None, None),
@@ -2942,7 +3095,7 @@ impl<T: Transport> Session<T> {
                         .await;
                     }
                 }
-                Phase::Ask(_) | Phase::Settled => {}
+                Phase::Ask(_) | Phase::Settled | Phase::Displaced(_) => {}
             }
         };
         let (delivered, ()) = tokio::join!(self.reports.flush(self.timings.report_flush), left);
@@ -3100,7 +3253,7 @@ impl<T: Transport> Session<T> {
                         .await;
                     }
                 }
-                Phase::Ask(_) | Phase::Settled => {}
+                Phase::Ask(_) | Phase::Settled | Phase::Displaced(_) => {}
             }
             room_left.store(true, Ordering::SeqCst);
             crate::managed::set_room_leave_under_way(false);

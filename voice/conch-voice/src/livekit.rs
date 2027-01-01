@@ -497,6 +497,35 @@ fn holds(room: &Room, participant: &RemoteParticipant, track: &RemoteAudioTrack)
         })
 }
 
+/// This client's own stay in the room, for telling a full reconnect from a resume, which the
+/// SDK's events (livekit 0.9.4) don't: both are `Reconnecting` and then `Reconnected`. The
+/// server gives every new connection a participant id of its own, and a resume keeps the old
+/// one. The SDK takes the new id from the server's answer, before the new connection carries
+/// media and before the tracks are published again.
+struct Stay {
+    sid: String,
+    /// Between `Reconnecting` and `Reconnected`.
+    interrupted: bool,
+}
+
+impl Stay {
+    /// Whether the connection is one made anew, and not yet reported. `interrupted` is what
+    /// the event says of it, if anything, and `sid` the participant's id now.
+    fn restarted(&mut self, interrupted: Option<bool>, sid: impl FnOnce() -> String) -> bool {
+        let was = self.interrupted;
+        self.interrupted = interrupted.unwrap_or(was);
+        if !was && !self.interrupted {
+            return false;
+        }
+        let sid = sid();
+        if sid == self.sid {
+            return false;
+        }
+        self.sid = sid;
+        true
+    }
+}
+
 /// Translates the SDK's events until the room has no more to say, or nobody listens. The
 /// pump holds the room only to list its publications after a restart, so it lets go as soon
 /// as the receiver of `forward` is gone.
@@ -508,12 +537,30 @@ async fn pump(
     rule: Subscription,
 ) {
     let mut readers = Readers::default();
+    let own_sid = || room.local_participant().sid().to_string();
+    let mut stay = Stay {
+        sid: own_sid(),
+        interrupted: false,
+    };
     loop {
         let event = tokio::select! {
             event = events.recv() => event,
             () = forward.closed() => return,
         };
         let Some(event) = event else { return };
+        let interrupted = match &event {
+            RoomEvent::Reconnecting => {
+                if forward.send(SdkEvent::Reconnecting).is_err() {
+                    return;
+                }
+                Some(true)
+            }
+            RoomEvent::Reconnected => Some(false),
+            _ => None,
+        };
+        if stay.restarted(interrupted, own_sid) && forward.send(SdkEvent::Restarted).is_err() {
+            return;
+        }
         let translated = match event {
             RoomEvent::Connected {
                 participants_with_tracks,
@@ -596,7 +643,8 @@ async fn pump(
                 }
                 continue;
             }
-            RoomEvent::Reconnecting => SdkEvent::Reconnecting,
+            // Passed on above, ahead of a restart that is already known.
+            RoomEvent::Reconnecting => continue,
             RoomEvent::Reconnected => {
                 subscribe_on(&rule, Seen::Reconnected, || current_publications(&room));
                 SdkEvent::Reconnected
@@ -1710,6 +1758,76 @@ mod tests {
                 panic!("a join does not list the room")
             });
             assert_eq!(told(&present), wanted, "{rule:?}");
+        }
+    }
+
+    /// Livekit 0.9.4 says `Reconnecting` and `Reconnected` for a resume and for a full
+    /// reconnect alike: this participant's id tells them apart.
+    #[test]
+    fn a_full_reconnect_is_told_from_a_resume_by_the_participants_id() {
+        /// What the event said of the interruption, the id then, and whether a connection
+        /// made anew is reported with it.
+        type Step = (Option<bool>, &'static str, bool);
+        let (began, over) = (Some(true), Some(false));
+        let table: [(&str, &[Step]); 7] = [
+            (
+                "a resume",
+                &[
+                    (began, "PA_1", false),
+                    (None, "PA_1", false),
+                    (over, "PA_1", false),
+                ],
+            ),
+            (
+                "known with an event in between",
+                &[
+                    (began, "PA_1", false),
+                    (None, "PA_2", true),
+                    (None, "PA_2", false),
+                    (over, "PA_2", false),
+                ],
+            ),
+            (
+                "known only with the last event",
+                &[(began, "PA_1", false), (over, "PA_2", true)],
+            ),
+            (
+                "known already with the first",
+                &[(began, "PA_2", true), (over, "PA_2", false)],
+            ),
+            (
+                "two attempts that LiveKit both took",
+                &[
+                    (began, "PA_1", false),
+                    (None, "PA_2", true),
+                    (None, "PA_3", true),
+                    (over, "PA_3", false),
+                ],
+            ),
+            (
+                "a resume, and then a full reconnect",
+                &[
+                    (began, "PA_1", false),
+                    (over, "PA_1", false),
+                    (None, "PA_1", false),
+                    (began, "PA_1", false),
+                    (over, "PA_2", true),
+                ],
+            ),
+            (
+                "no interruption",
+                &[(None, "PA_1", false), (None, "PA_1", false)],
+            ),
+        ];
+        for (name, steps) in table {
+            let mut stay = Stay {
+                sid: "PA_1".to_owned(),
+                interrupted: false,
+            };
+            for (at, (interrupted, sid, want)) in steps.iter().enumerate() {
+                let told = stay.restarted(*interrupted, || (*sid).to_owned());
+                assert_eq!(told, *want, "{name}, step {at}");
+            }
         }
     }
 
