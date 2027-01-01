@@ -35,7 +35,9 @@ async function person(world: World, secrets: string[], channel: string, label: s
 }
 
 async function room(world: World, secrets: string[], lines = 30): Promise<Room> {
-  const channel = unique('room');
+  // Short: at 200 % text a phone's header breaks a long name into so many lines
+  // that the end of the log is behind the navigation (issue #3852).
+  const channel = `f${Math.random().toString(36).slice(2, 6)}${String(++next)}`;
   await makeChannel(world, channel);
   const author = await person(world, secrets, channel, 'author');
   const reader = await person(world, secrets, channel, 'reader');
