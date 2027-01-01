@@ -863,9 +863,9 @@ label {
   font-size: 1.25rem;
 }
 
-/* The Android app banner (issue #2889): one row over the top bar, in the
-   lobby's first grid row, so it pushes the page down and covers nothing. Its
-   two controls are 44 px each way; the line wraps rather than the row. */
+/* The Android app banner (issue #2889) sits over the top bar, in the
+   lobby's first grid row, so it pushes the page down and covers nothing.
+   Its two controls are at least 44 px each way. */
 .android-app-banner {
   display: flex;
   align-items: center;
@@ -3247,7 +3247,7 @@ label {
 }
 
 /* The audience is a chip inside the bar (issue #3364, UI review CMP-4): the
-   composer is one slim row at every width, and it still says where the message
+   composer is one slim row at normal text, and it still says where the message
    goes (K5). The "Message #channel" label is read out only; the textarea's
    placeholder shows the same words. */
 .audience-chip {
@@ -3416,7 +3416,7 @@ label {
     padding-left: var(--s1);
   }
 
-  .composer-box > button:not(.format-toggle) {
+  :is(.composer-box, .composer-actions) > button:not(.format-toggle) {
     padding-inline: var(--s2);
   }
 
@@ -3583,6 +3583,43 @@ label {
 .composer-box:has(textarea:focus-visible) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+.composer-actions {
+  display: contents;
+}
+
+@property --enlarged-text {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+body {
+  --enlarged-text: clamp(0px, (1rem - 16px) * 1000, 1px);
+}
+
+/* At larger browser text, reserve room for writing and let the controls
+   wrap in tab order if the bar is too narrow. */
+@container style(--enlarged-text: 1px) {
+  .composer:not(.dm-composer) > .composer-box {
+    flex-wrap: wrap;
+  }
+
+  .composer:not(.dm-composer) > .composer-box > textarea {
+    flex: 1 0 16ch;
+  }
+
+  .composer-actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: inherit;
+    max-inline-size: 100%;
+    margin-inline-start: auto;
+  }
 }
 
 .whisper-picker {
@@ -7311,6 +7348,19 @@ button.link {
 
 /* ---------------------------------------------------------------- sizes */
 
+/* At large text the side columns can take nearly the whole window. */
+@media (min-width: 1100px) {
+  @container style(--enlarged-text: 1px) {
+    .areas {
+      grid-template-columns: min(15rem, 23%) minmax(0, 1fr) min(18rem, 27%);
+    }
+
+    .areas.side-closed {
+      grid-template-columns: min(15rem, 23%) minmax(0, 1fr);
+    }
+  }
+}
+
 /* Below the wide breakpoint the members panel is drawn over the right side
    of the page, opened with Members (UX-22: the right panel goes first). */
 @media (max-width: 1099px) {
@@ -7328,6 +7378,15 @@ button.link {
     width: min(22rem, 88vw);
     box-sizing: border-box;
     box-shadow: var(--shadow);
+  }
+}
+
+@media (700px <= width < 1100px) {
+  @container style(--enlarged-text: 1px) {
+    .areas,
+    .areas.side-closed {
+      grid-template-columns: min(13rem, 38%) minmax(0, 1fr);
+    }
   }
 }
 
@@ -7506,7 +7565,7 @@ button.link {
   }
 
   /* Match the Aa toggle to the icon buttons in the phone composer's row. */
-  .composer-box > button {
+  :is(.composer-box, .composer-actions) > button {
     min-width: 2.75rem;
     padding-inline: var(--s2);
   }
@@ -8211,6 +8270,19 @@ button.link {
 
   .audience-chip select {
     min-height: 2.75rem;
+  }
+}
+
+/* Reclaim space for the draft on narrow phones while keeping the controls
+   full size in the same row at normal text. */
+@media (max-width: 389px) {
+  .composer:not(.dm-composer) {
+    padding-inline: var(--s2);
+  }
+
+  .composer:not(.dm-composer) > .composer-box {
+    gap: 2px;
+    padding-inline: 4px;
   }
 }
 
@@ -11347,6 +11419,19 @@ button.reaction-chip[aria-disabled="true"] {
   color: var(--muted);
 }
 
+/* At large text the shortcut goes under the words rather than past the edge
+   of the column. */
+@container style(--enlarged-text: 1px) {
+  .channel-nav .find-channel {
+    flex-wrap: wrap;
+  }
+
+  .channel-nav .find-channel span {
+    flex: 1 1 min-content;
+    min-width: min-content;
+  }
+}
+
 .channel-nav .nav-status {
   margin: 0;
   min-height: 0;
@@ -12416,9 +12501,8 @@ button.reaction-chip[aria-disabled="true"] {
    channel's name, the log's 6rem and the composer's row did not fit between
    them: the composer ran under the tabs, its text box squeezed to nothing.
    Here the log gives way first, down to nothing; the name and closed topic
-   take one line each; the composer keeps its text on a row of its own
-   with 44 px controls under it. What still does not fit scrolls inside the
-   composer, never over the tabs.
+   take one line each; the composer wraps with 44 px controls. What still does
+   not fit scrolls inside the composer, never over the tabs.
 
    --large-text is 1px where the window is narrower than 20 of the reader's
    own rem, and 0px otherwise. 20rem is 320 px, the narrowest phone, at the
@@ -12450,8 +12534,28 @@ button.reaction-chip[aria-disabled="true"] {
     --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
   }
 
-  /* Leave room for Settings controls and whole member badges at large text. */
   @container style(--large-text: 1px) {
+    /* The link and close button leave too little space for the copy beside
+       them. Give the words a line of their own. */
+    :is(.android-app-banner, .desktop-app-banner) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      justify-items: start;
+      gap: var(--s1);
+      padding-inline: var(--s1);
+    }
+
+    :is(.android-app-banner, .desktop-app-banner) > p {
+      grid-column: 1 / -1;
+      overflow-wrap: normal;
+    }
+
+    :is(.android-app-download, .desktop-app-download) {
+      box-sizing: border-box;
+      max-inline-size: 100%;
+    }
+
+    /* Leave room for Settings controls and whole member badges. */
     #settings-panel {
       --drawer-gutter: var(--s2);
     }
@@ -12881,13 +12985,11 @@ button.reaction-chip[aria-disabled="true"] {
     }
 
     .lobby.phone .composer:not(.dm-composer) > .composer-box > textarea {
-      order: -1;
-      flex: 1 0 100%;
       max-height: 15vh;
       padding: 0 var(--s1);
     }
 
-    .lobby.phone .composer:not(.dm-composer) > .composer-box > :is(button, .audience-chip) {
+    .lobby.phone .composer:not(.dm-composer) :is(.composer-box, .composer-actions) > :is(button, .audience-chip) {
       flex: 1 1 44px;
       min-width: 44px;
       max-width: none;
@@ -12900,11 +13002,17 @@ button.reaction-chip[aria-disabled="true"] {
       min-height: 44px;
     }
 
-    /* The open toolbar takes a row above the text: floating above the box, it
-       would be cut off by the composer's own scroller. */
+    .lobby.phone .composer-actions {
+      flex: 1 0 auto;
+    }
+
+    .lobby.phone .composer-actions:has(.composer-formatting.open) {
+      flex-basis: 100%;
+    }
+
+    /* The open toolbar takes its own row inside the composer's scroller. */
     .lobby.phone .composer:not(.dm-composer) .composer-formatting.open {
       position: static;
-      order: -2;
       flex: 1 0 100%;
       box-sizing: border-box;
       overflow-x: auto;
