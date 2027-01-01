@@ -733,7 +733,7 @@ vi.mock('livekit-client', () => {
     TrackEvent: { Ended: 'ended' },
     PublishTrackError,
     DisconnectReason: { ROOM_DELETED: 5, PARTICIPANT_REMOVED: 4, DUPLICATE_IDENTITY: 2, SERVER_SHUTDOWN: 3 },
-    ConnectionState: { Disconnected: 'disconnected' },
+    ConnectionState: { Disconnected: 'disconnected', Reconnecting: 'reconnecting' },
     EngineEvent: { SignalConnected: 'signalConnected', SignalResumed: 'signalResumed' },
     LogLevel: { warn: 3 },
     LoggerNames: { Default: 'livekit' },
@@ -942,6 +942,7 @@ const events = {
   onDevicesChanged: () => undefined,
   onOutputMoved: () => undefined,
   onCameraEnded: () => undefined,
+  onCameraInterrupted: () => undefined,
   onCameraChanged: () => undefined,
   onCameraTracks: () => undefined,
 };
@@ -5570,7 +5571,7 @@ describe('the camera', () => {
     expect(ended).toEqual([]);
   });
 
-  it('a capture kept for the next connection is blanked, not stopped, and the next one unblanks it', async () => {
+  it('a capture kept for the next connection is blanked, not stopped, and the next one unblanks it as it publishes it', async () => {
     const room = await connected();
     await room.captureCamera(null);
     const track = state.videoTracks.at(-1);
@@ -5582,8 +5583,12 @@ describe('the camera', () => {
     const next = await connected();
     if (kept === null) throw new Error('nothing kept');
     next.adoptCamera(kept);
-    expect(track?.mediaStreamTrack.enabled).toBe(true);
+    // It may first move to another camera: this one is not shown for a moment.
+    expect(track?.mediaStreamTrack.enabled).toBe(false);
     expect(next.cameraTrack()).toBe('captured');
+    state.permissions = { canPublish: true, canPublishSources: [] };
+    await next.publishCamera();
+    expect(track?.mediaStreamTrack.enabled).toBe(true);
   });
 
   it('a Leave stops the camera, and a capture that completes after it is stopped', async () => {
