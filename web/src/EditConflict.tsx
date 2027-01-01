@@ -45,12 +45,21 @@ export function useEditConflict(
   };
 }
 
-// Use the editor's usual nearest scroll. If it is taller than the view, show
-// the bottom of the draft when there is room, with the warning and actions first.
+// Use the editor's usual nearest scroll. If it is taller than the view, the
+// newer text gives up what is missing, down to two lines: it scrolls, and the
+// rest doesn't. If that is not enough, show the bottom of the draft when there
+// is room, with the warning and actions first.
 export function revealEditor(editor: HTMLElement | null, warning: string | null) {
   if (editor === null || typeof editor.scrollIntoView !== 'function') return;
   const log = editor.closest<HTMLElement>('.log, .dm-log, .thread-page .thread-view');
-  const room = Math.min(window.innerHeight, log?.clientHeight ?? Infinity);
+  // The pixels are for the margin kept under the editor and for fractions.
+  const room = Math.min(window.innerHeight, log?.clientHeight ?? Infinity) - 4;
+  const quote = editor.querySelector<HTMLElement>('.edit-conflict-quote');
+  if (quote !== null) {
+    quote.style.maxBlockSize = '';
+    const over = editor.offsetHeight - room;
+    if (over > 0) quote.style.maxBlockSize = `max(2lh, ${String(quote.offsetHeight - over)}px)`;
+  }
   const target = warning !== null && editor.offsetHeight > room
     ? editor.querySelector<HTMLElement>('.editor-actions') ?? editor
     : editor;
