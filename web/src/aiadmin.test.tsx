@@ -11,6 +11,7 @@ import { directoryCoalesce } from './useDirectoryChanged';
 import { entryName, entryText, manifestFor } from './admin/AddAIAdmin';
 import type { Permission } from './schema/permission';
 import type { ServerMemberV1, WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -741,6 +742,17 @@ describe('the agent card', () => {
     await within(card).findByText(/Its access is unchanged/);
     expect(card.textContent).not.toContain('SERVER-MESSAGE-NOT-FOR-PEOPLE');
   });
+
+  it('keeps Yes, remove access focusable and sends one request for two presses', async () => {
+    const calls = serve(owner, { routes: { ...routes(['manage_members']), 'POST /v1/principals/4/disable': () => held() } });
+    const region = await openMembers('conch_owner_session_token');
+    const card = await within(region).findByRole('group', { name: 'AI administrator builder' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Remove access' }));
+    pressTwice(within(card).getByRole('button', { name: 'Yes, remove access' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'POST' && c.path === '/v1/principals/4/disable')).toHaveLength(1);
+    });
+  });
 });
 
 describe('the approval card', () => {
@@ -906,5 +918,17 @@ describe('the approvals inbox poll', () => {
       await vi.advanceTimersByTimeAsync(9_000);
     });
     expect(asked()).toBeGreaterThan(before);
+  });
+});
+
+describe('while the request runs (#3777)', () => {
+
+  it('keeps Add AI administrator focusable and starts once for two presses', async () => {
+    const calls = serve(owner, { routes: goodRoutes({ 'POST /v0/principals': () => held() }) });
+    const region = await openMembers('conch_owner_session_token');
+    await fill(region, 'deploy-admin');
+    pressTwice(within(region).getByRole('button', { name: 'Add AI administrator' }));
+    await settle();
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/v0/principals')).toHaveLength(1);
   });
 });

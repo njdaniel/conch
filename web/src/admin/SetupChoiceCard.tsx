@@ -18,6 +18,7 @@
 // "Who can invite" line keeps warning meanwhile.
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import type { KnownSetupChoice, PermissionsResponseV1 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { refusalLine } from './permissions';
@@ -141,8 +142,8 @@ export function SetupChoiceCard({
           <div className="actions">
             <button
               type="button"
-              disabled={busy !== null}
-              aria-busy={busy === c.choice}
+              disabled={busy !== null && busy !== c.choice}
+              {...busyButton(busy === c.choice)}
               onClick={() => {
                 choose(c.choice);
               }}

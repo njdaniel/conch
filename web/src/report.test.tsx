@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { forget, record } from './diagnostics';
@@ -6,6 +6,7 @@ import { Lobby } from './Lobby';
 import { buildReport, ReportProblem } from './Report';
 import { createProblemReportRequestV1 } from './schema/report';
 import { initialChannels } from './state/channels';
+import { held, pressTwice } from './pressTwice.testing';
 
 // "Report a problem" from the lobby (issue #446), against a stand-in conchd
 // that records each request's method, path and body.
@@ -182,5 +183,18 @@ describe('report a problem', () => {
     expect(report.did).toBe('a');
     expect(report.client.name).toBe('conch-web');
     expect(report.client.platform).not.toBe('');
+  });
+});
+
+describe('while the report is sent (#3777)', () => {
+  it('keeps Send report focusable and sends one request for two presses', async () => {
+    const calls = serve(() => held() as unknown as Response);
+    const form = await signInAndOpen();
+    fill(form);
+    fireEvent.click(within(form).getByRole('button', { name: 'Review report' }));
+    pressTwice(await screen.findByRole('button', { name: 'Send report' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'POST' && c.path === '/v1/reports')).toHaveLength(1);
+    });
   });
 });
