@@ -960,10 +960,10 @@ describe('a private call whose microphone the reconnect did not publish', () => 
     vi.restoreAllMocks();
     Reflect.deleteProperty(document, 'visibilityState');
   });
-  async function join(transmit = true) {
+  async function join(transmit = true, microphone: { readonly id: string; readonly label: string } | null = null) {
     const end = new AbortController();
     const grant = { ...callSession, identity: 'p7', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
-    const call = await connectPrivateCall(grant, end.signal, () => undefined, { microphone: null, transmit });
+    const call = await connectPrivateCall(grant, end.signal, () => undefined, { microphone, transmit });
     return { call, end };
   }
   const settled = async () => { for (let i = 0; i < 4; i++) await settle(); };
@@ -1087,6 +1087,40 @@ describe('a private call whose microphone the reconnect did not publish', () => 
     expect(sfu.publishes).toBe(3);
     expect(heard()).toBe(true);
     end.abort();
+  });
+
+  // The microphone chosen is unplugged while it is being published once more, so
+  // the page says it is lost and has the button, and LiveKit hasn't answered.
+  it.each([
+    { what: 'the open microphone', transmit: true, live: true },
+    { what: 'somebody muted', transmit: true, act: (c: Call) => { c.setMuted(true); }, live: false },
+    { what: 'the key not pressed', transmit: false, live: false },
+    { what: 'the key pressed meanwhile', transmit: false, act: (c: Call) => { c.setTalking(true); }, live: true },
+  ])('the button pressed during the attempt waits for it, and opens one microphone: $what, heard $live', async ({ transmit, act, live }) => {
+    const { call, end } = await join(transmit, { id: 'usb', label: 'USB' });
+    const { reconnected } = await late();
+    const answer = deferred();
+    sfu.holds = [answer.promise];
+    await reconnected();
+    await settled();
+    room().emit('mediaDevicesChanged');
+    await settled();
+    expect(call.microphone()).toMatchObject(lost);
+
+    const opened = call.openMicrophone(null);
+    act?.(call);
+    await settled();
+    answer.resolve();
+    await opened;
+    await settled();
+    expect(call.microphone()).toMatchObject(fine);
+    // The join, the attempt and the button: one capture each, one left.
+    expect([sfu.prompts, sfu.publishes]).toEqual([3, 2]);
+    expect(pubs('microphone')).toHaveLength(1);
+    expect(sfu.medias.filter((m) => m.readyState === 'live')).toHaveLength(1);
+    expect(heard()).toBe(live);
+    end.abort();
+    expect(held()).toBe(false);
   });
 
   it('says the line is interrupted until the microphone is published, and captures the one chosen last', async () => {

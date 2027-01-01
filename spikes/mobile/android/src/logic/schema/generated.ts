@@ -13,6 +13,8 @@ export const DEFAULT_PERMISSION_AUDIT_LIMIT = 50;
 export const MAX_PERMISSION_AUDIT_LIMIT = 200;
 export const PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS = 604800;
 export const PERMISSION_AUDIT_AGENTS_HELP = 'Agent manifests, scope requests, sponsors, and grants the sponsor ceiling suspends or restores.';
+export const MIN_TEMPORARY_ROOM_GRACE_SECONDS = 1;
+export const MAX_TEMPORARY_ROOM_GRACE_SECONDS = 600;
 export const SIGN_IN_CLIENT_DESKTOP = 'desktop';
 export const SIGN_IN_CLIENT_ANDROID = 'android';
 export const KEPT_OPERATOR_SIGN_IN_HARD_SECONDS = 2592000;
@@ -32,6 +34,10 @@ export const SPOILER_FILE_PREFIX = 'SPOILER_';
 export const MAX_FILE_NAME_BYTES = 255;
 export const MAX_VOICE_VOLUMES = 500;
 export const MAX_VOICE_VOLUME_PERCENT = 100;
+export const MAX_PROFILE_BADGES = 50;
+export const MAX_PROFILE_BADGES_PER_PRINCIPAL = 10;
+export const MAX_PROFILE_BADGE_NAME_LENGTH = 24;
+export const PROFILE_BADGE_NAME_PATTERN = '^(?:\\p{L}[\\p{Mn}\\p{Mc}]*|[\\p{Nd}\'&.!+-])(?: *(?:\\p{L}[\\p{Mn}\\p{Mc}]*|[\\p{Nd}\'&.!+-]))*$';
 export const VOICE_CONTROL_SUBCOMMAND = 'managed';
 export const VOICE_CONTROL_MAX_LINE_BYTES = 4096;
 export const VOICE_CONTROL_MAX_ID = 9007199254740991;
@@ -531,6 +537,85 @@ export const channelMembershipVia = tolerant<KnownChannelMembershipVia>({
   break_glass: true,
 });
 
+// schema.ProfileBadgeIcon: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownProfileBadgeIcon is the known ones.
+export type KnownProfileBadgeIcon =
+  | 'star'
+  | 'heart'
+  | 'flame'
+  | 'bolt'
+  | 'sun'
+  | 'moon'
+  | 'leaf'
+  | 'flower'
+  | 'paw'
+  | 'coffee'
+  | 'cake'
+  | 'music'
+  | 'dice'
+  | 'gamepad'
+  | 'sword'
+  | 'book'
+  | 'brush'
+  | 'rocket'
+  | 'trophy'
+  | 'bug';
+export type ProfileBadgeIcon = KnownProfileBadgeIcon | (string & {});
+
+export const profileBadgeIcon = tolerant<KnownProfileBadgeIcon>({
+  star: true,
+  heart: true,
+  flame: true,
+  bolt: true,
+  sun: true,
+  moon: true,
+  leaf: true,
+  flower: true,
+  paw: true,
+  coffee: true,
+  cake: true,
+  music: true,
+  dice: true,
+  gamepad: true,
+  sword: true,
+  book: true,
+  brush: true,
+  rocket: true,
+  trophy: true,
+  bug: true,
+});
+
+// schema.ProfileBadgeColour: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownProfileBadgeColour is the known ones.
+export type KnownProfileBadgeColour = 'green' | 'blue' | 'violet' | 'pink' | 'orange' | 'cyan';
+export type ProfileBadgeColour = KnownProfileBadgeColour | (string & {});
+
+export const profileBadgeColour = tolerant<KnownProfileBadgeColour>({
+  green: true,
+  blue: true,
+  violet: true,
+  pink: true,
+  orange: true,
+  cyan: true,
+});
+
+// schema.ProfileBadgeV1
+export interface ProfileBadgeV1 {
+  id: number;
+  name: string;
+  icon: ProfileBadgeIcon;
+  colour: ProfileBadgeColour;
+  beside?: boolean;
+}
+
+export const profileBadgeV1 = object<ProfileBadgeV1>({
+  id: int,
+  name: str,
+  icon: profileBadgeIcon,
+  colour: profileBadgeColour,
+  beside: optional(bool),
+});
+
 // schema.ChannelMemberV1
 export interface ChannelMemberV1 {
   principal_id: number;
@@ -546,6 +631,7 @@ export interface ChannelMemberV1 {
   avatar_sha256?: string;
   via?: ChannelMembershipVia;
   creator?: boolean;
+  badges?: ProfileBadgeV1[];
 }
 
 export const channelMemberV1 = object<ChannelMemberV1>({
@@ -562,6 +648,7 @@ export const channelMemberV1 = object<ChannelMemberV1>({
   avatar_sha256: optional(str),
   via: optional(channelMembershipVia),
   creator: optional(bool),
+  badges: optional(array(profileBadgeV1)),
 });
 
 // schema.ListChannelMembersResponseV1
@@ -6357,10 +6444,12 @@ export const auditEventV1 = object<AuditEventV1>({
 // schema.PermissionAuditActivityV1
 export interface PermissionAuditActivityV1 {
   member_channels_created_7d: number;
+  temporary_rooms_open?: number;
 }
 
 export const permissionAuditActivityV1 = object<PermissionAuditActivityV1>({
   member_channels_created_7d: int,
+  temporary_rooms_open: optional(int),
 });
 
 // schema.PermissionAuditCategory: closed on the server and client-tolerant, so a value this
@@ -6873,11 +6962,15 @@ export const channelSettingsResponseV1 = object<ChannelSettingsResponseV1>({
 export interface TemporaryRoomSettingsV1 {
   enabled: boolean;
   grace_seconds: number;
+  available?: boolean;
+  rooms_open?: number;
 }
 
 export const temporaryRoomSettingsV1 = object<TemporaryRoomSettingsV1>({
   enabled: bool,
   grace_seconds: int,
+  available: optional(bool),
+  rooms_open: optional(int),
 });
 
 // schema.PutTemporaryRoomSettingsRequestV1
@@ -7142,6 +7235,7 @@ export interface ServerMemberV1 {
   may_invite?: boolean;
   invited_by?: number;
   avatar_sha256?: string;
+  badges?: ProfileBadgeV1[];
 }
 
 export const serverMemberV1 = object<ServerMemberV1>({
@@ -7155,6 +7249,7 @@ export const serverMemberV1 = object<ServerMemberV1>({
   may_invite: optional(bool),
   invited_by: optional(int),
   avatar_sha256: optional(str),
+  badges: optional(array(profileBadgeV1)),
 });
 
 // schema.DirectoryScope: closed on the server and client-tolerant, so a value this
@@ -7199,6 +7294,96 @@ export interface ChannelAuthorsResponseV1 {
 export const channelAuthorsResponseV1 = object<ChannelAuthorsResponseV1>({
   authors: array(channelAuthorV1),
 });
+
+// schema.ProfileBadgeEntryV1
+export interface ProfileBadgeEntryV1 {
+  id: number;
+  name: string;
+  icon: ProfileBadgeIcon;
+  colour: ProfileBadgeColour;
+  holders: number;
+}
+
+export const profileBadgeEntryV1 = object<ProfileBadgeEntryV1>({
+  id: int,
+  name: str,
+  icon: profileBadgeIcon,
+  colour: profileBadgeColour,
+  holders: int,
+});
+
+// schema.ListProfileBadgesResponseV1
+export interface ListProfileBadgesResponseV1 {
+  badges: ProfileBadgeEntryV1[];
+}
+
+export const listProfileBadgesResponseV1 = object<ListProfileBadgesResponseV1>({
+  badges: array(profileBadgeEntryV1),
+});
+
+// The known values of schema.ProfileBadgeIcon alone, which is all a request may carry.
+export const knownProfileBadgeIcon = vocab<KnownProfileBadgeIcon>({
+  star: true,
+  heart: true,
+  flame: true,
+  bolt: true,
+  sun: true,
+  moon: true,
+  leaf: true,
+  flower: true,
+  paw: true,
+  coffee: true,
+  cake: true,
+  music: true,
+  dice: true,
+  gamepad: true,
+  sword: true,
+  book: true,
+  brush: true,
+  rocket: true,
+  trophy: true,
+  bug: true,
+});
+
+// The known values of schema.ProfileBadgeColour alone, which is all a request may carry.
+export const knownProfileBadgeColour = vocab<KnownProfileBadgeColour>({
+  green: true,
+  blue: true,
+  violet: true,
+  pink: true,
+  orange: true,
+  cyan: true,
+});
+
+// schema.ProfileBadgeRequestV1
+export interface ProfileBadgeRequestV1 {
+  name: string;
+  icon: KnownProfileBadgeIcon;
+  colour: KnownProfileBadgeColour;
+}
+
+const profileBadgeName = new RegExp(PROFILE_BADGE_NAME_PATTERN, 'u');
+const invisibleCharacter = /\p{Default_Ignorable_Code_Point}/u;
+
+const profileBadgeRequestV1Shape = object<ProfileBadgeRequestV1>({
+  name: str,
+  icon: knownProfileBadgeIcon,
+  colour: knownProfileBadgeColour,
+});
+
+export function profileBadgeRequestV1(value: unknown, path = '$'): string[] {
+  const problems = profileBadgeRequestV1Shape(value, path);
+  if (problems.length > 0) {
+    return problems;
+  }
+  const v = value as ProfileBadgeRequestV1;
+  if (v.name === '' || [...v.name].length > MAX_PROFILE_BADGE_NAME_LENGTH) {
+    problems.push(path + '.name: want 1 to ' + String(MAX_PROFILE_BADGE_NAME_LENGTH) + ' characters');
+  } else if (!profileBadgeName.test(v.name) || invisibleCharacter.test(v.name)) {
+    problems.push(path + ".name: want only letters, digits, - ' & . ! + and spaces between them");
+  }
+  return problems;
+}
 
 // schema.PrincipalAvatarV1
 export interface PrincipalAvatarV1 {

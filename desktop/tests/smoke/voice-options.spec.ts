@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, fillSecret, launch, livePage, temporary, windows } from './launch.ts';
+import { APP, fillSecret, launch, livePage, stopThenClose, temporary, windows } from './launch.ts';
 import { installStandIn } from './stand-in.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
@@ -313,15 +313,7 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
           await expect(caution).toBeInViewport({ ratio: 1 });
         }, { page });
       } finally {
-        // The app goes first. The helper inherits the app's debugging
-        // connection (Chromium accepts it without close-on-exec), so while the
-        // helper runs, closing the browser waits for 30 s for an end of
-        // connection that cannot come (#3203).
-        try {
-          await step('stop the app', () => app.stop());
-        } finally {
-          await step('close the browser', () => browser.close());
-        }
+        await step('stop the app and close the browser', () => stopThenClose(app, browser));
       }
     } finally {
       // Already stopped unless the browser never connected; a second stop is

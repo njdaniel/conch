@@ -128,8 +128,9 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		// Only a holder of manage_channels gets this far with a channel that
 		// does not exist; anyone else is refused before any lookup.
 		writeChannelNotFound(w)
-	case errors.Is(err, store.ErrPrincipalNotFound):
-		// The caller was resolved a moment ago; fail closed.
+	case errors.Is(err, store.ErrPrincipalNotFound), errors.Is(err, store.ErrCredentialInvalid):
+		// The caller was resolved a moment ago, and the credential may have
+		// ended since; fail closed.
 		writeUnauthenticated(w)
 	case err != nil:
 		slog.ErrorContext(ctx, "invites: create member link failed", "principal", caller.ID, "error", err)

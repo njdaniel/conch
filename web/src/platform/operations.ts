@@ -121,6 +121,8 @@ import {
   permissionsSetupRequestV1,
   previewResponseV1,
   putPermissionsRequestV1,
+  putTemporaryRoomSettingsRequestV1,
+  temporaryRoomSettingsV1,
   invitePreviewRequestV1,
   invitePreviewV1,
   joinAccountRequestV1,
@@ -448,6 +450,9 @@ export const operations = {
   // The permission audit view (Permissions V2 B7a-4, #3253): one page of
   // the trail and the activity counts.
   permissionAudit: op('GET', '/v1/audit/permissions', 'bearer', { response: reply(permissionAuditPageV1) }),
+  // The temporary-room settings (Permissions V2 B3 and B7b, #3258).
+  temporaryRoomSettings: op('GET', '/v1/temporary-rooms/settings', 'bearer', { response: reply(temporaryRoomSettingsV1) }),
+  putTemporaryRoomSettings: op('PUT', '/v1/temporary-rooms/settings', 'bearer', { request: check(putTemporaryRoomSettingsRequestV1), response: reply(temporaryRoomSettingsV1) }),
   // The owner's one setup choice (Permissions V2 B1): owner only, once.
   putPermissionsSetup: op('PUT', '/v1/permissions/setup', 'bearer', { request: check(permissionsSetupRequestV1), response: reply(permissionsResponseV1) }),
   // Who can, and why (Permissions V2 B7a, issue #3251): yes or no for one

@@ -6597,9 +6597,94 @@ for (const [size, options] of smallPhones) for (const font of layoutFonts) {
   });
 }
 
+// Issue #3258: the console's Temporary voice rooms page on a phone and in the
+// drawer, at 100% and 200% text: nothing scrolls sideways, a long lobby name
+// wraps, and every control can be reached, the question before turning the
+// feature off among them. The server cannot make rooms yet, so the page is
+// told that it can, with three open; the settings are never saved here.
+for (const [size, options, phone] of [
+  [phoneSizes[0][0], phoneSizes[0][1], true],
+  [phoneSizes[2][0], phoneSizes[2][1], true],
+  ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+] as const) for (const text of ['100%', '200%'] as const) {
+  test(`P3258 at ${size} and ${text} text the Temporary voice rooms settings fit and are in reach`, async ({ meet, world }) => {
+    const lobby = `p3258-a-lobby-with-a-long-name-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: lobby });
+    const id = (await ok(world, world.tokens.operator, 'GET', '/v1/channels', listChannelsResponse)).channels.find((c) => c.name === lobby)?.id;
+    if (id === undefined) throw new Error(`${lobby} is not listed`);
+    await must(world, world.tokens.operator, 'PUT', `/v1/channels/${String(id)}/settings`, { visibility: 'public', temporary_room_lobby: true });
+    try {
+      const { page } = await meet(options);
+      await page.route('**/v1/temporary-rooms/settings', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: true, grace_seconds: 60, available: true, rooms_open: 3 }) }));
+      await page.goto(world.appUrl);
+      await (await credentialField(page)).fill(world.tokens.operator);
+      await page.getByRole('button', { name: 'Use credential' }).click();
+      await page.getByRole('button', { name: 'Continue anyway' }).click();
+      await expect(statusLine(page)).toContainText('Connected');
+      await page.getByRole('button', { name: 'Settings' }).click();
+      await setText(page, layoutFonts[0], text);
+      // The body's own text is sized in px, which a larger root leaves alone:
+      // it is doubled too, so that every word here is twice as large.
+      if (text === '200%') {
+        await page.evaluate(() => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync('html:root body { font-size: 30px; }');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        });
+      }
+      if (phone) await page.getByRole('button', { name: 'Temporary voice rooms', exact: true }).tap();
+      const rooms = page.getByRole('region', { name: 'Temporary voice rooms', exact: true });
+      const at = (what: string) => `${what} at ${size} and ${text} text`;
+      await rooms.getByRole('checkbox', { name: 'Temporary voice rooms are on in this community' }).uncheck();
+      await rooms.getByRole('button', { name: 'Save settings' }).click();
+      await expect(rooms.getByRole('group', { name: 'Confirm turning temporary voice rooms off' })).toBeFocused();
+      const words = [rooms.getByText('3 temporary rooms are open.', { exact: true }), rooms.getByText(lobby, { exact: true })];
+      const controls = [
+        rooms.getByLabel('Seconds an empty room stays open'),
+        rooms.getByRole('button', { name: 'Save settings' }),
+        rooms.getByRole('button', { name: 'Turn off and close every room' }),
+        rooms.getByRole('button', { name: 'Cancel' }),
+        rooms.getByRole('button', { name: 'Change who can start rooms' }),
+        rooms.getByRole('button', { name: `Channel settings for ${lobby}` }),
+        rooms.getByRole('button', { name: 'Set Largest capacity of a temporary room' }),
+        rooms.getByRole('button', { name: 'Save limits' }),
+      ];
+      for (const control of phone ? words : [...words, ...controls]) {
+        // To the middle, and again if the limits arrive under it meanwhile.
+        await expect(async () => {
+          await control.evaluate((el) => { el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+          await expectUncovered(page, control, at(String(control)));
+        }).toPass({ timeout: 10_000 });
+      }
+      if (phone) for (const control of controls) await expectInReach(page, control, at(String(control)));
+      if (phone) {
+        for (const button of await rooms.getByRole('button').all()) expect((await boxOf(button, 'a button')).height, at(`${await button.innerText()} is tall enough to tap`)).toBeGreaterThanOrEqual(43.5);
+      }
+      const past = await rooms.evaluate((el) => Array.from(el.querySelectorAll('*')).filter((part) => {
+        const box = part.getBoundingClientRect();
+        const own = el.getBoundingClientRect();
+        return box.width > 1 && (box.left < own.left - 0.5 || box.right > own.right + 0.5);
+      }).map((part) => `${part.tagName} ${part.textContent.slice(0, 40)}`));
+      expect(past, at('nothing is past the sides of the section')).toEqual([]);
+      await expectFits(page, at('the Temporary voice rooms settings'));
+    } finally {
+      await must(world, world.tokens.operator, 'PUT', `/v1/channels/${String(id)}/settings`, { temporary_room_lobby: false, visibility: 'private' });
+    }
+  });
+}
+
 // Issue #3698: the phone drawers fit at large text, including the download
 // link in Settings and a long name with several badges in Members.
 test.describe('P3698 phone panels at 200% text', () => {
+  // The agent a test made has no manifest. Left in the community, it gives every
+  // later page of an operator a 404 in the console, which other files refuse.
+  let made: number | null = null;
+  test.afterEach(async ({ world }) => {
+    const id = made;
+    made = null;
+    if (id !== null) await must(world, world.tokens.operator, 'POST', `/v1/principals/${String(id)}/disable`);
+  });
+
   async function expectNoSidewaysScroll(panel: Locator): Promise<void> {
     const widths = await panel.evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }));
     expect(widths.scroll, 'the panel contents fit its width').toBe(widths.client);
@@ -6659,6 +6744,7 @@ test.describe('P3698 phone panels at 200% text', () => {
       const { principal: agent } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
         kind: 'agent', name: `${tag}-agent`,
       });
+      made = agent.id;
       await memberOf(world, tag, agent.id, true);
 
       const { page } = await meet(options);

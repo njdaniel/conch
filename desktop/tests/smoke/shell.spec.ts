@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
-import { launch, windows, type Launched } from './launch.ts';
+import { launch, stopThenClose, windows, type Launched } from './launch.ts';
 
 // The pid of a process in each pid namespace it is in, outermost first.
 function nspid(pid: number): string[] {
@@ -234,8 +234,7 @@ test.describe('remote debugging', () => {
       ({ browser } = await attach(app));
       expect(app.output()).toContain('conch-desktop: remote debugging is ON');
     } finally {
-      await browser?.close();
-      await app.stop();
+      await stopThenClose(app, browser);
     }
   });
 });
@@ -306,8 +305,7 @@ test.describe('the fuses, by behaviour', () => {
       ({ browser } = await attach(app));
       expect(app.output()).not.toContain('Cannot find module');
     } finally {
-      await browser?.close();
-      await app.stop();
+      await stopThenClose(app, browser);
     }
   });
 
@@ -319,8 +317,7 @@ test.describe('the fuses, by behaviour', () => {
       await new Promise((r) => setTimeout(r, 1_500));
       expect(app.output()).not.toContain('Debugger listening');
     } finally {
-      await browser?.close();
-      await app.stop();
+      await stopThenClose(app, browser);
     }
   });
 });
