@@ -6,8 +6,9 @@ import type { ServerMemberV1 } from '../schema/principal';
 import type { DirectoryRequest, ManifestReadControl } from './AIAdminCard';
 
 // useManifestReadControl builds the control App provides to every agent card.
-// changes counts the server's directory-changed words; signedIn false clears
-// the control, so another person's session starts clean.
+// changes counts directory changes and permission refreshes at each events-
+// socket open; signedIn false clears the control, so another person's session
+// starts clean.
 export function useManifestReadControl(signedIn: boolean, changes: number): ManifestReadControl {
   // The agents the newest applied answer lists; null before any.
   const [listed, setListed] = useState<ReadonlySet<number> | null>(null);
