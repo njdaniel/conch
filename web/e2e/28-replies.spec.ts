@@ -248,6 +248,51 @@ const kept = [
   ['390×844', phones[0][1]],
 ] as const;
 
+test('a reply hides its quote until the reader shows or unblocks the author', async ({ meet, secrets, world }) => {
+  const channel = unique('blocked-quote');
+  const author = unique('author');
+  const reader = unique('reader');
+  const operator = world.tokens.operator;
+  const { principal: writer } = await ok(world, operator, 'POST', '/v0/principals', createPrincipalResponse, { kind: 'human', name: author } satisfies CreatePrincipalRequest);
+  const { principal: viewer } = await ok(world, operator, 'POST', '/v0/principals', createPrincipalResponse, { kind: 'human', name: reader } satisfies CreatePrincipalRequest);
+  const { token: writerToken } = await ok(world, operator, 'POST', `/v1/principals/${String(writer.id)}/credentials`, createCredentialResponseV1, { label: author } satisfies CreateCredentialRequestV1);
+  const { token: viewerToken } = await ok(world, operator, 'POST', `/v1/principals/${String(viewer.id)}/credentials`, createCredentialResponseV1, { label: reader } satisfies CreateCredentialRequestV1);
+  secrets.push(writerToken, viewerToken);
+  await makeChannel(world, channel);
+  await memberOf(world, channel, writer.id, true);
+  await memberOf(world, channel, viewer.id, true);
+  const root = await post(world, writerToken, channel, 'First message from the author');
+  const answer = await reply(world, viewerToken, channel, root.id, 'Reply from the reader');
+
+  const { page } = await meet(kept[0][1]);
+  await signIn(page, world, viewerToken, reader);
+  await openChannel(page, channel);
+  const rootRow = row(page, root.id);
+  const replyRow = row(page, answer.id);
+  const context = replyRow.locator('.reply-context');
+  const quote = `Replying to ${author}: ${root.body}`;
+  const blockedQuote = 'Replying to a blocked message';
+  await expect(context).toHaveText(quote);
+
+  const blockPath = `/v1/blocks/${String(writer.id)}`;
+  expect((await call(world, viewerToken, 'PUT', blockPath)).status).toBe(200);
+  const show = rootRow.getByRole('button', { name: 'Show' });
+  await expect(show).toBeVisible();
+  await expect(context).toHaveText(blockedQuote);
+  await expect(replyRow).toHaveAccessibleDescription(blockedQuote);
+  await show.click();
+  await expect(context).toHaveText(quote);
+  await expect(replyRow).toHaveAccessibleDescription(quote);
+
+  await page.reload();
+  await openChannel(page, channel);
+  await expect(show).toBeVisible();
+  await expect(context).toHaveText(blockedQuote);
+  expect((await call(world, viewerToken, 'DELETE', blockPath)).status).toBe(204);
+  await expect(context).toHaveText(quote);
+  await expect(replyRow).toHaveAccessibleDescription(quote);
+});
+
 for (const [size, options] of kept) {
   test(`blocking a thread author keeps the reply box reachable at ${size}`, async ({ meet, secrets, world }) => {
     const channel = unique('blocked-root');
