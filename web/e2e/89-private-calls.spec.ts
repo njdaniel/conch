@@ -6,10 +6,10 @@
 // "#2036 bound <name>: <n> ms"; docs/testing.md holds the observed figures.
 //
 // The desktop path (the Rust helper) is desktop/tests/e2e/private-call-live.test.ts.
-// The two tests that wait out a server timer (the 40 s ring, the 20 s grace)
-// are @heavy. Not here: LiveKit restarted (a follow-up),
+// The tests that wait out a timer (the 40 s ring, the 20 s grace, the SDK's
+// 10 s for an answer, twice) are @heavy. Not here: LiveKit restarted (a follow-up),
 // camera and screen share in a call (#2053, #2054).
-import type { Browser, BrowserContext, Page } from '@playwright/test';
+import type { Browser, BrowserContext, Page, WebSocketRoute } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
 import { makeMemberLink } from './api';
 import { accountPassword, closeAll, expect, openChannel, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
@@ -209,11 +209,12 @@ test.describe('private calls over real LiveKit', () => {
 
   // device is one signed-in browser of human: a context of its own, a password
   // sign-in (so a credential of its own), Cloud unreachable.
-  async function device(browser: Browser, human: Human): Promise<Device> {
+  async function device(browser: Browser, human: Human, before?: (page: Page) => Promise<void>): Promise<Device> {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
     try {
       await isolate(context);
       const page = await context.newPage();
+      await before?.(page);
       await page.addInitScript(recordCapture);
       await page.addInitScript(recordSounds);
       const watch = await watchPage(page, vw);
@@ -770,6 +771,141 @@ test.describe('private calls over real LiveKit', () => {
     } finally {
       if (frozen) vw.unpauseLiveKit();
       await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  // LiveKit starting one page's connection over, and slow with its answer to
+  // the microphone published again. Its frames (SignalResponse,
+  // livekit_rtc.proto; e2e/signal-tokens.ts): a leave that asks for a full
+  // reconnect, and a track_published by its first byte.
+  class SlowAnswers {
+    // How many of the next answers are held back, and those held.
+    hold = 0;
+    readonly held: (() => void)[] = [];
+    answers = 0;
+    private signal: WebSocketRoute | undefined;
+
+    readonly install = (page: Page) => page.routeWebSocket(/\/rtc/, (ws) => {
+      const server = ws.connectToServer();
+      this.signal = ws;
+      ws.onMessage((m) => { server.send(m); });
+      server.onMessage((m: unknown) => {
+        const send = () => { ws.send(m); };
+        if (!(m instanceof Uint8Array) || m[0] !== 0x32) {
+          send();
+          return;
+        }
+        this.answers++;
+        if (this.hold > 0) {
+          this.hold--;
+          this.held.push(send);
+        } else send();
+      });
+      ws.onClose((code, reason) => { void server.close({ code, reason }); });
+      server.onClose((code, reason) => { void ws.close({ code, reason }); });
+    });
+
+    startOver(): void {
+      this.answers = 0;
+      this.signal?.send(JSON.stringify({ leave: { action: 'RECONNECT' } }));
+    }
+
+    letGo(): void {
+      for (const send of this.held.splice(0)) send();
+    }
+  }
+
+  // slowCall is a call of two, the first on a page with slow answers.
+  async function slowCall(browser: Browser) {
+    const [alice, bob] = await people('late', 2);
+    if (alice === undefined || bob === undefined) throw new Error('no people');
+    const slow = new SlowAnswers();
+    const a = await device(browser, alice, slow.install);
+    const b = await device(browser, bob);
+    await ring(a, bob, [b]);
+    await answerAndJoin(a, b);
+    const heard = (message: string) => expect.poll(() => loudness(b.page), { message, timeout: 15_000 });
+    await heard('heard before').toBeGreaterThan(audible);
+    const listed = async () => (await mustAnswer(vw.tracks(alice, 'microphone'))).map((t) => t.sid);
+    return { slow, page: a.page, heard, listed, close: () => Promise.all([a.close(), b.close()]) };
+  }
+
+  // Issue #3830: the person unmutes before the answer comes.
+  test('somebody who unmutes while their microphone is being published again is heard (#3830)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const { slow, page, heard, close } = await slowCall(browser);
+    try {
+      await button(page, 'Mute').click();
+      await heard('muted').toBeLessThan(0.001);
+      slow.hold = 1;
+      slow.startOver();
+      await expect.poll(() => slow.held.length, { message: 'the microphone is being published again', timeout: 20_000 }).toBe(1);
+      await button(page, 'Unmute').click();
+      await expect(button(page, 'Mute')).toBeVisible();
+      // After LiveKit's first lists of the people (under 0.5 s), which mend the
+      // mute where the microphone is published by then.
+      await page.waitForTimeout(2_000);
+      slow.letGo();
+      await heard('heard once it is published').toBeGreaterThan(audible);
+      await button(page, 'Mute').click();
+      await heard('muted again').toBeLessThan(0.001);
+    } finally {
+      await close();
+    }
+  });
+
+  // Issue #3875: the SDK waits 10 s for the answer, and then takes the
+  // microphone down.
+  const interrupted = 'Your connection was interrupted. Reconnecting…';
+  test('a microphone whose answer comes too late is published once more, and is the only one (#3875)', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const { slow, page, heard, listed, close } = await slowCall(browser);
+    try {
+      slow.hold = 1;
+      slow.startOver();
+      await expect(ctl(page)).toContainText(interrupted, { timeout: 10_000 });
+      await expect.poll(() => slow.answers, { message: 'published once more', timeout: 20_000 }).toBe(2);
+      await expect(ctl(page)).not.toContainText(interrupted);
+      await heard('heard again').toBeGreaterThan(audible);
+      const again = await listed();
+      expect(again).toHaveLength(1);
+      slow.letGo();
+      await page.waitForTimeout(2_000);
+      expect(await listed(), 'the late answer adds none').toEqual(again);
+      await heard('still heard').toBeGreaterThan(audible);
+      await button(page, 'Mute').click();
+      await heard('muted').toBeLessThan(0.001);
+      expect(slow.answers).toBe(2);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a microphone that cannot be published again is said, and comes back when asked for (#3875)', { tag: '@heavy' }, async ({ browser }) => {
+    test.setTimeout(120_000);
+    const { slow, page, heard, listed, close } = await slowCall(browser);
+    try {
+      slow.hold = 99;
+      const t0 = Date.now();
+      slow.startOver();
+      const lost = ctl(page).getByText("Your microphone was disconnected. The other person can't hear you.");
+      await expect(lost).toBeVisible({ timeout: 40_000 });
+      record('a microphone LiveKit never answers for, to the page saying so', Date.now() - t0);
+      await expect(ctl(page)).not.toContainText(interrupted);
+      await heard('silent').toBeLessThan(0.001);
+      await page.waitForTimeout(11_000);
+      expect(slow.answers, 'not tried again by itself').toBe(2);
+      expect(await listed()).toEqual([]);
+      slow.hold = 0;
+      await button(page, 'Use a microphone').click();
+      await expect(lost).toHaveCount(0);
+      await heard('heard on the new one').toBeGreaterThan(audible);
+      slow.letGo();
+      await page.waitForTimeout(2_000);
+      expect(await listed()).toHaveLength(1);
+      await heard('still heard').toBeGreaterThan(audible);
+    } finally {
+      await close();
     }
   });
 

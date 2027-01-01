@@ -4,8 +4,8 @@
 # It need not be exact, and a file that isn't here counts as 10 seconds: add a
 # line for a new one that takes longer.
 840 16-layout
+354 12-screen-share
 323 10-voice
-276 12-screen-share
 244 58-call-workspace
 212 88-voice-strip-stable
 180 32-voice-onset
@@ -14,6 +14,7 @@
 106 12-phone
 101 95-translation
 71 67-voice-recovery
+56 89-private-calls
 49 99-two-factor-optional
 42 46-camera-phone
 40 35-phone-voice-strip
@@ -26,7 +27,6 @@
 32 96-mute-for-me
 31 102-mute-for-everyone
 31 65-who-hears-whom
-31 89-private-calls
 30 14-isolation
 30 85-voice-options
 29 44-camera

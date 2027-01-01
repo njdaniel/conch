@@ -1333,7 +1333,7 @@ describe('removing someone from voice', () => {
     expect(screen.getByText(/Remove bea from voice in #general now/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Remove from voice' }));
     await act(settle);
-    expect(api.moderate).toHaveBeenCalledWith('general', 'kickVoice', 8);
+    expect(api.moderate).toHaveBeenCalledWith({ name: 'general', id: 1 }, 'kickVoice', 8);
   });
 });
 

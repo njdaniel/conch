@@ -1910,53 +1910,58 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [origin, dispatchAttachments]);
 
   const composerTarget: Target | null = selected === null ? null : targetFor(targets, selected);
-  const composerAudience = composerTarget === null ? undefined : audienceForTarget(composerTarget);
+  const composerAudience = useMemo(() => composerTarget === null ? undefined : audienceForTarget(composerTarget), [composerTarget]);
   // Every change to the draft's images makes it a newer draft than any send
   // on its way (issue #1066), from the moment one is chosen, pasted or dropped.
-  const editedImages = () => {
+  const editedImages = useCallback(() => {
     if (selected !== null) dispatchTargets({ type: 'edited', channel: selected });
-  };
-  const composerAttachments: ComposerAttachmentContextValue = {
+  }, [selected]);
+  const addAttachments = useCallback((files: readonly NewDraftAttachment[]) => {
+    if (selected === null || channelId === null) return;
+    editedImages();
+    dispatchAttachments({ type: 'add', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), files });
+  }, [selected, channelId, composerAudience, editedImages, dispatchAttachments]);
+  const removeAttachment = useCallback((clientId: number) => {
+    if (selected === null) return;
+    editedImages();
+    dispatchAttachments({ type: 'remove', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId });
+  }, [selected, composerAudience, editedImages, dispatchAttachments]);
+  const spoilerAttachment = useCallback((clientId: number, spoiler: boolean) => {
+    if (selected === null) return;
+    dispatchAttachments({ type: 'spoiler', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId, spoiler });
+  }, [selected, composerAudience, dispatchAttachments]);
+  const cancelAttachment = useCallback((clientId: number) => {
+    if (selected === null) return;
+    const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
+    if (attachment === undefined) return;
+    editedImages();
+    uploadControllers.current.get(`${String(attachmentsNow.current.generation)}:${String(clientId)}`)?.controller.abort();
+    dispatchAttachments({
+      type: 'cancelled',
+      channel: selected,
+      ...(composerAudience === undefined ? {} : { audience: composerAudience }),
+      clientId,
+      generation: attachmentsNow.current.generation,
+      attempt: attachment.attempt,
+    });
+  }, [selected, composerAudience, editedImages, dispatchAttachments]);
+  const retryAttachment = useCallback((clientId: number) => {
+    if (selected === null || channelId === null) return;
+    const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
+    if (attachment === undefined || attachment.status === 'ready' || attachment.status === 'uploading') return;
+    editedImages();
+    const frozen = freezeSend(channelId, selected, draftFor(draftsNow.current, selected), composerAudience, [attachment]);
+    if (frozen !== null) void uploadOne(frozen, attachment);
+  }, [selected, channelId, composerAudience, editedImages, freezeSend, uploadOne]);
+  const composerAttachments: ComposerAttachmentContextValue = useMemo(() => ({
     attachments: selected === null ? noDraftAttachments : attachmentsFor(attachmentDrafts, selected, composerAudience),
     editing: editedImages,
-    add: (files: readonly NewDraftAttachment[]) => {
-      if (selected === null || channelId === null) return;
-      editedImages();
-      dispatchAttachments({ type: 'add', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), files });
-    },
-    remove: (clientId: number) => {
-      if (selected === null) return;
-      editedImages();
-      dispatchAttachments({ type: 'remove', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId });
-    },
-    spoiler: (clientId: number, spoiler: boolean) => {
-      if (selected === null) return;
-      dispatchAttachments({ type: 'spoiler', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId, spoiler });
-    },
-    cancel: (clientId: number) => {
-      if (selected === null) return;
-      const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
-      if (attachment === undefined) return;
-      editedImages();
-      uploadControllers.current.get(`${String(attachmentsNow.current.generation)}:${String(clientId)}`)?.controller.abort();
-      dispatchAttachments({
-        type: 'cancelled',
-        channel: selected,
-        ...(composerAudience === undefined ? {} : { audience: composerAudience }),
-        clientId,
-        generation: attachmentsNow.current.generation,
-        attempt: attachment.attempt,
-      });
-    },
-    retry: (clientId: number) => {
-      if (selected === null || channelId === null) return;
-      const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
-      if (attachment === undefined || attachment.status === 'ready' || attachment.status === 'uploading') return;
-      editedImages();
-      const frozen = freezeSend(channelId, selected, draftFor(draftsNow.current, selected), composerAudience, [attachment]);
-      if (frozen !== null) void uploadOne(frozen, attachment);
-    },
-  };
+    add: addAttachments,
+    remove: removeAttachment,
+    spoiler: spoilerAttachment,
+    cancel: cancelAttachment,
+    retry: retryAttachment,
+  }), [attachmentDrafts, selected, composerAudience, editedImages, addAttachments, removeAttachment, spoilerAttachment, cancelAttachment, retryAttachment]);
 
   const voiceBar = <VoiceKeepAliveBar voice={platform.nativeVoice} />;
   const withVoiceBar = (page: ReactNode) => <>{voiceBar}{page}</>;
