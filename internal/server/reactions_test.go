@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -765,28 +766,28 @@ func TestReactionFrameAfterRemovalSendsNothing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := newReactionWorld(t)
 			who := "nina"
-			s := openSocket(t, w.base, "/v1/events/ws?channel=ops", w.p(who).token)
-			time.Sleep(300 * time.Millisecond)
-			reactionFrames(t, s, 200*time.Millisecond)
-			armed := make(chan struct{})
+			var armed atomic.Bool
+			fired := make(chan struct{})
 			w.srv.reactionBeforeRead = func() {
-				select {
-				case <-armed:
+				if !armed.CompareAndSwap(true, false) {
 					return
-				default:
 				}
-				close(armed)
+				close(fired)
 				// The removal commits; the socket has not been dropped.
 				if _, err := w.srv.store.RemoveChannelMember(context.Background(), "system", w.ops.ID, w.p(who).ID); err != nil {
 					t.Error(err)
 				}
 			}
+			s := openSocket(t, w.base, "/v1/events/ws?channel=ops", w.p(who).token)
+			time.Sleep(300 * time.Millisecond)
+			reactionFrames(t, s, 200*time.Millisecond)
+			armed.Store(true)
 			w.react(t, "PUT", "ann", "ops", tt.msg(w), thumbsUp)
 			if fr := reactionFrames(t, s, 700*time.Millisecond); len(fr) != 0 {
 				t.Errorf("a removed member was sent %+v", fr)
 			}
 			select {
-			case <-armed:
+			case <-fired:
 			default:
 				t.Error("the hook never ran: the test did not reach the window")
 			}
