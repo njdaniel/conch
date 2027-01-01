@@ -5,7 +5,7 @@
 // not covered, and the members and settings panels open, fit, take focus and
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
-import type { BrowserContextOptions, Locator, Page, WebSocket, WebSocketRoute } from '@playwright/test';
+import type { BrowserContextOptions, Locator, Page, Request as PageRequest, WebSocket, WebSocketRoute } from '@playwright/test';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
@@ -16,7 +16,7 @@ import type { MuteScene } from './server-mute-layout';
 import type { NativeVoiceHelper } from '../src/platform/desktop/bridge';
 import { voiceOccupancyV1, voicePresenceV2, voicePresenceV3, type VoiceOccupancyV1, type VoicePresenceV2, type VoicePresenceV3 } from '../src/schema/voice';
 import {
-  createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, redeemInviteResponseV1,
+  createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, postDMMessageResponseV1, redeemInviteResponseV1,
   searchDMMessagesResponseV1, type DMMessageV1, type ListDMMessagesResponseV1, type SearchDMMessagesResponseV1,
 } from '../src/schema/generated';
 import {
@@ -5884,6 +5884,70 @@ for (const [size, options] of [...smallPhones, phoneSizes[2], ['1280×800', { vi
     }
   });
 }
+
+// The strip, the account notice and the header can take the whole column of the
+// smallest phone. A log without a height showed nothing, and what came in
+// counted as read all the same.
+test('P3878 at 320×568, in voice and 200% text, a direct message keeps a part of its log, and is read once it is seen', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const tag = `p3878-voice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: tag });
+  const made = await member(world, tag, `${tag}-me`);
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 1, landing_channels: [tag] });
+  secrets.push(made.token, code);
+  // A password set by a link of someone else: the notice says so.
+  await enrollPassword(world, made, (secret) => { secrets.push(secret); });
+  const me = await ok(world, '', 'POST', '/v1/login', loginResponseV1, { name: made.name, password: accountPassword });
+  if (me.next !== 'signed_in') throw new Error('no sign-in of their own');
+  const { principal: peer, token: peerToken } = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: `${tag}-peer`, password: accountPassword });
+  secrets.push(me.token, peerToken);
+  const { conversation } = await ok(world, me.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.id });
+  const messages = `/v1/dms/${String(conversation.id)}/messages`;
+  for (let n = 1; n <= 12; n++) await ok(world, me.token, 'POST', messages, postDMMessageResponseV1, { body: `Message ${String(n)}, long enough to wrap on a phone`, client_nonce: `${tag}-${String(n)}` });
+  const { page } = await meet(smallPhones[1][1]);
+  await servePresence(page, world, me.token, tag, []);
+  // The session stays pending, so the strip shows without LiveKit (#2604).
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, made.name);
+    await expect(statusLine(page)).toContainText('Connected');
+    await openChannel(page, tag);
+    await showView(page, 'Voice');
+    await page.getByRole('region', { name: 'Voice', exact: true }).getByRole('button', { name: 'Join voice' }).click();
+    await showView(page, 'Channels');
+    await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: new RegExp(`^${peer.name}\\b`) }).click();
+    const log = page.locator('.dm-log');
+    await expect(log.locator('li[data-message]')).toHaveCount(12);
+    await expect(page.locator('.account-notice').filter({ visible: true })).toHaveCount(1);
+    for (const font of layoutFonts) {
+      await setText(page, font, '200%');
+      const where = `320×568, 200% text, ${font}, in voice`;
+      await expect.poll(async () => (await boxOf(log, 'the messages')).height, { message: `${where}: the messages keep a height` }).toBeGreaterThanOrEqual(23.5);
+      await log.evaluate((el) => { el.scrollTop = 0; });
+      const marks: string[] = [];
+      const count = (request: PageRequest) => { if (request.url().endsWith('/read-state')) marks.push(request.url()); };
+      page.on('request', count);
+      await ok(world, peerToken, 'POST', messages, postDMMessageResponseV1, { body: `Received in ${font}`, client_nonce: crypto.randomUUID() });
+      const cue = page.getByRole('button', { name: /^Jump to latest/ });
+      await expect(cue, where).toBeAttached();
+      await expect(log.getByText(`Received in ${font}`)).toBeAttached();
+      expect(marks, `${where}: read before it is seen`).toEqual([]);
+      await expectUncovered(page, cue, `${where}: the cue`);
+      await cue.click();
+      await expect.poll(() => marks.length, { message: `${where}: read once it is seen` }).toBe(1);
+      await expectUncovered(page, page.locator('.dm-composer').getByRole('textbox'), `${where}: the text box`);
+      page.off('request', count);
+    }
+  } finally {
+    release();
+  }
+});
 
 test('P3781 what takes room in a direct message takes it from the messages, and older ones keep the place', async ({ meet, secrets, world }) => {
   test.setTimeout(90_000);

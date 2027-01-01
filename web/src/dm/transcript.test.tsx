@@ -246,12 +246,23 @@ describe('the transcript', () => {
     const view = (missed: string | null) => <DmTranscript conversationId={12} api={f.api} scope={scope} viewer={me} draft="" onDraft={() => undefined} missedCall={missed} onMissedCallRead={done} />;
     const { rerender } = render(view(null));
     const log = await ready();
+    // Nobody sees a log without a height.
+    await act(async () => {});
+    expect(f.api.markRead).not.toHaveBeenCalled();
+    // The newest message ends where the log does.
+    Object.defineProperty(log, 'scrollHeight', { value: 1000 });
+    Object.defineProperty(log, 'clientHeight', { value: 300 });
+    let at = 0;
+    Object.defineProperty(log, 'scrollTop', { get: () => at, set: (to: number) => { at = Math.min(to, 700); } });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 0, 200, 300);
+      const last = this.parentElement?.lastElementChild === this;
+      return new DOMRect(0, (last ? 950 : 0) - log.scrollTop, 200, 50);
+    });
+    act(observed);
     // Opening reads up to the newest message.
     const opened = 4310;
     await waitFor(() => { expect(f.api.markRead).toHaveBeenCalledExactlyOnceWith(12, opened); });
-    Object.defineProperty(log, 'scrollHeight', { value: 1000 });
-    Object.defineProperty(log, 'clientHeight', { value: 300 });
-    act(observed);
     const scrolled = (top: number) => {
       log.scrollTop = top;
       fireEvent.scroll(log);
@@ -1003,6 +1014,45 @@ describe('the transcript', () => {
     expect(held()).toBe(false);
     saveEdit();
     expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
+  });
+
+  it.each(['hidden', 'shown again'])('does not count a poll from before the page was hidden that answers when it is %s', async (when) => {
+    const old = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const back = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const changes = vi.fn<DmApi['changes']>().mockReturnValueOnce(old.promise).mockReturnValueOnce(back.promise);
+    const f = fake({ changes });
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    const held = () => screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled') === 'true';
+    const turn = (state: string) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      fireEvent(document, new Event('visibilitychange'));
+    };
+    const answer = () => act(async () => {
+      old.resolve({ ok: true, value: { messages: [] } });
+      await old.promise;
+    });
+    act(() => {
+      f.connection(false);
+      f.frames({ type: 'poll' });
+    });
+    turn('hidden');
+    if (when === 'hidden') await answer();
+    turn('visible');
+    if (when === 'shown again') await answer();
+    expect(held()).toBe(true);
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    const newer = { ...ownMessage(), revision: 8, body: 'changed while the page was hidden' };
+    await act(async () => {
+      back.resolve({ ok: true, value: { messages: [newer] } });
+      await back.promise;
+    });
+    expect(held()).toBe(false);
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(screen.getByRole('region', { name: 'Newer message text' }).textContent).toBe(newer.body);
   });
 
   it('holds Save when the stream is back, until what the polls missed has been read', async () => {

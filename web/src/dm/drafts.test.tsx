@@ -183,6 +183,65 @@ describe('DM draft edits', () => {
     expect(api.edit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { what: 'opens the next edit once the save is done', ok: true, moved: false },
+    { what: 'asks about the text when the save fails', ok: false, moved: false },
+    { what: 'opens the next edit but leaves the focus in the message box', ok: true, moved: true },
+    { what: 'keeps a failed edit without a question when the reader has moved on', ok: false, moved: true },
+  ])('during a save: $what', async ({ ok, moved }) => {
+    const first = ownMessage();
+    const second = { ...first, id: first.id + 1, body: 'Another message' };
+    const answer = later<Awaited<ReturnType<DmApi['edit']>>>();
+    const { api } = fake({
+      history: () => Promise.resolve({ ok: true, value: { order: 'desc', messages: [second, first] } }),
+      edit: vi.fn(() => answer.promise),
+    });
+    render(routes(api, 12));
+    const box = await ready();
+    editMessage(messageRow(first.body));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const target = messageRow(second.body);
+    openEditor(target);
+    const wait = 'Saving your other edit. This one opens after it.';
+    expect(target.getByText(wait).getAttribute('role')).toBe('status');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(editor()?.value).toBe(draftText);
+    expect(document.activeElement).toBe(target.getByRole('button', { name: /^More actions/ }));
+    if (moved) box.focus();
+    await act(async () => {
+      answer.resolve(ok ? { ok: true, value: { ...first, revision: 9, body: draftText } } : { ok: false, failure: 'network' });
+      await answer.promise;
+    });
+    expect(screen.queryByText(wait)).toBeNull();
+    expect(editor()?.value).toBe(ok ? second.body : draftText);
+    const ask = screen.queryByRole('alertdialog');
+    expect(ask !== null).toBe(!ok && !moved);
+    expect(document.activeElement).toBe(moved ? box : ok ? editor() : within(ask as HTMLElement).getByRole('button', { name: 'Discard' }));
+    expect(api.edit).toHaveBeenCalledOnce();
+  });
+
+  it('ends the question with a save from the editor, and with Escape leaves the editor open', async () => {
+    const first = ownMessage();
+    const second = { ...first, id: first.id + 1, body: 'Another message' };
+    const { api } = fake({
+      history: () => Promise.resolve({ ok: true, value: { order: 'desc', messages: [second, first] } }),
+      edit: vi.fn(() => later<Awaited<ReturnType<DmApi['edit']>>>().promise),
+    });
+    render(routes(api, 12));
+    await ready();
+    editMessage(messageRow(first.body));
+    openEditor(messageRow(second.body));
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Discard' }), { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(editor()?.value).toBe(draftText);
+    expect(document.activeElement).toBe(editor());
+    openEditor(messageRow(second.body));
+    expect(screen.getByRole('alertdialog')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(editor()?.value).toBe(draftText);
+  });
+
   it.each([true, false])('returns focus when discarding an unavailable edit (can write: %s)', async (canWrite) => {
     const original = ownMessage();
     const removed = { ...original, revision: 8, body: removedBody, removed: true };

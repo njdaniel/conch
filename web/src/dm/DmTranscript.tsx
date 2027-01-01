@@ -143,7 +143,7 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, draft, edit, discard, focusEditor, editPaused, translates, log, onStartEdit, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, draft, edit, discard, waits, focusEditor, editPaused, translates, log, onStartEdit, onEdit, onRemove }: {
   readonly message: DMMessageV1;
   readonly viewer: number;
   readonly author: string;
@@ -154,6 +154,8 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly draft: DmDraft;
   readonly edit: DmEditDraft | null;
   readonly discard?: DiscardPrompt;
+  // Edit was chosen here while another message's edit is being saved.
+  readonly waits: boolean;
   readonly focusEditor: RefObject<number | null>;
   readonly editPaused: string | undefined;
   // False while direct messages are off: the server translates none then.
@@ -243,6 +245,12 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     }
     if (lastFocus.current?.isConnected === false) lastFocus.current = null;
   }, [focusEditor, menuOpen, message.id, shownMode]);
+
+  // The menu it was chosen in is gone. Where the focus is says later whether
+  // the reader still waits here.
+  useLayoutEffect(() => {
+    if (waits && document.activeElement === document.body) more.current?.focus({ preventScroll: true });
+  }, [waits]);
 
   function focusBack() {
     const active = document.activeElement;
@@ -339,12 +347,13 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
       {copied.manual}
       <ActionsMenu label={`More actions for ${who}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} scrollBoundary={log} {...(chatMenu ? { placement: 'chat' as const } : {})} />
       {shownMode === 'remove' ? (
-        <span role="group" aria-label="Remove this message?" onKeyDown={cancelOnEscape}>
+        <span role="group" className="dm-remove-question" aria-label="Remove this message?" onKeyDown={cancelOnEscape}>
           Remove this message?{' '}
           <button type="button" disabled={removeBusy} onClick={() => void confirm()}>Yes, remove</button>
           <button ref={keepButton} type="button" onClick={end}>Keep</button>
         </span>
       ) : null}
+      {waits ? <p role="status" className="hint">Saving your other edit. This one opens after it.</p> : null}
       {removeProblem === '' ? null : <p role="alert" className="hint">{removeProblem}</p>}
     </li>
   );
@@ -515,25 +524,47 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const log = useRef<HTMLDivElement>(null);
   const composerBox = useRef<HTMLTextAreaElement>(null);
   const focusEditor = useRef<number | null>(null);
-  const [nextEdit, setNextEdit] = useState<{ readonly from: number; readonly to: number } | null>(null);
-  if (nextEdit !== null && (!canWrite || nextEdit.from !== edit?.id)) setNextEdit(null);
+  // The message chosen for the next edit while the one at hand is unsaved: the
+  // question, or with saving, the wait for its save. Every save ends, if only
+  // at the request's deadline. Saving from the editor itself ends the question.
+  const [nextEdit, setNextEdit] = useState<{ readonly from: number; readonly to: number; readonly saving: boolean } | null>(null);
+  if (nextEdit !== null && (!canWrite || (edit === null ? !nextEdit.saving : nextEdit.from !== edit.id || (edit.saving && !nextEdit.saving)))) setNextEdit(null);
 
   const startEdit = useCallback((id: number, discard?: number) => {
     const message = state.messages.get(id);
     const held = filesAndText.getEdit();
     if (!canWrite || message === undefined || message.removed === true || message.author_id !== viewer) return;
     if (held?.id === id || (discard !== undefined && held?.id !== discard)) return;
+    // It can't be taken back, and if it fails its text is still wanted.
+    if (held?.saving === true) {
+      setNextEdit({ from: held.id, to: id, saving: true });
+      return;
+    }
     const previous = held === null ? undefined : state.messages.get(held.id);
     if (discard === undefined && held !== null && held.text !== held.original &&
       (previous?.removed === true || held.text !== previous?.body)) {
-      setNextEdit({ from: held.id, to: id });
+      setNextEdit({ from: held.id, to: id, saving: false });
       return;
     }
     setNextEdit(null);
     focusEditor.current = id;
     filesAndText.setEdit(held, { id, text: message.body, original: message.body, lastSent: null, saving: false, failure: null });
   }, [canWrite, filesAndText, state.messages, viewer]);
-  const discardPrompt = nextEdit === null || nextEdit.from !== edit?.id ? undefined : {
+  useLayoutEffect(() => {
+    if (nextEdit?.saving !== true || edit?.saving === true) return;
+    // Nobody who has moved on, to write in the box below for one, loses the
+    // focus to this.
+    const active = document.activeElement;
+    const waiting = active === document.body || active?.closest('[data-message]')?.getAttribute('data-message') === `dm:${String(conversationId)}:${String(nextEdit.to)}`;
+    if (edit !== null) {
+      setNextEdit(waiting ? { ...nextEdit, saving: false } : null);
+      return;
+    }
+    setNextEdit(null);
+    startEdit(nextEdit.to);
+    if (!waiting) focusEditor.current = null;
+  }, [conversationId, edit, nextEdit, startEdit]);
+  const discardPrompt = nextEdit === null || nextEdit.saving || nextEdit.from !== edit?.id ? undefined : {
     onDiscard: () => { startEdit(nextEdit.to, nextEdit.from); },
     onKeep: () => { setNextEdit(null); },
   };
@@ -658,6 +689,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               draft={filesAndText}
               edit={edit?.id === m.id ? edit : null}
               discard={edit?.id === m.id ? discardPrompt : undefined}
+              waits={nextEdit?.saving === true && nextEdit.to === m.id}
               focusEditor={focusEditor}
               editPaused={state.editSync === 'offline' ? editPausedText : state.editSync === 'rereading' ? editWaitsText : undefined}
               translates={translates}

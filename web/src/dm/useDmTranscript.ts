@@ -116,7 +116,8 @@ export interface Transcript {
   readonly edit: (message: number, body: string) => Promise<DmFailure | null>;
   readonly remove: (message: number) => Promise<DmFailure | null>;
   readonly loadOlder: () => Promise<void>;
-  // The reader is at the end of the log, with this as its newest message.
+  // The reader has had the end of this message in view, the newest one; 0 with
+  // none.
   readonly reach: (newest: number) => void;
   readonly reload: () => void;
 }
@@ -333,11 +334,19 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     void load();
     const onFocus = () => {
       const visibleNow = document.visibilityState !== 'hidden';
-      // A hidden page isn't polled: what it holds can be hours old.
-      if (!visibleNow && recovery.polling && recovery.editSync === 'ready') setEditSync('offline');
       setVisible(visibleNow);
       setFocused(document.hasFocus());
       if (visibleNow) sync();
+    };
+    // A hidden page isn't polled: what it holds can be hours old. Nor does a
+    // poll count that was asked for before the page was hidden or shown: it can
+    // be answered after, with what was so then.
+    const onVisibility = () => {
+      if (recovery.polling) {
+        recovery.connection++;
+        setEditSync('offline');
+      }
+      onFocus();
     };
     const onBlur = () => { setFocused(document.hasFocus()); };
     // A credential replaced: a retry waiting on its timer was meant for the
@@ -348,7 +357,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       recovery.timer = null;
       sync();
     });
-    document.addEventListener('visibilitychange', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
     return () => {
@@ -358,7 +367,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       recovery.timer = null;
       recovery.sync = null;
       stop();
-      document.removeEventListener('visibilitychange', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
     };
@@ -370,8 +379,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (enabled) act({ type: 'clearAccess', previous: 'off' });
   }, [act, enabled, snapshotVersion]);
 
-  // The read mark follows the newest message the person has been at the end of
-  // the log with: one that comes in below the view waits (issue #3878). Null
+  // The read mark follows the newest message whose end the person has had in
+  // view: one that comes in below the view waits (issue #3878). Null
   // until the log is drawn.
   const messages = useMemo(() => ordered(state.messages), [state.messages]);
   const [reached, setReached] = useState<{ readonly key: string; readonly id: number } | null>(null);

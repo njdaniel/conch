@@ -205,3 +205,42 @@ test('P3878 a click that makes the newest direct message taller than the view ke
   await frames(page);
   expect(Math.abs(((await newest.boundingBox())?.y ?? 0) - y)).toBeLessThanOrEqual(1);
 });
+
+test('P3878 a message seen above a send that failed is read, and the end is followed once it is reached', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { page } = await meet({ viewport: { width: 1280, height: 800 } });
+  const { log, receive } = await open(page, world, secrets);
+  const marks: number[] = [];
+  page.on('request', (request) => {
+    if (/\/v1\/dms\/\d+\/read-state$/.test(request.url())) marks.push((request.postDataJSON() as { last_read_id: number }).last_read_id);
+  });
+
+  // Down to the very end in the frame in which the newest message grows.
+  for (let n = 0; n < 3; n++) {
+    await log.evaluate((el) => { el.scrollTop -= 900; });
+    await frames(page);
+    await log.evaluate((el) => {
+      const row = [...el.querySelectorAll<HTMLElement>('li[data-message]')].at(-1);
+      if (row !== undefined) row.style.minHeight = `${String(row.offsetHeight + 60)}px`;
+      el.scrollTop = el.scrollHeight;
+    });
+    await frames(page);
+    await atEnd(page, log);
+  }
+
+  const sends = /\/v1\/dms\/\d+\/messages$/;
+  await page.route(sends, (route) => route.request().method() === 'POST' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.continue());
+  const write = page.locator('.dm-composer').getByRole('textbox');
+  await write.fill('This one fails\n'.repeat(8));
+  await write.press('Enter');
+  await expect(log.locator('.pending').getByRole('alert')).toBeVisible();
+  await page.unroute(sends);
+  await atEnd(page, log);
+  await log.evaluate((el) => { el.scrollTop -= 60; });
+  await frames(page);
+  await receive('Received above it');
+  const received = log.locator('li[data-message]').filter({ hasText: 'Received above it' });
+  await expect(received).toBeInViewport({ ratio: 0.9 });
+  const id = Number((await received.getAttribute('data-message'))?.split(':').at(-1));
+  await expect.poll(() => marks.at(-1)).toBe(id);
+  await expect(page.getByRole('button', { name: /^Jump to latest/ })).toHaveCount(0);
+});

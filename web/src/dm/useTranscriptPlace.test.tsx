@@ -16,8 +16,8 @@ class FakeObserver {
 let toEnd: (own: boolean) => void = () => {};
 const reached = vi.fn();
 // The messages end where these say, below the start of the first. The last can
-// hold an editor.
-function Transcript({ shown = true, ends = [1000], editing = false }: { readonly shown?: boolean; readonly ends?: readonly number[]; readonly editing?: boolean }) {
+// hold an editor or a question.
+function Transcript({ shown = true, ends = [1000], asks }: { readonly shown?: boolean; readonly ends?: readonly number[]; readonly asks?: string | undefined }) {
   const log = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const place = useTranscriptPlace({ log, feed, shown, oldest: 1, newest: ends.length, onReached: reached });
@@ -27,7 +27,7 @@ function Transcript({ shown = true, ends = [1000], editing = false }: { readonly
     <div ref={feed}>
       <div ref={log} role="log">
         <ol onClickCapture={(event) => { place.clicked((event.target as Element).closest('li')); }}>
-          {ends.map((end, n) => <li key={end} className="dm-message" data-message={String(n)}>{editing && n === ends.length - 1 ? <form className="message-editor" /> : 'text'}</li>)}
+          {ends.map((end, n) => <li key={end} className="dm-message" data-message={String(n)}>{asks !== undefined && n === ends.length - 1 ? <div className={asks} /> : 'text'}</li>)}
         </ol>
       </div>
       {place.newer === 0 ? null : <button type="button" onClick={place.jump}>{`${String(place.newer)} newer`}</button>}
@@ -62,10 +62,10 @@ function open() {
   lay();
   log.getBoundingClientRect = () => new DOMRect(0, 0, 200, geo.client);
   // Messages in another number, the last one ending the log.
-  const messages = (next: readonly number[], editing = false) => {
+  const messages = (next: readonly number[], asks?: string) => {
     ends = [...next];
     geo.height = next.at(-1) ?? 0;
-    view.rerender(<Transcript ends={next} editing={editing} />);
+    view.rerender(<Transcript ends={next} asks={asks} />);
     lay();
   };
   Object.defineProperty(log, 'scrollTo', { configurable: true, value: ({ top }: { top: number }) => { log.scrollTop = top; } });
@@ -269,6 +269,80 @@ describe('the cue for a reader further up', () => {
     expect(geo.top).toBe(480);
   });
 
+  it('goes at the end, and a row that grows at once is followed', () => {
+    const { geo, end, messages, resized, scrolled } = open();
+    Object.defineProperty(geo, 'client', { configurable: true, get: () => cue() === undefined ? 340 : 300 });
+    messages([400, 800, 1000]);
+    resized();
+    scrolled(100);
+    resized();
+    expect(cue()).toBe('2 newer');
+    scrolled(700);
+    expect(cue()).toBeUndefined();
+    // The browser's own move, and the row, before the observer.
+    geo.height = 1050;
+    scrolled(660);
+    resized();
+    expect(geo.top).toBe(end());
+  });
+
+  it('goes on with the end when they reach it as a row grows', () => {
+    const { geo, end, messages, resized, scrolled } = open();
+    messages([400, 800, 1000]);
+    resized();
+    scrolled(100);
+    geo.height = 1060;
+    scrolled(end());
+    geo.height = 1100;
+    resized();
+    expect(geo.top).toBe(end());
+  });
+
+  // Their own failed send is under it.
+  it.each([
+    { what: 'reached short of the end', pending: 100, top: 500, seen: true },
+    { what: 'not reached with its end below the view', pending: 100, top: 480, seen: false },
+    { what: 'not reached at the end, above the view', pending: 400, top: 900, seen: false },
+  ])('has the newest message $what', ({ pending, top, seen }) => {
+    const { geo, messages, resized, scrolled } = open();
+    messages([400, 800]);
+    const [, newest] = screen.getAllByRole('listitem');
+    if (newest === undefined) throw new Error('no second message');
+    newest.getBoundingClientRect = () => new DOMRect(0, 400 - geo.top, 200, 400);
+    geo.height = 800 + pending;
+    geo.top = 100;
+    scrolled(100);
+    resized();
+    reached.mockClear();
+    scrolled(top);
+    expect(reached.mock.calls).toEqual(seen ? [[2]] : []);
+  });
+
+  it('comes before a message is reached in a log without a height', () => {
+    const { geo, end, messages, resized } = open();
+    geo.client = 0;
+    resized();
+    messages([1000, 1100]);
+    act(() => { toEnd(false); });
+    expect(reached).not.toHaveBeenCalled();
+    geo.client = 300;
+    resized();
+    expect(geo.top).toBe(end());
+    expect(reached).toHaveBeenLastCalledWith(2);
+  });
+
+  // As when the focus goes to an editor there and another one closes.
+  it('leaves them at the end when they are taken there as the log changes its size', () => {
+    const { geo, end, messages, resized, scrolled } = open();
+    messages([400, 800, 1000]);
+    resized();
+    scrolled(0);
+    geo.height = 960;
+    scrolled(end());
+    resized();
+    expect(geo.top).toBe(end());
+  });
+
   it('goes when they come to the end themselves, and only then is it read', () => {
     const { end, messages, resized, scrolled } = open();
     scrolled(100);
@@ -299,7 +373,7 @@ describe('the cue for a reader further up', () => {
     resized();
     scrolled(600);
     expect(cue()).toBe('1 newer');
-    messages([700, 1000], true);
+    messages([700, 1000], 'message-editor');
     scrolled(600);
     expect(cue()).toBeUndefined();
   });
@@ -307,16 +381,17 @@ describe('the cue for a reader further up', () => {
 
 describe('a click that makes the newest message too tall for the view', () => {
   it.each([
-    { what: 'keeps its start in view', click: true, editing: false, to: 700 },
-    { what: 'goes to the end for an editor, where its buttons are', click: true, editing: true, to: 1000 },
-    { what: 'goes to the end without the click', click: false, editing: false, to: 1000 },
-  ])('$what', ({ click, editing, to }) => {
+    { what: 'keeps its start in view', click: true, asks: undefined, to: 700 },
+    { what: 'goes to the end for an editor, where its buttons are', click: true, asks: 'message-editor', to: 1000 },
+    { what: 'goes to the end for the question whether to remove it', click: true, asks: 'dm-remove-question', to: 1000 },
+    { what: 'goes to the end without the click', click: false, asks: undefined, to: 1000 },
+  ])('$what', ({ click, asks, to }) => {
     const { geo, messages, resized } = open();
     messages([800, 1000]);
     resized();
     expect(geo.top).toBe(700);
     if (click) fireEvent.click(screen.getAllByRole('listitem')[1] as HTMLElement);
-    messages([800, 1300], editing);
+    messages([800, 1300], asks);
     resized();
     expect(geo.top).toBe(to);
   });

@@ -12,7 +12,8 @@
 // above: the reader keeps that message too. A new message is brought into view
 // for one at the newest message, and for one who has sent it, which is for the
 // transcript to say. Everybody else is told how many there are, with a
-// channel's cue, and only reaching the end makes them read (issue #3878).
+// channel's cue, and only having had the newest one's end in view makes them
+// read (issue #3878).
 // Whether a reader is still at the newest
 // message, also while the wheel is about to take them away, is wheelAhead.ts's
 // to say, as in a channel (issue #3867).
@@ -26,11 +27,24 @@ interface Place {
   // The message at the top of the view, and how far below the log's top.
   readonly row: Element | null;
   readonly offset: number;
+  // How far the log was scrolled.
+  readonly top: number;
 }
+
+const opening: Place = { end: 0, row: null, offset: 0, top: 0 };
 
 // The messages of the conversation: a send under way is not one yet.
 const rowsOf = (log: HTMLElement) => log.querySelectorAll<HTMLElement>('ol > [data-message]');
 const newestEnd = (log: HTMLElement) => Array.from(rowsOf(log)).at(-1)?.getBoundingClientRect().bottom ?? null;
+// Whether the newest message ends in the view: also short of the log's end with
+// one's own failed send under it, and not at the end if that one is tall. One
+// who is a nudge off the end counts as at it, as for following. Nothing is in
+// the view of a log without a height.
+function newestSeen(log: HTMLElement, atEnd: boolean): boolean {
+  const end = newestEnd(log);
+  const top = log.getBoundingClientRect().top + log.clientTop;
+  return log.clientHeight > 0 && (end === null || (end > top && end <= top + log.clientHeight + (atEnd ? nearBottom : 1)));
+}
 const editing = (row: HTMLElement) => row.querySelector('.message-editor') !== null;
 
 function placeOf(log: HTMLElement): Place {
@@ -40,6 +54,7 @@ function placeOf(log: HTMLElement): Place {
     end: endOfLog(log) - log.scrollTop <= nearBottom ? endOfLog(log) : null,
     row,
     offset: row === null ? 0 : row.getBoundingClientRect().top - top,
+    top: log.scrollTop,
   };
 }
 
@@ -68,17 +83,24 @@ export function useTranscriptPlace({ log, feed, shown, oldest, newest, onReached
   readonly shown: boolean;
   readonly oldest: number | undefined;
   readonly newest: number | undefined;
-  // The reader is at the end of the log, with this as its newest message; 0
+  // The reader has had the end of the newest message in view: this one, or 0
   // with none.
   readonly onReached: (newest: number) => void;
 }): TranscriptPlace {
-  const place = useRef<Place>({ end: 0, row: null, offset: 0 });
+  const place = useRef<Place>(opening);
   const wheel = useWheelAhead();
   const [click, noteClick] = useClickedRow();
   // An editor scrolls itself into view: its growth is no newer message.
   const countNewer = useCallback((el: HTMLElement) => place.current.end !== null ? 0
     : messagesBelow(el, rowsOf(el), (row) => editing(row) ? null : row.getBoundingClientRect().bottom), []);
   const [newer, updateNewer] = useNewer(log, feed, countNewer);
+  // The cue gives its room back to the log, and the browser takes a reader at
+  // the end to the nearer one. A row can grow before the observer runs (the
+  // question whether to remove it), so that end is noted here.
+  useLayoutEffect(() => {
+    const { end: last } = place.current;
+    if (log.current !== null && last !== null) place.current = { ...place.current, end: Math.min(last, endOfLog(log.current)) };
+  }, [log, newer]);
   const reached = useRef(() => {});
   useLayoutEffect(() => {
     reached.current = () => { onReached(newest ?? 0); };
@@ -86,20 +108,21 @@ export function useTranscriptPlace({ log, feed, shown, oldest, newest, onReached
   // Where the reader is now, at a size of the log that has settled.
   const settle = useCallback((el: HTMLElement) => {
     place.current = placeOf(el);
-    if (place.current.end !== null) reached.current();
+    if (newestSeen(el, place.current.end !== null)) reached.current();
     updateNewer(el);
   }, [updateNewer]);
   const end = useCallback((el: HTMLElement) => {
     if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
     // Noted here: the scroll event can come after the observer has run.
     if (el.clientHeight > 0) settle(el);
-    // Hidden, or without a size: it is at its end when it is drawn.
-    else reached.current();
+    // Hidden, or without a height, nobody has seen it: the observer says when
+    // it is drawn. Without one, as in jsdom, nothing would.
+    else if (typeof ResizeObserver !== 'function') reached.current();
   }, [settle]);
 
   // A log drawn anew opens at its end.
   useLayoutEffect(() => {
-    place.current = { end: 0, row: null, offset: 0 };
+    place.current = opening;
   }, [shown]);
 
   // Before it is painted, so the log does not jump and come back.
@@ -131,8 +154,13 @@ export function useTranscriptPlace({ log, feed, shown, oldest, newest, onReached
       else if (place.current.end !== null) noteEnd();
       // Reading back, a scroll is the reader's also while the size changes, as
       // it does when the cue comes: Firefox moves the log only after the wheel
-      // was told. All the browser does then is to take it to a nearer end.
-      else if (!fresh && el.clientHeight > 0 && endOfLog(el) - el.scrollTop > 1) place.current = { ...placeOf(el), end: null };
+      // was told, and the focus goes to an editor as another one closes (issue
+      // #3882). All the browser does then is to take it up to a nearer end: one
+      // who comes down to the end goes on with it.
+      else if (!fresh && el.clientHeight > 0) {
+        if (endOfLog(el) - el.scrollTop > 1) place.current = { ...placeOf(el), end: null };
+        else if (el.scrollTop > place.current.top) place.current = placeOf(el);
+      }
     };
     const watch = new ResizeObserver(() => {
       if (el.clientHeight === 0) {
@@ -151,11 +179,11 @@ export function useTranscriptPlace({ log, feed, shown, oldest, newest, onReached
       if (last === null) putRowBack(el, place.current);
       else if (fresh || wheel.follows(el, last, () => { end(el); })) {
         // A message that a click has just made too tall to show its start at
-        // the end stays where it was, as in a channel. An editor doesn't: its
-        // buttons are at its end.
+        // the end stays where it was, as in a channel. An editor doesn't, nor
+        // does the question whether to remove it: the buttons are at the end.
         const held = !fresh && clickHoldsView(el, click.current, (id) => {
           const row = Array.from(rowsOf(el)).find(({ dataset }) => dataset.message === id);
-          return row === undefined || editing(row) ? null : row;
+          return row === undefined || editing(row) || row.querySelector('.dm-remove-question') !== null ? null : row;
         }, endOfLog(el) - el.scrollTop);
         if (!held) el.scrollTop = el.scrollHeight;
       }

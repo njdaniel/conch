@@ -12752,8 +12752,10 @@ button.reaction-chip[aria-disabled="true"] {
         min-height: 0;
       }
 
-      /* As for a channel's log below: never zero high beside the cue. */
-      .lobby.phone .dm-log:has(+ .jump) {
+      /* As for a channel's log below: never zero high beside the cue, nor in
+         voice, where the cue would not come for a log without a height. */
+      .lobby.phone .dm-log:has(+ .jump),
+      .lobby.phone.in-voice .dm-log {
         min-height: 1.5rem;
       }
 
