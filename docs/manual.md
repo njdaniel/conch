@@ -1583,7 +1583,9 @@ Operator-assisted requests and recovery codes work without a mail service.
   survives **Sign out everywhere** and an ordinary password change. A reset,
   host recovery, account disable, replacing the set or restoring a backup
   invalidates the set. After a reset or restore, sign in and generate new
-  codes. [ADR-018, decision 6](adr/ADR-018-account-recovery.md#decision).
+  codes. If the connection breaks while a set is made, the page says that it
+  can't tell whether your codes were replaced: make a new set and save it.
+  [ADR-018, decision 6](adr/ADR-018-account-recovery.md#decision).
 - **Recover an operator from the host.** If the operator cannot use a
   recovery code and their authenticator, run
   `conchd operator recover --data <dir> <id>` on the server. It revokes

@@ -31,6 +31,8 @@ export type ProblemField = 'name' | 'password';
 export interface AccountProblem {
   readonly line: string;
   readonly field?: ProblemField;
+  // The account may have been made all the same: the form offers to sign in.
+  readonly signIn?: boolean;
 }
 
 export function CreateAccount({
@@ -38,6 +40,7 @@ export function CreateAccount({
   busy,
   problem,
   onSubmit,
+  onSignIn,
   onCancel,
 }: {
   // join is the bare address, invite an invite's page, convert a guest's.
@@ -46,6 +49,8 @@ export function CreateAccount({
   // The server's refusal of the last try, in words, or null.
   readonly problem: AccountProblem | null;
   readonly onSubmit: (name: string, password: string) => void;
+  // Signing in with the name typed, offered when the problem says so.
+  readonly onSignIn?: (name: string) => void;
   // Leaving the form changes nothing on the server.
   readonly onCancel?: () => void;
 }) {
@@ -125,8 +130,8 @@ export function CreateAccount({
       />
       <label htmlFor={`${id}-password`}>Choose a password</label>
       <p id={`${id}-password-help`} className="hint">
-        A few words with spaces between them work well. You cannot reset it yourself: if
-        you forget it, an operator can send you a link to choose a new one.
+        A few words with spaces between them work well. If you forget it, a recovery code lets you choose a new one: you can
+        make some in Settings. Without one, an operator can send you a link.
       </p>
       <input
         id={`${id}-password`}
@@ -144,6 +149,13 @@ export function CreateAccount({
       <p id={`${id}-problem`} role="alert" className="notice">
         {shown?.line ?? ''}
       </p>
+      {shown?.signIn === true && onSignIn !== undefined ? (
+        <div className="actions">
+          <button type="button" onClick={() => { onSignIn(name.trim()); }}>
+            Go to sign-in
+          </button>
+        </div>
+      ) : null}
       {onCancel === undefined ? null : (
         <button type="button" onClick={onCancel}>
           {purpose === 'convert' ? 'Cancel' : 'Go back'}
