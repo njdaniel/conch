@@ -76,6 +76,9 @@ export interface VoiceState {
 // The events a room reports; the same as the browser's RoomEvents, less the
 // share ones.
 export interface RoomEvents {
+  // LiveKit let this phone in. The microphone is published only after it, and
+  // connect returns after that.
+  onConnected: () => void;
   onReconnecting: () => void;
   onReconnected: () => void;
   onDisconnected: (cause: DisconnectCause) => void;
@@ -121,10 +124,12 @@ export interface NativePort {
   // The CAMERA permission: asked at the first tap of the camera button, never
   // at launch or at Join (M-C7).
   ensureCameraPermission(): Promise<boolean>;
-  startService(): Promise<void>;
-  stopService(): Promise<void>;
-  requestFocus(): Promise<boolean>;
-  abandonFocus(): Promise<void>;
+  // start is the number of the join it is for. A stop, and a focus given back,
+  // name it too and touch no other join's (#3712).
+  startService(start: number): Promise<void>;
+  stopService(start: number): Promise<void>;
+  requestFocus(start: number): Promise<boolean>;
+  abandonFocus(start: number): Promise<void>;
 }
 
 export interface VoiceApi {
@@ -154,6 +159,22 @@ export interface ControllerOptions {
 }
 
 export const pollEvery = 3000;
+// How long Android may take to start the service, and to answer the request for
+// the focus, in ms. Android itself gives an app five seconds to show a service
+// it has started. And how long leaving waits for it to take them back.
+export const androidWait = 5000;
+export const giveBackWait = 1500;
+const noAndroid = 'Android took too long to start voice. Join again.';
+const noServer = 'Could not reach the server.';
+const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
+// How long conchd may go on listing this phone in a room it has left, in ms: two
+// of its passes, as the browser allows for (web/src/voice/departure.ts). And how
+// often a new join looks again meanwhile.
+export const departureBound = 3000;
+export const lookAgain = 500;
+// How often a join that never worked is turned away before it ends with the
+// sentence. LiveKit may have replaced the room just then, so it is more than one.
+export const turnedAwayMax = 4;
 const away = 'Voice ended while the app was away. Join again when you want to talk.';
 const focusDenied = 'Another app has the audio (a call, perhaps), so the microphone stays shut. Come back to this screen when it is done.';
 const goneLine = 'The microphone stopped. Check the app’s microphone permission, then leave and join again.';
@@ -200,7 +221,18 @@ export class VoiceController {
   // does nothing.
   private attempt = 0;
   private retries = 0;
+  // This join got all the way once, the microphone included.
   private everConnected = false;
+  // LiveKit let this join in once, whatever became of it.
+  private letIn = false;
+  // How often this join was turned away before it got all the way.
+  private turnedAway = 0;
+  // The channel whose room this phone left last, and when.
+  private departed: { readonly channel: string; readonly at: number } | null = null;
+  // The attempt that is asking for a lost focus again now.
+  private regaining = -1;
+  // The last join that asked for the service and the focus.
+  private taken = 0;
   private held = false;
   // Nothing but the lifecycle holds the gate shut (applyBlock).
   private unblocked = false;
@@ -319,19 +351,24 @@ export class VoiceController {
     this.camera.reset();
     this.forgetMute();
     this.set({ ...initialFor(this.s), phase: 'checking', channel, why: null, warning: null, note: null });
-    const presence = await this.o.api.presence(channel);
+    let presence = await this.o.api.presence(channel);
+    // The person may be listed only because this phone was there a moment ago
+    // (#3712). That is not another device, so it is given the time to go.
+    while (mine === this.attempt && presence.ok && this.lists(presence.value) && this.justLeft(channel)) {
+      await this.after(lookAgain);
+      if (mine !== this.attempt) return;
+      presence = await this.o.api.presence(channel);
+    }
     if (mine !== this.attempt) return;
     if (!presence.ok) {
-      this.fail(presence.failure === 'network' ? 'Could not reach the server.' : 'Could not read who is in this voice room.');
+      this.fail(presence.failure === 'network' ? noServer : 'Could not read who is in this voice room.');
       return;
     }
     if (!presence.value.configured || !presence.value.available) {
       this.fail('Voice is not available on this server right now.');
       return;
     }
-    const me = this.o.me();
-    const here = presence.value.rooms.flatMap((r) => r.audience === undefined ? r.participants : []).some((p) => p.principal_id === me);
-    if (here) {
+    if (this.lists(presence.value)) {
       this.set({
         phase: 'confirm',
         warning: 'You are already in this voice room on another device. Joining here takes your place: the other device will stop.',
@@ -339,6 +376,23 @@ export class VoiceController {
       return;
     }
     await this.start(channel, mine);
+  }
+
+  // lists says whether presence has the person in the room.
+  private lists(presence: VoicePresenceV1 | VoicePresenceV3): boolean {
+    const me = this.o.me();
+    return presence.rooms.flatMap((r) => r.audience === undefined ? r.participants : []).some((p) => p.principal_id === me);
+  }
+
+  private justLeft(channel: string): boolean {
+    if (this.departed?.channel !== channel) return false;
+    const ago = this.nowMs() - this.departed.at;
+    // (Less than nothing is the phone's clock set back.)
+    return ago >= 0 && ago < departureBound;
+  }
+
+  private nowMs(): number {
+    return (this.o.now ?? Date.now)();
   }
 
   // confirmJoin is the person agreeing to the displacement.
@@ -362,25 +416,70 @@ export class VoiceController {
       this.fail('Voice needs the microphone. Allow it for this app in Android settings, then join again.');
       return;
     }
+    this.retries = 0;
+    this.everConnected = false;
+    this.letIn = false;
+    this.turnedAway = 0;
+    this.taken = mine;
     try {
       // From the Join press, with the activity visible (Android 14, M-P3).
-      await this.o.native.startService();
+      if (!(await this.answered(this.startService(mine)))) {
+        this.act({ kind: 'stop', why: noAndroid }, mine);
+        return;
+      }
     } catch (e) {
       if (mine !== this.attempt) return;
       this.o.log(`service refused: ${errorName(e)}`);
       this.fail(`Android would not start the voice service (${errorName(e)}).`);
       return;
     }
-    if (mine !== this.attempt) {
-      void this.o.native.stopService();
+    if (mine !== this.attempt) return;
+    const focus = await this.answered(this.askFocus(mine));
+    if (mine !== this.attempt) return;
+    if (!focus) {
+      this.act({ kind: 'stop', why: noAndroid }, mine);
       return;
     }
-    this.retries = 0;
-    this.everConnected = false;
-    const granted = await this.o.native.requestFocus().catch(() => false);
-    if (mine !== this.attempt) return;
-    this.applyFocus(granted);
+    this.applyFocus(focus.value);
     await this.connect(channel, mine);
+  }
+
+  // startService starts the service for a join, and askFocus asks for the audio
+  // focus. Both come to an end of their own, however late: what comes after the
+  // person has left, or after the wait below, is given back. It is given back by
+  // its join's number, so that it takes nothing from a newer join.
+  private async startService(mine: number): Promise<void> {
+    await this.o.native.startService(mine);
+    if (mine !== this.attempt) void this.o.native.stopService(mine).catch(() => undefined);
+  }
+
+  private async askFocus(mine: number): Promise<boolean> {
+    const granted = await this.o.native.requestFocus(mine).catch(() => false);
+    if (mine === this.attempt || !granted) return granted;
+    void this.o.native.abandonFocus(mine).catch(() => undefined);
+    return false;
+  }
+
+  // answered waits for Android's answer, up to ms. null is no answer.
+  private async answered<T>(answer: Promise<T>, ms = androidWait): Promise<{ readonly value: T } | null> {
+    let timer: unknown;
+    const late = new Promise<null>((resolve) => {
+      timer = this.o.clock.setTimeout(() => { resolve(null); }, ms);
+    });
+    try {
+      return await Promise.race([answer.then((value) => ({ value })), late]);
+    } finally {
+      this.o.clock.clearTimeout(timer);
+    }
+  }
+
+  // giveBack lets go of the focus and the service of the join numbered taken. An
+  // answer that stays away doesn't keep the person from leaving.
+  private async giveBack(taken: number): Promise<void> {
+    const { native } = this.o;
+    await this.answered(native.abandonFocus(taken).catch(() => undefined), giveBackWait);
+    if (taken === this.taken) this.clearFocus();
+    await this.answered(native.stopService(taken).catch(() => undefined), giveBackWait);
   }
 
   // applyFocus is the answer to a focus request: granted lifts an interruption
@@ -399,10 +498,17 @@ export class VoiceController {
   // stays, and talking needs a fresh press.
   private async regainFocus(): Promise<void> {
     const mine = this.attempt;
-    if (!this.focusLost || (this.s.phase !== 'connected' && this.s.phase !== 'reconnecting')) return;
-    const granted = await this.o.native.requestFocus().catch(() => false);
-    if (mine !== this.attempt || !this.focusLost) return;
-    if (granted) this.applyFocus(true);
+    // Not while leaving: the focus has been given back then, or will be at once,
+    // and nobody would give back another.
+    if (!this.focusLost || this.live !== mine || (this.s.phase !== 'connected' && this.s.phase !== 'reconnecting')) return;
+    // One request at a time: a second would take the place of the first, and only
+    // one of the two answers would be believed.
+    if (this.regaining === mine) return;
+    this.regaining = mine;
+    const focus = await this.answered(this.askFocus(mine));
+    if (mine !== this.attempt) return;
+    this.regaining = -1;
+    if (this.focusLost && focus?.value === true) this.applyFocus(true);
   }
 
   // clearFocus forgets the interruption after the focus was abandoned: nothing
@@ -419,7 +525,9 @@ export class VoiceController {
     if (mine !== this.attempt) return;
     if (!session.ok) {
       this.camera.refused();
-      this.act(afterRefusal(session), mine);
+      // No answer from conchd says nothing of voice. A first join says which.
+      const silent = session.failure === 'network' && !this.letIn;
+      this.act(silent ? { kind: 'stop', why: noServer } : afterRefusal(session), mine);
       return;
     }
     const grant = session.value.rooms.find((g) => g.audience === undefined);
@@ -435,6 +543,9 @@ export class VoiceController {
     this.room = room;
     this.transmitter.reset();
     const events: RoomEvents = {
+      onConnected: () => {
+        if (mine === this.attempt && room === this.room) this.letIn = true;
+      },
       onReconnecting: () => {
         if (mine !== this.attempt) return;
         this.set({ phase: 'reconnecting' });
@@ -490,9 +601,8 @@ export class VoiceController {
       if (mine !== this.attempt || room !== this.room) return;
       this.o.log(`connect failed: ${errorName(e)}`);
       this.dropRoom();
-      // A first connection that fails is not retried in a loop: voice is
-      // unavailable (M-R4). One that had worked is retried by the table.
-      this.act(this.everConnected ? { kind: 'retry' } : { kind: 'stop', why: 'Could not connect to voice. Voice may be unavailable on this server.' }, mine);
+      // With no word from the SDK before it: no connection, or no microphone.
+      this.act(this.everConnected ? { kind: 'retry' } : { kind: 'stop', why: unreachable }, mine);
       return;
     }
     if (mine !== this.attempt || room !== this.room) {
@@ -589,7 +699,12 @@ export class VoiceController {
     this.reportsExcused = false;
   }
 
-  // act carries out the disconnect table's answer.
+  // act carries out the disconnect table's answer. A first connection that fails
+  // is not retried in a loop: voice is unavailable (M-R4). One that LiveKit had
+  // let in is retried. This is asked here, and not only where connect's error is
+  // caught, because the SDK sends its Disconnected event before that error
+  // (#3748). A join that is only ever turned away asks conchd again at once,
+  // then with the retry's waits, and ends after turnedAwayMax.
   private act(next: Next, mine: number): void {
     if (mine !== this.attempt) return;
     switch (next.kind) {
@@ -597,11 +712,20 @@ export class VoiceController {
         void this.leave(next.why, false);
         return;
       case 'new_session': {
+        const turned = this.everConnected ? 0 : ++this.turnedAway;
+        if (turned >= turnedAwayMax) {
+          void this.leave(unreachable, false);
+          return;
+        }
         this.dropRoom();
-        void this.afterAway(mine, 0);
+        void this.afterAway(mine, turned < 2 ? 0 : retryDelay(turned - 2, this.o.random));
         return;
       }
       case 'retry': {
+        if (!this.letIn) {
+          void this.leave(unreachable, false);
+          return;
+        }
         this.dropRoom();
         void this.afterAway(mine, retryDelay(this.retries++, this.o.random));
         return;
@@ -637,11 +761,13 @@ export class VoiceController {
     this.claimed = new Set();
   }
 
-  // leave is the Leave button. graceful waits (briefly) for the microphone to
-  // mute and `stopped` to be reported before the room goes.
+  // leave is the Leave button, in voice and while joining. graceful waits
+  // (briefly) for the microphone to mute and `stopped` to be reported before the
+  // room goes.
   async leave(why: string | null = null, graceful = true): Promise<void> {
     if (this.s.phase === 'idle') return;
     const mine = ++this.attempt;
+    const taken = this.taken;
     this.clearRetry();
     this.held = false;
     this.gate.shut();
@@ -654,13 +780,16 @@ export class VoiceController {
       await this.reports.drain(1500);
     }
     if (mine !== this.attempt) return;
+    // Also while connecting: LiveKit may have let the phone in by now.
+    if (this.s.channel !== null && (this.room !== null || this.letIn)) this.departed = { channel: this.s.channel, at: this.nowMs() };
+    this.letIn = false;
     this.dropRoom();
     // Once more, after the room is gone: a camera tap that was still in
     // flight when Leave began must not turn the camera on afterwards.
     await this.camera.stop('left');
-    await this.o.native.abandonFocus().catch(() => undefined);
-    this.clearFocus();
-    await this.o.native.stopService().catch(() => undefined);
+    await this.giveBack(taken);
+    // Left or signed out again meanwhile: that one says how it ended.
+    if (mine !== this.attempt) return;
     this.forgetMute();
     this.set({ ...initialFor(this.s), phase: 'idle', channel: this.s.channel, why, warning: null, participants: [], transmitting: false, gateOpen: false });
     // Presence follows the channel on screen again.
@@ -670,7 +799,7 @@ export class VoiceController {
   // tearDown is the credential gone (a 401): media first, no waiting, and no
   // report is sent with a dead bearer. The app shows signed out after it.
   async tearDown(): Promise<void> {
-    this.attempt++;
+    const mine = ++this.attempt;
     this.clearRetry();
     this.stopPolling();
     this.held = false;
@@ -681,10 +810,10 @@ export class VoiceController {
     // must not keep the room, the focus and the service up.
     const stopped = this.camera.stop('left');
     this.dropRoom();
-    await this.o.native.abandonFocus().catch(() => undefined);
-    this.clearFocus();
-    await this.o.native.stopService().catch(() => undefined);
+    await this.giveBack(this.taken);
     await stopped;
+    // A join begun meanwhile, with a new credential, is not this one's to forget.
+    if (mine !== this.attempt && this.s.phase !== 'idle') return;
     this.forgetMute();
     this.set({ ...initial, camera: this.camera.state, cameraOn: this.camera.on, cameraExtra: this.camera.extra });
   }

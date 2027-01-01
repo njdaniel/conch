@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiClient, signInCode, signInTarget, type Fetch, type HttpInit } from '../src/app/client';
+import { ApiClient, requestDeadline, signInCode, signInTarget, type Fetch, type HttpInit } from '../src/app/client';
+import { FakeClock, settle } from './fakes';
 
 interface Call {
   url: string;
@@ -134,3 +135,33 @@ test('an unauthenticated call is refused without a request', async () => {
   assert.ok(!r.ok && r.failure === 'unauthorized');
   assert.equal(calls.length, 0);
 });
+
+// Of the two requests a join waits for (#3712, #3877).
+for (const ask of ['presence', 'voiceSession'] as const) {
+  test(`${ask} without an answer ends at its deadline, and is stopped`, async () => {
+    for (const part of ['the answer', 'its body'] as const) {
+      const clock = new FakeClock();
+      let abort: AbortSignal | undefined;
+      const api = new ApiClient({
+        fetch: (url, init) => {
+          if (url.endsWith('/v1/login')) return Promise.resolve({ status: 200, json: () => Promise.resolve({ next: 'signed_in', principal, credential, token: 'b' }) });
+          abort = init.signal;
+          return part === 'the answer' ? new Promise(() => undefined) : Promise.resolve({ status: 200, json: () => new Promise(() => undefined) });
+        },
+        onSignal: () => undefined,
+        clock,
+      });
+      api.setServer('http://example.test:1');
+      await api.login('sam', 'pw');
+      let over = false;
+      const asked = api[ask]('general').finally(() => (over = true));
+      clock.advance(requestDeadline - 1);
+      await settle();
+      assert.equal(over, false);
+      clock.advance(1);
+      assert.deepEqual(await asked, { ok: false, failure: 'network' }, part);
+      assert.equal(abort?.aborted, true);
+      assert.equal(clock.pending, 0);
+    }
+  });
+}
