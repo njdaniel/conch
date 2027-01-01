@@ -2049,9 +2049,12 @@ class Kept implements KeptScreen {
 class KeptCam implements KeptCamera {
   readonly track: LocalVideoTrack;
   onEnded: (() => void) | null = null;
+  // Takes down what the SDK may have published of the capture since.
+  private readonly takeDown: () => void;
 
-  constructor(track: LocalVideoTrack) {
+  constructor(track: LocalVideoTrack, takeDown: () => void) {
     this.track = track;
+    this.takeDown = takeDown;
     // The track's own event, which follows the capture through a switch of
     // camera (the SDK moves it to each new MediaStreamTrack).
     track.on(TrackEvent.Ended, this.ended);
@@ -2068,9 +2071,10 @@ class KeptCam implements KeptCamera {
   stop = (): void => {
     this.forget();
     this.track.stop();
+    this.takeDown();
   };
 
-  // forget stops listening: the capture is another connection's now.
+  // forget stops listening: the capture is a connection's again.
   forget = (): void => {
     this.onEnded = null;
     this.track.off(TrackEvent.Ended, this.ended);
@@ -2239,6 +2243,9 @@ class LiveKitAdapter implements Room {
   private forgetEnded: () => void = () => undefined;
   // The captures this connection kept for the next one: never its to stop.
   private readonly keptTracks = new WeakSet<LocalVideoTrack>();
+  // The capture this connection gave up last, until it takes it back: in a
+  // full reconnect the SDK publishes it here again, blanked (issue #3874).
+  private keptCamera: LocalVideoTrack | null = null;
   // The tracks that arrived with a kind their source disagrees with (S1),
   // by sid: never subscribed again.
   private readonly refused = new Set<string>();
@@ -2373,6 +2380,13 @@ class LiveKitAdapter implements Room {
         this.reportPlayback();
       })
       .on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
+        if (pub.source === Track.Source.Camera) {
+          // The SDK, publishing every track again after a full reconnect,
+          // publishes a camera turned off in that moment too. Nobody holds
+          // it, so it is taken down.
+          if (pub.track !== undefined && pub.track !== this.camera && pub.track !== this.keptCamera) void unpublish(room, pub.track);
+          return;
+        }
         if (pub.source !== Track.Source.Microphone) return;
         // Published again by the SDK after a full reconnect: as the gate is now.
         // The SDK makes a new publication for the same track and empties the old
@@ -2396,6 +2410,13 @@ class LiveKitAdapter implements Room {
           if (this.stoppingCamera || this.closed) return;
           const track = pub.track;
           if (track !== undefined && track !== this.camera) return;
+          // In a full reconnect the SDK takes each track down itself, to
+          // publish it again at once on the new connection (issue #3874).
+          // Told now, before it does, so that what it publishes is blanked.
+          if (track !== undefined && room.state === ConnectionState.Reconnecting) {
+            events.onCameraInterrupted();
+            return;
+          }
           this.cameraPub = null;
           window.setTimeout(() => {
             if (this.closed || room.state === ConnectionState.Disconnected) return;
@@ -3677,6 +3698,9 @@ class LiveKitAdapter implements Room {
     this.ensureOpen();
     const track = this.camera;
     if (track === null) throw new TakenError();
+    track.mediaStreamTrack.enabled = true;
+    // One the SDK published again itself is not published twice: it answers
+    // with the publication it has.
     const publication = await this.publishGranted(track, cameraPublishOptions(captureProfiles.get(track)), performance.now() + grantWait, () => this.camera === track);
     this.ensureOpen();
     this.cameraPub = publication;
@@ -3769,7 +3793,8 @@ class LiveKitAdapter implements Room {
     this.forgetEnded();
     if (track === null) return null;
     this.keptTracks.add(track);
-    // Blanked at once: black frames until the next connection adopts it.
+    this.keptCamera = track;
+    // Blanked at once: black frames until a connection publishes it again.
     track.mediaStreamTrack.enabled = false;
     if (this.selfView !== null) track.detach(this.selfView);
     this.stoppingCamera = true;
@@ -3779,7 +3804,10 @@ class LiveKitAdapter implements Room {
       this.stoppingCamera = false;
     }
     this.events?.onCameraChanged();
-    return new KeptCam(track);
+    return new KeptCam(track, () => {
+      if (this.keptCamera === track) this.keptCamera = null;
+      void unpublish(this.room, track);
+    });
   }
 
   adoptCamera(kept: KeptCamera): void {
@@ -3787,7 +3815,9 @@ class LiveKitAdapter implements Room {
     this.cameraTurn++;
     if (!(kept instanceof KeptCam)) throw new Error('voice: not a camera this page kept');
     kept.forget();
-    kept.track.mediaStreamTrack.enabled = true;
+    // Blanked until publishCamera: after a full reconnect it is published
+    // here already, and it may first move to another camera.
+    this.keptCamera = null;
     this.holdCamera(kept.track);
   }
 
@@ -3924,6 +3954,11 @@ class LiveKitAdapter implements Room {
     this.camera = null;
     this.cameraPub = null;
     camera?.stop();
+    // Leaving stops what is published, and the SDK may have published the kept
+    // one again: taken off first, it goes on capturing.
+    const kept = this.keptCamera;
+    this.keptCamera = null;
+    if (kept !== null) void this.room.localParticipant.unpublishTrack(kept, false).catch(() => undefined);
     this.selfView = null;
     const untapped = this.untap();
     const track = this.track;

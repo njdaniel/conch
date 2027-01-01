@@ -18,13 +18,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
 import type { PrivateCallSessionV1 } from '../schema/generated';
 import type { CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../api';
-import { VoiceClient, type ModeStore, type VoiceState } from './connection';
+import { reconnectLimit, VoiceClient, type ModeStore, type VoiceState } from './connection';
 import { defaultHang, type GateMode } from './gate';
 import { FakeClock, settle } from './fakes';
 
 interface Media {
   readonly kind: string;
   readyState: 'live' | 'ended';
+  enabled: boolean;
 }
 interface StubTrack {
   readonly source: string;
@@ -149,6 +150,9 @@ vi.mock('livekit-client', async (importOriginal) => {
         const mic = track.source === 'microphone';
         if (mic) sfu.publishes++;
         if (!this.allows(track.source)) throw new real.PublishTrackError('insufficient permissions', 403);
+        // As the SDK: a track that is published is not published twice.
+        const already = [...this.localParticipant.trackPublications.values()].find((p) => p.track === track);
+        if (already !== undefined) return already;
         const hold = mic ? sfu.holds.shift() : undefined;
         await hold;
         if (mic && sfu.publishFails) throw new Error('publication timed out');
@@ -192,7 +196,12 @@ vi.mock('livekit-client', async (importOriginal) => {
       sfu.duringConnect?.();
       return Promise.resolve();
     }
-    disconnect() { this.state = 'disconnected'; return Promise.resolve(); }
+    disconnect() {
+      // As the SDK: what is published then is stopped.
+      for (const p of [...this.localParticipant.trackPublications.values()]) if (p.track !== undefined) void this.localParticipant.unpublishTrack(p.track, true);
+      this.state = 'disconnected';
+      return Promise.resolve();
+    }
   }
   class FakePub {
     constructor(readonly source: string, readonly trackSid: string, public track: FakeTrack | undefined, readonly trackInfo: { muted: boolean }) {}
@@ -221,6 +230,7 @@ interface StubRoom {
   say: () => void;
   emit: (event: string, ...args: unknown[]) => void;
   published: (track: StubTrack, muted?: boolean) => StubPub;
+  allows: (source: string) => boolean;
   localParticipant: { trackPublications: Map<string, StubPub>; unpublishTrack: (track: StubTrack, stop?: boolean) => Promise<undefined> };
 }
 const room = () => sfu.room as StubRoom;
@@ -259,7 +269,7 @@ async function reconnect(during?: () => void, failing = false): Promise<void> {
     const { track } = p;
     if (track === undefined) continue;
     void r.localParticipant.unpublishTrack(track, false);
-    if (!(failing && p.source === 'microphone')) r.published(track);
+    if (!(failing && p.source === 'microphone') && r.allows(p.source)) r.published(track);
   }
   await settle();
   vi.advanceTimersByTime(5);
@@ -310,12 +320,17 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
   return { promise, resolve };
 }
 
+const claimedAt = '2026-12-29T10:00:00.000Z';
+const claimed: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: claimedAt } };
+
 function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode?: GateMode; readonly canPublish?: boolean; readonly answers?: TransmitAnswer[] } = {}) {
   const clock = new FakeClock();
   const modes: ModeStore = { get: () => mode, set: () => undefined };
   const sessions: string[] = [];
   const reports: string[] = [];
-  const claimed: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-12-29T10:00:00.000Z' } };
+  // The claim each camera request named, and conchd's answers to the next ones.
+  const claims: (string | undefined)[] = [];
+  const cameraAnswers: Promise<CameraClaimResult>[] = [];
   const client = new VoiceClient({
     clock,
     mode: modes,
@@ -334,10 +349,14 @@ function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode
     newRoom: newLiveKitRoom,
     claimShare: () => Promise.resolve({ ok: false, failure: 'network' }),
     stopShare: () => Promise.resolve(),
-    claimCamera: () => {
-      sfu.sources = [microphone, camera];
-      room().say();
-      return Promise.resolve(claimed);
+    claimCamera: async (_channel, startedAt) => {
+      claims.push(startedAt);
+      const answer = await (cameraAnswers.shift() ?? claimed);
+      if (answer.ok) {
+        sfu.sources = [microphone, camera];
+        room().say();
+      }
+      return answer;
     },
     stopCamera: () => Promise.resolve(),
   });
@@ -358,7 +377,7 @@ function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode
     clock.advance(ms);
     await settle();
   };
-  return { client, clock, sessions, reports, seen, press, release, speak };
+  return { client, clock, sessions, reports, claims, cameraAnswers, seen, press, release, speak };
 }
 
 async function join(t: ReturnType<typeof make>, watchOnly = false): Promise<void> {
@@ -848,6 +867,131 @@ describe('a change during a join, a publish or a reconnect', () => {
 
 // Issue #3830: the SDK says it is back once one track's publication fails (the
 // camera's), and the microphone's own comes after.
+// Issue #3874: in a full reconnect the SDK publishes the camera again at once,
+// before conchd has been asked about the claim.
+describe('a camera across a full reconnect', () => {
+  // seen is what LiveKit gets of the camera; blank a camera published that sends
+  // black frames alone.
+  const picture = () => pubs('camera').map((p) => (p.track?.mediaStreamTrack.readyState !== 'live' ? 'dead' : p.track.mediaStreamTrack.enabled ? 'seen' : 'blank'));
+  const captures = () => sfu.medias.filter((m) => m.kind === 'video').length;
+  const stale: CameraClaimResult = { ok: false, failure: 'invalid', status: 409, code: 'voice_camera_stale' };
+  async function on() {
+    const t = make();
+    await join(t);
+    await t.client.startCamera();
+    await settle();
+    expect(picture()).toEqual(['seen']);
+    await t.press();
+    return t;
+  }
+  // conchd is its next answer, given when the test says.
+  const conchd = (t: ReturnType<typeof make>, answer: CameraClaimResult) => {
+    const wait = deferred();
+    t.cameraAnswers.push(wait.promise.then(() => answer));
+    return async () => {
+      wait.resolve();
+      for (let i = 0; i < 4; i++) await settle();
+      vi.advanceTimersByTime(5);
+      await settle();
+    };
+  };
+
+  it.each([
+    ['LiveKit still allows it', [microphone, camera], ['blank']],
+    ['LiveKit no longer allows it', [microphone], []],
+  ])('goes on with the same capture once conchd has answered, where %s', async (_what, sources, meanwhile) => {
+    const t = await on();
+    const answer = conchd(t, claimed);
+    const before = pubs('camera')[0]?.track;
+    await reconnect(() => {
+      sfu.sources = sources;
+      room().say();
+    });
+    // The microphone is back already: the camera holds nothing up.
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(pubs('microphone')).toHaveLength(1);
+    expect(picture()).toEqual(meanwhile);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+    await answer();
+    expect(picture()).toEqual(['seen']);
+    expect(pubs('camera')[0]?.track).toBe(before);
+    expect(t.client.snapshot()).toMatchObject({ cameraTrack: 'published', camera: { kind: 'sending' } });
+    expect(t.claims).toEqual([undefined, claimedAt]);
+    expect(captures()).toBe(1);
+    // And again.
+    await reconnect();
+    expect(picture()).toEqual(['seen']);
+    expect(t.claims).toEqual([undefined, claimedAt, claimedAt]);
+  });
+
+  it('refused by conchd stops, lets the camera go and says so', async () => {
+    const t = await on();
+    const answer = conchd(t, stale);
+    await reconnect();
+    await answer();
+    expect(picture()).toEqual([]);
+    expect(held('video')).toBe(false);
+    expect(t.client.snapshot().camera).toEqual({ kind: 'failed', reason: 'stale' });
+    expect(t.claims).toEqual([undefined, claimedAt]);
+  });
+
+  it.each(['before the reconnect', 'before LiveKit is back', 'while conchd is asked'] as const)('turned off %s, it stays off', async (when) => {
+    const t = await on();
+    const answer = conchd(t, claimed);
+    const off = () => { void t.client.stopCamera(); };
+    if (when === 'before the reconnect') off();
+    await reconnect(when === 'before LiveKit is back' ? off : undefined);
+    if (when === 'while conchd is asked') {
+      expect(picture()).toEqual(['blank']);
+      off();
+    }
+    await answer();
+    expect(picture()).toEqual([]);
+    expect(held('video')).toBe(false);
+    expect(t.client.snapshot().camera).toEqual({ kind: 'off', ended: 'self' });
+    expect(captures()).toBe(1);
+  });
+
+  // The SDK takes each track down and publishes it some moments later.
+  it('turned off just before the SDK publishes it again, it is taken down', async () => {
+    const t = await on();
+    const r = room();
+    const track = pubs('camera')[0]?.track;
+    if (track === undefined) throw new Error('no camera');
+    r.state = 'reconnecting';
+    r.emit('reconnecting');
+    void r.localParticipant.unpublishTrack(track, false);
+    void t.client.stopCamera();
+    await settle();
+    r.published(track);
+    await settle();
+    expect(picture()).toEqual([]);
+    expect(held('video')).toBe(false);
+  });
+
+  it('goes to the next connection, still capturing, when the SDK does not get back', async () => {
+    const t = await on();
+    const r = room();
+    const track = pubs('camera')[0]?.track;
+    if (track === undefined) throw new Error('no camera');
+    r.state = 'reconnecting';
+    r.emit('reconnecting');
+    void r.localParticipant.unpublishTrack(track, false);
+    r.published(track);
+    await settle();
+    t.clock.advance(reconnectLimit);
+    for (let i = 0; i < 4; i++) await settle();
+    t.clock.advance(1_000);
+    for (let i = 0; i < 8; i++) await settle();
+    expect(room()).not.toBe(r);
+    expect(picture()).toEqual(['seen']);
+    expect(pubs('camera')[0]?.track).toBe(track);
+    expect(t.claims).toEqual([undefined, claimedAt]);
+  });
+});
+
 describe('a microphone published again only after the reconnect', () => {
   it.each<{ readonly what: string; readonly act: (t: ReturnType<typeof make>) => Promise<void> | void; readonly live: boolean }>([
     { what: 'a key pressed since is heard', act: (t) => t.press(), live: true },

@@ -784,6 +784,121 @@ describe('the one rule (S2): only the button sends an un-named claim', () => {
     expect(t.log).not.toContain('next adopt');
   });
 
+  // Issue #3874: the SDK makes its connection to LiveKit anew, and says so as
+  // it takes the camera down.
+  describe('a full reconnect inside the SDK', () => {
+    it('keeps the capture at once, and the same room takes it back once the claim is continued by name', async () => {
+      const t = await sending();
+      t.log.length = 0;
+      t.client.interrupted();
+      expect(t.log).toEqual(['room keep']);
+      expect(cameraNote(t.client.current)).toMatch(/held, and sends nothing/);
+      // LiveKit saying the track went is part of it.
+      t.client.ended('server');
+      await t.client.reconnected();
+      expect(t.log).toEqual(['room keep', `POST general ?started_at=${started}`, 'room adopt', 'room grant', 'room publish']);
+      expect(t.client.current).toEqual({ kind: 'sending' });
+      t.clock.advance(keepLimit);
+      expect(t.client.current).toEqual({ kind: 'sending' });
+    });
+
+    const noneBack = async (t: Awaited<ReturnType<typeof sending>>) => {
+      await t.client.reconnected();
+      await settle();
+      expect(t.room.captured).toBe(false);
+      expect(t.room.kept?.stopped).toBe(true);
+      expect(t.claims.slice(1).filter((c) => c === undefined)).toEqual([]);
+    };
+    it.each<[string, (t: Awaited<ReturnType<typeof sending>>) => void, CameraState]>([
+      ['the person', (t) => { void t.client.stop('self'); }, { kind: 'off', ended: 'self' }],
+      ['an operator', (t) => { t.client.presence(ended('operator')); }, { kind: 'off', ended: 'operator' }],
+      ['the device', (t) => { t.client.ended('device'); }, { kind: 'failed', reason: 'disconnected' }],
+      ['another device of the person', (t) => { t.client.lost('displaced'); }, { kind: 'off', ended: 'lost' }],
+      ['leaving', (t) => { t.client.lost('stop'); }, { kind: 'off', ended: 'lost' }],
+      ['the limit', (t) => { t.clock.advance(keepLimit); }, { kind: 'off', ended: 'lost' }],
+    ])('turned off by %s meanwhile, it stays off', async (_who, off, state) => {
+      const t = await sending();
+      t.client.interrupted();
+      off(t);
+      await settle();
+      expect(t.client.current).toEqual(state);
+      await noneBack(t);
+      expect(t.client.current).toEqual(state);
+      expect(t.claims).toEqual([undefined]);
+    });
+
+    it('turned off and on again elsewhere, it is that camera the next reconnect is about', async () => {
+      const t = await sending();
+      t.client.interrupted();
+      await t.client.stop('self');
+      const next = new StubCamRoom(t.log, 'next');
+      await t.client.start('general', next, null);
+      await t.client.reconnected();
+      expect(t.claims).toEqual([undefined, undefined, started]);
+      await t.client.stop('self');
+      expect(next.captured).toBe(false);
+    });
+
+    it('refused, it stops and says so', async () => {
+      const t = await sending(setup([granted(), refused(409, 'voice_camera_stale')]));
+      t.client.interrupted();
+      await noneBack(t);
+      expect(t.log).not.toContain('room adopt');
+      expect(cameraNote(t.client.current)).toBe('Your camera was turned off.');
+    });
+
+    it('a camera still being started stops', async () => {
+      const t = setup();
+      t.room.hold = 'publish';
+      void t.client.start('general', t.room, null);
+      await settle();
+      t.client.interrupted();
+      await settle();
+      expect(t.client.current).toEqual({ kind: 'off', ended: 'server' });
+      expect(t.room.captured).toBe(false);
+      await t.client.reconnected();
+      expect(t.claims).toEqual([undefined]);
+    });
+
+    it('that fails hands the capture to the next connection', async () => {
+      const t = await sending();
+      t.client.interrupted();
+      t.client.lost('keep');
+      await t.client.reconnected();
+      expect(t.claims).toEqual([undefined]);
+      t.client.connected('general', new StubCamRoom(t.log, 'next'));
+      await settle();
+      expect(t.claims).toEqual([undefined, started]);
+      expect(t.log.slice(-3)).toEqual(['next adopt', 'next grant', 'next publish']);
+      expect(t.client.current).toEqual({ kind: 'sending' });
+    });
+
+    it('whose room was deleted waits for presence, and not for long', async () => {
+      const t = await sending();
+      t.client.interrupted();
+      t.client.lost('renewal');
+      t.client.connected('general', new StubCamRoom(t.log, 'next'));
+      await settle();
+      expect(t.claims).toEqual([undefined]);
+      t.clock.advance(renewalGrace);
+      await settle();
+      expect(t.client.current).toEqual({ kind: 'off', ended: 'lost' });
+      expect(t.room.kept?.stopped).toBe(true);
+    });
+
+    it('into a room presence says is being renewed leaves the camera to the next connection', async () => {
+      const t = await sending(setup([granted(), granted(adopted)]));
+      t.client.interrupted();
+      t.client.presence(ended('rotated'));
+      await t.client.reconnected();
+      expect(t.claims).toEqual([undefined]);
+      t.client.connected('general', new StubCamRoom(t.log, 'next'));
+      await settle();
+      expect(t.claims).toEqual([undefined, started]);
+      expect(t.client.current).toEqual({ kind: 'sending' });
+    });
+  });
+
   it('a full reconnect after the capture was stopped never turns it back on', async () => {
     const t = await sending();
     await t.client.stop('self');

@@ -75,8 +75,8 @@ export interface CameraRoom {
   // Takes the capture off this connection, still capturing but blanked, for
   // the next one; null when there was none.
   readonly keepCamera: () => KeptCamera | null;
-  // Gives this connection a capture kept from an earlier one, unblanked:
-  // publishCamera publishes it.
+  // Gives this connection a capture kept from an earlier one, or from itself
+  // before a full reconnect: publishCamera unblanks and publishes it.
   readonly adoptCamera: (kept: KeptCamera) => void;
   // The device the capture is on, or null while nothing is captured.
   readonly cameraInUse: () => string | null;
@@ -114,8 +114,8 @@ export type CameraState =
   | { readonly kind: 'granted-waiting' }
   | { readonly kind: 'publishing' }
   | { readonly kind: 'sending' }
-  // Between two connections: the capture is held, blanked and published
-  // nowhere, until the next connection claims it again by name.
+  // Between two connections, or in a full reconnect of one: the capture is
+  // held, blanked, until it is claimed again by name.
   | { readonly kind: 'resuming' }
   | { readonly kind: 'stopping' }
   | { readonly kind: 'failed'; readonly reason: CameraFailure };
@@ -320,6 +320,8 @@ export class CameraClient {
   private kept: KeptCamera | null = null;
   private loss: CameraLoss | null = null;
   private renewal = false;
+  // The room whose full reconnect the capture is kept for (interrupted).
+  private returning: CameraRoom | null = null;
   private keepTimer: unknown = null;
   private graceTimer: unknown = null;
   private reclaiming = false;
@@ -508,6 +510,20 @@ export class CameraClient {
     void this.serverEnded();
   }
 
+  // interrupted is the SDK making its connection to LiveKit anew (issue #3874).
+  // It publishes the camera again at once, before conchd has been asked; so the
+  // capture is kept, blanked, as between two connections, and goes on once the
+  // claim is continued by name (reconnected). A camera not sending yet stops.
+  interrupted(): void {
+    if (this.state.kind !== 'sending') {
+      this.ended('server');
+      return;
+    }
+    const room = this.room;
+    this.suspend('keep');
+    if (this.kept !== null) this.returning = room;
+  }
+
   // presence is why this person's last claim ended, from their own presence
   // document, matched to the claim by its started_at. Only the room's
   // renewal is resumed; any other reason stops the capture, and nothing is
@@ -559,6 +575,9 @@ export class CameraClient {
       this.reclaiming = false;
       this.room = null;
       if (loss === 'stop' || loss === 'displaced') void this.giveUp('lost');
+      // The reconnect it was kept for did not come back: it is kept for the
+      // next connection now, and as this end says.
+      else if (this.returning !== null) this.keepFor(loss);
       return;
     }
     if (this.state.kind !== 'sending' || loss === 'stop' || loss === 'displaced') {
@@ -584,9 +603,19 @@ export class CameraClient {
 
   // reconnected is the SDK's own reconnect: the connection made anew needs
   // the source granted to it again, so the claim is named. A stale answer
-  // means the server no longer holds it, and the capture stops.
+  // means the server no longer holds it, and the capture stops. A capture kept
+  // for this reconnect goes on once that is answered.
   async reconnected(): Promise<void> {
-    const { channel, claimed } = this;
+    const { channel, claimed, returning } = this;
+    if (returning !== null) {
+      this.returning = null;
+      // The room is being renewed: this connection is to end, and the next
+      // one carries the camera.
+      if (this.renewal) return;
+      this.room = returning;
+      await this.resume();
+      return;
+    }
     if (this.state.kind !== 'sending' || channel === null || claimed === null) return;
     const mine = this.attempt;
     const answer = await this.claimFor(mine, channel, claimed);
@@ -709,7 +738,6 @@ export class CameraClient {
   // room that presence has not yet said was renewed is given renewalGrace.
   private suspend(loss: CameraLoss): void {
     this.attempt++;
-    this.loss = loss;
     const room = this.room;
     this.room = null;
     // Kept before the state says so, so that whatever reads the state then
@@ -735,6 +763,14 @@ export class CameraClient {
         if (this.state.kind === 'resuming') void this.giveUp(this.told ?? 'lost');
       }, keepLimit);
     }
+    this.keepFor(loss);
+  }
+
+  // keepFor says how the connection was lost: a capture whose room was deleted
+  // waits for presence to say the room was renewed, and not for long.
+  private keepFor(loss: CameraLoss): void {
+    this.returning = null;
+    this.loss = loss;
     if (loss === 'renewal' && !this.renewal && this.graceTimer === null) {
       this.graceTimer = this.clock.setTimeout(() => {
         this.graceTimer = null;
@@ -801,6 +837,7 @@ export class CameraClient {
     this.kept = null;
     this.renewal = false;
     this.loss = null;
+    this.returning = null;
     this.reclaiming = false;
     if (kept === null) return;
     kept.onEnded = null;
