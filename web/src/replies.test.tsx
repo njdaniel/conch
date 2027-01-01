@@ -643,6 +643,20 @@ describe('blocking a thread author', () => {
     expect(await screen.findByRole('textbox', { name: 'Reply in thread' })).toHaveProperty('value', 'Half written');
   });
 
+  it('gives the focus to the message when a blocked author removes it', async () => {
+    const after = (first: MessageV2) => <BlocksProvider value={blocks(3)}>{conversation([first, otherReply, myReply], [], vi.fn(), 'open', 7)}</BlocksProvider>;
+    const { rerender } = render(after(privateRoot));
+    fireEvent.click(messageRow(3).getByRole('button', { name: /^Open thread for ada/ }));
+    const box = await screen.findByRole('textbox', { name: 'Reply in thread' });
+    box.focus();
+    expect(document.activeElement).toBe(box);
+
+    rerender(after({ ...privateRoot, body: 'This message was removed by its author.', removed: true }));
+
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector('.log > .messages > li[data-message-id="1"]'));
+  });
+
   it('restores the author, root and replies in place when unblocked', async () => {
     const { rerender } = render(withBlocks(3));
     fireEvent.click(messageRow(3).getByRole('button', { name: /^Open thread for ada/ }));

@@ -16,7 +16,7 @@ import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
 import { ProfileCard } from './ProfileCard';
 import { usePhone } from './phone';
-import { placeOffset, readThreadPlace, restoreThreadPlace, type ThreadPlace } from './threadPlace';
+import { partsUnder, placeOffset, placeStillThere, readThreadPlace, restoreThreadPlace, type PartInView, type ThreadPlace } from './threadPlace';
 import type { IdentityKey } from './identityMarks';
 import { Linkified, previewText } from './Linkified';
 import { useDisplayBody } from './spoilerFiles';
@@ -1251,7 +1251,7 @@ export function Conversation({
   });
   const inlineThreadSlot = useRef<HTMLDivElement>(null);
   const [inlineSlotChange, setInlineSlotChange] = useState(0);
-  const detachedThread = useRef<{ readonly focus: HTMLElement | null; readonly place: ThreadPlace | null; readonly following: boolean } | null>(null);
+  const detachedThread = useRef<{ readonly focus: HTMLElement | null; readonly place: ThreadPlace | null; readonly seen: readonly PartInView[]; readonly following: boolean } | null>(null);
   // Collapsing or revealing the row can replace the slot without changing
   // the anchor. Save the view before it goes and tell the placement effect.
   const [inlineThread] = useState(() => <div className="thread-slot" ref={(slot) => {
@@ -1268,9 +1268,12 @@ export function Conversation({
         const top = el.getBoundingClientRect().top + el.clientTop;
         const bounds = pane.getBoundingClientRect();
         const reading = bounds.bottom > top && bounds.top < top + el.clientHeight;
+        const held = threadPlace.current?.place;
+        const place = !reading || following ? null : held !== undefined && placeOffset(held, el) !== null ? held : readThreadPlace(pane, el);
         detachedThread.current = {
           focus: active instanceof HTMLElement && pane.contains(active) ? active : null,
-          place: reading && !following ? threadPlace.current?.place ?? readThreadPlace(pane, el) : null,
+          place,
+          seen: place === null ? [] : partsUnder(place, pane, el),
           following,
         };
       }
@@ -1857,13 +1860,17 @@ export function Conversation({
       // changed counts: by now the browser has wrapped and moved the rows.
       const from = threadPage ? el : pane;
       const held = threadPlace.current;
-      const place = detached !== null ? detached.place
+      const was = detached !== null ? detached.place
         : held !== null && placeOffset(held.place, from) !== null ? held.place : readThreadPlace(pane, from);
       const active = detached === null ? document.activeElement : detached.focus;
       slot.append(threadHost);
       if (active instanceof HTMLElement && pane.contains(active)) active.focus({ preventScroll: true });
       else if (threadPage && active === document.body) pane.querySelector<HTMLElement>('.thread-head > h3')?.focus({ preventScroll: true });
+      // The focus was on something that went with the change, such as the reply
+      // box of a message removed just now.
+      else if (detached !== null && detached.focus !== null && document.activeElement === document.body) slot.closest<HTMLElement>('li[data-message-id]')?.focus({ preventScroll: true });
       const scroller = threadPage ? pane : el;
+      const place = was === null || detached === null ? was : placeStillThere(was, detached.seen, pane, scroller);
       if (!threadPage && detached?.following === true) {
         el.scrollTop = el.scrollHeight;
         threadPlace.current = null;

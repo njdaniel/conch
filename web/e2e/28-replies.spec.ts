@@ -296,7 +296,7 @@ for (const [size, options] of kept) {
   });
 }
 
-async function threadToRead(world: World, secrets: string[], readingBack: boolean) {
+async function threadToRead(world: World, secrets: string[], readingBack: boolean, ownAbove = true) {
   const channel = unique('block-scroll');
   const name = unique('author');
   const operator = world.tokens.operator;
@@ -314,7 +314,7 @@ async function threadToRead(world: World, secrets: string[], readingBack: boolea
   const root = await post(world, token, channel, lines('First message line', 24));
   if (readingBack) {
     await reply(world, token, channel, root.id, lines('Reply from the first author', 14));
-    await reply(world, viewer, channel, root.id, lines('Earlier reply line', 12));
+    if (ownAbove) await reply(world, viewer, channel, root.id, lines('Earlier reply line', 12));
   } else {
     await reply(world, viewer, channel, root.id, 'An earlier reply');
   }
@@ -328,12 +328,16 @@ const afterLayout = (page: Page) => page.evaluate(() => new Promise<void>((done)
   requestAnimationFrame(() => { requestAnimationFrame(() => { done(); }); });
 }));
 
-for (const [change, method] of [
-  ['blocking elsewhere', 'PUT'],
-  ['unblocking with the reply box focused', 'DELETE'],
+// The row at the top of the view is the reader's own, or one that the block
+// draws anew.
+for (const [change, method, ownAbove] of [
+  ['blocking elsewhere', 'PUT', true],
+  ['blocking elsewhere, under a reply of theirs,', 'PUT', false],
+  ['unblocking with the reply box focused', 'DELETE', true],
+  ['unblocking with the reply box focused, under a reply of theirs,', 'DELETE', false],
 ] as const) {
   test(`${change} keeps the reply being read in place`, async ({ meet, secrets, world }) => {
-    const { channel, answer, viewer, blockPath } = await threadToRead(world, secrets, true);
+    const { channel, answer, viewer, blockPath } = await threadToRead(world, secrets, true, ownAbove);
     const unblocking = method === 'DELETE';
     if (unblocking) expect((await call(world, viewer, 'PUT', blockPath)).status).toBe(200);
     const { page } = await meet(kept[0][1]);
