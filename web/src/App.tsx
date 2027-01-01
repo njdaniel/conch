@@ -79,6 +79,7 @@ import { usePush } from './usePush';
 import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import { SearchPanel } from './SearchPanel';
+import { focusWasLost } from './pageModal';
 import { useFeedVisibility, useReadState } from './useReadState';
 import { useFrames } from './useFrames';
 import { useChannelRefresh } from './useChannelRefresh';
@@ -723,7 +724,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     if (!restoreSearchFocus.current) return;
     restoreSearchFocus.current = false;
-    document.getElementById('channel-search-open')?.focus();
+    if (focusWasLost()) document.getElementById('channel-search-open')?.focus();
   }, [searchOpen]);
   // The one way a channel is opened: from the list, or from the voice strip.
   const onOpen = useCallback(

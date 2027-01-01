@@ -1,3 +1,5 @@
+import { busyButton } from './busyButton';
+import { dismissOnEscape, useRemovedFocus } from './pageModal';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
@@ -55,6 +57,7 @@ export function moderationQuestion(op: ModerationOperation, name: string, channe
 }
 export function ModerationConfirm({ op, id, name, channel, channelId, onClose, onDone, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly channelId?: number | undefined; readonly onClose: () => void; readonly onDone?: () => void; readonly onUnauthorized?: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
+  const restore = useRemovedFocus(() => cancel.current?.focus());
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<string | null>(null);
@@ -72,14 +75,16 @@ export function ModerationConfirm({ op, id, name, channel, channelId, onClose, o
     } else if (result.failure === 'unauthorized') { setLine('Your sign-in has expired. Sign in again.'); onUnauthorized?.(); }
     else setLine(result.code === channelMismatch ? `${channelMovedLine} Nothing was removed or changed.` : result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`));
   }
-  return <div role="group" aria-label="Confirm moderation" className="member-confirm" onKeyDown={(event) => {
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); onClose(); }
+  return <div role="group" aria-label="Confirm moderation" className="member-confirm" {...restore} onKeyDown={(event) => {
+    dismissOnEscape(event, () => {
+      if (!lock.current) onClose();
+    });
   }}>
     <p>{moderationQuestion(op, name, channel)}</p>
     {line === null ? null : <p role="status">{line}</p>}
     <div className="actions">
-      {!done ? <button type="button" className="danger" disabled={busy} onClick={() => void save()}>{line === null ? moderationActionLabels[op] : 'Retry'}</button> : null}
-      <button ref={cancel} type="button" disabled={busy} onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
+      {!done ? <button type="button" className="danger" {...busyButton(busy)} onClick={() => void save()}>{line === null ? moderationActionLabels[op] : 'Retry'}</button> : null}
+      <button ref={cancel} type="button" {...busyButton(busy)} onClick={() => { if (!lock.current) onClose(); }}>{done ? 'Close' : 'Cancel'}</button>
     </div>
   </div>;
 }

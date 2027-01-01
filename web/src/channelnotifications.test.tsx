@@ -505,6 +505,32 @@ describe('Settings lists the channels with their own setting', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('restores focus from a cleared row and leaves focus elsewhere alone', async () => {
+    const answer = later<null>();
+    const onClear = vi.fn(() => answer.promise);
+    const tree = (settings: ReadonlyMap<number, ChannelNotificationsV1>) => (
+      <NotificationSettings policy="all" native={false} permission="default" supported={false} channels={channels}
+        onPolicy={() => undefined} onEnable={() => undefined} overrides={{ settings, loaded: true, onClear }} />
+    );
+    const listed = new Map<number, ChannelNotificationsV1>([[7, { channel_id: 7, level: 'off', muted: false }]]);
+    const { rerender } = render(tree(listed));
+    const summary = screen.getByText('Channel notification settings');
+    fireEvent.click(summary);
+    const clear = () => screen.getByRole('button', { name: 'Clear the notification setting of #general' });
+    clear().focus();
+    fireEvent.click(clear());
+    await act(async () => { answer.resolve(null); await answer.promise; });
+    rerender(tree(new Map()));
+    expect(document.activeElement).toBe(summary);
+
+    rerender(tree(listed));
+    clear().focus();
+    const policy = screen.getByLabelText('Message notifications');
+    policy.focus();
+    rerender(tree(new Map()));
+    expect(document.activeElement).toBe(policy);
+  });
+
   it('says how to set one when none is set', () => {
     render(
       <NotificationSettings policy="all" native={false} permission="default" supported={false} channels={channels}

@@ -1,3 +1,4 @@
+import { useRemovedFocus } from './pageModal';
 import { useContext, useRef, useState } from 'react';
 import { DesktopOS } from './platform/os';
 import { soundNames, sounds, useSoundPreferences, setSoundPreferences, type Sound } from './sounds';
@@ -123,10 +124,12 @@ function ChannelOverrideRow({ channel, settings, onClear }: {
 }
 
 function ChannelOverrideList({ channels, overrides }: { readonly channels: readonly ChannelV0[]; readonly overrides: ChannelOverrides }) {
+  const summary = useRef<HTMLElement>(null);
+  const restore = useRemovedFocus(() => summary.current?.focus());
   const listed = channels.filter((channel) => overrides.settings.has(channel.id));
   return (
-    <details>
-      <summary>Channel notification settings</summary>
+    <details {...restore}>
+      <summary ref={summary}>Channel notification settings</summary>
       {!overrides.loaded ? <p className="hint">Saved channel settings haven’t been read yet.</p> : null}
       {overrides.loaded && listed.length === 0 ? (
         <p className="hint">No channel has its own setting. Choose Notifications… in a channel’s ⋯ menu to give it one.</p>

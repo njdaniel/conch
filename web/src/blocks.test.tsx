@@ -90,6 +90,17 @@ describe('the collapsed row', () => {
   });
 });
 
+it('returns to Block… when Escape dismisses the question', () => {
+  const outer = vi.fn();
+  render(<div onKeyDown={outer}><BlocksProvider value={blocksOf([])}><BlockToggle id={blockedId} name="marlow" viewer={blocker} /></BlocksProvider></div>);
+  fireEvent.click(screen.getByRole('button', { name: 'Block…' }));
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  expect(outer).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Block…' }));
+});
+
 describe('the controls', () => {
   it('Block… asks first, saying what it does and does not do', async () => {
     const blocks = blocksOf([]);

@@ -65,6 +65,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('uses Escape to dismiss only the picture question and return to Remove picture', () => {
+  const escape = vi.fn();
+  render(<div onKeyDown={escape}><AvatarSettings id={4} avatar={saved.sha256} onChanged={vi.fn()} onUnauthorized={vi.fn()} /></div>);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  fireEvent.keyDown(cancel, { key: 'Escape', isComposing: true });
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBe(cancel);
+  escape.mockClear();
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  expect(escape).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove picture' }));
+});
+
 describe('AvatarSettings', () => {
   it('shows a labelled picker beside the current profile picture and keeps the hidden input focusable', () => {
     vi.mocked(avatarPictures.useAvatar).mockReturnValue('blob:current-picture');

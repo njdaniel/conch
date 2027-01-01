@@ -1,3 +1,4 @@
+import { dismissOnEscape, focusWasLost, useRemovedFocus } from './pageModal';
 import { messagePreview, useKnownFileNames } from './spoilerFiles';
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Glyph } from './Icons';
@@ -34,32 +35,37 @@ export function NotificationCenter({ alerts, onOpen, onClear, decisions = noDeci
   const deciding = decisions.length;
   const bell = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  // The entry that has focus. A poll can take it away (the approval was
-  // decided elsewhere): focus then goes to the entry now in its place (the
-  // one after it in the list as it was just before), the one before it, or
-  // the bell, never to the page's top.
-  const focused = useRef<number | null>(null);
-  const before = useRef<readonly WaitingDecision[]>(decisions);
-  useLayoutEffect(() => {
+  const center = useRef<HTMLDivElement>(null);
+  // When a decision goes away, try the closest surviving decision first.
+  // For Clear all or a message alert, return to the bell.
+  const before = useRef(decisions);
+  const restore = useRemovedFocus((removed) => {
+    if (!open) return;
+    const id = removed.dataset.decision;
+    if (id === undefined) {
+      bell.current?.focus();
+      return;
+    }
     const was = before.current;
-    before.current = decisions;
-    const id = focused.current;
-    if (id === null || decisions.some((d) => d.id === id)) return;
-    focused.current = null;
-    const at = document.activeElement;
-    if (at !== null && at !== document.body) return;
     // Where it was at the moment it went: the first entry after it that is
     // still listed, else the last before it that is.
-    const index = was.findIndex((d) => d.id === id);
+    const index = was.findIndex((d) => String(d.id) === id);
     const still = new Set(decisions.map((d) => d.id));
     const after = was.slice(index + 1).find((d) => still.has(d.id));
     const prior = [...was.slice(0, Math.max(index, 0))].reverse().find((d) => still.has(d.id));
     const next = after ?? prior;
     const target = next === undefined ? bell.current : list.current?.querySelector<HTMLButtonElement>(`button[data-decision="${String(next.id)}"]`);
     target?.focus();
-  }, [decisions]);
+  });
+  useLayoutEffect(() => { before.current = decisions; }, [decisions]);
   return (
-    <div className="notification-center">
+    <div ref={center} className="notification-center" {...restore} onKeyDown={(event) => {
+      if (!open) return;
+      dismissOnEscape(event, () => {
+        setOpen(false);
+        if (focusWasLost(center.current)) bell.current?.focus();
+      });
+    }}>
       <button ref={bell} type="button" className="icon-button" aria-expanded={open} aria-controls={`${id}-panel`} onClick={() => {
         setOpen(!open);
       }}>
@@ -86,13 +92,7 @@ export function NotificationCenter({ alerts, onOpen, onClear, decisions = noDeci
             <ul ref={list} aria-label="Needs your decision">
               {decisions.map((decision) => (
                 <li key={decision.id}>
-                  <button type="button" data-decision={decision.id} aria-label={`${decision.title}, in #${decision.channel}`} onFocus={() => {
-                    focused.current = decision.id;
-                  }} onBlur={(event) => {
-                    // Moved on to something else; a removal has no next target.
-                    if (event.relatedTarget !== null) focused.current = null;
-                  }} onClick={() => {
-                    focused.current = null;
+                  <button type="button" data-decision={decision.id} aria-label={`${decision.title}, in #${decision.channel}`} onClick={() => {
                     setOpen(false);
                     onOpenDecision?.(decision);
                     showConversation();
