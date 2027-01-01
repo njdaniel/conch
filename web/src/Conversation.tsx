@@ -37,7 +37,7 @@ import type { ChannelNoticeV1 } from './schema/generated';
 import type { LiveStatus, Person, Reading } from './useLiveChannel';
 import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
-import { useWheelAhead } from './wheelAhead';
+import { endOfLog, nearBottom, useWheelAhead } from './wheelAhead';
 import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
 import { fromServer } from './schema/validate';
 import { useMessageTranslation, useTranslationSwap } from './translation/MessageTranslation';
@@ -782,18 +782,12 @@ function syncStops(list: HTMLElement, stop: number | null) {
   }
 }
 
-// How close to the bottom still counts as being at it, in pixels.
-const nearBottom = 24;
 const feedRows = ':scope > .messages > li[data-message-id]';
 type FeedPosition = { readonly id: string; readonly offset: number; readonly scrollTop: number };
 type ClickedRow = { readonly id: string; readonly height: number };
 
 function nearEnd(log: HTMLElement): boolean {
   return log.scrollHeight - log.clientHeight - log.scrollTop <= nearBottom;
-}
-
-function endOfLog(log: HTMLElement): number {
-  return Math.max(0, log.scrollHeight - log.clientHeight);
 }
 
 // The message at the top of the log's view, its offset below the log's top,
@@ -1163,24 +1157,15 @@ export function Conversation({
   const canFollow = useCallback((el: HTMLDivElement) => {
     const previous = followedEnd.current;
     if (previous === null) return false;
-    // The browser can clamp to the end of a taller log before a second
-    // resize makes it shorter again. Use the near-end distance at the old
-    // or new size, even if the scroll event has yet to fire.
-    const near = () => Math.min(previous, endOfLog(el)) - el.scrollTop <= nearBottom;
-    if (near()) {
-      if (wheel.from(0) <= nearBottom) return true;
-      // The log got taller, or its rows shorter, and the browser moved it to
-      // the new end: nothing of the turn has come yet that following undoes.
-      if (endOfLog(el) < previous && endOfLog(el) - el.scrollTop <= 1) return true;
-      wheel.otherwise(() => {
-        if (!el.isConnected || !near() || writingIn(el)) return;
-        el.scrollTop = el.scrollHeight;
-        // Already at the end, it does not scroll, and no event says so.
-        setFollowing(el, true);
-        view.current = topOfView(el);
-        reportBottom.current(true);
-      });
-    }
+    const resume = () => {
+      if (writingIn(el)) return;
+      el.scrollTop = el.scrollHeight;
+      // Already at the end, it does not scroll, and no event says so.
+      setFollowing(el, true);
+      view.current = topOfView(el);
+      reportBottom.current(true);
+    };
+    if (wheel.follows(el, previous, resume)) return true;
     view.current = topOfView(el);
     setFollowing(el, false);
     reportBottom.current(false);
@@ -2290,8 +2275,7 @@ export function Conversation({
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
         onWheel={(event) => {
           const el = event.currentTarget;
-          const end = followedEnd.current ?? Infinity;
-          wheel.turned(event, el, () => Math.min(followedEnd.current ?? end, endOfLog(el)) - el.scrollTop);
+          wheel.turned(event, el, () => followedEnd.current);
         }}
         onScroll={(event) => {
           if (threadPage) return;
