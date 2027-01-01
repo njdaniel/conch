@@ -386,6 +386,20 @@ describe('parseFrame', () => {
   });
 });
 
+describe('one page read again after a break (issue #3815)', () => {
+  const start: ChatAction = { type: 'historyLoaded', channel: 'ops', messages: [msg(1), msg(2), msg(3)], more: false };
+  const part = (messages: readonly MessageV2[], more: boolean): ChatAction => ({ type: 'historyRefreshed', channel: 'ops', messages, more, since: 3, part: true });
+
+  it('keeps everything held when the page has only newer messages', () => {
+    expect(ids(run(start, part([msg(4), msg(5)], true)))).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('drops what it answers for and lacks, down to its own oldest message', () => {
+    expect(ids(run(start, part([msg(2), msg(4)], true)))).toEqual([1, 2, 4]);
+    expect(ids(run(start, part([msg(4)], false)))).toEqual([4]);
+  });
+});
+
 // Message editing (issue #845, docs/design/message-editing.md §7.1): a copy of
 // a message replaces the one held only if its edited_at is the same or later,
 // absent counting as earliest; an edit of a message not held is not a new one.

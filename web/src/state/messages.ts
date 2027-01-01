@@ -116,7 +116,11 @@ export type ChatAction =
   | { readonly type: 'historyFailed'; readonly channel: string }
   // The window re-read after a reconnect: like historyLoaded, but a message
   // the socket delivered after the read began (an id beyond the page) is kept.
-  | { readonly type: 'historyRefreshed'; readonly channel: string; readonly messages: readonly MessageV2[]; readonly more: boolean }
+  // since is the newest id the read answers for: a held message up to it that
+  // the read lacks is no longer the reader's to see (issue #3815). part is one
+  // page on the way to the whole: what is held from its oldest id up to since
+  // is put right by it at once, and what was missing above the oldest is added.
+  | { readonly type: 'historyRefreshed'; readonly channel: string; readonly messages: readonly MessageV2[]; readonly more: boolean; readonly since?: number; readonly part?: boolean }
   // A message from the socket (already validated).
   // own: the message is the caller's, so it may stand for a pending send of
   // theirs whose POST has not answered yet (issue #490).
@@ -243,6 +247,37 @@ function hold(base: ChannelChat, incoming: readonly MessageV2[]): ChannelChat {
   return prune({ ...c, byId: new Map([...merged].filter(([id]) => keep.has(id))), trimmed: true });
 }
 
+// putRight drops or replaces what is held in the ids one page answers for: up
+// to `since`, down to the page's oldest, or to the start with no more below.
+// What the page has above the oldest held one and is not held is added: a send
+// started next is then reconciled only with what comes after it. A page that
+// says nothing new changes nothing, so nothing is drawn again.
+function putRight(base: ChannelChat, page: readonly MessageV2[], more: boolean, since: number): ChannelChat {
+  const { channel, messages } = remember(base, page);
+  // Not from since: a page of newer messages alone says nothing about those
+  // held, the newest of them included.
+  const from = more ? messages.reduce((low, message) => Math.min(low, message.id), Infinity) : 0;
+  const answered = new Map(newest(base.byId, messages).map((message) => [message.id, message]));
+  const byId = new Map(base.byId);
+  const oldest = Math.min(...base.byId.keys());
+  let changed = false;
+  for (const [id, message] of base.byId) {
+    if (id < from || id > since) continue;
+    const now = answered.get(id);
+    if (now !== undefined && now.edited_at === message.edited_at && now.removed === message.removed) continue;
+    changed = true;
+    if (now === undefined) byId.delete(id);
+    else byId.set(id, now);
+  }
+  for (const [id, message] of answered) {
+    const held = base.byId.get(id);
+    if (message === held || (held === undefined ? id < oldest : id <= since)) continue;
+    changed = true;
+    byId.set(id, message);
+  }
+  return changed ? reconcile(prune({ ...track(channel, messages), byId }), messages) : base;
+}
+
 // prune drops the edit counts and final marks of messages no longer held, so
 // a long-lived channel does not grow without bound. A message evicted and
 // later loaded again (Load older) may undercount and offer Edit until the
@@ -313,8 +348,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ),
       );
     case 'historyRefreshed':
+      if (action.part === true) return known(state, action.channel, (c) => putRight(c, action.messages, action.more, action.since ?? 0));
       return update(state, action.channel, (c) => {
-        const top = action.messages.reduce((m, x) => Math.max(m, x.id), 0);
+        const top = action.messages.reduce((m, x) => Math.max(m, x.id), action.since ?? 0);
         const after = [...c.byId.values()].filter((x) => x.id > top);
         return reconcile(
           {

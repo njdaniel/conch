@@ -31,10 +31,10 @@ import { fileAttachmentPayloadSchema, fileAttachmentV1, type FileAttachmentV1 } 
 import { MAX_MESSAGE_EDITS, type Audience, type MessageV2 } from './schema/message';
 import type { Target, TargetAction } from './state/drafts';
 import type { ChannelChat, PendingSend } from './state/messages';
-import { canLoadOlder, editsKnown, isLater, lastId, oldestId, ordered } from './state/messages';
+import { canLoadOlder, editsKnown, isLater, lastId, oldestId, ordered, pageSize } from './state/messages';
 import { noticesInWindow, timeline } from './state/notices';
 import type { ChannelNoticeV1 } from './schema/generated';
-import type { LiveStatus, Person } from './useLiveChannel';
+import type { LiveStatus, Person, Reading } from './useLiveChannel';
 import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
 import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
@@ -558,7 +558,7 @@ function focusThreadStart(heading: HTMLHeadingElement) {
   heading.focus({ preventScroll: true });
 }
 
-function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, channelId, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
+function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, channelId, live, rereading, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
   readonly notices: ReadonlyMap<number, string>;
@@ -571,6 +571,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   readonly channelId: number | undefined;
   readonly channel: string;
   readonly live: LiveStatus;
+  readonly rereading: boolean;
   // The channel is archived (issue #844): the thread reads, and takes no reply.
   readonly archived: boolean;
   readonly announcementOnly: boolean;
@@ -593,7 +594,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
     if (highlightedId === null && heading.current !== null) focusThreadStart(heading.current);
   }, []);
   const sendReply = (audience: Audience | undefined) => {
-    if (live !== 'open' || draft.trim() === '') return;
+    if (repliesPaused || live !== 'open' || draft.trim() === '') return;
     onReplySend(draft, rootId, audience);
     onDraft('');
   };
@@ -667,7 +668,11 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   if (rootMessage !== undefined) lastRoot.current = rootMessage;
   const replyTo = rootMessage ?? (lastRoot.current === undefined ? undefined : safe(lastRoot.current));
   const writable = live === 'open' || live === 'reconnecting';
-  const repliesPaused = live === 'reconnecting' || (live === 'open' && rootMessage === undefined);
+  // While older messages are still being read again, the channel's copy of the
+  // root may be one that is gone or out of sight by now. The thread's own read,
+  // asked for as soon as the channel is open, settles that (issue #3815).
+  const rootCurrent = rereading ? fetched.some((m) => m.id === rootId) : rootMessage !== undefined;
+  const repliesPaused = live === 'reconnecting' || (live === 'open' && !rootCurrent);
   return (
     <ReactionScope key={`${String(viewer)}/${channel}/${String(rootId)}`} channel={channel} channelId={messages[0]?.channel_id ?? 0} ids={messages.filter((m) => m.removed !== true).map((m) => m.id)} onUnauthorized={onUnauthorized}>
     <section className="thread-view" aria-label={rootMessage === undefined ? 'Thread' : `Thread around ${messageName(rootMessage, people)}`} onKeyDown={(event) => {
@@ -773,16 +778,54 @@ function endOfLog(log: HTMLElement): number {
 function topOfView(log: HTMLElement): FeedPosition | null {
   const rows = log.querySelectorAll<HTMLElement>(feedRows);
   const top = log.getBoundingClientRect().top;
+  const row = rows[endsBelow(rows, top)];
+  if (row === undefined) return null;
+  return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top, scrollTop: log.scrollTop };
+}
+
+// The index of the first row that ends below a line, or of the last row.
+function endsBelow(rows: NodeListOf<HTMLElement>, line: number): number {
   let lo = 0;
   let hi = rows.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if ((rows[mid]?.getBoundingClientRect().bottom ?? 0) > top) hi = mid;
+    if ((rows[mid]?.getBoundingClientRect().bottom ?? 0) > line) hi = mid;
     else lo = mid + 1;
   }
-  const row = rows[lo];
-  if (row === undefined) return null;
-  return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top, scrollTop: log.scrollTop };
+  return lo;
+}
+
+// Every message in view, so that the place can be found again when some of
+// them are gone. The one cut by the top comes last, and so does the first of
+// the log, which loses its name line when more is read above it.
+function rowsInView(log: HTMLElement): readonly FeedPosition[] {
+  const all = log.querySelectorAll<HTMLElement>(feedRows);
+  const { top } = log.getBoundingClientRect();
+  const { scrollTop } = log;
+  const rows: FeedPosition[] = [];
+  const start = endsBelow(all, top);
+  for (let i = start; i < all.length; i++) {
+    const offset = (all[i]?.getBoundingClientRect().top ?? 0) - top;
+    if (rows.length > 0 && offset >= log.clientHeight) break;
+    rows.push({ id: all[i]?.dataset.messageId ?? '', offset, scrollTop });
+  }
+  const first = rows[0];
+  return first !== undefined && (first.offset < 0 || start === 0) ? [...rows.slice(1), first] : rows;
+}
+
+// Puts the view back to the first of these messages that is still there. With
+// none of them left, the next newer message takes the place they had.
+function restoreRows(log: HTMLElement, rows: readonly FeedPosition[]) {
+  const held = rows.find((row) => offsetOf(log, row.id) !== null);
+  if (held !== undefined) {
+    restoreView(log, held);
+    return;
+  }
+  const gone = rows[0];
+  if (gone === undefined) return;
+  const next = Array.from(log.querySelectorAll<HTMLElement>(feedRows)).find((row) => Number(row.dataset.messageId) > Number(gone.id));
+  if (next === undefined) log.scrollTop = log.scrollHeight;
+  else restoreView(log, { ...gone, id: next.dataset.messageId ?? '', offset: Math.max(0, gone.offset) });
 }
 
 // How far a message starts below the top of the view, or null without it.
@@ -853,6 +896,7 @@ export function Conversation({
   topic,
   chat,
   live,
+  rereading = false,
   people: members,
   nets,
   viewer,
@@ -866,6 +910,7 @@ export function Conversation({
   onRetrySend,
   onDismissSend,
   onLoadOlder,
+  reading,
   onReload,
   onBottom,
   onUnauthorized,
@@ -904,6 +949,8 @@ export function Conversation({
   readonly topic?: string;
   readonly chat: ChannelChat;
   readonly live: LiveStatus;
+  // Open, but messages further up may be out of date still (issue #3815).
+  readonly rereading?: boolean;
   readonly people: ReadonlyMap<number, Person>;
   readonly nets: ReadonlyMap<number, string>;
   readonly viewer: number;
@@ -917,6 +964,9 @@ export function Conversation({
   readonly onRetrySend: (localId: number) => void;
   readonly onDismissSend: (localId: number) => void;
   readonly onLoadOlder: () => void;
+  // Where this says which messages the reader needs, when they are read again
+  // after a break (issue #3815).
+  readonly reading?: Reading;
   readonly onReload: () => void;
   // Told whether the reader is at the newest message, whenever that changes.
   readonly onBottom: (atBottom: boolean) => void;
@@ -949,6 +999,11 @@ export function Conversation({
   // sits, kept as the reader scrolls, so a change of chat density (which
   // changes every message's height) can put that message back.
   const view = useRef<FeedPosition | null>(null);
+  // The messages in view when some were last read again after a break, until
+  // the view is put back. That is due once what was read is drawn, and waits
+  // while the log is not on screen. A scroll or a change of the log's size
+  // before then is noted too.
+  const place = useRef<{ readonly rows: readonly FeedPosition[]; readonly due: boolean } | null>(null);
   const shownDensity = useRef(density);
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
@@ -1537,6 +1592,7 @@ export function Conversation({
   const settleJump = useCallback(() => {
     const el = log.current;
     if (el === null || threadPage) return;
+    place.current = null;
     const following = nearEnd(el);
     setFollowing(el, following);
     reportBottom.current(following);
@@ -1555,6 +1611,7 @@ export function Conversation({
       channel={channel}
       channelId={channelId}
       live={live}
+      rereading={rereading}
       archived={archived}
       announcementOnly={announcementOnly}
       people={people}
@@ -1654,6 +1711,76 @@ export function Conversation({
     settleJump();
   });
 
+  // What the page has read again after a break, and the place to come back to
+  // when that is drawn (issue #3815).
+  const wants = () => {
+    const el = log.current;
+    if (el === null) return { from: null, view: null };
+    // What is open or has the focus, as far as it is a message of the feed.
+    const needed = [threadAnchor, editThread === null ? editMessage : null, ...confirming, Number(itemOf(document.activeElement)?.dataset.messageId)]
+      .filter((id): id is number => id !== null && chat.byId.has(id));
+    let newestSeen: number | null = null;
+    if (threadPage || !canFollow(el)) {
+      if (el.clientHeight === 0) {
+        // Not on screen (the search is open, say): the place noted before.
+        needed.push(Number((place.current?.rows[0] ?? view.current)?.id));
+      } else {
+        const rows = el.querySelectorAll<HTMLElement>(feedRows);
+        const { top } = el.getBoundingClientRect();
+        // One view more, so that what is at the top can be put back there.
+        needed.push(Number(rows[endsBelow(rows, top - el.clientHeight)]?.dataset.messageId));
+        const last = endsBelow(rows, top + el.clientHeight);
+        if (!threadPage && rows.length - endsBelow(rows, top) > pageSize) newestSeen = Number(rows[last]?.dataset.messageId);
+      }
+    }
+    const ids = needed.filter(Number.isFinite);
+    return { from: ids.length === 0 ? null : Math.min(...ids), view: newestSeen };
+  };
+  const notePlace = () => {
+    const el = log.current;
+    if (el === null) return;
+    if (el.clientHeight > 0) {
+      // A thread open in view counts before the rows after it: its own height
+      // changes with the connection (the line about sending, its replies).
+      const thread = itemOf(el.querySelector('.thread-view'))?.dataset.messageId;
+      const rows = rowsInView(el);
+      place.current = { rows: [...rows.filter((row) => row.id === thread), ...rows.filter((row) => row.id !== thread)], due: false };
+    } else if (view.current !== null) {
+      place.current ??= { rows: [view.current], due: false };
+    }
+  };
+  const noteAgain = useRef(notePlace);
+  useLayoutEffect(() => {
+    noteAgain.current = notePlace;
+    if (reading !== undefined) reading.current = { wants, note: notePlace };
+  });
+  useLayoutEffect(() => () => {
+    if (reading !== undefined) reading.current = null;
+  }, [reading]);
+  const putBack = useCallback((el: HTMLDivElement) => {
+    if (place.current?.due !== true || el.clientHeight === 0) return;
+    restoreRows(el, place.current.rows);
+    place.current = null;
+    view.current = topOfView(el);
+  }, []);
+  const drawn = useRef(chat.byId);
+  useLayoutEffect(() => {
+    if (drawn.current === chat.byId) return;
+    drawn.current = chat.byId;
+    const el = log.current;
+    if (el === null || place.current === null) return;
+    // This counts from the message, not from the height (the anchor).
+    anchor.current = null;
+    if (!threadPage && followEnd(el)) {
+      place.current = null;
+      return;
+    }
+    place.current = { ...place.current, due: true };
+    putBack(el);
+    // Closing the thread puts the feed back to this.
+    if (threadPage) feedTopBeforeThread.current = el.scrollTop;
+  }, [chat.byId, threadPage, followEnd, putBack]);
+
   // Runs after every render, before it is painted: keep the reader where they
   // were when older messages came in, follow new ones when they were at the
   // bottom. Jump to latest is updated after these scroll adjustments below.
@@ -1737,7 +1864,9 @@ export function Conversation({
       const rewrapped = sized.current?.width !== el.offsetWidth;
       sized.current = { width: el.offsetWidth, height: el.clientHeight };
       followEnd(el);
-      view.current = topOfView(el);
+      putBack(el);
+      if (el.clientHeight > 0) view.current = topOfView(el);
+      if (place.current?.due === false) noteAgain.current();
       followThread(el, rewrapped);
       updateNewer(el);
     };
@@ -1814,7 +1943,7 @@ export function Conversation({
       watch.disconnect();
       sized.current = null;
     };
-  }, [canFollow, followEnd, followThread, setFollowing, threadPage, updateNewer]);
+  }, [canFollow, followEnd, followThread, putBack, setFollowing, threadPage, updateNewer]);
 
   // The phone's thread view scrolls by itself; its place is followed as the
   // log's is, by the width last handled.
@@ -1867,6 +1996,7 @@ export function Conversation({
       const el = log.current;
       const row = list.current?.querySelector<HTMLElement>(`:scope > [data-message-id="${String(unreadId)}"]`);
       if (el !== null && row !== null && row !== undefined) {
+        place.current = null;
         setFollowing(el, false);
         onBottom(false);
         row.scrollIntoView({ block: 'center' });
@@ -1889,6 +2019,7 @@ export function Conversation({
 
   function jump() {
     anchor.current = null;
+    place.current = null;
     setJumpUnread(false);
     const el = log.current;
     // At the end of the log, unless a tall pending send after the newest
@@ -1932,7 +2063,7 @@ export function Conversation({
         {onSearch === undefined ? null : <button id="channel-search-open" type="button" onClick={onSearch}>Search</button>}
       </header>
       <div ref={feedRef} className="conversation-feed" inert={threadPage}>
-      {live === 'reconnecting' ? <p className="stale banner">This conversation may be out of date</p> : null}
+      {live === 'reconnecting' || rereading ? <p className="stale banner">This conversation may be out of date</p> : null}
       <TranslationNotes channelId={channelId} />
       {chat.history === 'error' ? (
         <div className="banner problem">
@@ -1972,6 +2103,7 @@ export function Conversation({
             view.current = topOfView(el);
           }
           updateNewer(el);
+          if (place.current?.due === false) notePlace();
           // A scroll at a width not yet handled can be the browser's own.
           if (size?.width === el.offsetWidth) followThread(el, false);
           if (el.scrollTop === 0 && hasOlder && !loadingOlder && chat.older !== 'error') showOlder();
