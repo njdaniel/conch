@@ -539,6 +539,30 @@ async fn the_answer_and_the_reconnect_are_both_waited_for() {
     stopped_for_good(result, &ended, 1);
 }
 
+/// The SDK starts over again while `conchd` is asked about the connection before, and the
+/// person presses Join elsewhere in between: the yes to the first question is no answer to
+/// the second.
+#[tokio::test]
+async fn an_answer_about_an_earlier_connection_is_none_about_the_next() {
+    let rig = in_voice(Setup::default()).await;
+    let held = Arc::new(Notify::new());
+    rig.conchd
+        .next_standing(Reply::Held(Arc::clone(&held), Box::new(Reply::Empty(204))));
+    rig.sdk.reconnect_in_full();
+    asked(&rig, 1).await;
+    rig.conchd.joined_elsewhere(Some(ELSEWHERE));
+    rig.sdk.reconnect_in_full();
+    held.notify_one();
+    let (result, ended) = rig.ended().await;
+    stopped_for_good(result, &ended, 1);
+    assert_eq!(ended.conchd.questions().len(), 2);
+    let connected = ended.out.events();
+    let connected = connected
+        .iter()
+        .filter(|event| event["state"] == "connected");
+    assert_eq!(connected.count(), 1, "never connected again");
+}
+
 /// Leaving waits for no answer, whichever question is open.
 #[tokio::test]
 async fn leaving_waits_for_no_answer() {

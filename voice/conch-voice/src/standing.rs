@@ -143,9 +143,10 @@ impl fmt::Debug for Standing {
     }
 }
 
-/// 128 random bits: two hashes of nothing, each under a key of its own that the standard
-/// library draws from the operating system's random numbers. The name is no credential; it
-/// has to differ from every other join's of the same person.
+/// 128 bits for a name: two hashes of nothing, each under a key of its own. The standard
+/// library draws its keys from the operating system's random numbers once for each thread,
+/// and counts up from there. The name is no credential; it has to differ from every other
+/// join's of the same person.
 fn random_bits() -> u128 {
     use std::hash::{BuildHasher, Hasher, RandomState};
     let half = || u128::from(RandomState::new().build_hasher().finish());

@@ -514,7 +514,10 @@ impl Stay {
     fn restarted(&mut self, interrupted: Option<bool>, sid: impl FnOnce() -> String) -> bool {
         let was = self.interrupted;
         self.interrupted = interrupted.unwrap_or(was);
-        if !was && !self.interrupted {
+        // `Reconnected` is always looked at: it may be the second of two, with no
+        // `Reconnecting` of its own. A full reconnect that begins while the SDK still
+        // publishes the tracks for the one before is not told of.
+        if !was && interrupted.is_none() {
             return false;
         }
         let sid = sid();
@@ -1769,7 +1772,7 @@ mod tests {
         /// made anew is reported with it.
         type Step = (Option<bool>, &'static str, bool);
         let (began, over) = (Some(true), Some(false));
-        let table: [(&str, &[Step]); 7] = [
+        let table: [(&str, &[Step]); 8] = [
             (
                 "a resume",
                 &[
@@ -1812,6 +1815,14 @@ mod tests {
                     (None, "PA_1", false),
                     (began, "PA_1", false),
                     (over, "PA_2", true),
+                ],
+            ),
+            (
+                "a second one, told of only at its end",
+                &[
+                    (began, "PA_1", false),
+                    (over, "PA_2", true),
+                    (over, "PA_3", true),
                 ],
             ),
             (
