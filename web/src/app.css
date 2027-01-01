@@ -6267,6 +6267,29 @@ dd > .identity-agent {
         padding-inline: var(--s2);
       }
 
+      /* Watching, two buttons leave little room, and the channel's name
+         shows whole (#2198, #2710): the camera icon goes, the gap tightens,
+         and "Sharing:" is left to screen readers, as the player and the
+         strip name who shares. */
+      &:has(> .call-grid.focus > .main.call-share) {
+        & .call-heading {
+          column-gap: var(--s1);
+        }
+
+        & .call-title > svg {
+          display: none;
+        }
+
+        & .call-sharing {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+          white-space: nowrap;
+        }
+      }
+
       /* A channel button stays whole enough to press, with the icon's room,
          and its focus ring inside it. */
       & .call-heading:has(.call-channel > button) {

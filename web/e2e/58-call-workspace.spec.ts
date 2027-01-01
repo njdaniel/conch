@@ -1285,6 +1285,9 @@ test.describe('the persistent call workspace', () => {
       await ownStage(c.page).getByRole('button', { name: 'Stop sharing' }).click();
       await expect(ownStage(c.page)).toHaveCount(0, { timeout: 30_000 });
       await share(c);
+      // Its tile is the later one, and may be below the call view's fold. The
+      // preview draws no picture while it cannot be seen (#2878).
+      await preview(c.page).scrollIntoViewIfNeeded();
       await expectPlaysCapture(c.page, 'shared again');
       await expect(c.page.getByText(/Sending: \d/).first()).toBeVisible({ timeout: 30_000 });
       const bothShow = async (where: string) => {
