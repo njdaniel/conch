@@ -594,6 +594,35 @@ is. There is no pass mark: the figures are recorded.
 **M-H3** (Apple's Push to Talk framework) is iOS only. The matrix has no
 Android cell for it; the receipt marks it "not run (iOS only)".
 
+## Notifications of direct messages and missed calls: about 20 minutes (#3338)
+
+Nobody has run this on a phone yet. You need two people with sign-ins of their
+own on a test server with Web Push on, ntfy on the phone, notifications turned on
+in Conch, and someone who can ring you from a browser. Swipe Conch away from the
+recent apps before each row unless it says otherwise. Write down the phone, the
+Android version, and for each row **pass**, **fail** or **not run**.
+
+| Row | Do this | Expect |
+| --- | --- | --- |
+| N1 | The other person writes you a direct message. Tap the notification. | "Direct message from" and their name, no text. Conch starts and shows that conversation. |
+| N2 | They ring you and let it ring out. Wait a minute, then let them write you a message too. | One "Missed call" that names nobody. The second wake adds no second one. |
+| N3 | Tap the missed call. | The conversation with the caller. |
+| N4 | They ring you, and you answer in a browser. | No "Missed call" on the phone. |
+| N5 | Set Android's lock screen to hide sensitive content. Lock the phone. Repeat N1 and N2 without tapping. | "Conch", and "New message" and "Missed call". No name. |
+| N6 | Set the lock screen to show all content. Repeat N5. | The full lines: the writer's name on the message, no name on the missed call. |
+| N7 | With a notification from N1 showing, block that person in the app, then look at the notifications. | It is gone. |
+| N8 | Open Conch, block them in the browser, and leave the phone's app open for a moment. Swipe it away. Unblock them in the browser and let them write to you. | No notification, until you have opened Conch again. |
+| N9 | Start an edit of a message of yours in one conversation and type something. Pull down the notifications and tap one of another conversation. Then go back to the first. | The other conversation opens. The edit and its text are still there. |
+| N10 | While in voice, tap a direct message's notification. | The conversation opens and you stay in voice. |
+| N11 | Tap two notifications of different conversations as fast as you can. | The second one's conversation. |
+| N12 | Turn on airplane mode and tap a notification. | A line that the server could not be reached. |
+| N13 | Hide a conversation in Messages that still has a notification showing, then tap it. | A line that you have hidden it. |
+| N14 | After all rows, the operator reads `adb logcat -d -b all`. | No message text, name, conversation id or principal id from Conch. |
+
+The app has no switch for previews. A missed call with the caller's name can
+therefore only be seen after the operator sets `preview` for the phone's own
+sign-in. Write **not run** if nobody does.
+
 ## What M6 decides without Run 2
 
 Run 1 fills M-F1, M-F2, M-F6, M-K2, M-L2, M-L3, M-L5, M-L8, M-L9, M-S1, M-S2,

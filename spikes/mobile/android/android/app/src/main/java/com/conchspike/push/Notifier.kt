@@ -9,15 +9,19 @@ import android.content.Intent
 import com.conchspike.MainActivity
 import com.conchspike.push.core.Context as Where
 import com.conchspike.push.core.Generic
+import com.conchspike.push.core.Public
 import com.conchspike.push.core.Rendered
+import com.conchspike.push.core.Shown
+import com.conchspike.push.core.blockedTags
 import com.conchspike.push.core.staleTags
 
-// The OS notifications of the push path (#2866). One per summary, keyed by
-// (profile, where, message) so a second wake for the same message replaces
-// it; grouped by profile; VISIBILITY_PRIVATE with a public version. What the
-// lock screen shows depends on Android's "sensitive notifications" setting:
-// with it hidden, the public version, "Conch" / "New activity"; otherwise the
-// summary, e.g. "#ops: ann mentioned you" (design §4.4).
+// The OS notifications of the push path (#2866). One per summary and one per
+// missed call (#3338), keyed by what it is (core Rendered.key) so a second wake
+// for the same one replaces it; grouped by profile; VISIBILITY_PRIVATE with a
+// public version. What the lock screen shows depends on Android's "sensitive
+// notifications" setting: with it hidden, the public version, "Conch" and "New
+// activity", "New message" or "Missed call"; otherwise the summary, e.g. "#ops:
+// ann mentioned you" (design §4.4).
 //
 // A tap opens MainActivity with one extra: a random token PushStore maps to
 // the tap target. The intent names no server, channel or message, so another
@@ -29,7 +33,7 @@ class Notifier(private val context: Context, private val store: PushStore) {
   private fun channels() {
     manager.createNotificationChannel(
       NotificationChannel(MESSAGES, "Mentions and messages", NotificationManager.IMPORTANCE_HIGH).apply {
-        description = "Mentions, whispers and direct messages while Conch is closed."
+        description = "Mentions, whispers, direct messages and missed calls while Conch is closed."
         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
       },
     )
@@ -43,11 +47,11 @@ class Notifier(private val context: Context, private val store: PushStore) {
 
   fun allowed(): Boolean = manager.areNotificationsEnabled()
 
-  private fun publicVersion(channel: String): Notification =
+  private fun publicVersion(channel: String, public: Public): Notification =
     Notification.Builder(context, channel)
       .setSmallIcon(android.R.drawable.stat_notify_chat)
       .setContentTitle("Conch")
-      .setContentText("New activity")
+      .setContentText(public.line)
       .build()
 
   private fun tapIntent(token: String?, request: Int): PendingIntent {
@@ -72,16 +76,19 @@ class Notifier(private val context: Context, private val store: PushStore) {
         is Where.Channel -> "channel" to w.id
         is Where.Direct -> "direct" to w.conversationId
       }
-    val token = store.addTap(StoredTap(profile.key, profile.origin, profile.principalId, kind, id, r.tap.messageId, nowMs), nowMs)
+    val token = store.addTap(StoredTap(profile.key, profile.origin, profile.principalId, kind, id, r.tap.messageId, nowMs, r.key, r.tap.person), nowMs)
+    val call = r.publicVersion == Public.MISSED_CALL
     val n =
       Notification.Builder(context, MESSAGES)
         .setSmallIcon(android.R.drawable.stat_notify_chat)
         .setContentTitle(r.title)
-        .setContentText(r.line)
-        .setCategory(Notification.CATEGORY_MESSAGE)
+        .setContentText(r.line.ifEmpty { null })
+        .setCategory(if (call) Notification.CATEGORY_MISSED_CALL else Notification.CATEGORY_MESSAGE)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setPublicVersion(publicVersion(MESSAGES))
+        .setPublicVersion(publicVersion(MESSAGES, r.publicVersion))
         .setGroup(profile.key)
+        // The same call shown again makes no second sound.
+        .setOnlyAlertOnce(call)
         .setAutoCancel(true)
         .setContentIntent(tapIntent(token, r.key.hashCode()))
         .build()
@@ -95,7 +102,7 @@ class Notifier(private val context: Context, private val store: PushStore) {
     channels()
     val text =
       when (line) {
-        Generic.UNREACHABLE -> "New activity on $label. Open Conch to see it."
+        Generic.UNREACHABLE, Generic.UNCHECKED -> "New activity on $label. Open Conch to see it."
         Generic.MORE -> "More new messages on $label. Open Conch to see them."
       }
     val n =
@@ -104,7 +111,7 @@ class Notifier(private val context: Context, private val store: PushStore) {
         .setContentTitle("Conch")
         .setContentText(text)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setPublicVersion(publicVersion(STATUS))
+        .setPublicVersion(publicVersion(STATUS, Public.ACTIVITY))
         .setGroup(profile.key)
         .setAutoCancel(true)
         .setContentIntent(tapIntent(null, (profile.key + line.name).hashCode()))
@@ -127,6 +134,15 @@ class Notifier(private val context: Context, private val store: PushStore) {
     val shown = manager.activeNotifications.mapNotNull { sbn -> sbn.tag?.let { it to sbn.id } }
     val stale = staleTags(shown.map { it.first }, profileKey, visibleChannels).toSet()
     for ((tag, id) in shown) if (tag in stale) manager.cancel(tag, id)
+  }
+
+  // withdrawBlocked withdraws the direct messages and missed calls of people
+  // the person has blocked now, and forgets where they pointed (#3338).
+  fun withdrawBlocked(blocked: Set<Long>) {
+    val tags = blockedTags(store.shown(), blocked).toSet()
+    if (tags.isEmpty()) return
+    for (tag in tags) manager.cancel(tag, 0)
+    store.dropTaps(tags)
   }
 
   companion object {

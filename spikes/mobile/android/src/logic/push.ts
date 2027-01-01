@@ -14,7 +14,7 @@
 //   tapped notification was for, and whose; the app opens it only when that is
 //   the account signed in now, and only after asking the server afresh
 //   (tapAudience, tapDestination). Never another server or account.
-import type { ChannelV0, NotificationPreferencesV1, PushConfigV1, PutNotificationPreferencesRequestV1 } from './schema/generated';
+import type { ChannelV0, DMConversationV1, NotificationPreferencesV1, PushConfigV1, PutNotificationPreferencesRequestV1 } from './schema/generated';
 
 // What the OS answered to POST_NOTIFICATIONS (PermissionsAndroid's results).
 export type NotificationPermission = 'granted' | 'denied' | 'never_ask_again';
@@ -58,7 +58,7 @@ export function enablePreferences(prefs: NotificationPreferencesV1): PutNotifica
 // are the design's (§6.6); the denied line is the browser's (§6.4).
 export const pushWords = {
   explain:
-    'Get an alert for mentions, whispers and direct messages while Conch is closed. Alerts say where and who, not what was said. ' +
+    'Get an alert for mentions, whispers, direct messages and missed calls while Conch is closed. Alerts say where and who, not what was said. ' +
     'While this is on, this phone keeps your sign-in, encrypted with a key Android holds, so it can check for new messages when woken. Signing out removes it.',
   server_off:
     "This server can't reach your phone while the app is closed. Your mention and mute settings still apply when the app is open, and you'll see new messages when you open it.",
@@ -109,7 +109,9 @@ export interface Tap {
   readonly principalId: number;
   readonly kind: 'channel' | 'direct';
   readonly contextId: number;
-  readonly messageId: number;
+  // null for a missed call (#3338), which is no message: its tap is for the
+  // conversation.
+  readonly messageId: number | null;
 }
 
 function id(v: unknown): number | null {
@@ -122,8 +124,9 @@ export function readTap(raw: unknown): Tap | null {
   const principalId = id(r.principalId);
   const contextId = id(r.contextId);
   const messageId = id(r.messageId);
-  if (typeof r.origin !== 'string' || r.origin === '' || principalId === null || contextId === null || messageId === null) return null;
+  if (typeof r.origin !== 'string' || r.origin === '' || principalId === null || contextId === null) return null;
   if (r.kind !== 'channel' && r.kind !== 'direct') return null;
+  if (messageId === null && (r.kind === 'channel' || (r.messageId !== undefined && r.messageId !== null))) return null;
   return { origin: r.origin, principalId, kind: r.kind, contextId, messageId };
 }
 
@@ -153,18 +156,25 @@ export type TapDestination =
   | { readonly kind: 'channel'; readonly channel: ChannelV0 }
   // The channel is gone from the list: "You no longer have access to it."
   | { readonly kind: 'channel_lost' }
-  // A direct message: a tap does not open the conversation yet; the
-  // channel list says so.
-  | { readonly kind: 'direct' }
+  // Open this conversation: a direct message's, or a missed call's (#3338).
+  | { readonly kind: 'conversation'; readonly id: number }
+  // The server does not show it to this person any more: it says so.
+  | { readonly kind: 'conversation_lost' }
+  // The person has hidden it since. A message or a ring brings a hidden
+  // conversation back, so nothing came after: it says so.
+  | { readonly kind: 'conversation_hidden' }
   // The fresh check says the credential is gone, or is another person's:
   // sign in again; the notification is discarded.
   | { readonly kind: 'sign_in' }
   // The server could not be asked: stay where the app is.
   | { readonly kind: 'unreachable' };
 
-// Fresh authorization: whoami and the channel list, asked after the tap.
+// Fresh authorization, asked after the tap: whoami, and then the channel list,
+// or the conversation by its id. conversation is null when the server does not
+// show it to this person.
 export type Fresh =
   | { readonly kind: 'ok'; readonly principalId: number; readonly channels: readonly ChannelV0[] }
+  | { readonly kind: 'conversation'; readonly principalId: number; readonly conversation: DMConversationV1 | null }
   | { readonly kind: 'unauthorized' }
   | { readonly kind: 'failed' };
 
@@ -172,13 +182,19 @@ export function tapDestination(tap: Tap, fresh: Fresh): TapDestination {
   if (fresh.kind === 'unauthorized') return { kind: 'sign_in' };
   if (fresh.kind === 'failed') return { kind: 'unreachable' };
   if (fresh.principalId !== tap.principalId) return { kind: 'sign_in' };
-  if (tap.kind === 'direct') return { kind: 'direct' };
+  if (fresh.kind === 'conversation') {
+    const { conversation } = fresh;
+    if (tap.kind !== 'direct' || conversation?.id !== tap.contextId) return { kind: 'conversation_lost' };
+    return conversation.state === 'hidden' ? { kind: 'conversation_hidden' } : { kind: 'conversation', id: conversation.id };
+  }
+  if (tap.kind !== 'channel') return { kind: 'conversation_lost' };
   const channel = fresh.channels.find((c) => c.id === tap.contextId && c.archived_at === undefined);
   return channel === undefined ? { kind: 'channel_lost' } : { kind: 'channel', channel };
 }
 
 export const tapWords = {
   channel_lost: 'You no longer have access to that channel.',
-  direct: 'That was a direct message. Open Messages to read it.',
+  conversation_lost: 'That conversation is no longer available to you.',
+  conversation_hidden: 'You have hidden that conversation. It comes back with the next message, or when you open it from New message.',
   unreachable: 'Could not reach the server to open that notification. Try again when you are online.',
 } as const;

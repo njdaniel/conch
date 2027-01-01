@@ -3,7 +3,9 @@
 // signing out, restoring the kept sign-in at launch, and opening a tap. The
 // decisions they apply are logic/push.ts's.
 import type { Result } from './client';
-import type { ChannelV0, ListChannelsResponse, NotificationPreferencesV1, PushConfigV1, PutNotificationPreferencesRequestV1, WhoAmIResponseV1 } from '../logic/schema/generated';
+import type { BlocksState } from '../logic/blocks';
+import type { DmResult } from '../logic/dm';
+import type { ChannelV0, DMConversationV1, ListBlocksResponseV1, ListChannelsResponse, NotificationPreferencesV1, PushConfigV1, PutNotificationPreferencesRequestV1, WhoAmIResponseV1 } from '../logic/schema/generated';
 import { enablePreferences, offerFor, pushWords, tapAudience, tapDestination, type Fresh, type NotificationPermission, type Session, type Tap, type TapDestination } from '../logic/push';
 
 // Only a member's sign-in is ever kept on the phone for notifications (#2866
@@ -21,11 +23,20 @@ export interface NotificationsApi {
   pushConfig(): Promise<Result<PushConfigV1>>;
   notificationPreferences(): Promise<Result<NotificationPreferencesV1>>;
   putNotificationPreferences(body: PutNotificationPreferencesRequestV1): Promise<Result<NotificationPreferencesV1>>;
+  listBlocks(): Promise<DmResult<ListBlocksResponseV1>>;
+}
+
+// What the native side keeps about the person for when the app is not running
+// (#3338, push/core/Told.kt): the preview switch and the blocked people. Absent
+// is not known.
+export interface Told {
+  readonly preview?: boolean;
+  readonly blocked?: readonly number[];
 }
 
 export interface NotificationsNative {
   distributors(): Promise<number>;
-  enable(origin: string, bearer: string, principalId: number, name: string, role: string, vapid: string, quiet: boolean): Promise<string>;
+  enable(origin: string, bearer: string, principalId: number, name: string, role: string, vapid: string, quiet: boolean, told: Told): Promise<string>;
 }
 
 export interface TurnOnResult {
@@ -51,14 +62,23 @@ export async function turnOn(api: NotificationsApi, native: NotificationsNative,
   if (offer.kind !== 'ready') return failed(pushWords[offer.kind]);
   const prefs = await api.notificationPreferences();
   if (!prefs.ok) return failed(pushWords.preferences);
+  let { preview } = prefs.value;
   const put = enablePreferences(prefs.value);
   if (put !== null) {
     const saved = await api.putNotificationPreferences(put);
     if (!saved.ok) return failed(pushWords.preferences);
+    preview = saved.value.preview;
   }
+  // The last thing asked before the native side is: a block made after this
+  // answer is told to it by the Teller, in this order. Without an answer it is
+  // not known, and the Teller tells it later.
+  const blocks = await api.listBlocks();
   const bearer = api.secret;
   if (bearer === null || me.id < 1) return failed(pushWords.refused);
-  const answer = await native.enable(api.server, bearer, me.id, me.name, me.role, offer.vapid, prefs.value.quiet_when_unreachable);
+  const answer = await native.enable(api.server, bearer, me.id, me.name, me.role, offer.vapid, prefs.value.quiet_when_unreachable, {
+    preview,
+    ...(blocks.ok ? { blocked: blocks.value.blocks.map((b) => b.principal_id) } : {}),
+  });
   if (answer === 'pending') return { state: 'pending', line: pushWords.pending };
   if (answer === 'refused_role') return failed(pushWords.operator);
   return failed(answer === 'no_distributor' ? pushWords.no_distributor : pushWords.refused);
@@ -117,15 +137,77 @@ export function foregroundAction(who: Result<WhoAmIResponseV1>): ForegroundActio
   return mayKeep(who.value) ? 'refresh' : 'disable';
 }
 
+export interface TellPorts {
+  session(): Session | null;
+  // The bearer in use: an answer to an earlier sign-in's question is dropped.
+  secret(): string | null;
+  preferences(): Promise<Result<NotificationPreferencesV1>>;
+  // The native registration's state: 'off' keeps nothing to be told.
+  status(): Promise<{ readonly state: string }>;
+  tell(origin: string, principalId: number, told: Told): Promise<void>;
+}
+
+// Teller keeps the native side's two values as the server has them while the
+// app is open (#3338). The native side checks again whose they are.
+export class Teller {
+  // The list told last, as the block list holds it.
+  private told: ReadonlySet<number> | null = null;
+
+  constructor(private readonly ports: TellPorts) {}
+
+  // blocks is called with every change of direct messages, and tells only a
+  // list that is new: read at the start, on the server's signal, or changed
+  // here.
+  blocks(state: Pick<BlocksState, 'loaded' | 'blocked'>): void {
+    const session = this.ports.session();
+    if (!state.loaded || session === null || state.blocked === this.told) return;
+    this.told = state.blocked;
+    void this.ports.tell(session.origin, session.principalId, { blocked: [...state.blocked] }).catch(() => {
+      this.told = null;
+    });
+  }
+
+  // preview asks the server for the person's switch and tells it. It is asked
+  // when the app starts and when it comes to the front, with notifications on.
+  async preview(): Promise<void> {
+    const session = this.ports.session();
+    const secret = this.ports.secret();
+    if (session === null || secret === null || (await this.ports.status()).state === 'off') return;
+    const prefs = await this.ports.preferences();
+    if (!prefs.ok || this.ports.secret() !== secret) return;
+    await this.ports.tell(session.origin, session.principalId, { preview: prefs.value.preview });
+  }
+}
+
 export interface FreshApi {
   whoami(): Promise<Result<WhoAmIResponseV1>>;
   channels(): Promise<Result<ListChannelsResponse>>;
+  getDm(conversation: number): Promise<DmResult<DMConversationV1>>;
 }
 
-function freshFrom(who: Result<WhoAmIResponseV1>, channels: Result<ListChannelsResponse> | null): Fresh {
+// fresh asks who this is, and only if it is still the tap's person, where the
+// tap goes: the channel list, or the one conversation by its id.
+async function fresh(tap: Tap, api: FreshApi): Promise<Fresh> {
+  const who = await api.whoami();
   if (!who.ok) return who.failure === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed' };
-  if (channels === null || !channels.ok) return channels !== null && !channels.ok && channels.failure === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed' };
-  return { kind: 'ok', principalId: who.value.id, channels: channels.value.channels };
+  const principalId = who.value.id;
+  if (principalId !== tap.principalId) return { kind: 'ok', principalId, channels: [] };
+  if (tap.kind === 'channel') {
+    const channels = await api.channels();
+    if (!channels.ok) return channels.failure === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed' };
+    return { kind: 'ok', principalId, channels: channels.value.channels };
+  }
+  const conversation = await api.getDm(tap.contextId);
+  if (conversation.ok) return { kind: 'conversation', principalId, conversation: conversation.value };
+  switch (conversation.failure) {
+    case 'unauthorized':
+      return { kind: 'unauthorized' };
+    case 'network':
+    case 'rate_limited':
+      return { kind: 'failed' };
+    default:
+      return { kind: 'conversation', principalId, conversation: null };
+  }
 }
 
 export type TapOutcome =
@@ -134,15 +216,52 @@ export type TapOutcome =
   | { readonly kind: 'discarded' };
 
 // openTap decides where a tap goes. Nothing is asked of any server unless the
-// tap is for the session signed in now; then whoami and the channel list are
-// asked afresh, with the session's own credential, and the answer decides.
+// tap is for the session signed in now; then whoami and the channel list, or the
+// conversation, are asked afresh, with the session's own credential, and the
+// answer decides.
 export async function openTap(tap: Tap, session: Session | null, api: FreshApi): Promise<TapOutcome> {
   const audience = tapAudience(tap, session);
   if (audience === 'other') return { kind: 'discarded' };
   if (audience === 'signed_out') return { kind: 'sign_in' };
-  const who = await api.whoami();
-  const channels = who.ok ? await api.channels() : null;
-  return tapDestination(tap, freshFrom(who, channels));
+  return tapDestination(tap, await fresh(tap, api));
+}
+
+export interface TapPorts {
+  // The tap that is waiting, once (push.takeTap).
+  take(): Promise<Tap | null>;
+  session(): Session | null;
+  secret(): string | null;
+  readonly api: FreshApi;
+  open(outcome: TapOutcome): void;
+}
+
+// Taps opens notification taps, one destination for each. The last tap wins:
+// of two in quick succession only the second's destination is shown, however
+// long the first one's answers take. And what was asked with one sign-in is
+// never opened in another.
+export class Taps {
+  private started = false;
+  private last = 0;
+
+  constructor(private readonly ports: TapPorts) {}
+
+  // start: the kept sign-in is restored, or there is none. Until then a tap
+  // waits, or the one that started the app would find nobody signed in and be
+  // dropped.
+  start(): Promise<void> {
+    this.started = true;
+    return this.handle();
+  }
+
+  async handle(): Promise<void> {
+    if (!this.started) return;
+    const tap = await this.ports.take().catch(() => null);
+    if (tap === null) return;
+    const mine = ++this.last;
+    const secret = this.ports.secret();
+    const outcome = await openTap(tap, this.ports.session(), this.ports.api);
+    if (mine === this.last && this.ports.secret() === secret) this.ports.open(outcome);
+  }
 }
 
 export type Restored =

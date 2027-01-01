@@ -19,14 +19,29 @@ package com.conchspike.push.core
 
 const val MAX_NAME_CHARS = 64
 
-data class TapTarget(val profile: String, val context: Context, val messageId: Long)
+// messageId is null for a missed call, which is no message: its tap opens the
+// conversation. person is who a direct message or a missed call is from, for
+// withdrawing the notification when they are blocked; null for a channel's.
+data class TapTarget(val profile: String, val context: Context, val messageId: Long?, val person: Long? = null)
+
+// What the public version says: all that the lock screen shows when the person
+// hides sensitive content there. It names nobody (ADR-016's amendment, item 5).
+enum class Public(val line: String) {
+  ACTIVITY("New activity"),
+  MESSAGE("New message"),
+  MISSED_CALL("Missed call"),
+}
 
 data class Rendered(
-  // Stable per (profile, context, message): a second wake for the same
-  // message replaces the notification instead of adding one.
+  // Stable per (profile, context, message), and per (profile, attempt) for a
+  // missed call: a second wake for the same one replaces the notification
+  // instead of adding one. It is the OS notification's tag, which Android
+  // writes to its event log, so it holds no conversation id and no person's.
   val key: String,
   val title: String,
+  // Empty for a missed call that names nobody: the title says it all.
   val line: String,
+  val publicVersion: Public,
   val tap: TapTarget,
 )
 
@@ -66,11 +81,14 @@ fun clean(s: String, max: Int): String {
 fun keyOf(profile: String, ctx: Context, messageId: Long): String =
   when (ctx) {
     is Context.Channel -> "$profile|c${ctx.id}|$messageId"
-    is Context.Direct -> "$profile|d${ctx.conversationId}|$messageId"
+    // Direct messages have an id space of their own, across conversations.
+    is Context.Direct -> "$profile|d|$messageId"
   }
 
+fun keyOf(profile: String, call: MissedCall): String = "$profile|call|${call.callId}"
+
 // renderLine is the line under the title for a kind. Kinds this build does
-// not know get the generic line, with no text: see Kinds for the #2240 hook.
+// not know get the generic line, with no text.
 fun renderLine(kind: String, author: String?): String {
   val from = if (author.isNullOrEmpty()) null else author
   return when (kind) {
@@ -94,5 +112,22 @@ fun render(profile: String, s: Summary): Rendered {
   var line = renderLine(s.kind, author)
   val text = s.text?.let { clean(it, MAX_TEXT_CHARS) }
   if (s.kind in KNOWN && !text.isNullOrEmpty()) line = "$line: $text"
-  return Rendered(keyOf(profile, s.context, s.messageId), title, line, TapTarget(profile, s.context, s.messageId))
+  val person = if (s.context is Context.Direct) s.authorId else null
+  val publicVersion = if (s.kind == Kinds.DIRECT) Public.MESSAGE else Public.ACTIVITY
+  return Rendered(keyOf(profile, s.context, s.messageId), title, line, publicVersion, TapTarget(profile, s.context, s.messageId, person))
+}
+
+// renderCall is a missed call's notification (decision A5): who called only
+// with the person's preview switch on, and otherwise that a call was missed,
+// alone. A call is more likely than a message to be seen on a lock screen by
+// someone else, and it has no text for the switch to govern.
+fun renderCall(profile: String, c: MissedCall, preview: Boolean): Rendered {
+  val caller = if (preview) c.callerName?.let { clean(it, MAX_NAME_CHARS) }.orEmpty() else ""
+  return Rendered(
+    keyOf(profile, c),
+    "Missed call",
+    if (caller.isEmpty()) "" else "From $caller",
+    Public.MISSED_CALL,
+    TapTarget(profile, Context.Direct(c.conversationId), null, c.callerId),
+  )
 }

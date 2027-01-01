@@ -41,13 +41,21 @@ private fun channelSummary(message: Long, kind: String = "mention", extra: Strin
   """{"schema":"conch.notification_summary.v2","context":{"kind":"channel","channel_id":7,"channel_name":"ops"},""" +
     """"message_id":$message,"posted_at":"2026-12-14T10:00:00Z","kind":"$kind","author_id":3,"author_name":"ann"$extra}"""
 
-private fun directSummary(message: Long) =
+private fun directSummary(message: Long, author: Long = 3, extra: String = "") =
   """{"schema":"conch.notification_summary.v2","context":{"kind":"direct","conversation_id":12},""" +
-    """"message_id":$message,"posted_at":"2026-12-14T10:00:00Z","kind":"direct","author_id":3,"author_name":"ann"}"""
+    """"message_id":$message,"posted_at":"2026-12-14T10:00:00Z","kind":"direct","author_id":$author,"author_name":"ann"$extra}"""
 
-private fun page(summaries: List<String>, cursor: String?, more: Boolean): String {
+// The attempt ids the tests use: 22 characters, as the server makes them.
+private fun callId(n: Long) = "call_" + n.toString().padStart(17, '0')
+
+private fun missedCall(n: Long, caller: Long = 3, revision: Long = 2, name: String? = "ann") =
+  """{"schema":"conch.missed_call_notification.v1","call_id":"${callId(n)}","revision":$revision,"conversation_id":12,"caller_id":$caller,""" +
+    (if (name == null) "" else """"caller_name":"$name",""") + """"missed_at":"2026-12-14T10:00:00Z"}"""
+
+private fun page(summaries: List<String>, cursor: String?, more: Boolean, calls: List<String> = emptyList()): String {
   val c = if (cursor == null) "" else ""","cursor":"$cursor""""
-  return """{"summaries":[${summaries.joinToString(",")}]$c,"more":$more}"""
+  val m = if (calls.isEmpty()) "" else ""","missed_calls":[${calls.joinToString(",")}]"""
+  return """{"summaries":[${summaries.joinToString(",")}]$m$c,"more":$more}"""
 }
 
 // A fake port: each profile's feed is a list of pages; what was posted, saved
@@ -59,6 +67,7 @@ private class FakePort(val feeds: Map<String, List<FetchResult>>) : SweepPort {
   val saved = mutableListOf<Pair<String, String>>()
   val signedOut = mutableListOf<String>()
   val generic = mutableListOf<Pair<String, Generic>>()
+  val calls = mutableListOf<List<SeenCall>>()
   private val served = mutableMapOf<String, Int>()
 
   override fun fetch(profile: LiveProfile, after: String?): FetchResult {
@@ -74,6 +83,10 @@ private class FakePort(val feeds: Map<String, List<FetchResult>>) : SweepPort {
 
   override fun saveCursor(profile: LiveProfile, cursor: String) {
     saved += profile.key to cursor
+  }
+
+  override fun saveCalls(profile: LiveProfile, seen: List<SeenCall>) {
+    calls += seen
   }
 
   override fun signedOut(profile: LiveProfile) {
@@ -133,7 +146,94 @@ private fun who(id: Long, role: String) = Reply(200, """{"id":$id,"kind":"human"
 
 private fun ok(body: String) = FetchResult.Ok(parsePage(body) ?: throw AssertionError("fixture page did not parse: $body"))
 
-private fun profile(key: String, id: String?, quiet: Boolean = false) = LiveProfile(key, "$key.example", id, null, quiet)
+private fun profile(key: String, id: String?, quiet: Boolean = false, told: Told = Told(false, emptySet())) =
+  LiveProfile(key, "$key.example", id, null, quiet, told)
+
+// sweptWith is one wake over a feed of pages, with what the app told.
+private fun sweptWith(told: Told, vararg pages: String, quiet: Boolean = false, seen: List<SeenCall> = emptyList()): FakePort {
+  val port = FakePort(mapOf("a" to pages.map(::ok)))
+  sweep(profile("a", ID_A, quiet, told).copy(seenCalls = seen), port)
+  return port
+}
+
+// A phone and its server, for wakes, pages, blocks, switches, restarts and taps
+// in any order. The server's feed is a list of entries, and its cursor is a
+// position in it. What the phone keeps goes through its JSON at every wake, as
+// with a process that had ended.
+private class Entry(val json: String, val call: Boolean, val person: Long, val key: String)
+
+private class End : Exception()
+
+private class Phone(val random: java.util.Random) : SweepPort {
+  val feed = mutableListOf<Entry>()
+  val paths = mutableListOf<String>()
+  val posts = mutableMapOf<String, Int>()
+  val shade = mutableMapOf<String, Rendered>()
+  val generic = mutableListOf<Generic>()
+  var blocked = emptySet<Long>()
+  var preview = false
+  var failures = 0
+  private var told = toldJson(Told(false, emptySet()))
+  private var calls = "[]"
+  private var cursor: String? = null
+
+  private fun held() = readTold(Json.parse(told) as JObj)
+
+  fun wake() {
+    val p = profile("a", ID_A, told = held()).copy(cursor = cursor, seenCalls = readSeen(Json.parse(calls) as JArr))
+    try {
+      sweep(p, this)
+    } catch (e: End) {
+      // The process ended before the cursor was kept.
+    }
+  }
+
+  // tell is the app, open, handing over what it knows.
+  fun tell() {
+    told = toldJson(held().with(preview, blocked))
+    for (tag in blockedTags(shade.values.mapNotNull { r -> r.tap.person?.let { Shown(r.key, it) } }, blocked)) shade.remove(tag)
+  }
+
+  override fun fetch(profile: LiveProfile, after: String?): FetchResult =
+    fetchPending(after) { path ->
+      paths += path
+      if (random.nextInt(8) == 0) {
+        failures++
+        null
+      } else {
+        val from = path.substringAfter("?after=p", "0").toInt()
+        val to = minOf(feed.size, from + 1 + random.nextInt(3))
+        val part = feed.subList(from, to)
+        Reply(200, page(part.filter { !it.call }.map { it.json }, "p$to", to < feed.size, part.filter { it.call }.map { it.json }))
+      }
+    }
+
+  override fun post(profile: LiveProfile, rendered: Rendered) {
+    val person = rendered.tap.person!!
+    yes(person !in held().blocked!!, "nothing from a blocked person")
+    eq(rendered.publicVersion == Public.MISSED_CALL && held().preview == true, rendered.line.startsWith("From "), "a caller is named with preview on only")
+    yes(!rendered.publicVersion.line.contains("ann"), "the public version names nobody")
+    posts.merge(rendered.key, 1, Int::plus)
+    shade[rendered.key] = rendered
+  }
+
+  override fun saveCursor(profile: LiveProfile, cursor: String) {
+    if (random.nextInt(8) == 0) throw End()
+    this.cursor = cursor
+  }
+
+  override fun saveCalls(profile: LiveProfile, seen: List<SeenCall>) {
+    calls = seenJson(seen)
+  }
+
+  override fun signedOut(profile: LiveProfile) = throw AssertionError("signed out")
+
+  override fun generic(profile: LiveProfile, line: Generic) {
+    generic += line
+  }
+
+  fun drained() = cursor == "p${feed.size}"
+}
 
 fun main() {
   // ---- JSON
@@ -343,26 +443,179 @@ fun main() {
     eq(0, port.posted.size)
     eq(0, port.generic.size)
   }
-  case("a feed with nothing but a missed call shows the generic line once, unless quiet_when_unreachable (#3798)") {
-    val call = """{"schema":"conch.missed_call_notification.v1","call_id":"k3Vd9QmTz0Lp7XwR2aNcYb"}"""
-    fun calls(summaries: List<String>, cursor: String, more: Boolean) = ok(page(summaries, cursor, more).replaceFirst("{", "{\"missed_calls\":[$call],"))
-    val empty = ok(page(emptyList(), null, false))
-    fun swept(feed: List<FetchResult>, quiet: Boolean = false): FakePort {
-      val port = FakePort(mapOf("a" to feed))
-      // Two wakes, the second from the cursor the first left.
-      sweep(profile("a", ID_A).copy(quietWhenUnreachable = quiet), port)
-      sweep(profile("a", ID_A).copy(quietWhenUnreachable = quiet, cursor = port.saved.last().second), port)
-      return port
+  case("an older server's page, without missed_calls, is read and shown as before (#3338)") {
+    eq(emptyList<MissedCall>(), parsePage(page(listOf(directSummary(6)), "c1", false))!!.missedCalls)
+    val port = sweptWith(Told(false, emptySet()), page(listOf(directSummary(6)), "c1", false))
+    eq(listOf("Direct message from ann"), port.posted.map { it.second.line })
+    eq(0, port.generic.size)
+    eq(0, port.calls.size)
+  }
+  case("a page's missed calls are read, and one that breaks the schema refuses the page (#3338)") {
+    val body = File("../../../../../pkg/schema/testdata/list-pending-notifications-response-v2-missed-call.json").readText()
+    eq(listOf(MissedCall("k3Vd9QmTz0Lp7XwR2aNcYb", 2, 12, 5, "Grace")), parsePage(body)!!.missedCalls)
+    eq(null, parsePage(page(emptyList(), "c1", false, listOf(missedCall(1, name = null))))!!.missedCalls.single().callerName)
+    val good = page(emptyList(), "c1", false, listOf(missedCall(1)))
+    yes(parsePage(good) != null, "the good one")
+    val bad =
+      listOf(
+        good.replace("notification.v1", "notification.v2"),
+        good.replace(callId(1), "short"),
+        good.replace(callId(1), callId(1) + "|x"),
+        good.replace("\"revision\":2", "\"revision\":1"),
+        good.replace("\"conversation_id\":12,", ""),
+        good.replace("\"caller_id\":3,", ""),
+        good.replace("\"caller_name\":\"ann\"", "\"caller_name\":7"),
+        good.replace(",\"missed_at\":\"2026-12-14T10:00:00Z\"", ""),
+        good.replace(",\"cursor\":\"c1\"", ""),
+        """{"summaries":[],"missed_calls":{},"cursor":"c1","more":false}""",
+        page(emptyList(), "c1", false, listOf(missedCall(1), missedCall(1, revision = 3))),
+        page(List(11) { channelSummary(it + 1L) }, "c1", false, List(10) { missedCall(it + 1L) }),
+      )
+    for (b in bad) eq(null, parsePage(b), b)
+  }
+  case("a missed call names its caller with the preview switch on only; unknown is off (A5)") {
+    for ((preview, line) in listOf(true to "From ann", false to "", null to "")) {
+      val r = sweptWith(Told(preview, emptySet()), page(emptyList(), "c1", false, listOf(missedCall(1)))).posted.single().second
+      eq("Missed call" to line, r.title to r.line, "preview $preview")
+      eq(TapTarget("a", Context.Direct(12), null, 3), r.tap, "its tap")
     }
-    val alone = swept(listOf(calls(emptyList(), "c1", false), empty))
-    eq(listOf("a" to Generic.UNREACHABLE), alone.generic)
-    eq(listOf("a" to null, "a" to "c1"), alone.fetches)
-    eq(0, swept(listOf(calls(emptyList(), "c1", false), empty), quiet = true).generic.size)
-    // Beside a message's own notice, on the same page or a later one: no more.
-    for (feed in listOf(listOf(calls(listOf(directSummary(6)), "c1", false)), listOf(calls(emptyList(), "c1", true), ok(page(listOf(directSummary(6)), "c2", false))))) {
-      val port = swept(feed + empty)
-      eq(1, port.posted.size)
-      eq(0, port.generic.size)
+    // Someone with no name any more, or one that is nothing but hidden characters.
+    for (name in listOf(null, "\\u202e\\u200b")) eq("", sweptWith(Told(true, emptySet()), page(emptyList(), "c1", false, listOf(missedCall(1, name = name)))).posted.single().second.line)
+  }
+  case("the public version names nobody and no place (#3338)") {
+    val port = sweptWith(Told(true, emptySet()), page(listOf(channelSummary(5), directSummary(6, extra = ",\"text\":\"hi\"")), "c1", false, listOf(missedCall(1))))
+    eq(listOf("New activity", "New message", "Missed call"), port.posted.map { it.second.publicVersion.line })
+  }
+  case("a notification's key, which Android logs, holds no conversation and no person (#3338)") {
+    val port = sweptWith(Told(true, emptySet()), page(listOf(directSummary(6)), "c1", false, listOf(missedCall(1))))
+    eq(listOf("a|d|6", "a|call|${callId(1)}"), port.posted.map { it.second.key })
+  }
+  case("one notification for each attempt: a page read again, a later wake, a restart (#3338)") {
+    val told = Told(false, emptySet())
+    val first = sweptWith(told, page(emptyList(), "c1", true, listOf(missedCall(1))), page(emptyList(), "c2", false, listOf(missedCall(1), missedCall(2))))
+    eq(listOf(callId(1), callId(2)), first.posted.map { it.second.key.substringAfterLast('|') })
+    val kept = readSeen(Json.parse(seenJson(first.calls.last())) as JArr)
+    val again = sweptWith(told, page(emptyList(), "c2", false, listOf(missedCall(1), missedCall(2))), seen = kept)
+    eq(0, again.posted.size)
+    eq(0, again.generic.size)
+    // A later revision of the attempt replaces its notification.
+    val later = sweptWith(told, page(emptyList(), "c3", false, listOf(missedCall(1, revision = 3))), seen = kept)
+    eq(listOf(first.posted[0].second.key), later.posted.map { it.second.key })
+    eq(listOf(SeenCall(callId(2), 2), SeenCall(callId(1), 3)), later.calls.last())
+  }
+  case("the kept attempts are bounded, the newest stay, and a broken record is skipped") {
+    var seen = emptyList<SeenCall>()
+    for (n in 1L..300) seen = remembered(seen, listOf(MissedCall(callId(n), 2, 12, 3, null)))
+    eq(MAX_SEEN_CALLS, seen.size)
+    eq(SeenCall(callId(300), 2), seen.last())
+    eq(listOf(SeenCall(callId(1), 2)), readSeen(Json.parse("""[{"id":"x","revision":2},7,{"id":"${callId(1)}","revision":2},{"id":"${callId(2)}"}]""") as JArr))
+    eq(emptyList<SeenCall>(), readSeen(null))
+  }
+  case("nothing from a blocked person is shown, and nothing says so (#3338)") {
+    val told = Told(true, setOf(3L))
+    val both = page(listOf(directSummary(6)), "c1", false, listOf(missedCall(1)))
+    val port = sweptWith(told, both)
+    eq(0, port.posted.size)
+    eq(0, port.generic.size)
+    eq(listOf("a" to "c1"), port.saved)
+    // Others are, beside them.
+    val mixed = sweptWith(told, page(listOf(directSummary(6), directSummary(7, author = 4)), "c1", false, listOf(missedCall(1), missedCall(2, caller = 4))))
+    eq(listOf("a|d|7", "a|call|${callId(2)}"), mixed.posted.map { it.second.key })
+    eq(0, mixed.generic.size)
+    // Unblocked later, the old call does not come back.
+    eq(0, sweptWith(Told(true, emptySet()), page(emptyList(), "c1", false, listOf(missedCall(1))), seen = port.calls.last()).posted.size)
+    // Five pages of them alone say nothing; with someone else's message they do.
+    val pages = (1L..5).map { page(listOf(directSummary(it)), "c$it", true) }
+    eq(0, sweptWith(told, *pages.toTypedArray()).generic.size)
+    val other = pages.drop(1) + page(listOf(directSummary(9, author = 4)), "c9", true)
+    eq(listOf("a" to Generic.MORE), sweptWith(told, *other.toTypedArray()).generic)
+  }
+  case("a channel's message is the server's to leave out: a blocked person's request for a decision still alerts") {
+    eq(1, sweptWith(Told(false, setOf(3L)), page(listOf(channelSummary(5)), "c1", false)).posted.size)
+  }
+  case("with the blocks not known, one line that names nobody stands for messages and calls (#3338)") {
+    for (quiet in listOf(false, true)) {
+      val port = sweptWith(Told(true, null), page(listOf(directSummary(6), channelSummary(5)), "c1", false, listOf(missedCall(1))), quiet = quiet)
+      eq(listOf("a|c7|5"), port.posted.map { it.second.key })
+      eq(listOf("a" to Generic.UNCHECKED), port.generic)
+      eq(0, sweptWith(Told(true, null), page(listOf(channelSummary(5)), "c1", false), quiet = quiet).generic.size)
+    }
+  }
+  case("what the app told is kept as it was, and a broken record is not known (#3338)") {
+    for (t in listOf(Told(), Told(true, emptySet()), Told(false, setOf(3L, 900L)))) eq(t, readTold(Json.parse(toldJson(t)) as JObj))
+    eq(Told(), readTold(null))
+    for (broken in listOf("""{"blocked":[3,"4"]}""", """{"blocked":[0]}""", """{"blocked":{}}""", """{"preview":"yes"}""")) eq(Told(), readTold(Json.parse(broken) as JObj), broken)
+    eq(Told(true, setOf(3L)), Told(false, setOf(3L)).with(true, null))
+    eq(Told(false, emptySet()), Told(false, setOf(3L)).with(null, emptySet()))
+    yes(!Told(true, setOf(90417L)).toString().contains("90417"), "no id in a log line")
+  }
+  case("a block withdraws that person's notifications and nobody else's (#3338)") {
+    val shown = listOf(Shown("a|d|6", 3), Shown("a|call|x", 3), Shown("a|d|7", 4))
+    eq(listOf("a|d|6", "a|call|x"), blockedTags(shown, setOf(3L, 8L)))
+    eq(emptyList<String>(), blockedTags(shown, emptySet()))
+  }
+  case("a wake asks for the pending feed and nothing else, a route that renews no sign-in (#3338, #2876)") {
+    val asked = mutableListOf<String>()
+    val answers = ArrayDeque(listOf(page(listOf(directSummary(6)), "c1", true, listOf(missedCall(1))), page(emptyList(), "c2", false, listOf(missedCall(2)))))
+    val port =
+      object : SweepPort by FakePort(emptyMap()) {
+        override fun fetch(profile: LiveProfile, after: String?) =
+          fetchPending(after) { path ->
+            asked += path
+            Reply(200, answers.removeFirst())
+          }
+      }
+    eq(Recognition.LIVE, onWake(wake(ID_A), true, listOf(profile("a", ID_A, told = Told())), emptyList(), 0, port))
+    eq(listOf("/v2/notifications/pending", "/v2/notifications/pending?after=c1"), asked)
+    val routes = File("../../../../../internal/server/auth.go").readText().substringAfter("var wakeReadRoutes = ").substringBefore("\n}")
+    yes(routes.contains("\"GET $PENDING_PATH\": "), "the server counts it as no use of the sign-in")
+  }
+  case("fetchPending reads a 401, a page, and everything else as a failure") {
+    eq(FetchResult.Unauthorized, fetchPending(null) { Reply(401, null) })
+    eq(ok(page(emptyList(), null, false)), fetchPending(null) { Reply(200, page(emptyList(), null, false)) })
+    for (r in listOf(null, Reply(500, null), Reply(404, "{}"), Reply(200, null), Reply(200, "junk"))) eq(FetchResult.Failed, fetchPending(null) { r }, "$r")
+  }
+  case("wakes, blocks, switches, ended processes and dismissals in any order (#3338)") {
+    for (seed in 1L..400) {
+      val random = java.util.Random(seed)
+      val phone = Phone(random)
+      var n = 0L
+      try {
+        repeat(60) {
+          // Nobody ever blocks 6.
+          val person = 3L + random.nextInt(4)
+          when (random.nextInt(9)) {
+            0, 1 -> phone.feed += directSummary(++n, person).let { Entry(it, false, person, "a|d|$n") }
+            2, 3 -> phone.feed += missedCall(++n, person).let { Entry(it, true, person, "a|call|${callId(n)}") }
+            4, 5 -> phone.wake()
+            6 -> if (person != 6L) phone.blocked = if (person in phone.blocked) phone.blocked - person else phone.blocked + person
+            7 -> phone.preview = !phone.preview
+            8 -> phone.shade.keys.firstOrNull()?.let { phone.shade.remove(it) }
+          }
+          // The app is opened now and then; until then the phone has what it was told.
+          if (random.nextInt(3) == 0) {
+            phone.tell()
+            for (r in phone.shade.values) yes(r.tap.person !in phone.blocked, "a block withdraws")
+          }
+        }
+        // With every block lifted, what comes now is shown, whoever it is from.
+        phone.blocked = emptySet()
+        phone.tell()
+        val before = phone.feed.size
+        for (person in 3L..5) phone.feed += missedCall(++n, person).let { Entry(it, true, person, "a|call|${callId(n)}") }
+        repeat(400) { if (!phone.drained()) phone.wake() }
+        yes(phone.drained(), "drained")
+        for ((i, e) in phone.feed.withIndex()) {
+          val times = phone.posts[e.key] ?: 0
+          if (e.call) yes(times <= 1, "one notification for an attempt, got $times")
+          if (e.person == 6L || i >= before) yes(times >= 1, "${e.key} is shown")
+        }
+        eq(setOf(PENDING_PATH), phone.paths.map { it.substringBefore('?') }.toSet())
+        yes(phone.generic.count { it == Generic.UNREACHABLE } <= phone.failures, "a failed fetch alone says unreachable")
+        yes(Generic.UNCHECKED !in phone.generic, "the blocks were known")
+      } catch (e: AssertionError) {
+        throw AssertionError("seed $seed: ${e.message}")
+      }
     }
   }
   case("a failed fetch shows the generic line unless quiet_when_unreachable") {
@@ -489,7 +742,7 @@ fun main() {
     yes(!associatedData("https://a.example", 17).contentEquals(associatedData("https://a.example1", 7)), "no ambiguity")
   }
   case("reconcile withdraws only this profile's channels that are gone") {
-    val tags = listOf("p1|c3|10", "p1|c4|11", "p1|d9|12", "p2|c4|13", "p1|UNREACHABLE", "p1|cx|1")
+    val tags = listOf("p1|c3|10", "p1|c4|11", "p1|d|12", "p1|call|x", "p2|c4|13", "p1|UNREACHABLE", "p1|cx|1")
     eq(listOf("p1|c4|11"), staleTags(tags, "p1", setOf(3L)))
     eq(emptyList<String>(), staleTags(tags, "p1", setOf(3L, 4L)))
     eq(listOf("p1|c3|10", "p1|c4|11"), staleTags(tags, "p1", emptySet()))

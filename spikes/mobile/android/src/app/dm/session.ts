@@ -182,6 +182,9 @@ export class DmSession {
   // Sends and drafts by conversation, kept while the person is elsewhere.
   private readonly sends = new Map<number, readonly Pending[]>();
   private readonly drafts = new Map<number, string>();
+  // An edit that was open when its conversation was left, kept as the drafts
+  // are: a notification can lead away in the middle of one (#3338).
+  private readonly edits = new Map<number, Change>();
   // The pictures attached to a message not sent yet, kept as the drafts are.
   private readonly composing = new Map<number, Composing>();
   private readonly uploads = new Map<string, AbortController>();
@@ -255,6 +258,7 @@ export class DmSession {
     this.inbox = emptyInbox;
     this.sends.clear();
     this.drafts.clear();
+    this.edits.clear();
     this.composing.clear();
     for (const upload of this.uploads.values()) upload.abort();
     this.uploads.clear();
@@ -654,13 +658,18 @@ export class DmSession {
   // conversation opens one; a screen closes it when it goes away. There is one
   // at a time.
   conversation(id: number): Conversation {
-    this.open?.forget();
+    this.open?.close();
     const conversation: Conversation = new Conversation(id, {
       api: this.api,
       pictures: this.pictures,
       composing: () => this.composing.get(id) ?? nothingAttached,
       setComposing: (next) => {
         this.setComposing(id, next);
+      },
+      edit: () => this.edits.get(id) ?? null,
+      keepEdit: (edit) => {
+        if (edit === null) this.edits.delete(id);
+        else if (this.run !== null) this.edits.set(id, edit);
       },
       viewer: this.viewer,
       now: this.now,
@@ -699,6 +708,14 @@ export class DmSession {
     this.open = conversation;
     conversation.resume();
     return conversation;
+  }
+
+  // show says whether this conversation is the one that is open, and puts it in
+  // front of its search: a notification asks for it (#3338).
+  show(id: number): boolean {
+    if (this.open?.id !== id || this.open.state.status === 'gone') return false;
+    this.closeSearch();
+    return true;
   }
 
   // ---- searching it (#3335)
@@ -836,6 +853,9 @@ interface ConversationPorts {
   readonly pictures: PicturePort;
   readonly composing: () => Composing;
   readonly setComposing: (next: Composing) => void;
+  // The edit that was open when this conversation was last left.
+  readonly edit: () => Change | null;
+  readonly keepEdit: (edit: Change | null) => void;
   readonly viewer: number;
   readonly now: () => Date;
   readonly nonce: () => string;
@@ -953,8 +973,12 @@ export class Conversation {
     return this.shown;
   }
 
-  // close: the screen is gone.
+  // close: the screen is gone. An edit with something typed waits for the
+  // conversation to be opened again. So does one on its way to the server: if it
+  // does not get there, what was typed is not lost.
   close(): void {
+    const edit = this.changing;
+    if (!this.forgotten && this.status === 'ready') this.ports.keepEdit(edit?.kind === 'edit' && edit.text !== edit.was ? { ...edit, busy: false } : null);
     this.forget();
     this.ports.closed();
   }
@@ -1066,6 +1090,10 @@ export class Conversation {
     this.after = info.value.revision;
     this.older = page.value.next_before ?? null;
     this.lastRead = Math.max(this.lastRead, info.value.last_read_id);
+    const edit = this.ports.edit();
+    this.ports.keepEdit(null);
+    // Saved after all: nothing is left to do.
+    if (!page.value.messages.some((m) => m.id === edit?.message && m.body === edit.text)) this.changing ??= edit;
     this.take(page.value.messages);
     this.ports.loaded();
     if (this.catchAgain || revisionOf([...this.held.values()], 0) > this.after) void this.catchUp();

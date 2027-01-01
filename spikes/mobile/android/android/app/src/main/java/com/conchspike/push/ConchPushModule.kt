@@ -1,11 +1,13 @@
 package com.conchspike.push
 
+import com.conchspike.push.core.Told
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 
 /**
@@ -88,6 +90,7 @@ class ConchPushModule(private val context: ReactApplicationContext) : ReactConte
     role: String?,
     vapid: String,
     quiet: Boolean,
+    told: ReadableMap,
     promise: Promise,
   ) {
     val id = principalId.toLong()
@@ -95,7 +98,7 @@ class ConchPushModule(private val context: ReactApplicationContext) : ReactConte
       promise.resolve("refused")
       return
     }
-    PushController.enable(context, context.currentActivity, origin, bearer, id, name, role, vapid, quiet) { promise.resolve(it) }
+    PushController.enable(context, context.currentActivity, origin, bearer, id, name, role, vapid, quiet, Told(previewOf(told), blockedOf(told))) { promise.resolve(it) }
   }
 
   // Notifications off, or sign-out: the server's registration is deleted with
@@ -152,6 +155,23 @@ class ConchPushModule(private val context: ReactApplicationContext) : ReactConte
     promise.resolve(null)
   }
 
+  // What the app knows about the person, whenever it learns it: {preview,
+  // blocked}, either absent when it is not what changed (#3338,
+  // PushController.tell). For the session's own profile only.
+  @ReactMethod
+  fun tell(origin: String, principalId: Double, told: ReadableMap, promise: Promise) {
+    val id = principalId.toLong()
+    if (id.toDouble() == principalId && id > 0) PushController.tell(context, origin, id, previewOf(told), blockedOf(told))
+    promise.resolve(null)
+  }
+
+  private fun previewOf(told: ReadableMap): Boolean? = if (told.hasKey("preview") && !told.isNull("preview")) told.getBoolean("preview") else null
+
+  private fun blockedOf(told: ReadableMap): Set<Long>? {
+    val ids = if (told.hasKey("blocked") && !told.isNull("blocked")) told.getArray("blocked") else null
+    return ids?.let { a -> (0 until a.size()).map { a.getDouble(it).toLong() }.toSet() }
+  }
+
   // The tap that opened or resumed the app, once: where it points and whose
   // it is. The token came from MainActivity's intent and is looked up here;
   // an unknown, used or expired token answers null.
@@ -174,7 +194,8 @@ class ConchPushModule(private val context: ReactApplicationContext) : ReactConte
             putDouble("principalId", t.principalId.toDouble())
             putString("kind", t.kind)
             putDouble("contextId", t.contextId.toDouble())
-            putDouble("messageId", t.messageId.toDouble())
+            // Absent for a missed call.
+            t.messageId?.let { putDouble("messageId", it.toDouble()) }
           },
         )
       }

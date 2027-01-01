@@ -9,6 +9,7 @@ import { BlockList, blocksRetry, withoutBlocked } from '../src/logic/blocks';
 import { Diagnostics } from '../src/logic/diagnostics';
 import { advance, canRetry, dmWords, failureOf, matching, merge, mergeRow, mergeRows, openLine, ordered, peerName, pendingLine, peopleOf, settle as settleSends, whenOf, type DmFailure, type Pending } from '../src/logic/dm';
 import type { DMConversationV1, DMMessageV1 } from '../src/logic/schema/generated';
+import { Teller } from '../src/app/notifications';
 import { blocksEvery, pollEvery, retryAfter, type Conversation } from '../src/app/dm/session';
 import { firstDelay } from '../src/logic/personStream';
 import { DmServer, held, me, rest, signedIn, type Setup } from './dmServer';
@@ -910,6 +911,114 @@ for (const away of [false, true]) {
     assert.deepEqual(bodies(c), ['helo', 'hi there', '(removed)']);
   });
 }
+
+// ---- led away by a notification (#3338)
+
+test('an unsent text and an open edit wait for their conversation when a notification leads to another', async () => {
+  const { c, dms, mine, server } = await withBoth();
+  server.add(15, 9, 'Linus');
+  dms.setDraft(12, 'half a sent');
+  c.begin('edit', mine.id);
+  c.type('hello, wor');
+  assert.equal(dms.show(15), false);
+  const other = dms.conversation(15);
+  await rest();
+  assert.deepEqual([other.state.status, other.state.change, dms.draft(15)], ['ready', null, '']);
+  const back = dms.conversation(12);
+  await rest();
+  assert.deepEqual([dms.draft(12), back.state.change?.text, back.state.change?.was, back.state.change?.kind], ['half a sent', 'hello, wor', 'helo', 'edit']);
+  await back.confirm();
+  await rest();
+  assert.deepEqual([bodies(back), back.state.change], [['hello, wor', 'hi'], null]);
+  // Saved, it is not there again.
+  const again = dms.conversation(12);
+  await rest();
+  assert.equal(again.state.change, null);
+});
+
+test('an edit that was being saved when its conversation was left is done, or still there', async () => {
+  for (const saved of [true, false]) {
+    const { c, dms, mine, server } = await withBoth();
+    server.add(15, 9, 'Linus');
+    c.begin('edit', mine.id);
+    c.type('hello');
+    const answer = held(server, `PATCH /v1/dms/12/messages/${mine.id}`);
+    void c.confirm();
+    dms.conversation(15);
+    if (saved) server.change(mine, { body: 'hello', edited_at: '2026-11-19T11:00:00.000Z' });
+    answer({ status: saved ? 200 : 500, body: undefined });
+    await rest();
+    const back = dms.conversation(12);
+    await rest();
+    assert.deepEqual([back.state.change?.text, back.state.change?.busy], saved ? [undefined, undefined] : ['hello', false]);
+  }
+});
+
+const notKept: [string, (s: Awaited<ReturnType<typeof withBoth>>) => Promise<void> | void][] = [
+  ['nothing typed', () => undefined],
+  ['it was cancelled', ({ c }) => { c.type('x'); c.stop(); }],
+  ['it was a removal', ({ c, mine }) => { c.stop(); c.begin('remove', mine.id); }],
+  ['the message was removed meanwhile', ({ c, mine, server, dms }) => { c.type('x'); dms.conversation(15); server.remove(mine); }],
+  ['signed out meanwhile', async ({ c, dms }) => { c.type('x'); dms.conversation(15); dms.end(); dms.start(me); await rest(); }],
+];
+for (const [name, act] of notKept) {
+  test(`an edit does not wait: ${name}`, async () => {
+    const setup = await withBoth();
+    setup.server.add(15, 9, 'Linus');
+    setup.c.begin('edit', setup.mine.id);
+    await act(setup);
+    setup.dms.conversation(15);
+    await rest();
+    const back = setup.dms.conversation(12);
+    await rest();
+    assert.deepEqual([back.state.status, back.state.change], ['ready', null]);
+  });
+}
+
+test('a notification of the conversation that is open leaves it as it is, and puts it before its search', async () => {
+  const { c, dms, mine, server } = await withBoth();
+  c.begin('edit', mine.id);
+  c.type('hello');
+  dms.openSearch();
+  const asked = server.of('GET /v1/dms/12');
+  assert.equal(dms.show(12), true);
+  assert.deepEqual([c.state.search.open, c.state.change?.text, server.of('GET /v1/dms/12')], [false, 'hello', asked]);
+  // One the server no longer showed has to be made anew.
+  server.instead.set('GET /v1/dms/12/changes', () => ({ status: 404, body: { code: 'dm_not_found', message: 'x' } }));
+  dms.setFront(false);
+  dms.setFront(true);
+  await rest();
+  assert.deepEqual([c.state.status, dms.show(12)], ['gone', false]);
+});
+
+test('the push path is told of each change of the block list: read, made here, made elsewhere', async () => {
+  const server = new DmServer();
+  server.add(12, grace, 'Grace');
+  const { dms, api } = await signedIn(server);
+  const told: unknown[] = [];
+  const teller = new Teller({
+    session: () => ({ origin: api.server, principalId: dms.me }),
+    secret: () => api.secret,
+    preferences: () => api.notificationPreferences(),
+    status: () => Promise.resolve({ state: 'on' }),
+    tell: (_origin, _principal, what) => {
+      told.push(what.blocked);
+      return Promise.resolve();
+    },
+  });
+  dms.subscribe(() => {
+    teller.blocks(dms.blocks.state);
+  });
+  await dms.blocks.refresh();
+  await dms.blocks.set({ id: grace, name: 'Grace' }, true);
+  await rest();
+  assert.deepEqual([told[0], told.at(-1)], [[], [grace]]);
+  server.blocked.clear();
+  server.blocked.add(9);
+  server.push({ schema: 'conch.blocks_changed.v1' });
+  await rest();
+  assert.deepEqual(told.at(-1), [9]);
+});
 
 // ---- what may never be written down
 

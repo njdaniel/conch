@@ -22,6 +22,10 @@ const val MAX_PAGE = 20
 const val MAX_TEXT_CHARS = 160
 const val MAX_CURSOR_BYTES = 128
 const val MAX_PAGES_PER_WAKE = 5
+
+// pkg/schema: MinPrivateCallIDBytes, MaxPrivateCallIDBytes.
+private const val MIN_CALL_ID_BYTES = 16
+private const val MAX_CALL_ID_BYTES = 64
 private const val MAX_SAFE = 9_007_199_254_740_991L
 
 // Where a summary's message was said. A context this build does not know is
@@ -37,9 +41,7 @@ sealed interface Context {
 // not listed here is kept and rendered by renderLine's generic branch.
 //
 // Missed calls (#2240) are a list of their own on the page, missed_calls, and
-// not a kind. This build does not show them by name yet (#3338): parsePage says
-// only that there are some, and sweep shows the generic line when there is
-// nothing else to show.
+// not a kind: see MissedCall (#3338).
 object Kinds {
   const val MESSAGE = "message"
   const val MENTION = "mention"
@@ -51,17 +53,34 @@ data class Summary(
   val context: Context,
   val messageId: Long,
   val kind: String,
+  // Who wrote it: what the person's blocks are applied to (Told.kt).
+  val authorId: Long,
   val authorName: String?,
   val text: String?,
 )
 
-// missedCalls: the page has missed calls, which this build does not read.
-data class Page(val summaries: List<Summary>, val cursor: String?, val more: Boolean, val missedCalls: Boolean)
+// MissedCall is one conch.missed_call_notification.v1 (pkg/schema, #2240): a
+// ring to this person that nobody answered in time. callId and revision name
+// the attempt; they are what a repeat is known by.
+data class MissedCall(
+  val callId: String,
+  val revision: Long,
+  val conversationId: Long,
+  val callerId: Long,
+  val callerName: String?,
+)
+
+// missedCalls is empty for a server from before #2240, whose page has no such
+// list.
+data class Page(val summaries: List<Summary>, val cursor: String?, val more: Boolean, val missedCalls: List<MissedCall>)
 
 private val KIND = Regex("[a-z][a-z0-9_]{0,31}")
 
-fun validCursor(c: String): Boolean =
-  c.isNotEmpty() && c.length <= MAX_CURSOR_BYTES && c.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
+private fun urlSafe(s: String): Boolean = s.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
+
+fun validCursor(c: String): Boolean = c.isNotEmpty() && c.length <= MAX_CURSOR_BYTES && urlSafe(c)
+
+fun validCallId(id: String): Boolean = id.length in MIN_CALL_ID_BYTES..MAX_CALL_ID_BYTES && urlSafe(id)
 
 private fun positive(v: Long?): Long? = if (v != null && v in 1..MAX_SAFE) v else null
 
@@ -98,13 +117,8 @@ private fun readSummary(j: J): Summary? {
   // Of the kinds this build knows, direct is a direct message's, and the others
   // are a channel's. A kind it does not know may be either's.
   if (kind in KNOWN && (kind == Kinds.DIRECT) != (ctx is Context.Direct)) throw Invalid()
-  positive(o.long("author_id")) ?: throw Invalid()
-  val author =
-    if (o.fields.containsKey("author_name")) {
-      o.str("author_name") ?: throw Invalid()
-    } else {
-      null
-    }
+  val authorId = positive(o.long("author_id")) ?: throw Invalid()
+  val author = optionalText(o, "author_name")
   val text =
     if (o.fields.containsKey("text")) {
       val t = o.str("text") ?: throw Invalid()
@@ -113,7 +127,24 @@ private fun readSummary(j: J): Summary? {
     } else {
       null
     }
-  return Summary(ctx, messageId, kind, author?.ifEmpty { null }, text?.ifEmpty { null })
+  return Summary(ctx, messageId, kind, authorId, author?.ifEmpty { null }, text?.ifEmpty { null })
+}
+
+private fun optionalText(o: JObj, key: String): String? = if (o.fields.containsKey(key)) o.str(key) ?: throw Invalid() else null
+
+// readMissedCall reads one conch.missed_call_notification.v1, by the rules of
+// pkg/schema's Validate; throws Invalid for one that breaks them.
+private fun readMissedCall(j: J): MissedCall {
+  val o = j as? JObj ?: throw Invalid()
+  if (o.str("schema") != "conch.missed_call_notification.v1") throw Invalid()
+  val callId = o.str("call_id")?.takeIf(::validCallId) ?: throw Invalid()
+  val revision = positive(o.long("revision")) ?: throw Invalid()
+  // A missed attempt rang first.
+  if (revision < 2) throw Invalid()
+  val conversationId = positive(o.long("conversation_id")) ?: throw Invalid()
+  val callerId = positive(o.long("caller_id")) ?: throw Invalid()
+  if (o.str("missed_at").isNullOrEmpty()) throw Invalid()
+  return MissedCall(callId, revision, conversationId, callerId, optionalText(o, "caller_name")?.ifEmpty { null })
 }
 
 private class Invalid : Exception()
@@ -124,7 +155,10 @@ private class Invalid : Exception()
 fun parsePage(body: String): Page? {
   val o = Json.parse(body) as? JObj ?: return null
   val items = o.arr("summaries")?.items ?: return null
-  if (items.size > MAX_PAGE) return null
+  // An older server's page has no such list, and a newer one leaves it out
+  // when there are none.
+  val calls = if (o.fields.containsKey("missed_calls")) o.arr("missed_calls")?.items ?: return null else emptyList()
+  if (items.size + calls.size > MAX_PAGE) return null
   val more = o.bool("more") ?: return null
   val cursor =
     if (o.fields.containsKey("cursor")) {
@@ -133,16 +167,19 @@ fun parsePage(body: String): Page? {
       null
     }
   if (cursor != null && !validCursor(cursor)) return null
-  if ((items.isNotEmpty() || more) && cursor == null) return null
-  val summaries =
-    try {
-      items.mapNotNull { readSummary(it) }
-    } catch (e: Invalid) {
-      return null
-    }
+  if ((items.isNotEmpty() || calls.isNotEmpty() || more) && cursor == null) return null
+  val summaries: List<Summary>
+  val missedCalls: List<MissedCall>
+  try {
+    summaries = items.mapNotNull { readSummary(it) }
+    missedCalls = calls.map { readMissedCall(it) }
+  } catch (e: Invalid) {
+    return null
+  }
   val keys = summaries.map { Pair(it.context, it.messageId) }
   if (keys.toSet().size != keys.size) return null
-  return Page(summaries, cursor, more, o.arr("missed_calls")?.items?.isNotEmpty() == true)
+  if (missedCalls.distinctBy { it.callId }.size != missedCalls.size) return null
+  return Page(summaries, cursor, more, missedCalls)
 }
 
 sealed interface FetchResult {
@@ -153,6 +190,25 @@ sealed interface FetchResult {
 
   // No answer, a 5xx, a 429, a document that is not a page.
   object Failed : FetchResult
+}
+
+// What a wake may ask of the server, and the only thing it asks: the pending
+// feed, by GET. The server lets that read renew no sign-in
+// (internal/server/auth.go wakeReadRoutes, #2876), so nobody who can write to
+// a person, or ring them, can keep a lost phone signed in. The person's
+// blocks and preview switch are not asked for here but kept (Told.kt).
+const val PENDING_PATH = "/v2/notifications/pending"
+
+// fetchPending asks for the page after the cursor. get makes one GET request
+// with the profile's own credential; null when there was no answer.
+fun fetchPending(after: String?, get: (path: String) -> Reply?): FetchResult {
+  val query = if (after != null && validCursor(after)) "?after=$after" else ""
+  val reply = get(PENDING_PATH + query) ?: return FetchResult.Failed
+  return when (reply.status) {
+    401 -> FetchResult.Unauthorized
+    200 -> reply.body?.let(::parsePage)?.let { FetchResult.Ok(it) } ?: FetchResult.Failed
+    else -> FetchResult.Failed
+  }
 }
 
 enum class DrainEnd {
