@@ -575,6 +575,33 @@ describe('sending', () => {
     expect(screen.queryByText('Sending')).toBeNull();
   });
 
+  it('holds the second quick request until the first answers while both lines show Sending', async () => {
+    await connect(await openChat());
+    const answers: ((response: Response) => void)[] = [];
+    server.post = () => new Promise<Response>((resolve) => {
+      answers.push(resolve);
+    });
+    type('first quick send');
+    enter();
+    type('second quick send');
+    enter();
+    expect(server.posts).toEqual([{ channel: 'general', body: 'first quick send' }]);
+    expect(screen.getAllByText('Sending')).toHaveLength(2);
+
+    await act(async () => {
+      answers[0]?.(json({ message: message(100, 'first quick send', { author_id: 2 }) }, 201));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(server.posts).toHaveLength(2);
+    });
+    expect(server.posts[1]).toEqual({ channel: 'general', body: 'second quick send' });
+    await act(async () => {
+      answers[1]?.(json({ message: message(101, 'second quick send', { author_id: 2 }) }, 201));
+      await Promise.resolve();
+    });
+  });
+
   it('does not send an empty message', async () => {
     await connect(await openChat());
     type('   ');
@@ -609,6 +636,77 @@ describe('sending', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByText('maybe')).toBeNull();
+  });
+
+  it('keeps an unconfirmed send and its audience through a reload, and posts it again only on Retry (issue #3813)', async () => {
+    server.nets = { nets: [{ id: 5, channel_id: 7, name: 'alpha', members: [], created_at: at }] };
+    await connect(await openChat());
+    await screen.findByRole('option', { name: 'net alpha' });
+    fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
+    server.post = () => Promise.reject(new TypeError('connection dropped'));
+    fireEvent.change(screen.getByLabelText('Message net alpha'), { target: { value: 'maybe after reload' } });
+    fireEvent.keyDown(screen.getByLabelText('Message net alpha'), { key: 'Enter' });
+    await screen.findByText(/^Not confirmed/);
+    expect(server.posts).toHaveLength(1);
+
+    cleanup();
+    const reopened = await openChat();
+    reopened.open();
+    await waitFor(() => {
+      expect(screen.getByLabelText<HTMLTextAreaElement>('Message net alpha').disabled).toBe(false);
+    });
+    const restored = await screen.findByText('maybe after reload');
+    expect(restored.closest('li')?.textContent).toContain('→ net alpha');
+    expect(restored.closest('li')?.textContent).toContain('Not confirmed');
+    expect(server.posts).toHaveLength(1);
+
+    server.post = (_channel, body) => json({ message: message(nextId++, body, { author_id: 2, audience: { kind: 'net', net_id: 5 } }) }, 201);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Sent');
+    expect(server.posts).toHaveLength(2);
+    expect(server.posts[1]).toEqual({ channel: 'general', body: 'maybe after reload', audience: { kind: 'net', net_id: 5 } });
+  });
+
+  // An answer to a restored send must find that send and no newer one: ids
+  // that start again would let it act on another whisper's composer (#1066).
+  it('gives sends after a reload ids that no restored send has (issue #3813)', async () => {
+    const stored = () => {
+      const kept = JSON.parse(window.sessionStorage.getItem('conch.web.drafts') ?? '{}') as { pending?: Record<string, { body: string; requestId: string }[]> };
+      return kept.pending?.['7'] ?? [];
+    };
+    server.post = () => Promise.reject(new TypeError('answer lost'));
+    await connect(await openChat());
+    type('before');
+    enter();
+    await screen.findByText(/^Not confirmed/);
+    cleanup();
+    await connect(await openChat());
+    type('after');
+    enter();
+    await waitFor(() => { expect(stored().map((send) => send.body)).toEqual(['before', 'after']); });
+    const ids = stored().map((send) => send.requestId);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('drops the restored line without a double when history already holds its message (issue #3813)', async () => {
+    await connect(await openChat());
+    server.post = (_channel, body) => {
+      server.history.general = [message(100, body, { author_id: 2 })];
+      return Promise.reject(new TypeError('answer lost'));
+    };
+    type('actually arrived');
+    enter();
+    await screen.findByText(/^Not confirmed/);
+    expect(window.sessionStorage.getItem('conch.web.drafts')).toContain('actually arrived');
+    cleanup();
+
+    await connect(await openChat());
+    await waitFor(() => {
+      expect(lines().filter((line) => line.includes('actually arrived'))).toHaveLength(1);
+    });
+    expect(screen.queryByText(/^Not confirmed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(server.posts).toHaveLength(1);
   });
 
   it('reconciles concurrent identical retries against one stored message only once', async () => {
@@ -660,6 +758,32 @@ describe('sending', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText('Sent');
     expect(server.posts.map((post) => post.channel)).toEqual(['general', 'original']);
+  });
+
+  it('never sends a message that was waiting for its turn when the channel was renamed, and offers Retry (issue #3818)', async () => {
+    const events = await openWithEvents();
+    let answer: (response: Response) => void = () => undefined;
+    server.post = () => new Promise<Response>((resolve) => { answer = resolve; });
+    type('goes out');
+    enter();
+    type('waits its turn');
+    enter();
+    expect(server.posts).toHaveLength(1);
+    server.channels = [
+      { id: 9, name: 'general', created_at: at },
+      { id: 7, name: 'original', created_at: at },
+      { id: 8, name: 'ops', created_at: at },
+    ];
+    events.send({ schema: 'conch.channel.v1', channel_id: 7, name: 'original', created_at: at });
+    await screen.findByLabelText('Message #original');
+    await waitFor(() => { expect(screen.getAllByText(/^Not confirmed/)).toHaveLength(2); });
+    await act(async () => {
+      answer(json({ message: message(100, 'goes out', { author_id: 2 }) }, 201));
+      await Promise.resolve();
+    });
+    expect(server.posts).toHaveLength(1);
+    expect(screen.getAllByText(/^Not confirmed/)).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2);
   });
 
   it('drops reconciliation history after rename and old-name recreation, then retries under the current name', async () => {
@@ -1140,6 +1264,25 @@ describe('composing to a net or a whisper', () => {
     expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').value).toBe('');
     expect(to().value).toBe('channel');
     expect(document.body.innerHTML).not.toContain('psst');
+  });
+
+  it('keeps every quick message when the first one is answered with a 401 (issue #3818)', async () => {
+    await ready();
+    server.post = () => json({}, 401);
+    for (const text of ['first of three', 'second of three', 'third of three']) {
+      type(text);
+      send();
+    }
+    await screen.findByText('Signed out: the credential is no longer valid');
+    expect(server.posts.map((post) => post.body)).toEqual(['first of three']);
+    server.post = (_channel, body) => json({ message: message(nextId++, body, { author_id: 2 }) }, 201);
+    await signBackIn(secret);
+    await checked();
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').value).toBe('first of three');
+    for (const text of ['second of three', 'third of three']) {
+      expect(screen.getByText(text).closest('li')?.textContent).toContain('Not confirmed');
+    }
+    expect(server.posts).toHaveLength(1);
   });
 
   it('a whisper a 401 gives back keeps the audience it was sent to, not the one chosen since, and is held until checked', async () => {
@@ -2234,6 +2377,87 @@ describe('scrolling', () => {
     expect(within(log).getAllByRole('separator').map((row) => row.textContent)).toEqual([dateOf(older), dateOf(newer)]);
     // Fifty messages and one date divider were added above the reader.
     expect(geo.top).toBe(510);
+  });
+
+  // Issue #3815: after a break the messages are read again as far up as the
+  // reader is, which replaces them. 51 to 250 are held, 10 px each, and 101
+  // is the first in view, 5 px below its top.
+  it.each([
+    { name: 'there are new ones', now: (id: number) => id <= 400, first: 101, offset: 5 },
+    { name: 'some above are gone', now: (id: number) => id <= 250 && (id > 99 || id < 80), first: 101, offset: 5 },
+    { name: 'the first in view is gone', now: (id: number) => id <= 250 && id !== 101, first: 102, offset: 15 },
+    { name: 'all in view are gone', now: (id: number) => id <= 250 && (id < 90 || id > 140), first: 141, offset: 5 },
+  ])('puts the reader back to the message they read after a break when $name', async ({ now, first, offset }) => {
+    const all = Array.from({ length: 400 }, (_, i) => message(i + 1, `m${String(i + 1)}`));
+    server.history.general = all.slice(0, 250);
+    const socket = await openChat();
+    await connect(socket);
+    await screen.findByText('m250');
+    fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+    await screen.findByText('m51');
+    const log = screen.getByRole('log');
+    const rows = () => Array.from(log.querySelectorAll<HTMLElement>('ol.messages > li[data-message-id]'));
+    const geo = { top: 495, client: 30 };
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 10 * rows().length });
+    Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => geo.client });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => geo.top, set: (v: number) => (geo.top = v) });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const index = this.dataset.messageId === undefined ? -1 : rows().indexOf(this);
+      return index < 0 ? new DOMRect() : new DOMRect(0, 10 * index - geo.top, 200, 10);
+    });
+    fireEvent.scroll(log);
+
+    socket.drop(1006);
+    server.history.general = all.filter((_, i) => now(i + 1));
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    (FakeSocket.all[1] as FakeSocket).open();
+    await waitFor(() => { expect(screen.queryByText('This conversation may be out of date')).toBeNull(); });
+
+    const held = rows().map((row) => Number(row.dataset.messageId));
+    expect(held).toEqual(all.map((_, i) => i + 1).filter((id) => id >= (held[0] ?? 0) && now(id)));
+    const row = rows().find((each) => each.dataset.messageId === String(first));
+    expect(row?.getBoundingClientRect().top).toBe(offset);
+  });
+
+  it('sends after a break as soon as the newest messages are read, while older ones still are', async () => {
+    server.history.general = Array.from({ length: 250 }, (_, i) => message(i + 1, `m${String(i + 1)}`));
+    const socket = await openChat();
+    await connect(socket);
+    await screen.findByText('m250');
+    fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+    await screen.findByText('m51');
+    const log = screen.getByRole('log');
+    const geo = { height: 2000, top: 1000, client: 30 };
+    geometry(log, geo);
+    rowPositions(log, geo, new Map(Array.from({ length: 200 }, (_, i) => [i + 51, i * 10])));
+    fireEvent.scroll(log);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
+    fireEvent.change(box, { target: { value: 'meanwhile' } });
+
+    socket.drop(1006);
+    await screen.findByText(pausedText);
+    server.post = () => json({ message: message(252, 'meanwhile', { author_id: 2 }) }, 201);
+    let release = () => {};
+    server.olderHeld = new Promise<void>((resolve) => { release = resolve; });
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    const again = FakeSocket.all[1] as FakeSocket;
+    again.open();
+    await waitFor(() => { expect(screen.queryByText(pausedText)).toBeNull(); });
+    expect(screen.getByText('This conversation may be out of date')).toBeTruthy();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('');
+    await waitFor(() => { expect(server.posts).toHaveLength(1); });
+    again.send(message(251, 'after it'));
+    again.send(message(252, 'meanwhile', { author_id: 2 }));
+    await screen.findByText('after it');
+
+    server.history.general.push(message(251, 'after it'), message(252, 'meanwhile', { author_id: 2 }));
+    await act(async () => { release(); await Promise.resolve(); });
+    await waitFor(() => { expect(screen.queryByText('This conversation may be out of date')).toBeNull(); });
+    expect(server.posts).toHaveLength(1);
+    const bodies = Array.from(log.querySelectorAll('ol.messages > li .body')).map((each) => each.textContent);
+    expect(bodies.slice(-3)).toEqual(['m250', 'after it', 'meanwhile']);
+    expect(screen.queryByText('Sending')).toBeNull();
   });
 
   it('stays at the newest message when older history finishes after jumping', async () => {

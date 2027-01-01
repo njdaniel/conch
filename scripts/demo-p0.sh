@@ -110,11 +110,17 @@ step "verifying messages persisted (REST read-back)"
 count=$(curl -fsS "$BASE/v0/channels/general/messages?limit=100" | grep -o '"id"' | wc -l)
 [ "$count" -eq "$MESSAGES" ] || fail "REST read-back shows $count messages, want $MESSAGES"
 
-step "shutting down conchd (tail should exit cleanly)"
+step "shutting down conchd (tail should say so and keep trying)"
 kill -TERM "$SERVER_PID"
 wait "$SERVER_PID" || fail "conchd exited nonzero"
 SERVER_PID=""
-wait "$TAIL_PID" || fail "conch tail exited nonzero on server shutdown: $(cat "$WORK/tail.err")"
+for _ in $(seq 1 100); do
+    grep -q "reconnecting" "$WORK/tail.err" && break
+    sleep 0.05
+done
+grep -q "reconnecting" "$WORK/tail.err" || fail "conch tail did not report the shutdown: $(cat "$WORK/tail.err")"
+kill -INT "$TAIL_PID"
+wait "$TAIL_PID" || fail "conch tail exited nonzero on interrupt: $(cat "$WORK/tail.err")"
 TAIL_PID=""
 
 echo
