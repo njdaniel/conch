@@ -2516,6 +2516,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 announcementOnly={postingRestricted(currentChannel ?? undefined, auth.principal, visit !== null)}
                 chat={chatFor(chat, selected)}
                 live={live.status}
+                rereading={live.rereading}
                 people={live.people}
                 nets={live.nets}
                 monitored={live.monitored}
@@ -2545,6 +2546,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 onEdited={edited}
                 onEditFinal={editFinal}
                 onLoadOlder={live.loadOlder}
+                reading={live.reading}
                 onReload={live.retry}
                 onSearch={() => {
                   setSearchOpen(true);

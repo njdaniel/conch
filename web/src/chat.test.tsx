@@ -2236,6 +2236,87 @@ describe('scrolling', () => {
     expect(geo.top).toBe(510);
   });
 
+  // Issue #3815: after a break the messages are read again as far up as the
+  // reader is, which replaces them. 51 to 250 are held, 10 px each, and 101
+  // is the first in view, 5 px below its top.
+  it.each([
+    { name: 'there are new ones', now: (id: number) => id <= 400, first: 101, offset: 5 },
+    { name: 'some above are gone', now: (id: number) => id <= 250 && (id > 99 || id < 80), first: 101, offset: 5 },
+    { name: 'the first in view is gone', now: (id: number) => id <= 250 && id !== 101, first: 102, offset: 15 },
+    { name: 'all in view are gone', now: (id: number) => id <= 250 && (id < 90 || id > 140), first: 141, offset: 5 },
+  ])('puts the reader back to the message they read after a break when $name', async ({ now, first, offset }) => {
+    const all = Array.from({ length: 400 }, (_, i) => message(i + 1, `m${String(i + 1)}`));
+    server.history.general = all.slice(0, 250);
+    const socket = await openChat();
+    await connect(socket);
+    await screen.findByText('m250');
+    fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+    await screen.findByText('m51');
+    const log = screen.getByRole('log');
+    const rows = () => Array.from(log.querySelectorAll<HTMLElement>('ol.messages > li[data-message-id]'));
+    const geo = { top: 495, client: 30 };
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 10 * rows().length });
+    Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => geo.client });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => geo.top, set: (v: number) => (geo.top = v) });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const index = this.dataset.messageId === undefined ? -1 : rows().indexOf(this);
+      return index < 0 ? new DOMRect() : new DOMRect(0, 10 * index - geo.top, 200, 10);
+    });
+    fireEvent.scroll(log);
+
+    socket.drop(1006);
+    server.history.general = all.filter((_, i) => now(i + 1));
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    (FakeSocket.all[1] as FakeSocket).open();
+    await waitFor(() => { expect(screen.queryByText('This conversation may be out of date')).toBeNull(); });
+
+    const held = rows().map((row) => Number(row.dataset.messageId));
+    expect(held).toEqual(all.map((_, i) => i + 1).filter((id) => id >= (held[0] ?? 0) && now(id)));
+    const row = rows().find((each) => each.dataset.messageId === String(first));
+    expect(row?.getBoundingClientRect().top).toBe(offset);
+  });
+
+  it('sends after a break as soon as the newest messages are read, while older ones still are', async () => {
+    server.history.general = Array.from({ length: 250 }, (_, i) => message(i + 1, `m${String(i + 1)}`));
+    const socket = await openChat();
+    await connect(socket);
+    await screen.findByText('m250');
+    fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+    await screen.findByText('m51');
+    const log = screen.getByRole('log');
+    const geo = { height: 2000, top: 1000, client: 30 };
+    geometry(log, geo);
+    rowPositions(log, geo, new Map(Array.from({ length: 200 }, (_, i) => [i + 51, i * 10])));
+    fireEvent.scroll(log);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
+    fireEvent.change(box, { target: { value: 'meanwhile' } });
+
+    socket.drop(1006);
+    await screen.findByText(pausedText);
+    server.post = () => json({ message: message(252, 'meanwhile', { author_id: 2 }) }, 201);
+    let release = () => {};
+    server.olderHeld = new Promise<void>((resolve) => { release = resolve; });
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    const again = FakeSocket.all[1] as FakeSocket;
+    again.open();
+    await waitFor(() => { expect(screen.queryByText(pausedText)).toBeNull(); });
+    expect(screen.getByText('This conversation may be out of date')).toBeTruthy();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('');
+    await waitFor(() => { expect(server.posts).toHaveLength(1); });
+    again.send(message(251, 'after it'));
+    again.send(message(252, 'meanwhile', { author_id: 2 }));
+    await screen.findByText('after it');
+
+    server.history.general.push(message(251, 'after it'), message(252, 'meanwhile', { author_id: 2 }));
+    await act(async () => { release(); await Promise.resolve(); });
+    await waitFor(() => { expect(screen.queryByText('This conversation may be out of date')).toBeNull(); });
+    expect(server.posts).toHaveLength(1);
+    const bodies = Array.from(log.querySelectorAll('ol.messages > li .body')).map((each) => each.textContent);
+    expect(bodies.slice(-3)).toEqual(['m250', 'after it', 'meanwhile']);
+    expect(screen.queryByText('Sending')).toBeNull();
+  });
+
   it('stays at the newest message when older history finishes after jumping', async () => {
     server.history.general = Array.from({ length: 101 }, (_, i) => message(i + 1, `m${String(i + 1)}`));
     let release = () => {};

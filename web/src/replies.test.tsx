@@ -233,6 +233,38 @@ describe('one-level replies', () => {
     expect(within(thread).queryByRole('alert')).toBeNull();
   });
 
+  it.each([
+    { then: 'sends once the thread itself has been read', found: true },
+    { then: 'closes when the thread is gone', found: false },
+  ])('takes no reply on the old copy of the root while older messages are read again, and $then (issue #3815)', async ({ found }) => {
+    const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const send = vi.fn();
+    const shown = [root(), reply(2)];
+    const { rerender } = view(shown, [], send);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'kept' } });
+    rerender(conversation(shown, [], send, 'reconnecting'));
+    let answer: (value: Awaited<ReturnType<typeof api.loadThread>>) => void = () => undefined;
+    load.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    rerender(cloneElement(conversation(shown, [], send), { rereading: true }));
+    expect(screen.getByText('This conversation may be out of date')).toBeTruthy();
+    expect(screen.getByText(replyWaitsText)).toBeTruthy();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => {
+      answer(found ? { ok: true, value: { messages: shown } } : { ok: false, failure: 'invalid', code: 'thread_not_found' });
+      await Promise.resolve();
+    });
+    expect(screen.getByText('This conversation may be out of date')).toBeTruthy();
+    expect(screen.queryByText(replyWaitsText)).toBeNull();
+    if (found) {
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(send).toHaveBeenCalledExactlyOnceWith('kept', 1, undefined);
+    }
+    expect(box.isConnected).toBe(found);
+  });
+
   it('reads a long thread from its root again after a break, also by Try again', async () => {
     const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)], next_after: 2 } });
     const send = vi.fn();
