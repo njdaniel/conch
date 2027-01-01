@@ -24,7 +24,8 @@ data class LiveProfile(
 
 enum class Generic {
   // The fetch failed (offline, server down): "New activity on <label>",
-  // unless quiet_when_unreachable (§6.3).
+  // unless quiet_when_unreachable (§6.3). Also for a feed with nothing but
+  // missed calls, which this build cannot name yet (#3338).
   UNREACHABLE,
   // Five pages and more to come: "More new messages on <label>" (§4.3).
   MORE,
@@ -46,15 +47,22 @@ interface SweepPort {
 
 // sweep drains one profile and renders its pages.
 fun sweep(profile: LiveProfile, port: SweepPort): DrainEnd {
+  var shown = 0
+  var missedCalls = false
   val drained =
     drain(
       profile.cursor,
       fetch = { after -> port.fetch(profile, after) },
-      render = { page -> page.summaries.forEach { port.post(profile, render(profile.key, it)) } },
+      render = { page ->
+        page.summaries.forEach { port.post(profile, render(profile.key, it)) }
+        shown += page.summaries.size
+        missedCalls = missedCalls || page.missedCalls
+      },
       save = { c -> port.saveCursor(profile, c) },
     )
   when (drained.end) {
-    DrainEnd.DONE -> Unit
+    // Once per missed call: the cursor is past it now.
+    DrainEnd.DONE -> if (missedCalls && shown == 0 && !profile.quietWhenUnreachable) port.generic(profile, Generic.UNREACHABLE)
     DrainEnd.CAPPED -> port.generic(profile, Generic.MORE)
     DrainEnd.UNAUTHORIZED -> port.signedOut(profile)
     DrainEnd.FAILED -> if (!profile.quietWhenUnreachable) port.generic(profile, Generic.UNREACHABLE)

@@ -4,7 +4,7 @@ import { listPendingNotificationsResponseV2, type ListPendingNotificationsRespon
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
 import { permissionWhyResponseV1, type PermissionWhyAction, type PermissionWhyResponseV1 } from './schema/generated';
-import { permissionAuditPageV1, permissionsDryRunResponseV1, principalBrakeDryRunResponseV1, type PermissionAuditActivityV1, type PermissionsDryRunResponseV1, type PrincipalBrakeDryRunResponseV1 } from './schema/permission';
+import { permissionAuditPageV1, permissionsDryRunResponseV1, principalBrakeDryRunResponseV1, temporaryRoomSettingsV1, type PermissionAuditActivityV1, type PermissionsDryRunResponseV1, type PrincipalBrakeDryRunResponseV1, type PutTemporaryRoomSettingsRequestV1, type TemporaryRoomSettingsV1 } from './schema/permission';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -1442,6 +1442,22 @@ export async function dryRunInvitePermission(id: number, mayInvite: boolean): Pr
 export async function permissionActivity(): Promise<ApiResult<PermissionAuditActivityV1 | null>> {
   const result = await authed(call('permissionAudit', undefined, queryOf({ category: 'permissions', limit: '1' })), permissionAuditPageV1);
   return result.ok ? { ok: true, value: result.value.activity ?? null } : result;
+}
+
+// temporaryRoomSettings reads the temporary-room settings (GET
+// /v1/temporary-rooms/settings, an operator's): the switch, the grace period,
+// whether this server has temporary rooms at all, and, for a holder of
+// change_server_settings, how many are open. A failure carries its status: a
+// server from before the route answers 404.
+export function temporaryRoomSettings(): Promise<ApiResult<TemporaryRoomSettingsV1>> {
+  return authed(call('temporaryRoomSettings'), temporaryRoomSettingsV1, true);
+}
+
+// putTemporaryRoomSettings changes the settings it names and no others.
+// Switching the feature off closes every open room. It needs
+// change_server_settings and a recent proof, as authedSend asks for.
+export async function putTemporaryRoomSettings(request: PutTemporaryRoomSettingsRequestV1): Promise<InviteResult<TemporaryRoomSettingsV1>> {
+  return readSent(await authedSend(call('putTemporaryRoomSettings'), request), temporaryRoomSettingsV1);
 }
 
 // signOutPrincipalEverywhere revokes every credential of another person

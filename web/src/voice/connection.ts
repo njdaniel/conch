@@ -863,12 +863,16 @@ export class VoiceClient {
   // Watches and their players are keyed by publisher. awaiting holds one
   // resume timer per watched publisher whose stream went with its renewed
   // room: that watch ends if the publisher's stream is not back by then
-  // (voice-multi-share.md §7.1). renewedFor is which of them, or of
+  // (voice-multi-share.md §7.1); null while its clock stands still
+  // (paceAwaiting). renewedFor is which of them, or of
   // those held as ending, went with a renewed room, as far as can be told: only
   // those can come back by themselves (follow).
   private readonly streamSinks = new Map<number, ShareSink>();
   private readonly awaiting = new Map<number, unknown>();
   private readonly renewedFor = new Set<number>();
+  // voiceUnreachable is the last presence document saying that conchd cannot
+  // reach LiveKit (available is false).
+  private voiceUnreachable = false;
   // The live previews by publisher (issue #2556): the ones running now, at
   // most maxPreviews, and the element each plays into; handed to every new
   // connection.
@@ -1054,6 +1058,7 @@ export class VoiceClient {
     // #446): the state alone, never the channel or the reason's words.
     if (patch.phase !== undefined && patch.phase !== this.state.phase) record({ kind: 'voice_state', state: patch.phase });
     this.state = { ...this.state, ...patch };
+    if (patch.phase !== undefined || patch.lineDown !== undefined) this.paceAwaiting();
     for (const l of [...this.listeners]) l();
   }
 
@@ -1096,6 +1101,7 @@ export class VoiceClient {
     this.camera.reset();
     // A new join is listed afresh (follow).
     this.listedSinceJoin = false;
+    this.voiceUnreachable = false;
     this.newConnection();
     // Joining is the person's own choice: a microphone missing before is
     // asked for again, as chosen.
@@ -2018,13 +2024,18 @@ export class VoiceClient {
   // watch ends then, and nothing is watched unasked. Listed meanwhile, the
   // stream still gone, the watch ends at once.
   //
-  // So does a wait that began because conchd could not reach LiveKit
-  // (available is false, issue #3825): everyone was gone from presence for
-  // that, and a share ended by it is not resumed by itself. With LiveKit
-  // reached, everyone gone is a renewal, even if this page's own connection
-  // then ends as lost and not as room_deleted.
+  // A conchd that cannot reach LiveKit (available is false) shows nobody, which
+  // is no word about a stream that may go on between LiveKit and this page
+  // (issue #3857). It is waited for, and while this page's own connection is up
+  // the wait has no end (paceAwaiting): the next document from a conchd that
+  // reaches LiveKit decides. That wait ends the watch as soon as this person is
+  // listed without the stream (issue #3825). With LiveKit reached, everyone
+  // gone is a renewal, even if this page's own connection then ends as lost and
+  // not as room_deleted.
   private follow(live: ReadonlySet<number>, listed: boolean, available: boolean): void {
     if (listed) this.listedSinceJoin = true;
+    this.voiceUnreachable = !available;
+    this.paceAwaiting();
     for (const principal of [...this.state.watched]) {
       if (this.ending.has(principal)) {
         if (listed || live.has(principal)) this.watchStream(principal, false);
@@ -2032,7 +2043,7 @@ export class VoiceClient {
       else if (this.awaiting.has(principal)) {
         if (listed && !this.renewedFor.has(principal)) this.watchStream(principal, false);
       } else if (listed) this.watchStream(principal, false);
-      else if (!this.listedSinceJoin) this.holdEnding(principal, available);
+      else if (!this.listedSinceJoin && !this.cannotTell()) this.holdEnding(principal, available);
       else this.awaitShare(principal, available);
     }
   }
@@ -2056,11 +2067,34 @@ export class VoiceClient {
   private awaitShare(principal: number, renewed = false): void {
     if (renewed) this.renewedFor.add(principal);
     if (this.awaiting.has(principal)) return;
-    this.awaiting.set(principal, this.env.clock.setTimeout(() => {
+    this.awaiting.set(principal, this.cannotTell() ? null : this.awaitTimer(principal));
+  }
+
+  private awaitTimer(principal: number): unknown {
+    return this.env.clock.setTimeout(() => {
       this.awaiting.delete(principal);
       this.renewedFor.delete(principal);
       this.watchStream(principal, false);
-    }, resumeLimit));
+    }, resumeLimit);
+  }
+
+  // cannotTell is whether nothing says if a watched stream is over: conchd
+  // cannot reach LiveKit, and this page's own connection to it is up.
+  private cannotTell(): boolean {
+    return this.voiceUnreachable && this.state.phase === 'connected' && !this.state.lineDown;
+  }
+
+  // paceAwaiting stops the clock of every wait while nothing can tell whether
+  // the stream came back, and starts it again, from the beginning, once
+  // something can.
+  private paceAwaiting(): void {
+    const still = this.cannotTell();
+    for (const [principal, timer] of [...this.awaiting]) {
+      if (still && timer !== null) {
+        this.env.clock.clearTimeout(timer);
+        this.awaiting.set(principal, null);
+      } else if (!still && timer === null) this.awaiting.set(principal, this.awaitTimer(principal));
+    }
   }
 
   // endAwaiting ends the wait for one publisher's stream, or for every one,
@@ -2070,12 +2104,12 @@ export class VoiceClient {
     else this.renewedFor.delete(principal);
     for (const held of [this.awaiting, this.ending]) {
       if (principal === undefined) {
-        for (const timer of held.values()) this.env.clock.clearTimeout(timer);
+        for (const timer of held.values()) if (timer !== null) this.env.clock.clearTimeout(timer);
         held.clear();
         continue;
       }
       const timer = held.get(principal);
-      if (timer !== undefined) this.env.clock.clearTimeout(timer);
+      if (timer != null) this.env.clock.clearTimeout(timer);
       held.delete(principal);
     }
   }
@@ -2159,6 +2193,7 @@ export class VoiceClient {
     this.releaseAudio();
     this.endAwaiting();
     this.listedSinceJoin = false;
+    this.voiceUnreachable = false;
     this.streamSinks.clear();
     // Nobody's camera is received out of voice; the next join reads presence.
     this.cameraClaims = new Set();

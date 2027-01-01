@@ -4,7 +4,8 @@
 //
 //   Server (#1018), Roles and permissions (A7, #1019), Members (A8, #1020)
 //   and Channels (A9, #1021), then Reports (#1029). Requests and Permission
-//   history (Permissions V2 B7a-7, #3256) come first and last.
+//   history (Permissions V2 B7a-7, #3256) come first and last. Temporary voice
+//   rooms (B7b, #3258) follows Channels, on a server that has them.
 //
 // A section whose issue has not merged is omitted, never shown as working: a
 // later issue adds its row to `sections` below and nothing else here moves.
@@ -31,6 +32,8 @@ import { ReportsSection } from './admin/ReportsSection';
 import { RecoveryRequests, useRecoveryQueue } from './admin/RecoveryRequests';
 import { RequestsInbox } from './admin/RequestsInbox';
 import { ServerSection } from './admin/ServerSection';
+import { useTemporaryRooms } from './admin/temporaryRooms';
+import { TemporaryRoomsSection } from './admin/TemporaryRoomsSection';
 import { WhoCanPanel } from './admin/WhyPanel';
 
 interface Section {
@@ -77,6 +80,13 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
   // A request from the Server section's summary lines to bring a cell of the
   // matrix into view; n counts them so each is met once.
   const [jump, setJump] = useState<{ readonly permission: Permission; readonly n: number } | undefined>(undefined);
+  // So with a lobby's "Channel settings": a row of Channels, by name.
+  const [jumpChannel, setJumpChannel] = useState<{ readonly name: string; readonly n: number } | undefined>(undefined);
+  const rooms = useTemporaryRooms(shown && who.role === 'operator', permissionsChanged, directoryChanged, onUnauthorized);
+  const openRoles = (permission: Permission) => {
+    setJump((now) => ({ permission, n: (now?.n ?? 0) + 1 }));
+    setPage('roles');
+  };
 
   // An operator sent to Joining from a refused invite lands on the Server
   // section, whichever page the phone was on.
@@ -122,10 +132,7 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
           origin={origin}
           channels={channels}
           refresh={permissionsChanged}
-          onOpenRoles={(permission) => {
-            setJump((now) => ({ permission, n: (now?.n ?? 0) + 1 }));
-            setPage('roles');
-          }}
+          onOpenRoles={openRoles}
           onUnauthorized={onUnauthorized}
         />
       ),
@@ -139,6 +146,7 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
           refresh={permissionsChanged}
           {...(names === undefined ? {} : { names })}
           {...(jump === undefined ? {} : { focus: jump })}
+          noRooms={rooms.available === false}
           onUnauthorized={onUnauthorized}
         />
       ),
@@ -167,7 +175,34 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
           {
             id: 'channels',
             label: 'Channels',
-            render: () => <ChannelsSection who={who} refresh={permissionsChanged} directoryTick={directoryChanged} onChannelsChanged={onChannelsChanged} onUnauthorized={onUnauthorized} />,
+            render: () => <ChannelsSection who={who} refresh={permissionsChanged} directoryTick={directoryChanged} {...(jumpChannel === undefined ? {} : { focus: jumpChannel })} onChannelsChanged={onChannelsChanged} onUnauthorized={onUnauthorized} />,
+          },
+        ]
+      : []),
+    // Temporary voice rooms (Permissions V2 B7b, #3258): for a holder of
+    // change_server_settings, on a server that says it has them. One that
+    // cannot make a room yet is offered no settings that would do nothing.
+    ...(canDo(who, 'change_server_settings') && rooms.available === true
+      ? [
+          {
+            id: 'rooms',
+            label: 'Temporary voice rooms',
+            render: () => (
+              <TemporaryRoomsSection
+                who={who}
+                rooms={rooms}
+                refresh={permissionsChanged}
+                directoryTick={directoryChanged}
+                onOpenRoles={() => {
+                  openRoles('create_temporary_rooms');
+                }}
+                onOpenChannel={(name) => {
+                  setJumpChannel((now) => ({ name, n: (now?.n ?? 0) + 1 }));
+                  setPage('channels');
+                }}
+                onUnauthorized={onUnauthorized}
+              />
+            ),
           },
         ]
       : []),
@@ -261,6 +296,7 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
         className="back"
         onClick={() => {
           setPage(null);
+          setJumpChannel(undefined);
         }}
       >
         Back to administration

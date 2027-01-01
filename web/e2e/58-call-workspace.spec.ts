@@ -1276,6 +1276,45 @@ test.describe('the persistent call workspace', () => {
         await c.page.setViewportSize({ width: w, height: h });
         await checkOwn(c.page, `phone beside another share ${String(w)}×${String(h)}`, true);
       }
+
+      // The own share started again, so the other one is drawn first (#3856).
+      // With the quality lines under the voice bar the call view is at its
+      // smallest. As it opens, the other picture and its watch button show
+      // whole; the own buttons are a scroll of the call view away.
+      await c.page.setViewportSize({ width: 390, height: 844 });
+      await ownStage(c.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(ownStage(c.page)).toHaveCount(0, { timeout: 30_000 });
+      await share(c);
+      // Its tile is the later one, and may be below the call view's fold. The
+      // preview draws no picture while it cannot be seen (#2878).
+      await preview(c.page).scrollIntoViewIfNeeded();
+      await expectPlaysCapture(c.page, 'shared again');
+      await expect(c.page.getByText(/Sending: \d/).first()).toBeVisible({ timeout: 30_000 });
+      const bothShow = async (where: string) => {
+        const cut = await call(c.page).evaluate((view) => {
+          view.scrollTop = 0;
+          const top = view.getBoundingClientRect().top + view.clientTop;
+          const other = [...view.querySelectorAll('li')].find((li) => li.querySelector('.share-view.own') === null);
+          return ['.share-frame', '.share-controls button'].map((part) => {
+            const box = other?.querySelector(part)?.getBoundingClientRect();
+            return box === undefined || box.height === 0 || box.top < top - 0.5 || box.bottom > top + view.clientHeight + 0.5
+              ? `${part} ${String(box?.top)}-${String(box?.bottom)} of ${String(top)}+${String(view.clientHeight)}` : '';
+          }).filter((x) => x !== '');
+        });
+        expect.soft(cut, `the other picture and its watch button show whole: ${where}`).toEqual([]);
+        await ownStage(c.page).locator('.share-controls').scrollIntoViewIfNeeded();
+        const g = await measureOwn(c.page);
+        expect.soft(g.buttonsOnScreen, `Stop sharing and the toggle are reached by scrolling: ${where}\n${JSON.stringify(g)}`).toBe(true);
+        expect.soft(g.pageScrolls, `the page does not scroll: ${where}`).toBe(false);
+      };
+      for (const [w, h] of [[390, 844], [360, 640]] as const) {
+        await c.page.setViewportSize({ width: w, height: h });
+        await bothShow(`shown ${String(w)}×${String(h)}`);
+        await ownStage(c.page).getByRole('button', { name: 'Hide preview of your screen' }).click();
+        await bothShow(`hidden ${String(w)}×${String(h)}`);
+        await ownStage(c.page).getByRole('button', { name: 'Show preview of your screen' }).click();
+        await expect(preview(c.page)).toHaveCount(1);
+      }
     } finally {
       for (const p of people) await leave(p);
     }

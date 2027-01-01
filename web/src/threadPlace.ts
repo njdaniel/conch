@@ -121,3 +121,43 @@ export function restoreThreadPlace(place: ThreadPlace, scroller: HTMLElement) {
   const hidden = place.end.getBoundingClientRect().bottom - viewBottom(scroller);
   if (hidden > 0) scroller.scrollTop += Math.ceil(hidden);
 }
+
+// A part of a thread that was in view under a place, and how far below the top
+// of the view its top was.
+export type PartInView = { readonly part: HTMLElement; readonly offset: number };
+
+// partsUnder reads what was in view from a place down, its own part first.
+// The distances are taken from the place, not from the view: rows above the
+// thread may already have changed and moved it.
+export function partsUnder(place: ThreadPlace, pane: HTMLElement, scroller: HTMLElement): readonly PartInView[] {
+  const now = placeOffset(place, scroller);
+  if (now === null) return [];
+  const origin = viewTop(scroller) + now - place.offset;
+  const tall = viewBottom(scroller) - viewTop(scroller);
+  const parts = Array.from(pane.querySelectorAll<HTMLElement>(':scope > .messages > li, :scope > :not(.thread-head, .messages)'));
+  return parts.slice(Math.max(0, parts.indexOf(place.part)))
+    .map((part) => ({ part, offset: part.getBoundingClientRect().top - origin }))
+    .filter(({ offset }) => offset < tall);
+}
+
+const isDayLabel = (part: HTMLElement) => part.matches('li[role="presentation"]');
+
+// placeStillThere is the place itself, or what stands in for it when its part
+// was drawn anew, as a block does to the rows of who is blocked (issue #3866):
+// the next part that was in view and is still there, or else the same message's
+// new row, from its start. A day label is not what is read, and the messages
+// under it may have been drawn anew at another height, so it holds the place
+// only when nothing else does.
+export function placeStillThere(place: ThreadPlace, seen: readonly PartInView[], pane: HTMLElement, scroller: HTMLElement): ThreadPlace | null {
+  const there = placeOffset(place, scroller) !== null;
+  if (there && !isDayLabel(place.part)) return place;
+  const kept = seen.find(({ part }) => scroller.contains(part) && !isDayLabel(part));
+  if (kept !== undefined) return { part: kept.part, hold: 'top', offset: kept.offset, end: place.end };
+  if (there) return place;
+  for (const { part, offset } of seen) {
+    const id = part.dataset.messageId;
+    const row = id === undefined ? null : pane.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${id}"]`);
+    if (row !== null) return { part: row, hold: 'top', offset: Math.max(0, offset), end: place.end };
+  }
+  return null;
+}

@@ -25,6 +25,11 @@ type TSType struct {
 	// field. The generated type allows that value alone, so a document of
 	// another schema or version is refused rather than read as this one.
 	Schema string
+	// Request says that a client sends the document and the server decodes it
+	// strictly. A field of it whose type is a tolerant vocabulary (TSTolerant)
+	// then takes the known values alone: a client keeps a value it does not
+	// know in what it reads, and never sends one.
+	Request bool
 }
 
 // TSUnion is a Go struct that stands for a union discriminated by one field:
@@ -68,6 +73,10 @@ var TSConstants = []TSConstant{
 	{Name: "MAX_PERMISSION_AUDIT_LIMIT", Value: MaxPermissionAuditLimit},
 	{Name: "PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS", Value: PermissionAuditActivityWindowSeconds},
 	{Name: "PERMISSION_AUDIT_AGENTS_HELP", Value: PermissionAuditAgentsHelp},
+	// The temporary-room settings (issue #3258): the bounds of the grace
+	// period the settings form asks for.
+	{Name: "MIN_TEMPORARY_ROOM_GRACE_SECONDS", Value: MinTemporaryRoomGraceSeconds},
+	{Name: "MAX_TEMPORARY_ROOM_GRACE_SECONDS", Value: MaxTemporaryRoomGraceSeconds},
 	// Kept operator sign-ins (ADR-012 and its phone amendment): the
 	// declarations a client sends with keep, and the bounds each gets, so a
 	// form can say how long the sign-in lasts.
@@ -96,6 +105,12 @@ var TSConstants = []TSConstant{
 	// in percent into a gain by dividing by full volume.
 	{Name: "MAX_VOICE_VOLUMES", Value: MaxVoiceVolumes},
 	{Name: "MAX_VOICE_VOLUME_PERCENT", Value: MaxVoiceVolumePercent},
+	// Profile badges (issue #3789): the page refuses the names the server's
+	// form rules refuse, and says how many badges fit.
+	{Name: "MAX_PROFILE_BADGES", Value: MaxProfileBadges},
+	{Name: "MAX_PROFILE_BADGES_PER_PRINCIPAL", Value: MaxProfileBadgesPerPrincipal},
+	{Name: "MAX_PROFILE_BADGE_NAME_LENGTH", Value: MaxProfileBadgeNameLength},
+	{Name: "PROFILE_BADGE_NAME_PATTERN", Value: ProfileBadgeNamePattern},
 
 	// The managed voice-helper control protocol, for the desktop owner's
 	// supervisor (issue #948, Q10 of #770): the helper's command line, the
@@ -754,6 +769,13 @@ var TSTypes = []TSType{
 	{Value: DirectoryChangedV1{}, Family: "directory-changed-v1", Schema: DirectoryChangedSchemaV1},
 	{Value: ChannelAuthorV1{}, Family: "channel-author-v1"},
 	{Value: ChannelAuthorsResponseV1{}, Family: "channel-authors-response-v1"},
+	// Profile badges (issue #3789, docs/design/profile-badges.md §8): a badge
+	// as a member row carries it, the list an operator manages, and the body
+	// that makes or changes one.
+	{Value: ProfileBadgeV1{}, Family: "profile-badge-v1"},
+	{Value: ProfileBadgeEntryV1{}, Family: "profile-badge-entry-v1"},
+	{Value: ListProfileBadgesResponseV1{}, Family: "list-profile-badges-response-v1"},
+	{Value: ProfileBadgeRequestV1{}, Family: "profile-badge-request-v1", Request: true},
 	// The body of PUT /v1/principals/{id}/avatar (issue #974).
 	{Value: PrincipalAvatarV1{}, Family: "principal-avatar-v1"},
 	// The families are named for the route, PUT /v1/principals/{id}/voice-
@@ -1065,6 +1087,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// B7a-4): a later category (temporary_rooms filling, a later phase's
 	// own), which the page lists by name.
 	"PermissionAuditCategory": TSTolerant,
+	// Profile badges (profile_badge.go, issue #3789): a later icon, which a
+	// client draws as a dot, or colour, for which it uses the text colour.
+	// What a client sends is strict (TSType.Request).
+	"ProfileBadgeIcon":   TSTolerant,
+	"ProfileBadgeColour": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):

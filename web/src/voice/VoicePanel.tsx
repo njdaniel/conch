@@ -1715,7 +1715,7 @@ export function Roster({ channel, channelId = null, mayModerate: standing, reser
           // chip is that chip's, which closes it.
           onOutside={(target) => { if (nameButton(menu.id)?.closest('li')?.contains(target) !== true) setMenu(null); }}
           onRemove={() => { setMenu({ ...menu, confirming: true }); }}
-          confirm={menu.confirming ? <ModerationConfirm op="kickVoice" channel={menu.channel} id={menu.id} name={menuName} onClose={() => { closeMenu(menu.id); }} /> : null}
+          confirm={menu.confirming ? <ModerationConfirm op="kickVoice" channel={menu.channel} channelId={menu.channelId ?? undefined} id={menu.id} name={menuName} onClose={() => { closeMenu(menu.id); }} /> : null}
         >
           {menu.id === viewer || onVolume === undefined || onMute === undefined ? null : (
             <PersonVolume id={`voice-person-volume-${String(menu.id)}`} principal={menu.id} name={menuName} volume={volumes.get(menu.id)} sharing={liveStreams?.has(menu.id) === true} onVolume={onVolume} onMute={onMute} />

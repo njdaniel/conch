@@ -342,6 +342,16 @@ func TestReactionConstants(t *testing.T) {
 		"MAX_BOT_CONTEXT_MAX_AGE_SECONDS":     MaxBotContextMaxAgeSeconds,
 		"MAX_CHANNEL_BOT_OPT_INS":             MaxChannelBotOptIns,
 
+		// The temporary-room settings screen (issue #3258).
+		"MIN_TEMPORARY_ROOM_GRACE_SECONDS": MinTemporaryRoomGraceSeconds,
+		"MAX_TEMPORARY_ROOM_GRACE_SECONDS": MaxTemporaryRoomGraceSeconds,
+
+		// Profile badges (issue #3789).
+		"MAX_PROFILE_BADGES":               MaxProfileBadges,
+		"MAX_PROFILE_BADGES_PER_PRINCIPAL": MaxProfileBadgesPerPrincipal,
+		"MAX_PROFILE_BADGE_NAME_LENGTH":    MaxProfileBadgeNameLength,
+		"PROFILE_BADGE_NAME_PATTERN":       ProfileBadgeNamePattern,
+
 		// Signed desktop updates (ADR-022, issue #2972).
 		"UPDATE_FEED_VERSION":              UpdateFeedVersion,
 		"UPDATE_FEED_MAX_BYTES":            UpdateFeedMaxBytes,
