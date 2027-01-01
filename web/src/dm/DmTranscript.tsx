@@ -398,22 +398,24 @@ function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: P
 }
 
 function PendingRow({ pending, draft, viewer, author, avatar, canWrite, sendPaused, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly sendPaused: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
+  const sending = pending.status === 'queued' || pending.status === 'sending';
   const names = pending.files.flatMap((file) => file.filename === undefined ? [] : [file.filename]);
   const attachmentRefusal = names.length === 0 ? fileNotAttachable : `${fileNotAttachable} Check ${names.join(', ')}.`;
   const line =
-    pending.status === 'sending' ? 'Sending…'
+    sending ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
         : pending.failure === 'file_not_attachable' ? `${pending.restored === true ? 'Failed. ' : ''}${attachmentRefusal}`
-          : pending.restored === true ? 'Failed.'
-            : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
-              : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.' : 'Not sent.';
+          : pending.failure === 'not_sent' ? 'Not sent.'
+            : pending.restored === true ? 'Failed.'
+              : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
+                : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.' : 'Not sent.';
   return (
     <li className="message dm-message pending" data-pending={pending.nonce}>
       <MessageLine at={pending.at} author={author} authorId={viewer} avatar={avatar} viewer={viewer} interactive={false}>
         <p className="dm-body">{pending.body}</p>
       </MessageLine>
-      <span role={pending.status === 'sending' ? 'status' : 'alert'} className="hint">{line}</span>
-      {pending.status === 'sending' ? null : (
+      <span role={sending ? 'status' : 'alert'} className="hint">{line}</span>
+      {sending ? null : (
         <div className="msg-actions">
           {canWrite && canRetrySend(pending) ? <button type="button" disabled={sendPaused} onClick={onRetry}>Retry</button> : null}
           {canWrite && pending.failure === 'file_not_attachable' ? <ReviseRefusedSend pending={pending} draft={draft} onRestored={onRestored} /> : null}

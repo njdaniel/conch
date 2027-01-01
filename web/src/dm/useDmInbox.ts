@@ -152,7 +152,7 @@ export interface Inbox {
   readonly read: (state: DMReadStateV1) => void;
 }
 
-export function useDmInbox(api: DmApi | null, scope: string, forbidden = false): Inbox {
+export function useDmInbox(api: DmApi | null, scope: string, forbidden = false, cancelWaiting?: () => void): Inbox {
   const [raw, dispatch] = useReducer(reduceInbox, scope, start);
   const state = raw.scope === scope ? raw : start(scope);
   const held = useRef(state);
@@ -185,6 +185,7 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
       return;
     }
     if (failure === 'unauthorized' || failure === 'own_sign_in_required' || failure === 'forbidden' || failure === 'unsupported' || failure === 'not_found') {
+      cancelWaiting?.();
       requests.open++;
       requests.requested = false;
       if (requests.timer !== null) window.clearTimeout(requests.timer);
@@ -196,7 +197,7 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
       if (held.current.status !== 'ready') act({ type: 'status', status: 'failed' });
       retrySoon(() => again.current());
     }
-  }, [act, requests, retrySoon]);
+  }, [act, requests, retrySoon, cancelWaiting]);
 
   const applyRows = useCallback(async (snapshot: DMSnapshotV1, isCurrent: () => boolean) => {
     // Never dropped: what supersedes a read says nothing about the rows, so
@@ -210,6 +211,7 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
       superseded();
       return;
     }
+    if (!snapshot.dms_enabled) cancelWaiting?.();
     act({ type: 'enabled', enabled: snapshot.dms_enabled });
     const rows = new Map(snapshot.conversations.map((c) => [c.id, c]));
     if (snapshot.more) {
@@ -247,7 +249,7 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
     act({ type: 'rows', conversations: [...rows.values()] });
     // Behind on one axis and ahead on the other: not the server's latest word.
     if (mixed) retrySoon(() => again.current());
-  }, [api, act, fail, requests, retrySoon]);
+  }, [api, act, fail, requests, retrySoon, cancelWaiting]);
 
   const refresh = useCallback(async () => {
     if (api === null || !requests.active) return;
@@ -309,12 +311,15 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
           else sync();
           return;
         }
-        case 'removed':
-        case 'changed':
         case 'settings': // the snapshot says whether DMs are on, for every view of them
-        case 'poll':
         case 'access-lost':
         case 'lost':
+          cancelWaiting?.();
+          sync();
+          return;
+        case 'removed':
+        case 'changed':
+        case 'poll':
           sync();
           return;
       }
@@ -322,6 +327,7 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
     const onFocus = () => {
       if (document.visibilityState === 'visible') sync();
     };
+    const onOffline = () => { cancelWaiting?.(); };
     // A credential replaced (a password change): what was pending was asked
     // for with the old one, so a retry waiting on its timer is dropped and
     // everything is read again under the new.
@@ -333,6 +339,7 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
     });
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('offline', onOffline);
     return () => {
       stopReplacing();
       requests.active = false;
@@ -345,8 +352,9 @@ export function useDmInbox(api: DmApi | null, scope: string, forbidden = false):
       stop();
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('offline', onOffline);
     };
-  }, [api, scope, refresh, applyRows, requests]);
+  }, [api, scope, refresh, applyRows, requests, cancelWaiting]);
 
   useEffect(() => {
     if (forbidden) fail('forbidden');

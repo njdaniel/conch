@@ -3,7 +3,8 @@
 // the voice client's, and nothing here reads or writes it: opening, switching
 // or closing a conversation changes the middle of the page and never the
 // voice destination (the voice strip is mounted beside it, untouched).
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useBlocksContext } from '../blocks';
 import { pruneDmStored } from '../state/draftStore';
 import { publishUnread } from '../state/unread';
 import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
@@ -43,19 +44,22 @@ export function useDm(): DmValue | null {
 }
 
 export function DmProvider({ scope, me, api, children }: { readonly scope: string; readonly me: number; readonly api?: DmApi; readonly children: ReactNode }) {
-  const { dmAccess } = useDmValue(true, scope, me, api);
+  const { blocked } = useBlocksContext();
+  const { dmAccess } = useDmValue(true, scope, me, api, undefined, blocked);
   return <DmContext.Provider value={dmAccess}>{children}</DmContext.Provider>;
 }
 
 const noSubscription = () => () => undefined;
 const noRefusal = () => null;
 
-export function useDmValue(capability: boolean | undefined, scope: string, me: number, source?: DmApi, handoff?: DmDraftHandoff) {
+export function useDmValue(capability: boolean | undefined, scope: string, me: number, source?: DmApi, handoff?: DmDraftHandoff, blocked?: ReadonlySet<number>) {
   const allowed = capability === true;
   const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope, me]);
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
   const api = allowed && refusal !== 'own_sign_in_required' ? session?.api ?? source ?? null : null;
-  const inbox = useDmInbox(api, scope, refusal === 'forbidden');
+  const cancelSends = useMemo(() => ({ current: null as (() => void) | null }), [api, scope]);
+  const cancelWaiting = useCallback(() => { cancelSends.current?.(); }, [cancelSends]);
+  const inbox = useDmInbox(api, scope, refusal === 'forbidden', cancelWaiting);
   const { status, enabled } = inbox.state;
   const suspended = refusal === 'forbidden' || status === 'forbidden';
   // For the desktop app's inbox row of this server (issue #3037): whether
@@ -74,10 +78,19 @@ export function useDmValue(capability: boolean | undefined, scope: string, me: n
   const draftApi = lost || (status === 'revoked' && handoff === undefined) ? null : api;
   // The page's sign-in lifecycle owns browser storage for its own API.
   const memory = useMemo(() => draftApi !== null && source === undefined ? { principal: me, scope } : undefined, [draftApi, source, me, scope]);
-  const { drafts, sendsFor } = useDmDraftOwners(draftApi, memory, scope, me, lost, handoff);
+  const owners = useDmDraftOwners(draftApi, memory, scope, me, lost, handoff);
+  const { drafts, sendsFor } = owners;
+  useLayoutEffect(() => {
+    cancelSends.current = owners.cancelWaiting;
+    return () => { cancelSends.current = null; };
+  }, [owners, cancelSends]);
+  useLayoutEffect(() => {
+    if (blocked !== undefined) owners.cancelWaiting(blocked);
+  }, [owners, blocked]);
   useLayoutEffect(() => {
     if (!enabled || suspended) drafts.cancelUploads();
-  }, [enabled, suspended, drafts]);
+    if (!enabled || suspended || status === 'revoked') owners.cancelWaiting();
+  }, [enabled, suspended, status, drafts, owners]);
   useLayoutEffect(() => {
     if (lost && me > 0 && source === undefined) pruneDmStored(me, scope, () => false);
   }, [lost, me, scope, source]);

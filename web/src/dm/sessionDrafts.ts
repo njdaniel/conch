@@ -26,11 +26,15 @@ function dmOwners(api: DmApi | null, memory: DmDraftMemory | undefined, scope: s
     sends.set(conversation, owner);
     return owner;
   }
+  const cancelWaiting = (blocked?: ReadonlySet<number>) => {
+    for (const owner of sends.values()) owner.cancelWaiting(blocked);
+  };
 
   return {
     principal,
     drafts,
     sendsFor,
+    cancelWaiting,
     snapshot: (): KeptDmDrafts => {
       const pending = new Map<number, readonly Pending[]>();
       const stored = memory === undefined ? undefined : loadDmStored(memory.principal, memory.scope);
@@ -74,6 +78,7 @@ export function useDmDraftOwners(api: DmApi | null, memory: DmDraftMemory | unde
     if (previous !== owners) {
       // Capture before stopping the owners and before the page clears the tab store.
       if (kept !== undefined && previous !== null && previous.principal > 0 && keepEnded !== undefined) {
+        previous.cancelWaiting();
         if (keepEnded) kept.current.dms ??= previous.snapshot();
         else kept.current.dms = null;
       }

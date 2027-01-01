@@ -37,6 +37,36 @@ async function signOut(page: Page) {
   await page.getByRole('group', { name: /^Sign out of this browser\?/ }).getByRole('button', { name: 'Yes, sign out', exact: true }).click();
 }
 
+test('#3920 two quick direct messages are stored in the order they were sent', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { author, peer, path } = await seed(world, secrets);
+  const { page } = await meet();
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, author.principal.name);
+  const dm = await openDm(page, peer.principal.name);
+  const first = 'First line';
+  const second = 'Second line';
+  const replies: string[] = [];
+
+  await page.route((url) => url.pathname === path, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const { body } = route.request().postDataJSON() as PostDMMessageRequestV1;
+    if (body === first) await new Promise((resolve) => setTimeout(resolve, 1000));
+    const response = await route.fetch();
+    replies.push(body);
+    await route.fulfill({ response });
+  });
+
+  const box = dm.getByRole('textbox', { name: `Message to ${peer.principal.name}` });
+  for (const body of [first, second]) {
+    await box.fill(body);
+    await box.press('Enter');
+  }
+  await expect.poll(() => replies.length).toBe(2);
+  const { messages } = await ok(world, peer.token, 'GET', `${path}?order=asc`, listDMMessagesResponseV1);
+  expect(messages.map((message) => message.body)).toEqual([first, second]);
+  expect(replies).toEqual([first, second]);
+});
+
 test('#3919 typing in a DM through a real break keeps the draft until Send', { tag: '@cross' }, async ({ meet, secrets, world }) => {
   const { author, peer, path } = await seed(world, secrets);
   const { page, context } = await meet();
