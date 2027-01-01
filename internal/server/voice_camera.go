@@ -215,6 +215,10 @@ func (s *Server) handleVoiceCameraStart(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	join, ok := voiceJoinParam(w, q)
+	if !ok {
+		return
+	}
 	channel, caller, ok := s.voiceClaimCaller(w, r)
 	if !ok {
 		return
@@ -260,7 +264,7 @@ func (s *Server) handleVoiceCameraStart(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusTooManyRequests, schema.ErrorCodeVoiceCameraRateLimited, "too many camera requests; wait a few seconds")
 		return
 	}
-	camera, err := s.voice.claimCamera(ctx, room, caller.ID, claim)
+	camera, err := s.voice.claimCamera(ctx, room, caller.ID, claim, join)
 	switch {
 	case errors.Is(err, errVoiceCameraStale):
 		writeVoiceCameraStale(w)
@@ -554,7 +558,7 @@ func (l *voiceCameraLimiter) logRefusal(principalID int64, now time.Time) bool {
 // room retired during the grant takes the grant back, and the claim never
 // follows the channel to its new room. An observed absence past its deadline
 // is settled before checking the requested name or the room's cap.
-func (p *voicePoller) claimCamera(ctx context.Context, room store.VoiceRoom, principalID int64, claim *schema.Timestamp) (schema.VoiceCameraV1, error) {
+func (p *voicePoller) claimCamera(ctx context.Context, room store.VoiceRoom, principalID int64, claim *schema.Timestamp, join string) (schema.VoiceCameraV1, error) {
 	if !voiceRoomPublishes(room) {
 		return schema.VoiceCameraV1{}, errVoiceCameraNotChannelRoom
 	}
@@ -582,6 +586,13 @@ func (p *voicePoller) claimCamera(ctx context.Context, room store.VoiceRoom, pri
 		p.mu.Unlock()
 		r.order.Unlock()
 		return schema.VoiceCameraV1{}, errVoiceCameraGone
+	}
+	// The join is judged in the section that records the claim, so no claim of
+	// a device the person has left behind starts after their press on another.
+	if p.currentJoins.refuses(key, join, claim != nil) {
+		p.mu.Unlock()
+		r.order.Unlock()
+		return schema.VoiceCameraV1{}, errVoiceCameraStale
 	}
 	held := r.cameras[principalID]
 	// Check 9: a named request continues the caller's current claim, or

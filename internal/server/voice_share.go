@@ -272,6 +272,10 @@ func (s *Server) handleVoiceShareStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "unsupported voice share schema")
 		return
 	}
+	join, ok := voiceJoinParam(w, r.URL.Query())
+	if !ok {
+		return
+	}
 	var quality *schema.VoiceShareQualityV3
 	var claim *schema.Timestamp
 	if version == schema.VoicePresenceSchemaV3 {
@@ -299,7 +303,7 @@ func (s *Server) handleVoiceShareStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be empty or a voice share request with an optional quality and started_at")
 		return
 	}
-	share, err := s.voice.claimShare(ctx, room, caller.ID, quality, claim)
+	share, err := s.voice.claimShare(ctx, room, caller.ID, quality, claim, join)
 	var limited *rateLimitedError
 	switch {
 	case errors.Is(err, errVoiceShareStale):
@@ -632,7 +636,7 @@ func (p *voicePoller) claimRunning(ctx context.Context, r *voiceRoomState, princ
 // The row is written before the claim is answered, and a claim whose row
 // cannot be written is undone and its sources withdrawn: a share conchd
 // cannot account for does not start.
-func (p *voicePoller) claimShare(ctx context.Context, room store.VoiceRoom, principalID int64, quality *schema.VoiceShareQualityV3, claim *schema.Timestamp) (schema.VoiceShareV1, error) {
+func (p *voicePoller) claimShare(ctx context.Context, room store.VoiceRoom, principalID int64, quality *schema.VoiceShareQualityV3, claim *schema.Timestamp, join string) (schema.VoiceShareV1, error) {
 	// The grant below lets the connection publish a microphone as well as
 	// the share, which is right only where every member may.
 	if !voiceRoomPublishes(room) {
@@ -661,8 +665,14 @@ func (p *voicePoller) claimShare(ctx context.Context, room store.VoiceRoom, prin
 		r.order.Unlock()
 		return schema.VoiceShareV1{}, errVoiceShareRoomGone
 	}
-	held := r.shares[principalID]
 	key := voiceShareEndKey{channelID: room.ChannelID, principalID: principalID}
+	// As for a camera (claimCamera).
+	if p.currentJoins.refuses(key, join, claim != nil) {
+		p.mu.Unlock()
+		r.order.Unlock()
+		return schema.VoiceShareV1{}, errVoiceShareStale
+	}
+	held := r.shares[principalID]
 	lastEnd, ended := p.shareEnded[key]
 	if claim != nil {
 		current := held != nil && held.startedAt.Equal(claim.Time())

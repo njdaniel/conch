@@ -1000,7 +1000,7 @@ test.describe('screen share with LiveKit', () => {
       } finally {
         vw.unpauseLiveKit();
       }
-      const tookOver = await observeShareText(a.page, 'Voice', 'Another device took over');
+      const tookOver = await observeShareText(a.page, 'Voice', 'You joined voice on another device');
       await expect(alice).toContainText('Connected · #', { timeout: 20_000 });
       // The old room came back 1 to 2 s after the new one was up.
       await a.page.waitForTimeout(5_000);
@@ -1012,9 +1012,9 @@ test.describe('screen share with LiveKit', () => {
 
       second = await person(browser, 'alice');
       await joinVoice(second, 'Join voice');
-      await expect(alice).toContainText('Another device took over', { timeout: 15_000 });
+      await expect(alice).toContainText('You joined voice on another device', { timeout: 15_000 });
       await a.page.waitForTimeout(3_000);
-      await expect(alice).toContainText('Another device took over');
+      await expect(alice).toContainText('You joined voice on another device');
       await expect(voiceRegion(second.page)).toContainText('Connected · #');
     } finally {
       await second?.close();
@@ -1093,7 +1093,7 @@ test.describe('screen share with LiveKit', () => {
     }));
     const b = await person(browser, 'bob');
     try {
-      await a.page.route(/\/voice\/share$/, (route) => {
+      await a.page.route(/\/voice\/share(\?|$)/, (route) => {
         if (route.request().method() === 'POST' && (route.request().postData() ?? '').includes('"started_at"')) asked.push(() => route.continue());
         else void route.continue();
       });

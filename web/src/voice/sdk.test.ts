@@ -930,6 +930,7 @@ beforeEach(() => {
 
 const events = {
   onReconnecting: () => undefined,
+  onRestarted: () => undefined,
   onReconnected: () => undefined,
   onDisconnected: () => undefined,
   onSpeakers: () => undefined,

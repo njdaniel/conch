@@ -1265,6 +1265,29 @@
       ]
     }
   },
+  "GET /v1/channels/{channel}/voice/session": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/session capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/session capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
   "GET /v1/credentials/mine": {
     "agent_no_manifest": {
       "status": 200

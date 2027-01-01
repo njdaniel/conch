@@ -199,6 +199,7 @@ var routeClasses = map[string]routeClass{
 	"GET /v1/channels/{channel}/notices":                         classBounded,
 	"GET /v1/channels/{channel}/voice":                           classBounded,
 	"GET /v1/channels/{channel}/voice/mutes":                     classBounded,
+	"GET /v1/channels/{channel}/voice/session":                   classBounded,
 	"GET /v1/credentials/mine":                                   classBounded,
 	"GET /v1/directory/channels":                                 classBounded,
 	"GET /v1/directory/members":                                  classBounded,

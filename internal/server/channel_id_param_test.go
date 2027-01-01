@@ -474,6 +474,7 @@ var channelIDIgnored = map[string]string{
 	"POST /v1/channels/{channel}/join": "the caller is not in the channel: a 409 would tell them that one they may not see holds the name",
 
 	"POST /v1/channels/{channel}/voice/session":       ignoresIDVoice,
+	"GET /v1/channels/{channel}/voice/session":        ignoresIDVoice,
 	"POST /v1/channels/{channel}/voice/transmit":      ignoresIDVoice,
 	"PUT /v1/channels/{channel}/voice/presence-state": ignoresIDVoice,
 	"POST /v1/channels/{channel}/voice/share":         ignoresIDVoice,

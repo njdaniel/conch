@@ -144,6 +144,9 @@ func (s *Server) routeTable() []route {
 		// the removal of somebody else (issue #3242, agent_voice.go), and
 		// while agentVoiceReady is false none is let in.
 		rt("POST /v1/channels/{channel}/voice/session", accessAuthenticated, hf(s.handleVoiceSession)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
+		// Whether a join of the caller's is still their current one (issue
+		// #3879, voice_join.go). It issues nothing.
+		rt("GET /v1/channels/{channel}/voice/session", accessAuthenticated, hf(s.handleVoiceSessionCurrent)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Transmit reports (issue #135): a client reports each press and
 		// release. Members who hold a session; checked in the handler.
 		rt("POST /v1/channels/{channel}/voice/transmit", accessAuthenticated, hf(s.handleVoiceTransmit)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),

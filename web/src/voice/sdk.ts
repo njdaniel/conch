@@ -2100,6 +2100,20 @@ class LiveKitAdapter implements Room {
     return this.room.localParticipant.sid || undefined;
   }
 
+  // The participant's sid when a full reconnect began, until it is over.
+  private reconnectSid: string | undefined;
+
+  // checkRestarted says once that LiveKit took a connection made anew (issue
+  // #3879). The SDK has no event for it, but the participant has a new sid as
+  // soon as it does, up to two seconds before Reconnected. Should that
+  // connection fail as well, the next one is told too.
+  private checkRestarted(): void {
+    const sid = this.participantSid();
+    if (this.reconnectSid === undefined || sid === undefined || sid === this.reconnectSid) return;
+    this.reconnectSid = sid;
+    this.events?.onRestarted();
+  }
+
   // LiveKit's joined_at for this connection, in whole seconds, as the SDK's
   // getter gives it. Before the join is answered there is no participant info,
   // and the SDK's getter would make up the current time, so the sid gates it.
@@ -2291,7 +2305,10 @@ class LiveKitAdapter implements Room {
     // where the SDK adds VP8 bitrate parameters to the send section alone.
     if (this.companion) room.options.singlePeerConnection = false;
     room
-      .on(RoomEvent.Reconnecting, events.onReconnecting)
+      .on(RoomEvent.Reconnecting, () => {
+        this.reconnectSid = this.participantSid();
+        events.onReconnecting();
+      })
       // A signal-only resume (the signal socket lost, the media kept) is the
       // same Reconnecting to the person as a full restart: state changes made
       // meanwhile cannot reach the server (issue #1678). It ends in the same
@@ -2299,6 +2316,7 @@ class LiveKitAdapter implements Room {
       // SignalReconnected event.
       .on(RoomEvent.SignalReconnecting, events.onReconnecting)
       .on(RoomEvent.Reconnected, () => {
+        this.checkRestarted();
         // Subscriptions are asked for again on a connection made anew.
         this.subscribeAll();
         this.checkRepublished();
@@ -2407,6 +2425,8 @@ class LiveKitAdapter implements Room {
         if (kept && this.publication !== null && pub.track !== undefined) this.publication = pub;
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
+        // The SDK's first act on a connection made anew.
+        this.checkRestarted();
         if (pub.source === Track.Source.Microphone) {
           this.microphoneUnpublished(pub);
           return;

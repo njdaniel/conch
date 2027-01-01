@@ -25,6 +25,10 @@ func TestVoiceGoldenFixtures(t *testing.T) {
 	}{
 		{name: "session, one channel-wide grant", file: "voice-session-response-v1.json", new: func() any { return new(VoiceSessionResponseV1) }},
 		{name: "session, channel grant and listen-only net grant", file: "voice-session-response-v1-net.json", new: func() any { return new(VoiceSessionResponseV1) }},
+		// The join a session is for (issue #3879).
+		{name: "session request, a press of Join", file: "voice-session-request-v1.json", new: func() any { return new(VoiceSessionRequestV1) }},
+		{name: "session request, a rejoin", file: "voice-session-request-v1-rejoin.json", new: func() any { return new(VoiceSessionRequestV1) }},
+		{name: "session request, no join named", file: "voice-session-request-v1-empty.json", new: func() any { return new(VoiceSessionRequestV1) }},
 		{name: "presence, not configured", file: "voice-presence-v1-not-configured.json", new: func() any { return new(VoicePresenceV1) }},
 		{name: "presence, configured but unavailable", file: "voice-presence-v1-unavailable.json", new: func() any { return new(VoicePresenceV1) }},
 		{name: "presence, two participants, one transmitting", file: "voice-presence-v1.json", new: func() any { return new(VoicePresenceV1) }},
@@ -98,6 +102,8 @@ func TestVoiceErrorCodes(t *testing.T) {
 		{ErrorCodeVoiceCameraStale, "voice_camera_stale"},
 		{ErrorCodeVoiceCameraRateLimited, "voice_camera_rate_limited"},
 		{ErrorCodeVoiceShareFull, "voice_share_full"},
+		{ErrorCodeVoiceSessionReplaced, "voice_session_replaced"},
+		{ErrorCodeVoiceSessionUnknown, "voice_session_unknown"},
 	}
 	for _, tt := range tests {
 		if tt.got != tt.want {
@@ -1718,6 +1724,55 @@ func TestVoiceShareRequestV1Validate(t *testing.T) {
 // is recorded with the claim and repeated to every viewer. Unlike every other
 // strict body, its empty form is valid: a claim from a client that predates
 // the quality sends no body at all, and is unchanged.
+func TestDecodeVoiceSessionRequestV1(t *testing.T) {
+	const join = "fixture-join-0001"
+	long := strings.Repeat("a", 64)
+	tests := []struct {
+		name    string
+		body    string
+		want    VoiceSessionRequestV1
+		wantErr string
+	}{
+		{name: "no body at all", body: ``},
+		{name: "whitespace only", body: " \n\t "},
+		{name: "empty object", body: `{}`},
+		{name: "a press", body: `{"join_id":"` + join + `"}`, want: VoiceSessionRequestV1{JoinID: join}},
+		{name: "a rejoin", body: `{"join_id":"` + join + `","rejoin":true}`, want: VoiceSessionRequestV1{JoinID: join, Rejoin: true}},
+		{name: "every kind of character", body: `{"join_id":"abyzABYZ0189-_xx"}`, want: VoiceSessionRequestV1{JoinID: "abyzABYZ0189-_xx"}},
+		{name: "the longest", body: `{"join_id":"` + long + `"}`, want: VoiceSessionRequestV1{JoinID: long}},
+
+		{name: "a rejoin of nothing", body: `{"rejoin":true}`, wantErr: "rejoin needs a join_id"},
+		{name: "too short", body: `{"join_id":"fixture-join-01"}`, wantErr: "16 to 64 characters"},
+		{name: "too long", body: `{"join_id":"` + long + `a"}`, wantErr: "16 to 64 characters"},
+		{name: "a space", body: `{"join_id":"fixture join 0001"}`, wantErr: "letters, digits"},
+		{name: "a line break", body: `{"join_id":"fixture-join\n0001"}`, wantErr: "letters, digits"},
+		{name: "not ASCII", body: `{"join_id":"fixture-joïn-0001"}`, wantErr: "letters, digits"},
+		{name: "a number", body: `{"join_id":1234567890123456}`, wantErr: "decode voice session request"},
+		{name: "rejoin as a string", body: `{"join_id":"` + join + `","rejoin":"true"}`, wantErr: "decode voice session request"},
+		{name: "unknown field", body: `{"join_id":"` + join + `","device":"x"}`, wantErr: `unknown field "device"`},
+		{name: "null", body: `null`, wantErr: "voice session request body must be a JSON object, not null"},
+		{name: "two objects", body: `{}{}`, wantErr: "voice session request body must contain one JSON object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := DecodeVoiceSessionRequestV1(strings.NewReader(tt.body))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("DecodeVoiceSessionRequestV1 = %v, want an error with %q", err, tt.wantErr)
+				}
+				// The join is never repeated, in an error least of all.
+				if strings.Contains(err.Error(), "fixture") || strings.Contains(err.Error(), long) {
+					t.Errorf("the error repeats the join_id: %v", err)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("DecodeVoiceSessionRequestV1 = %+v, %v, want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestDecodeVoiceShareRequestV1Accepts(t *testing.T) {
 	tests := []struct {
 		name string

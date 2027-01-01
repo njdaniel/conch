@@ -162,6 +162,17 @@ const (
 	// granted, and a holder asking again is answered with the stream held,
 	// never with this.
 	ErrorCodeVoiceShareFull = "voice_share_full"
+	// ErrorCodeVoiceSessionReplaced: the person has joined this channel's
+	// voice since, on another device or in another tab, and the request
+	// named an earlier join (HTTP 409, issue #3879). No session was issued
+	// and nothing was changed. A client that gets it stops, and joins again
+	// only when the person asks.
+	ErrorCodeVoiceSessionReplaced = "voice_session_replaced"
+	// ErrorCodeVoiceSessionUnknown: conchd holds no join of the caller's in
+	// this channel to compare with (HTTP 404, issue #3879): it has restarted
+	// since, or the last session went to a client that names none. It says
+	// nothing about the join the request named.
+	ErrorCodeVoiceSessionUnknown = "voice_session_unknown"
 )
 
 // VoiceRoomGrant is one room a voice session may join: the LiveKit room name,
@@ -210,6 +221,80 @@ func (g VoiceRoomGrant) Validate() error {
 	if g.Audience != nil {
 		if err := g.Audience.Validate(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// VoiceSessionRequestV1 is the optional body of POST
+// /v1/channels/{channel}/voice/session (issue #3879): which join of the
+// person's the session is for. Like the other REST bodies it has no
+// schema-name field; the V1 suffix versions it.
+//
+// A join is one press of Join on one device. conchd remembers the caller's
+// current join in the channel, so that a device they have left behind learns
+// it, whatever order LiveKit took the connections in
+// (docs/design/voice-control-plane.md §4). No body at all is a request from a
+// client that names no join, and is answered as before this type. A conchd
+// from before it ignores the body.
+//
+// It is decoded strictly (DecodeVoiceSessionRequestV1).
+type VoiceSessionRequestV1 struct {
+	// JoinID is a random name the client made for the join
+	// (ValidateVoiceJoin). It is no credential and admits nobody; conchd
+	// keeps it in memory alone and repeats it to nobody.
+	JoinID string `json:"join_id,omitempty"`
+	// Rejoin says that no press made the request: a retry of a join that
+	// conchd has already given a session, a renewed room, or a connection
+	// that was lost. A rejoin never becomes the current join while another
+	// one is: it is refused 409 voice_session_replaced. It needs a JoinID.
+	Rejoin bool `json:"rejoin,omitempty"`
+}
+
+// Validate reports whether the request is well-formed.
+func (r VoiceSessionRequestV1) Validate() error {
+	if r.JoinID == "" {
+		if r.Rejoin {
+			return errors.New("schema: voice session request rejoin needs a join_id")
+		}
+		return nil
+	}
+	return ValidateVoiceJoin(r.JoinID)
+}
+
+// DecodeVoiceSessionRequestV1 reads the body of a session request with the
+// strictness of DecodeVoiceShareRequestV1, and like it takes no body at all
+// for the zero request. It does not bound how much it reads. No error repeats
+// the join_id.
+func DecodeVoiceSessionRequestV1(r io.Reader) (VoiceSessionRequestV1, error) {
+	return decodeOptionalVoiceRequest[VoiceSessionRequestV1](r, "session")
+}
+
+const (
+	// VoiceJoinParam is the query parameter by which a request names the join
+	// it comes from, the join_id of the session it was given: required on GET
+	// /v1/channels/{channel}/voice/session, which answers whether it is still
+	// the caller's current one, and optional on a camera's or a share's claim
+	// (issue #3879). A claim that names an earlier claim as well is refused as
+	// stale unless the join is known to be current, and any other only when
+	// another join is.
+	VoiceJoinParam = "join"
+
+	voiceJoinMin = 16
+	voiceJoinMax = 64
+)
+
+// ValidateVoiceJoin reports whether s can name a join: 16 to 64 characters,
+// each a letter, a digit, '-' or '_' of ASCII. The error does not repeat s.
+func ValidateVoiceJoin(s string) error {
+	if len(s) < voiceJoinMin || len(s) > voiceJoinMax {
+		return fmt.Errorf("schema: voice join_id must be %d to %d characters", voiceJoinMin, voiceJoinMax)
+	}
+	for _, c := range []byte(s) {
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_':
+		default:
+			return errors.New("schema: voice join_id may hold letters, digits, '-' and '_' only")
 		}
 	}
 	return nil
@@ -976,10 +1061,12 @@ func validateVoiceShareClaimName(startedAt *Timestamp) error {
 // still finds an *http.MaxBytesError; an error before the first byte is the
 // reader's, never an empty body.
 func DecodeVoiceShareRequestV1(r io.Reader) (VoiceShareRequestV1, error) {
-	return decodeVoiceShareRequest[VoiceShareRequestV1](r)
+	return decodeOptionalVoiceRequest[VoiceShareRequestV1](r, "share")
 }
 
-func decodeVoiceShareRequest[T interface{ Validate() error }](r io.Reader) (T, error) {
+// decodeOptionalVoiceRequest is the strict decoding of an optional body of a
+// voice route; what names the route in its errors.
+func decodeOptionalVoiceRequest[T interface{ Validate() error }](r io.Reader, what string) (T, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	// Decoded through a pointer so that a JSON null, which leaves the pointer
@@ -990,16 +1077,16 @@ func decodeVoiceShareRequest[T interface{ Validate() error }](r io.Reader) (T, e
 	case errors.Is(err, io.EOF):
 		return zero, nil
 	case err != nil:
-		return zero, fmt.Errorf("schema: decode voice share request: %w", err)
+		return zero, fmt.Errorf("schema: decode voice %s request: %w", what, err)
 	case req == nil:
-		return zero, errors.New("schema: voice share request body must be a JSON object, not null")
+		return zero, fmt.Errorf("schema: voice %s request body must be a JSON object, not null", what)
 	}
 	var extra json.RawMessage
 	switch err := dec.Decode(&extra); {
 	case err == nil:
-		return zero, errors.New("schema: voice share request body must contain one JSON object")
+		return zero, fmt.Errorf("schema: voice %s request body must contain one JSON object", what)
 	case !errors.Is(err, io.EOF):
-		return zero, fmt.Errorf("schema: decode voice share request: %w", err)
+		return zero, fmt.Errorf("schema: decode voice %s request: %w", what, err)
 	}
 	if err := (*req).Validate(); err != nil {
 		return zero, err

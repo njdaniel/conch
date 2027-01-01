@@ -17,7 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
 import type { PrivateCallSessionV1 } from '../schema/generated';
-import type { CameraClaimResult, ShareClaimResult, TransmitAnswer, VoiceSessionResult } from '../api';
+import type { CameraClaimResult, ShareClaimResult, TransmitAnswer, VoiceJoinStanding, VoiceSessionResult } from '../api';
 import { reconnectLimit, VoiceClient, type ModeStore, type VoiceState } from './connection';
 import { defaultHang, type GateMode } from './gate';
 import { FakeClock, settle } from './fakes';
@@ -238,7 +238,7 @@ interface StubRoom {
   emit: (event: string, ...args: unknown[]) => void;
   published: (track: StubTrack, muted?: boolean) => StubPub;
   allows: (source: string) => boolean;
-  localParticipant: { trackPublications: Map<string, StubPub>; unpublishTrack: (track: StubTrack, stop?: boolean) => Promise<undefined> };
+  localParticipant: { sid: string; trackPublications: Map<string, StubPub>; unpublishTrack: (track: StubTrack, stop?: boolean) => Promise<undefined> };
 }
 const room = () => sfu.room as StubRoom;
 const pubs = (source: string) => [...room().localParticipant.trackPublications.values()].filter((p) => p.source === source);
@@ -334,7 +334,7 @@ const claimedAt = '2026-12-29T10:00:00.000Z';
 const claimed: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: claimedAt } };
 const claimedShare: ShareClaimResult = { ok: true, value: { principal_id: 7, started_at: claimedAt, audio: true } };
 
-function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode?: GateMode; readonly canPublish?: boolean; readonly answers?: TransmitAnswer[] } = {}) {
+function make({ mode = 'ptt', canPublish = true, answers = [], standing }: { readonly standing?: () => Promise<VoiceJoinStanding>; readonly mode?: GateMode; readonly canPublish?: boolean; readonly answers?: TransmitAnswer[] } = {}) {
   const clock = new FakeClock();
   const modes: ModeStore = { get: () => mode, set: () => undefined };
   const sessions: string[] = [];
@@ -350,6 +350,7 @@ function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode
     clock,
     mode: modes,
     random: () => 0.5,
+    ...(standing === undefined ? {} : { joinStanding: standing }),
     createSession: (channel): Promise<VoiceSessionResult> => {
       sessions.push(channel);
       return Promise.resolve({
@@ -1551,4 +1552,100 @@ it('a microphone LiveKit closed with the permission standing is one to choose ag
   await t.press();
   expect(heard()).toBe(true);
   expect(t.sessions).toEqual(['general']);
+});
+
+// Issue #3879: a full reconnect puts the person's other device out, so conchd
+// is asked whose place in voice it is before anything of this one is sent.
+describe('a connection LiveKit has taken anew', () => {
+  const settled = async () => { for (let i = 0; i < 4; i++) await settle(); };
+  // anew is the SDK in the room again, as a new participant.
+  const anew = () => { room().localParticipant.sid = `${room().localParticipant.sid}x`; };
+  // sent is whether the microphone or a picture was ever on its way.
+  const watch = () => {
+    const seen = { sent: false };
+    const look = () => { seen.sent ||= heard() || shown(); };
+    const shown = () => pubs('camera').some((p) => p.track !== undefined && !p.trackInfo.muted && p.track.mediaStreamTrack.enabled);
+    const r = room();
+    const published = r.published.bind(r);
+    r.published = (track, muted) => {
+      const pub = published(track, muted);
+      look();
+      return pub;
+    };
+    return { seen, look };
+  };
+
+  it.each(['replaced', 'current'] as const)('sends nothing before the answer, and after %s as it says', async (answer) => {
+    const asked = deferred();
+    const standing = vi.fn(async () => {
+      await asked.promise;
+      return answer;
+    });
+    const t = make({ standing });
+    await join(t);
+    void t.client.startCamera();
+    await settled();
+    await t.press();
+    expect(heard()).toBe(true);
+    const { seen, look } = watch();
+    await reconnect(anew);
+    await t.press();
+    look();
+    expect(seen.sent).toBe(false);
+    expect(standing).toHaveBeenCalledTimes(1);
+    expect(t.client.snapshot().phase).toBe('reconnecting');
+    asked.resolve();
+    await settled();
+    await t.press();
+    look();
+    expect(seen.sent).toBe(answer === 'current');
+    expect(t.client.snapshot()).toMatchObject(answer === 'current' ? { phase: 'connected', camera: { kind: 'sending' } } : { phase: 'stopped', why: 'You joined voice on another device.' });
+    expect(held()).toBe(answer === 'current');
+    expect(held('video')).toBe(answer === 'current');
+  });
+
+  it('is asked about before the reconnect is over, at the first track taken down', async () => {
+    const standing = vi.fn(() => Promise.resolve('current' as const));
+    await join(make({ standing }));
+    const r = room();
+    r.state = 'reconnecting';
+    r.emit('reconnecting');
+    expect(standing).not.toHaveBeenCalled();
+    anew();
+    closeMicrophone();
+    expect(standing).toHaveBeenCalledTimes(1);
+  });
+
+  it('is asked about for a person who sends nothing, when the reconnect is over', async () => {
+    const standing = vi.fn(() => Promise.resolve('current' as const));
+    const t = make({ standing });
+    await join(t, true);
+    await reconnect(anew);
+    expect(standing).toHaveBeenCalledTimes(1);
+    expect(t.client.snapshot().phase).toBe('connected');
+  });
+
+  it('is asked about again when the SDK had to make another', async () => {
+    const standing = vi.fn(() => Promise.resolve('current' as const));
+    await join(make({ standing }));
+    await reconnect(() => {
+      anew();
+      closeMicrophone();
+      anew();
+    });
+    expect(standing).toHaveBeenCalledTimes(2);
+  });
+
+  it('the old connection resumed is not asked about', async () => {
+    const standing = vi.fn(() => Promise.resolve('replaced' as const));
+    const t = make({ standing });
+    await join(t);
+    for (const event of ['signalReconnecting', 'reconnecting']) {
+      room().emit(event);
+      room().emit('reconnected');
+      await settled();
+    }
+    expect(standing).not.toHaveBeenCalled();
+    expect(t.client.snapshot().phase).toBe('connected');
+  });
 });

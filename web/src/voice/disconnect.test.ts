@@ -12,9 +12,9 @@ describe('after a disconnect', () => {
     expect(afterDisconnect(cause).kind).toBe(kind);
   });
 
-  it('a duplicate identity says another device took over', () => {
+  it('a duplicate identity says the person joined on another device', () => {
     const next = afterDisconnect('duplicate_identity');
-    expect(next.kind === 'stop' && next.why).toMatch(/Another device/);
+    expect(next).toEqual({ kind: 'stop', why: 'You joined voice on another device.' });
   });
 });
 
@@ -24,6 +24,7 @@ describe('after a refused session', () => {
     ['404', { ok: false, failure: 'invalid', status: 404 }, 'stop'],
     ['403', { ok: false, failure: 'invalid', status: 403 }, 'stop'],
     ['400', { ok: false, failure: 'invalid', status: 400 }, 'stop'],
+    ['joined elsewhere', { ok: false, failure: 'invalid', status: 409, code: 'voice_session_replaced' }, 'stop'],
     ['not configured', { ok: false, failure: 'invalid', status: 503, code: 'voice_not_configured' }, 'stop'],
     ['unavailable', { ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' }, 'retry'],
     ['no answer', { ok: false, failure: 'network' }, 'retry'],

@@ -881,10 +881,10 @@ func TestAgentVoiceStopHoldsBelowTheRoutes(t *testing.T) {
 	if err != nil || stored.RoomName != room {
 		t.Fatalf("room %+v, %v", stored, err)
 	}
-	if _, err := f.srv.voice.claimShare(ctx, stored, robo.ID, nil, nil); err == nil {
+	if _, err := f.srv.voice.claimShare(ctx, stored, robo.ID, nil, nil, ""); err == nil {
 		t.Error("a share was granted")
 	}
-	if _, err := f.srv.voice.claimCamera(ctx, stored, robo.ID, nil); err == nil {
+	if _, err := f.srv.voice.claimCamera(ctx, stored, robo.ID, nil, ""); err == nil {
 		t.Error("a camera was granted")
 	}
 }

@@ -237,6 +237,7 @@ import {
   type VoiceCompanionResponseV1,
   type VoiceOccupancyV1,
   type VoicePresenceV2,
+  type VoiceSessionRequestV1,
   type VoiceSessionResponseV1,
   type VoiceShareRequestV2,
   type VoiceShareV1,
@@ -3819,9 +3820,12 @@ export type VoiceSessionResult =
   | { readonly ok: false; readonly failure: ApiFailure; readonly status?: number; readonly code?: string };
 
 // createVoiceSession asks for the session that admits the caller to a
-// channel's voice room. It is asked for before every connection attempt.
-export async function createVoiceSession(channel: string): Promise<VoiceSessionResult> {
-  const reply = await authedPost(call('voiceSession', { channel }));
+// channel's voice room. It is asked for before every connection attempt. join
+// names the press of Join it is for, and says whether this is a rejoin (issue
+// #3879): conchd refuses one with 409 voice_session_replaced once the person
+// has joined on another device. An older conchd doesn't read it.
+export async function createVoiceSession(channel: string, join?: VoiceSessionRequestV1): Promise<VoiceSessionResult> {
+  const reply = await authedPost(call('voiceSession', { channel }), join);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
@@ -3836,6 +3840,21 @@ export async function createVoiceSession(channel: string): Promise<VoiceSessionR
     // Fall through.
   }
   return { ok: false, failure: 'invalid' };
+}
+
+// What conchd says of a join (issue #3879): it is still the person's current
+// one in the channel, they have joined again since, conchd can't tell (it has
+// restarted, the last session went to a client that names no join, or it is
+// older than the question), or there was no answer.
+export type VoiceJoinStanding = 'current' | 'replaced' | 'unknown' | 'none';
+
+export async function voiceJoinStanding(channel: string, join: string, signal?: AbortSignal): Promise<VoiceJoinStanding> {
+  const reply = await authedSend(call('voiceSessionCurrent', { channel }, queryOf({ join })), undefined, false, signal);
+  if (reply.kind !== 'reply') return 'none';
+  const { res } = reply;
+  if (res.status === 204) return 'current';
+  if (res.status === 409 && (await refusalCode(res)) === 'voice_session_replaced') return 'replaced';
+  return res.status === 429 || res.status >= 500 ? 'none' : 'unknown';
 }
 
 // The viewer (issue #936, voice-control-plane.md §13). A person whose own
@@ -4041,7 +4060,10 @@ export type ShareClaimResult =
 // conchd answers with that one, or with its adoption into a renewed room, and
 // otherwise 409 voice_share_stale with nothing started. A conchd from before
 // the name doesn't take the body (400) and starts nothing either.
-export async function claimVoiceShare(channel: string, quality?: SettledQuality, startedAt?: string): Promise<ShareClaimResult> {
+//
+// join is the person's join on this page (issue #3879): from one they have left
+// behind, no share is started or continued (409 voice_share_stale).
+export async function claimVoiceShare(channel: string, quality?: SettledQuality, startedAt?: string, join?: string): Promise<ShareClaimResult> {
   const v3 = quality?.resolution === '480p' || quality?.resolution === '1440p';
   const request: VoiceShareRequestV2 | undefined =
     quality === undefined && startedAt === undefined
@@ -4050,7 +4072,7 @@ export async function claimVoiceShare(channel: string, quality?: SettledQuality,
           ...(quality === undefined ? {} : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } }),
           ...(startedAt === undefined ? {} : { started_at: startedAt }),
         };
-  const query = v3 ? queryOf({ schema: voicePresenceV3Schema }) : undefined;
+  const query = queryOf({ ...(v3 ? { schema: voicePresenceV3Schema } : {}), ...(join === undefined ? {} : { join }) });
   const reply = await authedPost(call('claimShare', { channel }, query), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
@@ -4094,9 +4116,10 @@ export type CameraClaimResult =
 // the claim it continues (schema.VoiceCameraClaimParam): the server answers
 // with that claim while it holds it, accepts the adoption of a claim the
 // room's rotation ended moments ago, and otherwise answers 409
-// voice_camera_stale and changes nothing (S2).
-export async function claimVoiceCamera(channel: string, startedAt?: string): Promise<CameraClaimResult> {
-  const query = startedAt === undefined ? '' : queryOf({ started_at: startedAt });
+// voice_camera_stale and changes nothing (S2). join is the person's join on
+// this page, as for a share.
+export async function claimVoiceCamera(channel: string, startedAt?: string, join?: string): Promise<CameraClaimResult> {
+  const query = queryOf({ ...(startedAt === undefined ? {} : { started_at: startedAt }), ...(join === undefined ? {} : { join }) });
   const reply = await authedPost(call('claimCamera', { channel }, query));
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };

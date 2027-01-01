@@ -34,12 +34,12 @@ func TestVoiceShareCapIsReadAfterTheEntitlement(t *testing.T) {
 		t.Fatalf("room: %v %v", ok, err)
 	}
 	seventh := f.ids[names[voiceShareCap]]
-	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil, nil); !errors.Is(err, errVoiceShareFull) {
+	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil, nil, ""); !errors.Is(err, errVoiceShareFull) {
 		t.Fatalf("an entitled claim into a full room: %v, want errVoiceShareFull", err)
 	}
 	f.revokeShareScreen(t)
 	grants := f.lk.count("UpdateParticipant")
-	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil, nil); !errors.Is(err, errVoiceShareNotAllowed) {
+	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil, nil, ""); !errors.Is(err, errVoiceShareNotAllowed) {
 		t.Fatalf("a revoked claim into a full room: %v, want errVoiceShareNotAllowed", err)
 	}
 	if f.lk.count("UpdateParticipant") != grants {

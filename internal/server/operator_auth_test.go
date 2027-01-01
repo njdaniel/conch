@@ -645,6 +645,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v2/channels/{channel}/messages":                                 {reauthNone, "a message"},
 	"POST /v2/channels/{channel}/files":                                    {reauthNone, "a file"},
 	"POST /v1/channels/{channel}/voice/session":                            {reauthNone, "joins voice"},
+	"GET /v1/channels/{channel}/voice/session":                             {reauthNone, "asks whether the caller's own join is current"},
 	"POST /v1/channels/{channel}/voice/transmit":                           {reauthNone, "a transmit report"},
 	"PUT /v1/channels/{channel}/voice/presence-state":                      {reauthNone, "reports the caller's own mute and deafen controls"},
 	"POST /v1/channels/{channel}/voice/share":                              {reauthNone, "a screen share"},

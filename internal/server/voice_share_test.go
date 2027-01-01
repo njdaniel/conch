@@ -889,7 +889,7 @@ func TestVoiceShareNotInANetRoom(t *testing.T) {
 	f, room := newShareFixture(t)
 	calls := f.lk.count("UpdateParticipant")
 	net := store.VoiceRoom{ID: 999, ChannelID: f.ops.ID, NetID: 3, RoomName: room + "-net"}
-	if _, err := f.srv.voice.claimShare(context.Background(), net, f.ids["ann"], nil, nil); !errors.Is(err, errVoiceShareNotChannelRoom) {
+	if _, err := f.srv.voice.claimShare(context.Background(), net, f.ids["ann"], nil, nil, ""); !errors.Is(err, errVoiceShareNotChannelRoom) {
 		t.Fatalf("claim in a net room: %v, want errVoiceShareNotChannelRoom", err)
 	}
 	if got := f.lk.count("UpdateParticipant") - calls; got != 0 {

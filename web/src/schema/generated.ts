@@ -1506,6 +1506,17 @@ export const voiceRoomGrant = object<VoiceRoomGrant>({
   audience: optional(audience),
 });
 
+// schema.VoiceSessionRequestV1
+export interface VoiceSessionRequestV1 {
+  join_id?: string;
+  rejoin?: boolean;
+}
+
+export const voiceSessionRequestV1 = object<VoiceSessionRequestV1>({
+  join_id: optional(str),
+  rejoin: optional(bool),
+});
+
 // schema.VoiceSessionResponseV1
 export interface VoiceSessionResponseV1 {
   livekit_url: string;

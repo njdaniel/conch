@@ -411,6 +411,9 @@ func outRefusals(term string) []refusal {
 			return put("/v1/channels/"+ch+"/read-state", schema.MarkReadRequestV1{LastReadID: msg})
 		}},
 		{route: "POST /v1/channels/{channel}/voice/session", build: func(ch string, _, _ int64) probe { return post("/v1/channels/"+ch+"/voice/session", nil) }},
+		{route: "GET /v1/channels/{channel}/voice/session", build: func(ch string, _, _ int64) probe {
+			return get("/v1/channels/" + ch + "/voice/session?join=fixture-join-0001")
+		}},
 		{route: "GET /v1/channels/{channel}/voice", build: func(ch string, _, _ int64) probe { return get("/v1/channels/" + ch + "/voice") }},
 		{route: "GET /v1/channels/{channel}/bans", build: func(ch string, _, _ int64) probe { return get("/v1/channels/" + ch + "/bans") }},
 		{route: "DELETE /v2/channels/{channel}/messages/{message_id}", build: func(ch string, msg, _ int64) probe {

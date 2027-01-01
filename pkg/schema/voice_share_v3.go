@@ -179,7 +179,7 @@ func (r VoiceShareRequestV2) Validate() error {
 // DecodeVoiceShareRequestV2 applies the same strict decoding as
 // DecodeVoiceShareRequestV1 with the v3 quality vocabulary.
 func DecodeVoiceShareRequestV2(r io.Reader) (VoiceShareRequestV2, error) {
-	return decodeVoiceShareRequest[VoiceShareRequestV2](r)
+	return decodeOptionalVoiceRequest[VoiceShareRequestV2](r, "share")
 }
 
 // VoiceShareV3 is the answer to a v3 claim with a declared quality.

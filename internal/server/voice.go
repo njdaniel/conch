@@ -54,6 +54,20 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Which join of the person's this is for (issue #3879, voice_join.go). No
+	// body names none.
+	r.Body = http.MaxBytesReader(w, r.Body, voiceReportMaxBytes)
+	req, err := schema.DecodeVoiceSessionRequestV1(r.Body)
+	if err != nil {
+		writeVoiceBodyError(w, err, "request body must be empty or a voice session request with an optional join_id and rejoin")
+		return
+	}
+	// A device the person has left behind: nothing is asked of LiveKit for it.
+	if req.Rejoin && s.voice.joinReplaced(channel.ID, caller.ID, req.JoinID) {
+		writeVoiceSessionReplaced(w)
+		return
+	}
+
 	if !s.agentVoiceIssue(w, r, caller) {
 		return
 	}
@@ -98,6 +112,14 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		slog.ErrorContext(ctx, "voice: build session failed", "channel", channel.ID, "error", err)
 		writeInternalError(w)
+		return
+	}
+
+	// The join becomes the current one here, in the order the sessions are
+	// issued: before the caller has a token to connect with. A rejoin that
+	// another join has overtaken since gets none, and no row.
+	if !s.voice.admitJoin(channel.ID, caller.ID, req) {
+		writeVoiceSessionReplaced(w)
 		return
 	}
 

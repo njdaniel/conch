@@ -84,7 +84,7 @@ The roadmap's P9 line and its alpha section would also need editing. That is Nic
 | The share stop is open to the **channel's manager** as well as to `manage_channels`. | `voice_share.go:260` (`ManagesChannel`); admin-roles §7.3 (N1) |
 | The poller recognises a track by its **declared source**. A track whose source is `MICROPHONE` but whose type is not `AUDIO` is dropped (`continue`) and never flagged. A share is "recognised by its source alone, whatever its type". | `internal/server/livekit/client.go:194–209` (S1) |
 | The browser subscribes to every `Microphone`-source track whatever its kind. `wanted` checks the source alone. | `web/src/voice/sdk.ts:145` (S1) |
-| `afterDisconnect` does not reconnect after `duplicate_identity`: another device took the person's place. `room_deleted` and `participant_removed` ask `conchd` for a new session. | `web/src/voice/disconnect.ts:19–30` (S5) |
+| `afterDisconnect` does not reconnect after `duplicate_identity`: another device took the person's place. (Since #3879 a page whose own join is the current one comes back, without its camera.) `room_deleted` and `participant_removed` ask `conchd` for a new session. | `web/src/voice/disconnect.ts:19–30` (S5) |
 | The share adopts a renewal: `share.ts` special-cases a `share_ended` whose reason is `rotated`, and resumes only for that reason. | `web/src/voice/share.ts:381–390` (S2) |
 | The permissions precedence is member ⇒ operator for every permission: a member cell on while the operator cell is off is refused 409 `permissions_conflict`. | admin-roles §4.4.1 (N2) |
 | Guest principals exist and a live guest holds a voice entitlement. | `internal/server/store/guests.go`; `voice_presence.go:497` (S6) |

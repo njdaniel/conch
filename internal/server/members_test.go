@@ -169,6 +169,7 @@ func TestChannelContentLeak(t *testing.T) {
 		// is answered 503 voice_not_configured, and everyone else must still
 		// get the unknown-channel 404, with no hint that voice is not set up.
 		{"voice session", "POST", "/v1/channels/%s/voice/session", "", false, [4]int{http.StatusServiceUnavailable, notFound, notFound, notFound}},
+		{"voice session question", "GET", "/v1/channels/%s/voice/session?join=fixture-join-0001", "", false, [4]int{http.StatusServiceUnavailable, notFound, notFound, notFound}},
 		// Transmit reports (issue #135) answer as the session endpoint does:
 		// a non-member is told nothing, whatever the body says.
 		{"voice transmit report", "POST", "/v1/channels/%s/voice/transmit", `{"state":"started"}`, false, [4]int{http.StatusServiceUnavailable, notFound, notFound, notFound}},

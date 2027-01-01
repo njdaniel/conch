@@ -90,6 +90,60 @@ One LiveKit room per audience. In V3 the only audience is the whole channel.
 
 Each issued session writes one `voice_session_issued` audit event. The token is never logged or audited.
 
+### Moving voice to another device (#3879)
+
+**What holds.** A person is in voice on the device they pressed Join on last. A device they left behind sends neither sound nor picture by itself again, in whatever order the two connections reach LiveKit.
+
+**Why LiveKit can't decide it.** LiveKit keeps the connection that came last, and an SDK's own reconnect counts as one. Measured on LiveKit 1.14.1 with livekit-client 2.22.3 in Chromium, two connections of one identity, the old one's new socket held back:
+
+| The old device's reconnect arrives | Result |
+|---|---|
+| 0.5 or 3 s after the new device joined | The new one is put out (`DUPLICATE_IDENTITY`), 8 of 8 |
+| 40 or 100 ms after | The new one's join fails, 8 of 8 |
+| Up to 20 ms after, or before | The new one is in voice, 32 of 32 |
+
+So a device that was offline when the person moved on took voice back, with its microphone, and its camera if that was on. The old SDK publishes the microphone 40 to 90 ms after its reconnect begins, and says `Reconnected` up to 2 s later: that is too late to ask.
+
+**conchd decides, by the join.** A *join* is one press of Join on one page. The page gives it a random `join_id`. conchd keeps the last one it gave a session to, for each person and channel: the *current join*.
+
+- `POST …/voice/session` takes an optional body (`VoiceSessionRequestV1`): `join_id`, and `rejoin: true` when no press made the request. A rejoin while another join is current gets 409 `voice_session_replaced`: no token, no audit row.
+- `GET …/voice/session?join=<id>` answers 204 (current), 409 `voice_session_replaced` (another one is) or 404 `voice_session_unknown` (not known). It changes and renews nothing. It is limited per person to ten at once and then one a second; a page asks once for each connection made anew.
+- A camera's or a share's claim carries `?join=<id>`, judged under the lock that records the claim. One that a press made is stale (409) only if another join is current. One that continues an earlier claim needs its own join to be known as current.
+
+**The page** stays silent and blanked from the moment its SDK starts over. Once LiveKit has taken the new connection, and not before, it asks. Whoever presses Join after that answer connects later still, and LiveKit puts this page out. The same goes for a connection that the page makes again itself. A resume of the old connection asks nothing.
+
+| Answer | After a connection made anew without a press | After LiveKit put the page out (`duplicate_identity`) |
+|---|---|---|
+| 204 | The microphone goes on, the camera and the share claim by name | It asks for a session as a rejoin, and connects |
+| 409 | It stops | It stops |
+| 404, or 405 from an older conchd | It goes on | It stops |
+| None (also 429 and 5xx) | After 3 s the microphone goes on. The camera and the share wait for their claims. It asks again every 2 s, and a late 409 stops it | It stops |
+
+- "The microphone goes on" means as the person had it. Muted or deafened stays so, push-to-talk stays shut until a new press, and a moderator's mute holds.
+- A page that stops says "You joined voice on another device." and offers Join. That is true even if the other device never got into voice.
+- Only a 204 brings a page back after `duplicate_identity`. Otherwise two pages could put each other out in turn, for example with an older conchd.
+
+**The orders.** P is the press on the new device, N its connection, R the old one's reconnect, A its question. The tests of conchd and of the page run them.
+
+| Order | Result |
+|---|---|
+| P N R A | R puts the new one out. The old one gets 409, silent until then. The new one is current and rejoins. |
+| P R N A, P R A N | The old one gets 409. |
+| R A P N | An ordinary move: N puts the old one out. |
+| P, and N never comes | The old one stops at its next reconnect, and nobody is in voice until the next press. |
+| The room is renewed while the old one is offline | Both ask as a rejoin, in either order: the new one gets its session, the old one 409. A rotation never changes the current join. |
+| The person presses Join on the old device again | That is a new join, and the other device is the old one. |
+| The old one's SDK reconnects, and conchd has restarted in between | As before: the connection that came last stays, and the other stops. The old one's camera and share stay off, because their claims went with the restart. |
+| An older page beside a new one | If the new one was pressed last, it stays. If the older one was, the current join is unknown (its session names none), and it is as before. |
+| Two new pages on an older conchd | As before: the connection that came last stays, and the other stops. |
+| The person moved to `conch-voice` | The same. The browser's reconnect can still put the helper out, but its camera and share stay off. |
+
+**The memory** is conchd's own, as the camera's claims are. It outlives the person's leaving voice, because a device that was offline meanwhile would otherwise come back. It is bounded by one id for each membership. An id goes when the person leaves, is removed or banned from the channel or is disabled, and when the channel is archived or closed. A `join_id` is 16 to 64 characters of `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_`. It is never logged, never in an audit row and never in an answer.
+
+**Who sends it.** The browser does. `conch-voice` and the phone apps don't yet. Two tabs of one browser are two devices, as before: the tab that joined last has voice. A press that conchd hasn't answered with a session is asked again as the same press. Private calls don't use this.
+
+**The price for one device alone** is one small request for each full reconnect. Its microphone comes back one round trip to conchd later.
+
 ## 5. Live enforcement
 
 A token cannot be revoked, an established connection outlives it, and (§10, finding 9) LiveKit gives every participant a renewable ten-minute token of its own. So removing a person from a room does not stop them coming back: whoever has connected once can rejoin for as long as they keep at it. What does stop them is that the room they hold a token for no longer exists. `conchd` therefore enforces by **rotating the room**.
@@ -210,6 +264,7 @@ Canonical types live in `pkg/schema/voice.go` (#124; the transmit report was add
 | Type | Wire name | Where it travels |
 |---|---|---|
 | `VoiceSessionResponseV1` | REST body, versioned by suffix | `POST /v1/channels/{channel}/voice/session` (§4) |
+| `VoiceSessionRequestV1` | optional REST request body, versioned by suffix | the same `POST` (§4; #3879): `join_id` and `rejoin`, decoded strictly |
 | `VoiceRoomGrant` | element of `rooms` above | one per room the caller may join |
 | `VoicePresenceV1` | `conch.voice_presence.v1` (`schema.VoicePresenceSchemaV1`) | `GET /v1/channels/{channel}/voice` and the presence socket (§6) |
 | `VoicePresenceRoom` | element of `rooms` in presence | one per room the caller may see: optional `audience`, `participants` |

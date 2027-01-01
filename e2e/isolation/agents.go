@@ -516,6 +516,7 @@ func (w *world) agentVoicePhase() error {
 		body           any
 	}{
 		{http.MethodPost, "/voice/session", nil},
+		{http.MethodGet, "/voice/session?join=fixture-join-0001", nil},
 		{http.MethodGet, "/voice", nil},
 		{http.MethodPost, "/voice/share", nil},
 		{http.MethodDelete, "/voice/share", nil},
