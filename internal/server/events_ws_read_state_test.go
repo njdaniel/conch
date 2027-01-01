@@ -99,18 +99,15 @@ func TestEventsReadStateFollowsMessagesAndMarks(t *testing.T) {
 
 func TestEventsReadStateDropsAnInvalidatedWrite(t *testing.T) {
 	f := newScopedFixture(t)
-	conn := dialEvents(t, f.base, "/v1/events/ws?channel=ops", f.p("ann").token)
-	if first := conn.next(); first.schema != schema.SessionRosterSchemaV1 {
-		t.Fatalf("first frame = %v, want roster", first)
-	}
 	// Only read-state frames are counted and only the first is invalidated.
 	// The hook sees them alone: eventsBeforeWrite also runs for the message
 	// notification the same post queues, and whether that goes out before,
 	// after or instead of the read state depends on the read-state floor and
 	// on how the socket's wakes fall, which a loaded machine changes (#958).
+	var armed atomic.Bool
 	var writes atomic.Int32
 	f.srv.eventsBeforeEpochWrite = func(frame []byte) {
-		if frameSchema(frame) != schema.ReadStateSchemaV1 || writes.Add(1) != 1 {
+		if !armed.Load() || frameSchema(frame) != schema.ReadStateSchemaV1 || writes.Add(1) != 1 {
 			return
 		}
 		f.srv.events.mu.Lock()
@@ -121,7 +118,11 @@ func TestEventsReadStateDropsAnInvalidatedWrite(t *testing.T) {
 		}
 		f.srv.events.mu.Unlock()
 	}
-	defer func() { f.srv.eventsBeforeEpochWrite = nil }()
+	conn := dialEvents(t, f.base, "/v1/events/ws?channel=ops", f.p("ann").token)
+	if first := conn.next(); first.schema != schema.SessionRosterSchemaV1 {
+		t.Fatalf("first frame = %v, want roster", first)
+	}
+	armed.Store(true)
 	f.mustPost(t, "olga", `{"body":"invalidate the first build"}`)
 	if got := untilReadState(t, conn, f.ops.ID).Unread; got != 1 {
 		t.Fatalf("unread after the clean rebuild = %d, want 1", got)
