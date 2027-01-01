@@ -112,10 +112,6 @@ func TestEventsNotificationsDropMessageOnRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ann := dialEvents(t, f.base, "/v1/events/ws?channel=ops", f.p("ann").token)
-	if first := ann.next(); first.schema != schema.SessionRosterSchemaV1 {
-		t.Fatalf("first frame = %v, want roster", first)
-	}
 	// The revocation lands as the side message's notification, already built,
 	// is about to go out. The hook picks that frame by its content: the read
 	// state the same post queues goes first, or after the message, depending
@@ -129,7 +125,10 @@ func TestEventsNotificationsDropMessageOnRevocation(t *testing.T) {
 			f.srv.events.dropPrincipal(side.ID, f.p("ann").ID)
 		}
 	}
-	defer func() { f.srv.eventsBeforeEpochWrite = nil }()
+	ann := dialEvents(t, f.base, "/v1/events/ws?channel=ops", f.p("ann").token)
+	if first := ann.next(); first.schema != schema.SessionRosterSchemaV1 {
+		t.Fatalf("first frame = %v, want roster", first)
+	}
 	if res := f.callREST(t, "POST", "/v2/channels/side/messages", f.p("olga").token, `{"body":"private side content"}`); res.status != http.StatusCreated {
 		t.Fatalf("post to side = %d %s", res.status, res.body)
 	}

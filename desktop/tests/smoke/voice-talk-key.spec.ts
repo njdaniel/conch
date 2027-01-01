@@ -12,7 +12,7 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { fixture, scratch, type Scratch } from '../unit/voice-support.ts';
 import { startConchd, type Disposable } from './conchd.ts';
-import { APP, fillSecret, launch, livePage, windows } from './launch.ts';
+import { APP, fillSecret, launch, livePage, stopThenClose, windows } from './launch.ts';
 
 test.skip(windows, 'Linux paths: the talk key here is a key device of /dev/input and its evdev code; the talk key on Windows stays with #903');
 
@@ -185,9 +185,11 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
           await expect(talkKey.getByText('Talk key: Left Ctrl.', { exact: true })).toBeVisible();
         });
       } finally {
-        await browser.close();
+        await stopThenClose(app, browser);
       }
     } finally {
+      // Already stopped unless the browser never connected; a second stop is
+      // harmless.
       await app.stop();
       await server.stop();
       rmSync(userData, { recursive: true, force: true });
@@ -262,9 +264,11 @@ for (const realRead of [false, true]) test(`the talk key is named on every serve
         expect(app.output()).toContain('voice: config get: read');
         expect(app.output()).not.toMatch(/Mouse 5|Left Ctrl|\b276\b/u);
       } finally {
-        await browser.close();
+        await stopThenClose(app, browser);
       }
     } finally {
+      // Already stopped unless the browser never connected; a second stop is
+      // harmless.
       await app.stop();
     }
   } finally {

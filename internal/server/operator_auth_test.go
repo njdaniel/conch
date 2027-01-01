@@ -643,6 +643,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/calls/{call}/hangup":                                         {reauthNone, "either side ends its own call"},
 	"POST /v1/calls/{call}/session":                                        {reauthNone, "joins the call on the caller's selected credential"},
 	"POST /v2/channels/{channel}/messages":                                 {reauthNone, "a message"},
+	"POST /v2/channels/{channel}/typing":                                   {reauthNone, "a typing signal (issue #1829): stored nowhere, grants nothing"},
 	"POST /v2/channels/{channel}/files":                                    {reauthNone, "a file"},
 	"POST /v1/channels/{channel}/voice/session":                            {reauthNone, "joins voice"},
 	"POST /v1/channels/{channel}/voice/transmit":                           {reauthNone, "a transmit report"},

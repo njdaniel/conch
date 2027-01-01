@@ -3089,6 +3089,42 @@ label {
   margin-top: var(--s3);
 }
 
+/* "X is typing…" (issue #1829), one line under the log and at the foot of a
+   thread. It keeps its height with nobody on it, so the log never moves for
+   it. Long names are cut; the words after them are not. */
+.typing-line {
+  position: relative;
+  flex: none;
+  height: 1.25rem;
+  min-width: 0;
+  padding: 0 var(--s4);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--small);
+  line-height: 1.25rem;
+}
+
+.typing-words {
+  display: flex;
+  min-width: 0;
+}
+
+.typing-who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.typing-tail {
+  flex: none;
+  white-space: pre;
+}
+
+.thread-view .typing-line {
+  padding-inline: 0;
+}
+
 .image-file-input {
   display: none;
 }
