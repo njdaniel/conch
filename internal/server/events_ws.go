@@ -47,6 +47,19 @@ import (
 // document the reader could not fetch over REST then is not sent. A writer
 // never reads on a subscriber's behalf and never waits for one.
 //
+// One post wakes every socket of the channel, and their questions are the same
+// but for the reader: still a member, may see this message, how many unread.
+// Those go through the store's joined reads (issue #3801,
+// store/joined_reads.go), which answer everybody who is waiting with one
+// statement. What this file relies on is their rule: an answer comes from a
+// read that began after the question was asked. So each check here is as fresh
+// as one the socket made alone, and is made at the same place as before:
+// stillMember after the references are taken and before anything is sent, the
+// message's visibility when its reference is served, and, in write, the drop
+// and the membership epoch last of all. No answer outlives the batch it was
+// asked for. The unread count alone builds on the one before it, for at most
+// eventsReadStateWhole; it is a number, and no message is shown by it.
+//
 // Like /v2/ws, an agent's budget is spent once, at the upgrade (messages.read
 // with read in the channel, which is what each of these reads asks), not per
 // frame. The manifest is asked again, without spending, before every batch of
@@ -72,6 +85,10 @@ const (
 	defaultEventsRosterFloor = 250 * time.Millisecond
 	// eventsReadStateFloor bounds whole read-state rebuilds per human socket.
 	eventsReadStateFloor = 250 * time.Millisecond
+	// eventsReadStateWhole is how long an unread count may be kept up to
+	// date by adding the new messages to it. The next one is counted whole,
+	// from the mark (store.JoinedUnreadMessages says what that corrects).
+	eventsReadStateWhole = 10 * time.Second
 )
 
 type eventKind uint8
@@ -832,6 +849,11 @@ type eventsStream struct {
 	readStateLater   <-chan time.Time
 	lastReadStates   map[int64][]byte
 	readStateWriting uint64
+	// unread is each channel's last unread count, which the next one adds
+	// to, and unreadWhole is when they were last all thrown away
+	// (eventsReadStateWhole).
+	unread      map[int64]store.UnreadCount
+	unreadWhole time.Time
 	// noticeCursor is the id of the last channel notice sent, or the newest
 	// one when the socket opened (issue #3189).
 	noticeCursor int64
@@ -1031,7 +1053,7 @@ func (e *eventsStream) stillAllowed(ctx context.Context) bool {
 func (e *eventsStream) stillMember(ctx context.Context) bool {
 	cctx, cancel := context.WithTimeout(ctx, wsRecheckTimeout)
 	defer cancel()
-	member, err := e.s.store.IsChannelMember(cctx, e.channel.ID, e.principalID)
+	member, err := e.s.store.JoinedIsChannelMember(cctx, e.channel.ID, e.principalID)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -1053,7 +1075,9 @@ func (e *eventsStream) stillMember(ctx context.Context) bool {
 		}
 		closeWS(ctx, e.conn, schema.SocketCloseRemoved, websocket.StatusPolicyViolation, "no longer a member of this channel")
 		return false
-	case e.s.agentMayNoLongerRead(cctx, e.principalID, e.channel.ID):
+	// Only an agent is held to a manifest, and a principal's kind never
+	// changes.
+	case !e.sub.human && e.s.agentMayNoLongerRead(cctx, e.principalID, e.channel.ID):
 		closeWS(ctx, e.conn, schema.SocketCloseRemoved, websocket.StatusPolicyViolation, "manifest no longer permits reading this channel")
 		return false
 	}
@@ -1112,11 +1136,7 @@ func (e *eventsStream) readStateNowOrLater(ctx context.Context) bool {
 func (e *eventsStream) sendReadStates(ctx context.Context) bool {
 	e.readStateBuilt = time.Now()
 	epoch := e.sub.readStateVersion()
-	viewer, err := e.s.store.PrincipalByID(ctx, e.principalID)
-	if err != nil {
-		return e.failed(ctx, "read the read-state viewer", err)
-	}
-	if viewer.Kind != store.PrincipalHuman {
+	if !e.sub.human {
 		return true
 	}
 	all, ids, removed := e.sub.readStateTargets()
@@ -1133,12 +1153,10 @@ func (e *eventsStream) sendReadStates(ctx context.Context) bool {
 			ids = append(ids, channel.ID)
 		}
 	}
-	var marks map[int64]store.ReadMark
-	if len(ids) > 0 {
-		marks, err = e.s.store.ReadMarksFor(ctx, e.principalID)
-		if err != nil {
-			return e.failed(ctx, "list read marks", err)
-		}
+	// What was counted before a change of membership says nothing after it,
+	// and nothing is added to one count for longer than eventsReadStateWhole.
+	if all || e.readStateBuilt.Sub(e.unreadWhole) >= eventsReadStateWhole {
+		e.unread, e.unreadWhole = map[int64]store.UnreadCount{}, e.readStateBuilt
 	}
 	next := make(map[int64][]byte, len(e.lastReadStates))
 	if !all {
@@ -1151,10 +1169,12 @@ func (e *eventsStream) sendReadStates(ctx context.Context) bool {
 			delete(next, id)
 			continue
 		}
-		doc, err := e.s.readStateDoc(e.r, id, marks[id])
+		count, err := e.s.store.JoinedUnreadMessages(ctx, id, readerFor(e.r, apiV2), e.unread[id], schema.MaxUnreadCount)
 		if err != nil {
 			return e.failed(ctx, "count unread messages", err)
 		}
+		e.unread[id] = count
+		doc := readStateDocOf(id, count.Mark, count.Unread)
 		raw, ok := e.encode(ctx, doc)
 		if !ok {
 			return false
@@ -1172,6 +1192,7 @@ func (e *eventsStream) sendReadStates(ctx context.Context) bool {
 	}
 	for _, id := range removed {
 		delete(next, id)
+		delete(e.unread, id)
 		raw, ok := e.encode(ctx, schema.ReadStateV1{Schema: schema.ReadStateSchemaV1, ChannelID: id})
 		if !ok {
 			return false
@@ -1281,7 +1302,7 @@ func (e *eventsStream) sendMembers(ctx context.Context, viewer store.Principal, 
 // membersFrame is the encoded member list as viewer sees it now; seesAll is
 // whether viewer holds manage_channels (memberDocs).
 func (e *eventsStream) membersFrame(ctx context.Context, viewer store.Principal, seesAll bool) ([]byte, bool) {
-	members, err := e.s.store.ListChannelMembers(ctx, e.channel.ID)
+	members, err := e.s.store.JoinedListChannelMembers(ctx, e.channel.ID)
 	if err != nil {
 		return nil, e.failed(ctx, "list members", err)
 	}
@@ -1331,16 +1352,16 @@ func (e *eventsStream) sendRef(ctx context.Context, ref eventRef) bool {
 			return true
 		}
 		epoch := e.sub.readStateVersion()
-		messages, err := s.store.ListVisibleMessages(ctx, ref.channelID, readerFor(e.r, apiV2), ref.id-1, 1)
+		msg, visible, err := s.store.JoinedVisibleMessage(ctx, ref.channelID, readerFor(e.r, apiV2), ref.id)
 		if err != nil {
 			return e.failed(ctx, "read a notification message", err)
 		}
 		// A message removed since it was queued is no new message: its
 		// tombstone goes out as conch.message_removed.v1 instead.
-		if len(messages) != 1 || messages[0].ID != ref.id || messages[0].Removed || !e.sub.hasMembership(ref.channelID) {
+		if !visible || msg.Removed || !e.sub.hasMembership(ref.channelID) {
 			return true
 		}
-		raw, ok := e.encode(ctx, messageV2FromStore(messages[0]))
+		raw, ok := e.encode(ctx, messageV2FromStore(msg))
 		return ok && e.writeReadState(ctx, epoch, raw)
 	case eventMessageEdited:
 		// The message as this reader may see it now, read as eventMessage
@@ -1349,14 +1370,14 @@ func (e *eventsStream) sendRef(ctx context.Context, ref eventRef) bool {
 		if !e.sub.hasMembership(ref.channelID) {
 			return true
 		}
-		messages, err := s.store.ListVisibleMessages(ctx, ref.channelID, readerFor(e.r, apiV2), ref.id-1, 1)
+		msg, visible, err := s.store.JoinedVisibleMessage(ctx, ref.channelID, readerFor(e.r, apiV2), ref.id)
 		if err != nil {
 			return e.failed(ctx, "read an edited message", err)
 		}
-		if len(messages) != 1 || messages[0].ID != ref.id || messages[0].EditedAt.IsZero() || !e.sub.hasMembership(ref.channelID) {
+		if !visible || msg.EditedAt.IsZero() || !e.sub.hasMembership(ref.channelID) {
 			return true
 		}
-		return e.sendDoc(ctx, schema.MessageEditedV1{Schema: schema.MessageEditedSchemaV1, Message: messageV2FromStore(messages[0])})
+		return e.sendDoc(ctx, schema.MessageEditedV1{Schema: schema.MessageEditedSchemaV1, Message: messageV2FromStore(msg)})
 	case eventMessageRemoved:
 		// The tombstone as this reader may see it now, read as eventMessage
 		// reads one; nothing if the reader cannot, or is no longer a member.
@@ -1364,14 +1385,14 @@ func (e *eventsStream) sendRef(ctx context.Context, ref eventRef) bool {
 		if !e.sub.hasMembership(ref.channelID) {
 			return true
 		}
-		messages, err := s.store.ListVisibleMessages(ctx, ref.channelID, readerFor(e.r, apiV2), ref.id-1, 1)
+		msg, visible, err := s.store.JoinedVisibleMessage(ctx, ref.channelID, readerFor(e.r, apiV2), ref.id)
 		if err != nil {
 			return e.failed(ctx, "read a removed message", err)
 		}
-		if len(messages) != 1 || messages[0].ID != ref.id || !messages[0].Removed || !e.sub.hasMembership(ref.channelID) {
+		if !visible || !msg.Removed || !e.sub.hasMembership(ref.channelID) {
 			return true
 		}
-		return e.sendDoc(ctx, schema.MessageRemovedV1{Schema: schema.MessageRemovedSchemaV1, Message: messageV2FromStore(messages[0])})
+		return e.sendDoc(ctx, schema.MessageRemovedV1{Schema: schema.MessageRemovedSchemaV1, Message: messageV2FromStore(msg)})
 	case eventReactions:
 		// The message's whole reaction state for this reader, or nothing: no
 		// row when the message is not visible to the reader, or when the reader

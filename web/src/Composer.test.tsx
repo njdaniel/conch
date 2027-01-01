@@ -1,7 +1,7 @@
 import { createEvent, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useReducer, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Composer, ComposerAttachmentProvider } from './Composer';
+import { Composer, ComposerAttachmentProvider, heldOverText, heldText, pausedText } from './Composer';
 import { attachmentDraftsReducer, attachmentsFor, initialAttachmentDrafts } from './state/attachments';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import type { Audience } from './schema/message';
@@ -24,7 +24,7 @@ function image(name: string, type = 'image/png'): File {
 
 type Folk = ReadonlyMap<number, { readonly name: string; readonly kind: 'human' | 'agent' }>;
 
-function Harness({ onSend, onEditLast, people = new Map([[2, { name: 'ada', kind: 'human' as const }]]) }: { readonly onSend: (body: string, audience: Audience | undefined, attachments?: readonly unknown[]) => void; readonly people?: Folk; readonly onEditLast?: (composer: HTMLTextAreaElement) => boolean }) {
+function Harness({ onSend, onEditLast, enabled = true, paused = false, people = new Map([[2, { name: 'ada', kind: 'human' as const }]]) }: { readonly onSend: (body: string, audience: Audience | undefined, attachments?: readonly unknown[]) => void; readonly enabled?: boolean; readonly paused?: boolean; readonly people?: Folk; readonly onEditLast?: (composer: HTMLTextAreaElement) => boolean }) {
   const [draft, setDraft] = useState('');
   const [attachments, dispatch] = useReducer(attachmentDraftsReducer, initialAttachmentDrafts);
   return (
@@ -45,8 +45,8 @@ function Harness({ onSend, onEditLast, people = new Map([[2, { name: 'ada', kind
         people={people}
         viewer={2}
         draft={draft}
-        enabled
-        paused={false}
+        enabled={enabled}
+        paused={paused}
         onDraft={setDraft}
         onTarget={() => undefined}
         onSend={onSend}
@@ -381,5 +381,135 @@ describe('Up to edit the last message', () => {
     expect(fireEvent.keyDown(box(), { key: 'ArrowUp' })).toBe(false);
     expect(within(list).getAllByRole('option').at(-1)?.getAttribute('aria-selected')).toBe('true');
     expect(onEditLast).not.toHaveBeenCalled();
+  });
+});
+
+// Issue #3811: a break pauses sending, never writing.
+describe('while sending is paused', () => {
+  const box = () => screen.getByRole<HTMLTextAreaElement>('textbox');
+  const send = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+
+  it('keeps the box, its focus and its cursor, and takes text in the middle', () => {
+    const { rerender } = render(<Harness onSend={vi.fn()} />);
+    const before = box();
+    before.focus();
+    fireEvent.change(before, { target: { value: 'the fox' } });
+    before.setSelectionRange(4, 4);
+    rerender(<Harness onSend={vi.fn()} paused />);
+    expect(box()).toBe(before);
+    expect(document.activeElement).toBe(before);
+    expect([before.disabled, before.readOnly, before.selectionStart]).toEqual([false, false, 4]);
+    fireEvent.change(before, { target: { value: 'the quick fox' } });
+    rerender(<Harness onSend={vi.fn()} />);
+    expect(document.activeElement).toBe(before);
+    expect(before.value).toBe('the quick fox');
+  });
+
+  it('leaves a word an input method is composing alone, and its Enter is no send', () => {
+    const onSend = vi.fn();
+    const { rerender } = render(<Harness onSend={onSend} />);
+    const before = box();
+    before.focus();
+    fireEvent.compositionStart(before);
+    fireEvent.change(before, { target: { value: 'か' } });
+    rerender(<Harness onSend={onSend} paused />);
+    expect(document.activeElement).toBe(before);
+    fireEvent.change(before, { target: { value: 'かな' } });
+    fireEvent.keyDown(before, { key: 'Enter', isComposing: true });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.compositionEnd(before);
+    rerender(<Harness onSend={onSend} />);
+    expect(before.value).toBe('かな');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('says after every Enter that nothing was sent, once for a key held down', () => {
+    const onSend = vi.fn();
+    render(<Harness onSend={onSend} paused />);
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    expect(box().getAttribute('aria-describedby')).toBe(screen.getByText(pausedText).id);
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    const first = screen.getByRole('alert');
+    expect(first.textContent).toBe(`${heldText} ${pausedText}`);
+    expect(box().getAttribute('aria-describedby')).toBe(first.id);
+    fireEvent.keyDown(box(), { key: 'Enter', repeat: true });
+    expect(screen.getByRole('alert')).toBe(first);
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(screen.getByRole('alert')).not.toBe(first);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe('hello');
+    // Writing on makes it an ordinary paused draft again.
+    fireEvent.change(box(), { target: { value: 'hello there' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says once it is back that a held message has not gone, and nothing when none was held', () => {
+    const onSend = vi.fn();
+    const { rerender } = render(<Harness onSend={onSend} paused />);
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    rerender(<Harness onSend={onSend} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(<Harness onSend={onSend} paused />);
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    rerender(<Harness onSend={onSend} />);
+    expect(screen.getByRole('alert').textContent).toBe(heldOverText);
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('hello', undefined, []);
+    // The text is still in the box here, as while files are uploaded: it goes.
+    expect(box().value).toBe('hello');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('sends nothing for a key held down from the break into the time after it', () => {
+    const onSend = vi.fn();
+    const { rerender } = render(<Harness onSend={onSend} paused />);
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    rerender(<Harness onSend={onSend} />);
+    fireEvent.keyDown(box(), { key: 'Enter', repeat: true });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe(heldOverText);
+  });
+
+  it('forgets a held message when a file is added to it', async () => {
+    render(<Harness onSend={vi.fn()} paused />);
+    fireEvent.change(box(), { target: { value: 'hello' } });
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    fireEvent.paste(box(), { clipboardData: { files: [image('late.png')] } });
+    await screen.findByText('late.png');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('takes a pasted, dropped and picked file into the draft, and sends none', async () => {
+    const onSend = vi.fn();
+    const { container, rerender } = render(<Harness onSend={onSend} paused />);
+    fireEvent.paste(box(), { clipboardData: { files: [image('paste.png')] } });
+    await screen.findByText('paste.png');
+    fireEvent.drop(container.querySelector('form') as HTMLFormElement, { dataTransfer: { files: [image('drop.png')], types: ['Files'] } });
+    await screen.findByText('drop.png');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Attach' }).disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText('Choose files'), { target: { files: [image('picker.png')] } });
+    await screen.findByText('picker.png');
+    expect(send().disabled).toBe(true);
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toContain(heldText);
+    expect(onSend).not.toHaveBeenCalled();
+    rerender(<Harness onSend={onSend} />);
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    expect(send().disabled).toBe(false);
+  });
+
+  it('is off, paused or not, for somebody who may not write', () => {
+    const { rerender } = render(<Harness onSend={vi.fn()} enabled={false} />);
+    expect(box().disabled).toBe(true);
+    rerender(<Harness onSend={vi.fn()} enabled={false} paused />);
+    expect(box().disabled).toBe(true);
+    expect(send().disabled).toBe(true);
   });
 });

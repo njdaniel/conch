@@ -437,7 +437,9 @@ expression over titles and tags, so a tag that merely contains `@heavy` (say
 - **Pull request lane:** `web-e2e`, three shards on `ubuntu-latest`, bounded at
   30 minutes. Budget: a new LiveKit spec file adds at most about 2 minutes to
   its shard, and a shard stays under about 20 minutes. A spec over that is
-  `@heavy`.
+  `@heavy`. `scripts/web-e2e-part.sh` divides the spec files between the shards
+  by the seconds in `web/e2e/seconds.txt`; give a new file that takes over 10
+  seconds a line there.
 - **Heavy lane:** `.github/workflows/e2e-heavy.yml` on `ubuntu-latest`, daily
   (GitHub runs schedules on `main` only) and on `workflow_dispatch`. To run it
   on a branch: Actions, e2e-heavy, Run workflow, pick the branch (or `gh

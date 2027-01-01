@@ -240,7 +240,7 @@ func TestVoiceOccupancyCountsAsPresence(t *testing.T) {
 
 	// A net's room in ops, with people LiveKit lists: not counted.
 	net := store.VoiceRoom{ID: 999, ChannelID: f.ops.ID, NetID: 3, RoomName: ops + "-net"}
-	f.srv.voice.noteSession(net)
+	f.srv.voice.noteSession(net, false)
 	f.lk.setRoom(net.RoomName, fakeParticipant{identity: f.identity("ann2"), joinedMs: 3_000}, fakeParticipant{identity: f.identity("bob"), joinedMs: 3_000})
 	f.clock.Advance(testPassGap)
 	f.pass(t)
@@ -315,7 +315,7 @@ func TestVoiceOccupancyNamesWhoPresenceLists(t *testing.T) {
 	// A net's room in ops with ann2 and bob in it: neither is named for it,
 	// and ann2, already in the channel-wide room, is named once.
 	net := store.VoiceRoom{ID: 999, ChannelID: f.ops.ID, NetID: 3, RoomName: ops + "-net"}
-	f.srv.voice.noteSession(net)
+	f.srv.voice.noteSession(net, false)
 	f.lk.setRoom(net.RoomName, fakeParticipant{identity: f.identity("ann2"), joinedMs: 3_000}, fakeParticipant{identity: f.identity("bob"), joinedMs: 3_000})
 	f.clock.Advance(testPassGap)
 	f.pass(t)

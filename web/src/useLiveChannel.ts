@@ -6,15 +6,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from
 import * as api from './api';
 import { channelMoved, channelRef } from './channelTarget';
 import { memberName } from './guestName';
-import { Feed, whenRefused, type FeedStatus } from './state/feed';
+import { backoff, Feed, spread, whenRefused, type FeedStatus } from './state/feed';
 import type { ConnectionAction } from './state/connection';
 import { parseFrame, type ChatAction } from './state/messages';
 import type { ChannelMemberV1 } from './schema/channel';
 import type { PrincipalKind } from './schema/principal';
 
 // loading: reading history or connecting for the first time. reconnecting: the
-// socket closed and the client is retrying, so what is shown may be out of
-// date. failed: history could not be read; nothing is retried until asked.
+// socket closed, or the history could not be read, and the client is retrying,
+// so what is shown may be out of date. failed: history could not be read, and
+// nothing is retried until asked.
 export type LiveStatus = 'loading' | 'open' | 'reconnecting' | 'failed';
 
 export interface Person {
@@ -50,11 +51,11 @@ const realClock = {
   },
 };
 
-// The pause before a failed read is asked again: 1, 2, 4 … 15 s.
+// The pause before a failed read is asked again: 1, 2, 4 … 15 s, spread.
 // movedTries is how often a history read refused because the name moved is asked
 // again by itself, before the page says it failed and offers to try again.
 const movedTries = 3;
-const retryDelay = (tries: number) => Math.min(1000 * 2 ** tries, 15000);
+const retryDelay = (tries: number) => spread(Math.min(1000 * 2 ** tries, 15000));
 
 export function useLiveChannel({
   channel,
@@ -271,7 +272,11 @@ export function useLiveChannel({
       }
     }
 
-    function readHistory(tries: number) {
+    // A read that fails is asked again by itself (issue #3810): only a socket
+    // that opens starts the rest, and there is none until this has answered.
+    // The page says meanwhile that it cannot load the messages, and offers to
+    // try at once. moved counts the refusals for a name that moved.
+    function readHistory(tries: number, moved: number) {
       retryRefresh = null;
       void api.loadMessages(target()).then((result) => {
         if (!live) return;
@@ -286,14 +291,22 @@ export function useLiveChannel({
             // the name found there. A lost channel ends this effect instead.
             onMissing(id);
           }
-          if (channelMoved(result.code) && tries < movedTries) {
-            retryRefresh = realClock.setTimeout(() => {
-              readHistory(tries + 1);
-            }, retryDelay(tries));
+          if (channelMoved(result.code)) {
+            if (moved < movedTries) {
+              retryRefresh = realClock.setTimeout(() => {
+                readHistory(tries, moved + 1);
+              }, retryDelay(moved));
+              return;
+            }
+            dispatchChat({ type: 'historyFailed', channel: name() });
+            setStatus('failed');
             return;
           }
           dispatchChat({ type: 'historyFailed', channel: name() });
-          setStatus('failed');
+          setStatus('reconnecting');
+          retryRefresh = realClock.setTimeout(() => {
+            readHistory(tries + 1, moved);
+          }, backoff(tries));
           return;
         }
         dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
@@ -310,13 +323,14 @@ export function useLiveChannel({
             else dispatchChat({ type: 'received', channel: name(), message, own: message.author_id === meId });
           },
           onStatus,
+          random: Math.random,
         });
         feed.start();
       });
     }
 
     dispatchChat({ type: 'historyLoading', channel: name() });
-    readHistory(0);
+    readHistory(0, 0);
 
     return () => {
       generation.current++;
@@ -364,14 +378,15 @@ export function useLiveChannel({
           onUnauthorized();
           return;
         }
-        if (result.failure === 'network') dispatchConnection({ type: 'lost' });
+        // Not a lost connection (issue #3810): nothing here tries again, so
+        // nothing would take it back. The sockets tell when the server is gone.
         if (channelMoved(result.code)) onMissing(id);
         dispatchChat({ type: 'olderFailed', channel: now });
         return;
       }
       dispatchChat({ type: 'olderLoaded', channel: now, messages: result.value, more: result.value.length >= api.historyLimit });
     });
-  }, [channelId, nameOf, getOldest, dispatchChat, dispatchConnection, onUnauthorized, onMissing]);
+  }, [channelId, nameOf, getOldest, dispatchChat, onUnauthorized, onMissing]);
 
   return { status, people, nets, monitored, netsFor, retry, loadOlder };
 }

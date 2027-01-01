@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { platform } from './platform';
-import { pausedText } from './Composer';
+import { heldOverText, heldText, pausedText } from './Composer';
 import { clock } from './Conversation';
 import { maxHeld, pageSize } from './state/messages';
 import { dateOf, dateTimeOf } from './time';
@@ -1709,7 +1709,7 @@ describe('drafts', () => {
     };
     window.sessionStorage.setItem('conch.web.token', secret);
     render(<App origin={origin} />);
-    await screen.findByText('Cannot reach the server');
+    await screen.findByText('Cannot reach the server. Trying again…');
     expect(JSON.parse(window.sessionStorage.getItem('conch.web.drafts') ?? '{}')).toMatchObject({ drafts: { '7': 'kept offline' } });
     cleanup();
     server.whoami = () => json(member);
@@ -1792,9 +1792,12 @@ describe('reconnecting', () => {
     expect(described(box)).toContain(pausedText);
     expect(described(to)).toContain(pausedText);
     expect(box.parentElement?.classList.contains('paused')).toBe(true);
-    // The box stays closed as before, with the draft in it.
-    expect(box.disabled).toBe(true);
-    expect(to.disabled).toBe(true);
+    // Writing goes on in the same box, with the draft in it (issue #3811);
+    // only sending waits.
+    expect(box.disabled).toBe(false);
+    expect(box.readOnly).toBe(false);
+    expect(to.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
     expect(box.value).toBe('kept through the gap');
 
     await waitFor(() => {
@@ -1808,7 +1811,34 @@ describe('reconnecting', () => {
     expect(box.parentElement?.classList.contains('paused')).toBe(false);
     expect(box.value).toBe('kept through the gap');
   });
-  it('says Reconnecting, marks the conversation out of date and disables the composer, then recovers with a fresh ticket and after', async () => {
+  it('sends nothing for Enter in a break, neither then nor by itself after it, and once when asked again (issue #3811)', async () => {
+    const first = await openChat();
+    await connect(first);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
+    box.focus();
+    fireEvent.change(box, { target: { value: 'half a' } });
+    first.drop(1006);
+    await screen.findByText(pausedText);
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: 'half a line' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toBe(`${heldText} ${pausedText}`);
+    expect(box.value).toBe('half a line');
+
+    await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
+    (FakeSocket.all[1] as FakeSocket).open();
+    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(heldOverText); });
+    expect(server.posts).toHaveLength(0);
+    expect(box.value).toBe('half a line');
+    expect(document.activeElement).toBe(box);
+
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => { expect(server.posts).toHaveLength(1); });
+    expect(box.value).toBe('');
+    expect(screen.queryByText(heldOverText)).toBeNull();
+  });
+
+  it('says Reconnecting, marks the conversation out of date and pauses sending, then recovers with a fresh ticket and after', async () => {
     server.history.general = [message(1, 'one')];
     const first = await openChat();
     await connect(first);
@@ -1818,7 +1848,7 @@ describe('reconnecting', () => {
     await screen.findByText('This conversation may be out of date');
     expect(screen.getByRole('status', { name: 'Status' }).textContent).toContain('Reconnecting');
     const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
-    expect(box.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: 'waiting' } });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
     await waitFor(() => {
       expect(FakeSocket.all).toHaveLength(2);
@@ -1831,7 +1861,7 @@ describe('reconnecting', () => {
       expect(screen.queryByText('This conversation may be out of date')).toBeNull();
     });
     expect(screen.getByRole('status', { name: 'Status' }).textContent).toContain('Connected');
-    expect(box.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false);
   });
 
   it('removes the channel and says so on a 1008 when whoami still works', async () => {
@@ -1859,7 +1889,10 @@ describe('reconnecting', () => {
     expect(screen.getByRole('button', { name: 'general' })).toBeDefined();
   });
 
-  it('makes one further attempt, not many, when whoami fails after a 1008', async () => {
+  it('makes one further attempt, not many, when whoami fails after a 1008', async ({ onTestFinished }) => {
+    // The longest wait of the spread ones (issue #3810): 1 s, then 2 s.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+    onTestFinished(() => { random.mockRestore(); });
     const socket = await openChat();
     await connect(socket);
     server.whoami = () => json({}, 500);
@@ -2376,12 +2409,21 @@ describe('scrolling', () => {
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
-  // A row grows while the log's own box stays the same (an image loading
-  // late, a thread opening under the newest message): the reader is not moved
-  // past the start of what grew, and the cue says the newest runs below.
+  // Opens the thread of message 1 in the feed, in the row it belongs to.
+  // jsdom gives it no height, so the test says how tall it is.
+  async function openThread(height: number) {
+    fireEvent.click(screen.getByRole('button', { name: '1 reply' }));
+    const thread = await screen.findByRole('region', { name: /^Thread around / });
+    expect(screen.getByRole('log').contains(thread)).toBe(true);
+    Object.defineProperty(thread, 'offsetHeight', { configurable: true, get: () => height });
+  }
+
+  // A row grows while the log's own box stays the same (a thread opening
+  // under its message): the reader is not moved past the start of what grew,
+  // and the cue says the newest is below.
   it('leaves a reader in place when a row grows, and offers Jump to latest', async () => {
     stubObserver();
-    server.history.general = [message(1, 'one')];
+    server.history.general = [message(1, 'one'), message(2, 'a reply', { thread_root_id: 1 })];
     const socket = await openChat();
     await connect(socket);
     const log = screen.getByRole('log');
@@ -2390,18 +2432,159 @@ describe('scrolling', () => {
     const geo = { height: 1000, top: 700, client: 300 };
     geometry(log, geo);
     const heights = new Map([[1, 100]]);
-    rowPositions(log, geo, new Map([[1, 900]]), heights);
+    const offsets = new Map([[1, 800], [2, 900]]);
+    rowPositions(log, geo, offsets, heights);
     resized(log);
     geo.top = 700;
     fireEvent.scroll(log);
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+    await openThread(400);
     geo.height = 1400;
     heights.set(1, 500);
+    offsets.set(2, 1300);
     act(() => {
       for (const o of FakeObserver.all.filter((x) => !x.disconnected && x.watched.includes(rows))) o.callback([], o);
     });
     expect(geo.top).toBe(700);
     expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
+  });
+
+  // Anything else that makes a row taller (a picture that has loaded, a
+  // reaction, a longer edit) keeps a reader who was at the end there, however
+  // tall it is (issue #3809). One who reads further up keeps their place.
+  it.each([
+    { reader: 'at the end', from: 700, grown: 1040, to: 1040 },
+    { reader: 'at the end, by a line', from: 700, grown: 1015, to: 1015 },
+    { reader: 'at the end, by more than the view', from: 700, grown: 1900, to: 1900 },
+    { reader: 'a few pixels above the end', from: 685, grown: 1200, to: 1200 },
+    { reader: 'further up', from: 600, grown: 1200, to: 600 },
+  ])('follows a row that grows for a reader $reader only', async ({ from, grown, to }) => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    const socket = await openChat();
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    const heights = new Map([[1, 500]]);
+    rowPositions(log, geo, new Map([[1, 500]]), heights);
+    resized(log);
+    geo.top = from;
+    fireEvent.scroll(log);
+    geo.height = grown;
+    heights.set(1, grown - 500);
+    resized(log);
+    expect(geo.top).toBe(to);
+    if (to === from) expect(screen.getByRole('button', { name: /^Jump to latest/ })).toBeDefined();
+    else expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+  });
+
+  // A log of one message whose rows have a height, for what happens before the
+  // observer has run.
+  async function oneMessage() {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    const socket = await openChat();
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const rows = log.querySelector('ol.messages');
+    if (rows === null) throw new Error('no message list');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, get: () => geo.height });
+    const heights = new Map([[1, 500]]);
+    rowPositions(log, geo, new Map([[1, 500]]), heights);
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+    const tall = (height: number) => {
+      geo.height = height;
+      heights.set(1, height - 500);
+    };
+    return { log, rows, geo, tall };
+  }
+  const latest = () => screen.queryByRole('button', { name: /^Jump to latest/ });
+
+  // The browser says that the log has scrolled before the observer runs, for
+  // the scroll to the last end, when the rows have grown again since.
+  it('still follows when a scroll event comes after a row has grown and before the observer', async () => {
+    const { log, geo, tall } = await oneMessage();
+    tall(1260);
+    fireEvent.scroll(log);
+    resized(log);
+    expect(geo.top).toBe(1260);
+    expect(latest()).toBeNull();
+    // The reader's own scroll counts, and nothing that grows then pulls them
+    // back.
+    geo.top = 800;
+    fireEvent.scroll(log);
+    expect(latest()).not.toBeNull();
+    tall(1500);
+    resized(log);
+    expect(geo.top).toBe(800);
+  });
+
+  // A row that is shorter for a moment lets the browser move the scroll up to
+  // the end there is then. Anything further up is the reader's own: a screen
+  // reader's focus, a word found in the page, the scrollbar.
+  it.each([
+    { who: 'the browser', shrunk: 860, top: 560, to: 1260 },
+    { who: 'the reader, with nothing shorter', shrunk: null, top: 560, to: 560 },
+    { who: 'the reader, further than the rows got shorter', shrunk: 860, top: 500, to: 500 },
+    { who: 'the reader, whose scroll event is yet to come', shrunk: null, top: 560, to: 560, silent: true },
+  ])('tells a scroll before the observer has run apart: $who', async ({ shrunk, top, to, silent }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    if (shrunk !== null) {
+      tall(shrunk);
+      await act(async () => {
+        rows.append(document.createComment('a change'));
+        await Promise.resolve();
+      });
+    }
+    tall(1260);
+    geo.top = top;
+    if (silent !== true) fireEvent.scroll(log);
+    resized(log);
+    expect(geo.top).toBe(to);
+    expect(latest() === null).toBe(to === 1260);
+  });
+
+  // Nobody is moved while they write in the log. A box out of view, or one
+  // without the focus, holds nothing.
+  it.each([
+    { box: 'a reply box with the focus', focused: true, at: 100, to: 700 },
+    { box: 'a reply box with the focus out of view', focused: true, at: -200, to: 1260 },
+    { box: 'a reply box without the focus', focused: false, at: 100, to: 1260 },
+  ])('keeps the page still for $box, as a row grows', async ({ focused, at, to }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    const thread = document.createElement('div');
+    thread.className = 'thread-view';
+    const box = document.createElement('textarea');
+    thread.append(box);
+    rows.append(thread);
+    box.getBoundingClientRect = () => new DOMRect(0, at, 200, 60);
+    log.getBoundingClientRect = () => new DOMRect(0, 0, 200, geo.client);
+    if (focused) box.focus();
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(to);
+    thread.remove();
+  });
+
+  // What the reader opens in a message is read from its start (a blocked
+  // message's Show): the page stays if the end would put the start above it.
+  it.each([
+    { what: 'a click makes the message taller than the view', click: true, grown: 1260, to: 700 },
+    { what: 'a click makes the message a little taller', click: true, grown: 1060, to: 1060 },
+    { what: 'the message grows by itself', click: false, grown: 1260, to: 1260 },
+  ])('reads from its start what a click opens: $what', async ({ click, grown, to }) => {
+    const { log, rows, geo } = await oneMessage();
+    rowPositions(log, geo, new Map([[1, 800]]), new Map([[1, grown - 800]]));
+    fireEvent.scroll(log);
+    if (click) fireEvent.click(rows.querySelector('li .body') ?? rows);
+    geo.height = grown;
+    resized(log);
+    expect(geo.top).toBe(to);
   });
 
   it('keeps the same rows in view when content above a reader at the end grows', async () => {
@@ -2430,7 +2613,7 @@ describe('scrolling', () => {
   // the reader is not moved to the end past the thread's start.
   it('does not follow to the end when only a scrollbar narrows the log', async () => {
     stubObserver();
-    server.history.general = [message(1, 'one')];
+    server.history.general = [message(1, 'one'), message(2, 'a reply', { thread_root_id: 1 })];
     const socket = await openChat();
     await connect(socket);
     const log = screen.getByRole('log');
@@ -2442,6 +2625,7 @@ describe('scrolling', () => {
     resized(log);
     geo.top = 0;
     fireEvent.scroll(log);
+    await openThread(600);
     geo.height = 900;
     size.content = 385;
     resized(log);
@@ -2565,6 +2749,40 @@ describe('scrolling', () => {
       });
     });
     expect(geo.top).toBe(1000);
+  });
+
+  // The rows wrap anew as the log gets another width, and the reader starts
+  // to scroll in that very moment: the frame the observer waits tells.
+  it('keeps a scroll that starts as a resize wraps the rows', async () => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    await openChat();
+    await screen.findByText('one');
+    const log = screen.getByRole('log');
+    const rows = log.querySelector('ol.messages');
+    if (rows === null) throw new Error('no message list');
+    const geo = { height: 1000, top: 700, client: 300, width: 320 };
+    geometry(log, geo);
+    Object.defineProperty(log, 'offsetWidth', { configurable: true, get: () => geo.width });
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, get: () => geo.height });
+    resized(log);
+    geo.top = 700;
+    fireEvent.scroll(log);
+
+    geo.width = 300;
+    geo.height = 1100;
+    geo.top = 690;
+    fireEvent.scroll(log);
+    geo.top = 685;
+    resized(log);
+    geo.top = 600;
+    fireEvent.scroll(log);
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => { resolve(); });
+      });
+    });
+    expect(geo.top).toBe(600);
   });
 
   it.each([true, false])('keeps a scroll up during a resize (scroll event first: %s)', async (eventFirst) => {
@@ -2728,14 +2946,13 @@ describe('the reconnect refresh', () => {
     await waitFor(() => { expect(FakeSocket.all).toHaveLength(2); }, { timeout: 3000 });
     (FakeSocket.all[1] as FakeSocket).open();
     // The refresh failed: the window is not shown as current, and sending stays paused.
-    await waitFor(() => { expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(true); });
+    await screen.findByText(pausedText);
     expect(screen.getByText(stale)).toBeTruthy();
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(true);
     fail = false;
     await screen.findByText(removedText, undefined, { timeout: 5000 });
     expect(screen.queryByText('secret before disconnect')).toBeNull();
     expect(screen.queryByText(stale)).toBeNull();
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(false);
+    expect(screen.queryByText(pausedText)).toBeNull();
   }, heldHistoryTimeout);
 
   it('keeps a frame the socket delivered while the refresh was in flight', async () => {
@@ -2798,9 +3015,9 @@ describe('the reconnect refresh', () => {
     // The first reconnect answers late, with what it read before the removal.
     await act(async () => { asked[0]?.release(); await Promise.resolve(); await new Promise((r) => setTimeout(r, 50)); });
     expect(screen.getByText(stale)).toBeTruthy();
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(true);
+    expect(screen.getByText(pausedText)).toBeTruthy();
     await act(async () => { asked[1]?.release(); await new Promise((r) => setTimeout(r, 50)); });
-    await waitFor(() => { expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(false); });
+    await waitFor(() => { expect(screen.queryByText(pausedText)).toBeNull(); });
     expect(screen.queryByText(stale)).toBeNull();
   }, heldHistoryTimeout);
 
