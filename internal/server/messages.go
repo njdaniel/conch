@@ -527,6 +527,12 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
+// The messages of two refusals a typing signal gives too (handleTyping).
+const (
+	guestWhisperRefusal   = "a guest cannot whisper"
+	whisperNeedsRecipient = "a whisper needs at least one recipient other than the author"
+)
+
 // handlePostMessageV2 serves POST /v2/channels/{channel}/messages. Without an
 // audience it is the v1 post with the v2 envelope in the response; with one it
 // is a scoped post (postScopedMessage).
@@ -564,7 +570,7 @@ func (s *Server) handlePostMessageV2(w http.ResponseWriter, r *http.Request) {
 		// §4.3): a whisper is refused before the channel or the audience is
 		// looked at. A net it was put on by an operator is not one it creates.
 		if caller.IsGuest() && req.Audience.Kind == schema.AudienceKindPrincipals {
-			s.denyForbidden(w, r, caller, schema.ErrorCodeGuestNotAllowed, "a guest cannot whisper")
+			s.denyForbidden(w, r, caller, schema.ErrorCodeGuestNotAllowed, guestWhisperRefusal)
 			return
 		}
 		if err := req.Audience.Validate(); err != nil {
@@ -576,7 +582,7 @@ func (s *Server) handlePostMessageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Audience != nil && req.Audience.Kind == schema.AudienceKindPrincipals && len(req.Audience.Normalize(req.AuthorID).PrincipalIDs) < 2 {
-		writeError(w, http.StatusBadRequest, "invalid_audience", "a whisper needs at least one recipient other than the author")
+		writeError(w, http.StatusBadRequest, "invalid_audience", whisperNeedsRecipient)
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -611,27 +617,9 @@ func (s *Server) handlePostMessageV2(w http.ResponseWriter, r *http.Request) {
 func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req schema.PostMessageRequestV2) {
 	ctx := r.Context()
 	caller, _ := callerFrom(ctx)
-	channel, ok := s.channelForScopedPost(w, r)
-	if !ok {
-		return
-	}
 	audience := req.Audience.Normalize(req.AuthorID)
-	allowed, err := s.authorizeScopedPost(ctx, caller, r.Pattern, channel.ID, audience)
-	var limited *rateLimitedError
-	if errors.As(err, &limited) {
-		writeRateLimited(w, limited)
-		return
-	}
-	if err != nil {
-		slog.ErrorContext(ctx, "messages: authorize scoped post failed", "error", err)
-		writeInternalError(w)
-		return
-	}
-	if !allowed {
-		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
-		return
-	}
-	if !channelIDMatches(w, r, channel.ID) {
+	channel, ok := s.channelForAudience(w, r, audience)
+	if !ok {
 		return
 	}
 	if strings.TrimSpace(req.Body) == "" {
@@ -784,52 +772,8 @@ func writeThreadNotFound(w http.ResponseWriter) {
 func (s *Server) postReply(w http.ResponseWriter, r *http.Request, req schema.PostMessageRequestV2) {
 	ctx := r.Context()
 	caller, _ := callerFrom(ctx)
-	channel, ok := s.channelForScopedPost(w, r)
+	channel, ok := s.channelForReply(w, r, req.AuthorID, req.ThreadRootID)
 	if !ok {
-		return
-	}
-	root, err := s.store.ReplyRootMessage(ctx, channel.ID, readerFor(r, apiV2), req.ThreadRootID)
-	if errors.Is(err, store.ErrThreadNotFound) {
-		// A root of the channel the caller meant is not in this one.
-		if channelIDMatches(w, r, channel.ID) {
-			writeThreadNotFound(w)
-		}
-		return
-	}
-	if err != nil {
-		slog.ErrorContext(ctx, "messages: find thread root failed", "error", err)
-		writeInternalError(w)
-		return
-	}
-	if root.Removed {
-		// A removed root stays readable as a tombstone but takes no new
-		// reply (moderation.md §10.1, Q3): the answer is the unknown root's.
-		writeThreadNotFound(w)
-		return
-	}
-
-	if root.Audience == nil {
-		if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesPost, channel.ID, schema.ChannelPermissionPost) {
-			return
-		}
-	} else {
-		allowed, err := s.authorizeScopedPost(ctx, caller, r.Pattern, channel.ID, root.Audience.Normalize(req.AuthorID))
-		var limited *rateLimitedError
-		if errors.As(err, &limited) {
-			writeRateLimited(w, limited)
-			return
-		}
-		if err != nil {
-			slog.ErrorContext(ctx, "messages: authorize reply failed", "error", err)
-			writeInternalError(w)
-			return
-		}
-		if !allowed {
-			writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
-			return
-		}
-	}
-	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 
@@ -908,6 +852,84 @@ func scopedPostStatus(code string) int {
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+// channelForAudience is the gate of a post, or of a typing signal, to
+// audience (normalized): the channel, as channelForScopedPost answers it; an
+// agent's manifest (authorizeScopedPost); then the caller's channel_id. It
+// writes the response and returns ok=false when the request may not go on.
+func (s *Server) channelForAudience(w http.ResponseWriter, r *http.Request, audience schema.Audience) (store.Channel, bool) {
+	ctx := r.Context()
+	caller, _ := callerFrom(ctx)
+	channel, ok := s.channelForScopedPost(w, r)
+	if !ok {
+		return store.Channel{}, false
+	}
+	if !s.scopedPostAllowed(w, r, caller, channel.ID, audience) || !channelIDMatches(w, r, channel.ID) {
+		return store.Channel{}, false
+	}
+	return channel, true
+}
+
+// channelForReply is channelForAudience for authorID's reply to rootID, whose
+// audience is the root's: that the caller can use the root is decided before
+// the agent's manifest (see postReply).
+func (s *Server) channelForReply(w http.ResponseWriter, r *http.Request, authorID, rootID int64) (store.Channel, bool) {
+	ctx := r.Context()
+	caller, _ := callerFrom(ctx)
+	channel, ok := s.channelForScopedPost(w, r)
+	if !ok {
+		return store.Channel{}, false
+	}
+	root, err := s.store.ReplyRootMessage(ctx, channel.ID, readerFor(r, apiV2), rootID)
+	if errors.Is(err, store.ErrThreadNotFound) {
+		// A root of the channel the caller meant is not in this one.
+		if channelIDMatches(w, r, channel.ID) {
+			writeThreadNotFound(w)
+		}
+		return store.Channel{}, false
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "messages: find thread root failed", "error", err)
+		writeInternalError(w)
+		return store.Channel{}, false
+	}
+	if root.Removed {
+		// A removed root stays readable as a tombstone but takes no new
+		// reply (moderation.md §10.1, Q3): the answer is the unknown root's.
+		writeThreadNotFound(w)
+		return store.Channel{}, false
+	}
+	if root.Audience == nil {
+		if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesPost, channel.ID, schema.ChannelPermissionPost) {
+			return store.Channel{}, false
+		}
+	} else if !s.scopedPostAllowed(w, r, caller, channel.ID, root.Audience.Normalize(authorID)) {
+		return store.Channel{}, false
+	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return store.Channel{}, false
+	}
+	return channel, true
+}
+
+// scopedPostAllowed is authorizeScopedPost with its refusals written.
+func (s *Server) scopedPostAllowed(w http.ResponseWriter, r *http.Request, caller store.Principal, channelID int64, audience schema.Audience) bool {
+	allowed, err := s.authorizeScopedPost(r.Context(), caller, r.Pattern, channelID, audience)
+	var limited *rateLimitedError
+	switch {
+	case errors.As(err, &limited):
+		writeRateLimited(w, limited)
+		return false
+	case err != nil:
+		slog.ErrorContext(r.Context(), "messages: authorize scoped post failed", "error", err)
+		writeInternalError(w)
+		return false
+	case !allowed:
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return false
+	}
+	return true
 }
 
 // channelForScopedPost is channelForCaller for a scoped post: the same

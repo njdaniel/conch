@@ -65,6 +65,10 @@ func coreHistoryRows() []row {
 			probe: func(w *world, s subject) probe {
 				return post("/v2/channels/"+pch(w)+"/messages", schema.PostMessageRequestV2{Body: "a reply", ThreadRootID: s.id})
 			}},
+		{route: "POST /v2/channels/{channel}/typing", what: "types a reply in the thread from before her visit", pick: pPreRoot, want: threadNotFound,
+			probe: func(w *world, s subject) probe {
+				return post("/v2/channels/"+pch(w)+"/typing", schema.TypingRequestV1{ThreadRootID: s.id})
+			}},
 		{route: "POST /v2/channels/{channel}/messages", what: "attaches the file from before her visit", pick: pPreFile, want: answer{http.StatusBadRequest, "invalid_file_attachment"},
 			probe: func(w *world, s subject) probe {
 				return post("/v2/channels/"+pch(w)+"/messages", attachment("see attached", s.id))
@@ -205,6 +209,10 @@ func guestRows() []row {
 		}),
 		refused("POST /v2/channels/{channel}/messages", "whispers to a member", notAllowed, func(w *world) probe {
 			return post("/v2/channels/"+pch(w)+"/messages", schema.PostMessageRequestV2{Body: "psst",
+				Audience: &schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: []int64{w.p.pia.id}}})
+		}),
+		refused("POST /v2/channels/{channel}/typing", "types a whisper to a member", notAllowed, func(w *world) probe {
+			return post("/v2/channels/"+pch(w)+"/typing", schema.TypingRequestV1{
 				Audience: &schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: []int64{w.p.pia.id}}})
 		}),
 		// Approvals (issue #720, design §7.2): a guest can neither raise, see

@@ -1185,7 +1185,6 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 		return Message{}, nil, ErrThreadNotFound
 	}
 	now := time.Now().Truncate(time.Millisecond)
-	scoped, predArgs := visibilityArgs(reader)
 	var msg Message
 	var recipients []int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
@@ -1198,16 +1197,9 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 				return ErrNotChannelMember
 			}
 		}
-		var kind sql.NullString
-		var rootNet sql.NullInt64
-		// A removed root takes no new reply (moderation.md section 10.1, Q3):
-		// it is unusable, as an unknown one is.
-		switch err := tx.QueryRowContext(ctx, rootSQL("m.audience_kind, m.net_id", scoped)+` AND `+notRemovedCond,
-			append([]any{post.RootID, post.ChannelID}, predArgs...)...).Scan(&kind, &rootNet); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrThreadNotFound
-		case err != nil:
-			return fmt.Errorf("store: check thread root %d: %w", post.RootID, err)
+		kind, rootNet, err := replyRootTx(ctx, tx, post.ChannelID, reader, post.RootID)
+		if err != nil {
+			return err
 		}
 		// Files the reply brings with it are recorded here, once the root is
 		// known to be usable, and attached by the insert below (issue #1798).
@@ -1231,62 +1223,15 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 			}
 			return post.Uploads.place()
 		}
-		// The candidates are the people who can see the root now: its
-		// recipients, less any who have since left the channel. Not the net's
-		// roster as it stands, which would reach someone who joined the net
-		// after the root and cannot see it. For a net root the roster then
-		// narrows them further, below.
-		rootRecipients, err := messageRecipientsTx(ctx, tx, post.RootID)
-		if err != nil {
+		var audience schema.Audience
+		if audience, recipients, err = replyAudienceTx(ctx, tx, post.ChannelID, post.AuthorID, post.RootID, kind, rootNet); err != nil {
 			return err
 		}
-		for _, id := range rootRecipients {
-			member, err := isChannelMemberTx(ctx, tx, post.ChannelID, id)
-			if err != nil {
-				return err
-			}
-			if member {
-				recipients = append(recipients, id)
-			}
-		}
-		scopedPost := ScopedPost{ChannelID: post.ChannelID, AuthorID: post.AuthorID, Body: post.Body, Payload: payload, Origin: origin}
-		var audience schema.Audience
 		var net any
-		switch schema.AudienceKind(kind.String) {
-		case schema.AudienceKindNet:
-			if !rootNet.Valid {
-				return fmt.Errorf("store: message %d has a net audience with no net", post.RootID)
-			}
-			// Posting to a net is for those on it who may transmit, and what
-			// is said on a net goes to those on it now: of the root's
-			// recipients, only the ones the roster still holds.
-			roster, err := resolveNetRecipientsTx(ctx, tx, post.ChannelID, rootNet.Int64, post.AuthorID)
-			if err != nil {
-				return err
-			}
-			onNet := make(map[int64]bool, len(roster))
-			for _, id := range roster {
-				onNet[id] = true
-			}
-			kept := recipients[:0]
-			for _, id := range recipients {
-				if onNet[id] {
-					kept = append(kept, id)
-				}
-			}
-			recipients = kept
-			audience = schema.Audience{Kind: schema.AudienceKindNet, NetID: rootNet.Int64}
-			net = rootNet.Int64
-		case schema.AudienceKindPrincipals:
-			if len(recipients) < 2 {
-				return fmt.Errorf("%w: a whisper needs a recipient other than the author", ErrInvalidAudience)
-			}
-			audience = schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: append([]int64(nil), recipients...)}
-		default:
-			// Never read an audience we do not understand as something wider.
-			return fmt.Errorf("store: message %d has an unreadable audience %q", post.RootID, kind.String)
+		if audience.Kind == schema.AudienceKindNet {
+			net = audience.NetID
 		}
-		scopedPost.Audience = audience
+		scopedPost := ScopedPost{ChannelID: post.ChannelID, AuthorID: post.AuthorID, Body: post.Body, Payload: payload, Audience: audience, Origin: origin}
 		if msg, err = insertScopedTx(ctx, tx, scopedPost, post.RootID, net, audience, recipients, now); err != nil {
 			return err
 		}
@@ -1296,6 +1241,82 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 		return Message{}, nil, err
 	}
 	return msg, recipients, nil
+}
+
+// replyRootTx reads what reader's reply to rootID takes its audience from:
+// the root's kind (NULL for a channel-wide root) and its net. A root reader
+// cannot use is ErrThreadNotFound, whatever the reason.
+func replyRootTx(ctx context.Context, tx execer, channelID int64, reader Reader, rootID int64) (kind sql.NullString, rootNet sql.NullInt64, err error) {
+	scoped, predArgs := visibilityArgs(reader)
+	// A removed root takes no new reply (moderation.md section 10.1, Q3):
+	// it is unusable, as an unknown one is.
+	switch err := tx.QueryRowContext(ctx, rootSQL("m.audience_kind, m.net_id", scoped)+` AND `+notRemovedCond,
+		append([]any{rootID, channelID}, predArgs...)...).Scan(&kind, &rootNet); {
+	case errors.Is(err, sql.ErrNoRows):
+		return kind, rootNet, ErrThreadNotFound
+	case err != nil:
+		return kind, rootNet, fmt.Errorf("store: check thread root %d: %w", rootID, err)
+	}
+	return kind, rootNet, nil
+}
+
+// replyAudienceTx resolves the audience of authorID's reply to a scoped root
+// (kind and rootNet are replyRootTx's), by the rules InsertReplyMessage gives:
+// the one definition for a reply and for its typing signal (typing.go).
+func replyAudienceTx(
+	ctx context.Context, tx execer, channelID, authorID, rootID int64, kind sql.NullString, rootNet sql.NullInt64,
+) (schema.Audience, []int64, error) {
+	// The candidates are the people who can see the root now: its
+	// recipients, less any who have since left the channel. Not the net's
+	// roster as it stands, which would reach someone who joined the net
+	// after the root and cannot see it. For a net root the roster then
+	// narrows them further, below.
+	rootRecipients, err := messageRecipientsTx(ctx, tx, rootID)
+	if err != nil {
+		return schema.Audience{}, nil, err
+	}
+	var recipients []int64
+	for _, id := range rootRecipients {
+		member, err := isChannelMemberTx(ctx, tx, channelID, id)
+		if err != nil {
+			return schema.Audience{}, nil, err
+		}
+		if member {
+			recipients = append(recipients, id)
+		}
+	}
+	switch schema.AudienceKind(kind.String) {
+	case schema.AudienceKindNet:
+		if !rootNet.Valid {
+			return schema.Audience{}, nil, fmt.Errorf("store: message %d has a net audience with no net", rootID)
+		}
+		// Posting to a net is for those on it who may transmit, and what
+		// is said on a net goes to those on it now: of the root's
+		// recipients, only the ones the roster still holds.
+		roster, err := resolveNetRecipientsTx(ctx, tx, channelID, rootNet.Int64, authorID)
+		if err != nil {
+			return schema.Audience{}, nil, err
+		}
+		onNet := make(map[int64]bool, len(roster))
+		for _, id := range roster {
+			onNet[id] = true
+		}
+		kept := recipients[:0]
+		for _, id := range recipients {
+			if onNet[id] {
+				kept = append(kept, id)
+			}
+		}
+		return schema.Audience{Kind: schema.AudienceKindNet, NetID: rootNet.Int64}, kept, nil
+	case schema.AudienceKindPrincipals:
+		if len(recipients) < 2 {
+			return schema.Audience{}, nil, fmt.Errorf("%w: a whisper needs a recipient other than the author", ErrInvalidAudience)
+		}
+		return schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: append([]int64(nil), recipients...)}, recipients, nil
+	default:
+		// Never read an audience we do not understand as something wider.
+		return schema.Audience{}, nil, fmt.Errorf("store: message %d has an unreadable audience %q", rootID, kind.String)
+	}
 }
 
 // messageRecipientsTx returns the recipient ids stored for messageID, ascending.
@@ -1379,22 +1400,13 @@ func (s *Store) InsertScopedMessage(ctx context.Context, p ScopedPost) (Message,
 		if !author {
 			return ErrNotChannelMember
 		}
-		var netID any
 		var audience schema.Audience
-		switch p.Audience.Kind {
-		case schema.AudienceKindNet:
-			if recipients, err = resolveNetRecipientsTx(ctx, tx, p.ChannelID, p.Audience.NetID, p.AuthorID); err != nil {
-				return err
-			}
-			netID = p.Audience.NetID
-			audience = schema.Audience{Kind: schema.AudienceKindNet, NetID: p.Audience.NetID}
-		case schema.AudienceKindPrincipals:
-			if recipients, err = resolveWhisperRecipientsTx(ctx, tx, p.ChannelID, p.AuthorID, p.Audience.PrincipalIDs); err != nil {
-				return err
-			}
-			audience = schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: append([]int64(nil), recipients...)}
-		default:
-			return fmt.Errorf("%w: kind %q", ErrInvalidAudience, p.Audience.Kind)
+		if audience, recipients, err = resolveAudienceTx(ctx, tx, p.ChannelID, p.AuthorID, p.Audience); err != nil {
+			return err
+		}
+		var netID any
+		if audience.Kind == schema.AudienceKindNet {
+			netID = audience.NetID
 		}
 
 		// Files the message brings with it are recorded here, once the
@@ -1500,6 +1512,28 @@ func isChannelMemberTx(ctx context.Context, tx execer, channelID, principalID in
 		return false, fmt.Errorf("store: check member %d of channel %d: %w", principalID, channelID, err)
 	}
 	return true, nil
+}
+
+// resolveAudienceTx checks that authorID may address audience in channelID
+// now and returns it as it is stored, with the ids it reaches: the one
+// definition for a scoped post and for its typing signal (typing.go).
+func resolveAudienceTx(ctx context.Context, tx execer, channelID, authorID int64, audience schema.Audience) (schema.Audience, []int64, error) {
+	switch audience.Kind {
+	case schema.AudienceKindNet:
+		recipients, err := resolveNetRecipientsTx(ctx, tx, channelID, audience.NetID, authorID)
+		if err != nil {
+			return schema.Audience{}, nil, err
+		}
+		return schema.Audience{Kind: schema.AudienceKindNet, NetID: audience.NetID}, recipients, nil
+	case schema.AudienceKindPrincipals:
+		recipients, err := resolveWhisperRecipientsTx(ctx, tx, channelID, authorID, audience.PrincipalIDs)
+		if err != nil {
+			return schema.Audience{}, nil, err
+		}
+		return schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: append([]int64(nil), recipients...)}, recipients, nil
+	default:
+		return schema.Audience{}, nil, fmt.Errorf("%w: kind %q", ErrInvalidAudience, audience.Kind)
+	}
 }
 
 // resolveNetRecipientsTx returns every member and monitor of the net, plus the

@@ -9,7 +9,7 @@ import { channelRef } from './channelTarget';
 import { archivedLine } from './archived';
 import { announcementLine } from './announcement';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
-import { Composer } from './Composer';
+import { audienceOf, Composer } from './Composer';
 import { ReplyBox, replyPausedText, replyWaitsText } from './ReplyBox';
 import { guestName } from './guestName';
 import { Avatar, PrivateMark } from './Icons';
@@ -41,6 +41,8 @@ import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
 import { fromServer } from './schema/validate';
 import { useMessageTranslation } from './translation/MessageTranslation';
 import { TranslationNotes } from './translation/ConversationNotes';
+import { audienceScope, type DraftAttachment } from './state/attachments';
+import { TypingLine, useTyping } from './TypingLine';
 
 // KeepView is the conversation's own scroll keeper, which a row calls when a
 // translation swaps its text (chat translation design §6.2): a reader in older
@@ -592,10 +594,21 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
     // A message link has its own scroll and focus target.
     if (highlightedId === null && heading.current !== null) focusThreadStart(heading.current);
   }, []);
+  // What is written in the reply box shows in this thread alone, to whoever
+  // could read the reply (issue #1829): like the reply, the signal names the
+  // thread and no audience, and the server takes the first message's.
+  const typing = useTyping()?.sender;
+  useEffect(() => () => { typing?.stop(rootId); }, [typing, rootId]);
+  const write = (text: string) => {
+    // A reply that could not be sent now is not said to be coming.
+    if (repliesPaused) typing?.stop(rootId);
+    else typing?.edited({ threadRootId: rootId }, text);
+    onDraft(text);
+  };
   const sendReply = (audience: Audience | undefined) => {
     if (live !== 'open' || draft.trim() === '') return;
     onReplySend(draft, rootId, audience);
-    onDraft('');
+    write('');
   };
   const previousLive = useRef(live);
   useEffect(() => {
@@ -703,6 +716,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
           void load(nextAfter, true);
         }}>Load more replies</button>
       )}
+      {archived ? null : <TypingLine channelId={channelId} thread={rootId} people={people} viewer={viewer} />}
       {replyTo === undefined || replyTo.removed === true ? null : archived ? (
         <p role="status" className="hint archived-note">{archivedLine}</p>
       ) : announcementOnly ? (
@@ -714,7 +728,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
         }}>
           <p className="hint">Replying to {replyTo.audience === undefined ? `#${channel}` : audienceLabel(replyTo.audience, viewer, nets)}; the audience cannot be changed.</p>
           <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(replyTo, people)}</label>
-          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} pausedText={live === 'open' ? replyWaitsText : replyPausedText} onDraft={onDraft} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
+          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} pausedText={live === 'open' ? replyWaitsText : replyPausedText} onDraft={write} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
         </form>
       )}
     </section>
@@ -912,7 +926,7 @@ export function Conversation({
   readonly monitored: ReadonlySet<number>;
   readonly onDraft: (text: string) => void;
   readonly onTarget: (action: TargetAction) => void;
-  readonly onSend: (body: string, audience: Audience | undefined) => void;
+  readonly onSend: (body: string, audience: Audience | undefined, attachments?: readonly DraftAttachment[]) => void;
   readonly onReplySend: (body: string, root: number, audience: Audience | undefined) => void;
   readonly onRetrySend: (localId: number) => void;
   readonly onDismissSend: (localId: number) => void;
@@ -934,6 +948,28 @@ export function Conversation({
   // stay the member list alone.
   const authorIds = useMemo(() => [...new Set([...chat.byId.values()].filter((m) => m.guest_author === undefined).map((m) => m.author_id))], [chat.byId]);
   const people = useAuthorNames(channel, authorIds, members, onUnauthorized, channelId);
+  // Typing (issue #1829): what the person types is said to the audience the
+  // message would go to. Leaving the channel or choosing another audience says
+  // they stopped; nothing is said again until they type.
+  const typing = useTyping();
+  const typingTo = typing?.sender;
+  const targetAudience = audienceOf(target);
+  const targetScope = audienceScope(targetAudience);
+  useEffect(() => () => { typingTo?.stop(); }, [typingTo, targetScope]);
+  // In a break the boxes stay open and sending waits (issue #3811): nothing is
+  // said then, of the channel's draft or of a thread's.
+  useEffect(() => { typingTo?.connected(live === 'open'); }, [typingTo, live]);
+  // A message come in ends its author's line, without waiting for the word
+  // that they stopped. What was already here when the channel opened does not.
+  const lastSaid = useRef<number | null>(null);
+  const board = typing?.board;
+  useEffect(() => {
+    if (chat.history !== 'ready') return;
+    const before = lastSaid.current;
+    lastSaid.current = Math.max(before ?? 0, lastId(chat));
+    if (before === null) return;
+    for (const m of chat.byId.values()) if (m.id > before) board?.said(m.channel_id, m.thread_root_id ?? null, m.author_id);
+  }, [chat, board]);
   // A file name recorded later (an attachment's metadata loads) redraws the
   // reply excerpts that quote it.
   useKnownFileNames();
@@ -2077,6 +2113,7 @@ export function Conversation({
         </button>
       ) : null}
       </div>
+      {archived ? null : <TypingLine channelId={channelId} people={people} viewer={viewer} />}
       {chat.dropped > 0 ? (
         <p className="hint">
           {String(chat.dropped)} unreadable {chat.dropped === 1 ? 'message was' : 'messages were'} ignored
@@ -2098,9 +2135,15 @@ export function Conversation({
         draft={draft}
         enabled={live === 'open' || live === 'reconnecting'}
         paused={live === 'reconnecting'}
-        onDraft={onDraft}
+        onDraft={(text) => {
+          typingTo?.edited(targetAudience === undefined ? {} : { audience: targetAudience }, text);
+          onDraft(text);
+        }}
         onTarget={onTarget}
-        onSend={onSend}
+        onSend={(...message) => {
+          typingTo?.stop();
+          onSend(...message);
+        }}
         onEditLast={(composer) => editLast(shown, composer)}
         atBottom={() => {
           const el = log.current;
