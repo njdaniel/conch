@@ -18,6 +18,7 @@ import { desktopInviteLink } from './route';
 import type { InvitePreviewV2 } from './schema/invite';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import { isNameMessage, nameRefusalLine } from './nameRefusal';
+import { noAnswer } from './noAnswer';
 import { ServerVersion } from './ServerVersion';
 import { noticeText } from './state/auth';
 import { fallbackChannel } from './state/channels';
@@ -58,7 +59,8 @@ export const httpsRequiredLine =
 export type Refusal = { readonly failure: api.ApiFailure; readonly code?: string; readonly message?: string; readonly retryAfter?: number };
 
 // refusalLine is the plain words for an invite the server would not preview
-// or redeem, and for the refusals every joining route shares.
+// or redeem, and for the refusals every joining route shares. No answer to
+// the making of an account is joinProblem's.
 export function refusalLine(result: Refusal): string {
   if (result.failure === 'network') return 'Cannot reach the server. Check your connection and try again.';
   switch (result.code) {
@@ -103,6 +105,24 @@ export function accountRefusal(result: Refusal): AccountProblem | null {
     default:
       return null;
   }
+}
+
+// joinProblem is what the page says when an account was not made for certain,
+// by an invite or from the front door. lost holds the names that were sent
+// and got no answer, and is added to here: any of them may be an account by
+// now, so "taken" may speak of the person's own (issue #3932).
+export function joinProblem(result: Refusal, name: string, lost: Set<string>): AccountProblem {
+  const same = name.normalize('NFC').toLowerCase();
+  if (result.failure === 'network') {
+    lost.add(same);
+    return {
+      line: noAnswer('your account was made', 'Try signing in with the name and password you just chose. If that fails, create the account again.'),
+      signIn: true,
+    };
+  }
+  const refused = accountRefusal(result) ?? { line: refusalLine(result) };
+  if (result.code !== 'principal_exists' || !lost.has(same)) return refused;
+  return { ...refused, line: `${refused.line} It may be the account you just made: then sign in with it.`, signIn: true };
 }
 
 // heldLine is said when this browser holds a sign-in that could not be
@@ -177,11 +197,14 @@ export function Invite({
   const [untold, setUntold] = useState(false);
   // Redeeming found another sign-in held here after all.
   const [held, setHeld] = useState(false);
+  // The names that were sent with this invite and got no answer.
+  const lost = useRef(new Set<string>());
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     setMakingAccount(false);
     setProblem(null);
+    lost.current.clear();
   }, [inviteCode]);
 
   useEffect(() => {
@@ -256,8 +279,10 @@ export function Invite({
       case 'invalid':
         break;
     }
-    if (result.code === 'invite_invalid') setPreview({ state: 'refused', line: noLongerWorks, gone: true });
-    else refused(result);
+    if (result.code === 'invite_invalid') {
+      const may = lost.current.size === 0 ? '' : 'Your last try, which got no answer, may have made your account: sign in with the name and password you chose. ';
+      setPreview({ state: 'refused', line: `${may}${noLongerWorks}`, gone: true });
+    } else refused(result);
   }
 
   function createAccount(name: string, password: string) {
@@ -270,7 +295,7 @@ export function Invite({
         setProblem(
           refusal.code === 'joining_closed'
             ? { line: 'This invite cannot be used to make an account.' }
-            : (accountRefusal(refusal) ?? { line: refusalLine(refusal) }),
+            : joinProblem(refusal, name, lost.current),
         );
       });
     });
@@ -408,6 +433,7 @@ export function Invite({
                   busy={busy}
                   problem={problem}
                   onSubmit={createAccount}
+                  onSignIn={() => { onSignIn(ready.channels, ready.inviter); }}
                   onCancel={() => {
                     if (busy) return;
                     setProblem(null);
