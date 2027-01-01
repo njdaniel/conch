@@ -295,12 +295,34 @@ describe('the inline editor', () => {
     expect(document.activeElement).toBe(more(1));
   });
 
-  it('keeps the person’s text while a live edit from another tab changes the message under it', () => {
+  it('keeps the person’s text and asks before overwriting a live edit from another tab', async () => {
+    const edit = vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: true, message: msg(1, { body: 'mine' }) });
     const view = render(conversation([msg(1, { body: 'first' })]));
     const editor = openEditor(1);
     fireEvent.change(editor, { target: { value: 'mine' } });
     view.rerender(conversation([msg(1, { body: 'from my other tab', edited_at: new Date().toISOString() })]));
     expect(box(1)).toHaveProperty('value', 'mine');
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(edit).not.toHaveBeenCalled();
+    expect(within1(1).getByRole('status').textContent).toMatch(/This message changed while you were editing/);
+    expect(within1(1).getByText('from my other tab')).toBeDefined();
+    expect(document.activeElement).toBe(editor);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(edit).toHaveBeenCalledExactlyOnceWith({ name: 'general', id: 7 }, 1, 'mine');
+    await waitFor(() => { expect(noBox(1)).toBeNull(); });
+  });
+
+  it('checks a restored edit against the message text it started with', () => {
+    const edit = vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: true, message: msg(1, { body: 'mine' }) });
+    const options = { channelId: 7 };
+    const view = render(conversation([msg(1, { body: 'first' })], options));
+    fireEvent.change(openEditor(1), { target: { value: 'mine' } });
+    view.unmount();
+    render(conversation([msg(1, { body: 'from my other tab' })], options));
+    expect(box(1)).toHaveProperty('value', 'mine');
+    fireEvent.keyDown(box(1), { key: 'Enter' });
+    expect(edit).not.toHaveBeenCalled();
+    expect(within1(1).getByText('from my other tab')).toBeDefined();
   });
 
   it('asks before dropping unsaved text for another message', () => {

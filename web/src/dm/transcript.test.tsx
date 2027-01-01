@@ -26,6 +26,22 @@ function mount(f: Fake, id = 12, draft = '', where = scope) {
 
 const ready = () => screen.findByRole('log', { name: 'Messages' });
 const bodies = () => within(screen.getByRole('list', { name: /oldest first/ })).getAllByRole('listitem').map((li) => li.querySelector('.dm-body')?.textContent);
+const editBox = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Edit message' });
+const saveEdit = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+const editWarning = /This message changed while you were editing/;
+
+function beginEdit(text: string) {
+  fireEvent.click(screen.getByRole('button', { name: /^More actions for your message/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  const box = editBox();
+  fireEvent.change(box, { target: { value: text } });
+  return box;
+}
+
+function receiveEdit(f: Fake, body: string, revision = 8) {
+  const message = { ...ownMessage(), revision, body, edited_at: '2026-11-19T09:20:00.000Z' };
+  act(() => { f.frames({ type: 'edited', frame: { schema: 'conch.dm_message_edited.v1', message } }); });
+}
 
 beforeEach(() => {
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
@@ -564,6 +580,21 @@ describe('the transcript', () => {
       await waitFor(() => { expect(editor()).toBeNull(); });
     });
 
+    it('checks the original text when saving an edit brought back by the DM switch', async () => {
+      const { f, turn } = open();
+      await ready();
+      beginEdit('half an edit');
+      await turn(false);
+      expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull();
+      receiveEdit(f, 'from my other device');
+      await turn(true);
+      expect(editBox().value).toBe('half an edit');
+      saveEdit();
+      expect(f.api.edit).not.toHaveBeenCalled();
+      expect(screen.getByText(editWarning).getAttribute('role')).toBe('status');
+      expect(screen.getByText('from my other device')).toBeDefined();
+    });
+
     it('gives the editor the focus when Edit is chosen from the row’s own menu while writing', async () => {
       open();
       await ready();
@@ -724,6 +755,91 @@ describe('the transcript', () => {
     await waitFor(() => { expect(f.api.remove).toHaveBeenCalledWith(12, 4305); });
     await waitFor(() => { expect(screen.getByText(removedBody)).toBeDefined(); });
     expect(screen.queryByRole('button', { name: /^More actions for your message/ })).toBeNull();
+  });
+
+  it.each(['unchanged', 'same text in a newer revision'])('saves on the first try when the message text is %s', async (source) => {
+    const f = fake();
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    if (source !== 'unchanged') receiveEdit(f, ownMessage().body);
+    saveEdit();
+    expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
+    expect(screen.queryByText(editWarning)).toBeNull();
+    await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull(); });
+  });
+
+  it('does not warn or send when the draft matches the live edit', async () => {
+    const f = fake();
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    receiveEdit(f, 'my draft');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(screen.queryByText(editWarning)).toBeNull();
+  });
+
+  it('keeps the draft and focus on the first Save after a live edit, then sends on the second Save', async () => {
+    const f = fake();
+    mount(f);
+    await ready();
+    const box = beginEdit('my draft');
+    receiveEdit(f, 'from my other device');
+    expect(document.activeElement).toBe(box);
+    screen.getByRole('button', { name: 'Save' }).focus();
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(editBox()).toBe(box);
+    expect(box.value).toBe('my draft');
+    expect(document.activeElement).toBe(box);
+    expect(screen.getByText(editWarning).getAttribute('role')).toBe('status');
+    expect(screen.getByText('from my other device')).toBeDefined();
+    saveEdit();
+    expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
+    await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull(); });
+  });
+
+  it('checks again if another version arrives before the second Save', async () => {
+    const f = fake();
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    receiveEdit(f, 'from my other device');
+    saveEdit();
+    receiveEdit(f, 'an even newer version', 9);
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(screen.getByText(editWarning).getAttribute('role')).toBe('status');
+    expect(screen.getByText('an even newer version')).toBeDefined();
+  });
+
+  it('keeps the newer version when the writer cancels after the first Save', async () => {
+    const f = fake();
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    receiveEdit(f, 'from my other device');
+    saveEdit();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull();
+    expect(screen.queryByText(editWarning)).toBeNull();
+    expect(screen.getByText('from my other device')).toBeDefined();
+  });
+
+  it('hides the editor and focuses the tombstone row when the message is removed during the edit', async () => {
+    const f = fake();
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    const message = { ...ownMessage(), revision: 8, removed: true, body: removedBody, file_ids: undefined };
+    act(() => { f.frames({ type: 'removed', frame: { schema: 'conch.dm_message_removed.v1', message } }); });
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByText(removedBody).closest('li'));
+    expect(f.api.edit).not.toHaveBeenCalled();
   });
 
   it('shows the tombstone the server holds when the conversation is read again after a reconnect', async () => {

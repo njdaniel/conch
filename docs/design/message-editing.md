@@ -350,7 +350,7 @@ Edit replaces the message text with a textarea holding the current body, focused
   - `rate_limited`: "Too many edits. Try again in N seconds." Save re-enabled after N.
   - network failure: "Couldn't save. Your text is kept." Save retries; a retry of a `PUT` is safe (§3.5).
 - One editor at a time per conversation. Opening another, switching channel, or losing the socket's membership closes it; unsaved text is dropped only after "Discard your edit?" when it differs from the current body.
-- A live edit of the same message from the author's other tab while editing updates the message underneath; the editor keeps the person's text, and Save sends it.
+- If the page has newer text when you save, the editor keeps your draft and shows the newer text. Save again to replace the version shown, or cancel to keep it. The server has no version check for simultaneous saves.
 
 ### 13.3 The marker and earlier versions
 

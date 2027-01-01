@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { archivedLine, channelArchived } from './archived';
+import { EditConflictNotice, useEditConflict } from './EditConflict';
 import { Linkified } from './Linkified';
 import { useCoarsePointer } from './phone';
 import { fileAttachmentPayloadSchema } from './schema/file';
@@ -279,6 +280,7 @@ function refusalOf(result: Exclude<api.EditResult, { readonly ok: true }>, atLim
 // it, not the box.
 export function MessageEditor({
   message,
+  original,
   channel,
   text,
   onText,
@@ -296,8 +298,9 @@ export function MessageEditor({
   readonly focusRequest?: number;
   // The editor's accessible name: the author and time, never the id.
   readonly label: string;
-  // The message as held now: its body is what Save compares with.
+  // The message as held now, and the text the edit began with.
   readonly message: MessageV2;
+  readonly original: string;
   readonly channel: string;
   readonly text: string;
   readonly onText: (text: string) => void;
@@ -315,6 +318,7 @@ export function MessageEditor({
   readonly discard?: { readonly onDiscard: () => void; readonly onKeep: () => void } | undefined;
 }): ReactNode {
   const box = useRef<HTMLTextAreaElement>(null);
+  const conflict = useEditConflict(original, message.body, box);
   const editor = useRef<HTMLDivElement>(null);
   const discardButton = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
@@ -387,6 +391,7 @@ export function MessageEditor({
 
   async function save() {
     if (!canSave) return;
+    if (conflict.warnBeforeSave()) return;
     setSaving(true);
     const result = await api.editMessage(channelRef(channel, message.channel_id), message.id, text);
     if (!live.current) return;
@@ -469,6 +474,7 @@ export function MessageEditor({
           Cancel
         </button>
       </div>
+      <EditConflictNotice body={conflict.warning} />
     </div>
   );
 }

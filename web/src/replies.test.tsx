@@ -877,7 +877,7 @@ describe('a half-typed reply kept across a reload (issue #1080)', () => {
     expect(await screen.findByDisplayValue('my edited words')).toBeTruthy();
     await waitFor(() => {
       const stored = JSON.parse(window.sessionStorage.getItem('conch.web.drafts') ?? '{}') as { edits?: unknown; replies?: unknown };
-      expect(stored.edits).toEqual({ '7': { message: 3, text: 'my edited words' } });
+      expect(stored.edits).toEqual({ '7': { message: 3, text: 'my edited words', original: mine.body } });
       expect(stored.replies).toEqual({ '7': { '1': 'half typed' } });
     });
   });

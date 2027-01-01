@@ -1380,7 +1380,7 @@ export function Conversation({
   // What a discard prompt lets go ahead: another edit, closing the thread,
   // a link to a feed message, or (on a phone) opening a thread.
   type EditNext = EditRequest | 'close-thread' | { readonly feed: number } | { readonly thread: number; readonly from: HTMLElement | null };
-  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly next: EditNext | null } | null>(null);
+  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly original: string; readonly next: EditNext | null } | null>(null);
   const [editFocus, setEditFocus] = useState(0);
   const [notices, setNotices] = useState<ReadonlyMap<number, string>>(new Map());
   const [now, setNow] = useState(() => Date.now());
@@ -1449,7 +1449,7 @@ export function Conversation({
     if (request.origin === undefined) editOrigins.current.delete(request.id);
     else editOrigins.current.set(request.id, request.origin);
     note(request.id, null);
-    setEdit({ id: request.id, text: message.body, next: null });
+    setEdit({ id: request.id, text: message.body, original: message.body, next: null });
   };
   const startEdit = (id: number, origin?: EditOrigin) => {
     if (edit?.id === id) {
@@ -1558,6 +1558,7 @@ export function Conversation({
     return (
       <MessageEditor
         message={message}
+        original={edit.original}
         focusRequest={editFocus}
         channel={channel}
         label={`Edit ${messageName(message, people)}`}
@@ -1626,7 +1627,7 @@ export function Conversation({
     }
     savedEdit.current = null;
     if (message !== undefined && onEdited !== undefined && canEdit(message, viewer, viewerKind, Date.now())) {
-      setEdit({ id: message.id, text: saved.text, next: null });
+      setEdit({ id: message.id, text: saved.text, original: saved.original ?? message.body, next: null });
     }
     setEditSettled(true);
   }, [chat.history, chat.byId, chat.older, chat.exhausted, viewerKind, viewer, onEdited, onLoadOlder]);
@@ -1638,10 +1639,11 @@ export function Conversation({
   }, [chat.byId, edit]);
   const editMessage = edit?.id ?? null;
   const editText = edit?.text ?? '';
+  const editOriginal = edit?.original ?? '';
   useEffect(() => {
     if (!editSettled || channelId === undefined) return;
-    saveEdit(viewer, channelId, editMessage === null ? null : { message: editMessage, text: editText });
-  }, [editSettled, channelId, viewer, editMessage, editText]);
+    saveEdit(viewer, channelId, editMessage === null ? null : { message: editMessage, text: editText, original: editOriginal });
+  }, [editSettled, channelId, viewer, editMessage, editText, editOriginal]);
 
   // Once the history is here, a kept reply whose root is not held (or is not
   // a root) is dropped without a word, and the thread of the newest root that

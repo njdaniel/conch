@@ -588,7 +588,10 @@ Calls are voice only. The times
 observed with a real LiveKit are in
 [docs/testing.md](testing.md#private-call-release-coverage-alpha24).
 
-Only the author can edit or remove their message. **Remove** replaces its
+Only the author can edit or remove their message. If the message changed on
+another device while you were editing, the browser shows the newer text on
+the first **Save**. Your draft stays open. Save again to replace that version,
+or cancel to keep it. **Remove** replaces its
 body with a removal placeholder for both people. **Hide** removes the
 conversation from your inbox only. conchd has no age-based DM retention job,
 so message bodies remain in the live history until their authors remove them.

@@ -17,6 +17,7 @@ const key = 'conch.web.drafts';
 export interface StoredEdit {
   readonly message: number;
   readonly text: string;
+  readonly original?: string;
 }
 
 // Who the next message of a channel goes to when not the whole channel: a net,
@@ -228,7 +229,9 @@ function read(): Stored | null {
     const edits: Record<string, StoredEdit> = {};
     if (isRecord(parsed.edits)) {
       for (const [id, edit] of Object.entries(parsed.edits)) {
-        if (isRecord(edit) && typeof edit.message === 'number' && typeof edit.text === 'string') edits[id] = { message: edit.message, text: edit.text };
+        if (isRecord(edit) && typeof edit.message === 'number' && typeof edit.text === 'string') {
+          edits[id] = { message: edit.message, text: edit.text, ...(typeof edit.original === 'string' ? { original: edit.original } : {}) };
+        }
       }
     }
     const replies: Record<string, Record<string, string>> = {};
@@ -312,7 +315,7 @@ const without = <T,>(kept: Readonly<Record<string, T>>, keep: (id: string) => bo
 export function saveEdit(principal: number, channelId: number, edit: StoredEdit | null): void {
   const was = loadStored(principal);
   const edits = without(was.edits, (id) => id !== String(channelId));
-  if (edit !== null) edits[String(channelId)] = { message: edit.message, text: capped(edit.text) };
+  if (edit !== null) edits[String(channelId)] = { ...edit, text: capped(edit.text) };
   write({ ...was, edits });
 }
 

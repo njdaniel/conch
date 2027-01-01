@@ -13,6 +13,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
+import { EditConflictNotice, useEditConflict } from '../EditConflict';
 import { Glyph } from '../Icons';
 import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
@@ -125,6 +126,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
 }) {
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
   const [text, setText] = useState(message.body);
+  const [original, setOriginal] = useState(message.body);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const [menuAccess, setMenuAccess] = useState<boolean | null>(null);
@@ -135,6 +137,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const row = useRef<HTMLLIElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const conflict = useEditConflict(original, message.body, editor);
   const keepButton = useRef<HTMLButtonElement>(null);
   const restore = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -157,7 +160,12 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const items: MenuItem[] = [];
   if (hasActions && mine) {
     if (canWrite) items.push({
-      key: 'edit', label: 'Edit', onSelect: () => { setText(message.body); setMode('edit'); },
+      key: 'edit', label: 'Edit', onSelect: () => {
+        setOriginal(message.body);
+        setText(message.body);
+        conflict.reset();
+        setMode('edit');
+      },
     });
     items.push({ key: 'remove', label: 'Remove', onSelect: () => { setMode('remove'); } });
   } else if (hasActions) {
@@ -210,6 +218,10 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   async function save(event: SyntheticEvent) {
     event.preventDefault();
     if (busy || text.trim() === '' || text === message.body) return;
+    if (conflict.warnBeforeSave()) {
+      setProblem('');
+      return;
+    }
     setBusy(true);
     const failure = await onEdit(message.id, text);
     setBusy(false);
@@ -248,6 +260,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
               <button type="submit" disabled={busy || text.trim() === '' || text === message.body}>Save</button>
               <button type="button" onClick={end}>Cancel</button>
             </div>
+            <EditConflictNotice body={conflict.warning} />
           </form>
         ) : translation.body !== null ? <div className="dm-body">{translation.body}</div> : (
           <p className="dm-body" {...(translation.originalLang === undefined ? {} : { lang: translation.originalLang, dir: 'auto' })}>{removed ? <em>{message.body}</em> : message.body}</p>

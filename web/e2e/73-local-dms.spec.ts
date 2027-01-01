@@ -58,7 +58,7 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
   }
 }
 
-async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: readonly string[]) {
+async function seedDm(world: World, secrets: string[], bodies: readonly string[]) {
   const room = `dm-top-${Date.now().toString(36)}`;
   await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: room });
   const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [room] });
@@ -74,7 +74,11 @@ async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: 
   for (const [index, body] of bodies.entries()) {
     await ok(world, alice.token, 'POST', messagesPath, postDMMessageResponseV1, { body, client_nonce: `release-notes-${String(index)}` });
   }
+  return { room, aliceName, bobName };
+}
 
+async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: readonly string[]) {
+  const { room, aliceName, bobName } = await seedDm(world, secrets, bodies);
   await page.goto(world.appUrl);
   await signInWithPassword(page, bobName);
   await expect(statusLine(page)).toContainText('Connected');
@@ -88,6 +92,38 @@ async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: 
   await expect(rows).toHaveCount(bodies.length);
   return { aliceName, dm, log, rows };
 }
+
+test('#3873 asks before saving over an edit from another device', async ({ meet, secrets, world }) => {
+  const { aliceName, bobName } = await seedDm(world, secrets, ['The first draft']);
+  const { page: first } = await meet();
+  const { page: second } = await meet();
+  for (const page of [first, second]) {
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, aliceName);
+    await dmRow(page, bobName).click();
+    const dm = transcript(page, bobName);
+    await dm.getByRole('button', { name: /^More actions for your message/ }).click();
+    await dm.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  }
+  const firstDm = transcript(first, bobName);
+  const secondDm = transcript(second, bobName);
+  const draft = firstDm.getByRole('textbox', { name: 'Edit message' });
+  const save = firstDm.getByRole('button', { name: 'Save', exact: true });
+  await draft.fill('My first device draft');
+  await secondDm.getByRole('textbox', { name: 'Edit message' }).fill('Saved on my second device');
+  await secondDm.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(firstDm.getByText('(edited)', { exact: true })).toBeVisible({ timeout: dmLiveTimeout });
+  await expect(draft).toBeFocused();
+
+  await save.click();
+  await expect(firstDm.getByRole('status').filter({ hasText: 'This message changed while you were editing' })).toBeVisible();
+  await expect(firstDm.getByText('Saved on my second device', { exact: true })).toBeVisible();
+  await expect(secondDm.getByText('Saved on my second device', { exact: true })).toBeVisible();
+  await expect(draft).toHaveValue('My first device draft');
+  await expect(draft).toBeFocused();
+  await save.click();
+  await expect(secondDm.getByText('My first device draft', { exact: true })).toBeVisible({ timeout: dmLiveTimeout });
+});
 
 function authorClearance(author: Locator): Promise<number> {
   return author.evaluate((element) => {
