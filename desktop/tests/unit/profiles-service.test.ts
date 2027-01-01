@@ -300,14 +300,43 @@ describe('credentials and storage', () => {
     ['member', true, null],
     ['guest', false, null],
   ] as const)('shows the sign-in storage note only for an operator: %s', async (role, lasting, notice) => {
-    const s = await setup();
+    const onNoticeChange = vi.fn();
+    const s = await setup({ onNoticeChange });
     await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-account';
     expect(await s.service.signedIn({ id: 7, name: role, lasting, guest: role === 'guest' })).toBe(true);
     expect(s.service.view().notice).toBe(notice);
-    // Polling the view keeps the same notice, rather than generating another.
-    expect(s.service.view().notice).toBe(notice);
+    // Polling keeps the same notice, rather than clearing, changing or republishing it.
+    onNoticeChange.mockClear();
+    expect((await s.service.checkedView()).notice).toBe(notice);
+    expect(onNoticeChange).not.toHaveBeenCalled();
     await s.service.signOut();
+    expect(s.service.view().notice).toBeNull();
+  });
+
+  it('a sign-in that finishes after its window changed leaves the new window’s notice alone', async () => {
+    const s = await setup();
+    await addAndSwitch(s, ORIGIN_A);
+    const oldWindow = s.active();
+    await addAndSwitch(s, ORIGIN_B);
+    s.active().held = 'tok-op';
+    await s.service.signedIn({ ...ADA, lasting: false, operator: 'totp' });
+    expect(s.service.view().notice).toBe('operator-window-only');
+
+    expect(await s.service.signedIn(ADA, undefined, undefined, oldWindow)).toBe(true);
+    expect(s.service.view().notice).toBe('operator-window-only');
+  });
+
+  it('a member credential replacing a demoted operator’s in the same window clears operator-window-only', async () => {
+    const s = await setup();
+    await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    window.held = 'tok-op';
+    expect(await s.service.signedIn({ ...ADA, lasting: false, operator: 'totp' })).toBe(true);
+    expect(s.service.view().notice).toBe('operator-window-only');
+
+    window.held = 'tok-member';
+    expect(await s.service.signedIn(ADA, 'tok-member', undefined, window)).toBe(true);
     expect(s.service.view().notice).toBeNull();
   });
 

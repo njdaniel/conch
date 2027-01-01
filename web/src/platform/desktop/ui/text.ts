@@ -132,7 +132,7 @@ export function canRetryRestore(notice: ProfileNotice | null): boolean {
 // server, so they are made by noticeLine below.
 export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-ended' | 'server-unreachable'>, string>> = {
   'operator-window-only':
-    'This operator sign-in lasts only in this window. The server ends it after 12 hours or an hour idle.',
+    'This operator sign-in lasts only in this window. The server also ends it after a time, even while the window is open.',
   'operator-keep-needs-totp': 'This sign-in lasts only in this window. To stay signed in as an operator, set up an authenticator app first.',
   'operator-keep-disabled': 'This sign-in lasts only in this window. This server does not allow kept operator sign-ins.',
   'operator-keep-unavailable': keepText.operatorUnavailable,
