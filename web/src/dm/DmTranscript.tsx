@@ -22,6 +22,7 @@ import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
+import { useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
@@ -327,7 +328,9 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
       {found === null ? null : found.messages.length === 0 ? (
         <p className="empty">{`Nothing found for “${found.query}”.`}</p>
       ) : (
-        <ul aria-label="Search results">
+        // A stop of its own: the results scroll, and nothing in them takes the
+        // focus. Another search starts at its newest match.
+        <ul key={found.query} aria-label="Search results" tabIndex={0}>
           {found.messages.map((m) => (
             <li key={m.id}>
               <strong>{m.author_id === viewer ? viewerName : name}</strong> <time dateTime={m.created_at}>{dateTimeOf(m.created_at)}</time>
@@ -367,6 +370,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     const el = log.current;
     if (el !== null && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
   }, [newest, newestPending, state.status]);
+  useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
@@ -374,7 +378,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     pageOpener.current = null;
     if (opener === null || opener.isConnected || document.activeElement !== document.body) return;
     const target = log.current?.querySelector<HTMLElement>('ol > .dm-message') ?? log.current;
-    target?.focus();
+    // The reader's place is kept: the messages just loaded are above it.
+    target?.focus({ preventScroll: true });
   }, [state.loadingOlder, state.older]);
 
   if (state.status === 'gone' || state.status === 'own_sign_in_required') {

@@ -386,7 +386,9 @@ its first receipt.
 
 CI runs it under `xvfb-run` in the `desktop-smoke` job. With no X server to
 hand, `CONCH_SMOKE_HEADLESS=1 make desktop-smoke` uses Chromium's headless Ozone
-platform instead.
+platform instead. The `desktop-windows` job runs the same tests with the app that
+the Windows installer installed: `CONCH_SMOKE_APP` names it. The tests that need
+a Linux service say so where they are skipped (`docs/testing.md`).
 
 ### The sandbox
 

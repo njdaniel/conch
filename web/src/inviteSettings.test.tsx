@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { held } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -372,5 +373,20 @@ describe('Settings → Joining: pause all invites', () => {
     pause(region, box);
     await within(region).findByText('The server refused. Invites were not changed.');
     expect(box.checked).toBe(false);
+  });
+});
+
+describe('while pausing is sent (#3777)', () => {
+  it('keeps the switch focusable and sends one request for two presses', async () => {
+    const calls = serve({ 'GET /v1/invites/settings': () => json({ paused: true }), 'PUT /v1/invites/settings': () => held() });
+    const { box } = await opened();
+    fireEvent.click(box);
+    expect(box.disabled).toBe(false);
+    expect(box.getAttribute('aria-disabled')).toBe('true');
+    expect(box.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(puts(calls)).toHaveLength(1);
+    });
   });
 });

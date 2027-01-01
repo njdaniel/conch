@@ -1364,7 +1364,7 @@ func TestVoicePassGap(t *testing.T) {
 	if d := srv.voice.nextDelay(); d < time.Minute {
 		t.Fatalf("idle delay = %v, want the wait for the sweep", d)
 	}
-	srv.voice.noteSession(room)
+	srv.voice.noteSession(room, false)
 	delays := map[time.Duration]bool{}
 	for range 50 {
 		d := srv.voice.nextDelay()

@@ -221,8 +221,10 @@ type voiceRoomState struct {
 	// taken before order, and only by reports, so that however many reports
 	// are waiting, only one of them at a time contends with a pass for order.
 	reports chan struct{}
-	// lastSession is when a session was last issued for the room.
+	// lastSession is when a session was last issued for the room, and
+	// lastPerson when one was issued to a person.
 	lastSession time.Time
+	lastPerson  time.Time
 	// marked means a sweep found the room in LiveKit: it is polled on the next
 	// pass whatever else is true, and the mark is cleared once polled.
 	marked       bool
@@ -919,8 +921,10 @@ func (p *voicePoller) wakeIfIdle(idle bool) {
 
 // noteSession records that a session was issued for room, so the next pass
 // polls it. It is called before the token is signed: by the time a token
-// exists, the room is already known to be in use.
-func (p *voicePoller) noteSession(room store.VoiceRoom) {
+// exists, the room is already known to be in use. An agent's session is polled
+// for like any other, but is no arrival in a temporary room: an agent does not
+// keep one open (03 §6.4), however often it asks.
+func (p *voicePoller) noteSession(room store.VoiceRoom, agent bool) {
 	if room.NetID != 0 {
 		return // net rooms arrive with V5; see roomLocked
 	}
@@ -930,7 +934,10 @@ func (p *voicePoller) noteSession(room store.VoiceRoom) {
 	idle := !p.roomInUseLocked(now)
 	r := p.roomLocked(room)
 	r.lastSession = now
-	p.roomArrivalLocked(room.ChannelID, now)
+	if !agent {
+		r.lastPerson = now
+		p.roomArrivalLocked(room.ChannelID, now)
+	}
 	p.mu.Unlock()
 	// With any room in use the loop is waiting out a gap, and this room is
 	// polled when it ends. So asking for sessions, in this channel or another,

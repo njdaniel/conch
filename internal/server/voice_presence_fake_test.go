@@ -840,7 +840,7 @@ func (f *presenceFixture) inUse(t *testing.T, ch store.Channel) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.srv.voice.noteSession(r)
+	f.srv.voice.noteSession(r, false)
 	return r.RoomName
 }
 
