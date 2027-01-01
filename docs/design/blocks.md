@@ -47,8 +47,10 @@ The confirmation says so in plain words before a block is made
   preferences and push registration. A 404 or a repeat counts.
 - **Reaches all devices.** A change that took effect sends
   `conch.blocks_changed.v1` (no content) to the owner's own human events
-  sockets and person streams (#3710), and every client re-reads the list on
-  that signal and on each reconnect.
+  sockets and person streams (#3710). The web client reads the list at
+  sign-in, sharing that read with a person stream that opens promptly. It
+  reads again on change signals and reconnects. A temporary refusal or no
+  answer is retried, and the last list stays in use until a fresh one arrives.
 - **Size limit.** `schema.MaxBlocks` = 1000 per owner. One more is
   `409 block_limit_reached`; a repeat of an existing block always succeeds.
   The count and insert are one immediate transaction.
@@ -87,6 +89,16 @@ share the notification limiter (reads per sign-in, writes per person).
   until it is reloaded. The block is never written into the saved volumes, so
   unblocking brings back what was saved, a mute included.
   Nothing is sent; nobody else hears any difference.
+
+While waiting for its first list, the web client leaves the log readable and
+holds up to 100 ordinary alerts, keeping the newest if the queue fills. When
+the list arrives or two seconds pass, it checks the held alerts in arrival
+order using the current blocks, notification settings, open conversation,
+and read and removal marks. If any of them is a live message, one sound plays
+for all of them. Alerts from history stay silent, and leaving the sign-in
+discards the queue. Decision alerts still go through. Voice gives the list up
+to two seconds to arrive. If the list comes later, it applies as soon as it is
+read.
 
 ## 5. Never hidden (D4)
 
