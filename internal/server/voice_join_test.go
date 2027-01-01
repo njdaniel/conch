@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"slices"
@@ -121,6 +122,76 @@ func TestVoiceJoinOrders(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f, _ := newShareFixture(t)
 			f.runJoins(t, tt.steps)
+		})
+	}
+}
+
+// TestVoiceJoinOfNoSession: a press whose session isn't issued, here because
+// its audit row can't be written, leaves the join before it current. Otherwise
+// the device in voice would stop for one that never got in.
+func TestVoiceJoinOfNoSession(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		before []joinStep
+		after  []joinStep
+	}{
+		{"another join before", []joinStep{{"old presses", "200"}}, []joinStep{{"old asks", "204"}, {"new asks", replaced409}}},
+		{"none before", nil, []joinStep{{"old asks", unknown404}, {"new asks", unknown404}}},
+		{"the same join before", []joinStep{{"new presses", "200"}}, []joinStep{{"new asks", "204"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := newShareFixture(t)
+			f.runJoins(t, tt.before)
+			path, ok := testDBPaths.Load(f.srv)
+			if !ok {
+				t.Fatal("the fixture's database path is not recorded")
+			}
+			db, err := sql.Open("sqlite", "file:"+path.(string)+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if _, err := db.Exec(`CREATE TRIGGER join_audit_fails BEFORE INSERT ON audit_events
+				WHEN NEW.action = 'voice_session_issued' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if res := f.joinAs(t, "ann", newJoin, false); res.status != http.StatusInternalServerError {
+				t.Fatalf("the press: %d %s, want 500", res.status, res.body)
+			}
+			f.runJoins(t, tt.after)
+			if _, err := db.Exec(`DROP TRIGGER join_audit_fails`); err != nil {
+				t.Fatal(err)
+			}
+			f.runJoins(t, []joinStep{{"new presses", "200"}, {"new asks", "204"}})
+		})
+	}
+}
+
+// TestVoiceJoinUndo: what has changed since is left as it is.
+func TestVoiceJoinUndo(t *testing.T) {
+	press := func(join string) schema.VoiceSessionRequestV1 { return schema.VoiceSessionRequestV1{JoinID: join} }
+	key := voiceShareEndKey{channelID: 1, principalID: 2}
+	for _, tt := range []struct {
+		name  string
+		since func(p *voicePoller)
+		want  string
+	}{
+		{"nothing since", func(*voicePoller) {}, oldJoin},
+		{"a third press since", func(p *voicePoller) { p.admitJoin(1, 2, press(thirdJoin)) }, thirdJoin},
+		{"access lost since", func(p *voicePoller) { p.forgetJoins(1, 2) }, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &voicePoller{currentJoins: make(voiceJoins)}
+			p.admitJoin(1, 2, press(oldJoin))
+			undo, ok := p.admitJoin(1, 2, press(newJoin))
+			if !ok {
+				t.Fatal("the press was refused")
+			}
+			tt.since(p)
+			undo()
+			if got := p.currentJoins[key]; got != tt.want {
+				t.Fatalf("current join %q, want %q", got, tt.want)
+			}
 		})
 	}
 }

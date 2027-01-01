@@ -70,20 +70,35 @@ func (p *voicePoller) joinReplaced(channelID, principalID int64, join string) bo
 
 // admitJoin makes the request's join the person's current one in the channel,
 // and reports whether it may have a session: a rejoin may not while another
-// join is current. A request that names no join leaves none known.
-func (p *voicePoller) admitJoin(channelID, principalID int64, req schema.VoiceSessionRequestV1) bool {
+// join is current. A request that names no join leaves none known. undo is for
+// a session that is not issued after all: it puts the join before it back,
+// unless something has changed since, or the device it left would stop for one
+// that never got in.
+func (p *voicePoller) admitJoin(channelID, principalID int64, req schema.VoiceSessionRequestV1) (undo func(), ok bool) {
 	key := voiceShareEndKey{channelID: channelID, principalID: principalID}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	switch {
-	case req.JoinID == "":
+	if req.JoinID == "" {
+		// Not put back: a join that isn't known stops no device.
 		delete(p.currentJoins, key)
-	case req.Rejoin && p.currentJoins.replaced(key, req.JoinID):
-		return false
-	default:
-		p.currentJoins[key] = req.JoinID
+		return func() {}, true
 	}
-	return true
+	if req.Rejoin && p.currentJoins.replaced(key, req.JoinID) {
+		return func() {}, false
+	}
+	before, known := p.currentJoins[key]
+	p.currentJoins[key] = req.JoinID
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		switch {
+		case p.currentJoins[key] != req.JoinID:
+		case known:
+			p.currentJoins[key] = before
+		default:
+			delete(p.currentJoins, key)
+		}
+	}, true
 }
 
 // forgetJoins drops the joins of a principal (0: of everybody) in a channel

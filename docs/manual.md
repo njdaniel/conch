@@ -1352,7 +1352,7 @@ server {
 }
 ```
 
-nginx's default access log records each request's URI. For the web page's sockets that includes a single-use ticket valid for 30 seconds (`?ticket=`); the `Authorization` header is not logged. Treat the log as sensitive, or log less.
+nginx's default access log records each request's URI. For the web page's sockets that includes a single-use ticket valid for 30 seconds (`?ticket=`), and for voice the random name of a join (`?join=`), which admits nobody; the `Authorization` header is not logged. Treat the log as sensitive, or log less.
 
 The certificate and key are yours to make: a certificate from your own CA, or one from a public CA for a public name. `openssl` or `mkcert` will make a private CA; the certificate must list `conch.lan` (or the IP you connect to) in its subject alternative names.
 

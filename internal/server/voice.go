@@ -118,7 +118,8 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 	// The join becomes the current one here, in the order the sessions are
 	// issued: before the caller has a token to connect with. A rejoin that
 	// another join has overtaken since gets none, and no row.
-	if !s.voice.admitJoin(channel.ID, caller.ID, req) {
+	undoJoin, ok := s.voice.admitJoin(channel.ID, caller.ID, req)
+	if !ok {
 		writeVoiceSessionReplaced(w)
 		return
 	}
@@ -128,6 +129,7 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 	detail := fmt.Sprintf("channel=%d identity=%s grants=%s", channel.ID, resp.Identity, strings.Join(issue.labels, ",")) + issue.issuedBy()
 	if _, err := s.store.AppendAuditEvent(context.WithoutCancel(ctx), auditActor(ctx),
 		store.AuditVoiceSessionIssued, fmt.Sprintf("channel:%d", channel.ID), detail); err != nil {
+		undoJoin()
 		slog.ErrorContext(ctx, "voice: audit voice_session_issued failed", "channel", channel.ID, "error", err)
 		writeInternalError(w)
 		return
