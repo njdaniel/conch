@@ -166,7 +166,7 @@ func (f *fixture) makeRelease(mode string) {
 		CandidateSHA256: digest([]byte(checksums.String())),
 		Base: &schema.ReleaseEvidenceBaseV1{
 			Commit: f.commit, Assets: assets,
-			CI: schema.ReleaseEvidenceCIV1{RunID: 10, RunAttempt: 2, Results: fixtureCIJobs()},
+			CI: schema.ReleaseEvidenceCIV1{RunID: 10, RunAttempt: 2, Results: fixtureCIJobs(candidate)},
 		},
 	}
 	switch mode {
@@ -183,9 +183,9 @@ func (f *fixture) makeRelease(mode string) {
 	put(f.t, filepath.Join(dir, "attested-base"), []byte(f.baseHash+"\n"), 0o644)
 }
 
-func fixtureCIJobs() map[string]schema.ReleaseEvidenceJobV1 {
+func fixtureCIJobs(tag string) map[string]schema.ReleaseEvidenceJobV1 {
 	jobs := make(map[string]schema.ReleaseEvidenceJobV1)
-	for i, name := range schema.ReleaseEvidenceGateNames() {
+	for i, name := range (schema.ReleaseEvidenceV1{Tag: tag}).GateNames() {
 		jobs[name] = schema.ReleaseEvidenceJobV1{JobID: int64(i + 200), Conclusion: "success"}
 	}
 	return jobs
@@ -203,7 +203,7 @@ func (f fixture) makePriorRelease(tag string) fixtureBase {
 	base := schema.ReleaseEvidenceV1{Type: schema.ReleaseEvidenceType, Version: 1, Kind: "base", Tag: tag,
 		CandidateSHA256: manifest, Base: &schema.ReleaseEvidenceBaseV1{
 			Commit: commit, Assets: map[string]string{asset: assetHash},
-			CI: schema.ReleaseEvidenceCIV1{RunID: 9, RunAttempt: 1, Results: fixtureCIJobs()},
+			CI: schema.ReleaseEvidenceCIV1{RunID: 9, RunAttempt: 1, Results: fixtureCIJobs(tag)},
 		}}
 	hash := putJSON(f.t, filepath.Join(dir, baseFile), base)
 	put(f.t, filepath.Join(dir, "attested-base"), []byte(hash+"\n"), 0o644)
