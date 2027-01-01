@@ -76,6 +76,9 @@ export interface VoiceState {
 // The events a room reports; the same as the browser's RoomEvents, less the
 // share ones.
 export interface RoomEvents {
+  // LiveKit let this phone in. The microphone is published only after it, and
+  // connect returns after that.
+  onConnected: () => void;
   onReconnecting: () => void;
   onReconnected: () => void;
   onDisconnected: (cause: DisconnectCause) => void;
@@ -155,6 +158,9 @@ export interface ControllerOptions {
 
 export const pollEvery = 3000;
 const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
+// How often a join that never worked is turned away before it ends with the
+// sentence. LiveKit may have replaced the room just then, so it is more than one.
+export const turnedAwayMax = 4;
 const away = 'Voice ended while the app was away. Join again when you want to talk.';
 const focusDenied = 'Another app has the audio (a call, perhaps), so the microphone stays shut. Come back to this screen when it is done.';
 const goneLine = 'The microphone stopped. Check the app’s microphone permission, then leave and join again.';
@@ -201,7 +207,12 @@ export class VoiceController {
   // does nothing.
   private attempt = 0;
   private retries = 0;
+  // This join got all the way once, the microphone included.
   private everConnected = false;
+  // LiveKit let this join in once, whatever became of it.
+  private letIn = false;
+  // How often this join was turned away before it got all the way.
+  private turnedAway = 0;
   private held = false;
   // Nothing but the lifecycle holds the gate shut (applyBlock).
   private unblocked = false;
@@ -378,6 +389,8 @@ export class VoiceController {
     }
     this.retries = 0;
     this.everConnected = false;
+    this.letIn = false;
+    this.turnedAway = 0;
     const granted = await this.o.native.requestFocus().catch(() => false);
     if (mine !== this.attempt) return;
     this.applyFocus(granted);
@@ -436,6 +449,9 @@ export class VoiceController {
     this.room = room;
     this.transmitter.reset();
     const events: RoomEvents = {
+      onConnected: () => {
+        if (mine === this.attempt && room === this.room) this.letIn = true;
+      },
       onReconnecting: () => {
         if (mine !== this.attempt) return;
         this.set({ phase: 'reconnecting' });
@@ -491,7 +507,8 @@ export class VoiceController {
       if (mine !== this.attempt || room !== this.room) return;
       this.o.log(`connect failed: ${errorName(e)}`);
       this.dropRoom();
-      this.act({ kind: 'retry' }, mine);
+      // With no word from the SDK before it: no connection, or no microphone.
+      this.act(this.everConnected ? { kind: 'retry' } : { kind: 'stop', why: unreachable }, mine);
       return;
     }
     if (mine !== this.attempt || room !== this.room) {
@@ -589,9 +606,11 @@ export class VoiceController {
   }
 
   // act carries out the disconnect table's answer. A first connection that fails
-  // is not retried in a loop: voice is unavailable (M-R4). One that had worked
-  // is retried. This is asked here, and not where connect's error is caught,
-  // because the SDK sends its Disconnected event before that error (#3748).
+  // is not retried in a loop: voice is unavailable (M-R4). One that LiveKit had
+  // let in is retried. This is asked here, and not only where connect's error is
+  // caught, because the SDK sends its Disconnected event before that error
+  // (#3748). A join that is only ever turned away asks conchd again at once,
+  // then with the retry's waits, and ends after turnedAwayMax.
   private act(next: Next, mine: number): void {
     if (mine !== this.attempt) return;
     switch (next.kind) {
@@ -599,12 +618,17 @@ export class VoiceController {
         void this.leave(next.why, false);
         return;
       case 'new_session': {
+        const turned = this.everConnected ? 0 : ++this.turnedAway;
+        if (turned >= turnedAwayMax) {
+          void this.leave(unreachable, false);
+          return;
+        }
         this.dropRoom();
-        void this.afterAway(mine, 0);
+        void this.afterAway(mine, turned < 2 ? 0 : retryDelay(turned - 2, this.o.random));
         return;
       }
       case 'retry': {
-        if (!this.everConnected) {
+        if (!this.letIn) {
           void this.leave(unreachable, false);
           return;
         }

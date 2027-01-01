@@ -143,6 +143,7 @@ export class LiveKitRoom implements RoomPort {
     const microphone = this.newMicrophone(publish, events);
     this.microphone = microphone;
     room
+      .on(RoomEvent.Connected, events.onConnected)
       .on(RoomEvent.Reconnecting, events.onReconnecting)
       .on(RoomEvent.Reconnected, () => {
         this.subscribeAll();

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { CameraClaimResult, VoiceSessionResult } from '../src/logic/api';
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { CameraWants } from '../src/app/camera/policy';
-import { VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
+import { turnedAwayMax, VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
 import { appStateOf, deliver } from '../src/app/bridge';
 import { defaultTail, phoneMax } from '../src/logic/gate';
 import { reportWait } from '../src/logic/mic';
@@ -84,7 +84,10 @@ class FakeRoom implements RoomPort {
   wants: CameraWants[] = [];
   constructor(
     private readonly log: string[],
-    private readonly connects: Connect = () => Promise.resolve(),
+    private readonly connects: Connect = (events) => {
+      events.onConnected();
+      return Promise.resolve();
+    },
   ) {
     this.camera = new FakeCamera(log);
   }
@@ -506,6 +509,101 @@ for (const w of worked) {
     assert.ok(!r.log.includes('service stop'), 'voice was never left');
   });
 }
+
+test('LiveKit let the phone in, and the connection is lost while the microphone is published: tried again', async () => {
+  const r = rig({
+    connects: [(events) => {
+      events.onConnected();
+      events.onDisconnected('lost');
+      return Promise.reject(new Error('ConnectionError'));
+    }, refused()],
+  });
+  await r.c.join('general');
+  await settle();
+  for (const tried of [2, 3]) {
+    assert.equal(r.c.state.phase, 'reconnecting');
+    assert.equal(r.c.state.why, null);
+    r.clock.advance(2000);
+    await settle();
+    assert.equal(sessions(r), tried);
+  }
+  assert.equal(r.c.state.phase, 'connected');
+});
+
+test('LiveKit let the phone in, and the microphone cannot be had: the sentence, with no retry', async () => {
+  const r = rig({
+    connects: [(events) => {
+      events.onConnected();
+      return Promise.reject(new Error('NotReadableError'));
+    }],
+  });
+  await r.c.join('general');
+  await settle();
+  r.clock.advance(120_000);
+  await settle();
+  assert.equal(r.c.state.phase, 'idle');
+  assert.equal(r.c.state.why, unreachable);
+  assert.equal(sessions(r), 1);
+});
+
+// Turned away while connecting, or once let in but before the microphone is there.
+const aways: readonly { name: string; connect: Connect }[] = (['room_deleted', 'participant_removed'] as const).flatMap((cause) => [
+  { name: cause, connect: refused(cause) },
+  { name: `${cause}, once let in`, connect: (events: RoomEvents) => (events.onConnected(), refused(cause)(events)) },
+]);
+
+for (const a of aways) {
+  test(`a first join that is only turned away asks at once, then with waits, and ends with the sentence: ${a.name}`, async () => {
+    const r = rig({ connects: Array.from({ length: 20 }, () => a.connect) });
+    await r.c.join('general');
+    await settle();
+    // random() is 0.5, so each wait is three quarters of 1 s, 2 s.
+    for (const wait of [0, 750, 1500]) {
+      const before = sessions(r);
+      if (wait > 0) {
+        r.clock.advance(wait - 1);
+        await settle();
+        assert.equal(sessions(r), before, 'not before its wait');
+      }
+      assert.equal(r.c.state.phase, 'reconnecting');
+      r.clock.advance(wait > 0 ? 1 : 0);
+      await settle();
+      assert.equal(sessions(r), before + 1);
+    }
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, unreachable);
+    assert.ok(r.log.includes('service stop'));
+    r.clock.advance(120_000);
+    await settle();
+    assert.equal(sessions(r), turnedAwayMax);
+
+    // The next Join counts from the start.
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, 'reconnecting');
+  });
+}
+
+test('a room replaced just at the join: the next session works', async () => {
+  const r = rig({ connects: [refused('room_deleted')] });
+  await r.c.join('general');
+  await settle();
+  r.clock.advance(0);
+  await settle();
+  assert.equal(r.c.state.phase, 'connected');
+});
+
+test('a room replaced while in voice is followed at once, however often', async () => {
+  const r = rig();
+  await joined(r);
+  for (let i = 0; i < 3 * turnedAwayMax; i++) {
+    r.rooms.at(-1)?.events?.onDisconnected('room_deleted');
+    await settle();
+    r.clock.advance(0);
+    await settle();
+    assert.equal(r.c.state.phase, 'connected');
+  }
+});
 
 const goings: readonly { name: string; go: (r: Rig) => void }[] = [
   { name: 'Leave', go: (r) => void r.c.leave() },
