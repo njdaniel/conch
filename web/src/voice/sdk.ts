@@ -2167,6 +2167,7 @@ class LiveKitAdapter implements Room {
         const el = track.attach();
         el.muted = this.silent(principal);
         el.volume = this.volumeOf(principal);
+        this.speakers.settle(el);
         // A muted flag changed under us (the SDK's restart of playback when
         // an iOS page is visible again) is put back.
         const held = (): void => {
@@ -3278,6 +3279,7 @@ class LiveKitAdapter implements Room {
     if (sink !== null) {
       if (tracks?.video != null) this.playWatched(principal, sink.video, tracks.video);
       tracks?.audio?.attach(sink.audio);
+      if (tracks?.audio != null) this.speakers.settle(sink.audio);
     }
   }
 
@@ -3390,7 +3392,10 @@ class LiveKitAdapter implements Room {
     const sink = this.streamSinks.get(principal);
     if (sink !== undefined) {
       if (video) this.playWatched(principal, sink.video, track);
-      else track.attach(sink.audio);
+      else {
+        track.attach(sink.audio);
+        this.speakers.settle(sink.audio);
+      }
     }
     this.events?.onStreamTracks(principal, { video: current.video !== null, audio: current.audio !== null });
   }
