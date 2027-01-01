@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SocketEvents } from '../state/feed';
 import { privateCallAPI } from '../calls/api';
 import { dmApi, type DmFrame } from './api';
-import { peerMessage, snapshot } from './testkit';
+import { fixture, peerMessage, snapshot } from './testkit';
 
 const sockets: { events: SocketEvents; closed: boolean }[] = [];
 vi.mock('../api', async (importOriginal) => {
@@ -55,6 +55,18 @@ describe('dmApi.live on the person stream', () => {
     send(0, { schema: 'conch.dm_message_removed.v1', message: { ...message, revision: 3, body: 'removed', removed: true } });
     send(0, { schema: 'conch.dm_changed.v1', conversation_id: 12, kind: 'read' });
     expect(seen.map((f) => f.type)).toEqual(['snapshot', 'message', 'edited', 'removed', 'changed']);
+    stop();
+  });
+
+  it('reports the settings signal without content, and ignores a frame it does not know', async () => {
+    const seen: DmFrame[] = [];
+    const stop = live((frame) => { seen.push(frame); });
+    await flush();
+    sockets[0]?.events.onOpen();
+    send(0, snapshot());
+    send(0, { ...fixture<object>('dm-settings-changed-v1'), dms_enabled: false });
+    send(0, { schema: 'conch.dm_settings_changed.v2' });
+    expect(seen.slice(1)).toEqual([{ type: 'settings' }]);
     stop();
   });
 

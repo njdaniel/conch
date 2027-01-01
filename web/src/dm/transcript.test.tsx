@@ -479,6 +479,143 @@ describe('the transcript', () => {
     expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
   });
 
+  // The stream's signal, and nothing else, says that DMs were turned off or on
+  // (#3782): no poll, no focus, no reload.
+  describe('told that direct messages were turned off and on', () => {
+    const banner = () => screen.queryByText('Direct messages are off.', { selector: '.banner' });
+    const box = () => screen.queryByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' });
+    function open(over: Partial<DmApi> = {}) {
+      let enabled = true;
+      const f = fake({
+        snapshot: vi.fn<DmApi['snapshot']>(() => Promise.resolve({ ok: true, value: { ...snapshot(), dms_enabled: enabled } })),
+        ...over,
+      });
+      const calls: PrivateCallAPI = {
+        subscribe: (where, receive) => {
+          receive({ scope: where, connection: 1, connecting: true });
+          receive({ scope: where, connection: 1, frame: fixture('private-call-snapshot-v1-idle') });
+        },
+        history: vi.fn().mockResolvedValue({ calls: [] }),
+        invite: vi.fn<PrivateCallAPI['invite']>(),
+        action: vi.fn(),
+      };
+      render(
+        <PrivateCallProvider scope={{ origin: 'https://a.example', account: me }} options={{ api: calls }} channelVoice={{ isBusy: () => false, leave: () => Promise.resolve() }}>
+          <DmProvider api={f.api} scope={scope} me={me}><DmInbox /><DmRoute conversationId={12} /></DmProvider>
+        </PrivateCallProvider>,
+      );
+      const turn = async (on: boolean) => {
+        enabled = on;
+        await act(async () => {
+          f.frames({ type: 'settings' });
+          await Promise.resolve();
+        });
+      };
+      return { f, turn };
+    }
+
+    it('shows the notice and takes it away, and keeps what was typed', async () => {
+      const { f, turn } = open();
+      const log = await ready();
+      expect(banner()).toBeNull();
+      if (box() === null) throw new Error('no composer');
+      fireEvent.change(screen.getByRole('textbox', { name: 'Message to Grace' }), { target: { value: 'half a thou' } });
+      await turn(false);
+      expect(banner()).not.toBeNull();
+      expect(box()).toBeNull();
+      expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
+      await turn(true);
+      expect(banner()).toBeNull();
+      expect(box()?.value).toBe('half a thou');
+      // It costs one read each: the history is not read again.
+      expect(f.api.snapshot).toHaveBeenCalledTimes(3);
+      expect(f.api.history).toHaveBeenCalledTimes(1);
+      expect(f.api.changes).not.toHaveBeenCalled();
+    });
+
+    it('takes the Call button with it', async () => {
+      const { turn } = open();
+      await ready();
+      const call = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Call Grace' }).disabled;
+      expect(call()).toBe(false);
+      await turn(false);
+      expect(call()).toBe(true);
+      await turn(true);
+      expect(call()).toBe(false);
+    });
+
+    it.each([true, false])('puts an edit away and brings it back as it was typed (the writer moved on: %s)', async (moved) => {
+      const { f, turn } = open();
+      await ready();
+      fireEvent.click(screen.getByRole('button', { name: /^More actions for your message/ }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+      const editor = () => screen.queryByRole<HTMLTextAreaElement>('textbox', { name: 'Edit message' });
+      if (editor() === null) throw new Error('no editor');
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'half an edit' } });
+      await turn(false);
+      expect(editor()).toBeNull();
+      const elsewhere = screen.getByRole('button', { name: /^Grace/ });
+      if (moved) elsewhere.focus();
+      await turn(true);
+      expect(editor()?.value).toBe('half an edit');
+      expect(document.activeElement).toBe(moved ? elsewhere : editor());
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => { expect(f.api.edit).toHaveBeenCalledWith(12, 4305, 'half an edit'); });
+      await waitFor(() => { expect(editor()).toBeNull(); });
+    });
+
+    it('gives the editor the focus when Edit is chosen from the row’s own menu while writing', async () => {
+      open();
+      await ready();
+      screen.getByRole('textbox', { name: 'Message to Grace' }).focus();
+      const row = screen.getByRole('button', { name: /^More actions for your message/ }).closest('li');
+      if (row === null) throw new Error('no row');
+      fireEvent.contextMenu(row);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Edit message' }));
+    });
+
+    it('ends an edit under way as the server answers it, with one notice', async () => {
+      const answer = later<Awaited<ReturnType<DmApi['edit']>>>();
+      const { turn } = open({ edit: vi.fn<DmApi['edit']>(() => answer.promise) });
+      await ready();
+      fireEvent.click(screen.getByRole('button', { name: /^More actions for your message/ }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'half an edit' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await turn(false);
+      await act(async () => {
+        answer.resolve({ ok: false, failure: 'dms_off' });
+        await answer.promise;
+      });
+      expect(banner()).not.toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      await turn(true);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Edit message' }).value).toBe('half an edit');
+    });
+
+    it.each(['stored', 'refused'] as const)('lets a send under way end as the server answers it: %s', async (end) => {
+      const answer = later<Awaited<ReturnType<DmApi['send']>>>();
+      const { turn } = open({ send: vi.fn<DmApi['send']>(() => answer.promise) });
+      await ready();
+      const sent = { ...ownMessage(), id: 4400, revision: 20, body: 'on its way', file_ids: undefined };
+      fireEvent.change(screen.getByRole('textbox', { name: 'Message to Grace' }), { target: { value: sent.body } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await turn(false);
+      expect(screen.getByText(sent.body)).toBeDefined();
+      await act(async () => {
+        answer.resolve(end === 'stored' ? { ok: true, message: sent } : { ok: false, failure: 'dms_off' });
+        await answer.promise;
+      });
+      expect(screen.getByText(sent.body)).toBeDefined();
+      expect(screen.queryByText('Not sent: direct messages were off.') !== null).toBe(end === 'refused');
+      await turn(true);
+      expect(banner()).toBeNull();
+      expect(box()).not.toBeNull();
+    });
+  });
+
   it.each(['snapshot', 'list', 'history', 'read mark'] as const)('recovers on the next refresh after a stalled %s', async (kind) => {
     const stalled = later<Response>();
     const calls = vi.fn<typeof fetch>();

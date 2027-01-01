@@ -8240,6 +8240,17 @@ export const dmChangedV1 = object<DMChangedV1>({
   kind: dmChangeKind,
 });
 
+// schema.DMSettingsChangedV1
+export const dmSettingsChangedV1Schema = 'conch.dm_settings_changed.v1';
+
+export interface DMSettingsChangedV1 {
+  schema: typeof dmSettingsChangedV1Schema;
+}
+
+export const dmSettingsChangedV1 = object<DMSettingsChangedV1>({
+  schema: vocab<typeof dmSettingsChangedV1Schema>({ [dmSettingsChangedV1Schema]: true }),
+});
+
 // schema.DMSnapshotV1
 export const dmSnapshotV1Schema = 'conch.dm_snapshot.v1';
 

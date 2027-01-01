@@ -87,6 +87,7 @@ export type DmFrame =
   | { readonly type: 'edited'; readonly frame: DMMessageEditedV1 }
   | { readonly type: 'removed'; readonly frame: DMMessageRemovedV1 }
   | { readonly type: 'changed'; readonly conversation: number }
+  | { readonly type: 'settings' } // DMs may have been turned on or off; the snapshot says which (#3782)
   | { readonly type: 'lost' } // the socket closed; a snapshot follows the reconnect
   | { readonly type: 'poll' }
   | { readonly type: 'access-lost' };
@@ -323,6 +324,9 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
                 return;
               case 'dm_changed':
                 listener({ type: 'changed', conversation: frame.changed.conversation_id });
+                return;
+              case 'dm_settings_changed':
+                listener({ type: 'settings' });
                 return;
               default:
                 return;

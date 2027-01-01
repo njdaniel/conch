@@ -3,10 +3,11 @@
 //
 // Input: the log, whether it is drawn, and its oldest message. It owns the
 // log's scroll position in two cases. The log gets another height or width (a
-// notice, a longer draft, the voice panel, the window) or a row does: a reader
-// at the newest message stays there, one reading back keeps the message at the
-// top of the view. Older messages are put above: the reader keeps that message
-// too. A new message is the transcript's own effect.
+// notice, a longer draft, the voice panel, the window) or a row does (a
+// translation, issue #2838): a reader at the newest message stays there, one
+// reading back keeps the message at the top of the view. Older messages are put
+// above: the reader keeps that message too. A new message is the transcript's
+// own effect.
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 // How close to the bottom still counts as being at it, in pixels.

@@ -561,6 +561,80 @@ func (s *Store) DMMessageFor(ctx context.Context, viewer, convID, messageID int6
 	return out, err
 }
 
+// Translation of direct messages (issue #2838, chat-translation.md §4.4).
+
+// dmTranslationSourceTx reads one message as viewer may have it translated,
+// or ErrMessageNotFound: also for a conversation viewer may not see. A
+// removed message, and viewer's own, is there and not translatable, without
+// its text.
+func dmTranslationSourceTx(ctx context.Context, q execer, viewer, convID, messageID int64) (TranslationSource, error) {
+	if _, err := dmViewTx(ctx, q, viewer, convID); errors.Is(err, ErrDMNotFound) {
+		return TranslationSource{}, ErrMessageNotFound
+	} else if err != nil {
+		return TranslationSource{}, err
+	}
+	return dmTranslationRowTx(ctx, q, viewer, convID, messageID)
+}
+
+// dmTranslationRowTx reads the message; the caller has run dmViewTx. A
+// message is never translatable for its author: the cache would tell them
+// whether the other person had it translated, and so read it, and read marks
+// are private. So only one person can ever ask for a given message.
+func dmTranslationRowTx(ctx context.Context, q execer, viewer, convID, messageID int64) (TranslationSource, error) {
+	src := TranslationSource{ID: messageID}
+	err := q.QueryRowContext(ctx, `SELECT m.id, CASE WHEN r.message_id IS NULL AND m.author_id <> ? THEN m.body ELSE '' END,
+		COALESCE(CASE WHEN r.message_id IS NULL THEN m.edited_at END, m.created_at), r.message_id IS NULL AND m.author_id <> ?`+
+		dmMessageFrom+` WHERE m.conversation_id = ? AND m.sequence = ?`, viewer, viewer, convID, messageID).
+		Scan(&src.CacheID, &src.Body, &src.Revision, &src.Translatable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TranslationSource{}, ErrMessageNotFound
+	}
+	if err != nil {
+		return TranslationSource{}, fmt.Errorf("store: read a direct message for translation: %w", err)
+	}
+	return src, nil
+}
+
+// DMTranslationSources reads each of ids in convID as viewer may see it now,
+// in one read transaction: ErrDMNotFound when viewer may not see the
+// conversation; an id it does not have is missing from the answer. enabled is
+// that the server's DM switch and the viewer's own are on (DMFrameAllowed's
+// rule): while one is off the history still reads, and nothing of it is sent
+// to a provider or pushed.
+func (s *Store) DMTranslationSources(ctx context.Context, viewer, convID int64, ids []int64) (sources map[int64]TranslationSource, enabled bool, err error) {
+	sources = make(map[int64]TranslationSource, len(ids))
+	err = s.dmReadTx(ctx, func(tx execer) error {
+		if _, err := dmViewTx(ctx, tx, viewer, convID); err != nil {
+			return err
+		}
+		if enabled, err = dmEnabledForTx(ctx, tx, viewer); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			src, err := dmTranslationRowTx(ctx, tx, viewer, convID, id)
+			if errors.Is(err, ErrMessageNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			sources[id] = src
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return sources, enabled, nil
+}
+
+// dmTranslationCurrent holds while the direct message with a row id is at a
+// revision and not removed: the condition of a conditional cache write
+// (translationWriteCond), which hands nothing to anyone.
+const dmTranslationCurrent = `EXISTS (SELECT 1 FROM direct_messages m
+		 WHERE m.id = ? AND COALESCE(m.edited_at, m.created_at) = ?
+		   AND NOT EXISTS (SELECT 1 FROM direct_message_removals r WHERE r.message_id = m.id))`
+
 // ErrDMHistoryCursor covers a message ID the requested conversation has not issued.
 var ErrDMHistoryCursor = errors.New("store: direct message cursor is not in the requested conversation")
 

@@ -82,9 +82,12 @@ function describeOutcome(call: CallNotice): string {
 
 // The DM route supplies its durable conversation id. Incoming invitations
 // stay in the app banner so there is only one Answer prompt per window.
-export function DMCallControls({ conversationId, peer, renderHeader }: {
+export function DMCallControls({ conversationId, peer, enabled = true, renderHeader }: {
   readonly conversationId: number;
   readonly peer?: string;
+  // Direct messages are on: the switch that turns them off refuses a new call
+  // too (dms_off). It says nothing of a call already there.
+  readonly enabled?: boolean;
   readonly renderHeader?: (invite: ReactNode) => ReactNode;
 }) {
   const context = useContext(Calls);
@@ -108,7 +111,7 @@ export function DMCallControls({ conversationId, peer, renderHeader }: {
   const label = peer === undefined ? 'Call' : `Call ${peer}`;
   const invite = current !== null || (renderHeader !== undefined && peer === undefined) ? null : (
     <button type="button" className="primary dm-call" title={label}
-      disabled={view.pending.has(conversationId) || view.stream !== 'live' || view.current !== null}
+      disabled={!enabled || view.pending.has(conversationId) || view.stream !== 'live' || view.current !== null}
       onClick={() => { void context.calls.invite(conversationId); }}>
       <Glyph name="call" />
       <span>{label}</span>

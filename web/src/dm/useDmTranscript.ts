@@ -285,6 +285,9 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
           if (recovery.after === null || mine.revision > recovery.after) void catchUp();
           return;
         }
+        case 'settings':
+          // The inbox reads the snapshot; what it finds arrives as `enabled`.
+          return;
         case 'poll':
         case 'access-lost':
         case 'lost':

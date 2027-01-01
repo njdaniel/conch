@@ -10,6 +10,8 @@
 import {
   blocksChangedV1,
   blocksChangedV1Schema,
+  dmSettingsChangedV1,
+  dmSettingsChangedV1Schema,
   dmChangedV1,
   dmChangedV1Schema,
   dmMessageEditedV1,
@@ -65,6 +67,9 @@ export type PersonFrame =
   // The person's own block list changed (#3710). It has no content: who is
   // blocked is read from GET /v1/blocks and nowhere else (blocks.tsx).
   | { readonly kind: 'blocks_changed' }
+  // Direct messages were turned on or off for this person or for the server
+  // (#3782). It has no content: dms_enabled is read from the DM snapshot.
+  | { readonly kind: 'dm_settings_changed' }
   // Chat translation (issue #2837, design §4.5): a completion for one of this
   // person's requests, and the reset that drops translations in a scope.
   | { readonly kind: 'translation_ready'; readonly ready: TranslationReadyV1 }
@@ -120,6 +125,8 @@ export function parsePersonFrame(data: unknown): PersonFrame | null {
     }
     case blocksChangedV1Schema:
       return checked(blocksChangedV1, body) === null ? null : { kind: 'blocks_changed' };
+    case dmSettingsChangedV1Schema:
+      return checked(dmSettingsChangedV1, body) === null ? null : { kind: 'dm_settings_changed' };
     case privateCallRingingV1Schema:
     case privateCallSnapshotV1Schema:
     case privateCallStateV1Schema:

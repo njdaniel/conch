@@ -79,6 +79,7 @@ func TestDMGoldenFixtures(t *testing.T) {
 		{"dm-preferences-v1-default.json", func() dmValidator { return new(DMPreferencesV1) }},
 		{"dm-file-v1.json", func() dmValidator { return new(DMFileV1) }},
 		{"dm-changed-v1.json", func() dmValidator { return new(DMChangedV1) }},
+		{"dm-settings-changed-v1.json", func() dmValidator { return new(DMSettingsChangedV1) }},
 		{"dm-snapshot-v1.json", func() dmValidator { return new(DMSnapshotV1) }},
 		{"dm-snapshot-v1-empty.json", func() dmValidator { return new(DMSnapshotV1) }},
 		{"person-stream-hello-v1.json", func() dmValidator { return new(PersonStreamHelloV1) }},
@@ -413,6 +414,10 @@ func TestDMValidate(t *testing.T) {
 		{"changed no kind", DMChangedV1{Schema: DMChangedSchemaV1, ConversationID: 12}, false},
 		{"changed no conversation", DMChangedV1{Schema: DMChangedSchemaV1, Kind: DMChangeRead}, false},
 
+		{"settings changed", DMSettingsChangedV1{Schema: "conch.dm_settings_changed.v1"}, true},
+		{"settings changed no schema", DMSettingsChangedV1{}, false},
+		{"settings changed other schema", DMSettingsChangedV1{Schema: DMChangedSchemaV1}, false},
+
 		{"snapshot", DMSnapshotV1{Schema: DMSnapshotSchemaV1, Conversations: []DMConversationV1{conv()}, TakenAt: at}, true},
 		// Archived conversations are in the snapshot: a message received while
 		// offline in one is found by its revision, as in an open one.
@@ -433,6 +438,18 @@ func TestDMValidate(t *testing.T) {
 				t.Fatal("Validate() = nil, want an error")
 			}
 		})
+	}
+}
+
+// The settings signal is its schema name and nothing else: a field added to it
+// would tell its reader something the design keeps out of it (issue #3782).
+func TestDMSettingsChangedV1HoldsNothing(t *testing.T) {
+	raw, err := json.Marshal(DMSettingsChangedV1{Schema: DMSettingsChangedSchemaV1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), `{"schema":"conch.dm_settings_changed.v1"}`; got != want {
+		t.Errorf("wire = %s, want %s", got, want)
 	}
 }
 

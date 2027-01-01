@@ -3627,6 +3627,32 @@
       ]
     }
   },
+  "POST /v1/dms/{conversation}/translations": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/translations capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/translations capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/dms/{conversation}/translations own_sign_in_required"
+      ]
+    }
+  },
   "POST /v1/guest/convert": {
     "agent_no_manifest": {
       "status": 403,

@@ -15,7 +15,8 @@ import type { ChannelChat } from '../state/messages';
 import type { Person } from '../useLiveChannel';
 import { OpenTranslationSettings } from '../joiningSettings';
 import { TranslationProvider, useTranslationRow } from './context';
-import { createdAt, FakeApi, FakeHub, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
+import { keyOf, placeKey } from './client';
+import { createdAt, FakeApi, FakeHub, general, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
 import { TranslationSettings } from './TranslationSettings';
 import { TranslationNotes } from './ConversationNotes';
 import { held, pressTwice } from '../pressTwice.testing';
@@ -57,7 +58,7 @@ function menuItems(): string[] {
 
 async function answered(r: Rig, extra: Partial<MessageTranslationV1>, explicit = true) {
   if (explicit) {
-    act(() => { r.client.translate('general', 7, 1, Date.parse(createdAt)); });
+    act(() => { r.client.translate(general, 1, Date.parse(createdAt)); });
   }
   await act(async () => { await settle(); });
   act(() => { r.hub.ready(item(r.api.last(), 1, extra)); });
@@ -266,7 +267,7 @@ describe('lang, dir and accessible names (design §6.4)', () => {
 
   it('a right-to-left translation lays itself out (dir=auto)', async () => {
     const r = await shown(by(1));
-    act(() => { r.client.translate('general', 7, 1, Date.parse(createdAt), 'ar'); });
+    act(() => { r.client.translate(general, 1, Date.parse(createdAt), 'ar'); });
     await act(async () => { await settle(); });
     act(() => { r.hub.ready(item(r.api.last(), 1, { parts: [{ kind: 'text', text: 'مرحبا يا أصدقاء' }] })); });
     const body = document.querySelector('.translated-body');
@@ -312,7 +313,7 @@ describe('the message menu (design §6.3)', () => {
 
   it('keeps focus on the same item when a translation changes the items while open', async () => {
     const r = await shown(by(1));
-    act(() => { r.client.translate('general', 7, 1, Date.parse(createdAt)); });
+    act(() => { r.client.translate(general, 1, Date.parse(createdAt)); });
     await act(async () => { await settle(); });
     const menu = openMenu();
     // Pending: no Translate; Translate to… is first.
@@ -672,7 +673,7 @@ describe('the review of #2837', () => {
     const opener = document.createElement('button');
     document.body.append(opener);
     opener.focus();
-    act(() => { r.client.translate('general', 7, 1, revision); });
+    act(() => { r.client.translate(general, 1, revision); });
     opener.remove();
     act(() => { r.client.closeSheet(); });
     expect(document.activeElement).toBe(more);
@@ -756,7 +757,7 @@ describe('the review of #2837', () => {
     await settle();
     const draws = { one: 0, two: 0 };
     function Probe({ id }: { readonly id: 1 | 2 }) {
-      useTranslationRow(7, id);
+      useTranslationRow(placeKey(general), keyOf(general, id));
       const n = useRef(0);
       n.current += 1;
       draws[id === 1 ? 'one' : 'two'] = n.current;
@@ -764,7 +765,7 @@ describe('the review of #2837', () => {
     }
     render(<TranslationProvider client={r.client}><Probe id={1} /><Probe id={2} /></TranslationProvider>);
     const before = { ...draws };
-    act(() => { r.client.translate('general', 7, 1, revision); });
+    act(() => { r.client.translate(general, 1, revision); });
     await act(async () => { await settle(); });
     expect(draws.one).toBeGreaterThan(before.one);
     expect(draws.two).toBe(before.two);
@@ -815,7 +816,7 @@ describe('the second review of #2837: focus when the opener has gone', () => {
     render(
       <TranslationProvider client={r.client}>
         <section className="conversation">
-          <TranslationNotes channelId={7} />
+          <TranslationNotes place={placeKey(general)} />
           <ol><li>a message</li></ol>
           <form className="composer"><textarea aria-label="Message #general" /></form>
         </section>

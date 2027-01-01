@@ -40,8 +40,9 @@ import { useAuthorNames } from './useAuthorNames';
 import { useWheelAhead } from './wheelAhead';
 import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
 import { fromServer } from './schema/validate';
-import { useMessageTranslation } from './translation/MessageTranslation';
+import { useMessageTranslation, useTranslationSwap } from './translation/MessageTranslation';
 import { TranslationNotes } from './translation/ConversationNotes';
+import { useCopy } from './useCopy';
 
 // KeepView is the conversation's own scroll keeper, which a row calls when a
 // translation swaps its text (chat translation design §6.2): a reader in older
@@ -316,17 +317,11 @@ function ShownMessage({
   const more = useRef<HTMLButtonElement>(null);
   const { addReaction, picker, hasReactionControls } = useReactionPicker(message.id, message.removed !== true, more);
   const who = messageName(message, people);
-  const translation = useMessageTranslation({ message, channel, viewer, who, row });
+  const translation = useMessageTranslation({ message, place: { kind: 'channel', channel, channelId: message.channel_id }, viewer, who, row });
   // A swap of the shown text, or of the line under it, changes the row's
   // height: the conversation keeps the reader's place.
   const keepView = useContext(KeepView);
-  const swapped = `${translation.body === null ? 'o' : 't'}|${translation.indicator === null ? '' : 'i'}`;
-  const lastSwap = useRef(swapped);
-  useLayoutEffect(() => {
-    if (lastSwap.current === swapped) return;
-    lastSwap.current = swapped;
-    keepView?.();
-  }, [swapped, keepView]);
+  useTranslationSwap(translation, keepView);
   const body = useDisplayBody(message);
   const context = replyContext(root, useDisplayBody(root === 'blocked' ? null : root), people);
   const approval = message.removed === true ? null : approvalOf(message);
@@ -336,43 +331,13 @@ function ShownMessage({
   // unchanged (F26).
   const [fileNames, setFileNames] = useState<ReadonlyMap<number, string>>(new Map());
   const nameOnly = attachments !== null && attachments.file_ids.every((id) => fileNames.has(id)) && message.body === attachments.file_ids.map((id) => fileNames.get(id)).join(', ');
-  const [copyNotice, setCopyNotice] = useState('');
-  const [manualCopy, setManualCopy] = useState<string | null>(null);
-  const copyField = useRef<HTMLTextAreaElement>(null);
-  const copyRequest = useRef(0);
-  useLayoutEffect(() => {
-    if (message.removed === true) {
-      setManualCopy(null);
-      setCopyNotice('');
-    }
-    // A clipboard result cannot restore content after removal or unmount.
-    return () => { copyRequest.current++; };
-  }, [message.removed]);
-  useEffect(() => {
-    if (manualCopy !== null) { copyField.current?.focus(); copyField.current?.select(); }
-  }, [manualCopy]);
+  const copied = useCopy(message.removed === true, more);
   useEffect(() => {
     if (!highlighted || jumpedNow.current === undefined) return;
     row.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
     row.current?.focus({ preventScroll: true });
     jumpedNow.current();
   }, [highlighted]);
-  function copy(kind: 'link' | 'text' | 'original') {
-    if (message.removed === true) return;
-    const request = ++copyRequest.current;
-    // Copy text copies what is shown: the translation while it is shown.
-    const value = kind === 'link' ? `${platform.services.origin()}/app/${hashForMessage(channel, message.id)}` : kind === 'text' ? translation.shownText ?? message.body : message.body;
-    setManualCopy(null);
-    more.current?.focus();
-    void Promise.resolve().then(() => platform.services.copyText(value)).then(() => {
-      if (request !== copyRequest.current) return;
-      setCopyNotice(kind === 'link' ? 'Link copied.' : kind === 'original' ? 'Original copied.' : 'Text copied.');
-    }).catch(() => {
-      if (request !== copyRequest.current) return;
-      setCopyNotice('Clipboard unavailable. Copy the selected text.');
-      setManualCopy(value);
-    });
-  }
   const items: readonly MenuItem[] = message.removed === true ? [] : [
     ...(editor === undefined && onEdit !== undefined ? [{ key: 'edit', label: 'Edit', onSelect: () => { onEdit(message.id); } }] : []),
     ...(onReply === undefined || message.thread_root_id !== undefined ? [] : [{
@@ -390,9 +355,10 @@ function ShownMessage({
     // Copy does: the menu item it was on goes with the menu, and a sheet it
     // opens returns focus there when it closes.
     ...(editor === undefined ? translation.items.map((item) => ({ ...item, onSelect: () => { more.current?.focus(); item.onSelect(); } })) : []),
-    { key: 'copy-link', label: 'Copy link', onSelect: () => { copy('link'); } },
-    { key: 'copy-text', label: 'Copy text', onSelect: () => { copy('text'); } },
-    ...(translation.shownText === null || editor !== undefined ? [] : [{ key: 'copy-original', label: 'Copy original', onSelect: () => { copy('original'); } }]),
+    { key: 'copy-link', label: 'Copy link', onSelect: () => { copied.copy(`${platform.services.origin()}/app/${hashForMessage(channel, message.id)}`, 'Link copied.'); } },
+    // Copy text copies what is shown: the translation while it is shown.
+    { key: 'copy-text', label: 'Copy text', onSelect: () => { copied.copy(translation.shownText ?? message.body, 'Text copied.'); } },
+    ...(translation.shownText === null || editor !== undefined ? [] : [{ key: 'copy-original', label: 'Copy original', onSelect: () => { copied.copy(message.body, 'Original copied.'); } }]),
   ];
   const [menuOpen, setMenuOpen] = useState(false);
   const openers = useOpeners(items.length > 0, () => {
@@ -441,8 +407,8 @@ function ShownMessage({
           outcome, said once (chat translation design §6.4). */}
       {/* The outcome is for a screen reader only (vh): the row's height
           never changes for it. A copy's notice shows as before. */}
-      {message.removed === true || (copyNotice === '' && translation.announcement === '') ? null : <p role="status" {...(copyNotice === '' ? { className: 'vh' } : {})}>{copyNotice === '' ? translation.announcement : copyNotice}</p>}
-      {message.removed === true || manualCopy === null ? null : <label>Copy manually<textarea ref={copyField} readOnly value={manualCopy} onFocus={(event) => { event.currentTarget.select(); }} /></label>}
+      {message.removed === true || (copied.notice === '' && translation.announcement === '') ? null : <p role="status" {...(copied.notice === '' ? { className: 'vh' } : {})}>{copied.notice === '' ? translation.announcement : copied.notice}</p>}
+      {copied.manual}
       {notice === undefined || notice === null ? null : <p role="status" className="edit-notice">{notice}</p>}
       {items.length === 0 ? null : (
         <ActionsMenu label={`More actions for ${who}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} {...(inSearch ? {} : { placement: 'chat' as const })} />
@@ -2305,7 +2271,7 @@ export function Conversation({
       </header>
       <div ref={feedRef} className="conversation-feed" inert={threadPage}>
       {live === 'reconnecting' || rereading ? <p className="stale banner">This conversation may be out of date</p> : null}
-      <TranslationNotes channelId={channelId} />
+      <TranslationNotes place={channelId === undefined ? undefined : `channel:${String(channelId)}`} />
       {chat.history === 'error' ? (
         <div className="banner problem">
           <p>Cannot load the messages</p>
