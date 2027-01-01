@@ -24,11 +24,12 @@ import acceptedCall from '../../../pkg/schema/testdata/private-call-response-v1-
 import activeCall from '../../../pkg/schema/testdata/private-call-state-v1.json';
 import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
 import type { VoiceSessionResult } from '../api';
-import type { CallEvent, CallReply, PrivateCallAPI } from '../calls/api';
+import type { CallEvent, CallReply, PrivateCallAPI, PrivateCallMediaHandle } from '../calls/api';
 import { PrivateCalls } from '../calls/controller';
 import { platform } from '../platform';
 import type { PrivateCallSessionV1, PrivateCallV1 } from '../schema/generated';
 import { VoiceClient, companionQualities } from './connection';
+import { outputMoved, outputRefused, type Output } from './devices';
 import { FakeClock, settle } from './fakes';
 
 type Sink = (...args: unknown[]) => void;
@@ -41,6 +42,7 @@ interface Deferred<T> {
 // the clones the tap made of it.
 interface StubMedia {
   deviceId: string;
+  label: string;
   readyState: string;
   stopped: number;
   clones: { enabled: boolean; stopped: number; stop: () => void }[];
@@ -149,6 +151,9 @@ interface Stub {
   restarts: unknown[];
   restart: Deferred<undefined> | null;
   restartFails: Error | null;
+  // What the browser says to a capture of a device ('default' for none
+  // named), first or by a restart: null captures it.
+  refuses: ((device: string) => Error | null) | null;
   devices: StubDevice[];
   listed: unknown[][];
   contexts: StubAudio[];
@@ -175,6 +180,8 @@ interface Stub {
   // When set, each restart of the camera waits for the next of these.
   videoRestartHolds: Deferred<undefined>[];
   permissions: { canPublish: boolean; canPublishSources: number[] } | undefined;
+  // The microphone's publication as the SDK holds it.
+  microphones: Map<string, { track: unknown }>;
 }
 interface StubSettings {
   channelCount?: number;
@@ -290,6 +297,7 @@ const state = vi.hoisted((): Stub => {
     restarts: [],
     restart: null,
     restartFails: null,
+    refuses: null,
     devices: [],
     listed: [],
     contexts: [],
@@ -306,6 +314,7 @@ const state = vi.hoisted((): Stub => {
     videoHolds: [],
     videoRestartHolds: [],
     permissions: undefined,
+    microphones: new Map(),
   };
 });
 
@@ -411,6 +420,9 @@ vi.mock('livekit-client', () => {
     }
     const m: StubMedia = {
       deviceId: exact,
+      get label() {
+        return state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === exact)?.label ?? '';
+      },
       filters,
       readyState: 'live',
       stopped: 0,
@@ -471,6 +483,8 @@ vi.mock('livekit-client', () => {
       state.restart = null;
       if (held !== null) await held.promise;
       if (state.restartFails !== null) throw state.restartFails;
+      const refused = state.refuses?.(media(options).deviceId) ?? null;
+      if (refused !== null) throw refused;
       this.mediaStreamTrack = media(options);
     };
     // The browser's own change of a live capture's filters, which Chromium
@@ -577,6 +591,7 @@ vi.mock('livekit-client', () => {
       get permissions() {
         return state.permissions;
       },
+      trackPublications: state.microphones,
       publishTrack: (track: { source?: string }, options?: { source?: string }) => {
         if (options?.source !== undefined && options.source !== 'microphone') {
           if (!state.shareGranted) {
@@ -607,6 +622,8 @@ vi.mock('livekit-client', () => {
           return gate === null ? pend() : gate.promise.then(pend);
         }
         state.calls.push('publish');
+        // The SDK keeps the publication it made, and its track (issue #3565).
+        state.microphones.set('microphone', { track });
         if (state.publishFails) return Promise.reject(new Error('publish refused'));
         return state.publish === null ? Promise.resolve(pub()) : state.publish.promise;
       },
@@ -693,6 +710,8 @@ vi.mock('livekit-client', () => {
       Reconnecting: 'rc',
       Reconnected: 'rd',
       SignalReconnecting: 'src',
+      ParticipantConnected: 'pc',
+      ParticipantDisconnected: 'pd',
       Disconnected: 'dc',
       ActiveSpeakersChanged: 'as',
       TrackPublished: 'tp',
@@ -745,8 +764,13 @@ vi.mock('livekit-client', () => {
     createLocalAudioTrack: (options: unknown) => {
       state.captureOptions = options;
       state.calls.push('capture');
-      const captured = () => ({ mediaStreamTrack: media(options), constraints: options });
-      if (state.capture === null) return Promise.resolve(captured());
+      const captured = () => {
+        const m = media(options);
+        const refused = state.refuses?.(m.deviceId) ?? null;
+        if (refused !== null) throw refused;
+        return { mediaStreamTrack: m, constraints: options };
+      };
+      if (state.capture === null) return new Promise((resolve) => { resolve(captured()); });
       const pending = state.capture;
       return pending.promise.then(captured);
     },
@@ -760,8 +784,14 @@ vi.mock('livekit-client', () => {
   };
 });
 
-import { cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
+import { callMicrophoneInstead, callMicrophoneLost, cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
 import type { Room, RoomEvents } from './connection';
+
+// jsdom's elements have no speakers to choose; a browser's do.
+Object.defineProperties(HTMLMediaElement.prototype, {
+  sinkId: { configurable: true, writable: true, value: '' },
+  setSinkId: { configurable: true, value(this: HTMLMediaElement, id: string) { Object.assign(this, { sinkId: id }); return Promise.resolve(); } },
+});
 import { CameraClient } from './camera';
 import { DisconnectReason, RoomEvent, Track, type RoomOptions } from 'livekit-client';
 
@@ -860,6 +890,7 @@ beforeEach(() => {
   state.restarts.length = 0;
   state.restart = null;
   state.restartFails = null;
+  state.refuses = null;
   state.devices = [];
   state.listed.length = 0;
   state.contexts.length = 0;
@@ -873,6 +904,7 @@ beforeEach(() => {
   state.videoHolds.length = 0;
   state.videoRestartHolds.length = 0;
   state.permissions = undefined;
+  state.microphones.clear();
   vi.stubGlobal(
     'AudioContext',
     class extends StubAudio {
@@ -899,6 +931,7 @@ const events = {
   onScreenEnded: () => undefined,
   onStreamTracks: () => undefined,
   onMicrophoneLost: () => undefined,
+  onMicrophonePermission: () => undefined,
   onMeter: () => undefined,
   onPlayback: () => undefined,
   onDevicesChanged: () => undefined,
@@ -985,7 +1018,7 @@ describe('a private call microphone', () => {
 
   it('captures the saved device, and starts live in open mic', async () => {
     const abort = new AbortController();
-    await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: 'usb-mic', transmit: true });
+    await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: { id: 'usb-mic', label: 'USB' }, transmit: true });
     expect(state.captureOptions).toEqual(expect.objectContaining({ deviceId: { exact: 'usb-mic' } }));
     expect(state.calls).toEqual(['connect', 'capture', 'publish']);
     abort.abort();
@@ -1015,6 +1048,304 @@ describe('a private call microphone', () => {
     handle.setMuted(true);
     expect(state.calls).toEqual([]);
   });
+
+  // Which microphone a call captures (issue #3822), as the browser lists them
+  // and as it refuses a device that is not there.
+  const mic = (id: string, label: string): StubDevice => ({ kind: 'audioinput', deviceId: id, label });
+  const system = mic('default', 'Built-in');
+  const headset = { id: 'headset', label: 'Headset' };
+  const onlyListed = (device: string): Error | null =>
+    state.devices.some((d) => d.deviceId === device) ? null : new DOMException('gone', device === 'default' ? 'NotFoundError' : 'OverconstrainedError');
+  const instead = callMicrophoneInstead('Built-in');
+
+  it.each<{ name: string; devices: StubDevice[]; chosen: typeof headset | null; used: string; note: string | null }>([
+    { name: 'the one chosen, by its id', devices: [system, mic('headset', 'Headset')], chosen: headset, used: 'headset', note: null },
+    { name: 'the one chosen, under a new id', devices: [system, mic('new-id', 'Headset')], chosen: headset, used: 'new-id', note: null },
+    { name: 'the default where the one chosen is not there', devices: [system], chosen: headset, used: 'default', note: instead },
+    { name: 'the default where two have the name', devices: [system, mic('x', 'Headset'), mic('y', 'Headset')], chosen: headset, used: 'default', note: instead },
+    { name: 'the default with none chosen', devices: [system, mic('headset', 'Headset')], chosen: null, used: 'default', note: null },
+  ])('captures $name', async ({ devices, chosen, used, note }) => {
+    state.devices = devices;
+    state.refuses = onlyListed;
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: chosen, transmit: true });
+    expect(state.tracks).toHaveLength(1);
+    expect(state.tracks[0]?.mediaStreamTrack.deviceId).toBe(used);
+    // Found before it is captured: no other device is opened on the way.
+    expect(state.restarts).toEqual([]);
+    expect(handle.microphone()).toMatchObject({ problem: null, note });
+    abort.abort();
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+  });
+
+  it('finds the one chosen by its name once the browser names its devices', async () => {
+    state.devices = [mic('default', ''), mic('new-id', '')];
+    state.refuses = (device) => {
+      const refused = onlyListed(device);
+      // Allowed a microphone, the browser names them all.
+      if (refused === null) state.devices = [system, mic('new-id', 'Headset')];
+      return refused;
+    };
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: headset, transmit: true });
+    expect(state.tracks).toHaveLength(1);
+    expect(state.tracks[0]?.mediaStreamTrack.deviceId).toBe('new-id');
+    expect(handle.microphone().note).toBeNull();
+    abort.abort();
+  });
+
+  it.each(['NotAllowedError', 'NotFoundError', 'NotReadableError'])('joins with no microphone on %s: the error is the caller\'s', async (name) => {
+    state.refuses = () => new DOMException('refused', name);
+    const abort = new AbortController();
+    await expect(connectPrivateCall(grant(), abort.signal, () => undefined)).rejects.toMatchObject({ name });
+    expect(state.calls).toEqual(['connect', 'capture', 'disconnect']);
+  });
+
+  // The two ways a microphone goes: its capture ends, or its device is no
+  // longer listed while the capture runs on (Linux).
+  const gone = {
+    'its capture ends': () => { state.tracks[0]?.ended(); return Promise.resolve(); },
+    'its device goes': async () => {
+      state.devices = [system];
+      state.handlers.get('mdc')?.();
+      await vi.waitFor(() => { expect(state.tracks[0]?.stopped).toBe(1); });
+    },
+  };
+  type Hold = (handle: PrivateCallMediaHandle) => void;
+  const live: Hold = () => undefined;
+  const muted: Hold = (handle) => { handle.setMuted(true); };
+  const keyUp: Hold = (handle) => { handle.setPushToTalk(true); };
+  it.each<{ way: keyof typeof gone; how: string; hold: Hold; sends: boolean }>([
+    { way: 'its capture ends', how: 'live', hold: live, sends: true },
+    { way: 'its capture ends', how: 'muted', hold: muted, sends: false },
+    { way: 'its capture ends', how: 'in push to talk with the key up', hold: keyUp, sends: false },
+    { way: 'its device goes', how: 'live', hold: live, sends: true },
+    { way: 'its device goes', how: 'muted', hold: muted, sends: false },
+    { way: 'its device goes', how: 'in push to talk with the key up', hold: keyUp, sends: false },
+  ])('$how when $way: says so, captures nothing by itself, and comes back as it was', async ({ way, hold, sends }) => {
+    state.devices = [system, mic('headset', 'Headset')];
+    state.refuses = onlyListed;
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: headset, transmit: true });
+    hold(handle);
+    const told = vi.fn();
+    handle.subscribe(told);
+    state.calls.length = 0;
+    await gone[way]();
+    expect(handle.microphone().problem).toBe(callMicrophoneLost);
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(state.calls).toEqual(['premute']);
+    // Neither the devices changing, nor the talk key, nor an unmute captures.
+    state.devices = [system, mic('headset', 'Headset')];
+    state.handlers.get('mdc')?.();
+    handle.setTalking(true);
+    handle.setTalking(false);
+    await Promise.resolve();
+    expect(state.calls).not.toContain('track-unmute');
+    expect(state.restarts).toEqual([]);
+
+    state.devices = [system];
+    state.calls.length = 0;
+    await handle.openMicrophone(headset);
+    expect(handle.microphone()).toMatchObject({ problem: null, note: instead });
+    // Silent before the new capture, and after it only what may be sent.
+    expect(state.calls.slice(0, 2)).toEqual(['premute', 'restart']);
+    expect(state.calls.at(-1)).toBe(sends ? 'track-unmute' : 'premute');
+    expect(state.calls.filter((c) => c === 'track-unmute')).toHaveLength(sends ? 1 : 0);
+    abort.abort();
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+  });
+
+  it('says why a microphone could not be opened again, and opens none after the call', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    // With a microphone in use there is nothing to open.
+    await handle.openMicrophone(null);
+    expect(state.restarts).toEqual([]);
+    state.tracks[0]?.ended();
+    state.refuses = () => new DOMException('refused', 'NotFoundError');
+    await handle.openMicrophone(null);
+    expect(handle.microphone().problem).toBe('No microphone was found. Connect one and try again.');
+    // The call ends while the browser opens one: it is stopped.
+    state.refuses = null;
+    const opened = deferred<undefined>();
+    state.restart = opened;
+    const opening = handle.openMicrophone(null);
+    abort.abort();
+    opened.resolve(undefined);
+    await opening;
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+    expect(state.calls.at(-1)).not.toBe('track-unmute');
+  });
+
+  it('says so again when the one opened goes while it is being opened', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.tracks[0]?.ended();
+    // It ends as soon as the browser has it, before the call goes on.
+    state.refuses = () => {
+      queueMicrotask(() => { state.tracks[0]?.ended(); });
+      return null;
+    };
+    await handle.openMicrophone(null);
+    expect(state.restarts).toHaveLength(1);
+    expect(handle.microphone().problem).toBe(callMicrophoneLost);
+    expect(state.calls.at(-1)).toBe('premute');
+    state.refuses = null;
+    await handle.openMicrophone(null);
+    expect(handle.microphone().problem).toBeNull();
+    abort.abort();
+  });
+
+  // The chosen one fails only after the call ended: the default is not opened
+  // for it.
+  it('opens no other microphone after the call: at Join', async () => {
+    const held = deferred<undefined>();
+    state.capture = held;
+    state.refuses = onlyListed;
+    const abort = new AbortController();
+    const joining = connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: headset, transmit: true });
+    const refused = expect(joining).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => { expect(state.calls).toEqual(['connect', 'capture']); });
+    state.capture = null;
+    abort.abort();
+    held.resolve(undefined);
+    await refused;
+    expect(state.calls).toEqual(['connect', 'capture', 'disconnect']);
+  });
+
+  it('opens no other microphone after the call: asked for in it', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.tracks[0]?.ended();
+    const held = deferred<undefined>();
+    state.restart = held;
+    state.refuses = onlyListed;
+    const opening = handle.openMicrophone(headset);
+    await vi.waitFor(() => { expect(state.restarts).toHaveLength(1); });
+    abort.abort();
+    held.resolve(undefined);
+    await opening;
+    expect(state.calls.filter((c) => c === 'capture' || c === 'restart')).toEqual(['capture', 'restart']);
+    expect(state.tracks[0]?.mediaStreamTrack.readyState).toBe('ended');
+  });
+});
+
+// The line of a private call (issue #3823): the SDK's events and the page's own
+// look each second reach the handle, and stop with the call.
+describe('a private call line', () => {
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 3_600_000).toISOString() }) as PrivateCallSessionV1;
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1000);
+  const said = (event: string, ...args: unknown[]) => state.handlers.get(event)?.(...args);
+
+  async function joined() {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    const lines: string[] = [];
+    handle.subscribe(() => lines.push(handle.line()));
+    const path = { state: 'connected' };
+    Object.assign(state.tracks[0] ?? {}, { sender: { transport: { iceTransport: path } } });
+    // The other person's voice: 50 packets a second while it arrives.
+    const voice = { arrives: true, packets: 0 };
+    const track = {
+      kind: 'audio', source: 'microphone', sid: 'TR_1', isMuted: false, attach: () => document.createElement('audio'), detach: () => [],
+      receiver: {
+        getStats: () => {
+          if (voice.arrives) voice.packets += 50;
+          return Promise.resolve(new Map([['in', { type: 'inbound-rtp', packetsReceived: voice.packets }], ['codec', { type: 'codec' }]]));
+        },
+      },
+    };
+    said('ts', track);
+    return { abort, handle, lines, path, voice, track };
+  }
+
+  it.each(['src', 'rc'])('is this page\'s while the SDK reconnects (%s), and up once it has', async (event) => {
+    const { abort, handle, lines } = await joined();
+    said(event);
+    await seconds(2);
+    expect(handle.line()).toBe('up');
+    await seconds(2);
+    expect(handle.line()).toBe('own');
+    said('rd');
+    expect(handle.line()).toBe('up');
+    expect(lines).toEqual(['own', 'up']);
+    abort.abort();
+  });
+
+  it('is this page\'s when the browser has no answer from the server', async () => {
+    const { abort, handle, path, voice } = await joined();
+    await seconds(3);
+    voice.arrives = false;
+    await seconds(5);
+    path.state = 'disconnected';
+    await seconds(1);
+    expect(handle.line()).toBe('own');
+    path.state = 'connected';
+    voice.arrives = true;
+    await seconds(1);
+    expect(handle.line()).toBe('up');
+    abort.abort();
+  });
+
+  it('is the other person\'s when they are gone, or their sound is, but not when they mute', async () => {
+    const { abort, handle, lines, voice, track } = await joined();
+    said('pd');
+    await seconds(4);
+    expect(handle.line()).toBe('peer');
+    said('pc');
+    expect(handle.line()).toBe('up');
+    voice.arrives = false;
+    track.isMuted = true;
+    await seconds(20);
+    expect(handle.line()).toBe('up');
+    track.isMuted = false;
+    await seconds(10);
+    expect(handle.line()).toBe('peer');
+    voice.arrives = true;
+    await seconds(1);
+    expect(lines).toEqual(['peer', 'up', 'peer', 'up']);
+    abort.abort();
+  });
+
+  it('is not looked at after the call', async () => {
+    const { abort, lines, voice, path } = await joined();
+    abort.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    const { packets } = voice;
+    path.state = 'disconnected';
+    said('pd');
+    await seconds(10);
+    expect(lines).toEqual([]);
+    expect(voice.packets).toBe(packets);
+  });
+});
+
+// livekit-client keeps one detached audio element and hands it to the next
+// voice (issue #3821), as channel voice left it: the volume the person set for
+// somebody there is still on it.
+it.each([0, 0.4, 1])('plays a private call in full on an element channel voice left at volume %f', async (left) => {
+  const grant = { ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+  const abort = new AbortController();
+  const reused = document.createElement('audio');
+  // Turned down in a channel, by the channel's own adapter.
+  const channel = newLiveKitRoom();
+  await channel.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', true, events);
+  channel.setVolume(8, left);
+  // As the SDK: attaching unmutes the element, and leaves its volume.
+  const attach = () => { reused.muted = false; return reused; };
+  const voice = (sid: string) => ({ kind: 'audio', source: 'microphone', sid, attach, detach: () => [reused] });
+  state.handlers.get('ts')?.(voice('TR_channel'), { setSubscribed: () => undefined }, { identity: 'p8' });
+  expect(reused.volume).toBe(left);
+  await channel.close();
+
+  await connectPrivateCall(grant, abort.signal, () => undefined);
+  state.handlers.get('ts')?.(voice('TR_call'));
+  expect(reused.volume).toBe(1);
+  expect(reused.muted).toBe(false);
+  abort.abort();
 });
 
 // The room API unmuting a private call's microphone while it should be
@@ -1144,6 +1475,32 @@ describe('a private call on a hidden phone page', () => {
     abort.abort();
   });
 
+  // The phone locks while the browser is still opening a microphone again.
+  it.each([
+    { how: 'and says so', hide: () => { visibility('hidden'); } },
+    { how: 'by an event this page missed', hide: () => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); } },
+  ])('sends nothing on a microphone opened again when the page is hidden meanwhile, $how', async ({ hide }) => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.tracks[0]?.ended();
+    const held = deferred<undefined>();
+    state.restart = held;
+    const opening = handle.openMicrophone(null);
+    await vi.waitFor(() => { expect(state.restarts).toHaveLength(1); });
+    hide();
+    held.resolve(undefined);
+    await opening;
+    expect(state.calls).not.toContain('track-unmute');
+    expect(sending()).toBe(false);
+    expect(handle.microphone()).toMatchObject({ problem: null, mutedOnHide: true });
+    visibility('visible');
+    expect(sending()).toBe(false);
+    handle.setMuted(false);
+    expect(sending()).toBe(true);
+    abort.abort();
+  });
+
   it('leaves the person\'s own mute alone, and shows no reason for it', async () => {
     device(true);
     const abort = new AbortController();
@@ -1171,13 +1528,13 @@ describe('a private call on a hidden phone page', () => {
     const heard = vi.fn();
     handle.subscribe(heard);
     const first = handle.microphone();
-    expect(first).toEqual({ muted: false, mutedOnHide: false, pushToTalk: false });
+    expect(first).toEqual({ muted: false, mutedOnHide: false, pushToTalk: false, problem: null, note: null });
     // The same object until something changes (useSyncExternalStore).
     expect(handle.microphone()).toBe(first);
     handle.setMuted(true);
-    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: false });
+    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: false, problem: null, note: null });
     handle.setPushToTalk(true);
-    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: true });
+    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: true, problem: null, note: null });
     handle.setMuted(false);
     expect(heard).toHaveBeenCalledTimes(3);
     // Holding the key changes no state the controls show.
@@ -1692,6 +2049,35 @@ describe('the SDK adapter', () => {
 });
 
 // Issue #444: watch only, the share and the watch view, through the adapter.
+// Issue #3825: the browser's own word on the way to LiveKit, from whatever this
+// page sends or receives.
+describe('the way to LiveKit', () => {
+  const end = (way: string) => ({ transport: { iceTransport: { state: way } } });
+  const publish = (publications: Map<string, unknown>, track: unknown) => { publications.set('way', { track }); };
+
+  it.each([
+    ['nothing sent or received', undefined, undefined, null],
+    ['the browser does not say', { transport: null }, undefined, null],
+    ['the microphone goes out', end('connected'), undefined, 'up'],
+    ['no answer, looked for again', end('disconnected'), undefined, 'down'],
+    ['given up', end('failed'), undefined, 'down'],
+    ['listening alone, the way down', undefined, end('disconnected'), 'down'],
+    ['listening alone, the way up', undefined, end('completed'), 'up'],
+    ['one of the two ways down', end('connected'), end('disconnected'), 'down'],
+  ] as const)('%s', async (_what, sender, receiver, said) => {
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    publish(state.microphones, { sender });
+    const publications = new Map<string, unknown>();
+    publish(publications, { receiver });
+    state.remote.set('p8', { identity: 'p8', trackPublications: publications } as unknown as { trackPublications: Map<string, StubRemotePub> });
+    expect(room.path?.()).toBe(said);
+    state.microphones.clear();
+    state.remote.clear();
+    await room.close();
+  });
+});
+
 describe('watch only', () => {
   it('captures nothing on connecting, and publishes the microphone muted when asked', async () => {
     const room = newLiveKitRoom();
@@ -2009,6 +2395,10 @@ describe('the watch view', () => {
     return p;
   };
   const layers = () => state.calls.filter((c) => c.startsWith('quality') || c.startsWith('dimensions'));
+  // A picture played listens to the document (full screen, #3658) until its
+  // tile lets it go, so each test's are let go after it.
+  const played: (() => void)[] = [];
+  afterEach(() => { for (const letGo of played.splice(0)) letGo(); });
   // show plays a watched publisher's picture into a tile of a size (issue
   // #2556): the tile opened, then the picture arriving on its publication.
   const show = (room: ReturnType<typeof newLiveKitRoom>, principal: number, pub: StubRemotePub, identity = `p${String(principal)}`, width = 1280, height = 720) => {
@@ -2018,6 +2408,7 @@ describe('the watch view', () => {
     const picture = { source: 'screen_share', kind: 'video', sid: pub.trackSid, mediaStreamTrack: { kind: 'video' }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
     pub.track = picture;
     room.attachStream(principal, { video, audio: document.createElement('audio') });
+    played.push(() => { room.attachStream(principal, null); });
     state.handlers.get('ts')?.(picture, pub, { identity });
     return { video, picture };
   };
@@ -2108,6 +2499,159 @@ describe('the watch view', () => {
     // Asked again, nothing changes.
     room.setWatches(new Set([8, 9]), 9);
     expect(layers()).toHaveLength(5);
+  });
+
+  // Full screen (issue #3658): the stream shown full screen is asked for as a
+  // focused one is, for as long as it is full screen.
+  describe('full screen', () => {
+    const hd = [{ quality: 0, width: 320, height: 180 }, { quality: 1, width: 1280, height: 720 }, { quality: 2, width: 1920, height: 1080 }];
+    const held = 'quality screen_share 1';
+    let full: Element | null = null;
+    // The browser's own order: the element is set, then the document is told.
+    const goFull = (el: Element | null) => {
+      full = el;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+    // resize gives a video the size it has where it is shown now.
+    const resize = (video: HTMLVideoElement, width: number, height: number) => {
+      Object.defineProperty(video, 'clientWidth', { configurable: true, value: width });
+      Object.defineProperty(video, 'clientHeight', { configurable: true, value: height });
+    };
+    // Two streams watched at once, in tiles of 640×360, each in its frame.
+    const watchTwo = async (focused: number | null) => {
+      const room = newLiveKitRoom();
+      const pubs = [8, 9].map((id) => {
+        const pub = remotePub('screen_share');
+        pub.trackInfo = { codecs: [{ layers: hd }], layers: [] };
+        state.remote.set(`p${String(id)}`, { identity: `p${String(id)}`, trackPublications: new Map([['a', pub]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+        return pub;
+      });
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setWatches(new Set([8, 9]), focused);
+      const tiles = [8, 9].map((id, i) => {
+        const { video, picture } = show(room, id, pubs[i] as StubRemotePub, `p${String(id)}`, 640, 360);
+        const frame = document.createElement('div');
+        frame.append(video);
+        document.body.append(frame);
+        return { video, frame, picture };
+      });
+      const [pub, other] = pubs as [StubRemotePub, StubRemotePub];
+      const [tile] = tiles as [(typeof tiles)[number]];
+      state.calls.length = 0;
+      return { room, pub, other, ...tile };
+    };
+    beforeEach(() => {
+      full = null;
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => full });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+      document.body.replaceChildren();
+    });
+
+    it('asks an unfocused stream for the size of the screen while it is full screen, and holds it again after; the other stays held', async () => {
+      const { pub, other, video, frame } = await watchTwo(null);
+      expect([pub.videoQuality, other.videoQuality]).toEqual([1, 1]);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080']);
+      // Left, by Escape or the button alike: the browser tells the same.
+      resize(video, 640, 360);
+      goFull(null);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080', held]);
+      expect([pub.asked, pub.videoQuality, other.asked, other.videoQuality]).toEqual([undefined, 1, undefined, 1]);
+    });
+
+    it('does the same for the video element itself', async () => {
+      const { video } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(video);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080']);
+    });
+
+    it('raises no stream for another element of the page, one around them all included', async () => {
+      const { video } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(document.createElement('figure'));
+      goFull(document.body);
+      goFull(document.documentElement);
+      expect(layers()).toEqual([]);
+    });
+
+    it('leaves a focused stream sized before, during and after', async () => {
+      const { pub, video, frame } = await watchTwo(8);
+      // 640×360 is below the 720p layer, which is its floor.
+      expect(pub.videoQuality).toBe(1);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      resize(video, 1600, 900);
+      goFull(null);
+      expect(layers()).toEqual(['dimensions screen_share 1920x1080', 'dimensions screen_share 1600x900']);
+    });
+
+    it('asks for no full picture of a stream no longer watched while full screen', async () => {
+      const { room, pub, video, frame } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      room.setPreviews?.(new Set([8]));
+      room.setWatches(new Set([9]), null);
+      // Its tile's preview takes over: the preview layer, full screen or not.
+      expect(pub.videoQuality).toBe(0);
+      room.setPreviews?.(new Set());
+      expect(pub.isSubscribed).toBe(false);
+      room.attachStream(8, null);
+      state.calls.length = 0;
+      goFull(null);
+      expect(layers()).toEqual([]);
+      expect(pub.isSubscribed).toBe(false);
+    });
+
+    it('asks nothing for a share that ended while full screen, and holds the next one', async () => {
+      const { room, pub, video, frame, picture } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      goFull(frame);
+      state.remote.set('p8', { identity: 'p8', trackPublications: new Map() } as unknown as { trackPublications: Map<string, StubRemotePub> });
+      state.handlers.get('tu')?.(picture, pub, { identity: 'p8' });
+      state.calls.length = 0;
+      resize(video, 640, 360);
+      goFull(null);
+      expect(layers()).toEqual([]);
+      const next = remotePub('screen_share');
+      next.trackInfo = { codecs: [{ layers: hd }], layers: [] };
+      state.remote.set('p8', { identity: 'p8', trackPublications: new Map([['b', next]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+      room.setWatches(new Set([8, 9]), null);
+      show(room, 8, next, 'p8', 640, 360);
+      expect([next.asked, next.videoQuality]).toEqual([undefined, 1]);
+    });
+
+    it("asks the size of the iPhone's screen while Safari shows the video in its own player", async () => {
+      const { pub, other, video } = await watchTwo(null);
+      const { devicePixelRatio, screen } = window;
+      Object.defineProperty(window, 'screen', { configurable: true, value: { width: 430, height: 932 } });
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 3 });
+      try {
+        // The document is told nothing, and the element keeps its size.
+        video.dispatchEvent(new Event('webkitbeginfullscreen'));
+        expect(layers()).toEqual(['dimensions screen_share 1864x860']);
+        video.dispatchEvent(new Event('webkitendfullscreen'));
+        expect(layers()).toEqual(['dimensions screen_share 1864x860', held]);
+        expect([pub.videoQuality, other.videoQuality]).toEqual([1, 1]);
+      } finally {
+        Object.defineProperty(window, 'screen', { configurable: true, value: screen });
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: devicePixelRatio });
+      }
+    });
+
+    it("holds a stream whose iPhone player was left while no picture played in it", async () => {
+      const { room, pub, video } = await watchTwo(null);
+      resize(video, 1920, 1080);
+      video.dispatchEvent(new Event('webkitbeginfullscreen'));
+      expect(pub.asked).toBeDefined();
+      room.attachStream(8, null);
+      Object.defineProperty(video, 'webkitDisplayingFullscreen', { configurable: true, value: false });
+      room.attachStream(8, { video, audio: document.createElement('audio') });
+      expect([pub.asked, pub.videoQuality]).toEqual([undefined, 1]);
+    });
   });
 
   // Live stream previews (issue #2556, voice-multi-share.md §7.6).
@@ -3723,6 +4267,247 @@ describe('the speakers chosen', () => {
   });
 });
 
+// A private call plays on the speakers chosen for voice (issue #3824), and lets
+// them go in channel voice's words.
+describe('the speakers of a private call', () => {
+  const out = (id: string, label: string): StubDevice => ({ kind: 'audiooutput', deviceId: id, label });
+  const desk = { id: 'desk', label: 'Desk speakers' };
+  const headset = { id: 'headset', label: 'Headset' };
+  const both = [out('desk', 'Desk speakers'), out('headset', 'Headset')];
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() }) as PrivateCallSessionV1;
+
+  async function call(first: Output | null) {
+    let chosen = first;
+    const watching = new Set<() => void>();
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, {
+      microphone: null, transmit: true,
+      speakers: { chosen: () => chosen, watch: (listener) => { watching.add(listener); return () => { watching.delete(listener); }; } },
+    });
+    await settle();
+    const choose = async (next: Output | null) => {
+      chosen = next;
+      for (const listener of watching) listener();
+      await settle();
+    };
+    return { abort, handle, choose, watching };
+  }
+
+  it.each<{ name: string; devices: StubDevice[]; chosen: Output | null; outputs: string[]; said: string | null }>([
+    { name: 'the one chosen', devices: both, chosen: headset, outputs: ['headset'], said: null },
+    { name: 'the one chosen, under a new id', devices: [out('new-id', 'Headset')], chosen: headset, outputs: ['new-id'], said: null },
+    { name: 'the one chosen, before the browser names any', devices: [out('headset', '')], chosen: headset, outputs: ['headset'], said: null },
+    { name: 'the default where the one chosen is not there', devices: [out('desk', 'Desk speakers')], chosen: headset, outputs: [''], said: outputRefused(headset, null) },
+    { name: 'the default with none chosen', devices: both, chosen: null, outputs: [], said: null },
+  ])('are $name, before the first voice', async ({ devices, chosen, outputs, said }) => {
+    state.devices = devices;
+    const { abort, handle } = await call(chosen);
+    expect(state.outputs).toEqual(outputs);
+    if (outputs.length > 0) expect(state.calls.indexOf('switchActiveDevice audiooutput')).toBeLessThan(state.calls.indexOf('connect'));
+    expect(handle.speakers()).toBe(said);
+    abort.abort();
+  });
+
+  it('follow a new choice during the call, and none after it', async () => {
+    state.devices = both;
+    const { abort, handle, choose, watching } = await call(headset);
+    await choose(desk);
+    await choose(null);
+    expect(state.outputs).toEqual(['headset', 'desk', '']);
+    // One the browser refuses leaves sound where it was, and is said.
+    state.outputFails = new DOMException('refused', 'NotAllowedError');
+    const told = vi.fn();
+    handle.subscribe(told);
+    await choose(desk);
+    expect(state.outputs.at(-1)).toBe('');
+    expect(handle.speakers()).toBe(outputRefused(desk, null));
+    expect(told).toHaveBeenCalledTimes(1);
+    await choose(headset);
+    expect(handle.speakers()).toBeNull();
+    abort.abort();
+    expect(watching.size).toBe(0);
+  });
+
+  it('say where sound went when they are disconnected', async () => {
+    state.devices = both;
+    const { abort, handle } = await call(headset);
+    state.handlers.get('adc')?.('audiooutput', 'desk');
+    await settle();
+    expect(handle.speakers()).toBe(outputMoved(desk));
+    // Or are let go where the SDK moved nothing.
+    state.devices = [out('headset', 'Headset')];
+    state.handlers.get('mdc')?.();
+    await settle();
+    expect(state.outputs.at(-1)).toBe('');
+    expect(handle.speakers()).toBe(outputRefused(desk, null));
+    abort.abort();
+  });
+
+  // livekit-client hands over the element of an earlier voice, on the speakers
+  // that voice played on, and moves it only to a speaker other than the default.
+  it.each([[null, ''], [desk, 'desk']] as const)('hold for an element left on another speaker: %o', async (chosen, on) => {
+    state.devices = both;
+    const left = document.createElement('audio');
+    await left.setSinkId('headset');
+    const { abort } = await call(chosen);
+    state.handlers.get('ts')?.({ kind: 'audio', source: 'microphone', sid: 'TR', attach: () => left, detach: () => [left] });
+    expect(left.sinkId).toBe(on);
+    abort.abort();
+  });
+
+  it('are not asked for where the browser cannot choose', async () => {
+    state.outputSelection = false;
+    state.devices = both;
+    const { abort, handle, choose } = await call(headset);
+    await choose(desk);
+    state.handlers.get('mdc')?.();
+    await settle();
+    expect(state.outputs).toEqual([]);
+    expect(handle.speakers()).toBeNull();
+    expect(state.listed.filter(([kind]) => kind === 'audiooutput')).toEqual([]);
+    abort.abort();
+  });
+});
+
+// livekit-client hands one detached audio element to the next voice, with the
+// previous room's output still on it (issue #3840).
+describe('a voice element reused from an earlier room', () => {
+  const desk = { id: 'desk', label: 'Desk speakers' };
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() }) as PrivateCallSessionV1;
+  const microphone = (element: HTMLAudioElement, sid = 'TR_voice') => ({
+    kind: 'audio', source: 'microphone', sid,
+    attach: () => element,
+    detach: () => [element],
+  });
+  const arrive = (element: HTMLAudioElement, sid?: string) => {
+    state.handlers.get('ts')?.(microphone(element, sid), { setSubscribed: () => undefined }, { identity: 'p8' });
+  };
+
+  async function channel(output: string | null) {
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    if (output !== null) await room.switchOutput(output);
+    return room;
+  }
+
+  async function call(output: Output | null) {
+    state.devices = [{ kind: 'audiooutput', deviceId: 'desk', label: 'Desk speakers' }];
+    const abort = new AbortController();
+    await connectPrivateCall(grant(), abort.signal, () => undefined, {
+      microphone: null, transmit: true,
+      speakers: { chosen: () => output, watch: () => () => undefined },
+    });
+    await settle();
+    return abort;
+  }
+
+  async function chosenChannel(element: HTMLAudioElement) {
+    const room = await channel(desk.id);
+    arrive(element);
+    // The SDK itself settles a newly attached element on a chosen output.
+    await element.setSinkId(desk.id);
+    return room;
+  }
+
+  it('plays a channel on the system default after a channel on chosen speakers', async () => {
+    const reused = document.createElement('audio');
+    const first = await chosenChannel(reused);
+    await first.close();
+
+    const second = await channel(null);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe('');
+    await second.close();
+  });
+
+  it('plays a channel on the system default after a call on chosen speakers', async () => {
+    const reused = document.createElement('audio');
+    const first = await call(desk);
+    arrive(reused);
+    expect(reused.sinkId).toBe(desk.id);
+    first.abort();
+
+    const second = await channel(null);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe('');
+    await second.close();
+  });
+
+  it('plays a call on the system default after a channel on chosen speakers', async () => {
+    const reused = document.createElement('audio');
+    const first = await chosenChannel(reused);
+    await first.close();
+
+    const second = await call(null);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe('');
+    second.abort();
+  });
+
+  it('plays a channel on chosen speakers after a channel on the system default', async () => {
+    const reused = document.createElement('audio');
+    const first = await channel(null);
+    arrive(reused);
+    await first.close();
+
+    const second = await channel(desk.id);
+    arrive(reused, 'TR_next');
+    expect(reused.sinkId).toBe(desk.id);
+    await second.close();
+  });
+
+  it.each(['the view is already open', 'the track arrived first'] as const)("plays a share's sound on the system default when %s", async (order) => {
+    const reused = document.createElement('audio');
+    const first = await chosenChannel(reused);
+    await first.close();
+
+    const room = await channel(null);
+    room.setWatches(new Set([8]), null);
+    const sink = { video: document.createElement('video'), audio: reused };
+    const sound = {
+      kind: 'audio', source: 'screen_share_audio', sid: 'TR_share',
+      attach: (element?: HTMLMediaElement) => element ?? reused,
+      detach: () => [],
+    };
+    const pub = { setSubscribed: () => undefined };
+    const sharer = { identity: 'p8' };
+    if (order === 'the view is already open') {
+      room.attachStream(8, sink);
+      state.handlers.get('ts')?.(sound, pub, sharer);
+    } else {
+      state.handlers.get('ts')?.(sound, pub, sharer);
+      room.attachStream(8, sink);
+    }
+    expect(reused.sinkId).toBe('');
+    await room.close();
+  });
+
+  it('keeps playing a channel voice when settling its reused element is refused', async () => {
+    const reused = document.createElement('audio');
+    await reused.setSinkId(desk.id);
+    const refused = vi.spyOn(reused, 'setSinkId').mockRejectedValue(new DOMException('refused', 'NotAllowedError'));
+    const room = await channel(null);
+    expect(() => { arrive(reused); }).not.toThrow();
+    await settle();
+    expect(refused).toHaveBeenCalledWith('');
+    expect(document.body.contains(reused)).toBe(true);
+    await room.close();
+  });
+
+  it('calls nothing and throws nothing where the browser cannot choose an output', async () => {
+    state.outputSelection = false;
+    const reused = document.createElement('audio');
+    await reused.setSinkId(desk.id);
+    const setSink = vi.spyOn(reused, 'setSinkId');
+    const room = await channel(null);
+    expect(() => { arrive(reused); }).not.toThrow();
+    await room.switchOutput(desk.id);
+    expect(setSink).not.toHaveBeenCalled();
+    expect(state.outputs).toEqual([]);
+    await room.close();
+  });
+});
+
 describe('the volume of each person', () => {
   // A remote microphone, as the SDK hands it over: each attach makes a new
   // element, and a detach gives back those it made.
@@ -3821,7 +4606,7 @@ describe('the volume of each person', () => {
     room.setDeafened(true);
     expect(played().map((el) => [el.muted, el.volume])).toEqual([[true, 0], [true, 0.4], [true, 1]]);
     room.setDeafened(false);
-    expect(played().map((el) => [el.muted, el.volume])).toEqual([[false, 0], [false, 0.4], [false, 1]]);
+    expect(played().map((el) => [el.muted, el.volume])).toEqual([[true, 0], [false, 0.4], [false, 1]]);
     await room.close();
   });
 
@@ -3868,6 +4653,29 @@ describe('the volume of each person', () => {
     el.muted = false;
     el.dispatchEvent(new Event('volumechange'));
     expect(el.muted).toBe(false);
+  });
+
+  // Issue #3575: a browser may keep an element at full volume whatever the page
+  // sets (iPhone and iPad do), so someone at 0 is muted at the element as well.
+  it('someone at 0 is muted at their element too, from the first and through a tap, and plays again above 0', async () => {
+    const room = newLiveKitRoom();
+    room.setVolume(8, 0);
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    arrive(voice('a'), 'p8');
+    arrive(voice('b'), 'p9');
+    const muted = () => played().map((el) => el.muted);
+    expect(muted()).toEqual([true, false]);
+    await room.startAudio();
+    expect(muted()).toEqual([true, false]);
+    const el = played()[0];
+    if (el === undefined) throw new Error('no element');
+    el.muted = false;
+    el.dispatchEvent(new Event('volumechange'));
+    expect(el.muted).toBe(true);
+    room.setVolume(9, 0);
+    room.setVolume(8, 0.4);
+    expect(muted()).toEqual([false, true]);
+    await room.close();
   });
 
   it('holds through a switch of the speakers', async () => {

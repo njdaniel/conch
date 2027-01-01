@@ -228,6 +228,9 @@ func setLinkRequestChannelTx(ctx context.Context, tx execer, actor string, actor
 		if archived.Valid {
 			return conflict("the link-request channel cannot be an archived channel")
 		}
+		if err := refuseRoomApprovalChannelTx(ctx, tx, next); err != nil {
+			return err
+		}
 		if err := decidersHoldManageMembersTx(ctx, tx, next); err != nil {
 			return err
 		}
@@ -674,6 +677,9 @@ func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, reques
 		inviteID, err := res.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("store: claim member link request: link id: %w", err)
+		}
+		if err := recordInviteCredentialTx(ctx, tx, inviteID, requesterID, issuer); err != nil {
+			return err
 		}
 		upd, err := tx.ExecContext(ctx,
 			"UPDATE member_link_requests SET claimed_at = ?, invite_id = ? WHERE id = ? AND claimed_at IS NULL",

@@ -1,0 +1,816 @@
+// The microphone's permission changing during a call (issue #3565): the real
+// client (connection.ts) on the real adapter (sdk.ts), against a stub of the
+// SDK and of the LiveKit behind it. The stub does what livekit-client 2.22.3
+// was seen to do on LiveKit 1.14.1:
+//   - a withdrawal fires ParticipantPermissionsChanged and, a few ms before or
+//     after it, the SDK takes the track down (LocalTrackUnpublished), empties
+//     its publication and leaves its capture open;
+//   - unmuting an emptied publication resolves and does nothing;
+//   - a publish refused by the permission known fails at once with a 403; one
+//     under way as the permission goes is counted as made, or never answered;
+//   - a full reconnect takes every track down and publishes it again, as a new
+//     publication of the same track, and only logs one that fails.
+// No network, no browser, no microphone, and time is the test's.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../api';
+import { VoiceClient, type ModeStore, type VoiceState } from './connection';
+import { defaultHang, type GateMode } from './gate';
+import { FakeClock, settle } from './fakes';
+
+interface Media {
+  readonly kind: string;
+  readyState: 'live' | 'ended';
+}
+interface StubTrack {
+  readonly source: string;
+  isMuted: boolean;
+  mediaStreamTrack: Media;
+}
+interface StubPub {
+  readonly source: string;
+  readonly trackSid: string;
+  track: StubTrack | undefined;
+}
+
+const camera = 1;
+const microphone = 2;
+const screen = 3;
+const screenAudio = 4;
+
+interface Sfu {
+  // LiveKit's word on the permission, given by StubRoom.say.
+  sources: number[];
+  canPublish: boolean;
+  // Every device capture and every clone of one, for what holds the device.
+  medias: Media[];
+  prompts: number;
+  // When set, the next capture of the microphone waits, or is refused.
+  prompt: Promise<void> | null;
+  refusal: Error | null;
+  publishes: number;
+  // What the next publishes of a microphone wait for before LiveKit answers.
+  holds: Promise<void>[];
+  publishFails: boolean;
+  level: number;
+  // Run inside the room's connect, before it resolves.
+  duringConnect: (() => void) | null;
+  room: unknown;
+}
+const fresh = vi.hoisted(() => (): Sfu => ({
+  sources: [2],
+  canPublish: true,
+  medias: [],
+  prompts: 0,
+  prompt: null,
+  refusal: null,
+  publishes: 0,
+  holds: [],
+  publishFails: false,
+  level: 0,
+  duringConnect: null,
+  room: null,
+}));
+const sfu = vi.hoisted((): Partial<Sfu> => ({})) as Sfu;
+Object.assign(sfu, fresh());
+
+vi.mock('livekit-client', async (importOriginal) => {
+  const real = await importOriginal<typeof import('livekit-client')>();
+  class FakeMedia extends EventTarget {
+    readonly id = `media-${String(sfu.medias.length)}`;
+    readyState: 'live' | 'ended' = 'live';
+    enabled = true;
+    constructor(readonly kind: string) {
+      super();
+      sfu.medias.push(this);
+    }
+    clone = () => new FakeMedia(this.kind);
+    stop = () => { this.readyState = 'ended'; };
+    getSettings = () => ({ deviceId: 'default' });
+    getConstraints = () => ({});
+  }
+  class FakeTrack {
+    source = 'unknown';
+    isMuted = false;
+    constructor(public mediaStreamTrack: FakeMedia) {}
+    on = () => this;
+    off = () => this;
+    mute = () => { this.isMuted = true; return Promise.resolve(this); };
+    unmute = () => { this.isMuted = false; return Promise.resolve(this); };
+    stop = () => { this.mediaStreamTrack.stop(); };
+    attach = () => undefined;
+    detach = () => [];
+    // The old capture stops before the new one is asked for.
+    restartTrack = async () => {
+      this.mediaStreamTrack.stop();
+      this.mediaStreamTrack = await capture('audio');
+    };
+  }
+  const capture = async (kind: string): Promise<FakeMedia> => {
+    if (kind === 'audio') {
+      sfu.prompts++;
+      const { prompt, refusal } = sfu;
+      sfu.prompt = null;
+      await prompt;
+      if (refusal !== null) throw refusal;
+    }
+    return new FakeMedia(kind);
+  };
+  class Room {
+    static getLocalDevices = () => Promise.resolve([{ kind: 'audioinput', deviceId: 'default', label: 'Default' }]);
+    state = 'disconnected';
+    name = 'room-name';
+    canPlaybackAudio = true;
+    remoteParticipants = new Map();
+    private sids = 0;
+    private handlers = new Map<string, ((...args: unknown[]) => void)[]>();
+    localParticipant = {
+      identity: 'p7',
+      sid: 'PA_1',
+      permissions: undefined as { canPublish: boolean; canPublishSources: number[] } | undefined,
+      trackPublications: new Map<string, FakePub>(),
+      publishTrack: async (track: FakeTrack): Promise<FakePub> => {
+        const mic = track.source === 'microphone';
+        if (mic) sfu.publishes++;
+        if (!this.allows(track.source)) throw new real.PublishTrackError('insufficient permissions', 403);
+        const hold = mic ? sfu.holds.shift() : undefined;
+        await hold;
+        if (mic && sfu.publishFails) throw new Error('publication timed out');
+        return this.published(track);
+      },
+      unpublishTrack: (track: FakeTrack, stop?: boolean): Promise<undefined> => {
+        const pub = [...this.localParticipant.trackPublications.values()].find((p) => p.track === track);
+        if (pub === undefined) return Promise.resolve(undefined);
+        if (stop === true) track.stop();
+        this.localParticipant.trackPublications.delete(pub.trackSid);
+        this.emit(real.RoomEvent.LocalTrackUnpublished, pub);
+        pub.track = undefined;
+        return Promise.resolve(undefined);
+      },
+    };
+    constructor() { sfu.room = this; }
+    on(event: string, fn: (...args: unknown[]) => void) {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
+      return this;
+    }
+    emit(event: string, ...args: unknown[]) { for (const fn of this.handlers.get(event) ?? []) fn(...args); }
+    allows(source: string) {
+      const p = this.localParticipant.permissions;
+      return p !== undefined && p.canPublish && p.canPublishSources.includes(source === 'camera' ? 1 : 2);
+    }
+    published(track: FakeTrack): FakePub {
+      const pub = new FakePub(track.source, `TR_${String(++this.sids)}`, track);
+      this.localParticipant.trackPublications.set(pub.trackSid, pub);
+      this.emit(real.RoomEvent.LocalTrackPublished, pub);
+      return pub;
+    }
+    say() {
+      const before = this.localParticipant.permissions;
+      this.localParticipant.permissions = { canPublish: sfu.canPublish, canPublishSources: sfu.sources };
+      this.emit(real.RoomEvent.ParticipantPermissionsChanged, before, this.localParticipant);
+    }
+    connect() {
+      this.state = 'connected';
+      this.say();
+      sfu.duringConnect?.();
+      return Promise.resolve();
+    }
+    disconnect() { this.state = 'disconnected'; return Promise.resolve(); }
+  }
+  class FakePub {
+    constructor(readonly source: string, readonly trackSid: string, public track: FakeTrack | undefined) {}
+    mute = async () => { await this.track?.mute(); };
+    unmute = async () => { await this.track?.unmute(); };
+  }
+  return {
+    ...real,
+    Room,
+    LocalAudioTrack: FakeTrack,
+    LocalVideoTrack: FakeTrack,
+    createLocalAudioTrack: async () => new FakeTrack(await capture('audio')),
+    createLocalVideoTrack: async () => new FakeTrack(await capture('video')),
+    supportsAudioOutputSelection: () => false,
+  };
+});
+
+const { newLiveKitRoom, permissionWait } = await import('./sdk');
+
+interface StubRoom {
+  state: string;
+  say: () => void;
+  emit: (event: string, ...args: unknown[]) => void;
+  published: (track: StubTrack) => StubPub;
+  localParticipant: { trackPublications: Map<string, StubPub>; unpublishTrack: (track: StubTrack, stop?: boolean) => Promise<undefined> };
+}
+const room = () => sfu.room as StubRoom;
+const pubs = (source: string) => [...room().localParticipant.trackPublications.values()].filter((p) => p.source === source);
+
+// closeMicrophone is LiveKit closing the track: the SDK takes it down.
+const closeMicrophone = () => {
+  for (const p of pubs('microphone')) if (p.track !== undefined) void room().localParticipant.unpublishTrack(p.track, false);
+};
+
+// permit is LiveKit's word on this connection's permission, by sources. A
+// microphone no longer allowed is closed after it, or just before it.
+async function permit(sources: readonly number[], closed: 'after' | 'before' = 'after'): Promise<void> {
+  const closes = !sources.includes(microphone);
+  if (closes && closed === 'before') {
+    closeMicrophone();
+    vi.advanceTimersByTime(5);
+    await settle();
+  }
+  sfu.sources = [...sources];
+  room().say();
+  if (closes) closeMicrophone();
+  vi.advanceTimersByTime(5);
+  await settle();
+  await settle();
+}
+
+// reconnect is a full reconnect: during runs once the SDK is back in the room
+// and before it publishes again, and failing leaves the microphone out.
+async function reconnect(during?: () => void, failing = false): Promise<void> {
+  const r = room();
+  r.state = 'reconnecting';
+  r.emit('reconnecting');
+  during?.();
+  for (const p of [...r.localParticipant.trackPublications.values()]) {
+    const { track } = p;
+    if (track === undefined) continue;
+    void r.localParticipant.unpublishTrack(track, false);
+    if (!(failing && p.source === 'microphone')) r.published(track);
+  }
+  await settle();
+  vi.advanceTimersByTime(5);
+  r.state = 'connected';
+  r.emit('reconnected');
+  await settle();
+  await settle();
+}
+
+// heard is what LiveKit gets of the microphone: a publication it has, unmuted,
+// of a capture that runs. held is whether anything of the page still has the
+// microphone open, which is what the browser's indicator shows.
+const heard = () => pubs('microphone').some((p) => p.track !== undefined && !p.track.isMuted && p.track.mediaStreamTrack.readyState === 'live');
+const held = (kind = 'audio') => sfu.medias.filter((m) => m.kind === kind && m.readyState === 'live').length > 0;
+
+function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+function make({ mode = 'ptt', canPublish = true, answers = [] }: { readonly mode?: GateMode; readonly canPublish?: boolean; readonly answers?: TransmitAnswer[] } = {}) {
+  const clock = new FakeClock();
+  const modes: ModeStore = { get: () => mode, set: () => undefined };
+  const sessions: string[] = [];
+  const reports: string[] = [];
+  const claimed: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-12-29T10:00:00.000Z' } };
+  const client = new VoiceClient({
+    clock,
+    mode: modes,
+    random: () => 0.5,
+    createSession: (channel): Promise<VoiceSessionResult> => {
+      sessions.push(channel);
+      return Promise.resolve({
+        ok: true,
+        value: { livekit_url: 'wss://lk.example', identity: 'p7', rooms: [{ room: 'room-name', token: 'join-token', can_publish: canPublish, expires_at: '2026-12-29T10:00:15.000Z' }] },
+      });
+    },
+    report: (_channel, state) => {
+      reports.push(state);
+      return Promise.resolve(answers.shift() ?? 'ok');
+    },
+    newRoom: newLiveKitRoom,
+    claimShare: () => Promise.resolve({ ok: false, failure: 'network' }),
+    stopShare: () => Promise.resolve(),
+    claimCamera: () => {
+      sfu.sources = [microphone, camera];
+      room().say();
+      return Promise.resolve(claimed);
+    },
+    stopCamera: () => Promise.resolve(),
+  });
+  const seen: VoiceState[] = [];
+  client.subscribe(() => { seen.push(client.snapshot()); });
+  const press = async () => {
+    client.press();
+    await settle();
+  };
+  const release = async () => {
+    client.release();
+    clock.advance(300);
+    await settle();
+  };
+  // speak feeds the open microphone's detector a level for some ms.
+  const speak = async (level: number, ms: number) => {
+    sfu.level = level;
+    clock.advance(ms);
+    await settle();
+  };
+  return { client, clock, sessions, reports, seen, press, release, speak };
+}
+
+async function join(t: ReturnType<typeof make>, watchOnly = false): Promise<void> {
+  t.client.join('general', { watchOnly });
+  for (let i = 0; i < 4; i++) await settle();
+}
+
+class FakeAudio extends EventTarget {
+  state = 'running';
+  createAnalyser = () => ({
+    fftSize: 0,
+    disconnect: () => undefined,
+    getByteTimeDomainData: (b: Uint8Array) => { b.fill(128 + Math.round((sfu.level / 4) * 128)); },
+  });
+  createMediaStreamSource = () => ({ connect: () => undefined, disconnect: () => undefined });
+  resume = () => Promise.resolve();
+  close = () => { this.state = 'closed'; return Promise.resolve(); };
+}
+
+beforeEach(() => {
+  Object.assign(sfu, fresh());
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.stubGlobal('AudioContext', FakeAudio);
+  vi.stubGlobal('MediaStream', vi.fn());
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const listening = { phase: 'connected', listenOnly: true, talking: false, transmitting: false, missing: false, inUse: null };
+const ready = { phase: 'connected', listenOnly: false, talking: false, transmitting: false, missing: false, inUse: 'default' };
+
+describe('the permission taken away', () => {
+  it.each(['after', 'before'] as const)('stops sending and lets the microphone go, closed by LiveKit %s it says why', async (closed) => {
+    const t = make();
+    await join(t);
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(t.client.snapshot()).toMatchObject({ transmitting: true });
+    t.seen.length = 0;
+    await permit([camera], closed);
+    expect(t.client.snapshot()).toMatchObject(listening);
+    expect(heard()).toBe(false);
+    expect(held()).toBe(false);
+    // Not for one frame does the page say listen only and sending at once.
+    expect(t.seen.some((s) => s.listenOnly && (s.transmitting || s.talking))).toBe(false);
+    expect(t.reports).toEqual(['started', 'stopped']);
+    // Neither the held key nor a new press sends or says so.
+    t.seen.length = 0;
+    await t.release();
+    await t.press();
+    expect(t.seen.some((s) => s.transmitting || s.talking)).toBe(false);
+    expect(t.reports).toEqual(['started', 'stopped']);
+    // The wait for a permission that came is over, and says nothing more.
+    vi.advanceTimersByTime(permissionWait * 2);
+    expect(t.client.snapshot()).toMatchObject(listening);
+    expect(t.sessions).toEqual(['general']);
+  });
+
+  it('leaves the camera on', async () => {
+    const t = make();
+    await join(t);
+    await t.client.startCamera();
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ cameraTrack: 'published', camera: { kind: 'sending' } });
+    await t.press();
+    await permit([camera]);
+    await permit([camera, microphone]);
+    expect(t.client.snapshot()).toMatchObject({ cameraTrack: 'published', camera: { kind: 'sending' } });
+    expect(pubs('camera')).toHaveLength(1);
+    expect(held('video')).toBe(true);
+    expect(t.seen.filter((s) => s.cameraTrack === 'published').length).toBeGreaterThan(0);
+    expect(t.seen.slice(t.seen.findIndex((s) => s.cameraTrack === 'published')).every((s) => s.cameraTrack === 'published')).toBe(true);
+  });
+
+  it.each<[string, TransmitAnswer[]]>([
+    ['refuses', ['no_session']],
+    ['fails at every try', ['failed', 'failed', 'failed']],
+  ])('does not drop the call over a report that conchd %s', async (_what, answers) => {
+    const t = make({ answers: ['ok', ...answers] });
+    await join(t);
+    await t.press();
+    await permit([camera]);
+    for (let i = 0; i < 5; i++) {
+      t.clock.advance(1000);
+      await settle();
+    }
+    expect(t.client.snapshot()).toMatchObject({ ...listening, reportNote: null });
+    expect(t.sessions).toEqual(['general']);
+    expect(t.reports).toEqual(['started', ...answers.map(() => 'stopped')]);
+    // The next press is reported as ever.
+    await permit([camera, microphone]);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(t.reports.at(-1)).toBe('started');
+  });
+
+  it('is not a switch of microphone that failed', async () => {
+    const t = make();
+    await join(t);
+    const prompt = deferred();
+    sfu.prompt = prompt.promise;
+    const switched = t.client.chooseMicrophone({ id: 'default', label: 'Default' });
+    await settle();
+    await permit([camera]);
+    prompt.resolve();
+    await switched;
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ ...listening, why: null, microphone: { id: 'default' } });
+    expect(held()).toBe(false);
+    await permit([microphone]);
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+});
+
+describe('the permission given back', () => {
+  it('publishes the microphone muted, and a key held through both sends nothing until a fresh press', async () => {
+    const t = make();
+    await join(t);
+    await t.press();
+    await permit([camera]);
+    await permit([camera, microphone]);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(pubs('microphone')).toHaveLength(1);
+    expect(heard()).toBe(false);
+    t.clock.advance(5000);
+    await settle();
+    expect(heard()).toBe(false);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(t.client.snapshot()).toMatchObject({ transmitting: true });
+    expect(t.sessions).toEqual(['general']);
+  });
+
+  // Issue #3609: presence says a moderator's mute a moment after LiveKit does,
+  // or before it, and its end likewise.
+  it('opens nothing while presence still says a moderator muted them, and after it only on a fresh press', async () => {
+    const t = make();
+    await join(t);
+    t.client.setServerMuted(true);
+    await t.press();
+    expect(t.client.snapshot()).toMatchObject({ talking: false, transmitting: false });
+    expect(heard()).toBe(false);
+    await permit([camera]);
+    await permit([camera, microphone]);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    await t.release();
+    await t.press();
+    expect(t.reports).toEqual([]);
+    t.client.setServerMuted(false);
+    await settle();
+    expect(heard()).toBe(false);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+
+  it('waits, with the open microphone, for a pause once presence says the mute is over', async () => {
+    const t = make({ mode: 'open' });
+    await join(t);
+    await t.speak(0.8, 100);
+    expect(heard()).toBe(true);
+    t.client.setServerMuted(true);
+    await settle();
+    expect(heard()).toBe(false);
+    await t.speak(0.8, 1000);
+    t.client.setServerMuted(false);
+    await t.speak(0.8, 1000);
+    expect(heard()).toBe(false);
+    await t.speak(0, defaultHang + 50);
+    await t.speak(0.8, 50);
+    expect(heard()).toBe(true);
+  });
+
+  it('lets somebody a moderator muted turn a camera on, which listen only does not', async () => {
+    const t = make();
+    await join(t);
+    await permit([]);
+    await t.client.startCamera();
+    expect(t.client.snapshot().camera.kind).toBe('off');
+    t.client.setServerMuted(true);
+    await t.client.startCamera();
+    await settle();
+    expect(t.client.snapshot().camera.kind).not.toBe('off');
+  });
+
+  it('waits, with the open microphone, for a pause and new speech', async () => {
+    const t = make({ mode: 'open' });
+    await join(t);
+    await t.speak(0.8, 100);
+    expect(heard()).toBe(true);
+    await permit([camera]);
+    await t.speak(0.8, 100);
+    await permit([camera, microphone]);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    // Speech that goes on, and a gap between two words, open nothing.
+    await t.speak(0.8, 3000);
+    await t.speak(0, defaultHang - 50);
+    await t.speak(0.8, 1000);
+    expect(heard()).toBe(false);
+    await t.speak(0, defaultHang + 50);
+    expect(heard()).toBe(false);
+    await t.speak(0.8, 50);
+    expect(heard()).toBe(true);
+  });
+
+  it('lets somebody who joined listen only speak, with one prompt and without rejoining', async () => {
+    sfu.canPublish = false;
+    const t = make({ canPublish: false });
+    await join(t);
+    expect(t.client.snapshot()).toMatchObject(listening);
+    expect(sfu.prompts).toBe(0);
+    sfu.canPublish = true;
+    await permit([microphone]);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(sfu.prompts).toBe(1);
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(t.sessions).toEqual(['general']);
+  });
+
+  it('captures nothing for somebody who is watching only', async () => {
+    const t = make();
+    await join(t, true);
+    await permit([camera]);
+    expect(t.client.snapshot()).toMatchObject({ watchOnly: true, listenOnly: true });
+    await permit([microphone]);
+    expect(t.client.snapshot()).toMatchObject({ watchOnly: true, listenOnly: false });
+    expect(sfu.prompts).toBe(0);
+    await t.client.useMicrophone();
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+
+  it('keeps the open microphone muted if the page is hidden on a phone', async () => {
+    const t = make({ mode: 'open' });
+    await join(t);
+    await permit([camera]);
+    t.client.muteHidden();
+    await permit([microphone]);
+    expect(t.client.snapshot()).toMatchObject({ listenOnly: false, muted: true, mutedOnHide: true });
+    await t.speak(0, 1000);
+    await t.speak(0.8, 1000);
+    expect(heard()).toBe(false);
+  });
+
+  it.each([
+    ['the browser refuses the microphone', () => { sfu.refusal = new DOMException('no', 'NotAllowedError'); }, /Your browser blocked the microphone/, 1, 0],
+    ['the publish fails', () => { sfu.publishFails = true; }, /The microphone could not be used/, 1, 1],
+  ])('is not tried again by itself when %s: the page says why, and a choice of microphone tries again', async (_what, fail, why, prompts, publishes) => {
+    const t = make();
+    await join(t);
+    await permit([camera]);
+    sfu.prompts = 0;
+    sfu.publishes = 0;
+    fail();
+    await permit([microphone]);
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(10_000);
+      t.clock.advance(10_000);
+      await settle();
+    }
+    expect([sfu.prompts, sfu.publishes]).toEqual([prompts, publishes]);
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', listenOnly: false, missing: true, inUse: null });
+    expect(t.client.snapshot().why).toMatch(why);
+    expect(held()).toBe(false);
+    await t.press();
+    expect(t.client.snapshot().talking).toBe(false);
+    await t.release();
+    sfu.refusal = null;
+    sfu.publishFails = false;
+    await t.client.chooseMicrophone(null);
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(t.sessions).toEqual(['general']);
+  });
+});
+
+describe('a change that leaves the microphone allowed', () => {
+  // conchd writes the whole permission at every camera and share claim.
+  it.each<[string, readonly (readonly number[])[]]>([
+    ['the camera granted and withdrawn', [[camera, microphone], [microphone]]],
+    ['a share granted and withdrawn', [[microphone, screen, screenAudio], [microphone]]],
+    ['the same sources in another order', [[microphone, camera], [camera, microphone]]],
+    ['every source', [[microphone, camera, screen, screenAudio]]],
+  ])('does nothing at all: %s', async (_what, writes) => {
+    const t = make();
+    await join(t);
+    await t.press();
+    const [before] = pubs('microphone');
+    const track = before?.track;
+    const state = t.client.snapshot();
+    t.seen.length = 0;
+    const mutes: boolean[] = [];
+    if (track !== undefined) {
+      let muted = track.isMuted;
+      Object.defineProperty(track, 'isMuted', { get: () => muted, set: (v: boolean) => { mutes.push(v); muted = v; } });
+    }
+    const asked = [sfu.prompts, sfu.publishes, sfu.medias.length];
+    for (const sources of writes) {
+      await permit(sources);
+      expect(heard()).toBe(true);
+    }
+    expect(t.client.snapshot()).toBe(state);
+    expect(t.seen).toEqual([]);
+    expect(mutes).toEqual([]);
+    expect(pubs('microphone')).toEqual([before]);
+    expect([sfu.prompts, sfu.publishes, sfu.medias.length]).toEqual(asked);
+    expect(t.reports).toEqual(['started']);
+  });
+});
+
+describe('a change during a join, a publish or a reconnect', () => {
+  // Each ends listen only, with nothing held, and can speak once allowed.
+  it.each<[string, (t: ReturnType<typeof make>) => Promise<void>]>([
+    ['a token that does not name it', async (t) => {
+      sfu.sources = [camera];
+      await join(t);
+    }],
+    ['taken away before the capture', async (t) => {
+      sfu.duringConnect = () => {
+        sfu.sources = [camera];
+        room().say();
+      };
+      await join(t);
+    }],
+    ['taken away while the browser asks', async (t) => {
+      const prompt = deferred();
+      sfu.prompt = prompt.promise;
+      await join(t);
+      expect(t.client.snapshot().phase).toBe('connecting');
+      await permit([camera]);
+      // Connected without waiting for the answer, which is let go of.
+      expect(t.client.snapshot()).toMatchObject(listening);
+      prompt.resolve();
+      await settle();
+    }],
+    ['taken away during the publish, which the SDK then counts as made', async (t) => {
+      const publish = deferred();
+      sfu.holds = [publish.promise];
+      await join(t);
+      await permit([camera]);
+      expect(t.client.snapshot()).toMatchObject(listening);
+      publish.resolve();
+      await settle();
+    }],
+    ['taken away during a publish that is never answered', async (t) => {
+      sfu.holds = [new Promise(() => undefined)];
+      await join(t);
+      await permit([camera]);
+    }],
+  ])('at a join: %s', async (_what, change) => {
+    const t = make();
+    await change(t);
+    expect(t.client.snapshot()).toMatchObject({ ...listening, why: null });
+    expect(held()).toBe(false);
+    expect(pubs('microphone')).toEqual([]);
+    await permit([microphone]);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(pubs('microphone')).toHaveLength(1);
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(t.sessions).toEqual(['general']);
+  });
+
+  it('taken away and given back during a join ends able to speak', async () => {
+    const t = make();
+    const publish = deferred();
+    sfu.holds = [publish.promise];
+    await join(t);
+    await permit([camera]);
+    await permit([microphone]);
+    publish.resolve();
+    await settle();
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(pubs('microphone')).toHaveLength(1);
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+
+  it('taken away and given back over and over during its own publishes ends as LiveKit last said', async () => {
+    const t = make();
+    await join(t);
+    for (const last of [microphone, camera]) {
+      await permit([last === camera ? microphone : camera]);
+      for (let i = 0; i < 4; i++) {
+        // One publish LiveKit never answers, and one answered too late.
+        const late = deferred();
+        sfu.holds = [i % 2 === 0 ? new Promise(() => undefined) : late.promise];
+        await permit([microphone]);
+        await permit([camera]);
+        late.resolve();
+        await settle();
+      }
+      sfu.holds = [];
+      await permit([last]);
+      expect(t.client.snapshot()).toMatchObject(last === microphone ? ready : listening);
+      expect(pubs('microphone')).toHaveLength(last === microphone ? 1 : 0);
+      expect(held()).toBe(last === microphone);
+    }
+  });
+
+  it('taken away while Use microphone is publishing is listen only, not a failure', async () => {
+    const t = make();
+    await join(t, true);
+    const publish = deferred();
+    sfu.holds = [publish.promise];
+    const used = t.client.useMicrophone();
+    await settle();
+    await permit([camera]);
+    publish.resolve();
+    await used;
+    expect(t.client.snapshot()).toMatchObject({ ...listening, watchOnly: false, why: null });
+    // What was asked for then is done once it may be.
+    await permit([microphone]);
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+
+  it('a full reconnect alone leaves a microphone that is heard at the next press', async () => {
+    const t = make();
+    await join(t);
+    await t.press();
+    await reconnect();
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(heard()).toBe(false);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(sfu.prompts).toBe(1);
+  });
+
+  it('a microphone the full reconnect could not publish again is published once more', async () => {
+    const t = make();
+    await join(t);
+    await t.press();
+    await reconnect(undefined, true);
+    expect(t.client.snapshot()).toMatchObject(ready);
+    expect(pubs('microphone')).toHaveLength(1);
+    expect(heard()).toBe(false);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+    expect(sfu.publishes).toBe(2);
+  });
+
+  it.each([
+    ['taken away', [camera], listening],
+    ['taken away and given back', [camera, microphone], ready],
+  ])('%s while the SDK reconnects', async (_what, words, ends) => {
+    const t = make();
+    await join(t);
+    await t.press();
+    await reconnect(() => {
+      for (const source of words) {
+        sfu.sources = [source];
+        room().say();
+      }
+      // Not published into the interruption.
+      expect(sfu.publishes).toBe(1);
+    });
+    expect(t.client.snapshot()).toMatchObject(ends);
+    expect(heard()).toBe(false);
+    if (ends === listening) await permit([microphone]);
+    await t.release();
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+
+  it('a publish that failed across a reconnect is made again after it', async () => {
+    const t = make();
+    await join(t);
+    await permit([camera]);
+    let fail = (): void => undefined;
+    sfu.holds = [new Promise((_resolve, reject) => { fail = () => { reject(new Error('signal lost')); }; })];
+    await permit([microphone]);
+    await reconnect(() => { fail(); });
+    expect(t.client.snapshot()).toMatchObject(ready);
+    await t.press();
+    expect(heard()).toBe(true);
+  });
+});
+
+it('a microphone LiveKit closed with the permission standing is one to choose again, and is not tried in a loop', async () => {
+  const t = make();
+  await join(t);
+  await t.press();
+  closeMicrophone();
+  vi.advanceTimersByTime(0);
+  await settle();
+  expect(t.client.snapshot()).toMatchObject(listening);
+  expect(held()).toBe(false);
+  vi.advanceTimersByTime(permissionWait * 5);
+  await settle();
+  expect(t.client.snapshot()).toMatchObject({ phase: 'connected', listenOnly: false, missing: true, transmitting: false });
+  expect(sfu.publishes).toBe(1);
+  await t.release();
+  await t.client.chooseMicrophone(null);
+  await t.press();
+  expect(heard()).toBe(true);
+  expect(t.sessions).toEqual(['general']);
+});

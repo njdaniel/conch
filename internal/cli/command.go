@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"sort"
@@ -68,6 +69,8 @@ func RunWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return runNets(ctx, args[1:], stdout, stderr)
 	case "channels":
 		return runChannels(ctx, args[1:], stdout, stderr)
+	case "rooms":
+		return runRooms(ctx, args[1:], stdout, stderr)
 	case "invites":
 		return runInvites(ctx, args[1:], stdout, stderr)
 	case "admin":
@@ -155,10 +158,19 @@ Usage:
   conch channels create [--server <url>] [--json] [--private] <name>
   conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)
   conch channels members [--server <url>] [--json] <channel>
+  conch rooms create [--server <url>] [--json] [--name <name>] [--invite-only] [--capacity <n>] <lobby>
+  conch rooms set [--server <url>] [--json] [--name <name>] [--capacity <n>] <room>
+  conch rooms join [--server <url>] [--json] [--confirm] <room>
+  conch rooms add|remove|ban|unban [--server <url>] <room> <principal-id>
+  conch rooms bans [--server <url>] [--json] <room>
+  conch rooms access [--server <url>] [--json] <room> member-visible|invite-only
+  conch rooms end [--server <url>] <room or id>
+  conch rooms messages [--server <url>] [--json] [--after <id>] [--limit <n>] <room id>
   conch admin preview [--server <url>] [--json] <member>
   conch admin why [--server <url>] [--json] [--channel <c>] <member|agent> <action>
   conch admin channel create [--server <url>] [--json] <name>
-  conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] <channel>
+  conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] [--lobby on|off] [--room-name <pattern>] [--room-capacity <n>] [--room-access member_visible|invite_only] [--no-room-template] <channel>
+  conch admin temporary-rooms settings [--server <url>] [--json] [--enable|--disable] [--grace <seconds>]
   conch admin principal create [--server <url>] [--json] --kind human|agent <name>
   conch admin principal disable|enable [--server <url>] [--json] <id>
   conch admin principal rename [--server <url>] [--json] <id> <name>
@@ -177,7 +189,7 @@ Usage:
   conch admin ban list [--server <url>] [--json] <channel>
   conch admin ban add|remove [--server <url>] [--json] [--yes] <channel> <principal-id>
   conch admin message remove [--server <url>] [--json] [--yes] <channel> <message-id>
-  conch admin manifest put [--server <url>] [--json] [--file <path>] <principal-id>
+  conch admin manifest put [--server <url>] [--json] [--file <path>] [--yes] <principal-id>
   conch admin manifest get [--server <url>] [--json] <principal-id>
   conch admin invite create [--server <url>] [--json] [--expires <duration|RFC3339> | --never-expires] [--uses <n>] [--credential-days <n>] [--landing-channel <name>...]
   conch admin invite list [--server <url>] [--json] [--state open|used|expired|closed] [--created-by <id>]
@@ -216,6 +228,9 @@ Usage:
   conch voice mute [--server <url>] [--json] <principal-id>
   conch voice unmute [--server <url>] [--json] <principal-id>
   conch voice mutes [--server <url>] [--json]
+  conch voice server-mute [--server <url>] <channel> <principal-id>
+  conch voice server-unmute [--server <url>] <channel> <principal-id>
+  conch voice server-mutes [--server <url>] [--json] <channel>
   conch audit export [--server <url>] [--after <id>] [--limit <n>]
   conch approvals list [--server <url>]
   conch approve [flags] <id>
@@ -255,6 +270,10 @@ Scope:
   --to whispers to the listed principals (recorded in the audit log). Giving
   both is an error. tail marks scoped messages [net:<name>] or [whisper:<id>,<id>];
   a message body that itself starts with [ is printed as \[.
+  tail runs until you stop it (Ctrl+C, exit 0). A dropped connection is opened
+  again after the last message seen, with a note on stderr. It exits nonzero
+  when the sign-in has ended, you are no longer in the channel, or 25 attempts
+  in a row fail (waits of 1s doubling to 30s: about 10 minutes).
   send --reply-to <id> replies to message <id> (a reply to a reply is refused;
   threads are one level). A reply is seen only by people who can see the
   message it answers (on a net, those of them still on the net), so --net
@@ -306,6 +325,9 @@ Scope:
   ends with share_since=<RFC 3339 UTC>, then quality=<resolution>@<fps> if
   they declared one, then "sound" if the share carries sound. A room narrower
   than the channel adds a fifth field naming it, net:<id>, to its lines)
+  Two more marks follow them in the third field: +muted for someone who muted
+  their own microphone, and +server-muted for someone a moderator muted for
+  everyone ('voice server-mute'). A person can have both.
   The name is shown for yourself only (the API tells a non-operator no one
   else's) and is "-" when unknown; a name with spaces or odd characters is
   double-quoted and escaped. An empty room prints "nobody is connected" and
@@ -335,15 +357,26 @@ Scope:
   document.
   voice mute saves your preference to silence one person or agent. Playback
   changes once your client supports voice preferences. The person is never
-  told. For removal from a room, use 'voice kick'. voice unmute saves the
-  volume you had for them before the mute. voice mutes lists whom you have
-  muted, one line each in id order:
+  told, and everyone else hears them as before: it is not a moderator's mute,
+  which is 'voice server-mute'. For removal from a room, use 'voice kick'.
+  voice unmute saves the volume you had for them before the mute. voice mutes
+  lists whom you have muted, one line each in id order:
     <principal-id> muted unmute_percent=<volume an unmute returns to>
   and prints "you have not muted anyone in voice" when there is nobody.
   Muting someone already muted, or unmuting someone who is not, changes
   nothing and exits 0. --json prints your voice preferences as the server now
   holds them, including turned-down volumes. You cannot mute yourself.
   Voice preferences are available only through your own sign-in.
+  voice server-mute closes one person's or agent's microphone in a channel's
+  voice for everyone, for whoever may remove somebody from voice; voice
+  server-unmute opens it again. Unlike 'voice mute', which only changes what
+  you hear, it holds for everyone, and it asks no confirmation. They can still
+  listen, and a camera or screen share, with its sound, goes on. Each prints
+  one line and exits 0, also when repeated; a refusal prints one line and exits
+  nonzero. voice server-mutes lists the channel's mutes, one line each in id
+  order, names quoted as in voice status:
+    <principal-id> <name> muted-by <principal-id|unknown> at <RFC 3339 UTC>
+  and says so when there are none. --json prints the list document.
 
   admin is the operator's setup path: create channels and principals, issue
   and revoke credentials, set channel membership, store an agent's manifest.
@@ -358,7 +391,9 @@ Scope:
   token never does. credential list prints
     <id> <active|revoked> <created> <expires|-> <label>
   manifest put reads a PutAgentManifest JSON body from standard input or
-  --file, refuses unknown fields, and checks it locally before sending.
+  --file, refuses unknown fields, and checks it locally before sending. One
+  that gives the agent voice says what the agent will receive and asks first;
+  --yes skips the question, which a manifest on a pipe needs.
   admin preview shows a member's permissions, channels and directory without
   acting as them; --json writes those three response documents as JSON Lines.
   channels list and admin directory members accept --preview-as for the same
@@ -660,19 +695,197 @@ func runTail(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			names[n.ID] = n.Name
 		}
 	}
-	err = client.SubscribeV2(ctx, fs.Arg(0), func(message schema.MessageV2) error {
+	return followTail(ctx, client, fs.Arg(0), func(message schema.MessageV2) error {
 		_, writeErr := fmt.Fprintln(stdout, messageLine(message, names))
 		return writeErr
-	})
-	if websocket.CloseStatus(err) == websocket.StatusGoingAway {
-		_, _ = fmt.Fprintln(stderr, "conch: server shutting down")
-		return nil
+	}, stderr)
+}
+
+// The waits between attempts to open a dropped message socket again: they
+// start at the first, double, and stay at the second. `conch tail` and the TUI
+// share them.
+const (
+	MinResubscribeDelay = time.Second
+	MaxResubscribeDelay = 30 * time.Second
+)
+
+// tailMaxAttempts is how many times in a row `conch tail` tries to reconnect
+// before it gives up. With the delays above that is about ten minutes of a
+// server that does not answer.
+const tailMaxAttempts = 25
+
+// Test seams for the reconnect loop.
+var (
+	// tailWait waits out one reconnect delay. It fails only when ctx ends.
+	tailWait = func(ctx context.Context, d time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+			return nil
+		}
 	}
-	// Interrupting a tail is how a user stops it; that is not a failure.
-	if errors.Is(err, context.Canceled) {
-		return nil
+	// tailDialTimeout bounds one attempt to reconnect, so that a server that
+	// takes the connection and never answers counts as one that is away.
+	tailDialTimeout = 30 * time.Second
+	// tailOpened is told each time the message socket opens.
+	tailOpened = func() {}
+)
+
+// followTail calls print for every message of channel until ctx ends, which
+// is how a user stops a tail and is not a failure. A connection that drops is
+// opened again after the newest message seen (the replay SubscribeV2After
+// uses), with a note on stderr. It gives up with an error when the server
+// refuses the caller for good or stays away, and when print fails. A first
+// connection that cannot be opened is not retried.
+func followTail(ctx context.Context, client *Client, channel string, print func(schema.MessageV2) error, stderr io.Writer) error {
+	// The newest message there is before the stream starts, so that a drop
+	// before the first message arrives loses nothing either. known is false
+	// when it cannot be read; the subscription below reports any real fault.
+	var after int64
+	page, err := client.ListMessagesV2Page(ctx, channel, MessagesPage{NewestFirst: true}, 1)
+	known := err == nil
+	// Which channel the name means, so that a reconnect cannot go on in
+	// another one that has taken the name. 0 is not known (yet).
+	var channelID int64
+	if known && len(page.Messages) > 0 {
+		after, channelID = page.Messages[0].ID, page.Messages[0].ChannelID
 	}
-	return err
+	if channelID == 0 {
+		channelID = channelIDByName(ctx, client, channel)
+	}
+	var (
+		connected bool // a socket has been open at least once
+		down      bool // the last socket dropped and none has opened since
+		noted     bool // stderr has been told about this drop
+		attempts  int
+		printErr  error
+	)
+	delay := MinResubscribeDelay
+	for {
+		attemptCtx, cancel := context.WithCancel(ctx)
+		var cursor *int64 // the first connection starts at the live stream
+		var pin int64     // and takes the name as it is
+		var dialTimer *time.Timer
+		if connected {
+			pin = channelID
+			if known {
+				from := after
+				cursor = &from
+			}
+			dialTimer = time.AfterFunc(tailDialTimeout, cancel)
+		}
+		var openedAt time.Time
+		received := false
+		err := client.subscribeV2(attemptCtx, channel, cursor, pin, func() {
+			if dialTimer != nil {
+				dialTimer.Stop()
+			}
+			connected, openedAt = true, time.Now()
+			defer tailOpened()
+			if !down {
+				return
+			}
+			down, noted = false, false
+			if cursor == nil {
+				_, _ = fmt.Fprintln(stderr, "conch: reconnected; messages sent while disconnected may be missing")
+				return
+			}
+			_, _ = fmt.Fprintln(stderr, "conch: reconnected")
+		}, func(message schema.MessageV2) error {
+			if printErr = print(message); printErr != nil {
+				return printErr
+			}
+			// An edit or a removal carries an older id.
+			after, known, received = max(after, message.ID), true, true
+			if channelID == 0 {
+				channelID = message.ChannelID
+			}
+			return nil
+		})
+		cancel()
+		if printErr != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // interrupted, which is how a tail is stopped
+		}
+		if !connected {
+			return err
+		}
+		opened := !openedAt.IsZero()
+		if received || (opened && time.Since(openedAt) >= MaxResubscribeDelay) {
+			attempts, delay = 0, MinResubscribeDelay
+		}
+		if !opened && tailRefused(err) {
+			why := ""
+			switch {
+			case IsServerCode(err, schema.ErrorCodeChannelMismatch):
+				why = "the name now belongs to another channel: "
+			case IsServerCode(err, "channel_not_found"):
+				why = "the channel is gone or was renamed, or you are no longer in it: "
+			}
+			return fmt.Errorf("tail of %s stopped: %s%w", safeLine(channel), why, err)
+		}
+		if attempts == tailMaxAttempts {
+			return fmt.Errorf("tail of %s stopped: gave up after %d attempts to reconnect", safeLine(channel), attempts)
+		}
+		down = true
+		// A policy close is most often the end of the sign-in or of the
+		// membership: the next attempt says so, in one line, so nothing is
+		// said about reconnecting unless that attempt fails another way.
+		if status := websocket.CloseStatus(err); !noted && status != websocket.StatusPolicyViolation {
+			noted = true
+			why := "connection lost"
+			if status == websocket.StatusGoingAway {
+				why = "server shutting down"
+			}
+			_, _ = fmt.Fprintf(stderr, "conch: %s; reconnecting\n", why)
+		}
+		attempts++
+		if tailWait(ctx, delay) != nil {
+			return nil //nolint:nilerr // interrupted while waiting
+		}
+		delay = min(delay*2, MaxResubscribeDelay)
+	}
+}
+
+// channelIDByName is the id of the channel called name, or 0 when the list
+// cannot be read or does not have it.
+func channelIDByName(ctx context.Context, client *Client, name string) int64 {
+	list, err := client.ListChannels(ctx)
+	if err != nil {
+		return 0
+	}
+	for _, ch := range list.Channels {
+		if ch.Name == name {
+			return ch.ID
+		}
+	}
+	return 0
+}
+
+// tailRefused reports whether err is an answer that trying again cannot
+// change: the sign-in has ended, or the server refused the request, as it does
+// for someone who is no longer in the channel. An answer with no error
+// document is a proxy's, and is tried again.
+func tailRefused(err error) bool {
+	if errors.Is(err, ErrUnauthenticated) {
+		return true
+	}
+	var redirected *redirectError
+	if errors.As(err, &redirected) {
+		return true
+	}
+	var refusal *ServerError
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	switch refusal.Status {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return refusal.Status >= http.StatusBadRequest && refusal.Status < http.StatusInternalServerError
 }
 
 func runNets(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -1490,7 +1703,7 @@ var voiceNow = time.Now
 
 func runVoice(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cli: voice requires a subcommand (status, kick, where, mute, unmute, mutes, camera stop, share stop)")
+		return errors.New("cli: voice requires a subcommand (status, kick, where, mute, unmute, mutes, server-mute, server-unmute, server-mutes, camera stop, share stop)")
 	}
 	switch args[0] {
 	case "status":
@@ -1505,6 +1718,12 @@ func runVoice(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runVoiceUnmute(ctx, args[1:], stdout, stderr)
 	case "mutes":
 		return runVoiceMutes(ctx, args[1:], stdout, stderr)
+	case "server-mute":
+		return runVoiceServerMute(ctx, args[1:], stdout, stderr)
+	case "server-unmute":
+		return runVoiceServerUnmute(ctx, args[1:], stdout, stderr)
+	case "server-mutes":
+		return runVoiceServerMutes(ctx, args[1:], stdout, stderr)
 	case "camera":
 		return runVoiceCamera(ctx, args[1:], stdout, stderr)
 	case "share":
@@ -1579,6 +1798,22 @@ func voiceName(name string) string {
 	return strconv.QuoteToASCII(name)
 }
 
+// presenceName is voiceName for a presence line, where a name must not be able
+// to pass for the kind=agent field. A quoted name keeps its spaces, so a script
+// that splits on spaces would see that text inside one as a field of its own.
+// Such a name, and only such a name, is quoted with its "=" written \x3d.
+func presenceName(name string) string {
+	const field, escaped = "kind=agent", `kind\x3dagent`
+	shown := voiceName(name)
+	if !strings.Contains(name, field) {
+		return shown
+	}
+	if shown == name {
+		shown = strconv.QuoteToASCII(name)
+	}
+	return strings.ReplaceAll(shown, field, escaped)
+}
+
 // writeVoicePresence prints the state of one presence document: one line per
 // participant, in principal id order within each room, or one line saying
 // nobody is connected. The first four fields are always the same. A room that
@@ -1586,14 +1821,19 @@ func voiceName(name string) string {
 // (net:<id>), so its people can never read as being in the channel-wide room;
 // V3 servers send only the channel-wide room. A camera is shown inside the
 // third field (quiet+camera, talking+camera) so the field count never moves.
+// Somebody who muted themselves has +muted and somebody a moderator muted
+// (serverMuted[id]) +server-muted, both after the other marks.
 // A camera is only ever in the channel-wide room (ADR-015), so one a server
 // claims in a narrower room is not shown. A screen share is shown the same
-// way (+share, after +camera) and, there being several at once, adds trailing
+// way (+share, after +camera). An agent (agents[id], from conchd's member
+// record and never from a name or from LiveKit) adds kind=agent after the
+// first four fields and after net:<id>, before any share field; a person's
+// line has no such field. A share, there being several at once, adds trailing
 // key=value fields to that line alone: share_since=<RFC 3339 UTC>, then
 // quality=<resolution>@<fps> when the sharer declared one, then "sound" when
 // the share carries sound. A share, too, is only ever in the channel-wide
 // room.
-func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2, names map[int64]string) error {
+func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2, names map[int64]string, agents, serverMuted map[int64]bool) error {
 	lines := 0
 	for _, room := range doc.Rooms {
 		scope := ""
@@ -1611,12 +1851,22 @@ func writeVoicePresence(w io.Writer, channel string, doc schema.VoicePresenceV2,
 			if p.Camera && room.Audience == nil {
 				state += "+camera"
 			}
+			kind := ""
+			if agents[p.PrincipalID] {
+				kind = " kind=agent"
+			}
 			share := ""
 			if p.Sharing && room.Audience == nil {
 				state += "+share"
 				share = shareFields(p)
 			}
-			if _, err := fmt.Fprintf(w, "%d %s %s %s%s%s\n", p.PrincipalID, voiceName(names[p.PrincipalID]), state, p.JoinedAt.Time().Format(time.RFC3339), scope, share); err != nil {
+			if p.Muted {
+				state += "+muted"
+			}
+			if serverMuted[p.PrincipalID] {
+				state += "+server-muted"
+			}
+			if _, err := fmt.Fprintf(w, "%d %s %s %s%s%s%s\n", p.PrincipalID, presenceName(names[p.PrincipalID]), state, p.JoinedAt.Time().Format(time.RFC3339), scope, kind, share); err != nil {
 				return err
 			}
 			lines++
@@ -1684,16 +1934,67 @@ func runVoiceCameraStop(ctx context.Context, args []string, _, stderr io.Writer)
 	return nil
 }
 
-// voiceNames resolves principal ids to names with at most one request. The
-// API offers a member only whoami (its own name): the channel member list
-// carries ids alone and principal manifests are operator-or-self. Any failure
-// leaves the map empty, and every participant is then shown by id.
+// voiceNames resolves principal ids to names with at most one request: whoami,
+// so only the caller's own name is shown. Any failure leaves the map empty,
+// and every participant is then shown by id.
 func voiceNames(ctx context.Context, client *Client) map[int64]string {
 	who, err := client.WhoAmI(ctx)
 	if err != nil {
 		return nil
 	}
 	return map[int64]string{who.ID: who.Name}
+}
+
+// voiceKinds says which people in voice are agents, from conchd's member list
+// of the channel, matched by principal id. The list is read when someone is in
+// voice whom no earlier read covered, so an agent who joins during a watch is
+// marked, and presence changes among people already looked up ask nothing.
+type voiceKinds struct {
+	client  *Client
+	channel string
+	agents  map[int64]bool // by id, every member any read has returned
+	// unlisted holds the people in voice a read did not cover, because they
+	// have no member record or it failed. They are not asked about again until
+	// they leave voice and return; someone else's arrival reads the list anew.
+	unlisted map[int64]bool
+}
+
+// lookUp returns the agents among the members, after reading the list if doc
+// calls for it. A failed or refused read is not an error: nobody new is marked.
+func (k *voiceKinds) lookUp(ctx context.Context, doc schema.VoicePresenceV2) map[int64]bool {
+	present := map[int64]bool{}
+	read := false
+	for _, room := range doc.Rooms {
+		for _, p := range room.Participants {
+			present[p.PrincipalID] = true
+			if _, known := k.agents[p.PrincipalID]; !known && !k.unlisted[p.PrincipalID] {
+				read = true
+			}
+		}
+	}
+	for id := range k.unlisted {
+		if !present[id] {
+			delete(k.unlisted, id)
+		}
+	}
+	if !read {
+		return k.agents
+	}
+	if k.agents == nil {
+		k.agents, k.unlisted = map[int64]bool{}, map[int64]bool{}
+	}
+	if list, err := k.client.ListChannelMembers(ctx, k.channel); err == nil {
+		for _, m := range list.Members {
+			k.agents[m.PrincipalID] = m.Kind == schema.PrincipalAgent
+			delete(k.unlisted, m.PrincipalID)
+		}
+	}
+	for id := range present {
+		if _, known := k.agents[id]; !known {
+			k.unlisted[id] = true
+		}
+	}
+	return k.agents
 }
 
 func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -1723,7 +2024,7 @@ func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer
 	if *watch {
 		return watchVoice(ctx, client, channel, stdout, stderr)
 	}
-	doc, err := client.VoicePresence(ctx, channel)
+	doc, serverMuted, err := client.voiceStatusPresence(ctx, channel)
 	if err != nil {
 		return voiceFailure(err)
 	}
@@ -1737,7 +2038,8 @@ func runVoiceStatus(ctx context.Context, args []string, stdout, stderr io.Writer
 	if len(doc.Rooms) > 0 && len(doc.Rooms[0].Participants) > 0 {
 		names = voiceNames(ctx, client)
 	}
-	return writeVoicePresence(stdout, channel, doc, names)
+	kinds := voiceKinds{client: client, channel: channel}
+	return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc), serverMuted)
 }
 
 // voiceFailure makes a client error safe to print on one line.
@@ -1752,8 +2054,9 @@ func voiceFailure(err error) error {
 // state and the watch carries on.
 func watchVoice(ctx context.Context, client *Client, channel string, stdout, stderr io.Writer) error {
 	names := voiceNames(ctx, client)
+	kinds := voiceKinds{client: client, channel: channel}
 	first := true
-	err := client.SubscribeVoicePresence(ctx, channel, func(doc schema.VoicePresenceV2) error {
+	err := client.subscribeVoiceStatus(ctx, channel, func(doc schema.VoicePresenceV2, serverMuted map[int64]bool) error {
 		if first && !doc.Configured {
 			return errVoiceNotConfigured
 		}
@@ -1769,7 +2072,7 @@ func watchVoice(ctx context.Context, client *Client, channel string, stdout, std
 			_, err := fmt.Fprintln(stdout, errVoiceUnavailable.Error())
 			return err
 		}
-		return writeVoicePresence(stdout, channel, doc, names)
+		return writeVoicePresence(stdout, channel, doc, names, kinds.lookUp(ctx, doc), serverMuted)
 	})
 	if errors.Is(err, errVoiceNotConfigured) {
 		return errVoiceNotConfigured

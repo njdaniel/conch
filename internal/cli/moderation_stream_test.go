@@ -9,6 +9,7 @@ import (
 )
 
 func TestTailPrintsOnlyReceivedTombstonesWithoutRewriting(t *testing.T) {
+	stopTailAtFirstRetry(t)
 	ts := schema.NewTimestamp(time.Date(2026, time.November, 6, 12, 0, 0, 0, time.UTC))
 	original := schema.MessageV2{Schema: schema.MessageSchemaV2, ID: 42, AuthorID: 7, CreatedAt: ts, Body: "original secret"}
 	removed := original

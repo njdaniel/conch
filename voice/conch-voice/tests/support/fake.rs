@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use conch_voice::livekit::Subscription;
+use conch_voice::quality::TrackStats;
 use conch_voice::sdk::{
     DisconnectReason, Joined, LeaveFeed, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent,
     ShareAudioFeed, ShareAudioTrack, Transport,
@@ -22,6 +23,7 @@ use conch_voice_api::Secret;
 use conch_voice_audio::{FRAME_LEN, Frame, GatedFrame, StereoFrame};
 use tokio::runtime::RuntimeFlavor;
 use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 
 /// One thing the client did to the SDK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub enum Call {
     Mute,
     Unmute,
     Disable,
+    /// The microphone's track unpublished by the client.
+    Unpublish,
     /// One frame handed to the track's audio source.
     Frame,
     Close,
@@ -91,6 +95,21 @@ struct ShareSide {
     samples: VecDeque<f32>,
 }
 
+/// The microphone's publication as the two sides know it (#3391). The mute state and the
+/// frames are `Inner`'s: there is one microphone track at a time.
+#[derive(Default)]
+struct MicSide {
+    /// Tracks published, ever: the number of the newest.
+    published: u64,
+    /// The track among the client's publications, if one is.
+    held: Option<u64>,
+    /// The track the server has: none once it took the permission away, which it says only
+    /// by the permission.
+    served: Option<u64>,
+    /// Whether the server refuses to have the microphone published.
+    refused: bool,
+}
+
 /// What a log record of the SDK's would be: written through the `log` facade while the
 /// fake connects, as the real SDK writes while it does.
 #[derive(Debug, Clone)]
@@ -127,8 +146,8 @@ struct Inner {
     connect_failures: VecDeque<String>,
     /// How many of the next connection attempts never answer.
     connects_hang: u32,
-    /// How long the next connection attempt blocks the thread it is polled on.
-    connect_blocks: Option<Duration>,
+    /// While set, the next connection attempt blocks the thread it is polled on.
+    connect_hold: Option<Arc<SdkCallHold>>,
     /// What the next publishes fail with; when empty they succeed.
     publish_failures: VecDeque<String>,
     /// While set, `publish_microphone` waits here after it has published.
@@ -140,6 +159,12 @@ struct Inner {
     /// While set, the next frame handed over waits here before the SDK takes it.
     send_hold: Option<Arc<SdkCallHold>>,
     admitted_send_hold: Option<Arc<SdkCallHold>>,
+    /// What the media engine counts, for every read from now on.
+    stats: Vec<TrackStats>,
+    /// How many times it was asked.
+    stats_read: usize,
+    /// While set, the next read of it waits here.
+    stats_hold: Option<Arc<Notify>>,
     close_takes: Duration,
     /// While set, `close` waits here, after it has begun, until the test lets it finish.
     close_hold: Option<Arc<Notify>>,
@@ -170,8 +195,13 @@ struct Inner {
     /// The middle sample of each frame handed over, in order.
     middle_samples: Vec<f32>,
     tracks: u64,
+    mic: MicSide,
     share: ShareSide,
 }
+
+/// The longest a held join blocks its thread if the test cannot let it go. Longer than a
+/// test's waits for what the client does meanwhile, so that those speak first.
+const CONNECT_HELD_AT_MOST: Duration = Duration::from_secs(60);
 
 /// The fake. Cloning it gives another handle on the same one.
 #[derive(Clone)]
@@ -195,6 +225,24 @@ impl FakeSdk {
 
     // ------------------------------------------------------------ what a test arranges
 
+    /// The media engine counts this from now on.
+    pub fn count_as(&self, stats: Vec<TrackStats>) {
+        self.lock().stats = stats;
+    }
+
+    /// Makes the next read of the engine's counters wait until the returned handle is
+    /// notified.
+    pub fn hold_next_stats(&self) -> Arc<Notify> {
+        let hold = Arc::new(Notify::new());
+        self.lock().stats_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// How many times the engine's counters were asked for.
+    pub fn stats_read(&self) -> usize {
+        self.lock().stats_read
+    }
+
     /// The next connection attempt fails with this text, in which `{token}` stands for the
     /// join token it was given and `{room}` for that token's room: an SDK error on a path
     /// nobody measured.
@@ -207,11 +255,18 @@ impl FakeSdk {
         self.lock().connects_hang += 1;
     }
 
-    /// The next connection attempt blocks the thread it is polled on for this long, and
-    /// then fails: native code in the SDK's join that writes to a standard output nobody
-    /// reads. It does not yield to the runtime; whatever else that thread was to do waits.
-    pub fn block_next_connect(&self, time: Duration) {
-        self.lock().connect_blocks = Some(time);
+    /// The next connection attempt blocks the thread it is polled on until the returned hold
+    /// is released, and then fails: native code in the SDK's join that writes to a standard
+    /// output nobody reads. It does not yield to the runtime; whatever else that thread was
+    /// to do waits.
+    ///
+    /// A test asks the hold whether it [lasts](HeldSdkCall::lasts) once the client has done
+    /// what it was to do meanwhile. That tells a client that waited for the thread from a slow
+    /// computer, which a time limit cannot (#3733).
+    pub fn hold_next_connect(&self) -> HeldSdkCall {
+        let hold = Arc::new(SdkCallHold::default());
+        self.lock().connect_hold = Some(Arc::clone(&hold));
+        HeldSdkCall(hold)
     }
 
     /// The next publish fails with this text, after the room was joined.
@@ -349,6 +404,46 @@ impl FakeSdk {
         assert!(self.emit(SdkEvent::Republished), "no room is joined");
     }
 
+    /// The server changes what this participant may publish, and closes the microphone's
+    /// track if that is no longer allowed, as the real one does: the client keeps its
+    /// publication and is told the permission only (#3391). One event for each call.
+    pub fn permit(&self, microphone: bool, share_audio: bool) {
+        {
+            let mut inner = self.lock();
+            inner.mic.refused = !microphone;
+            inner.share.revoked = !share_audio;
+            if !microphone {
+                inner.mic.served = None;
+            }
+        }
+        assert!(
+            self.emit(SdkEvent::PermissionChanged {
+                microphone,
+                share_audio,
+            }),
+            "no room is joined"
+        );
+    }
+
+    /// The SDK's own full reconnect fails to publish the microphone's track again: it is no
+    /// longer among the participant's publications, and nothing is reported.
+    pub fn lose_microphone_in_republish(&self) {
+        let mut inner = self.lock();
+        inner.mic.held = None;
+        inner.mic.served = None;
+    }
+
+    /// Whether the client has a microphone track that the server has too.
+    pub fn mic_is_live(&self) -> bool {
+        let inner = self.lock();
+        inner.mic.held.is_some() && inner.mic.held == inner.mic.served
+    }
+
+    /// Whether the client has a microphone track, alive at the server or not.
+    pub fn mic_held(&self) -> bool {
+        self.lock().mic.held.is_some()
+    }
+
     /// The room is over, for this reason.
     pub fn disconnect(&self, reason: DisconnectReason) {
         assert!(
@@ -360,6 +455,12 @@ impl FakeSdk {
     /// A remote speaker's track is subscribed to. Frames sent on what is returned arrive
     /// as that speaker's audio.
     pub fn speaker(&self, identity: &str) -> (String, mpsc::Sender<Frame>) {
+        self.audio_of(identity, true)
+    }
+
+    /// A remote participant's track is subscribed to: their microphone, or with `voice`
+    /// false the sound of their screen share.
+    pub fn audio_of(&self, identity: &str, voice: bool) -> (String, mpsc::Sender<Frame>) {
         let track = {
             let mut inner = self.lock();
             inner.tracks += 1;
@@ -368,6 +469,7 @@ impl FakeSdk {
         let (frames, received) = mpsc::channel(64);
         let subscribed = SdkEvent::TrackSubscribed {
             speaker: identity.to_owned(),
+            voice,
             track: track.clone(),
             frames: received,
         };
@@ -458,7 +560,7 @@ impl FakeSdk {
         self.lock().subscriptions.clone()
     }
 
-    /// When the track was last muted.
+    /// When the track was last muted, by tokio's clock, which a test can pause.
     pub fn last_mute_at(&self) -> Option<Instant> {
         self.lock().last_mute_at
     }
@@ -565,7 +667,7 @@ impl FakeSdk {
     /// until the client unpublishes it. `false` when no room is joined.
     pub fn revoke_share_grant(&self) -> bool {
         self.lock().share.revoked = true;
-        self.emit(SdkEvent::PermissionChanged { allowed: false })
+        self.emit(share_permission(false))
     }
 
     /// The share's grant taken back and given again at once: two permission changes, the
@@ -573,8 +675,7 @@ impl FakeSdk {
     /// permission it holds then allows the share again). `false` when no room is joined.
     pub fn revoke_and_regrant_share(&self) -> bool {
         self.lock().share.revoked = false;
-        self.emit(SdkEvent::PermissionChanged { allowed: false })
-            && self.emit(SdkEvent::PermissionChanged { allowed: true })
+        self.emit(share_permission(false)) && self.emit(share_permission(true))
     }
 
     /// The SDK's own full reconnect republishes the share-audio track too, as the real one
@@ -602,6 +703,14 @@ impl FakeSdk {
     }
 }
 
+/// A change of the share's permission alone.
+fn share_permission(share_audio: bool) -> SdkEvent {
+    SdkEvent::PermissionChanged {
+        microphone: true,
+        share_audio,
+    }
+}
+
 impl Transport for FakeSdk {
     type Room = FakeRoom;
 
@@ -611,7 +720,7 @@ impl Transport for FakeSdk {
         token: &Secret,
         subscription: &Subscription,
     ) -> Result<Joined<FakeRoom>, SdkError> {
-        let (failure, records, hangs, blocks) = {
+        let (failure, records, hangs, hold) = {
             let mut inner = self.lock();
             inner.calls.push(Call::Connect);
             inner.subscriptions.push(subscription.clone());
@@ -624,12 +733,12 @@ impl Transport for FakeSdk {
                 inner.connect_failures.pop_front(),
                 inner.records.clone(),
                 hangs,
-                inner.connect_blocks.take(),
+                inner.connect_hold.take(),
             )
         };
-        if let Some(time) = blocks {
+        if let Some(hold) = hold {
             // On purpose not an await: the thread itself is held, as by a blocking write.
-            std::thread::sleep(time);
+            hold.wait_at_most(CONNECT_HELD_AT_MOST);
             return Err(SdkError::scrubbed("the join was blocked, and then failed"));
         }
         if hangs {
@@ -652,6 +761,10 @@ impl Transport for FakeSdk {
         let mut inner = self.lock();
         inner.events = Some(events);
         inner.reconnecting = false;
+        inner.mic = MicSide {
+            published: inner.mic.published,
+            ..MicSide::default()
+        };
         drop(inner);
         let room = FakeRoom {
             inner: Arc::clone(&self.inner),
@@ -708,29 +821,56 @@ impl RoomHandle for FakeRoom {
         }
     }
 
-    async fn publish_microphone(&self) -> Result<(FakeTrack, FakeFeed), SdkError> {
+    fn publish_microphone(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(FakeTrack, FakeFeed), SdkError>> + Send + 'static
+    {
+        let inner = Arc::clone(&self.inner);
+        async move {
+            let (hold, n) = {
+                let mut inner = inner.lock().unwrap();
+                inner.calls.push(Call::Publish);
+                if let Some(text) = inner.publish_failures.pop_front() {
+                    return Err(SdkError::scrubbed(text));
+                }
+                if inner.mic.refused {
+                    return Err(SdkError::scrubbed("FAKE: not allowed"));
+                }
+                // The client never has two microphone tracks.
+                assert_eq!(inner.mic.held, None, "a second microphone track");
+                inner.mic.published += 1;
+                inner.mic.held = Some(inner.mic.published);
+                inner.mic.served = inner.mic.held;
+                // Published: enabled and not muted, whatever came before.
+                inner.muted = false;
+                inner.enabled = true;
+                (inner.publish_hold.take(), inner.mic.published)
+            };
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            let track = FakeTrack {
+                inner: Arc::clone(&inner),
+                n,
+            };
+            inner.lock().unwrap().feeds += 1;
+            Ok((track, FakeFeed { inner }))
+        }
+    }
+
+    fn call_stats(&self) -> impl std::future::Future<Output = Vec<TrackStats>> + Send + 'static {
         let hold = {
             let mut inner = self.inner.lock().unwrap();
-            inner.calls.push(Call::Publish);
-            if let Some(text) = inner.publish_failures.pop_front() {
-                return Err(SdkError::scrubbed(text));
+            inner.stats_read += 1;
+            inner.stats_hold.take()
+        };
+        let inner = Arc::clone(&self.inner);
+        async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
             }
-            // Published: enabled and not muted, whatever came before.
-            inner.muted = false;
-            inner.enabled = true;
-            inner.publish_hold.take()
-        };
-        if let Some(hold) = hold {
-            hold.notified().await;
+            inner.lock().unwrap().stats.clone()
         }
-        let track = FakeTrack {
-            inner: Arc::clone(&self.inner),
-        };
-        self.inner.lock().unwrap().feeds += 1;
-        let feed = FakeFeed {
-            inner: Arc::clone(&self.inner),
-        };
-        Ok((track, feed))
     }
 
     async fn close(self) {
@@ -762,6 +902,11 @@ impl HeldSdkCall {
     /// Whether a frame is held, or was.
     pub fn reached(&self) -> bool {
         self.0.state.lock().unwrap().0
+    }
+
+    /// Whether the call is held at this moment: it has begun, and nothing has let it go.
+    pub fn lasts(&self) -> bool {
+        *self.0.state.lock().unwrap() == (true, false)
     }
 
     /// Waits for the held SDK call to start.
@@ -843,6 +988,20 @@ impl SdkCallHold {
         }
     }
 
+    /// As [`SdkCallHold::block`], but lets go by itself after `limit`. A held thread that is
+    /// the test's own can run neither the test nor its time limits, so without this a client
+    /// that puts the call there would hang the test and not fail it.
+    fn wait_at_most(&self, limit: Duration) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.entered.notify_one();
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, limit, |state| !state.1)
+            .unwrap();
+        state.1 = true;
+    }
+
     fn waiting(&self) -> bool {
         self.state.lock().unwrap().0
     }
@@ -852,6 +1011,8 @@ impl SdkCallHold {
 #[derive(Clone)]
 pub struct FakeTrack {
     inner: Arc<Mutex<Inner>>,
+    /// Which published track it is.
+    n: u64,
 }
 
 impl MicTrack for FakeTrack {
@@ -893,6 +1054,21 @@ impl MicTrack for FakeTrack {
         inner.enabled = false;
         if let Some(done) = inner.next_disable.take() {
             done.notify_one();
+        }
+    }
+
+    fn is_published(&self) -> bool {
+        self.inner.lock().unwrap().mic.held == Some(self.n)
+    }
+
+    async fn unpublish(self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.calls.push(Call::Unpublish);
+        if inner.mic.held == Some(self.n) {
+            inner.mic.held = None;
+        }
+        if inner.mic.served == Some(self.n) {
+            inner.mic.served = None;
         }
     }
 }

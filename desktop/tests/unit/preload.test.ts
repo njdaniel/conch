@@ -109,10 +109,13 @@ const named: Record<
   privateCall: true,
   voiceLeave: true,
   voiceRetry: true,
+  voiceRejoin: true,
   voiceSetMute: true,
   voiceSetDeafen: true,
   voiceSetDevices: true,
   voiceSetTalkMode: true,
+  voiceSetVolumes: true,
+  voiceCallQuality: true,
   voiceDevices: true,
   voiceSaveDevice: true,
   voiceKeyDevices: true,
@@ -214,7 +217,11 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:putAvatar', 7, 'AQI=');
     await bridge.deleteAvatar(7);
     expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
-    expect(INVOKED_FUNCTIONS).toHaveLength(84);
+    await bridge.voiceSetVolumes?.([{ principal: 7, percent: 0 }]);
+    expect(invoke).toHaveBeenLastCalledWith('conch:voiceSetVolumes', [{ principal: 7, percent: 0 }]);
+    await bridge.voiceCallQuality?.();
+    expect(invoke).toHaveBeenLastCalledWith('conch:voiceCallQuality');
+    expect(INVOKED_FUNCTIONS).toHaveLength(87);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -406,6 +413,7 @@ describe('the preload’s voice family', () => {
     await bridge.voiceJoin({ channel: 'general', muted: true, deafened: false });
     await bridge.voiceLeave();
     await bridge.voiceRetry();
+    await bridge.voiceRejoin?.(2);
     await bridge.voiceSetMute(true);
     await bridge.voiceSetDeafen(false);
     await bridge.voiceSetDevices({ input: 'Mic' });
@@ -420,6 +428,7 @@ describe('the preload’s voice family', () => {
       ['conch:voiceJoin', [{ channel: 'general', muted: true, deafened: false }]],
       ['conch:voiceLeave', []],
       ['conch:voiceRetry', []],
+      ['conch:voiceRejoin', [2]],
       ['conch:voiceSetMute', [true]],
       ['conch:voiceSetDeafen', [false]],
       ['conch:voiceSetDevices', [{ input: 'Mic' }]],
@@ -451,13 +460,43 @@ describe('the preload’s voice family', () => {
     expect(b).toEqual([view, running]);
   });
 
-  it('delivers the v5 connected state with its LiveKit participant SID', () => {
+  it('delivers only pending talk and mute actions for running channel voice', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const keys = { ...running, keyBindings: { pending: ['talk', 'mute'] } };
+    sendVoice(keys);
+    sendVoice({ ...keys, status: 'starting' });
+    sendVoice({ ...keys, channel: null });
+    sendVoice({ ...keys, call: 'private-call' });
+    sendVoice({ ...keys, keyBindings: { talk: 29, pending: [] } });
+    sendVoice({ ...keys, keyBindings: { pending: ['mute', 'mute'] } });
+    sendVoice({ ...keys, keyBindings: { pending: ['deafen'] } });
+    sendVoice({ ...keys, keyBindings: { pending: Array<unknown>(1) } });
+    sendVoice({ ...keys, keyBindings: { pending: ['device'] } });
+    sendVoice({ ...keys, keyBindings: { pending: [], device: '/dev/input/event0' } });
+    expect(seen).toEqual([keys]);
+  });
+
+  it('delivers a talk key name only from the key tables (issue #2767)', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const named = [{}, { saved: 'Mouse 4' }, { session: 'Right Ctrl' }, { saved: 'F12', session: 'Mouse 5' }, { state: 'refused' }, { state: 'unnamed' }, { session: 'F12', state: 'unknown' }].map((talkKey) => ({ ...running, talkKey }));
+    for (const v of named) sendVoice(v);
+    for (const talkKey of [null, 'F12', ['F12'], { saved: '' }, { saved: 'press here to win' }, { saved: 'toString' }, { session: 97 }, { saved: 'F12', session: null }, { saved: 'F12', device: '/dev/input/event0' }, { state: 'press here' }, { saved: 'F12', state: 'refused' }]) {
+      sendVoice({ ...running, talkKey });
+    }
+    expect(seen).toEqual(named);
+  });
+
+  it.each([5, 6])('delivers the v%i connected state with its LiveKit participant SID', (version) => {
     const { bridge, sendVoice } = wired();
     const seen: NativeVoiceView[] = [];
     bridge.onVoiceState((v) => seen.push(v));
     const helper = {
       ...running.helper,
-      version: 5,
+      version,
       shareAudio: { state: 'off', muted: false, sources: 0 },
     };
     const connecting = { ...running, helper: { ...helper, phase: 'connecting', capture: 'off', blocked: ['not_connected'] } };
@@ -469,6 +508,7 @@ describe('the preload’s voice family', () => {
       { ...connected.helper, participantSid: 42 },
       { ...connected.helper, phase: 'reconnecting' },
       { ...connected.helper, version: 4 },
+      { ...connected.helper, version: 7 },
     ]) sendVoice({ ...running, helper: invalid });
     expect(seen).toEqual([connecting, connected]);
   });

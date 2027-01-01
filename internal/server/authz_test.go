@@ -542,6 +542,35 @@ func TestAwaitDecisionAuthorizesBeforeItTimesOut(t *testing.T) {
 	}
 }
 
+// The same for a server that is asked to stop (issue #3802): that ends the
+// wait as its deadline does, and no sooner than the first authorized check.
+func TestAwaitDecisionAuthorizesBeforeItAnswersAStop(t *testing.T) {
+	f := newAuthzFixture(t)
+	close(f.srv.stopping)
+	for _, tt := range []struct {
+		name     string
+		agent    string
+		approval int64
+		want     string
+	}{
+		{"not a member of the approval's channel", agOutsider, f.approvalID, "approval_not_found"},
+		{"unknown approval", agFull, 9999, "approval_not_found"},
+		{"member without the channel grant", agMemberNoGrant, f.approvalID, "forbidden"},
+		{"without the capability", agMessagesOnly, f.approvalID, "forbidden"},
+	} {
+		if got := f.call(t, tt.agent, "await_decision", map[string]any{"approval_id": tt.approval, "timeout_ms": 30000}); got.result() != tt.want {
+			t.Errorf("%s: a wait while stopping = %s, want %s (body %s)", tt.name, got.result(), tt.want, got.body)
+		}
+	}
+	asOf := time.Now()
+	if got := f.call(t, agFull, "await_decision", map[string]any{"approval_id": f.approvalID, "timeout_ms": 30000}); !strings.Contains(got.body, `"state":"pending"`) || strings.Contains(got.body, `"resolution"`) {
+		t.Errorf("an authorized wait while stopping = %s, want pending with no resolution", got.body)
+	}
+	if took := time.Since(asOf); took > 5*time.Second {
+		t.Errorf("an authorized wait while stopping took %v, want an answer at once", took)
+	}
+}
+
 // With authentication required, a REST or WebSocket request made with an
 // agent's credential is held to the agent's manifest too.
 func TestAgentRESTAndWebSocketFollowManifest(t *testing.T) {

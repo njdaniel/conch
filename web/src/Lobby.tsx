@@ -7,11 +7,13 @@ import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { formattingControls } from './Composer';
 import { useArrangement } from './useArrangement';
-import { onCredentialReplacing, readTalkKeyLabel, type CredentialMark } from './api';
+import { onCredentialReplacing, type CredentialMark } from './api';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { channelVoiceBusy, leaveVoiceForCall, readKey } from './voice/useVoice';
+import { translationSettingsHeading } from './translation/About';
 import { keyLabel } from './voice/keys';
+import { talkKeyInUse } from './voice/native/words';
 import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
@@ -24,7 +26,7 @@ import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
-import { AddPerson, JoiningSettings, OpenApproval, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
+import { AddPerson, JoiningSettings, OpenApproval, OpenTranslationSettings, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, RosterInList, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
@@ -64,7 +66,7 @@ function focusLandmark(target: HTMLElement, options?: FocusOptions): void {
 // The talk key as the person knows it: the browser's key for this tab, or the
 // desktop app's native one (undefined when none is set there).
 function talkKeyName(): string | undefined {
-  return platform.nativeVoice === undefined ? keyLabel(readKey()) : readTalkKeyLabel();
+  return platform.nativeVoice === undefined ? keyLabel(readKey()) : talkKeyInUse(platform.nativeVoice.snapshot());
 }
 
 // useWide follows the window across the breakpoint. Only classes and focus
@@ -118,7 +120,7 @@ export function Lobby({
   channels,
   unread,
   decisions,
-  feedShown: feedReady = false,
+  feedShown = false,
   occupancy,
   voiceNames,
   notificationCenter,
@@ -177,8 +179,7 @@ export function Lobby({
   // How many approvals wait for the viewer's decision in each channel, by
   // channel id (issue #2689); absent, none are shown.
   readonly decisions?: ReadonlyMap<number, number>;
-  // The open channel's feed has messages on screen: no Search or run detail
-  // over it, and its history loaded (issue #2684).
+  // The open channel's feed has messages on screen (issue #2684).
   readonly feedShown?: boolean;
   // Who is in each channel's voice (issues #596, #1103), shown in the list,
   // and the names the page has for them by principal id.
@@ -340,8 +341,6 @@ export function Lobby({
   if (directVisible && !wideNow && channelPanelOpen) setPanelOpen(false);
   // Collapse Members while the DM is visible and keep the channel view's preference.
   const panelOpen = !directVisible && channelPanelOpen;
-  // The selected channel's feed is on screen beside its list row.
-  const feedShown = feedReady && directOpen === null && !(phone && view !== 'chat');
   // Leaving voice under Chat or Channels takes the strip off the screen
   // (Join voice was focused in it): focus goes to the Voice button, where Join
   // voice now is, rather than to the page's top. Only focus that was in the
@@ -410,6 +409,16 @@ export function Lobby({
     }),
     [joiningAsks],
   );
+  // Settings at Language and translation, asked for from a message's
+  // translation line (issue #2863): its heading takes focus, and focus goes
+  // back to that line's control after.
+  const toTranslation = useRef(false);
+  const translationOpener = useRef<HTMLElement | null>(null);
+  const openTranslation = useCallback((opener: HTMLElement) => {
+    toTranslation.current = true;
+    translationOpener.current = opener;
+    setSettingsOpen(true);
+  }, []);
   const asking = overlay !== undefined && overlay !== null;
   // The members panel is drawn over the page below the wide breakpoint, with a
   // backdrop, and then it is a modal drawer like Settings: focus goes into it,
@@ -443,6 +452,9 @@ export function Lobby({
   // What the lobby does not draw but the page does (the desktop strip, the
   // update notices) is inert for the same modals: said here, once, to them.
   const modalNow = settingsOpen || shortcutsOpen || asking || voiceSheet || membersOver || callConfirmation;
+  // On a phone these views take over the chat pane. On a wider screen a
+  // drawer or dialog can leave the feed readable beside or around it.
+  const coversFeed = phone && (view !== 'chat' || modalNow || overlays > 0);
   const pageModal = usePageModal();
   useEffect(() => {
     setPageModal(modalNow);
@@ -577,8 +589,14 @@ export function Lobby({
   useEffect(() => {
     if (asking) return;
     if (settingsOpen) {
+      const translation = toTranslation.current ? document.getElementById(translationSettingsHeading) : null;
+      toTranslation.current = false;
       if (toJoining.current) toJoining.current = false;
-      else settingsHeading.current?.focus();
+      else if (translation !== null) {
+        // To the top, not only into view: what it explains comes after it.
+        translation.scrollIntoView({ block: 'start' });
+        translation.focus({ preventScroll: true });
+      } else settingsHeading.current?.focus();
     } else if (settingsClosed.current) {
       settingsClosed.current = false;
       // The button is inert behind the voice options sheet: focus belongs in
@@ -587,7 +605,11 @@ export function Lobby({
       // moves only from the body, nothing, the closed panel or an inert subtree.
       const at = document.activeElement;
       const stranded = at === null || at === document.body || at.closest('[inert]') !== null || at.closest('#settings-panel') !== null;
-      if (!sheetModal.current && stranded) settingsButton.current?.focus();
+      const opener = translationOpener.current;
+      translationOpener.current = null;
+      // The message may have been drawn again, or be gone, by now.
+      const back = opener?.isConnected === true && opener.closest('[hidden], [inert]') === null ? opener : settingsButton.current;
+      if (!sheetModal.current && stranded) back?.focus();
     }
   }, [settingsOpen, asking]);
   // Focus goes back to Members once the panel has closed: until then the
@@ -614,6 +636,7 @@ export function Lobby({
       button = membersButton.current ?? opener;
     } else if (settingsOpen && opener.closest('#settings-panel') !== null) {
       setSettingsOpen(false);
+      translationOpener.current = null;
       button = settingsButton.current ?? opener;
     }
     dmOpener.current = { button, view };
@@ -857,6 +880,7 @@ export function Lobby({
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
+    <OpenTranslationSettings.Provider value={openTranslation}>
     <OverlayReport.Provider value={reportOverlay}>
     <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
@@ -1059,7 +1083,7 @@ export function Lobby({
                 />
               )}
               {/* Kept mounted while a DM is open: the channel's feed and drafts carry on. */}
-              <div className="keep-mounted" hidden={directOpen !== null}>
+              <div className="keep-mounted" hidden={directOpen !== null} data-feed-covered={coversFeed || undefined}>
                 {conversation}
                 {phone ? null : firstRun}
               </div>
@@ -1274,6 +1298,7 @@ export function Lobby({
     </AddPerson.Provider>
     </DmOpened.Provider>
     </OverlayReport.Provider>
+    </OpenTranslationSettings.Provider>
     </SettingsOpen.Provider>
     </JoiningSettings.Provider>
   );

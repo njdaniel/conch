@@ -48,7 +48,10 @@ func (q VoiceShareQualityV3) Legacy() VoiceShareQuality {
 	return VoiceShareQuality{Resolution: resolution, FrameRate: q.FrameRate}
 }
 
-// VoiceParticipantV3 is a connected principal with a v3 quality label when declared.
+// VoiceParticipantV3 is a connected principal with a v3 quality label when
+// declared, and whether a moderator muted them. ServerMuted was added to the
+// published v3 participant without a version bump (issue #3606): every reader of
+// v3 ignores a field it does not know. V1 and v2 do not carry it.
 type VoiceParticipantV3 struct {
 	PrincipalID    int64                `json:"principal_id"`
 	CanPublish     bool                 `json:"can_publish"`
@@ -61,10 +64,32 @@ type VoiceParticipantV3 struct {
 	Camera         bool                 `json:"camera,omitempty"`
 	Muted          bool                 `json:"muted,omitempty"`
 	Deafened       bool                 `json:"deafened,omitempty"`
+	// ServerMuted is whether a moderator muted the participant's microphone
+	// for everyone in this channel (docs/design/moderation.md §12), whether or
+	// not Muted, their own control, is set too. It says nothing of who did it.
+	// Omitted when false. It covers the microphone alone: a muted participant
+	// may hold a camera or a share, so CanPublish stays true for them.
+	//
+	// It never goes with Transmitting. The server must make sure of that
+	// (Normalized); Validate does not refuse the pair, because one invalid
+	// participant fails the whole channel's document. In a reader that gets
+	// both, ServerMuted wins.
+	ServerMuted bool `json:"server_muted,omitempty"`
+}
+
+// Normalized returns the participant as presence shows them: one whom a
+// moderator muted is not transmitting. What the server last saw of a
+// microphone can lag behind a mute by a pass, so it must apply this before it
+// builds the document of any version.
+func (p VoiceParticipantV3) Normalized() VoiceParticipantV3 {
+	p.Transmitting = p.Transmitting && !p.ServerMuted
+	return p
 }
 
 // Legacy converts the participant and their share quality for v2 presence.
+// V2 cannot say that a moderator muted them; it says they are not transmitting.
 func (p VoiceParticipantV3) Legacy() VoiceParticipantV2 {
+	p = p.Normalized()
 	part := VoiceParticipantV2{
 		PrincipalID: p.PrincipalID, CanPublish: p.CanPublish, Transmitting: p.Transmitting,
 		JoinedAt: p.JoinedAt, Sharing: p.Sharing, SharingAudio: p.SharingAudio,

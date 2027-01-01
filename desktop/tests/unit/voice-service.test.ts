@@ -16,7 +16,7 @@ import { snapshotVoiceKeys } from '../../main/profiles/files.ts';
 import { trayModel } from '../../main/tray.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
 import { PrivateCalls } from '../../main/voice/private-calls.ts';
-import { Supervisor, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
+import { Supervisor, type CallQualityResult, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
 import { CEILING_ARGS, DESKTOP_MISSED_RELEASE_SECS, ECHO_ARGS, HELPER_ARGS, MUTE_OWNER_ARGS, SHARE_AUDIO_ARGS, VoiceService, type VoiceIdentity, type VoiceSupervisor } from '../../main/voice/service.ts';
 import type { BridgeReply, NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { VOICE_EVENTS } from '../../shared/bridge-names.ts';
@@ -80,6 +80,14 @@ class FakeSupervisor implements VoiceSupervisor {
   setTalkMode(mode: VoiceControlTalkMode): Promise<CommandResult> {
     this.calls.push(`talk:${mode}`);
     return Promise.resolve(this.ack);
+  }
+  quality: Promise<CallQualityResult> = Promise.resolve({ ok: true, people: [] });
+  callQuality(): Promise<CallQualityResult> {
+    this.calls.push('quality');
+    return this.quality;
+  }
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    this.calls.push(`volumes:${JSON.stringify([...volumes])}`);
   }
 }
 
@@ -153,6 +161,118 @@ afterEach(() => {
 
 const join = (channel = 'general', muted = false, deafened = false) => svc.join({ channel, muted, deafened });
 
+describe('saved Linux voice keys', () => {
+  const snapshot = vi.fn(() => ({ dir: '/snapshot', release: () => undefined }));
+  const save = (binding: 'talk' | 'mute' = 'talk', code = 29) =>
+    svc.saveTalkBinding({ deviceId: 'keyboard', code, ...(binding === 'mute' ? { binding } : {}) });
+
+  beforeEach(async () => {
+    snapshot.mockClear();
+    svc.close();
+    svc = new VoiceService({
+      platform: 'linux',
+      locked: () => false,
+      supervisor: fake,
+      oneShot,
+      identity: () => Promise.resolve(id),
+      log: (line) => { logs.push(line); },
+      muteKey: { blocked: () => false, snapshot, watch: () => () => undefined },
+      keyDevices: {
+        newId: () => 'keyboard',
+        fs: {
+          readdir: () => Promise.resolve(['test-event-kbd']),
+          readlink: () => Promise.resolve('/dev/input/event1'),
+          lstat: () => Promise.resolve({ isCharacterDevice: () => true }),
+          canRead: () => Promise.resolve(true),
+        },
+      },
+    });
+    svc.subscribe((view) => { views.push(view); });
+    await svc.keyDevices();
+  });
+  afterEach(() => { svc.close(); });
+
+  it('publishes both successful saves once per binding, including a re-save of the same key', async () => {
+    expect(await save()).toEqual({ ok: true });
+    expect((await join()).keyBindings).toEqual({ pending: [] });
+    expect(await save()).toEqual({ ok: true });
+    expect(views.at(-1)?.keyBindings).toEqual({ pending: ['talk'] });
+    expect(await save('mute', 58)).toEqual({ ok: true });
+    expect(views.at(-1)?.keyBindings).toEqual({ pending: ['talk', 'mute'] });
+    expect(await save('mute', 58)).toEqual({ ok: true });
+    expect(svc.state().keyBindings).toEqual({ pending: ['talk', 'mute'] });
+    expect(fake.starts).toHaveLength(1);
+    await svc.leave();
+    expect(svc.state().keyBindings).toBeUndefined();
+    fake.next = { status: 'running', generation: 2, helper: helper() };
+    expect((await join()).keyBindings).toEqual({ pending: [] });
+  });
+
+  it('ignores failed saves and saves during a private call', async () => {
+    await join();
+    oneShot.saveAnswer = { ok: false, error: 'failed' };
+    expect(await save()).toEqual({ ok: false, error: 'failed', failed: 'talk' });
+    expect(svc.state().keyBindings).toEqual({ pending: [] });
+    await svc.leave();
+    await svc.joinCall('call_id', { confirm: () => Promise.resolve(true) });
+    expect(svc.state().call).toBe('call_id');
+    oneShot.saveAnswer = { ok: true };
+    expect(await save()).toEqual({ ok: true });
+    expect(svc.state().keyBindings).toBeUndefined();
+  });
+
+  it('counts a save begun before the snapshot that finishes during startup', async () => {
+    let finishSave: (result: VoiceSaveResult) => void = () => undefined;
+    const saving = new Promise<VoiceSaveResult>((resolve) => { finishSave = resolve; });
+    const writing = vi.spyOn(oneShot, 'saveTalkBinding').mockReturnValueOnce(saving);
+    const saved = save();
+    await until(() => writing.mock.calls.length === 1);
+    expect(snapshot).not.toHaveBeenCalled();
+
+    let finishStart: () => void = () => undefined;
+    fake.gate = new Promise<void>((resolve) => { finishStart = resolve; });
+    const joining = join();
+    await until(() => fake.state.status === 'starting');
+    expect(snapshot).toHaveBeenCalledOnce();
+    finishSave({ ok: true });
+    expect(await saved).toEqual({ ok: true });
+    finishStart();
+    expect((await joining).keyBindings).toEqual({ pending: ['talk'] });
+  });
+
+  it('keeps pending bindings across reconnect and clears them when the session ends', async () => {
+    await join('ops');
+    await save('mute');
+    fake.set({ status: 'running', generation: 1, helper: helper({ phase: 'reconnecting' }) });
+    expect(svc.state().keyBindings).toEqual({ pending: ['mute'] });
+    fake.set({ status: 'lost', generation: 1, reason: 'events-ended' });
+    expect(svc.state().keyBindings).toBeUndefined();
+    fake.next = { status: 'running', generation: 2, helper: helper() };
+    expect((await svc.retry()).keyBindings).toEqual({ pending: [] });
+    expect(fake.starts[1]?.channel).toBe('ops');
+  });
+
+  it.each([true, false])('rejoins the active channel and returns its ordinary join result (success: %s)', async (ok) => {
+    await join('ops');
+    const endCompanion = vi.fn().mockResolvedValue(undefined);
+    await svc.rejoin(1, () => true, endCompanion);
+    await save();
+    await svc.rejoin(2, () => true, endCompanion);
+    await svc.rejoin(1, () => false, endCompanion);
+    expect(endCompanion).not.toHaveBeenCalled();
+
+    fake.set({ status: 'running', generation: 1, helper: helper({ muted: true, deafened: true }) });
+    fake.next = ok
+      ? { status: 'running', generation: 2, helper: helper() }
+      : { status: 'ended', generation: 2, helper: helper({ phase: 'failed', reason: 'connect_failed' }) };
+    const result = await svc.rejoin(1, () => true, endCompanion);
+    expect(endCompanion).toHaveBeenCalledOnce();
+    expect(fake.starts[1]).toMatchObject({ channel: 'ops', muted: true, deafened: true });
+    if (ok) expect(result.keyBindings).toEqual({ pending: [] });
+    else expect(result).toMatchObject({ status: 'ended', channel: 'ops', problem: 'connect_failed' });
+  });
+});
+
 describe('global mute key', () => {
   function withMuteKey(locked?: () => boolean) {
     svc.close();
@@ -211,6 +331,7 @@ describe('global mute key', () => {
     });
     svc.close();
     svc = new VoiceService({
+      platform: 'linux',
       locked: () => false,
       supervisor: fake,
       oneShot,
@@ -226,7 +347,7 @@ describe('global mute key', () => {
       },
     });
     try {
-      await join();
+      expect((await join()).keyBindings).toEqual({ pending: [] });
       expect(readByManaged).toEqual([existing ? initial : undefined]);
       expect(readByWatcher).toEqual(readByManaged);
       await svc.leave();
@@ -682,7 +803,48 @@ describe('retry', () => {
   });
 });
 
+describe('the call quality (issue #2826)', () => {
+  const answer: CallQualityResult = { ok: true, people: [{ principal: 2, lossPercent: 1.2, jitterMs: 3, rttMs: 20 }] };
+
+  it('is asked once for each time the page asks, and by nothing else', async () => {
+    vi.useFakeTimers();
+    await join();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.calls).not.toContain('quality');
+    fake.quality = Promise.resolve(answer);
+    expect(await svc.callQuality()).toEqual(answer);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.calls.filter((c) => c === 'quality')).toHaveLength(1);
+    expect(logs.join('\n')).not.toMatch(/quality/);
+  });
+
+  it.each([
+    ['the person left', () => svc.leave()],
+    ['the server was switched or signed out of', () => svc.teardown()],
+  ] as const)('is nobody\'s once %s', async (_what, go) => {
+    await join();
+    let release: (r: CallQualityResult) => void = () => undefined;
+    fake.quality = new Promise((resolve) => { release = resolve; });
+    const asked = svc.callQuality();
+    await go();
+    release(answer);
+    expect(await asked).toEqual({ ok: false, error: 'not-running' });
+  });
+});
+
 describe('teardown and the generation fence', () => {
+  it('drops the volumes of the person who goes only once nothing plays (issue #3576)', async () => {
+    const volumes = new Map([[7, 0]]);
+    svc.setVolumes(volumes);
+    await join();
+    await svc.leave();
+    // A leave is not a change of person: the next join has them.
+    expect(fake.calls).toEqual(['volumes:[[7,0]]', 'stop']);
+    await svc.teardown();
+    expect(fake.calls).toEqual(['volumes:[[7,0]]', 'stop', 'stop', 'volumes:[]']);
+    expect(logs.join('\n')).not.toMatch(/volume/);
+  });
+
   it('leaves and stops, and resolves within the kill bound with a hung supervisor', async () => {
     vi.useFakeTimers();
     await join();

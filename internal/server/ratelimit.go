@@ -231,6 +231,14 @@ func (s *Server) spendAgentBudget(ctx context.Context, principalID int64, subjec
 	if !ok {
 		return nil
 	}
+	return s.spendAgentLimit(ctx, principalID, subject, limit)
+}
+
+// spendAgentLimit is spendAgentBudget for a limit that is not the manifest's:
+// one conchd holds every agent to (agentVoiceSessionLimit), under a name no
+// manifest can carry. limit.Capability names it in the audit row.
+func (s *Server) spendAgentLimit(ctx context.Context, principalID int64, subject string, limit schema.RateLimit) *rateLimitedError {
+	capability := limit.Capability
 	// A preview of the agent (issue #3252) is an administrator's read, not
 	// a use: it spends nothing of the agent's budget, so previewing cannot
 	// starve the agent, and it is never refused for the agent's own use.

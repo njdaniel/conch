@@ -224,6 +224,32 @@
       ]
     }
   },
+  "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute forbidden"
+      ]
+    }
+  },
   "DELETE /v1/channels/{channel}/voice/share": {
     "agent_no_manifest": {
       "status": 403,
@@ -587,6 +613,29 @@
       "denied": [
         "DELETE /v1/sign-in-links/{id} forbidden"
       ]
+    }
+  },
+  "DELETE /v1/temporary-rooms/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
     }
   },
   "DELETE /v2/channels/{channel}/messages/{message_id}": {
@@ -1188,6 +1237,32 @@
     },
     "human": {
       "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/voice/mutes": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/mutes capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/mutes capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/mutes forbidden"
+      ]
     }
   },
   "GET /v1/credentials/mine": {
@@ -2319,6 +2394,58 @@
       "status": 200
     }
   },
+  "GET /v1/temporary-rooms/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/settings forbidden"
+      ]
+    }
+  },
+  "GET /v1/temporary-rooms/{id}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/{id}/messages forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/{id}/messages forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/temporary-rooms/{id}/messages forbidden"
+      ]
+    }
+  },
   "GET /v1/translation/preferences": {
     "agent_no_manifest": {
       "status": 404,
@@ -3319,6 +3446,29 @@
       "status": 503,
       "code": "voice_not_configured",
       "message": "voice is not configured on this server"
+    }
+  },
+  "POST /v1/channels/{lobby}/temporary-rooms": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make temporary rooms",
+      "denied": [
+        "POST /v1/channels/{lobby}/temporary-rooms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot make temporary rooms",
+      "denied": [
+        "POST /v1/channels/{lobby}/temporary-rooms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 409,
+      "code": "temporary_rooms_off",
+      "message": "this version of the server cannot make temporary rooms yet"
     }
   },
   "POST /v1/credentials/{credential_id}/renew": {
@@ -4429,6 +4579,29 @@
       "message": "this sign-in link is not valid"
     }
   },
+  "POST /v1/temporary-rooms/{id}/join": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot join temporary rooms",
+      "denied": [
+        "POST /v1/temporary-rooms/{id}/join capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot join temporary rooms",
+      "denied": [
+        "POST /v1/temporary-rooms/{id}/join capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
   "POST /v1/totp/confirm": {
     "agent_no_manifest": {
       "status": 403,
@@ -4835,6 +5008,32 @@
       "status": 503,
       "code": "voice_not_configured",
       "message": "voice is not configured on this server"
+    }
+  },
+  "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute forbidden"
+      ]
     }
   },
   "PUT /v1/channels/{channel}/voice/presence-state": {
@@ -5490,6 +5689,55 @@
       "denied": [
         "PUT /v1/reports/{id} forbidden"
       ]
+    }
+  },
+  "PUT /v1/temporary-rooms/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/temporary-rooms/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/temporary-rooms/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/temporary-rooms/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
     }
   },
   "PUT /v1/translation/preferences": {

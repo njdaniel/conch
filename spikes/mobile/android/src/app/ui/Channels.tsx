@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
 import type { ChannelV0 } from '../../logic/schema/generated';
 import { developmentNotice } from '../../logic/development';
-import { client, principal } from '../services';
+import { client, dms, principal } from '../services';
 import { push } from '../push';
 import { Button, Note, Screen, colours, styles } from './common';
 
 // notice is a line from a notification tap (#2866): a channel no longer
-// reachable, or a direct message this app cannot open yet.
-export function Channels(props: { onOpen: (channel: string) => void; onDiagnostics: () => void; onNotifications: () => void; onSignOut: () => void; notice?: string | null }) {
+// reachable, or a direct message, which is read under Messages.
+export function Channels(props: { onOpen: (channel: string) => void; onMessages: () => void; onDiagnostics: () => void; onNotifications: () => void; onSignOut: () => void; notice?: string | null }) {
   const [channels, setChannels] = useState<readonly ChannelV0[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+
+  const { unread } = useSyncExternalStore(dms.subscribe, () => dms.state);
 
   const load = useCallback(async () => {
     const result = await client.channels();
@@ -39,6 +41,7 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
 
   return (
     <Screen title="Channels" right={<Text style={styles.small}>{principal().name}</Text>}>
+      <Button label={unread === 0 ? 'Messages' : `Messages, ${unread} unread`} hint="Opens your direct messages" onPress={props.onMessages} />
       <FlatList
         data={channels}
         keyExtractor={(c) => String(c.id)}
@@ -49,9 +52,9 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
             onPress={() => {
               props.onOpen(item.name);
             }}
-            style={{ minHeight: 48, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colours.line }}
+            style={{ minHeight: 48, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: colours.border }}
           >
-            <Text style={{ fontSize: 17, color: colours.ink }}>{'# ' + item.name}</Text>
+            <Text style={{ fontSize: 17, color: colours.text }}>{'# ' + item.name}</Text>
           </Pressable>
         )}
         ListEmptyComponent={<Text style={styles.small}>No channels.</Text>}

@@ -2,8 +2,6 @@
 // microphone, and who is in the room and who is talking. The SDK and the
 // microphone are reached only from src/voice/.
 import { useRecoveryScreenShare } from './pageRecovery';
-import { useState } from 'react';
-import { readTalkKeyLabel, writeTalkKeyLabel } from './api';
 import { isArchived } from './archived';
 import { platform } from './platform';
 import type { ChannelV0 } from './schema/channel';
@@ -13,6 +11,7 @@ import { NativeVoicePanel } from './voice/native/NativeVoicePanel';
 import { VoicePanel } from './voice/VoicePanel';
 import { useVoice } from './voice/useVoice';
 import { useVoiceNames } from './voice/useVoiceNames';
+import type { VolumesKept } from './voice/volumes';
 import type { Person } from './useLiveChannel';
 
 type Props = Parameters<typeof BrowserVoiceStatus>[0];
@@ -27,7 +26,6 @@ export function VoiceStatus(props: Props) {
 }
 
 function NativeStatus({ native, ...props }: Props & { readonly native: NonNullable<typeof platform.nativeVoice> }) {
-  const [label, setLabel] = useState(readTalkKeyLabel);
   const companion = useCompanion(native);
   useRecoveryScreenShare(() => {
     const share = companion?.client.snapshot().share.kind;
@@ -36,11 +34,6 @@ function NativeStatus({ native, ...props }: Props & { readonly native: NonNullab
   return (
       <NativeVoicePanel
         source={native}
-        binding={label}
-        onBound={(next) => {
-          writeTalkKeyLabel(next);
-          setLabel(next);
-        }}
         companion={companion}
         signedIn={props.signedIn}
         channel={props.channel}
@@ -50,6 +43,7 @@ function NativeStatus({ native, ...props }: Props & { readonly native: NonNullab
         voiceAllowed={props.voiceAllowed}
         reachable={props.reachable}
         channels={props.channels}
+        {...(props.volumesKept === undefined ? {} : { volumesKept: props.volumesKept })}
         onUnauthorized={props.onUnauthorized}
         onOpen={props.onOpen}
       />
@@ -67,6 +61,7 @@ function BrowserVoiceStatus({
   reachable,
   channels,
   occupancy,
+  volumesKept = 'server',
   onUnauthorized,
   onOpen,
 }: {
@@ -90,11 +85,13 @@ function BrowserVoiceStatus({
   // knows a channel renamed under it (issue #728).
   readonly channels: readonly ChannelV0[];
   readonly occupancy: InVoice;
+  // Where the viewer's volumes and mutes are kept (volumes.ts).
+  readonly volumesKept?: VolumesKept;
   readonly onUnauthorized: () => void;
   // Opens a channel: the strip's way back to the channel voice is in.
   readonly onOpen: (name: string) => void;
 }) {
-  const voice = useVoice({ signedIn, channel, channels, voiceAllowed, reachable, onUnauthorized });
+  const voice = useVoice({ signedIn, channel, channels, voiceAllowed, reachable, viewer, volumesKept, onUnauthorized });
   const { state, snapshot } = voice;
   const joined = state.phase !== 'idle' && state.phase !== 'stopped' ? state.channel : null;
   const named = useVoiceNames({

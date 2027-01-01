@@ -199,7 +199,11 @@ func (s *Server) handlePutAgentSettings(w http.ResponseWriter, r *http.Request) 
 	var refused *store.JoinSettingsError
 	var lacking *store.DeciderLacksManageMembersError
 	var denied *store.PermissionError
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// A temporary room is no approval channel (issue #3234).
+		s.refuseRoom(w, r, room)
 	case errors.As(err, &lacking):
 		// The #2307 check: whoever decides a scope request decides what an
 		// agent may do, so each decider there must hold manage_members.

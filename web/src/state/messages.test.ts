@@ -386,6 +386,82 @@ describe('parseFrame', () => {
   });
 });
 
+describe.each(['received', 'removed'] as const)('%s removals', (type) => {
+  const tombstone = (id: number): MessageV2 => ({ ...msg(id, 'This message was removed by its author.'), removed: true });
+  const remove = (id: number): ChatAction => ({ type, channel: 'ops', message: tombstone(id) });
+  const start: ChatAction = { type: 'historyLoaded', channel: 'ops', messages: [msg(5), msg(6)], more: true };
+
+  it('only remembers a removal below the oldest message held', () => {
+    const state = run(start, remove(3));
+    const chat = chatFor(state, 'ops');
+    expect(ids(state)).toEqual([5, 6]);
+    expect(oldestId(chat)).toBe(5);
+    expect(chat.removed?.get(3)).toEqual(tombstone(3));
+  });
+
+  it('shows a stale older page as removed after a removal below the oldest message held', () => {
+    let state = run(start, remove(3));
+    expect(ids(state)).toEqual([5, 6]);
+    state = chatReducer(state, { type: 'olderLoaded', channel: 'ops', messages: [msg(2), msg(3, 'original text'), msg(4)], more: false });
+    expect(ids(state)).toEqual([2, 3, 4, 5, 6]);
+    expect(chatFor(state, 'ops').byId.get(3)).toEqual(tombstone(3));
+    expect(chatFor(state, 'ops').byId.get(3)?.body).not.toBe('original text');
+  });
+
+  it('replaces a held message with its removal', () => {
+    const state = run(start, remove(5));
+    expect(ids(state)).toEqual([5, 6]);
+    expect(chatFor(state, 'ops').byId.get(5)).toEqual(tombstone(5));
+  });
+
+  it('shows a removal newer than everything held', () => {
+    const state = run(start, remove(7));
+    expect(ids(state)).toEqual([5, 6, 7]);
+    expect(chatFor(state, 'ops').byId.get(7)).toEqual(tombstone(7));
+  });
+
+  it('shows a removal when nothing is held', () => {
+    const state = run({ type: 'historyLoaded', channel: 'ops', messages: [], more: false }, remove(3));
+    expect(ids(state)).toEqual([3]);
+    expect(chatFor(state, 'ops').byId.get(3)).toEqual(tombstone(3));
+  });
+
+  it('remembers two removals below the oldest message held in a row', () => {
+    let state = run(start, remove(3), remove(4));
+    expect(ids(state)).toEqual([5, 6]);
+    state = chatReducer(state, { type: 'olderLoaded', channel: 'ops', messages: [msg(3, 'first original'), msg(4, 'second original')], more: false });
+    expect(ids(state)).toEqual([3, 4, 5, 6]);
+    expect(chatFor(state, 'ops').byId.get(3)).toEqual(tombstone(3));
+    expect(chatFor(state, 'ops').byId.get(4)).toEqual(tombstone(4));
+  });
+
+  it('keeps a removal below the oldest message held when a page is trimmed', () => {
+    const many = Array.from({ length: maxHeld - 1 }, (_, i) => msg(i + 2));
+    let state = run({ type: 'historyLoaded', channel: 'ops', messages: many, more: true }, remove(1));
+    expect(ids(state)).toEqual(Array.from({ length: maxHeld - 1 }, (_, i) => i + 2));
+    state = chatReducer(state, { type: 'received', channel: 'ops', message: msg(maxHeld + 1) });
+    state = chatReducer(state, { type: 'received', channel: 'ops', message: msg(maxHeld + 2) });
+    expect(chatFor(state, 'ops').trimmed).toBe(true);
+    expect(ids(state)).toEqual(Array.from({ length: maxHeld }, (_, i) => i + 3));
+    state = chatReducer(state, { type: 'olderLoaded', channel: 'ops', messages: [msg(1, 'original text')], more: false });
+    expect(chatFor(state, 'ops').byId.get(1)).toEqual(tombstone(1));
+  });
+});
+
+describe('one page read again after a break (issue #3815)', () => {
+  const start: ChatAction = { type: 'historyLoaded', channel: 'ops', messages: [msg(1), msg(2), msg(3)], more: false };
+  const part = (messages: readonly MessageV2[], more: boolean): ChatAction => ({ type: 'historyRefreshed', channel: 'ops', messages, more, since: 3, part: true });
+
+  it('keeps everything held when the page has only newer messages', () => {
+    expect(ids(run(start, part([msg(4), msg(5)], true)))).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('drops what it answers for and lacks, down to its own oldest message', () => {
+    expect(ids(run(start, part([msg(2), msg(4)], true)))).toEqual([1, 2, 4]);
+    expect(ids(run(start, part([msg(4)], false)))).toEqual([4]);
+  });
+});
+
 // Message editing (issue #845, docs/design/message-editing.md §7.1): a copy of
 // a message replaces the one held only if its edited_at is the same or later,
 // absent counting as earliest; an edit of a message not held is not a new one.

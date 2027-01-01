@@ -98,7 +98,12 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 	if errors.As(err, &pe) {
 		perm = refusedPermission(caller, pe.Permission)
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// A temporary room is no landing channel (issue #3235). Said, as the
+		// archived guard below, only to a holder of manage_channels.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrLinkNeedsProof):
 		// Nothing was made: the token goes back, so a link that prompts
 		// costs one creation, not two.
@@ -123,8 +128,9 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		// Only a holder of manage_channels gets this far with a channel that
 		// does not exist; anyone else is refused before any lookup.
 		writeChannelNotFound(w)
-	case errors.Is(err, store.ErrPrincipalNotFound):
-		// The caller was resolved a moment ago; fail closed.
+	case errors.Is(err, store.ErrPrincipalNotFound), errors.Is(err, store.ErrCredentialInvalid):
+		// The caller was resolved a moment ago, and the credential may have
+		// ended since; fail closed.
 		writeUnauthenticated(w)
 	case err != nil:
 		slog.ErrorContext(ctx, "invites: create member link failed", "principal", caller.ID, "error", err)
@@ -248,7 +254,12 @@ func (s *Server) handlePreviewMemberLink(w http.ResponseWriter, r *http.Request)
 	if err == nil {
 		err = s.previewGuestJoin(ctx, &preview.Join, addr)
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// The link names a temporary room (issue #3235). Said only to the
+		// holder of a good code.
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrInviteInvalid):
 		writeInviteInvalid(w)
 	case errors.Is(err, store.ErrInvitesPaused):

@@ -118,3 +118,17 @@ export function keyForMouseButton(button: number): EvdevKey | null {
 export function mouseKeys(): readonly EvdevKey[] {
   return [mouse[3], mouse[4]].filter((k): k is EvdevKey => k !== undefined);
 }
+
+const all = [...keys.values(), ...mouseKeys()];
+const labels: ReadonlySet<unknown> = new Set(all.map((k) => k.label));
+
+// labelForEvdev is the name of an evdev code, or undefined with no row.
+export function labelForEvdev(code: number): string | undefined {
+  return all.find((k) => k.code === code)?.label;
+}
+
+// isKeyLabel says whether value is a name from the tables. The Windows rows
+// (windows-keys.ts) have the same names. Nothing else is shown as a talk key.
+export function isKeyLabel(value: unknown): value is string {
+  return labels.has(value);
+}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +190,7 @@ func TestBotCursorEpochs(t *testing.T) {
 // a second InsertBotReply, and a direct second binding, are refused.
 func TestBotOneReplyPerTrigger(t *testing.T) {
 	ctx := context.Background()
-	w := newBotWorld(t)
+	w := newBotWorld(t).sponsored(t)
 	rev := w.put(t, botProfileRequest()).Profile.Revision
 	trigger, err := w.s.InsertMessageV1(ctx, w.channel.ID, w.person.ID, "@helper hi", nil, PostingAuthenticated)
 	if err != nil {
@@ -223,7 +224,7 @@ func TestBotOneReplyPerTrigger(t *testing.T) {
 // passes nothing and examines the whole range.
 func TestBotSweep(t *testing.T) {
 	ctx := context.Background()
-	w := newBotWorld(t)
+	w := newBotWorld(t).sponsored(t)
 	w.put(t, botProfileRequest())
 	post := func(body string) Message {
 		t.Helper()
@@ -267,7 +268,7 @@ func TestBotSweep(t *testing.T) {
 // stored on them (a session declared before the narrowing, say).
 func TestListSessionCancels(t *testing.T) {
 	ctx := context.Background()
-	w := newBotWorld(t)
+	w := newBotWorld(t).sponsored(t)
 	rev := w.put(t, botProfileRequest()).Profile.Revision
 	sess, err := w.s.CreateSession(ctx, "system", SessionParams{PrincipalID: w.bot.ID, CredentialID: w.botCred,
 		Interventions: []schema.InterventionKind{schema.InterventionKindMessage, schema.InterventionKindCancel}}, botT0)
@@ -300,5 +301,169 @@ func TestListSessionCancels(t *testing.T) {
 	cancels, err := w.s.ListSessionCancels(ctx, sess.ID, w.botCred, reader, "", 0, 10)
 	if err != nil || len(cancels) != 1 || cancels[0].Kind != schema.InterventionKindCancel {
 		t.Fatalf("cancels = %+v, %v", cancels, err)
+	}
+}
+
+// The bot's standing (botStandingTx, issue #3417): with a read grant within
+// its sponsor's ceiling the bot is given the frame, the context, the sweep
+// and its reply; not in the channel, without the read grant, or with one the
+// ceiling suspends now, it is given none of them. The mention and the
+// whisper triggers alike. Each change is made in the store, with no socket
+// dropped and no route's own check before it.
+func TestBotStandingHoldsEveryRead(t *testing.T) {
+	ctx := context.Background()
+	exec := func(query string, arg func(f *ceilingFixture, bot Principal) []any) func(*testing.T, *ceilingFixture, Principal) {
+		return func(t *testing.T, f *ceilingFixture, bot Principal) {
+			t.Helper()
+			res, err := f.s.db.Exec(query, arg(f, bot)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("%q changed %d rows (%v), want 1", query, n, err)
+			}
+		}
+	}
+	remanifest := func(edit func(m *schema.PutAgentManifestRequestV1)) func(*testing.T, *ceilingFixture, Principal) {
+		return func(t *testing.T, f *ceilingFixture, bot Principal) {
+			t.Helper()
+			m := botManifestRequest(f.c.ID)
+			edit(&m)
+			if _, _, err := f.s.PutAgentManifest(ctx, "system", bot.ID, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, f *ceilingFixture, bot Principal)
+		want   error
+		// suspended: the refusal is the ceiling's, not the manifest's.
+		suspended bool
+	}{
+		{"granted, the sponsor an ordinary member", nil, nil, false},
+		{"granted, the sponsor an owner outside the channel", func(t *testing.T, f *ceilingFixture, bot Principal) {
+			if _, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, bot.ID, f.owner2.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, false},
+		{"the bot is not a member", func(t *testing.T, f *ceilingFixture, bot Principal) {
+			if _, err := f.s.RemoveChannelMember(ctx, "system", f.c.ID, bot.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrNotChannelMember, false},
+		{"a hosted bot is not a member", func(t *testing.T, f *ceilingFixture, bot Principal) {
+			hosted := botProfileRequest()
+			hosted.ProviderLocality, hosted.ProviderEndpoint, hosted.ProviderRetention = schema.BotLocalityHosted, "https://api.example.com", "kept 30 days"
+			if _, err := f.s.PutBotProfile(ctx, "system", bot.ID, hosted, botT0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.RemoveChannelMember(ctx, "system", f.c.ID, bot.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrNotChannelMember, false},
+		{"no read in the channel", remanifest(func(m *schema.PutAgentManifestRequestV1) {
+			m.Channels[0].Permissions = []schema.ChannelPermission{schema.ChannelPermissionPost}
+		}), ErrBotNoReadGrant, false},
+		{"no messages.read", remanifest(func(m *schema.PutAgentManifestRequestV1) {
+			m.Capabilities = slices.DeleteFunc(m.Capabilities, func(c schema.Capability) bool { return c == schema.CapabilityMessagesRead })
+		}), ErrBotNoReadGrant, false},
+		{"no manifest", exec("DELETE FROM agent_manifests WHERE principal_id = ?", func(_ *ceilingFixture, bot Principal) []any {
+			return []any{bot.ID}
+		}), ErrBotNoReadGrant, false},
+		{"suspended, the sponsor left the channel", func(t *testing.T, f *ceilingFixture, _ Principal) {
+			if _, err := f.s.RemoveChannelMember(ctx, "system", f.c.ID, f.op.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrBotNoReadGrant, true},
+		{"suspended, the sponsor in the channel by operator standing", func(t *testing.T, f *ceilingFixture, _ Principal) {
+			if _, err := f.s.RemoveChannelMember(ctx, "system", f.c.ID, f.op.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.AddChannelMember(ctx, "system", f.c.ID, f.op.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrBotNoReadGrant, true},
+		// By hand: the store's own demotion also disables the bot
+		// (pauseAgentsOfLostSponsorTx), which is refused before the grant.
+		{"suspended, the sponsor may not sponsor", exec("UPDATE principals SET role = 'member' WHERE id = ?", func(f *ceilingFixture, _ Principal) []any {
+			return []any{f.op.ID}
+		}), ErrBotNoReadGrant, true},
+		// By hand: only an agent made before the server had an owner has none.
+		{"suspended, the bot has no sponsor", exec("DELETE FROM agent_sponsors WHERE agent_id = ?", func(_ *ceilingFixture, bot Principal) []any {
+			return []any{bot.ID}
+		}), ErrBotNoReadGrant, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCeilingFixture(t)
+			bot := f.agentOf(t, "botty", f.op.ID)
+			for _, id := range []int64{bot.ID, f.alice.ID} {
+				if _, err := f.s.AddChannelMember(ctx, "system", f.c.ID, id, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := f.s.PutAgentManifest(ctx, "system", bot.ID, botManifestRequest(f.c.ID)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.PutBotProfile(ctx, "system", bot.ID, botProfileRequest(), botT0); err != nil {
+				t.Fatal(err)
+			}
+			mention, err := f.s.InsertMessageV1(ctx, f.c.ID, f.alice.ID, "@botty hello", nil, PostingAuthenticated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whisper, _, err := f.s.InsertScopedMessage(ctx, ScopedPost{ChannelID: f.c.ID, AuthorID: f.alice.ID, Body: "psst",
+				Audience: schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: []int64{f.alice.ID, bot.ID}}, Origin: PostingAuthenticated})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.change != nil {
+				tt.change(t, f, bot)
+			}
+			profile, err := f.s.BotProfile(ctx, bot.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := func(what string, err error) {
+				t.Helper()
+				if !errors.Is(err, tt.want) || errors.Is(err, ErrBotReadSuspended) != tt.suspended {
+					t.Errorf("%s: %v, want %v (suspended %v)", what, err, tt.want, tt.suspended)
+				}
+			}
+			refused("standing", f.s.BotStanding(ctx, bot.ID, f.c.ID))
+			for _, trigger := range []struct {
+				name string
+				id   int64
+			}{{"mention", mention.ID}, {"whisper", whisper.ID}} {
+				frame, err := f.s.BotFrame(ctx, bot.ID, f.c.ID, trigger.id)
+				refused(trigger.name+" frame", err)
+				if given := frame.ID != 0 || frame.Body != ""; given != (tt.want == nil) {
+					t.Errorf("%s frame %+v given: %v", trigger.name, frame, given)
+				}
+				got, err := f.s.BotContext(ctx, bot.ID, f.c.ID, trigger.id, profile.Revision, 0, time.Now())
+				refused(trigger.name+" context", err)
+				if given := got.Trigger.ID != 0 || len(got.Messages) != 0 || len(got.Authors) != 0; given != (tt.want == nil) {
+					t.Errorf("%s context %+v given: %v", trigger.name, got, given)
+				}
+			}
+			frames, _, err := f.s.BotSweep(ctx, bot.ID, f.c.ID, 0, whisper.ID, 100, time.Time{})
+			refused("sweep", err)
+			if want := map[bool]int{true: 2, false: 0}[tt.want == nil]; len(frames) != want {
+				t.Errorf("the sweep gave %d frames, want %d", len(frames), want)
+			}
+			before, err := f.s.CountMessages(ctx, f.c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = f.s.InsertBotReply(ctx, BotReply{BotID: bot.ID, ChannelID: f.c.ID, TriggerID: mention.ID, Revision: profile.Revision, Body: "hi"})
+			refused("reply", err)
+			after, err := f.s.CountMessages(ctx, f.c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored := after - before; (stored == 1) != (tt.want == nil) {
+				t.Errorf("the reply stored %d messages", stored)
+			}
+		})
 	}
 }

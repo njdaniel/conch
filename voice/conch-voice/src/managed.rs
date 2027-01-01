@@ -10,7 +10,7 @@
 //! this process; and then what `join` takes, but for the channel, the server and the login,
 //! which the start names (§9).
 //! Output: events on Linux's inherited fd 3 or on the owner's endpoint, one JSON object
-//! per line, written by [`Events`]: a hello first, offering v1 through v4, then states, acks
+//! per line, written by [`Events`]: a hello first, offering v1 through v6, then states, acks
 //! and protocol errors in the session's version. Nothing else this process writes is read
 //! as the protocol.
 //! With `--events-pipe <path>` the events go instead to a Unix socket the desktop owner
@@ -87,6 +87,18 @@
 //!   order the commands were read in, while those commands are carried out at once. A v1 or
 //!   v2 session never reads either share command, never sees a share field, and is byte for
 //!   byte what it was but for the hello, which offers v3 as well.
+//! - **`get_call_quality` is v4's** and later versions' (`quality.rs`, issue #2826). It takes
+//!   a sample of the call's quality for the owner's diagnostics, and asks for nothing by
+//!   itself: a session never asked never looks. One `call_quality` for each participant
+//!   sampled, then the ack; an empty sample is the ack alone. The sample is taken off the
+//!   session loop, within [`crate::quality::READ_LIMIT`], and the ack is held meanwhile, as a
+//!   share's is. A second one before the first is answered is `invalid`. While starting there
+//!   is no call, so it is answered with the ack alone.
+//! - **v6 is v5 and how loud each person is played** (`set_volumes`, issue #3576). Such a
+//!   session plays nobody until the owner has said all of it: one read while starting is
+//!   kept, and the mix has it before the first connection. No state says it, and nothing
+//!   logs who is turned down or how far. A session in an older version plays everybody as
+//!   sent.
 //!
 //! Where the start-up has to choose: a change of the key device's state while starting is
 //! part of the one start-up step, so it is first shown by the connecting state, which says
@@ -108,12 +120,17 @@ use std::time::Duration;
 
 pub use conch_voice_api::VoiceControlCapture as Capture;
 use conch_voice_api::{
-    CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, carried_event_v4, parse_command_v4,
-    state_line_v4,
+    CallQualityV4, CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, call_quality_line_v4,
+    carried_event_v4, parse_command_v4, state_line_v4,
 };
 use conch_voice_api::{
     CommandV5, SetShareAudioV5, ShareAudioSelectionV5, ShareAudioTarget, VOICE_CONTROL_SCHEMA_V5,
-    VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
+    VoiceControlShareAudioSelectionV5, call_quality_line_v5, carried_event_v5, parse_command_v5,
+    state_line_v5,
+};
+use conch_voice_api::{
+    CommandV6, SetVolumesV6, VOICE_CONTROL_SCHEMA_V6, call_quality_line_v6, carried_event_v6,
+    parse_command_v6, state_line_v6,
 };
 use conch_voice_api::{
     Error as ApiError, ServerAddress, VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_LEAVE_EXIT_MS,
@@ -130,6 +147,7 @@ use conch_voice_api::{
     VoiceControlStateV3, VoiceControlTalkMode, default_config_dir, parse_command, parse_command_v2,
     parse_command_v3, resolve_token, to_line,
 };
+use conch_voice_audio::Volumes;
 use conch_voice_control::{
     Config, Key, KeyAction, KeyBindings, KeyEvent, LineCommand, Ptt, PttInput, PttStatus,
     ShutReason, TalkMode,
@@ -161,8 +179,14 @@ pub const ROOM_LIMIT: Duration = Duration::from_secs(2);
 /// not apply to the room step after an explicit `leave`: the end of input that follows
 /// `leave` is the owner finishing, and that step keeps [`ROOM_LIMIT`] (#1685).
 pub const OWNER_LOST_STEP: Duration = Duration::from_secs(1);
-/// How long the final state is given to be written (§5, rule 11).
+/// How long the owner may keep the final state, and what waits before it, from being written
+/// (§5, rule 11).
 pub const FINAL_STATE_LIMIT: Duration = Duration::from_millis(250);
+/// How long the last events are waited for in all, when it is not the owner that keeps them
+/// from being written but this process's own writer thread that gets no turn (#3713). After
+/// a leave, [`ROOM_LIMIT`] and this end before the watchdog does; where its bound is sooner,
+/// it ends the process first, as it ends everything.
+pub const FINAL_STATE_LONGEST: Duration = Duration::from_secs(2);
 
 /// Why `managed` failed, in this program's words, where no other error says it.
 pub const PROTOCOL_ERROR: &str = "conch sent a line conch-voice cannot act on";
@@ -200,6 +224,8 @@ pub enum Version {
     /// `conch.voice_control.v5`: v4, and the share's sound as one application's, matched to
     /// the picked window or chosen (`docs/design/linux-share-audio.md` §19).
     V5,
+    /// `conch.voice_control.v6`: v5, and how loud each person's voice is played (#3576).
+    V6,
 }
 
 impl Version {
@@ -212,6 +238,7 @@ impl Version {
             Version::V3 => VOICE_CONTROL_SCHEMA_V3,
             Version::V4 => VOICE_CONTROL_SCHEMA_V4,
             Version::V5 => VOICE_CONTROL_SCHEMA_V5,
+            Version::V6 => VOICE_CONTROL_SCHEMA_V6,
         }
     }
 }
@@ -273,6 +300,14 @@ pub enum Control {
         id: i64,
         /// The state wanted.
         muted: bool,
+    },
+    /// `set_volumes` (v6): how loud the people it names are played. Its `Debug` shows
+    /// nobody.
+    SetVolumes(SetVolumesV6),
+    /// `get_call_quality` (v4): how good the call is now, one participant after another.
+    GetCallQuality {
+        /// The command's id.
+        id: i64,
     },
     /// A command refused with an ack, after which the helper goes on: of a kind it does
     /// not know, invalid, or a second start.
@@ -554,10 +589,10 @@ impl Snapshot {
     /// byte what it was.
     fn seen_in(&self, version: Version) -> Snapshot {
         let mut seen = self.clone();
-        if !matches!(version, Version::V4 | Version::V5) {
+        if !matches!(version, Version::V4 | Version::V5 | Version::V6) {
             seen.echo_enabled = false;
         }
-        if version != Version::V5 {
+        if !matches!(version, Version::V5 | Version::V6) {
             seen.share_audio_selection = None;
             seen.participant_sid = None;
         }
@@ -659,6 +694,17 @@ impl Snapshot {
     fn line_v5(&self, seq: i64) -> Result<String, ApiError> {
         let selection = self.share_audio_selection.as_deref().map(selection_v5);
         state_line_v5(
+            self.event_v3(seq),
+            self.echo_enabled,
+            selection.as_ref(),
+            self.participant_sid.as_deref(),
+        )
+    }
+
+    /// The v6 state: v5's. How loud people are played is not in it.
+    fn line_v6(&self, seq: i64) -> Result<String, ApiError> {
+        let selection = self.share_audio_selection.as_deref().map(selection_v5);
+        state_line_v6(
             self.event_v3(seq),
             self.echo_enabled,
             selection.as_ref(),
@@ -814,13 +860,14 @@ impl Events {
 
     /// The hello: the first event, written before anything is read. It is v1's, in the
     /// frozen shape, and offers every version this helper speaks (§20.2,
-    /// `docs/design/linux-share-audio.md` §7, §19): v1 through v5, on every platform.
+    /// `docs/design/linux-share-audio.md` §7, §19): v1 through v6, on every platform.
     pub fn hello(&mut self) {
         // The first event, into an empty queue.
         self.write(Keep::IfThereIsRoom, |seq| {
             let mut hello = VoiceControlHelloV1::v1_v2_and_v3(cli::version());
             hello.versions.push(VOICE_CONTROL_SCHEMA_V4.to_owned());
             hello.versions.push(VOICE_CONTROL_SCHEMA_V5.to_owned());
+            hello.versions.push(VOICE_CONTROL_SCHEMA_V6.to_owned());
             hello.seq = seq;
             to_line(&hello)
         });
@@ -835,6 +882,7 @@ impl Events {
                 state_line_v4(snapshot.event_v3(seq), snapshot.echo_enabled)
             }),
             Version::V5 => self.write(keep, |seq| snapshot.line_v5(seq)),
+            Version::V6 => self.write(keep, |seq| snapshot.line_v6(seq)),
         }
     }
 
@@ -855,7 +903,22 @@ impl Events {
             Version::V5 => self.write(Keep::Answer, |seq| {
                 carried_event_v5(&VoiceControlAckV3::new(seq, id, refusal))
             }),
+            Version::V6 => self.write(Keep::Answer, |seq| {
+                carried_event_v6(&VoiceControlAckV3::new(seq, id, refusal))
+            }),
         }
+    }
+
+    /// One participant's `call_quality`, which v4 and later have: dropped for an owner that
+    /// does not read, as any event is that nobody waits for. The ack after it is not.
+    fn quality(&mut self, quality: &CallQualityV4) {
+        let line = match self.version {
+            Version::V1 | Version::V2 | Version::V3 => return,
+            Version::V4 => call_quality_line_v4,
+            Version::V5 => call_quality_line_v5,
+            Version::V6 => call_quality_line_v6,
+        };
+        self.write(Keep::IfThereIsRoom, |seq| line(seq, quality));
     }
 
     fn protocol_error(&mut self, code: VoiceControlErrorCode) {
@@ -875,17 +938,23 @@ impl Events {
             Version::V5 => self.write(Keep::IfThereIsRoom, |seq| {
                 carried_event_v5(&VoiceControlProtocolErrorV3::new(seq, code))
             }),
+            Version::V6 => self.write(Keep::IfThereIsRoom, |seq| {
+                carried_event_v6(&VoiceControlProtocolErrorV3::new(seq, code))
+            }),
         }
     }
 
-    /// Waits until what was written so far has reached the pipe, or `limit` has passed.
-    pub async fn flush(&self, limit: Duration) -> bool {
-        self.queue.flush(limit).await
+    /// Waits until what was written so far has reached the pipe: [`FINAL_STATE_LIMIT`] for
+    /// an owner that does not read, [`FINAL_STATE_LONGEST`] in all.
+    pub async fn flush(&self) -> bool {
+        self.queue
+            .flush_to_reader(FINAL_STATE_LIMIT, FINAL_STATE_LONGEST)
+            .await
     }
 }
 
 /// An answer that waits behind a held one ([`Owner::hold`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Held {
     /// A command whose outcome is not known yet.
     Waiting(i64),
@@ -893,6 +962,8 @@ enum Held {
     Ack(i64, Option<VoiceControlErrorCode>),
     /// The answer to `get_state`: the state when it is written, and the ack.
     State(i64),
+    /// The answer to `get_call_quality`: the sample, once it is taken, and the ack.
+    Quality(i64, Option<Vec<CallQualityV4>>),
 }
 
 /// The owner, as the helper tells it things: the events, and the last state it was told,
@@ -946,27 +1017,74 @@ impl Owner {
     /// The outcome of the first `resolved` held commands is known, and the state that says
     /// it has been written: their acks, carried out, and every answer behind them up to the
     /// next command still held, are written now, in order. `now` answers a `get_state`.
+    ///
+    /// `usize::MAX` answers everything: a `get_call_quality` still held, with an empty sample.
     pub fn release(&mut self, mut resolved: usize, now: &Snapshot) {
+        let everything = resolved == usize::MAX;
         for held in &mut self.held {
             if resolved == 0 {
                 break;
             }
-            if let Held::Waiting(id) = *held {
-                *held = Held::Ack(id, None);
-                resolved -= 1;
+            match held {
+                Held::Waiting(id) => {
+                    *held = Held::Ack(*id, None);
+                    resolved -= 1;
+                }
+                Held::Quality(_, sample @ None) if everything => *sample = Some(Vec::new()),
+                Held::Quality(..) | Held::Ack(..) | Held::State(_) => {}
             }
         }
-        while let Some(held) = self.held.front().copied() {
+        self.write_known(now);
+    }
+
+    /// Writes the held answers that are known, in order, up to the first that is not.
+    fn write_known(&mut self, now: &Snapshot) {
+        while let Some(held) = self.held.pop_front() {
             match held {
-                Held::Waiting(_) => break,
+                Held::Waiting(_) | Held::Quality(_, None) => {
+                    self.held.push_front(held);
+                    break;
+                }
                 Held::Ack(id, refusal) => self.events.ack(id, refusal),
                 Held::State(id) => {
                     self.state(now, true);
                     self.events.ack(id, None);
                 }
+                Held::Quality(id, Some(sample)) => {
+                    for quality in &sample {
+                        self.events.quality(quality);
+                    }
+                    self.events.ack(id, None);
+                }
             }
-            self.held.pop_front();
         }
+    }
+
+    /// Whether a `get_call_quality` is held: one more now overlaps it, and is refused.
+    #[must_use]
+    pub fn sampling(&self) -> bool {
+        self.held
+            .iter()
+            .any(|held| matches!(held, Held::Quality(..)))
+    }
+
+    /// Holds the answer to `get_call_quality` `id` until [`Owner::sampled`] gives the sample.
+    /// As for [`Owner::hold`], every answer after it waits behind it.
+    pub fn hold_quality(&mut self, id: i64) {
+        self.held.push_back(Held::Quality(id, None));
+    }
+
+    /// The sample of the `get_call_quality` that is held: written in its turn, one event a
+    /// participant and then the ack, with every answer that waited only for it. One that is
+    /// no longer held, as the session is ending, says nothing. `now` answers a `get_state`.
+    pub fn sampled(&mut self, taken: Vec<CallQualityV4>, now: &Snapshot) {
+        for held in &mut self.held {
+            if let Held::Quality(_, sample @ None) = held {
+                *sample = Some(taken);
+                break;
+            }
+        }
+        self.write_known(now);
     }
 
     /// Tells the owner the state if it differs from the last one it was told, or whatever
@@ -1007,10 +1125,16 @@ impl Owner {
         self.events.protocol_error(code);
     }
 
-    /// Tells the owner the final state, and gives it [`FINAL_STATE_LIMIT`] to be written.
+    /// Tells the owner the final state, and waits until it is written ([`Events::flush`]).
     /// Nothing is written after it: this is the end of the owner. Anything still held is
     /// answered first, as the session leaving answers every command it read.
-    pub async fn finish(mut self, last: &Snapshot) {
+    pub async fn finish(self, last: &Snapshot) {
+        self.say_last(last).written().await;
+    }
+
+    /// The first half of [`Owner::finish`]: the final state is on its way, and nothing waits
+    /// for it yet.
+    pub fn say_last(mut self, last: &Snapshot) -> LastWord {
         if self.holding() {
             // A `get_state` among them is answered as the session is: on its way out.
             let mut leaving = last.clone();
@@ -1020,7 +1144,18 @@ impl Owner {
         // In the owner's version, as every state is: a v1 owner's last reason is one v1 has.
         let last = last.seen_in(self.events.version);
         self.events.state(&last, Keep::Last);
-        if !self.events.flush(FINAL_STATE_LIMIT).await {
+        LastWord(self.events)
+    }
+}
+
+/// The final state, on its way to the owner. To be waited for before the process ends.
+#[must_use]
+pub struct LastWord(Events);
+
+impl LastWord {
+    /// Waits until the owner has been told, as long as [`Events::flush`] does.
+    pub async fn written(self) {
+        if !self.0.flush().await {
             log::warn!("managed: the final state was not read before leaving");
         }
     }
@@ -1044,6 +1179,9 @@ pub struct Handoff {
     pub switch: DeviceSwitch,
     /// The share's mute the owner asked for while starting (v3).
     pub share_muted: bool,
+    /// How loud each person is played, with what `set_volumes` said while starting. In a v6
+    /// session nobody is played until the owner has said it.
+    pub volumes: Volumes,
 }
 
 impl Handoff {
@@ -1283,7 +1421,7 @@ pub enum First {
 
 /// The first line: a valid start, or the code that refuses it. It is read with the reader
 /// of the version it names, since the hello offered every one (§20.2), and so fixes the
-/// version, from v4 down to v1. A line refused for a code that ends a session keeps
+/// version, from v6 down to v1. A line refused for a code that ends a session keeps
 /// that code; anything else that is not a start is not_started.
 ///
 /// # Errors
@@ -1300,6 +1438,19 @@ pub fn first_line(line: Bounded<'_>) -> Result<Start, VoiceControlErrorCode> {
             VoiceControlErrorCode::NotStarted
         }
     };
+    match parse_command_v6(bytes) {
+        Ok(CommandV6::Carried(CommandV5::Start(start))) => {
+            return Ok(Start {
+                version: Version::V6,
+                ..start.into()
+            });
+        }
+        Ok(_) => return Err(VoiceControlErrorCode::NotStarted),
+        Err(refusal) if refusal.code != VoiceControlErrorCode::UnknownSchema => {
+            return Err(refused(refusal.code));
+        }
+        Err(_) => {}
+    }
     match parse_command_v5(bytes) {
         Ok(CommandV5::Start(start)) => {
             return Ok(Start {
@@ -1345,7 +1496,7 @@ pub fn first_line(line: Bounded<'_>) -> Result<Start, VoiceControlErrorCode> {
     }
 }
 
-/// The version a first line that is not a valid start is answered in: v4, v3 or v2 when it is a
+/// The version a first line that is not a valid start is answered in: v6 to v2 when it is a
 /// line of that version (one JSON object whose schema is its), so that the owner that wrote
 /// it reads the answer; v1 otherwise, the version of the hello, which any owner reads.
 #[must_use]
@@ -1354,6 +1505,14 @@ pub fn version_named(line: Bounded<'_>) -> Version {
     let Bounded::Line(bytes) = line else {
         return Version::V1;
     };
+    match parse_command_v6(bytes) {
+        Err(refusal)
+            if matches!(
+                refusal.code,
+                Code::TooLong | Code::Malformed | Code::UnknownSchema
+            ) => {}
+        Ok(_) | Err(_) => return Version::V6,
+    }
     match parse_command_v5(bytes) {
         Err(refusal)
             if matches!(
@@ -1402,6 +1561,18 @@ enum Command {
     SetTalkMode(TalkMode),
     SetShareAudio(ShareRequest),
     SetShareAudioMute(bool),
+    SetVolumes(SetVolumesV6),
+    GetCallQuality,
+}
+
+/// A v5 command, which v6 carries over, with its id.
+fn command_v5(command: CommandV5) -> (i64, Command) {
+    match command {
+        CommandV5::Start(start) => (start.id, Command::Start),
+        CommandV5::SetShareAudio(c) => (c.id, Command::from(c)),
+        CommandV5::GetCallQuality { id } => (id, Command::GetCallQuality),
+        CommandV5::Carried(command) => (command.id(), Command::from(command)),
+    }
 }
 
 impl From<VoiceControlCommandV3> for Command {
@@ -1541,12 +1712,13 @@ impl Later {
             }
             Version::V4 => parse_command_v4(bytes).map(|command| match command {
                 CommandV4::Start(start) => (start.id, Command::Start),
+                CommandV4::GetCallQuality { id } => (id, Command::GetCallQuality),
                 CommandV4::Carried(command) => (command.id(), Command::from(command)),
             }),
-            Version::V5 => parse_command_v5(bytes).map(|command| match command {
-                CommandV5::Start(start) => (start.id, Command::Start),
-                CommandV5::SetShareAudio(c) => (c.id, Command::from(c)),
-                CommandV5::Carried(command) => (command.id(), Command::from(command)),
+            Version::V5 => parse_command_v5(bytes).map(command_v5),
+            Version::V6 => parse_command_v6(bytes).map(|command| match command {
+                CommandV6::SetVolumes(set) => (set.id, Command::SetVolumes(set)),
+                CommandV6::Carried(command) => command_v5(command),
             }),
         };
         let (id, command) = match parsed {
@@ -1579,6 +1751,8 @@ impl Later {
             Ok(Command::SetTalkMode(talk_mode)) => Control::SetTalkMode { id, talk_mode },
             Ok(Command::SetShareAudio(request)) => Control::SetShareAudio { id, request },
             Ok(Command::SetShareAudioMute(muted)) => Control::SetShareAudioMute { id, muted },
+            Ok(Command::SetVolumes(set)) => Control::SetVolumes(set),
+            Ok(Command::GetCallQuality) => Control::GetCallQuality { id },
         }
     }
 }
@@ -1903,7 +2077,7 @@ pub async fn run<T: Transport>(
         Begin::Start(start, early) => (start, early),
         Begin::Gone => {
             // Never started: nothing more is written (§5, rule 3).
-            events.flush(FINAL_STATE_LIMIT).await;
+            events.flush().await;
             return Ok(());
         }
         Begin::Bad(code, version) => {
@@ -1932,6 +2106,9 @@ pub async fn run<T: Transport>(
         start.deafened,
     );
     boot.version = start.version;
+    if start.version == Version::V6 {
+        boot.volumes = Volumes::held();
+    }
     boot.tell();
     boot.owner.ack(start.id, None);
     // What was read after the start before it was taken is answered now, in order; if
@@ -1985,6 +2162,7 @@ pub async fn run<T: Transport>(
                 talk_key,
                 switch: boot.switch,
                 share_muted: boot.share_muted,
+                volumes: boot.volumes,
             };
             session::serve(
                 settings,
@@ -2101,6 +2279,9 @@ struct Boot {
     /// state, said at once and kept for the session loop. A `set_share_audio` while starting
     /// is not kept: nothing can be captured before the session is connected.
     share_muted: bool,
+    /// How loud each person is played, with what `set_volumes` said while starting (v6):
+    /// kept for the session loop, which has it before it connects.
+    volumes: Volumes,
 }
 
 impl Boot {
@@ -2124,6 +2305,7 @@ impl Boot {
             },
             talk_mode: None,
             share_muted: false,
+            volumes: Volumes::as_sent(),
         }
     }
 
@@ -2168,7 +2350,9 @@ impl Boot {
                     | Control::SetDevices { id, .. }
                     | Control::SetTalkMode { id, .. }
                     | Control::SetShareAudio { id, .. }
-                    | Control::SetShareAudioMute { id, .. } => {
+                    | Control::SetShareAudioMute { id, .. }
+                    | Control::SetVolumes(SetVolumesV6 { id, .. })
+                    | Control::GetCallQuality { id } => {
                         self.owner.ack(id, Some(VoiceControlErrorCode::Stopping));
                     }
                     Control::GetState { id } => {
@@ -2257,6 +2441,17 @@ impl Boot {
                 // not kept: nothing is captured or published before the session is
                 // connected, and the owner asks again once it sees `connected`.
                 Control::SetShareAudio { id, .. } => {
+                    self.owner.ack(id, None);
+                    None
+                }
+                // How loud people are played: kept, and used from the first of them on.
+                Control::SetVolumes(set) => {
+                    crate::receive::apply_volumes(&mut self.volumes, &set);
+                    self.owner.ack(set.id, None);
+                    None
+                }
+                // There is no call yet, and nobody in it: the ack alone.
+                Control::GetCallQuality { id } => {
                     self.owner.ack(id, None);
                     None
                 }
@@ -2529,12 +2724,14 @@ impl Boot {
         let talk_mode = match self.version {
             Version::V1 => v1_talk_mode(config.audio.talk_mode),
             // What the owner chose while starting, or else what the file says (§20.6).
-            Version::V2 | Version::V3 | Version::V4 | Version::V5 => {
+            Version::V2 | Version::V3 | Version::V4 | Version::V5 | Version::V6 => {
                 self.talk_mode.unwrap_or(config.audio.talk_mode)
             }
         };
         let share = match (self.version, &start.destination) {
-            (Version::V3 | Version::V4 | Version::V5, Destination::Channel(_)) => share,
+            (Version::V3 | Version::V4 | Version::V5 | Version::V6, Destination::Channel(_)) => {
+                share
+            }
             _ => ShareSource::Unsupported,
         };
         let settings = Settings {
@@ -3707,6 +3904,58 @@ mod tests {
             panic!("the last line is not a state: {text}");
         };
         assert_eq!(state.phase, VoiceControlPhase::Stopped);
+    }
+
+    impl Owner {
+        /// An owner of a v1 session whose events go to `out` once the sender given with it
+        /// is dropped: until then the writer thread gets no turn.
+        pub(crate) fn with_a_held_writer(
+            out: Box<dyn Write + Send>,
+        ) -> (Self, std::sync::mpsc::Sender<()>) {
+            let events = quiet_events(out);
+            let held = events.queue.hold_the_writer();
+            (Self::new(events, Watchdog::off()), held)
+        }
+    }
+
+    /// The helper does not leave before its owner has the reason, because the computer was
+    /// too busy to let the writer thread write it: the protocol_error and the failed state
+    /// are both there when `finish` returns (#3713).
+    #[tokio::test]
+    async fn the_last_events_are_written_although_the_writer_had_no_turn() {
+        use crate::lines::tests::Stallable;
+        use conch_voice_api::VoiceControlEvent;
+        let writer = Stallable::default();
+        let (mut owner, held) = Owner::with_a_held_writer(Box::new(writer.clone()));
+        owner.protocol_error(VoiceControlErrorCode::Malformed, &starting());
+        let last = Snapshot::new(
+            VoiceControlPhase::Failed,
+            Some(VoiceControlReason::ProtocolError),
+            None,
+            Capture::Off,
+            fresh_status(false, false),
+            KeyView::Unknown,
+        );
+        let turn = async {
+            tokio::time::sleep(FINAL_STATE_LIMIT * 2).await;
+            drop(held);
+        };
+        tokio::join!(owner.finish(&last), turn);
+        let text = writer.text();
+        let events: Vec<_> = text
+            .lines()
+            .map(|line| conch_voice_api::parse_event(line.as_bytes()).unwrap())
+            .collect();
+        assert!(
+            matches!(
+                events[..],
+                [
+                    VoiceControlEvent::ProtocolError(_),
+                    VoiceControlEvent::State(_)
+                ]
+            ),
+            "{events:?}"
+        );
     }
 
     /// With the queue full, an ack and the state that answers `get_state` are still

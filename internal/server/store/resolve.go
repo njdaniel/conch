@@ -171,7 +171,16 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup,
 		// A wake read (issue #2876): the bounds above were enforced, and
 		// no clock moves.
 	case cred.Kept:
-		if err := s.renewKeptOperatorSignIn(ctx, cred.ID, p.ID, expiresAt.Int64, idle, keptAudit, now); err != nil {
+		switch err := s.renewKeptOperatorSignIn(ctx, cred.ID, p.ID, expiresAt.Int64, idle, keptAudit, now); {
+		case isWriteBusyErr(err):
+			// Only the renewal is lost, and the next use tries it again
+			// (issue #3638). But the write may have waited for seconds, so
+			// nothing read before it counts: the sign-in is resolved afresh,
+			// under every bound and at the deadlines it had. That moves no
+			// clock, so it does not come back here.
+			slog.WarnContext(ctx, "store: renew kept operator sign-in failed, the server is busy; its next use tries again", "credential", cred.ID, "error", err)
+			return s.resolveCredential(ctx, token, admitSetup, false)
+		case err != nil:
 			return Principal{}, RequestCredential{}, fmt.Errorf("store: renew kept operator sign-in: %w", err)
 		}
 	case renewMs.Valid && expiresAt.Valid:
@@ -210,7 +219,7 @@ func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs 
 	}
 	// Not cancelled with the request: the renewal is one short write.
 	ctx = context.WithoutCancel(ctx)
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.execWrite(ctx,
 		`UPDATE credentials SET expires_at = ?
 		 WHERE id = ? AND revoked_at IS NULL AND renew_ms = ? AND expires_at = ? AND expires_at > ?
 		   AND NOT EXISTS (SELECT 1 FROM bot_profiles b WHERE b.principal_id = credentials.principal_id AND b.enabled = 0)`,

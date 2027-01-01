@@ -85,6 +85,27 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 	for _, stmt := range []string{
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
+		"DROP TABLE invite_credentials",                              // migration 97 (issue #3556)
+		"DROP TABLE channel_voice_mutes",                             // migration 96 (issue #3607)
+		"DROP TRIGGER channels_room_stays_closed",                    // migration 95 (issue #3236)
+		"DROP TRIGGER channels_room_starts_empty",                    // migration 95 (issue #3236)
+		"DROP TRIGGER messages_only_body_changes",                    // migration 95; it and the three below come back with it
+		"DROP TRIGGER message_removals_no_delete",                    // migration 95
+		"DROP TRIGGER message_revisions_no_delete",                   // migration 95
+		"DROP TRIGGER message_guest_attribution_no_delete",           // migration 95
+		"DROP INDEX messages_by_bot_trigger",                         // migration 95
+		"DROP INDEX runs_by_message",                                 // migration 95
+		"DROP INDEX runs_by_bot_trigger",                             // migration 95
+		"DROP TABLE temporary_room_creations",                        // migration 94 (issue #3233)
+		"DROP TABLE temporary_room_settings",                         // migration 94
+		"ALTER TABLE channels DROP COLUMN temporary",                 // migration 94
+		"ALTER TABLE channels DROP COLUMN lobby_id",                  // migration 94
+		"ALTER TABLE channels DROP COLUMN room_owner_id",             // migration 94
+		"ALTER TABLE channels DROP COLUMN capacity",                  // migration 94
+		"ALTER TABLE channels DROP COLUMN temporary_room_lobby",      // migration 94
+		"ALTER TABLE channels DROP COLUMN room_name_pattern",         // migration 94
+		"ALTER TABLE channels DROP COLUMN room_default_capacity",     // migration 94
+		"ALTER TABLE channels DROP COLUMN room_default_access",       // migration 94
 		"ALTER TABLE credentials DROP COLUMN made_with",              // migration 93 (issue #3415)
 		"ALTER TABLE hooks DROP COLUMN made_with",                    // migration 93
 		"ALTER TABLE sign_in_links DROP COLUMN made_with",            // migration 93

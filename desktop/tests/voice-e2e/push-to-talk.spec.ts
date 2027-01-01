@@ -185,21 +185,29 @@ async function shownGrant(name: string): Promise<{ readonly line: string; readon
   };
 }
 
-// Save, and the outcome. A saved binding closes the setup and leaves its words
-// as the panel's note; a refused one stays in the setup, which is then closed.
+const talkRejoin = 'Rejoin voice to use your new talk key';
+const muteRejoin = 'Rejoin voice to use your new mute key';
+const saveRefused = /^(The key was not saved|The device was not saved|Nothing was saved)/u;
+const rejoinButton = (): Locator => voice(desktop).getByRole('button', { name: 'Rejoin', exact: true });
+
+// Saving in voice closes setup and offers Rejoin. A refusal stays in setup.
 async function save(saved: string | null): Promise<string> {
   await activateDesktopControl(setup().getByRole('button', { name: 'Save', exact: true }));
-  const refused = setup().getByRole('status').filter({ hasText: /^(The key was not saved|The device was not saved|Nothing was saved)/u });
+  const refused = setup().getByRole('status').filter({ hasText: saveRefused });
   await expect.poll(async () => await setup().count() === 0 || await refused.isVisible(), { timeout: 20_000, message: 'the save finished' }).toBe(true);
   let text: string;
   if (await setup().count() === 0) {
-    text = (await voice(desktop).getByRole('status').filter({ hasText: /^Saved: /u }).last().textContent()) ?? '';
+    const notice = voice(desktop).getByText(saved ?? muteRejoin, { exact: true });
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute('role', 'status');
+    await expect(rejoinButton()).toBeEnabled();
+    text = (await notice.textContent()) ?? '';
   } else {
     text = (await refused.textContent()) ?? '';
     await activateDesktopControl(setup().getByRole('button', { name: 'Close', exact: true }));
     await expect(setup()).toHaveCount(0);
   }
-  if (saved !== null) expect(text).toContain(saved);
+  if (saved !== null) expect(text).toBe(saved);
   return text;
 }
 
@@ -208,7 +216,8 @@ async function waitReadable(keyboard: VirtualKeyboard): Promise<void> {
 }
 
 async function openListener(browser: Browser, server: Disposable, label: string): Promise<Listener> {
-  const context = await browser.newContext();
+  // startListening needs bypassCSP. This is the listener's browser, not the app.
+  const context = await browser.newContext({ bypassCSP: true });
   const witness = startMicrophoneWitness();
   try {
     const page = await context.newPage();
@@ -405,13 +414,13 @@ test('with no talk key, joining says push-to-talk is not set up', async () => {
 test('a key granted by hand works until the keyboard is replugged; then the Fix line says it cannot be read', async () => {
   test.setTimeout(120_000);
   await fixFromBar('Set a push-to-talk key');
-  await chooseKey('ControlRight', 'Right Ctrl');
+  await chooseKey('Pause', 'Pause');
   await expect(setup()).toContainText('Conch needs access to a keyboard');
   // As a person does from a terminal: it lasts until the device is unplugged.
   grantByHand(kbA().node());
   await activateDesktopControl(setup().getByRole('button', { name: 'Check again' }));
   await expect(setup()).toContainText(`Using ${keyboardA.byId}.`, { timeout: 15_000 });
-  await save('Saved: hold Right Ctrl to talk.');
+  await save(talkRejoin);
   await leave();
   await kbA().replug();
   expect(readable(kbA().node()), 'the replugged keyboard lost the by-hand grant').toBe(false);
@@ -420,6 +429,7 @@ test('a key granted by hand works until the keyboard is replugged; then the Fix 
   await expect(line()).toHaveText(`${unreadable} Talk key options`);
   await activateDesktopControl(line().getByRole('button', { name: 'Talk key options', exact: true }));
   await expect(talkKeyOptions().getByRole('button', { name: 'Fix push-to-talk key access' })).toHaveText('Fix');
+  await expect(talkKeyOptions().getByText('Talk key: Pause.', { exact: true })).toBeVisible();
   await desktop.keyboard.press('Escape');
   await expect(desktop.locator('#voice-options')).toBeHidden();
   await expect.poll(() => app?.output() ?? '', { message: 'the helper says why it has no key source' }).toMatch(/keys: source: neither \(the key device: /u);
@@ -437,10 +447,12 @@ test('Fix shows the documented udev rule; its commands, run as shown, make the k
   await waitReadable(kbA());
   await activateDesktopControl(setup().getByRole('button', { name: 'Check again' }));
   await expect(setup()).toContainText(`Using ${keyboardA.byId}.`, { timeout: 15_000 });
-  await save('Saved: hold Right Ctrl to talk.');
-  await leave();
-  await joinVoice();
-  await expect(voice(desktop).getByText(ready).first()).toBeVisible({ timeout: 20_000 });
+  await save(talkRejoin);
+  await activateDesktopControl(rejoinButton());
+  await expect(voice(desktop).getByText('Connected · #general', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(voice(desktop).getByText('mic on · hold Right Ctrl to talk', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(rejoinButton()).toHaveCount(0);
+  await expect(voice(desktop).getByText(talkRejoin, { exact: true })).toHaveCount(0);
   await expect(line()).toHaveText('');
   await expect.poll(() => app?.output() ?? '').toContain('keys: source: evdev (the key device opened)');
 });
@@ -475,7 +487,7 @@ test('the key set on server A works on server B', async ({ browser }, info) => {
   }, { timeout: 45_000 });
   plainMicrophone();
   await joinVoice();
-  await expect(voice(desktop).getByText(ready).first(), 'the computer’s talk key is there on a server added later (#2632)').toBeVisible({ timeout: 20_000 });
+  await expect(voice(desktop).getByText('mic on · hold Right Ctrl to talk', { exact: true }).first(), 'the computer’s talk key is there, by name, on a server added later (#2632, #2767)').toBeVisible({ timeout: 20_000 });
   await expect(line()).toHaveText('');
   listener = await openListener(browser, b, 'server-b');
   await warmUp(kbA(), 'server B, warm-up');
@@ -500,10 +512,14 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   // The helper refuses a mute key that would move the talk key's device; a
   // design that allowed it must still leave the talk key where it is.
   const outcome = await save(null);
+  if (outcome !== muteRejoin) {
+    expect(outcome).toMatch(saveRefused);
+    await expect(rejoinButton()).toHaveCount(0);
+  }
   await writeFile(info.outputPath('mute-save.txt'), `${outcome}\n`);
   await leave();
   await joinVoice();
-  await expect(voice(desktop).getByText(ready).first()).toBeVisible({ timeout: 20_000 });
+  await expect(voice(desktop).getByText('mic on · hold Right Ctrl to talk', { exact: true }).first(), 'the mute key save leaves the talk key its name (#2767)').toBeVisible({ timeout: 20_000 });
   await expect(line()).toHaveText('');
   // The ready label can show before the listener has the rejoined desktop's
   // new audio track: wait for it there, with an untimed press, then time one.
@@ -515,5 +531,5 @@ test('the helper log names its key source and no key', () => {
   const output = app?.output() ?? '';
   expect(output).toContain('keys: source: evdev (the key device opened)');
   expect(output, 'no evdev key name in the log').not.toMatch(/KEY_[A-Z0-9]+/u);
-  expect(output, 'no key label in the log').not.toMatch(/Right Ctrl|RIGHTCTRL/u);
+  expect(output, 'no key label in the log').not.toMatch(/Right Ctrl|RIGHTCTRL|\bPause\b/u);
 });

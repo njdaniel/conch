@@ -20,7 +20,7 @@ import { GeometricSampler, type MainLog, type Refusal } from './diagnostics.ts';
 import { windowsKey } from '../../web/src/platform/desktop/windows-keys.ts';
 import type { IpcMain } from 'electron';
 
-import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, ProfileSwitchOptions, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
+import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, ProfileSwitchOptions, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic, VoicePersonVolume } from '../../web/src/platform/desktop/bridge.ts';
 import { MAX_AVATAR_UPLOAD_BYTES, VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1, type TOTPLoginRequestV1, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
 import type { PrivateCalls } from './voice/private-calls.ts';
@@ -28,8 +28,8 @@ import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts
 import type { ShareSoundSource } from '../../web/src/platform/desktop/bridge.ts';
 import { validShareAudioApp } from '../shared/share-audio-selection.ts';
 import { validCallId } from '../shared/private-call.ts';
-import { validChannel, validDeviceName } from './voice/protocol.ts';
-import { operations } from '../../web/src/platform/operations.ts';
+import { validChannel, validDeviceName, validVolume } from './voice/protocol.ts';
+import { documentTag, operations } from '../../web/src/platform/operations.ts';
 import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type InvokedFunction } from '../shared/bridge-names.ts';
 import { isProfileId } from './profiles/ids.ts';
 import type { Invites } from './invites.ts';
@@ -37,7 +37,7 @@ import { MISMATCH, type OperatorKeep, type ProfilesService } from './profiles/se
 import { accountFromWhoami, notOwn } from './profiles/switch.ts';
 import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
-import { previewable } from './api/target.ts';
+import { conditional, previewable } from './api/target.ts';
 import { invocable, type DisplayStep, type ReplaceStep, type Service, type SignInStep } from './api/service.ts';
 import { decodeBase64, isFileId, parseFileTarget, parseUpload, MAX_UPLOAD_BYTES, type Files } from './files.ts';
 import { LINK_GESTURE_MS, type Gestures } from './gestures.ts';
@@ -130,7 +130,7 @@ export type UpgradeApi = Pick<UpdateNotice, 'view' | 'open' | 'openServer' | 'di
 const NO_UPGRADE: UpgradeApi = { view: () => ({ status: 'off' }), open: () => Promise.resolve(), openServer: () => Promise.resolve(), dismiss: () => undefined };
 export type InvitesApi = Pick<Invites, 'check' | 'accept' | 'cancel' | 'take' | 'arrived'>;
 
-export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
+export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'rejoin' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'setVolumes' | 'callQuality' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
 export type NotificationsApi = Pick<Notifications, 'show' | 'close' | 'supported'>;
 
 export type SettingsApi = Pick<SettingsService, 'view' | 'set'>;
@@ -408,9 +408,9 @@ async function bound(profiles: ProfilesApi, signingIn: ProfilesApi['active'], ou
 // body against the operation's request validator.
 export function parseRequest(value: unknown): BridgeRequest | null {
   if (!isRecord(value)) return null;
-  const allowed = new Set(['operation', 'params', 'query', 'body', 'keepalive', 'previewAs']);
+  const allowed = new Set(['operation', 'params', 'query', 'body', 'keepalive', 'previewAs', 'ifMatch']);
   if (!Object.keys(value).every((key) => allowed.has(key))) return null;
-  const { operation, params, query, body, keepalive, previewAs } = value;
+  const { operation, params, query, body, keepalive, previewAs, ifMatch } = value;
   if (typeof operation !== 'string' || !isOperationId(operation) || !invocable(operation)) return null;
   if (params !== undefined && (!isRecord(params) || Object.keys(params).length > 8)) return null;
   if (query !== undefined && typeof query !== 'string') return null;
@@ -418,6 +418,8 @@ export function parseRequest(value: unknown): BridgeRequest | null {
   // The preview header rides on the five previewable reads and nowhere else.
   // Whether an operation is one is main's own table, never the renderer's word.
   if (previewAs !== undefined && (!previewable(operation) || typeof previewAs !== 'number' || !Number.isSafeInteger(previewAs) || previewAs < 1)) return null;
+  // So does If-Match, on a write whose document has a tag, and only as a tag.
+  if (ifMatch !== undefined && (!conditional(operation) || typeof ifMatch !== 'string' || documentTag(ifMatch) === undefined)) return null;
   if (targetOf(operation, params, query) === null) return null;
   const check = operations[operation].request;
   if (check === undefined ? body !== undefined : check(body).length > 0) return null;
@@ -428,6 +430,7 @@ export function parseRequest(value: unknown): BridgeRequest | null {
     ...(body === undefined ? {} : { body }),
     ...(keepalive === undefined ? {} : { keepalive }),
     ...(previewAs === undefined ? {} : { previewAs }),
+    ...(ifMatch === undefined ? {} : { ifMatch }),
   };
 }
 
@@ -501,6 +504,25 @@ function parseJoin(args: readonly unknown[]): readonly unknown[] | null {
   const { channel, muted, deafened } = request;
   if (!isChannel(channel) || typeof muted !== 'boolean' || typeof deafened !== 'boolean') return null;
   return [{ channel, muted, deafened }];
+}
+
+// The most people one voiceSetVolumes names: more than the volumes an account
+// keeps, the people it blocks and those changed on the page together.
+const VOLUMES_MAX = 2048;
+
+// parseVolumes is every volume of the page as main holds them: each person
+// once, under the protocol's own rule (validVolume).
+function parseVolumes(args: readonly unknown[]): readonly unknown[] | null {
+  const [volumes] = args;
+  if (args.length !== 1 || !Array.isArray(volumes) || volumes.length > VOLUMES_MAX) return null;
+  const held = new Map<number, number>();
+  for (const entry of volumes as readonly unknown[]) {
+    if (!isRecord(entry) || !hasExactKeys(entry, ['principal', 'percent']) || !validVolume(entry.principal, entry.percent)) return null;
+    const { principal, percent } = entry as unknown as VoicePersonVolume;
+    if (held.has(principal)) return null;
+    held.set(principal, percent);
+  }
+  return [held];
 }
 
 // Notifications carry exactly four bounded fields, or exactly a tag to close.
@@ -952,6 +974,14 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     },
   },
   voiceRetry: { limit: 20, maxBytes: 0, parse: none, run: ({ voice }) => voice.retry(), gesture: true },
+  voiceRejoin: {
+    limit: 20,
+    maxBytes: 32,
+    parse: (args) => args.length === 1 && typeof args[0] === 'number' && Number.isSafeInteger(args[0]) && args[0] > 0 ? args : null,
+    run: ({ voice, companion, currentDocument }, [generation]) =>
+      voice.rejoin(generation as number, currentDocument, () => companion.end('leave')),
+    gesture: true,
+  },
   voiceSetMute: { limit: 120, maxBytes: 16, parse: oneBoolean, run: ({ voice }, [muted]) => voice.setMute(muted as boolean) },
   voiceSetDeafen: { limit: 120, maxBytes: 16, parse: oneBoolean, run: ({ voice }, [deafened]) => voice.setDeafen(deafened as boolean) },
   voiceSetDevices: {
@@ -975,6 +1005,19 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
       : voice.setTalkMode(mode as VoiceControlTalkMode),
     gesture: ([mode]) => mode === 'open',
   },
+  // How loud the person hears each other person (issue #3576): what they set on
+  // the page and what their account keeps. It changes only what this computer
+  // plays, so it needs no act. The page sends at most ten a second.
+  voiceSetVolumes: {
+    limit: 1200,
+    maxBytes: 64 * VOLUMES_MAX,
+    parse: parseVolumes,
+    run: ({ voice }, [volumes]) => { voice.setVolumes(volumes as ReadonlyMap<number, number>); },
+  },
+  // Each other person's call quality, for the open Voice diagnostics (issue
+  // #2826): one question to the helper and its answer. The page asks every two
+  // seconds while they are open; the rest is for opening them again.
+  voiceCallQuality: { limit: 120, maxBytes: 0, parse: none, run: ({ voice }) => voice.callQuality() },
   // The helper's one-shot runs (issue #1378). The list is read-only; a save
   // writes the person's voice.toml and requires a gesture except for choosing
   // push-to-talk. Each is one process at a time, so the rates are low.

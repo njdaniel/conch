@@ -79,7 +79,7 @@ func TestVoicePresenceShowsShares(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doc := schema.VoicePresenceV2{Schema: schema.VoicePresenceSchemaV2, ChannelID: 1, Configured: true, Available: true, Rooms: tt.rooms}
 			var out strings.Builder
-			if err := writeVoicePresence(&out, "general", doc, nil); err != nil {
+			if err := writeVoicePresence(&out, "general", doc, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if out.String() != tt.want {
@@ -89,7 +89,7 @@ func TestVoicePresenceShowsShares(t *testing.T) {
 	}
 }
 
-func TestVoiceStatusAsksForV2(t *testing.T) {
+func TestVoiceStatusAsksForV3(t *testing.T) {
 	isolateConfig(t)
 	var snapshotQuery, wsQuery string
 	hd := &schema.VoiceShareQuality{Resolution: schema.VoiceShareResolution1080p, FrameRate: 60}
@@ -99,14 +99,14 @@ func TestVoiceStatusAsksForV2(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/channels/general/voice":
 			snapshotQuery = r.URL.RawQuery
-			_ = json.NewEncoder(w).Encode(doc)
+			_ = json.NewEncoder(w).Encode(asAsked(doc, r))
 		case "/v1/voice/ws":
 			wsQuery = r.URL.RawQuery
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				return
 			}
-			_ = wsjson.Write(r.Context(), conn, doc)
+			_ = wsjson.Write(r.Context(), conn, asAsked(doc, r))
 			_ = conn.Close(websocket.StatusNormalClosure, "")
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -122,8 +122,8 @@ func TestVoiceStatusAsksForV2(t *testing.T) {
 	if stdout != want {
 		t.Errorf("stdout =\n%s\nwant\n%s", stdout, want)
 	}
-	if !strings.Contains(snapshotQuery, "schema="+schema.VoicePresenceSchemaV2) {
-		t.Errorf("snapshot query = %q, want schema=%s", snapshotQuery, schema.VoicePresenceSchemaV2)
+	if !strings.Contains(snapshotQuery, "schema="+schema.VoicePresenceSchemaV3) {
+		t.Errorf("snapshot query = %q, want schema=%s", snapshotQuery, schema.VoicePresenceSchemaV3)
 	}
 	voiceNow = func() time.Time { return time.Date(2026, time.October, 9, 9, 0, 0, 0, time.UTC) }
 	t.Cleanup(func() { voiceNow = time.Now })
@@ -134,13 +134,13 @@ func TestVoiceStatusAsksForV2(t *testing.T) {
 	if stdout != "--- 2026-10-09T09:00:00Z\n"+want {
 		t.Errorf("watch stdout =\n%s", stdout)
 	}
-	if !strings.Contains(wsQuery, "schema="+schema.VoicePresenceSchemaV2) || !strings.Contains(wsQuery, "channel=general") {
+	if !strings.Contains(wsQuery, "schema="+schema.VoicePresenceSchemaV3) || !strings.Contains(wsQuery, "channel=general") {
 		t.Errorf("socket query = %q, want channel and schema", wsQuery)
 	}
 }
 
-// A v1 document where v2 was asked for is a server that did not understand:
-// it is refused, never read as v2.
+// A v1 document where v3 was asked for is a server that did not understand:
+// it is refused, never read as v3.
 func TestVoiceStatusRefusesV1Document(t *testing.T) {
 	isolateConfig(t)
 	fake := newVoiceFake(t)

@@ -10,7 +10,7 @@ workflow=.github/workflows/ci.yml
 fails=0
 fail() { echo "ci-gate-verdict-test: FAIL: $*"; fails=1; }
 
-a_jobs="go go-test-server go-test gameipc-windows rust voice-windows web desktop desktop-windows desktop-smoke web-e2e desktop-voice-check web-embedded rust-advisories web-advisories nets-check conch-bot-check p2-hardening-check p3-local-check voice-check isolation-check community-check webauthn-check"
+a_jobs="go go-test-server go-test gameipc-windows rust voice-windows web desktop desktop-windows desktop-smoke web-e2e desktop-voice-check linux-voice-e2e web-embedded rust-advisories web-advisories nets-check conch-bot-check p2-hardening-check p3-local-check voice-check isolation-check community-check webauthn-check"
 # What a pull request without mobile changes, a label or a push looks like.
 pr_skips="ios-spike=skipped android-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped"
 all_a_skipped=$(for j in $a_jobs; do printf '%s=skipped ' "$j"; done)
@@ -89,6 +89,36 @@ run fail:desktop-deb,desktop-deb-touched push false "$(needs_json true false fal
 run pass workflow_dispatch false "$(needs_json true false true false ios-spike=skipped dogfood-check=skipped desktop-deb-touched=skipped)" "manual run: desktop-deb ran"
 run fail:desktop-deb workflow_dispatch false "$(needs_json true false true false ios-spike=skipped dogfood-check=skipped desktop-deb-touched=skipped desktop-deb=skipped)" "manual run skipped desktop-deb"
 
+# the daily run: every code job, without the jobs of a push
+daily_skips="ios-spike=skipped android-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped"
+run pass schedule false "$(needs_json true false false false $daily_skips)" "daily run"
+run fail:go-test schedule false "$(needs_json true false false false $daily_skips go-test=skipped)" "daily run, class a skip"
+
+# A push that reuses its pull request's run (#3571). reused RUN JOBS NEEDS sets
+# what the changes job says about it.
+reused() { "${JQ:-jq}" --arg r "$1" --arg j "$2" '.changes.outputs["reused-run"]=$r | .changes.outputs["reused-jobs"]=$j' <<<"$3"; }
+light=$(needs_json false false false false $all_a_skipped ios-spike=skipped android-spike=skipped desktop-deb=skipped)
+run pass push false "$(reused 42 "$a_jobs" "$light")" "reused run"
+run pass push false "$(reused 42 "$a_jobs voice-macos" "$light")" "reused run, with a job check doesn't need"
+run fail:web-e2e push false "$(reused 42 "${a_jobs/web-e2e /}" "$light")" "reused run without a job that is skipped here"
+run fail:go push false "$(reused 42 "${a_jobs/#go /}" "$light")" "reused run without go, with go-test and go-test-server"
+run fail:web push false "$(reused 42 "$a_jobs" "$light" | "${JQ:-jq}" '.web.result="failure"')" "reused run, a job failed here"
+run fail:web push false "$(reused 42 "$a_jobs" "$light" | "${JQ:-jq}" '.web.result="cancelled"')" "reused run, a job was cancelled here"
+run fail:dogfood-check push false "$(reused 42 "$a_jobs dogfood-check" "$light" | "${JQ:-jq}" '.["dogfood-check"].result="skipped"')" "reused run without dogfood-check"
+run fail:desktop-deb-touched,desktop-deb push false "$(reused 42 "$a_jobs desktop-deb desktop-deb-touched" "$light" | "${JQ:-jq}" '.["desktop-deb-touched"]={result:"skipped",outputs:{}}')" "reused run without the .deb jobs"
+run fail:desktop-deb push false "$(reused 42 "$a_jobs desktop-deb" "$light" | "${JQ:-jq}" '.["desktop-deb-touched"].outputs.build="true"')" "reused run, the .deb should build"
+run fail:ios-spike push false "$(reused 42 "$a_jobs ios-spike" "$light" | "${JQ:-jq}" '.changes.outputs.ios="true"')" "reused run, ios changed"
+run fail:new-job push false "$(reused 42 "$a_jobs new-job" "$light" | "${JQ:-jq}" '.["new-job"]={result:"skipped",outputs:{}}')" "reused run, unknown job"
+run fail:voice-check push false "$(reused 42 "$a_jobs" "$light" | "${JQ:-jq}" 'del(.["voice-check"])')" "reused run, gated job missing from needs"
+every_a=$(tr ' ' ',' <<<"$a_jobs")
+run "fail:$every_a" push false "$light" "a push with the code jobs skipped and no reused run"
+run "fail:$every_a" push false "$(reused "" "$a_jobs" "$light")" "jobs, but no reused run"
+run "fail:$every_a" push false "$(reused x "$a_jobs" "$light")" "a reused run that isn't a number"
+run "fail:$every_a" push false "$(reused 42 "" "$light")" "a reused run without jobs"
+run fail:go push false "$(reused 42 "$a_jobs" "$(needs_json true false false true ios-spike=skipped android-spike=skipped go=skipped)")" "a full run with a job skipped by mistake"
+run "fail:$every_a" schedule false "$(reused 42 "$a_jobs" "$light")" "the daily run never reuses"
+run "fail:$every_a,ios-spike,android-spike" push false "$(reused 42 "$a_jobs" "$light" | "${JQ:-jq}" '.changes.result="failure"')" "a changes job that failed"
+
 # the table
 run fail:new-job pull_request false "$(needs_json true false false false $pr_skips | "${JQ:-jq}" '.["new-job"]={result:"success",outputs:{}}')" "unknown job"
 run fail:voice-check pull_request false "$(needs_json true false false false $pr_skips | "${JQ:-jq}" 'del(.["voice-check"])')" "gated job missing from needs"
@@ -108,9 +138,7 @@ list_jobs() {
 # Every job of ci.yml is in check's needs, except check itself and the two
 # macOS jobs that report separately (docs/design/macos-desktop.md section 13).
 # Keep GATE_EXCLUDED in sync with the constant in ops/merge-queue.sh.
-# linux-voice-e2e reports without gating until it has run green ten
-# consecutive times on main (#2639); a follow-up PR moves it into the gate.
-GATE_EXCLUDED="voice-macos desktop-macos linux-voice-e2e"
+GATE_EXCLUDED="voice-macos desktop-macos"
 excluded="check $GATE_EXCLUDED"
 needs=$(sed -n '/^  check:$/,/^    if:/p' "$workflow" | sed '1d;$d' | sed 's/^ *needs: *//' | tr -d '[],' | tr -s ' \n' '\n')
 jobs=$(list_jobs "$workflow")

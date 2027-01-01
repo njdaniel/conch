@@ -1,6 +1,8 @@
 import { BlockConfirm, useBlocksContext } from './blocks';
 import { ModerationConfirm, type ModerationOperation } from './Moderation';
 import type { ChannelBanV1 } from './schema/generated';
+import { muteDoneLine, muteForEveryoneWords, useMuteButton, useMuted, useReadMutes } from './voice/serverMute';
+import { ServerMuted } from './voice/VoiceSilence';
 import { useCallback, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { ManifestReads } from './admin/AIAdminCard';
@@ -93,7 +95,7 @@ function AddPeople(props: MemberControlsProps) {
     if (adding) return;
     setAdding(true);
     setLine(null);
-    const result = confirmed ? await api.addChannelMember(channel.name, who, true) : await api.addChannelMember(channel.name, who);
+    const result = confirmed ? await api.addChannelMember({ name: channel.name, id: channel.id }, who, true) : await api.addChannelMember({ name: channel.name, id: channel.id }, who);
     setAdding(false);
     setConfirming(null);
     if (result.ok) {
@@ -119,7 +121,7 @@ function AddPeople(props: MemberControlsProps) {
     const mine = ++request.current;
     setLoading(true);
     const other = channels.filter((c) => c.id !== channel.id);
-    const results = await Promise.all(other.map((c) => api.listMembers(c.name)));
+    const results = await Promise.all(other.map((c) => api.listMembers({ name: c.name, id: c.id })));
     if (mine !== request.current) return;
     setLoading(false);
     if (results.some((r) => !r.ok && r.failure === 'unauthorized')) {
@@ -178,7 +180,7 @@ function AddPeople(props: MemberControlsProps) {
     if (adding) return;
     setAdding(true);
     setLine(null);
-    const result = await api.putChannelMember(channel.name, id, confirmed ? { confirm_operator_standing: true } : {});
+    const result = await api.putChannelMember({ name: channel.name, id: channel.id }, id, confirmed ? { confirm_operator_standing: true } : {});
     setAdding(false);
     setConfirming(null);
     if (result.ok) {
@@ -321,12 +323,26 @@ export function MemberRow({
   const manager = !operator && !viewer.guest && channel.manages === true;
   const human = member !== undefined && member.kind === 'human' && member.guest === undefined;
 
+  // Mute for everyone in the channel's voice (issue #3609), whether or not they
+  // are in it, for whoever may remove people from it; agents are muted as
+  // people are. On the viewer's own row an operator may lift their own mute,
+  // which nobody else can of theirs. The list of the muted is read again as the
+  // menu opens (voice/serverMute.ts).
+  const own = member !== undefined && member.principal_id === viewer.id;
+  const mute = useMuteButton({ name: channel.name, id: channel.id }, principalId, member === undefined ? '' : displayName(member), operator || manager);
+  const said = useRef(controls.onModerated);
+  said.current = controls.onModerated;
+  const muteName = useRef('');
+  muteName.current = member === undefined ? '' : displayName(member);
+  useEffect(() => { if (mute.done !== null) said.current?.(muteDoneLine(muteName.current, mute.done)); }, [mute.done]);
+  const offerMute = mute.offered && (!own || (operator && mute.muted));
+
   async function run(request: PutChannelMemberRequestV1 | null) {
     if (busy || member === undefined) return;
     setConfirming(false);
     setBusy(true);
     setLine(null);
-    const result = request === null ? await api.removeChannelMember(channel.name, member.principal_id) : await api.putChannelMember(channel.name, member.principal_id, request);
+    const result = request === null ? await api.removeChannelMember({ name: channel.name, id: channel.id }, member.principal_id) : await api.putChannelMember({ name: channel.name, id: channel.id }, member.principal_id, request);
     setBusy(false);
     if (result.ok) {
       if (request === null) {
@@ -348,9 +364,12 @@ export function MemberRow({
   // a human, change the two standings; a manager removes only a plain human
   // member who does not decide approvals. The server still decides.
   const items: MenuItem[] = [];
+  const muteItem: MenuItem = { key: 'mute-everyone', label: muteForEveryoneWords(mute.muted), disabled: mute.busy, onSelect: () => { setLine(null); mute.press(); } };
+  if (own && offerMute) items.push(muteItem);
   if (member !== undefined && (operator || manager) && member.principal_id !== viewer.id) {
     const removable = operator || ((member.role === 'member' || member.guest !== undefined) && member.kind === 'human' && member.can_decide === false);
     if (member.kind === 'human') items.push({ key: 'voice', label: 'Remove from voice', disabled: busy, onSelect: () => { setModerating('kickVoice'); } });
+    if (offerMute) items.push(muteItem);
     if (removable) {
       items.push({ key: 'ban', label: 'Ban from channel', disabled: busy, onSelect: () => { setModerating('banMember'); } });
       items.push({
@@ -393,8 +412,12 @@ export function MemberRow({
       },
     });
   }
+  const openMenu = (open: boolean) => {
+    if (open) mute.read();
+    setMenuOpen(open);
+  };
   const openers = useOpeners(items.length > 0, () => {
-    setMenuOpen(true);
+    openMenu(true);
   });
 
   function leave(event: KeyboardEvent<HTMLDivElement>) {
@@ -416,7 +439,7 @@ export function MemberRow({
       ) : null}
       {after}
       {items.length === 0 || member === undefined ? null : (
-        <ActionsMenu label={`Actions for ${displayName(member)}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
+        <ActionsMenu label={`Actions for ${displayName(member)}`} items={items} open={menuOpen} onOpenChange={openMenu} button={more} />
       )}
       {confirming && (operator || manager) && member !== undefined ? (
         <div role="group" aria-labelledby={questionId} className="member-confirm" onKeyDown={leave}>
@@ -445,11 +468,18 @@ export function MemberRow({
           </div>
         </div>
       ) : null}
-      {moderating === null || member === undefined || (!operator && !manager) ? null : <ModerationConfirm op={moderating} id={member.principal_id} name={displayName(member)} channel={channel.name} onUnauthorized={onUnauthorized} onDone={() => { controls.onModerated?.(moderating === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed from voice or already absent. They can rejoin.'); refreshMembers(); }} onClose={() => { setModerating(null); more.current?.focus(); }} />}
+      {moderating === null || member === undefined || (!operator && !manager) ? null : <ModerationConfirm op={moderating} id={member.principal_id} name={displayName(member)} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => { controls.onModerated?.(moderating === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed from voice or already absent. They can rejoin.'); refreshMembers(); }} onClose={() => { setModerating(null); more.current?.focus(); }} />}
       {blocking && member !== undefined ? <BlockConfirm id={member.principal_id} name={displayName(member)} onClose={() => { setBlocking(false); more.current?.focus(); }} /> : null}
-      {line === null ? null : <span role="status" className="member-line">{line}</span>}
+      {line === null && mute.failed === null ? null : <span role="status" className="member-line">{line ?? mute.failed}</span>}
     </li>
   );
+}
+
+// MutedForEveryone marks a member a moderator muted in the channel's voice, in
+// the call or not, for whoever may mute there: only they are given that list.
+function MutedForEveryone({ controls, id }: { readonly controls: MemberControlsProps; readonly id: number }) {
+  const may = !controls.viewer.guest && (canDo(controls.viewer, 'manage_channels') || controls.channel.manages === true);
+  return useMuted(controls.channel, id, may) === true ? <ServerMuted /> : null;
 }
 
 // CreatorNote says why a person decides the channel's approvals when the
@@ -501,6 +531,7 @@ function PeopleGroup({ title, people, controls }: { readonly title?: string; rea
                     <CreatorNote member={member} />
                   </>
                 )}
+                <MutedForEveryone controls={controls} id={person.id} />
                 {sessions === null ? null : <span className="member-sessions" title={sessions}>{sessions}</span>}
               </div>
             </MemberRow>
@@ -538,6 +569,7 @@ export function Members({ people, ...controls }: MemberControlsProps & { readonl
   const operator = !controls.viewer.guest && canDo(controls.viewer, 'manage_channels');
   const manager = !operator && !controls.viewer.guest && controls.channel.manages === true;
   const canAdd = operator || manager;
+  useReadMutes(controls.channel, canAdd);
   // Keep the viewer's Approver badge at the top even when the roster reports
   // the viewer offline. The row still shows the presence the roster reported.
   const approver = controls.members.some((m) => m.principal_id === controls.viewer.id && m.can_decide === true)
@@ -915,7 +947,7 @@ function BanList({ channel, viewer, operator, onUnauthorized }: MemberControlsPr
   const opener = useRef<HTMLButtonElement>(null);
   async function load() {
     setBusy(true); setLine(null);
-    const result = await api.listChannelBans(channel.name);
+    const result = await api.listChannelBans({ name: channel.name, id: channel.id });
     setBusy(false);
     if (result.ok) setBans(result.value.bans);
     else if (result.failure === 'unauthorized') onUnauthorized();
@@ -927,7 +959,7 @@ function BanList({ channel, viewer, operator, onUnauthorized }: MemberControlsPr
       <p className="hint">Bans apply to a principal in this channel. A new account or guest visit is not identified by a ban. Unban does not re-add anyone.</p>
       <button type="button" disabled={busy} onClick={() => void load()}>Refresh bans</button>
       {busy ? <p role="status">Loading bans…</p> : line !== null ? <p role="alert">{line}</p> : bans.length === 0 ? <p>No channel bans.</p> : <ul>{bans.map((ban) => <li key={ban.principal_id}>{ban.name} (#{ban.principal_id}){operator || (viewer.id !== undefined && ban.created_by === viewer.id) ? <button type="button" onClick={() => { setSelected(ban); }}>Unban {ban.name}</button> : <span>Only the banning manager or an operator can lift this ban.</span>}</li>)}</ul>}
-      {selected === null ? null : <ModerationConfirm key={selected.principal_id} op="unbanMember" id={selected.principal_id} name={selected.name} channel={channel.name} onUnauthorized={onUnauthorized} onDone={() => void load()} onClose={() => { setSelected(null); opener.current?.focus(); }} />}
+      {selected === null ? null : <ModerationConfirm key={selected.principal_id} op="unbanMember" id={selected.principal_id} name={selected.name} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => void load()} onClose={() => { setSelected(null); opener.current?.focus(); }} />}
     </>}
   </section>;
 }

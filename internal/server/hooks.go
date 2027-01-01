@@ -128,6 +128,12 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 		return
 	}
+	if room := (*store.TemporaryRoomError)(nil); errors.As(err, &room) {
+		// A temporary room takes no hook (issue #3235). Said only to someone
+		// in the room or who holds manage_channels (above).
+		s.refuseRoom(w, r, room)
+		return
+	}
 	var denied *store.PermissionError
 	if errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied) {
 		// A hook for an agent whose grant the caller lacks (issue #2286).
@@ -303,8 +309,17 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	r.SetPathValue("channel", channel.Name)
-	s.postMessage(w, r, post.AuthorID, post.Body, post.Payload, apiV1, store.PostingWebhook)
+	s.postMessage(w, hookPostRequest(r, channel.Name), post.AuthorID, post.Body, post.Payload, apiV1, store.PostingWebhook)
+}
+
+// hookPostRequest is r as the post route is handed it: it names the hook's own
+// channel, and has none of the sender's query. A hook posts where it is bound,
+// so a channel_id in its address (issue #3736) is ignored like the rest.
+func hookPostRequest(r *http.Request, channel string) *http.Request {
+	r = r.Clone(r.Context())
+	r.URL.RawQuery = ""
+	r.SetPathValue("channel", channel)
+	return r
 }
 
 // hookGate decides whether the hook the request names may post now: the token

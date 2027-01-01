@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -64,6 +65,145 @@ func runVoiceKick(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	return err
 }
 
+// The moderator's voice mute (docs/design/moderation.md §12, issue #3608):
+//
+//	conch voice server-mute <channel> <principal-id>
+//	conch voice server-unmute <channel> <principal-id>
+//	conch voice server-mutes [--json] <channel>
+//
+// It holds for everyone in the channel. 'voice mute' is another thing, the
+// caller's own playback preference. Unlike the other moderation it asks for no
+// confirmation: the other command undoes it (design §12.5).
+
+// voiceMuteRouteMissing is what all three say to a server without the routes.
+const voiceMuteRouteMissing = "this server has no way to mute in voice for everyone; it may be older than this conch"
+
+var serverMuteRefusals = refusalLines{
+	"forbidden": "the server does not allow this: muting in voice takes an owner, an operator holding manage_channels or a manager of the channel, and some people may be muted only by an owner or such an operator",
+}
+
+var serverUnmuteRefusals = refusalLines{
+	"forbidden": "the server does not allow this: lifting a mute takes an owner, an operator holding manage_channels or a manager of the channel, and lifting your own takes an owner or manage_channels",
+}
+
+// voiceModerationFailure is a moderator's mute command's failure as the one
+// line it prints.
+func voiceModerationFailure(err error, lines refusalLines) error {
+	if routeMissing(err) {
+		return &refusalError{line: voiceMuteRouteMissing, cause: err}
+	}
+	return voiceFailure(refused(err, lines))
+}
+
+// serverMuteArgs parses '<channel> <principal-id>', flags anywhere.
+func serverMuteArgs(name string, args []string, stderr io.Writer) (server, channel string, principalID int64, err error) {
+	fs := newFlagSet(name, stderr)
+	serverFlag := fs.String("server", serverEnvOr(), "conchd HTTP URL")
+	pos, err := reactionPositionals(fs, args)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("cli: %s: %w", name, err)
+	}
+	if len(pos) != 2 {
+		return "", "", 0, fmt.Errorf("cli: %s: expected <channel> <principal-id>", name)
+	}
+	principalID, err = positiveID(pos[1])
+	if err != nil {
+		return "", "", 0, fmt.Errorf("cli: %s: principal-id must be a positive integer", name)
+	}
+	return *serverFlag, pos[0], principalID, nil
+}
+
+func runVoiceServerMute(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	server, channel, principalID, err := serverMuteArgs("voice server-mute", args, stderr)
+	if err != nil {
+		return err
+	}
+	client, _, err := NewAuthClient(server)
+	if err != nil {
+		return err
+	}
+	if err := client.MuteInVoice(ctx, channel, principalID); err != nil {
+		return voiceModerationFailure(err, serverMuteRefusals)
+	}
+	_, err = fmt.Fprintf(stdout, "principal %d is muted for everyone in the voice of %s (they may already have been); they can still listen, and a camera or screen share, with its sound, goes on\n", principalID, safeLine(channel))
+	return err
+}
+
+func runVoiceServerUnmute(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	server, channel, principalID, err := serverMuteArgs("voice server-unmute", args, stderr)
+	if err != nil {
+		return err
+	}
+	client, _, err := NewAuthClient(server)
+	if err != nil {
+		return err
+	}
+	if err := client.UnmuteInVoice(ctx, channel, principalID); err != nil {
+		return voiceModerationFailure(err, serverUnmuteRefusals)
+	}
+	_, err = fmt.Fprintf(stdout, "principal %d has no moderator's mute in the voice of %s (any there was is lifted); their own mute is not changed\n", principalID, safeLine(channel))
+	return err
+}
+
+// runVoiceServerMutes prints a channel's moderator mutes, every page, one line
+// each in principal id order:
+//
+//	<principal-id> <name> muted-by <principal-id|unknown> at <RFC 3339>
+//
+// --json prints them as one list document.
+func runVoiceServerMutes(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("voice server-mutes", stderr)
+	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
+	asJSON := fs.Bool("json", false, "print the server's document")
+	pos, err := reactionPositionals(fs, args)
+	if err != nil {
+		return fmt.Errorf("cli: voice server-mutes: %w", err)
+	}
+	if len(pos) != 1 {
+		return errors.New("cli: voice server-mutes: expected <channel>")
+	}
+	client, _, err := NewAuthClient(*server)
+	if err != nil {
+		return err
+	}
+	all := schema.ListChannelVoiceMutesResponseV1{Mutes: []schema.ChannelVoiceMuteV1{}}
+	var after int64
+	for n := 0; ; n++ {
+		if n == maxListPages {
+			return errors.New("cli: voice server-mutes: the server's pages do not end")
+		}
+		page, err := client.ListChannelVoiceMutes(ctx, pos[0], after)
+		if err != nil {
+			return voiceModerationFailure(err, serverMuteRefusals)
+		}
+		all.Mutes = append(all.Mutes, page.Mutes...)
+		if page.NextAfter == 0 {
+			break
+		}
+		if page.NextAfter <= after {
+			return errors.New("cli: voice server-mutes: the server's pages do not end")
+		}
+		after = page.NextAfter
+	}
+	if *asJSON {
+		return json.NewEncoder(stdout).Encode(all)
+	}
+	if len(all.Mutes) == 0 {
+		_, err = fmt.Fprintf(stdout, "nobody is muted by a moderator in the voice of %s\n", safeLine(pos[0]))
+		return err
+	}
+	for _, m := range all.Mutes {
+		by := "unknown"
+		if m.CreatedBy > 0 {
+			by = strconv.FormatInt(m.CreatedBy, 10)
+		}
+		if _, err := fmt.Fprintf(stdout, "%d %s muted-by %s at %s\n", m.PrincipalID, voiceName(m.Name), by, m.CreatedAt.Time().Format(time.RFC3339)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func adminBanList(ctx context.Context, r *adminRun) error {
 	result, err := r.client.ListChannelBans(ctx, r.pos[0])
 	if err != nil {
@@ -72,15 +212,20 @@ func adminBanList(ctx context.Context, r *adminRun) error {
 	if r.opts.asJSON {
 		return r.printJSON(result)
 	}
+	return printBans(r.say, safeLine(r.pos[0]), result)
+}
+
+// printBans says a channel's bans with say, one a line.
+func printBans(say func(format string, a ...any) error, channel string, result schema.ListChannelBansResponseV1) error {
 	if len(result.Bans) == 0 {
-		return r.say("no bans in %s\n", safeLine(r.pos[0]))
+		return say("no bans in %s\n", channel)
 	}
 	for _, ban := range result.Bans {
 		createdBy := "unknown"
 		if ban.CreatedBy > 0 {
 			createdBy = strconv.FormatInt(ban.CreatedBy, 10)
 		}
-		if err := r.say("%d %s banned-by %s at %s\n", ban.PrincipalID, safeLine(ban.Name), createdBy, ban.CreatedAt.Time().Format(time.RFC3339)); err != nil {
+		if err := say("%d %s banned-by %s at %s\n", ban.PrincipalID, safeLine(ban.Name), createdBy, ban.CreatedAt.Time().Format(time.RFC3339)); err != nil {
 			return err
 		}
 	}

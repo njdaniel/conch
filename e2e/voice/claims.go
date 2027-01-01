@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -27,13 +28,30 @@ const joinClaimLifetime = 15 * time.Second
 // joinClaims is every top-level claim a join token may carry. Decoding is
 // strict, so a claim added to the token is a failure here.
 type joinClaims struct {
-	Iss      string         `json:"iss"`
-	Sub      string         `json:"sub"`
-	Jti      string         `json:"jti"`
-	Nbf      int64          `json:"nbf"`
-	Exp      int64          `json:"exp"`
-	Video    map[string]any `json:"video"`
-	Metadata string         `json:"metadata"`
+	Iss        string            `json:"iss"`
+	Sub        string            `json:"sub"`
+	Jti        string            `json:"jti"`
+	Nbf        int64             `json:"nbf"`
+	Exp        int64             `json:"exp"`
+	Video      map[string]any    `json:"video"`
+	Metadata   string            `json:"metadata"`
+	Name       string            `json:"name"`
+	Attributes map[string]string `json:"attributes"`
+}
+
+// tokenMarks is the name and the attributes a join token must carry: an
+// agent's marks (03-design §5.2), and nothing for a person.
+type tokenMarks struct {
+	name       string
+	attributes map[string]string
+}
+
+// marks is what a token for p must be marked with.
+func (p *person) marks() tokenMarks {
+	if !p.agent {
+		return tokenMarks{}
+	}
+	return tokenMarks{name: "[agent] " + p.name, attributes: kaAttrs(fmt.Sprint(p.id))}
 }
 
 // checkJoinToken decodes a join token, verifies its HMAC-SHA256 signature with
@@ -41,7 +59,7 @@ type joinClaims struct {
 // one room it admits to, what it lets the holder do, and how long it lives.
 // It also requires that no two tokens seen in this run share a jti. It never
 // returns the token in an error.
-func (h *harness) checkJoinToken(token string, lk *livekitSettings, sub, room string, canPublish bool, expiresAt time.Time) error {
+func (h *harness) checkJoinToken(token string, lk *livekitSettings, sub, room string, canPublish bool, expiresAt time.Time, marks tokenMarks) error {
 	want := map[string]any{
 		"roomJoin":             true,
 		"room":                 room,
@@ -51,7 +69,7 @@ func (h *harness) checkJoinToken(token string, lk *livekitSettings, sub, room st
 		"canPublishSources":    []any{"microphone"},
 		"canUpdateOwnMetadata": false,
 	}
-	return h.checkClaims(token, lk, sub, room, want, expiresAt, "join+subscribe+publish(microphone only) for the one room")
+	return h.checkClaims(token, lk, sub, room, want, true, expiresAt, marks, "join+subscribe+publish(microphone only) for the one room")
 }
 
 // checkCompanionToken is checkJoinToken for the second participant of a person
@@ -59,25 +77,28 @@ func (h *harness) checkJoinToken(token string, lk *livekitSettings, sub, room st
 // source and nothing else; the viewer publishes nothing, and its source list
 // is an empty array. Neither names a microphone, share audio or data, and
 // neither sets hidden. canSubscribe is what the request asked for.
-func (h *harness) checkCompanionToken(token string, lk *livekitSettings, sub, room string, publishScreen, canSubscribe bool, expiresAt time.Time) error {
+func (h *harness) checkCompanionToken(token string, lk *livekitSettings, sub, room string, publishScreen, canSubscribe bool, expiresAt time.Time, marks tokenMarks) error {
 	sources := []any{}
 	if publishScreen {
 		sources = []any{"screen_share"}
 	}
 	want := map[string]any{
-		"roomJoin":          true,
-		"room":              room,
-		"canSubscribe":      canSubscribe,
-		"canPublish":        publishScreen,
-		"canPublishData":    false,
-		"canPublishSources": sources,
+		"roomJoin":             true,
+		"room":                 room,
+		"canSubscribe":         canSubscribe,
+		"canPublish":           publishScreen,
+		"canPublishData":       false,
+		"canPublishSources":    sources,
+		"canUpdateOwnMetadata": false,
 	}
-	return h.checkClaims(token, lk, sub, room, want, expiresAt, "exactly the companion's grant for the one room")
+	return h.checkClaims(token, lk, sub, room, want, false, expiresAt, marks, "exactly the companion's grant for the one room")
 }
 
 // checkClaims is the check both share: the token's signature, its top-level
-// claims, its lifetime, and its video grant, which must be exactly want.
-func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room string, want map[string]any, expiresAt time.Time, grantName string) error {
+// claims, its lifetime, and its video grant, which must be exactly want. marker
+// is whether it carries the credential marker of a channel voice grant, and
+// marks the name and attributes it must have, exactly.
+func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room string, want map[string]any, marker bool, expiresAt time.Time, marks tokenMarks, grantName string) error {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return errors.New("join token is not a three-part JWT")
@@ -103,7 +124,7 @@ func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room strin
 	dec := json.NewDecoder(bytes.NewReader(rawPayload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return fmt.Errorf("join token carries a claim outside iss, sub, jti, nbf, exp, video, metadata: %w", err)
+		return fmt.Errorf("join token carries a claim outside iss, sub, jti, nbf, exp, video, metadata, name, attributes: %w", err)
 	}
 	now := time.Now().Unix()
 	life := time.Duration(c.Exp-c.Nbf) * time.Second
@@ -114,8 +135,10 @@ func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room strin
 		return fmt.Errorf("join token sub %q, want %q", c.Sub, sub)
 	case c.Jti == "":
 		return errors.New("join token has no jti, so two tokens issued in one second would be the same string")
-	case (c.Metadata != "") != (want["canUpdateOwnMetadata"] == false):
+	case (c.Metadata != "") != marker:
 		return errors.New("join token must carry a credential marker only on channel voice grants")
+	case c.Name != marks.name || !maps.Equal(c.Attributes, marks.attributes):
+		return fmt.Errorf("join token has the name %q and attributes %v, want %q and %v", c.Name, c.Attributes, marks.name, marks.attributes)
 	case life < joinClaimLifetime-time.Second || life > joinClaimLifetime+time.Second:
 		return fmt.Errorf("join token lives %s (exp-nbf), want %s", life, joinClaimLifetime)
 	case c.Exp-now > int64(joinClaimLifetime/time.Second)+1:
@@ -191,11 +214,23 @@ func checkSharePermission(perm map[string]any, share bool) error {
 // grant, the share's two sources while share is true, and the camera while
 // camera is true (ADR-015). Nothing else, exactly.
 func checkPublishPermission(perm map[string]any, share, camera bool) error {
+	return checkPermissionSources(perm, publishSources(share, camera, "MICROPHONE", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO", "CAMERA"))
+}
+
+// checkMutedPermission is checkPublishPermission for a person muted by a
+// moderator with a camera claim (issue #3607): the camera, and no microphone.
+func checkMutedPermission(perm map[string]any) error {
+	return checkPermissionSources(perm, []any{"CAMERA"})
+}
+
+// checkPermissionSources checks perm against a permission to publish exactly
+// sources.
+func checkPermissionSources(perm map[string]any, sources []any) error {
 	want := map[string]any{
 		"can_subscribe":            true,
 		"can_publish":              true,
 		"can_publish_data":         false,
-		"can_publish_sources":      publishSources(share, camera, "MICROPHONE", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO", "CAMERA"),
+		"can_publish_sources":      sources,
 		"hidden":                   false,
 		"recorder":                 false,
 		"can_update_metadata":      false,

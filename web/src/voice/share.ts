@@ -16,10 +16,16 @@
 // is an operator, so a stop sent after the claim lapsed (a picker left open)
 // would end another person's share as a moderation stop. Every release also
 // names the claim it means (issue #487), so conchd itself refuses one that
-// arrives after that claim ended. A share the server ended (an operator, the
+// arrives after that claim ended. A share whose room was deleted is not asked
+// about either (issue #2921): conchd retires a room, and every claim in it,
+// before it deletes it. A share the server ended (an operator, the
 // sharer's access, the room) is not asked about again: the page only stops
 // publishing and says why, from the reason the sharer's own presence carries
-// (share_ended), matched to the claim by its started_at.
+// (share_ended), matched to the claim by its started_at. Two ends have no such
+// reason (issue #3825): a conchd that restarted has forgotten the share, and
+// one that cannot reach LiveKit shows nobody sharing. The page says that a
+// connection was interrupted only where it knows so, and otherwise that the
+// server ended the share and no more.
 //
 // One end is not final (issue #516): a share the server ended because the
 // room was renewed (rotated), which it does whenever anyone in the room loses
@@ -180,13 +186,18 @@ export interface ShareRoom {
 
 // Why the last share ended, or why one did not start. 'server' is the server
 // ending it for a reason the page was not told; 'operator', 'access_lost',
-// 'rotated' and 'idle' are the reasons it tells the sharer.
+// 'rotated' and 'idle' are the reasons it tells the sharer. 'lost' is this
+// page's connection to voice interrupted, 'server_interrupted' its connection
+// to conchd, which came back without the share, and 'voice_unreachable' conchd
+// saying that it cannot reach LiveKit.
 export type ShareEnd =
   | 'self'
   | 'browser'
   | 'left'
   | 'lost'
   | 'server'
+  | 'server_interrupted'
+  | 'voice_unreachable'
   | 'operator'
   | 'access_lost'
   | 'rotated'
@@ -312,10 +323,15 @@ export function pickCause(err: unknown, companion = false): ShareCause | undefin
   return err.name === 'NotAllowedError' ? 'denied' : undefined;
 }
 
-// Every reason the server gives the sharer is an end the page can say: its
-// own stop and leaving as the page says them, the rest in their own words. A
-// reason added to the schema without a word for it fails to compile here.
-const toldEnd: (reason: VoiceShareEndReason) => ShareEnd = (reason) => reason;
+// Every reason the server gives the sharer is an end the page can say, in the
+// server's own words but for one. 'left' says that the sharer was not in the
+// room. A page that left ended its share itself, so to any other it means that
+// its connection to voice was lost (issue #3825). The companion's share follows
+// the person's voice in the helper, which may have left. A reason added to the
+// schema without a word for it fails to compile here.
+function toldEnd(reason: VoiceShareEndReason, companion: boolean): ShareEnd {
+  return reason === 'left' && !companion ? 'lost' : reason;
+}
 
 // sameInstant reports whether two wire timestamps are one moment, whatever
 // their spelling.
@@ -354,6 +370,20 @@ export class ScreenShare {
   private claimed: string | null = null;
   // Why the server ended the share of that claim, once presence said.
   private told: ShareEnd | null = null;
+  // Whether the presence socket was lost since it last showed the share, and
+  // whether the server ended the share and no presence came since: what a
+  // presence with neither the share nor a reason means then (presence).
+  private socketLost = false;
+  private unexplained = false;
+  // Whether that claim was held when LiveKit deleted its room (issue #2921),
+  // and presence has not spoken of it since. A stop does not release it then:
+  // conchd ended it before the deletion. If conchd did not delete the room
+  // the claim may live on, so it is taken back up when presence shows it
+  // still held (presence), or says nothing until the resume limit (suspend).
+  private roomGone = false;
+  // Whether conchd was asked to release that claim: an answer still on its way
+  // that names it is older than the release, which is not sent again.
+  private letGo = false;
   // While resuming: the capture taken off the old connection, the timer that
   // gives up, and whether the claim is on its way. room is null from the
   // moment the old connection is let go until the new one is up.
@@ -409,16 +439,18 @@ export class ScreenShare {
     this.resolved = null;
     this.seen = false;
     this.renewal = false;
+    this.socketLost = false;
+    this.unexplained = false;
     this.set({ kind: 'claiming' });
     // The channel as it is called now: renamed (issue #728) while the picker
     // was open, the next call names the new name.
     const at = () => this.channel ?? channel;
     const first = await this.api.claim(channel, this.declared());
-    if (first.ok) this.granted(first.value.started_at);
+    if (first.ok) this.granted(first.value.started_at, mine !== this.attempt);
     if (mine !== this.attempt) {
       // Stopped while the claim was on its way: a claim granted since is ours
       // and is let go, unless a newer share has begun.
-      if (this.isIdle()) await this.releaseHeld(at());
+      if (this.ending()) await this.releaseHeld(at());
       return;
     }
     if (!first.ok) {
@@ -449,10 +481,10 @@ export class ScreenShare {
     this.settle(room);
     const sent = this.declared();
     const again = await this.api.claim(at(), sent);
-    if (again.ok) this.granted(again.value.started_at);
+    if (again.ok) this.granted(again.value.started_at, mine !== this.attempt);
     if (mine !== this.attempt) {
       await room.stopScreen();
-      if (this.isIdle()) await this.releaseHeld(at());
+      if (this.ending()) await this.releaseHeld(at());
       return;
     }
     if (!again.ok) {
@@ -590,9 +622,7 @@ export class ScreenShare {
     const mine = this.attempt;
     const answer = await this.api.claim(channel, this.declared());
     if (mine !== this.attempt) {
-      // Stopped or ended meanwhile; a newer share's claim would have its own
-      // start, and is left alone.
-      if (answer.ok && this.ending()) await this.api.release(this.channel ?? channel, answer.value.started_at).catch(() => undefined);
+      if (answer.ok) await this.grantedLate(channel, answer.value.started_at);
       return 'sent';
     }
     if (answer.ok) {
@@ -639,12 +669,8 @@ export class ScreenShare {
     if (mine === this.attempt) this.set({ kind: 'idle', ended: cause });
   }
 
-  // isIdle reads the state afresh: after an await it may have changed.
-  private isIdle(): boolean {
-    return this.state.kind === 'idle';
-  }
-
-  // ending reads afresh whether the share is over or being stopped.
+  // ending reads afresh whether the share is over or being stopped: after an
+  // await the state may have changed.
   private ending(): boolean {
     return this.state.kind === 'idle' || this.state.kind === 'stopping';
   }
@@ -652,12 +678,35 @@ export class ScreenShare {
   // granted records a claim conchd granted: the share is ours, and is the
   // one of that started_at. Asking again while holding it answers the same
   // time; a new time is a new share, and what presence said of the last one
-  // is not about it.
-  private granted(startedAt: string): void {
+  // is not about it. late says the claim was asked for before the share was
+  // stopped or taken off its connection: such an answer may be older than the
+  // end of the claim it names, and does not make that claim ours again.
+  private granted(startedAt: string, late = false): void {
+    if (late && this.over(startedAt)) return;
     this.held = true;
+    this.roomGone = false;
+    this.letGo = false;
     if (this.claimed !== null && sameInstant(this.claimed, startedAt)) return;
     this.claimed = startedAt;
     this.told = null;
+  }
+
+  // over reports whether the claim of startedAt is the last one granted and
+  // is known to have ended: presence said so, its room was deleted, or this
+  // page released it.
+  private over(startedAt: string): boolean {
+    return this.claimed !== null && sameInstant(this.claimed, startedAt) && (this.told !== null || this.roomGone || this.letGo);
+  }
+
+  // grantedLate is a repeat claim of a live share (a quality change, a
+  // reconnect) granted after that share was stopped or taken off its
+  // connection. conchd may have taken it as a new claim, which no stop has
+  // named: it is let go if the share is over, and is the one to let go if the
+  // share is waiting to resume. A newer share's claim has its own start, and
+  // is left alone.
+  private async grantedLate(channel: string, startedAt: string): Promise<void> {
+    if (this.state.kind === 'resuming') this.granted(startedAt, true);
+    else if (this.ending() && !this.over(startedAt)) await this.api.release(this.channel ?? channel, startedAt).catch(() => undefined);
   }
 
   // releaseHeld asks conchd to end the share if it is known to be ours, once,
@@ -665,6 +714,7 @@ export class ScreenShare {
   private async releaseHeld(channel: string): Promise<void> {
     if (!this.held || this.claimed === null) return;
     this.held = false;
+    this.letGo = true;
     await this.api.release(channel, this.claimed).catch(() => undefined);
   }
 
@@ -691,13 +741,35 @@ export class ScreenShare {
   // started_at). It may come before the room's withdrawal is seen, or after
   // the share already ended without it: then the end is said again, with
   // the reason.
-  presence(holder: Holder, ended?: VoiceShareEnded): void {
+  //
+  // startedAt is the start of this person's own share, when it shows one. The
+  // claim of a deleted room still shown so was not retired: it is ours again,
+  // and is released now if the share was stopped meanwhile (issue #2921).
+  //
+  // conchd keeps the reason in memory until the next claim. One that comes back
+  // after the socket was lost, without the share and without a reason, has
+  // restarted and forgotten both (issue #3825). available is whether conchd
+  // reaches LiveKit: if not, it shows nobody, and says nothing of any share.
+  presence(holder: Holder, ended?: VoiceShareEnded, startedAt?: string, available = true): void {
     if (ended !== undefined && this.claimed !== null && sameInstant(ended.started_at, this.claimed)) {
-      this.told = toldEnd(ended.reason);
+      this.told = toldEnd(ended.reason, this.companion);
       if (this.told === 'rotated' && (this.onAir() || this.state.kind === 'resuming')) this.renewal = true;
-      if (this.state.kind === 'idle' && this.state.ended === 'server') this.set({ kind: 'idle', ended: this.told });
+    } else if (available && holder !== 'me' && this.socketLost && this.told === null && this.judged()) {
+      this.told = 'server_interrupted';
     }
-    if (holder !== 'me') this.held = false;
+    if (this.told !== null && this.state.kind === 'idle' && this.state.ended === 'server') this.set({ kind: 'idle', ended: this.told });
+    if (available) {
+      this.unexplained = false;
+      if (holder === 'me' || this.told !== null) this.socketLost = false;
+    }
+    if (holder !== 'me') {
+      this.held = false;
+      this.roomGone = false;
+    } else if (this.roomGone && this.claimed !== null && startedAt !== undefined && sameInstant(startedAt, this.claimed)) {
+      this.roomGone = false;
+      this.held = true;
+      if (this.ending() && this.channel !== null) void this.releaseHeld(this.channel);
+    }
     if (this.state.kind === 'resuming') {
       // Only the room's renewal is resumed: a share told to have ended for
       // any other reason (an operator, say) stays ended.
@@ -712,14 +784,37 @@ export class ScreenShare {
       return;
     }
     if (this.renewed()) this.suspend();
-    else if (this.seen && this.onAir()) void this.serverEnded();
+    // A reason conchd gave, in this document too, is the one said. With the
+    // socket lost before it, the next presence that reaches LiveKit tells a
+    // restart.
+    else if (this.seen && this.onAir()) void this.serverEnded(!available && !this.socketLost && this.told === null ? 'voice_unreachable' : undefined);
+  }
+
+  // presenceLost is the presence socket closing (useVoice.ts): what conchd says
+  // of the share is not heard until it is back.
+  presenceLost(): void {
+    if (this.onAir() || this.state.kind === 'stopping' || this.unexplained) this.socketLost = true;
+  }
+
+  // judged reports whether a presence without the share says that it has ended:
+  // it was shown before, or the room has taken it down already.
+  private judged(): boolean {
+    return this.onAir() ? this.seen : this.unexplained;
   }
 
   // lost is the connection ending (connection.ts), before it is closed. A
   // share published or being published whose room was deleted, or that
   // presence has said was renewed, is kept for the next connection; any other
   // ends, as before.
+  //
+  // A deleted room's claim is not released, by this or by a later stop. The
+  // companion's is: the person's own connection (the helper) may already be
+  // in the renewed room, and the claim then be one granted there.
   lost(roomDeleted: boolean): Promise<void> {
+    if (roomDeleted && this.held && !this.companion) {
+      this.held = false;
+      this.roomGone = true;
+    }
     if (this.companion && this.renewed()) return this.stop('rotated');
     if (!this.companion && this.onAir() && (roomDeleted || this.renewed())) this.suspend();
     // A resume under way on the connection going stops where it is; the next
@@ -822,7 +917,12 @@ export class ScreenShare {
       this.interrupted = true;
       this.resumeTimer = this.clock.setTimeout(() => {
         this.resumeTimer = null;
-        if (this.state.kind === 'resuming') void this.giveUp(this.told ?? 'lost');
+        if (this.state.kind !== 'resuming') return;
+        // Presence never spoke of a claim whose room was deleted: it is let
+        // go after all, in case it lasts.
+        if (this.roomGone) this.held = true;
+        this.roomGone = false;
+        void this.giveUp(this.told ?? 'lost');
       }, resumeLimit);
     }
     this.keepCapture();
@@ -847,11 +947,11 @@ export class ScreenShare {
     this.reclaiming = false;
     // Renamed meanwhile (issue #728): what follows names the new name.
     const at = () => this.channel ?? channel;
-    if (answer.ok) this.granted(answer.value.started_at);
+    if (answer.ok) this.granted(answer.value.started_at, mine !== this.attempt);
     if (mine !== this.attempt) {
       // Stopped while the claim was on its way: a claim granted since is let
       // go, unless a newer share has begun.
-      if (this.isIdle()) await this.releaseHeld(at());
+      if (this.ending()) await this.releaseHeld(at());
       return;
     }
     if (!answer.ok) {
@@ -950,8 +1050,12 @@ export class ScreenShare {
   async reconnected(): Promise<void> {
     if (this.state.kind !== 'sharing' || this.channel === null) return;
     const mine = this.attempt;
-    const answer = await this.api.claim(this.channel, this.declared());
-    if (mine !== this.attempt) return;
+    const channel = this.channel;
+    const answer = await this.api.claim(channel, this.declared());
+    if (mine !== this.attempt) {
+      if (answer.ok) await this.grantedLate(channel, answer.value.started_at);
+      return;
+    }
     if (answer.ok) {
       if (await this.newShare(answer.value.started_at)) return;
       this.granted(answer.value.started_at);
@@ -972,16 +1076,18 @@ export class ScreenShare {
     return true;
   }
 
-  private async serverEnded(): Promise<void> {
+  // why is what ended it, if the page knows that by itself.
+  private async serverEnded(why?: ShareEnd): Promise<void> {
     const mine = ++this.attempt;
     this.held = false;
+    this.unexplained = true;
     const room = this.room;
     this.dropKept();
     this.set({ kind: 'stopping' });
     await room?.stopScreen();
     // The reason, if presence has said it by now; if not, presence says it
     // when it comes (presence above).
-    if (mine === this.attempt) this.set({ kind: 'idle', ended: this.told ?? 'server' });
+    if (mine === this.attempt) this.set({ kind: 'idle', ended: why ?? this.told ?? 'server' });
   }
 }
 
@@ -1092,7 +1198,11 @@ export function endedNote(end: ShareEnd, inVoice = false): string {
     case 'lost':
       return 'Your share ended when the voice connection dropped. Share again if you want to.';
     case 'server':
-      return 'The server ended your share: an operator stopped it, or you may no longer share here.';
+      return 'The server ended your share.';
+    case 'server_interrupted':
+      return 'Your share ended because the connection to the server was interrupted. Share again if you want to.';
+    case 'voice_unreachable':
+      return 'Your share ended because the server lost its connection to voice. Share again if you want to.';
     case 'operator':
       return 'An operator stopped your share.';
     case 'access_lost':
@@ -1100,7 +1210,9 @@ export function endedNote(end: ShareEnd, inVoice = false): string {
     case 'rotated':
       return 'Your share ended because the voice room was renewed. Share again once you are back in voice.';
     case 'idle':
-      return 'Your share ended because nothing was shared for a while.';
+      // No picture for a few seconds is all the server knows: it may have
+      // stopped, or been lost on the way.
+      return 'Your share ended because no picture of it reached the server for a while.';
     case 'full':
       return 'This call already has 6 streams live.';
     case 'cancelled':

@@ -27,7 +27,8 @@ type CellSpec struct {
 	Slug string
 	// Dir is the cell's data directory (conch.db, files/). It must exist:
 	// the host creates nothing, and a missing directory quarantines the
-	// cell.
+	// cell. Name it by ID, never by Slug: open errors, which the host
+	// logs, hold the path (T19).
 	Dir string
 	// LegacyRooms marks the default community's cell: besides the rooms of
 	// its own prefix it is fed the rooms of the exact legacy shape
@@ -86,9 +87,10 @@ type Reason string
 
 // The quarantine reasons.
 const (
-	// ReasonStoreOpen: the data directory is not usable, or store.Open
-	// failed to open, migrate or pass the approval gate check (the logged
-	// error names which).
+	// ReasonStoreOpen: the data directory is not usable, holds a restore
+	// that conchd restore has not finished, or the store could not be
+	// opened, migrated, checked for approval gates or prepared for serving
+	// (server.PrepareStore; the logged error names which).
 	ReasonStoreOpen Reason = "store_open_failed"
 	// ReasonStart: server.New or Server.Run failed before the cell was
 	// ready, or the open was cancelled before it was.
@@ -187,22 +189,24 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 	now := opts.Now()
 	dirs := make(map[string]CellID, len(specs))
 	for i, spec := range specs {
+		// The caller logs these errors, so they name a cell by its id (or
+		// its place), never by its slug (T19, issue #3323).
 		switch {
 		case spec.ID == "":
 			return nil, fmt.Errorf("cellhost: cell %d has no id", i)
 		case !validSlug(spec.Slug):
-			return nil, fmt.Errorf("cellhost: cell %s: slug %q is not 1 to 63 lowercase letters, digits and inner hyphens", spec.ID, spec.Slug)
+			return nil, fmt.Errorf("cellhost: cell %s: its slug is not 1 to 63 lowercase letters, digits and inner hyphens", spec.ID)
 		case spec.Dir == "":
 			return nil, fmt.Errorf("cellhost: cell %s has no directory", spec.ID)
 		case strings.Contains(strings.ToLower(string(spec.ID)), strings.ToLower(spec.Slug)):
 			// The id is the metrics label (T19): it must never carry the slug.
-			return nil, fmt.Errorf("cellhost: cell %s: the id contains the slug", spec.ID)
+			return nil, fmt.Errorf("cellhost: cell %d: its id contains its slug", i)
 		}
 		if _, dup := h.byID[spec.ID]; dup {
 			return nil, fmt.Errorf("cellhost: cell id %s is given twice", spec.ID)
 		}
-		if _, dup := h.bySlug[spec.Slug]; dup {
-			return nil, fmt.Errorf("cellhost: slug %q is given twice", spec.Slug)
+		if other, dup := h.bySlug[spec.Slug]; dup {
+			return nil, fmt.Errorf("cellhost: cells %s and %s have the same slug", other.spec.ID, spec.ID)
 		}
 		// Two cells over one directory would be two stores over one
 		// database: refused, through symlinks too.

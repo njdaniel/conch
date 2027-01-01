@@ -251,3 +251,35 @@ func auditRowByID(t *testing.T, s *Store, id int64) AuditEvent {
 	}
 	return events[0]
 }
+
+// TestAppendAuditEventLate: a row written later names the sponsor of the moment
+// it is about, if its actor is an agent, and else none.
+func TestAppendAuditEventLate(t *testing.T) {
+	ctx := context.Background()
+	f := newScopeFixture(t)
+	now, _, err := f.s.AgentSponsor(ctx, f.agent.ID)
+	mustDo(t, err)
+	if now == f.op2.ID {
+		t.Fatal("the fixture's agent has the sponsor this test calls the old one")
+	}
+	at := time.UnixMilli(1_798_556_238_055)
+	for _, tt := range []struct {
+		name    string
+		actor   string
+		sponsor int64
+		want    string
+	}{
+		{"an agent", fmt.Sprintf("principal:%d", f.agent.ID), f.op2.ID, fmt.Sprintf("principal:%d", f.op2.ID)},
+		{"an agent, unknown then", fmt.Sprintf("principal:%d", f.agent.ID), 0, fmt.Sprintf("principal:%d", now)},
+		{"a person", fmt.Sprintf("principal:%d", f.op.ID), f.op2.ID, ""},
+		{"the system", "system", f.op2.ID, ""},
+	} {
+		ev, err := f.s.AppendAuditEventLate(ctx, tt.actor, "late", tt.name, "d", at, tt.sponsor)
+		mustDo(t, err)
+		got, err := f.s.LastAuditEvent(ctx, "late")
+		mustDo(t, err)
+		if ev.Sponsor != tt.want || got.Sponsor != tt.want || got.Subject != tt.name || !got.CreatedAt.Equal(at) {
+			t.Errorf("%s: returned sponsor %q, stored %+v, want sponsor %q", tt.name, ev.Sponsor, got, tt.want)
+		}
+	}
+}

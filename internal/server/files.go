@@ -296,7 +296,11 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		// bytes are not kept.
 		return
 	}
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrUploadQuota):
 		writeUploadQuota(w)
 		return
@@ -547,11 +551,23 @@ func withoutPath(err error) error {
 }
 
 // removeBlobs deletes the bytes with these hashes, which the caller has found
-// no row names, and returns how many it removed. It is here with every other
-// derivation of a path from a hash. The pending-upload sweep calls it with
-// blobMu held for writing.
-func (s *Server) removeBlobs(ctx context.Context, sums []string) int {
-	removed := 0
+// no row names, and returns how many it removed and those it could not. It is
+// here with every other derivation of a path from a hash. finishRemoval calls
+// it with blobMu held for writing.
+//
+// A file that is not there counts as gone, but not when the whole files
+// directory is missing: it may be a link or a mount that comes back with the
+// bytes. Then it could remove none of them.
+func (s *Server) removeBlobs(ctx context.Context, sums []string) (removed int, failed []string) {
+	if len(sums) == 0 {
+		return 0, nil
+	}
+	if _, err := os.Stat(s.filesDir()); err != nil {
+		slog.ErrorContext(ctx, "files: the files directory cannot be read, so expired bytes are not removed; the next pass tries again",
+			"blobs", len(sums), "error", withoutPath(err))
+		return 0, sums
+	}
+	var last error
 	for _, sum := range sums {
 		path, err := s.blobPath(sum)
 		if err != nil {
@@ -559,11 +575,14 @@ func (s *Server) removeBlobs(ctx context.Context, sums []string) int {
 		}
 		if err := os.Remove(path); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				slog.ErrorContext(ctx, "files: remove expired bytes failed", "error", withoutPath(err))
+				last, failed = err, append(failed, sum)
 			}
 			continue
 		}
 		removed++
 	}
-	return removed
+	if last != nil {
+		slog.ErrorContext(ctx, "files: remove expired bytes failed; the next pass tries again", "blobs", len(failed), "error", withoutPath(last))
+	}
+	return removed, failed
 }

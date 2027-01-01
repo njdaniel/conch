@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -85,6 +86,64 @@ func TestVoiceParticipantV3Legacy(t *testing.T) {
 				t.Errorf("Legacy() = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// A moderator's mute goes with everything but transmitting. The pair is
+// normalised and not refused: one invalid participant fails the document of
+// everyone in the channel.
+func TestVoiceParticipantV3ServerMuted(t *testing.T) {
+	joined := NewTimestamp(time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC))
+	tests := []struct {
+		name string
+		p    VoiceParticipantV3
+		want bool // transmitting, once normalised
+	}{
+		{"muted alone", VoiceParticipantV3{ServerMuted: true}, false},
+		{"muted with a camera", VoiceParticipantV3{ServerMuted: true, Camera: true}, false},
+		{"muted with a share and its sound", VoiceParticipantV3{ServerMuted: true, Sharing: true, SharingAudio: true, ShareStartedAt: &joined}, false},
+		{"muted by a moderator and by themselves", VoiceParticipantV3{ServerMuted: true, Muted: true}, false},
+		{"muted, and last seen transmitting", VoiceParticipantV3{ServerMuted: true, Transmitting: true}, false},
+		{"not muted, transmitting", VoiceParticipantV3{Transmitting: true}, true},
+		{"their own mute alone changes nothing here", VoiceParticipantV3{Muted: true, Transmitting: true}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := tt.p
+			p.PrincipalID, p.CanPublish, p.JoinedAt = 3, true, joined
+			doc := VoicePresenceV3{
+				Schema: VoicePresenceSchemaV3, ChannelID: 7, Configured: true, Available: true,
+				Rooms: []VoicePresenceRoomV3{{Participants: []VoiceParticipantV3{p}}},
+			}
+			if err := doc.Validate(); err != nil {
+				t.Errorf("Validate() = %v, want nil", err)
+			}
+			want := p
+			want.Transmitting = tt.want
+			if got := p.Normalized(); !reflect.DeepEqual(got, want) {
+				t.Errorf("Normalized() = %+v, want %+v", got, want)
+			}
+			if got := p.Legacy().Transmitting; got != tt.want {
+				t.Errorf("Legacy().Transmitting = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A published v3 participant gained server_muted (issue #3606) and may gain
+// more, so a Go reader ignores a field it does not know.
+func TestVoicePresenceV3IgnoresAFieldItDoesNotKnow(t *testing.T) {
+	const doc = `{"schema":"conch.voice_presence.v3","channel_id":7,"configured":true,"available":true,"rooms":[{"participants":[
+		{"principal_id":3,"can_publish":true,"transmitting":false,"joined_at":"2026-12-29T10:00:00.000Z","later_field":true}]}]}`
+	var p VoicePresenceV3
+	if err := json.Unmarshal([]byte(doc), &p); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Rooms[0].Participants[0]; got.PrincipalID != 3 || got.ServerMuted {
+		t.Errorf("participant = %+v, want 3, not muted", got)
 	}
 }
 

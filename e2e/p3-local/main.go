@@ -840,16 +840,27 @@ func (r *runner) checkAdvertised() error {
 
 // The heartbeat thresholds of a server the suite runs against. Passed to
 // conchd as flags, as an operator would; nothing is built into a test binary.
+//
+// The server changes a session's state only when its sweeper runs, and to what
+// the last heartbeat's age says then: a session that one sweep finds fresh and
+// the next finds older than the offline threshold goes from online to offline
+// and never is stale. So a silent session is sure to be stale first only when
+// more than one sweep fits between the thresholds. These leave room for two,
+// whatever moment the heartbeats stop at (P3-07, issue #2985).
 const (
-	suiteSessionStale   = "2s"
-	suiteSessionOffline = "5s"
+	suiteSessionStale   = 2 * time.Second
+	suiteSessionOffline = suiteSessionStale + 2*sweepEvery
+
+	// sweepEvery is how often the server's session sweeper runs. It is the
+	// server's own default (defaultSessionSweepInterval) and has no flag.
+	sweepEvery = 5 * time.Second
 )
 
 // serveArgs are the arguments of conchd serve, listening on listen.
 func (r *runner) serveArgs(listen string) []string {
 	args := []string{"serve", "--listen", listen, "--web-dir", r.webDir, "--data", filepath.Join(r.root, "data")}
 	if r.suite {
-		args = append(args, "--session-stale", suiteSessionStale, "--session-offline", suiteSessionOffline)
+		args = append(args, "--session-stale", suiteSessionStale.String(), "--session-offline", suiteSessionOffline.String())
 	}
 	if r.relaxInviteLimits {
 		// The browser suite's run: its Web Push spec registers a subscription

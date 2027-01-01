@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -341,6 +342,13 @@ func ParseVoiceControlCommandV5(line []byte) (VoiceControlCommandV5, error) {
 	if err := checkVoiceControlSchemaIs(fields, VoiceControlSchemaV5); err != nil {
 		return VoiceControlCommandV5{}, err
 	}
+	return parseVoiceControlCommandV5Fields(fields)
+}
+
+// parseVoiceControlCommandV5Fields reads a v5 command from the fields of a
+// line that has passed the framing rules and whose schema has been checked:
+// v5's, or v6's for a command v6 carries over (voice_control_v6.go).
+func parseVoiceControlCommandV5Fields(fields map[string]json.RawMessage) (VoiceControlCommandV5, error) {
 	carried, err := parseVoiceControlCommandV4Fields(fields)
 	if err != nil {
 		return VoiceControlCommandV5{}, err
@@ -378,6 +386,13 @@ func ParseVoiceControlEventV5(line []byte) (VoiceControlEventV5, error) {
 	if err := checkVoiceControlSchemaIs(fields, VoiceControlSchemaV5); err != nil {
 		return VoiceControlEventV5{}, err
 	}
+	return parseVoiceControlEventV5Fields(fields)
+}
+
+// parseVoiceControlEventV5Fields reads a v5 event from the fields of a line
+// that has passed the framing rules and whose schema has been checked: v5's,
+// or v6's, which adds no event of its own (voice_control_v6.go).
+func parseVoiceControlEventV5Fields(fields map[string]json.RawMessage) (VoiceControlEventV5, error) {
 	carried, err := parseVoiceControlEventV4Fields(fields)
 	if err != nil {
 		return VoiceControlEventV5{}, err

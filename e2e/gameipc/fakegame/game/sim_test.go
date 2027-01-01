@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -375,22 +376,44 @@ func (p *program) call(text string) {
 // next returns the next record of this kind.
 func (p *program) next(kind string) map[string]any {
 	p.t.Helper()
+	return p.nextOf([]string{kind})
+}
+
+// all returns the next records of these kinds, as many of each as it stands
+// there, and doesn't mind in which order the kinds come. The answer to go_on and
+// the records of the call that it frees come from two threads.
+func (p *program) all(kinds ...string) map[string][]map[string]any {
+	p.t.Helper()
+	got := map[string][]map[string]any{}
+	for len(kinds) > 0 {
+		m := p.nextOf(kinds)
+		kind := m["t"].(string)
+		got[kind] = append(got[kind], m)
+		i := slices.Index(kinds, kind)
+		kinds = slices.Delete(kinds, i, i+1)
+	}
+	return got
+}
+
+// nextOf returns the next record of any of these kinds.
+func (p *program) nextOf(kinds []string) map[string]any {
+	p.t.Helper()
 	limit := time.After(10 * time.Second)
 	for {
 		select {
 		case m, ok := <-p.records:
 			if !ok {
-				p.t.Fatalf("the program ended without a record %q", kind)
+				p.t.Fatalf("the program ended without a record %q", kinds)
 			}
 			p.seen = append(p.seen, m)
-			if m["t"] == kind {
+			if kind, _ := m["t"].(string); slices.Contains(kinds, kind) {
 				return m
 			}
 			if m["t"] == "error" {
 				p.t.Fatalf("the program reports %v", m)
 			}
 		case <-limit:
-			p.t.Fatalf("no record %q after 10 s; the last ones: %v", kind, p.seen[max(0, len(p.seen)-3):])
+			p.t.Fatalf("no record %q after 10 s; the last ones: %v", kinds, p.seen[max(0, len(p.seen)-3):])
 		}
 	}
 }
@@ -456,24 +479,29 @@ func (s *sim) serve(t *testing.T, short int) {
 	})
 }
 
-// answerOnce waits for a question, takes it as a server would and answers.
+// answerOnce waits for a question, takes it as a server would and answers. The
+// second signal of the question before can still stand there (G-501). Then the
+// slot is empty, and it waits on.
 func (s *sim) answerOnce(answer string) chan string {
 	question := make(chan string, 1)
 	go inThread(func() {
-		s.mu.Lock()
-		ok := s.until(5000, func() bool { return s.request.on })
-		s.request.on = false
-		s.mu.Unlock()
-		if !ok {
-			close(question)
-			return
-		}
 		m := simMemory{s}
-		_, _ = simLock{s}.Wait(5000)
-		q := make([]byte, m.Load32(layout.Request))
-		m.Read(q, layout.Text(layout.Request))
-		m.Store32(layout.Request, 0)
-		_ = simLock{s}.Release()
+		var q []byte
+		for len(q) == 0 {
+			s.mu.Lock()
+			ok := s.until(5000, func() bool { return s.request.on })
+			s.request.on = false
+			s.mu.Unlock()
+			if !ok {
+				close(question)
+				return
+			}
+			_, _ = simLock{s}.Wait(5000)
+			q = make([]byte, m.Load32(layout.Request))
+			m.Read(q, layout.Text(layout.Request))
+			m.Store32(layout.Request, 0)
+			_ = simLock{s}.Release()
+		}
 		s.putAnswer(answer)
 		question <- string(q)
 	})

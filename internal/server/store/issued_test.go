@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -582,7 +584,7 @@ func TestRevokeIssued(t *testing.T) {
 				revokedHooks++
 			case e.Action == AuditIssuedRevokedAll:
 				summaries++
-				if e.Actor != ownerActor || e.Subject != principalActor(op1) || e.Detail != "credentials=1 hooks=1" {
+				if e.Actor != ownerActor || e.Subject != principalActor(op1) || e.Detail != "credentials=1 hooks=1 sign_in_links=0 invites=0" {
 					t.Errorf("summary row = %+v", e)
 				}
 			}
@@ -597,7 +599,7 @@ func TestRevokeIssued(t *testing.T) {
 			t.Errorf("repeat = %+v, %v; want zeros", res, err)
 		}
 		last, err := f.s.LastAuditEvent(f.ctx, AuditIssuedRevokedAll)
-		if err != nil || last.Detail != "credentials=0 hooks=0" {
+		if err != nil || last.Detail != "credentials=0 hooks=0 sign_in_links=0 invites=0" {
 			t.Errorf("last summary = %+v, %v", last, err)
 		}
 	})
@@ -672,4 +674,474 @@ func TestRevokeIssued(t *testing.T) {
 			t.Errorf("revoked = %+v, %v; want the one credential", res, err)
 		}
 	})
+}
+
+// linkFixture is scopeFixture with people who have nothing to do with op:
+// yuri, an operator, and dave, a member. What they hold and make must be
+// there before and after whatever ends what op issued.
+type linkFixture struct {
+	*scopeFixture
+	yuri, dave Principal
+	now        time.Time
+}
+
+func newLinkFixture(t *testing.T) *linkFixture {
+	t.Helper()
+	f := &linkFixture{scopeFixture: newScopeFixture(t), now: time.Now()}
+	f.yuri = f.operator(t, "yuri")
+	var err error
+	f.dave, err = f.s.CreatePrincipal(context.Background(), PrincipalHuman, "dave")
+	mustDo(t, err)
+	return f
+}
+
+// madeLink is a link as a test follows it: its id and its code's hash.
+type madeLink struct {
+	id   int64
+	hash string
+}
+
+// link has maker, acting with acting (0: a session of their own), make a link
+// of purpose for target.
+func (f *linkFixture) link(t *testing.T, maker, acting, target int64, purpose schema.SignInLinkPurpose) madeLink {
+	t.Helper()
+	l, err := f.s.CreateSignInLink(f.acting(t, maker, acting), principalActor(maker), maker, target, schema.CreateSignInLinkRequestV1{Purpose: purpose}, f.now)
+	mustDo(t, err)
+	return madeLink{l.SignInLink.ID, HashSignInLinkCode(l.Code)}
+}
+
+func (f *linkFixture) redeem(t *testing.T, l madeLink) int64 {
+	t.Helper()
+	r, err := f.s.RedeemSignInLink(context.Background(), l.hash, f.now)
+	mustDo(t, err)
+	return r.Credential.ID
+}
+
+// signInWith has maker make a sign-in link for target and target use it.
+func (f *linkFixture) signInWith(t *testing.T, maker, acting, target int64) int64 {
+	t.Helper()
+	return f.redeem(t, f.link(t, maker, acting, target, schema.SignInLinkPurposeSignIn))
+}
+
+// deviceLink has holder make a device link on their session cred.
+func (f *linkFixture) deviceLink(t *testing.T, holder, cred int64) madeLink {
+	t.Helper()
+	f.mustExec(t, "UPDATE credentials SET recent_auth_until = ? WHERE id = ?", f.now.Add(time.Hour).UnixMilli(), cred)
+	l, err := f.s.CreateDeviceLink(WithActingCredential(context.Background(), cred), principalActor(holder), holder, cred, schema.CreateDeviceLinkRequestV1{}, f.now)
+	mustDo(t, err)
+	return madeLink{l.SignInLink.ID, HashSignInLinkCode(l.Code)}
+}
+
+// ownSession gives holder a password and signs them in with it.
+func (f *linkFixture) ownSession(t *testing.T, holder int64) int64 {
+	t.Helper()
+	_, err := f.s.SetPassword(context.Background(), "system", holder, testPasswordRecord, "test", f.now)
+	mustDo(t, err)
+	var gen int64
+	mustDo(t, f.s.db.QueryRow("SELECT auth_generation FROM principals WHERE id = ?", holder).Scan(&gen))
+	in, err := f.s.IssueLoginCredential(context.Background(), LoginIssue{PrincipalID: holder, AuthGeneration: gen, Record: testPasswordRecord}, f.now)
+	mustDo(t, err)
+	return in.Credential.ID
+}
+
+// ids reads the ids query selects, oldest first.
+func (f *linkFixture) ids(t *testing.T, query string, args ...any) []int64 {
+	t.Helper()
+	rows, err := f.s.db.Query(query, args...)
+	mustDo(t, err)
+	defer func() { _ = rows.Close() }()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		mustDo(t, rows.Scan(&id))
+		out = append(out, id)
+	}
+	mustDo(t, rows.Err())
+	return out
+}
+
+func (f *linkFixture) liveCredentials(t *testing.T) []int64 {
+	t.Helper()
+	return f.ids(t, "SELECT id FROM credentials WHERE revoked_at IS NULL ORDER BY id")
+}
+
+func (f *linkFixture) openLinks(t *testing.T) []int64 {
+	t.Helper()
+	return f.ids(t, "SELECT id FROM sign_in_links WHERE used_at IS NULL AND closed_at IS NULL ORDER BY id")
+}
+
+func without(all []int64, gone ...int64) []int64 {
+	return slices.DeleteFunc(slices.Clone(all), func(id int64) bool { return slices.Contains(gone, id) })
+}
+
+// TestIssuedThroughSignInLinks: a credential redeemed from a sign-in link is
+// issued by the link's maker, though its row names nobody (issue #3434). The
+// list names it and the sweep ends it, by one rule; both leave alone what the
+// person's own device link gave, what others made and what an owner holds.
+func TestIssuedThroughSignInLinks(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name string
+		make func(t *testing.T, f *linkFixture) (listed, sweptToo []int64)
+	}{
+		{"a link op made in a session of their own", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			return []int64{f.signInWith(t, f.op.ID, 0, f.alice.ID)}, nil
+		}},
+		{"a link from before made_with", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			l := f.link(t, f.op.ID, 0, f.alice.ID, schema.SignInLinkPurposeSignIn)
+			f.mustExec(t, "UPDATE sign_in_links SET made_with = NULL WHERE id = ?", l.id)
+			return []int64{f.redeem(t, l)}, nil
+		}},
+		{"a link op2 made with op's credential", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			c := f.issue(t, f.op.ID, 0, f.op2.ID)
+			return []int64{c, f.signInWith(t, f.op2.ID, c, f.alice.ID)}, nil
+		}},
+		{"an expired one", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			c := f.signInWith(t, f.op.ID, 0, f.alice.ID)
+			f.mustExec(t, "UPDATE credentials SET expires_at = 1 WHERE id = ?", c)
+			return nil, []int64{c}
+		}},
+		{"alice's second device, from her own session", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			f.redeem(t, f.deviceLink(t, f.alice.ID, f.ownSession(t, f.alice.ID)))
+			return nil, nil
+		}},
+		{"alice's second device, from the session op's link gave", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			c := f.signInWith(t, f.op.ID, 0, f.alice.ID)
+			return []int64{c, f.redeem(t, f.deviceLink(t, f.alice.ID, c))}, nil
+		}},
+		{"her own second device beside one op's link gave", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			f.redeem(t, f.deviceLink(t, f.alice.ID, f.ownSession(t, f.alice.ID)))
+			return []int64{f.signInWith(t, f.op.ID, 0, f.alice.ID)}, nil
+		}},
+		{"an owner holds it now", func(t *testing.T, f *linkFixture) (listed, sweptToo []int64) {
+			f.signInWith(t, f.op.ID, 0, f.alice.ID)
+			f.mustExec(t, "UPDATE principals SET role = 'operator', owner = 1 WHERE id = ?", f.alice.ID)
+			return nil, nil
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLinkFixture(t)
+			everyones := func(f *linkFixture) []int64 {
+				t.Helper()
+				all, err := f.s.IssuedToOthers(ctx, time.Now())
+				mustDo(t, err)
+				out := []int64{}
+				for _, it := range all {
+					out = append(out, it.ID)
+				}
+				slices.Sort(out)
+				return out
+			}
+			// Nobody's concern but their own: links of yuri's and the owner's,
+			// used by the same alice and by dave, and dave's second device.
+			yuris := f.signInWith(t, f.yuri.ID, 0, f.alice.ID)
+			f.signInWith(t, f.owner.ID, 0, f.alice.ID)
+			f.signInWith(t, f.yuri.ID, f.issue(t, f.owner.ID, 0, f.yuri.ID), f.dave.ID)
+			f.redeem(t, f.deviceLink(t, f.dave.ID, f.ownSession(t, f.dave.ID)))
+			others := everyones(f)
+			if len(others) != 2 || others[0] != yuris {
+				t.Fatalf("listed before op did anything = %v, want what yuri's two links gave", others)
+			}
+			listed, sweptToo := tt.make(t, f)
+
+			got := []int64{}
+			list, err := f.s.IssuedToOthersBy(ctx, f.op.ID, time.Now())
+			mustDo(t, err)
+			for _, it := range list {
+				got = append(got, it.ID)
+				if it.Kind != schema.IssuedCredential || it.IssuedBy != f.op.ID || it.PrincipalID == f.op.ID {
+					t.Errorf("listed %+v; want a credential issued by op to somebody else", it)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, listed) {
+				t.Errorf("listed for op = %v, want %v", got, listed)
+			}
+			// Everyone's list has these and the others' as before, and never
+			// somebody's own second device.
+			want := append(slices.Clone(others), listed...)
+			if tt.name == "an owner holds it now" {
+				want = without(others, yuris)
+			}
+			if got := everyones(f); !slices.Equal(got, want) {
+				t.Errorf("listed for everyone = %v, want %v", got, want)
+			}
+
+			before := f.liveCredentials(t)
+			r, err := f.s.RevokeIssued(ctx, f.ownerA, f.owner.ID, f.op.ID)
+			mustDo(t, err)
+			ended := append(slices.Clone(listed), sweptToo...)
+			if after := f.liveCredentials(t); !slices.Equal(after, without(before, ended...)) {
+				t.Errorf("live after the sweep = %v, want %v without %v", after, before, ended)
+			}
+			if slices.Sort(r.Credentials); !slices.Equal(r.Credentials, ended) {
+				t.Errorf("RevokeIssued = %+v, want %v", r, ended)
+			}
+		})
+	}
+}
+
+// TestOpenSignInLinksEndWithTheirMakers: a disable, a demotion and the
+// owner's sweep each close every open link op made or stands behind, whatever
+// it is for and whoever made the last step, with one audit row each, and no
+// other (issue #3434). A link that stayed open would sign op in to a member's
+// account after the owner has ended everything on the list.
+func TestOpenSignInLinksEndWithTheirMakers(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name, reason string
+		do           func(f *linkFixture) error
+	}{
+		{"disable", SignInLinkCloseCreatorDisabled, func(f *linkFixture) error {
+			_, err := f.s.DisablePrincipal(ctx, f.ownerA, f.op.ID)
+			return err
+		}},
+		{"demotion", SignInLinkCloseCreatorDisabled, func(f *linkFixture) error {
+			_, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, f.op.ID, RoleMember, nil)
+			return err
+		}},
+		{"sweep", SignInLinkCloseIssuedRevoked, func(f *linkFixture) error {
+			r, err := f.s.RevokeIssued(ctx, f.ownerA, f.owner.ID, f.op.ID)
+			if err == nil && r.SignInLinksClosed != 6 {
+				err = fmt.Errorf("closed %d links, want 6", r.SignInLinksClosed)
+			}
+			return err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLinkFixture(t)
+			signIn := schema.SignInLinkPurposeSignIn
+			xena := f.operator(t, "xena")
+			ops := f.issue(t, f.op.ID, 0, f.op2.ID)
+			// Not op's: another operator's, op2's from a session of their
+			// own, one made with a credential the owner made and dave's own
+			// device link. One of op's is used already.
+			f.link(t, f.yuri.ID, 0, f.alice.ID, signIn)
+			f.link(t, f.op2.ID, 0, f.alice.ID, signIn)
+			f.link(t, f.yuri.ID, f.issue(t, f.owner.ID, 0, f.yuri.ID), f.dave.ID, schema.SignInLinkPurposeReset)
+			f.deviceLink(t, f.dave.ID, f.ownSession(t, f.dave.ID))
+			f.signInWith(t, f.op2.ID, ops, f.alice.ID)
+			others := f.openLinks(t)
+
+			gone := []madeLink{
+				f.link(t, f.op.ID, 0, f.alice.ID, signIn),
+				f.link(t, f.op.ID, 0, f.dave.ID, schema.SignInLinkPurposeEnrollment),
+				f.link(t, f.op2.ID, ops, f.alice.ID, signIn),
+				f.link(t, f.op2.ID, ops, f.alice.ID, schema.SignInLinkPurposeReset),
+				f.link(t, xena.ID, f.issue(t, f.op2.ID, ops, xena.ID), f.alice.ID, signIn),
+			}
+			// The credential op2 acted with is gone: the list no longer has
+			// it, and the link it made is all that is left of it.
+			lost := f.issue(t, f.op.ID, 0, f.op2.ID)
+			gone = append(gone, f.link(t, f.op2.ID, lost, f.dave.ID, signIn))
+			mustDo(t, f.s.RevokeCredential(ctx, f.ownerA, lost))
+
+			since, err := f.s.LastAuditID(ctx)
+			mustDo(t, err)
+			mustDo(t, tt.do(f))
+
+			if got := f.openLinks(t); !slices.Equal(got, others) {
+				t.Errorf("open links = %v, want %v", got, others)
+			}
+			events, err := f.s.ListAuditEvents(ctx, since, 1000)
+			mustDo(t, err)
+			var rows, want []string
+			for _, e := range events {
+				if e.Action == AuditSignInLinkClosed {
+					rows = append(rows, e.Actor+" "+e.Detail)
+				}
+			}
+			for _, l := range gone {
+				want = append(want, fmt.Sprintf("%s sign_in_link=%d reason=%s", f.ownerA, l.id, tt.reason))
+			}
+			if !slices.Equal(rows, want) {
+				t.Errorf("sign_in_link_closed rows:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
+			}
+			for _, l := range gone {
+				if _, err := f.s.RedeemSignInLink(ctx, l.hash, f.now); !errors.Is(err, ErrSignInLinkInvalid) {
+					t.Errorf("link %d redeemed afterwards = %v, want ErrSignInLinkInvalid", l.id, err)
+				}
+			}
+		})
+	}
+}
+
+// An owner's credentials for others are no reason to list or end anything
+// while they are an owner, and so no reason to close a link either: disabling
+// one closes only the links they made themselves.
+func TestDisabledOwnerClosesOnlyDirectLinks(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	signIn := schema.SignInLinkPurposeSignIn
+	f.link(t, f.yuri.ID, f.issue(t, f.owner2.ID, 0, f.yuri.ID), f.alice.ID, signIn)
+	others := f.openLinks(t)
+	f.link(t, f.owner2.ID, 0, f.alice.ID, signIn)
+	_, err := f.s.DisablePrincipal(ctx, f.ownerA, f.owner2.ID)
+	mustDo(t, err)
+	if got := f.openLinks(t); !slices.Equal(got, others) {
+		t.Errorf("open links = %v, want %v", got, others)
+	}
+}
+
+// A device link on a session op stands behind closes with that session in the
+// sweep, once, and on a disable, which leaves the session itself on the list.
+// One on alice's own session stays through a disable.
+func TestOpenDeviceLinksEndWithTheirMakers(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	f.deviceLink(t, f.alice.ID, f.ownSession(t, f.alice.ID))
+	f.deviceLink(t, f.dave.ID, f.ownSession(t, f.dave.ID))
+	others := f.openLinks(t)
+	session := f.signInWith(t, f.op.ID, 0, f.alice.ID)
+	behind := f.deviceLink(t, f.alice.ID, session)
+	_, err := f.s.DisablePrincipal(ctx, f.ownerA, f.op.ID)
+	mustDo(t, err)
+	if got := f.openLinks(t); !slices.Equal(got, others) {
+		t.Errorf("open links after the disable = %v, want %v: %d closed alone", got, others, behind.id)
+	}
+	if !slices.Contains(f.liveCredentials(t), session) {
+		t.Error("the disable ended alice's session")
+	}
+
+	// yuri's, swept: alice's session goes, and with it every device link she
+	// has open, as when any of her sign-ins is revoked by id. dave's stays.
+	since, err := f.s.LastAuditID(ctx)
+	mustDo(t, err)
+	f.deviceLink(t, f.alice.ID, f.signInWith(t, f.yuri.ID, 0, f.alice.ID))
+	r, err := f.s.RevokeIssued(ctx, f.ownerA, f.owner.ID, f.yuri.ID)
+	mustDo(t, err)
+	if r.CredentialsRevoked != 1 || r.SignInLinksClosed != 0 {
+		t.Errorf("RevokeIssued = %+v, want 1 credential and no link of its own", r)
+	}
+	if got := f.openLinks(t); !slices.Equal(got, others[1:]) {
+		t.Errorf("open links after the sweep = %v, want dave's %v", got, others[1:])
+	}
+	events, err := f.s.ListAuditEvents(ctx, since, 1000)
+	mustDo(t, err)
+	n := 0
+	for _, e := range events {
+		if e.Action == AuditSignInLinkClosed && strings.HasSuffix(e.Detail, "reason="+SignInLinkCloseCredentialRevoked) {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d links closed for the revocation, want alice's 2, once each", n)
+	}
+}
+
+// TestRedeemWhileItsMakerEnds: a redemption and the disable or sweep of a
+// person behind the link serialize on the write lock, so at any moment the
+// link either gave a credential that is on the list, and goes with the sweep,
+// or gives none.
+func TestRedeemWhileItsMakerEnds(t *testing.T) {
+	ctx := context.Background()
+	disable := func(f *linkFixture) error {
+		_, err := f.s.DisablePrincipal(ctx, f.ownerA, f.op.ID)
+		return err
+	}
+	sweep := func(f *linkFixture) error {
+		_, err := f.s.RevokeIssued(ctx, f.ownerA, f.owner.ID, f.op.ID)
+		return err
+	}
+	for _, end := range []struct {
+		name  string
+		do    func(f *linkFixture) error
+		swept bool
+	}{{"disable", disable, false}, {"sweep", sweep, true}} {
+		for _, through := range []bool{false, true} {
+			for _, order := range []string{"redeemed first", "ended first", "at once"} {
+				t.Run(fmt.Sprintf("%s/through op2=%v/%s", end.name, through, order), func(t *testing.T) {
+					f := newLinkFixture(t)
+					yuris := f.signInWith(t, f.yuri.ID, 0, f.alice.ID)
+					maker, acting := f.op.ID, int64(0)
+					if through {
+						maker, acting = f.op2.ID, f.issue(t, f.op.ID, 0, f.op2.ID)
+					}
+					l := f.link(t, maker, acting, f.alice.ID, schema.SignInLinkPurposeSignIn)
+					var r RedeemedSignInLink
+					var redeemErr, endErr error
+					redeem := func() { r, redeemErr = f.s.RedeemSignInLink(ctx, l.hash, f.now) }
+					switch order {
+					case "redeemed first":
+						redeem()
+						endErr = end.do(f)
+						mustDo(t, redeemErr)
+					case "ended first":
+						endErr = end.do(f)
+						redeem()
+						if redeemErr == nil {
+							t.Error("the link still worked")
+						}
+					default:
+						var wg sync.WaitGroup
+						wg.Add(2)
+						go func() { defer wg.Done(); redeem() }()
+						go func() { defer wg.Done(); endErr = end.do(f) }()
+						wg.Wait()
+					}
+					mustDo(t, endErr)
+					if redeemErr != nil && !errors.Is(redeemErr, ErrSignInLinkInvalid) {
+						t.Fatal(redeemErr)
+					}
+					live := f.liveCredentials(t)
+					if !slices.Contains(live, yuris) {
+						t.Error("the sign-in yuri's link gave alice is gone")
+					}
+					list, err := f.s.IssuedToOthersBy(ctx, f.op.ID, time.Now())
+					mustDo(t, err)
+					listed := slices.ContainsFunc(list, func(it schema.IssuedByOperatorV1) bool { return it.ID == r.Credential.ID })
+					if want := redeemErr == nil && !end.swept; slices.Contains(live, r.Credential.ID) != want || listed != want {
+						t.Errorf("redeemed = %v: live %v and listed %v, want %v", redeemErr, slices.Contains(live, r.Credential.ID), listed, want)
+					}
+					if len(f.openLinks(t)) != 0 {
+						t.Error("the link is still open")
+					}
+				})
+			}
+		}
+	}
+}
+
+// planReader notes the plan of each query read through it.
+type planReader struct {
+	execer
+	plan []string
+}
+
+func (p *planReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	rows, err := p.execer.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		p.plan = append(p.plan, detail)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return p.execer.QueryContext(ctx, query, args...)
+}
+
+// The list and the sweep find the used links by credential, not person by
+// person: one member's many sign-ins from links would otherwise cost their
+// square, with the write lock held.
+func TestIssuedRowsFindLinksByCredential(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	mustDo(t, s.withImmediateTx(ctx, func(tx execer) error {
+		p := &planReader{execer: tx}
+		_, err := issuedRowsTx(ctx, p, 0, sql.NullInt64{})
+		if !slices.ContainsFunc(p.plan, func(d string) bool {
+			return strings.HasPrefix(d, "SEARCH l ") && strings.Contains(d, "(credential_id=?")
+		}) {
+			t.Errorf("the plan does not search the links by credential:\n%s", strings.Join(p.plan, "\n"))
+		}
+		return err
+	}))
 }

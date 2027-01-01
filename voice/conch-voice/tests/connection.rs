@@ -135,8 +135,11 @@ async fn a_session_naming_the_callers_own_identity_as_the_companion_joins_nothin
     let conchd = Stub::start().await;
     conchd.companion_identity(Some(support::stub::OWN_IDENTITY));
     let rig = Rig::start_with(conchd, Setup::default(), |_| {}).await;
-    support::several_frames().await;
-    assert!(rig.conchd.session_requests() >= 1);
+    // Asked again: the first answer was read and refused.
+    rig.until("the session to be asked for again", |rig| {
+        rig.conchd.session_requests() >= 2
+    })
+    .await;
     assert!(rig.sdk.subscriptions().is_empty());
     assert!(rig.sdk.tokens().is_empty());
 }
@@ -715,9 +718,10 @@ async fn a_join_that_never_answers_is_given_up_on_and_tried_again() {
 /// left, as for a publish that failed, and the attempt is made again.
 #[tokio::test]
 async fn a_publish_that_never_answers_leaves_the_room_and_is_tried_again() {
+    let publish_limit = Duration::from_secs(30);
     let setup = Setup {
         timings: conch_voice::session::Timings {
-            publish_limit: Duration::from_millis(80),
+            publish_limit,
             ..quick()
         },
         ..Setup::default()
@@ -731,6 +735,17 @@ async fn a_publish_that_never_answers_leaves_the_room_and_is_tried_again() {
     rig.until("the first publish", |rig| rig.sdk.count(Call::Publish) == 1)
         .await;
     rig.line(Down);
+    rig.until("the press to be refused", |rig| {
+        !rig.events_named("press_ignored").is_empty()
+    })
+    .await;
+
+    // Advance the clock only while the first publish is held. The retry gets
+    // the full publish limit, which is longer than the test waits for it.
+    tokio::time::pause();
+    tokio::time::advance(publish_limit).await;
+    tokio::time::resume();
+
     rig.connected(1).await;
 
     assert_eq!(
@@ -754,7 +769,7 @@ async fn a_publish_that_never_answers_leaves_the_room_and_is_tried_again() {
     assert_eq!(waiting["reason"], "connect_failed");
     assert_eq!(
         waiting["detail"],
-        "publishing the microphone took longer than 0.08 s"
+        "publishing the microphone took longer than 30 s"
     );
     // The press during the publish that hung was refused, and opened nothing.
     assert_eq!(

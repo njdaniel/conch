@@ -1,18 +1,22 @@
 // Personal blocks (issue #1832, docs/design/blocks.md). The signed-in person's
 // block list, read from the server (GET /v1/blocks) and read again when the
-// events socket says it changed (conch.blocks_changed.v1) or reconnects, so a
-// block made on one device reaches the others without a reload.
+// server says it changed (conch.blocks_changed.v1, on the events socket of the
+// open channel and, since #3710, on the person stream) or a socket reconnects,
+// so a block made on one device reaches the others without a reload. The signal
+// says no more than that: who is blocked comes only from this list.
 //
 // A block is a preference, not a security boundary. It collapses the blocked
 // person's messages in this person's log, search and threads, keeps them out
-// of this person's alerts, and mutes them locally in voice. It hides nothing
-// from anyone else and is never shown to the person blocked. Approval and
-// admin-action cards are decisions and are never collapsed or silenced
-// (isBlockExempt); moderation notices and tombstones never come from the
-// author and are never collapsed either.
+// of this person's alerts, and mutes them locally in voice
+// (voice/volumes.ts). It hides nothing from anyone else and is never shown to
+// the person blocked. Approval and admin-action cards are decisions and are
+// never collapsed or silenced (isBlockExempt); moderation notices and
+// tombstones never come from the author and are never collapsed either.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { blockPrincipal, listBlocks, unblockPrincipal } from './api';
+import { personHub, type PersonHub } from './state/personHub';
 import { adminActionV1PayloadSchema, approvalV1PayloadSchema, type BlockV1, type MessageV2 } from './schema/generated';
+import { busyButton } from './busyButton';
 
 // How long after the first of a burst of signals the list is read.
 export const blocksCoalesce = 250;
@@ -42,7 +46,7 @@ export interface Blocks {
   readonly loaded: boolean;
   readonly block: (id: number) => Promise<boolean>;
   readonly unblock: (id: number) => Promise<boolean>;
-  // signal is the events socket's word that the list may have changed.
+  // signal is a socket's word that the list may have changed.
   readonly signal: () => void;
 }
 
@@ -67,7 +71,7 @@ export function BlocksProvider({ value, children }: { readonly value: Blocks; re
 
 // useBlocks holds the list for a signed-in person. A guest or a page that is
 // not signed in holds none: a guest keeps no list (the server refuses it).
-export function useBlocks(enabled: boolean): Blocks {
+export function useBlocks(enabled: boolean, hub: PersonHub = personHub): Blocks {
   const [list, setList] = useState<readonly BlockV1[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [tick, setTick] = useState(0);
@@ -102,6 +106,19 @@ export function useBlocks(enabled: boolean): Blocks {
     },
     [],
   );
+
+  // The person stream says it too, whether or not a channel is open. A change
+  // made while the stream was not open is not sent again, so the list is read
+  // each time it opens. Both sockets saying it at once is one read (signal).
+  useEffect(() => {
+    if (!enabled) return;
+    return hub.subscribe({
+      passive: true,
+      receive: (event) => {
+        if ('open' in event || ('frame' in event && event.frame.kind === 'blocks_changed')) signal();
+      },
+    });
+  }, [enabled, hub, signal]);
 
   const block = useCallback(async (id: number) => {
     const result = await blockPrincipal(id);
@@ -163,8 +180,9 @@ export function BlockConfirm({ id, name, onClose }: { readonly id: number; reado
       <div className="actions">
         <button
           type="button"
-          disabled={busy}
+          {...busyButton(busy)}
           onClick={() => {
+            if (busy) return;
             setBusy(true);
             setFailed(false);
             void block(id).then((ok) => {
@@ -242,31 +260,4 @@ export function BlockedPeople() {
       {failed === null ? null : <p role="alert">{failed}</p>}
     </div>
   );
-}
-
-// useBlockedVoiceMute turns each blocked person in the room to volume 0 on
-// this page, once per person per page: the default, not a lock. Moving their
-// slider (or Unmute) is the person's own choice and is kept, and nothing is
-// sent anywhere: it changes how loud this page plays them, for no one else.
-// Unblocking someone this muted, while they are still at 0, plays them again.
-export function useBlockedVoiceMute(
-  blocked: ReadonlySet<number>,
-  others: readonly { readonly principal: number }[],
-  volumes: ReadonlyMap<number, number>,
-  setVolume: (principal: number, volume: number) => void,
-): void {
-  const muted = useRef(new Set<number>());
-  useEffect(() => {
-    for (const o of others) {
-      if (blocked.has(o.principal) && !muted.current.has(o.principal)) {
-        muted.current.add(o.principal);
-        setVolume(o.principal, 0);
-      }
-    }
-    for (const id of [...muted.current]) {
-      if (blocked.has(id)) continue;
-      muted.current.delete(id);
-      if ((volumes.get(id) ?? 1) === 0) setVolume(id, 1);
-    }
-  }, [blocked, others, volumes, setVolume]);
 }

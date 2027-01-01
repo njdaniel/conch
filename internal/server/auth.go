@@ -113,6 +113,10 @@ type route struct {
 	// route that leaves either unset.
 	agent      agentPolicy
 	breakGlass breakGlassPolicy
+	// roomPolicy is the route's decision for a temporary room
+	// (route_room_policy.go, issue #3232), set by room on every route that
+	// takes a channel.
+	roomPolicy roomPolicy
 }
 
 // asPreviewable marks rt as one of the reads an administrator may make as a
@@ -417,16 +421,17 @@ var wakeReadRoutes = map[string]bool{
 func isSocketRoute(pattern string) bool { return strings.HasSuffix(pattern, "/ws") }
 
 // guard returns the handler to register for rt. Under AuthOff it is the bare
-// handler, so behaviour is unchanged. Under AuthRequired operator, owner and
+// handler with the route's temporary-room decision (applyRoomPolicy), which
+// is innermost in every mode. Under AuthRequired operator, owner and
 // channel-manager routes are wrapped with their class check, and the routes of
 // the re-authentication class (recentAuthRoutes) with the recent-auth gate
 // inside it, so a caller without the role, mark or grant is told so before
 // anything about a proof (issue #790, ADR-010 §5.2, §5.3).
 func (s *Server) guard(rt route) http.Handler {
+	handler := s.applyRoomPolicy(rt)
 	if !s.cfg.authRequired() {
-		return rt.handler
+		return handler
 	}
-	handler := rt.handler
 	if rule := recentAuthRoutes[rt.pattern]; rule != reauthNone {
 		handler = s.recentAuthGate(rule, handler)
 	}
@@ -587,6 +592,20 @@ func (s *Server) guard(rt route) http.Handler {
 					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 					return
 				}
+				// A manager of the lobby a temporary room was made from is
+				// let through on the routes whose room policy says so
+				// (03-design.md §6.7), in the room or not; the store decides
+				// it again.
+				if rt.roomPolicy.lobbyManagers {
+					lobby, ok := s.managesRoomLobby(w, r, channel, caller)
+					if !ok {
+						return
+					}
+					if lobby {
+						handler.ServeHTTP(w, r)
+						return
+					}
+				}
 				if !member {
 					writeChannelNotFound(w)
 					return
@@ -617,13 +636,16 @@ func (s *Server) guard(rt route) http.Handler {
 // (issue #3145). Under AuthOff the header is refused and there is no caller
 // to decide on.
 func (s *Server) guarded(rt route) http.Handler {
-	inner := s.guard(rt)
-	// A route that changes an input of the bot frame gate runs inside the
-	// bot gate generation, around everything it decides and writes
-	// (botGateInputRoutes, issue #2926), in every auth mode.
+	// The handler of a route that changes an input of the bot frame gate runs
+	// inside the bot gate generation, around everything it commits
+	// (botGateInputRoutes, issue #2926), in every auth mode. The class check
+	// and the other steps of guard write no such input and come first, so a
+	// request they refuse holds no bot up and its body is not read (issue
+	// #3691).
 	if in, ok := botGateInputRoutes[rt.pattern]; ok {
-		inner = s.botGateInputStep(in, inner)
+		rt.handler = s.botGateInputStep(in, rt)
 	}
+	inner := s.guard(rt)
 	if !s.cfg.authRequired() {
 		return s.previewNeedsAuth(inner)
 	}
@@ -754,7 +776,12 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
-	voice := voiceAllowed(caller) && slices.Contains(perms, schema.PermUseVoice)
+	voice, err := s.whoamiVoice(r.Context(), caller, perms)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "whoami: read an agent's voice failed", "principal", caller.ID, "error", err)
+		writeInternalError(w)
+		return
+	}
 	invites := slices.Contains(perms, schema.PermMakeMemberLinks)
 	resp := schema.WhoAmIResponseV1{
 		ID:            caller.ID,
@@ -839,8 +866,8 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 }
 
 // voiceAllowed is the brake half of what whoami says about voice (issue
-// #468): what the person's access grants, and false for an agent, which
-// every voice route refuses whatever its grant says (voicePresenceChannel).
+// #468): what the person's access grants, and false for an agent, whose
+// answer is whoamiVoice's.
 // whoami ANDs it with use_voice (design §8.3); may_invite is
 // make_member_links, read from the same effective list.
 func voiceAllowed(p store.Principal) bool {

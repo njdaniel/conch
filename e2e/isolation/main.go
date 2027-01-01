@@ -78,6 +78,12 @@
 //     revocations are; and a member's reset, a device link and the
 //     operator's sign-in, recent-auth proof and offline recovery hold
 //     against the races that matter.
+//   - Temporary rooms (issues #3234 and #3236, temporaryrooms.go): a room's
+//     owner tries a manager's acts on their lobby, another lobby, a permanent
+//     channel and another room, and on the people above them in their own; and
+//     a closed room is gone for the one who owned it. An agent with the
+//     lobby's voice grants (issue #3249) is told the same of a room as of
+//     none, and is put in one by a holder of manage_channels only.
 //
 // The run says first which commit and conchd it tested.
 //
@@ -218,6 +224,10 @@ func run(h *harness) (summary, error) {
 			return sum, err
 		}
 		lk = &liveKit{srv: srv, adm: srv.Admin(), lkBin: lkBin}
+		if err := lk.checkMissingRoom(); err != nil {
+			return sum, err
+		}
+		h.say("ok   LiveKit %s: asked who is in a room it does not have, it answers nobody, and deleting that room is no error to conchd's client", lkit.ImageVersion())
 		dir, err := h.mkdir("ogg-")
 		if err != nil {
 			return sum, err
@@ -417,6 +427,14 @@ func run(h *harness) (summary, error) {
 	}
 	h.say("ok   preview as member: %d requests; with Conch-Preview-As an operator's five reads were alice's and bob's own bytes under group and personal (hiding off: the directory lists everyone and never the other's room, whose members are the ghost's 404; hiding on: the owner and herself), the other's id and name and room in none of them and nothing beyond what the operator can read; every other route of the table (sockets, ws-ticket, hook and the exempt routes) answered the same 403 preview_read_only with nothing written; owner protection, agents, guests and the restricted operator held; the audit names the administrator and never the target", vn)
 
+	// Temporary rooms (issue #3234, design 03 §6.5): what a room's owner is
+	// refused everywhere but in their room.
+	tn, err := w.temporaryRoomPhase()
+	if err != nil {
+		return sum, fmt.Errorf("temporary rooms: %w", err)
+	}
+	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; a room its owner ended and one the switch closed were gone for their owners; an invite-only room, made so or switched to it, answered the lobby's manager and a stranger as one that never existed, joining and adding included; a ban on the lobby reached its rooms; an agent with the lobby's voice grants was told the same of a room and of none and was listed only the room it was in, no manifest named a room, no room's owner added it, and one the server's owner put in an invite-only room had no voice, no run and no chat there, as every agent until voice is opened to them", tn)
+
 	// B's sockets have been open through all of it: a second control, and
 	// every frame since they opened is scanned again.
 	if c, err = w.controlB(2); err != nil {
@@ -437,6 +455,9 @@ func run(h *harness) (summary, error) {
 	}
 	if err := w.memberGrantPhase(); err != nil {
 		return sum, fmt.Errorf("the member-like agent grants: %w", err)
+	}
+	if err := w.agentVoicePhase(); err != nil {
+		return sum, fmt.Errorf("an agent's voice grants: %w", err)
 	}
 	for _, setting := range []string{"on", "off"} {
 		if err := h.keepSignInRows(setting); err != nil {

@@ -34,6 +34,7 @@ import type {
   ShareSoundView,
   VoiceCommandResult,
   VoiceDeviceKey,
+  VoiceKeyAction,
   VoiceKeyDevicesResult,
   VoiceSaveResult,
   VoiceTalkModeResult,
@@ -43,8 +44,9 @@ import type {
 import { windowsKey } from '../../../web/src/platform/desktop/windows-keys.ts';
 import { devicePath, KEY_DEVICE_DISCLOSURE, listKeyDevices, type KeyDeviceDeps } from './keydevices.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits, type OneShot } from './oneshot.ts';
-import type { CommandResult, HelperView, StartRequest, VoiceState } from './supervisor.ts';
+import type { CallQualityResult, CommandResult, HelperView, StartRequest, VoiceState } from './supervisor.ts';
 import type { ShareTarget } from './protocol.ts';
+import { fingerprint, type SavedTalkKey, type TalkKeyName } from './talk-key-name.ts';
 
 // The longest a push-to-talk transmission may last without a release
 // (decision D-3: not each open-mic opening). Nick set 30 s on 2026-10-28.
@@ -97,6 +99,11 @@ export interface VoiceSupervisor {
   // them (a test's) has no share-sound route: every call is unsupported.
   setShareAudio?(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult>;
   setShareAudioMute?(muted: boolean): Promise<CommandResult>;
+  // How loud each person is played, in percent, for this helper and every
+  // later one (issue #3576).
+  setVolumes?(volumes: ReadonlyMap<number, number>): void;
+  // Each other person's call quality, asked once (issue #2826).
+  callQuality?(): Promise<CallQualityResult>;
 }
 
 // What the voice view takes from main's share sound (issue #1854;
@@ -138,6 +145,9 @@ export interface VoiceServiceDeps {
   // directory).
   readonly identity: (current: () => boolean) => Promise<VoiceIdentity | null>;
   readonly log: MainLog;
+  // The talk key's name, one for the computer (issue #2767). Absent means the
+  // view never names it.
+  readonly talkKey?: Pick<TalkKeyName, 'of' | 'saved' | 'refresh' | 'onAnswer'>;
   // Test seams for the key-device listing (issue #1381).
   readonly keyDevices?: KeyDeviceDeps;
   readonly platform?: NodeJS.Platform;
@@ -266,6 +276,8 @@ export class VoiceService {
   private inflight: Promise<NativeVoiceView> | null = null;
   // Counts leaves and teardowns: a join begun before one is overtaken by it.
   private epoch = 0;
+  // Whether the supervisor holds volumes of the person's (issue #3576).
+  private volumesSet = false;
   // Counts teardowns alone: a one-shot begun before one is overtaken by it
   // (a leave of the channel does not touch the person's device list).
   private teardowns = 0;
@@ -289,6 +301,13 @@ export class VoiceService {
   private pendingMute: { readonly muted: boolean } | undefined;
   private pendingDeafen: { readonly deafened: boolean } | undefined;
   private stopMuteKey: (() => void) | undefined;
+  // Successful app saves since the Linux channel session took its snapshot.
+  private savedSessionBindings: Set<VoiceKeyAction> | undefined;
+  // The running session's keys, as its snapshot pinned them, and their talk
+  // key's name once known: a later save names the next session's key only.
+  private sessionKeys: { readonly print: string; label: string | undefined } | undefined;
+  // What the last view sent said of the saved talk key.
+  private toldTalkKey: SavedTalkKey = {};
   // Set when main muted the person at a screen lock (issue #1588): the view
   // says so until they unmute or leave.
   private lockMuted = false;
@@ -301,11 +320,15 @@ export class VoiceService {
     this.unsubscribe = deps.supervisor.subscribe((s) => {
       this.onSupervisor(s);
     });
+    deps.talkKey?.onAnswer(() => {
+      if (this.active === null || this.active.current()) this.emit(this.state());
+    });
   }
 
   // close detaches from the supervisor; the service reports nothing after.
   close(): void {
     this.endMuteKeyWatch();
+    this.savedSessionBindings = undefined;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.listeners.clear();
@@ -323,7 +346,7 @@ export class VoiceService {
     // A join that sign-out, a switch or a 401 has overtaken shows nothing:
     // not its channel, not its helper.
     if (this.active !== null && !this.active.current()) return { status: 'idle', generation: this.lastGeneration, channel: null, retryable: false };
-    return this.withLockNote(this.override ?? this.view(this.deps.supervisor.state));
+    return this.withLockNote(this.override === null ? this.view(this.deps.supervisor.state) : this.withTalkKey(this.override));
   }
 
   // attachShareSound makes main's share sound part of the view (issue #1854).
@@ -413,6 +436,7 @@ export class VoiceService {
   private onSupervisor(s: VoiceState): void {
     if (s.status !== 'running') this.endMuteKeyWatch();
     if (s.status !== 'running' && s.status !== 'starting') {
+      this.savedSessionBindings = undefined;
       this.pendingMute = undefined;
       this.pendingDeafen = undefined;
     }
@@ -425,6 +449,7 @@ export class VoiceService {
   }
 
   private emit(view: NativeVoiceView): void {
+    this.toldTalkKey = view.talkKey ?? {};
     for (const l of [...this.listeners]) {
       try {
         l(view);
@@ -434,7 +459,23 @@ export class VoiceService {
     }
   }
 
+  // withTalkKey says what main knows of the computer's talk key.
+  private withTalkKey(view: NativeVoiceView): NativeVoiceView {
+    const names = this.deps.talkKey;
+    if (names === undefined) return view;
+    const saved = names.saved();
+    const keys = view.status === 'running' ? this.sessionKeys : undefined;
+    // Asked again until known: the helper may answer after the join.
+    if (keys !== undefined) keys.label ??= names.of(keys.print);
+    const talkKey = { ...saved, ...(keys?.label === undefined ? {} : { session: keys.label }) };
+    return Object.keys(talkKey).length === 0 ? view : { ...view, talkKey };
+  }
+
   private view(s: VoiceState): NativeVoiceView {
+    return this.withTalkKey(this.helperView(s));
+  }
+
+  private helperView(s: VoiceState): NativeVoiceView {
     if ('generation' in s) this.lastGeneration = s.generation;
     const status: NativeVoiceStatus = s.status;
     const destination = this.call === null ? { channel: this.channel } : { channel: null, call: this.call };
@@ -446,8 +487,14 @@ export class VoiceService {
       case 'starting':
       case 'stopping':
         return { status, generation: s.generation, ...destination, retryable: false };
-      case 'running':
-        return { status, generation: s.generation, ...destination, retryable: false, helper: helperOf(s.helper), ...(s.detail === undefined ? {} : { detail: s.detail }) };
+      case 'running': {
+        const keys = this.savedSessionBindings;
+        return {
+          status, generation: s.generation, ...destination, retryable: false, helper: helperOf(s.helper),
+          ...(s.detail === undefined ? {} : { detail: s.detail }),
+          ...(keys === undefined ? {} : { keyBindings: { pending: [...keys] } }),
+        };
+      }
       case 'ended': {
         const reason = s.helper.reason;
         const retryable = this.call === null && reason !== undefined && RETRYABLE_REASONS.has(reason);
@@ -517,6 +564,24 @@ export class VoiceService {
     return this.begin(this.last);
   }
 
+  // Rejoin the channel that requested the new keys. A newer session, a
+  // profile switch or a leave during the stop cancels the rejoin.
+  async rejoin(generation: number, current: () => boolean, endCompanion: () => Promise<unknown>): Promise<NativeVoiceView> {
+    const now = this.state();
+    if (!current() || this.joining || this.switchingCall !== null || now.status !== 'running' ||
+        now.generation !== generation || now.channel === null || !now.keyBindings?.pending.length) return now;
+    const request = {
+      channel: now.channel,
+      muted: callStartFlag(this.pendingMute?.muted, now.helper?.muted, this.last?.muted),
+      deafened: callStartFlag(this.pendingDeafen?.deafened, now.helper?.deafened, this.last?.deafened),
+    };
+    const epoch = this.epoch + 1;
+    const ending = endCompanion();
+    await Promise.all([this.leave(), ending]);
+    const allowed = () => epoch === this.epoch && current() && this.switchingCall === null;
+    return allowed() ? this.begin(request, allowed) : this.state();
+  }
+
   // replaced reads the stamp again and says whether the installed files were
   // replaced. A failed read changes nothing (the watcher logs it).
   private async replaced(): Promise<boolean> {
@@ -550,6 +615,8 @@ export class VoiceService {
 
   private async run(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     this.joining = true;
+    this.savedSessionBindings = undefined;
+    this.sessionKeys = undefined;
     const epoch = this.epoch;
     const current = () => epoch === this.epoch && allowed?.() !== false;
     let releaseSnapshot: (() => void) | undefined;
@@ -570,10 +637,16 @@ export class VoiceService {
       // screen locks starts muted; read now, after the awaits.
       const muted = req.muted || this.deps.locked();
       let keysDir = identity.keysDir;
+      // The join does not wait for the key's name.
+      void this.deps.talkKey?.refresh();
       try {
         const snapshot = this.deps.muteKey?.snapshot(keysDir);
         if (snapshot !== undefined) {
           keysDir = snapshot.dir;
+          if (this.deps.talkKey !== undefined) {
+            const print = fingerprint(keysDir);
+            this.sessionKeys = { print, label: this.deps.talkKey.of(print) };
+          }
           releaseSnapshot = () => {
             try {
               snapshot.release();
@@ -581,6 +654,9 @@ export class VoiceService {
               this.deps.log('voice: the session keys snapshot could not be removed', { ring: true });
             }
           };
+          if ((this.deps.platform ?? process.platform) === 'linux' && 'channel' in req) {
+            this.savedSessionBindings = new Set();
+          }
         }
       } catch {
         this.deps.log('voice: the session keys snapshot could not be created, using shared keys directly', { ring: true });
@@ -621,6 +697,7 @@ export class VoiceService {
       }
       return this.view(result);
     } finally {
+      if (releaseSnapshot !== undefined) this.savedSessionBindings = undefined;
       releaseSnapshot?.();
       this.joining = false;
     }
@@ -633,15 +710,17 @@ export class VoiceService {
     this.deps.log('voice: start refused: the installed files were replaced; restart to finish the update', { ring: true });
     const view: NativeVoiceView = { status: 'unavailable', generation: this.lastGeneration, channel: null, problem: UPDATE_PENDING, retryable: false };
     this.override = view;
-    this.emit(view);
-    return view;
+    const named = this.withTalkKey(view);
+    this.emit(named);
+    return named;
   }
 
   private noIdentity(): NativeVoiceView {
     const view: NativeVoiceView = { status: 'unavailable', generation: this.lastGeneration, channel: null, problem: NOT_SIGNED_IN, retryable: false };
     this.override = view;
-    this.emit(view);
-    return view;
+    const named = this.withTalkKey(view);
+    this.emit(named);
+    return named;
   }
 
   // leave ends voice: leave, close, reap. Safe with nothing running. #773's
@@ -649,6 +728,7 @@ export class VoiceService {
   async leave(): Promise<NativeVoiceView> {
     this.epoch++;
     this.endMuteKeyWatch();
+    this.savedSessionBindings = undefined;
     this.pendingMute = undefined;
     this.pendingDeafen = undefined;
     this.lockMuted = false;
@@ -668,6 +748,25 @@ export class VoiceService {
     return this.state();
   }
 
+  // setVolumes is how loud the person hears everyone, as their page has it
+  // (issue #3576): all of them at once, held for a retry and for the next
+  // join. The page sends it before it asks for a join, so a helper is never
+  // started without it. Nothing of it is logged.
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    this.volumesSet = volumes.size > 0;
+    this.deps.supervisor.setVolumes?.(volumes);
+  }
+
+  // callQuality is each other person's call quality now (issue #2826), for the
+  // open Voice diagnostics: the page asks every two seconds while they are
+  // open, and nothing here asks by itself. An answer that a leave, a switch or
+  // a new session overtook is nobody's.
+  async callQuality(): Promise<CallQualityResult> {
+    const epoch = this.epoch;
+    const answer = await (this.deps.supervisor.callQuality?.() ?? Promise.resolve({ ok: false as const, error: 'unsupported' as const }));
+    return epoch === this.epoch ? answer : { ok: false, error: 'not-running' };
+  }
+
   // teardown is the media hook of a switch, sign-out or quit: leave and
   // stop, resolving within the contract's kill bound.
   teardown(): Promise<void> {
@@ -676,7 +775,13 @@ export class VoiceService {
     // overtaken (issue #1378).
     this.teardowns++;
     this.listing = new Map();
-    return Promise.all([this.leave(), this.deps.oneShot.cancel()]).then(() => undefined);
+    const teardowns = this.teardowns;
+    return Promise.all([this.leave(), this.deps.oneShot.cancel()]).then(() => {
+      // The volumes are the person's who is leaving: dropped once nothing
+      // plays, so nobody muted is heard at the end. A page that came meanwhile
+      // sends its own.
+      if (this.volumesSet && teardowns === this.teardowns) this.setVolumes(new Map());
+    });
   }
 
   // devices lists the microphones and speakers (`conch-voice devices --json`),
@@ -688,6 +793,12 @@ export class VoiceService {
     if (await this.oneShotRefused()) return { ok: false, error: UPDATE_PENDING };
     const identity = await this.deps.identity(() => begun === this.teardowns);
     if (identity === null || begun !== this.teardowns) return { ok: false, error: NOT_SIGNED_IN };
+    // The page lists the devices as it opens Voice options, which show the
+    // name: a key changed outside the app meanwhile takes its name away, and
+    // the helper is asked for the new one.
+    const saved = this.deps.talkKey?.saved();
+    if (saved?.saved !== this.toldTalkKey.saved || saved?.state !== this.toldTalkKey.state) this.emit(this.state());
+    void this.deps.talkKey?.refresh();
     return this.deps.oneShot.devices(identity.configDir);
   }
 
@@ -767,12 +878,18 @@ export class VoiceService {
       if (this.deps.updated?.()) return { ok: false, error: UPDATE_PENDING };
       if (identity === null) return { ok: false, error: NOT_SIGNED_IN };
       if (!identity.current()) return { ok: false, error: 'cancelled' };
-      if (binding === 'mute') {
-        const saved = await this.deps.oneShot.saveMuteBinding(identity.keysDir, path, code);
-        return begun === this.teardowns && identity.current() ? saved : { ok: false, error: 'cancelled' };
-      }
-      const saved = await this.deps.oneShot.saveTalkBinding(identity.keysDir, path, code);
+      const saved = binding === 'mute'
+        ? await this.deps.oneShot.saveMuteBinding(identity.keysDir, path, code)
+        : await this.deps.oneShot.saveTalkBinding(identity.keysDir, path, code);
+      // Also after a save overtaken by a switch: the key is the computer's.
+      void this.deps.talkKey?.refresh();
       if (begun !== this.teardowns || !identity.current()) return { ok: false, error: 'cancelled' };
+      const keys = this.savedSessionBindings;
+      if (saved.ok && keys !== undefined && !keys.has(binding)) {
+        keys.add(binding);
+        if (this.deps.supervisor.state.status === 'running') this.emit(this.state());
+      }
+      if (binding === 'mute') return saved;
       return saved.ok ? { ok: true } : { ok: false, error: saved.error, failed: 'talk' };
     } finally {
       this.bindingSave = false;
@@ -795,6 +912,7 @@ export class VoiceService {
       if (this.deps.updated?.()) return { ok: false, error: UPDATE_PENDING };
       if (identity === null || !identity.current() || !current()) return { ok: false, error: 'cancelled' };
       const saved = await this.deps.oneShot.save(identity.keysDir, `keys.${action}`, binding.value);
+      void this.deps.talkKey?.refresh();
       if (!identity.current() || !current()) return { ok: false, error: 'cancelled' };
       return saved.ok ? { ok: true } : { ok: false, error: saved.error, failed: action };
     } finally {

@@ -2,11 +2,18 @@
 // the decision-card and tombstone exceptions, the frame, the alert rule and
 // the voice default. No network, no browser, no conchd.
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseEventFrame } from './agents/frames';
-import { BlockConfirm, BlocksProvider, BlockToggle, isBlockExempt, isCollapsedFor, useBlockedVoiceMute, type Blocks } from './blocks';
+import { listBlocks } from './api';
+import { blocksCoalesce, BlockConfirm, BlocksProvider, BlockToggle, isBlockExempt, isCollapsedFor, useBlocks, type Blocks } from './blocks';
 import { Message } from './Conversation';
+import type { BlockV1 } from './schema/generated';
 import type { MessageV2 } from './schema/message';
+import { parsePersonFrame } from './state/personStream';
+import type { PersonEvent, PersonHub, PersonSubscriber } from './state/personHub';
+import { held, pressTwice } from './pressTwice.testing';
+
+vi.mock('./api', async (original) => ({ ...(await original<typeof import('./api')>()), listBlocks: vi.fn() }));
 
 afterEach(cleanup);
 
@@ -126,23 +133,95 @@ describe('the blocks_changed frame', () => {
   });
 });
 
-describe('voice', () => {
-  it('a blocked person in the room is muted on this page by default, once, and unblocking plays them again', () => {
-    const setVolume = vi.fn();
-    const room = [{ principal: blockedId }, { principal: 4 }];
-    const { rerender } = renderHook(({ blocked, volumes }) => { useBlockedVoiceMute(blocked, room, volumes, setVolume); }, {
-      initialProps: { blocked: new Set([blockedId]), volumes: new Map<number, number>() },
-    });
-    expect(setVolume).toHaveBeenCalledTimes(1);
-    expect(setVolume).toHaveBeenCalledWith(blockedId, 0);
-    // The person unmutes them: the choice is kept.
-    rerender({ blocked: new Set([blockedId]), volumes: new Map([[blockedId, 0.5]]) });
-    expect(setVolume).toHaveBeenCalledTimes(1);
-    // Unblocked while at 0: played again.
-    rerender({ blocked: new Set([blockedId]), volumes: new Map([[blockedId, 0]]) });
-    rerender({ blocked: new Set(), volumes: new Map([[blockedId, 0]]) });
-    expect(setVolume).toHaveBeenLastCalledWith(blockedId, 1);
-    // Nobody else's volume was touched.
-    expect(setVolume.mock.calls.every(([id]) => id === blockedId)).toBe(true);
+describe('when the list is read', () => {
+  const entry: BlockV1 = { principal_id: blockedId, name: 'marlow', kind: 'human', created_at: at };
+  let server: BlockV1[] = [];
+  const reads = vi.mocked(listBlocks);
+  const said = parsePersonFrame('{"schema":"conch.blocks_changed.v1"}');
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    server = [];
+    reads.mockReset();
+    reads.mockImplementation(() => Promise.resolve({ ok: true, value: { blocks: server, limit: 1000 } }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // signedIn is useBlocks after its first read, with a person stream the test
+  // speaks for. The events socket's word is signal, as App.tsx passes it.
+  async function signedIn(enabled = true) {
+    const subscribers = new Set<PersonSubscriber>();
+    const hub: PersonHub = {
+      subscribe: (subscriber) => {
+        subscribers.add(subscriber);
+        return () => { subscribers.delete(subscriber); };
+      },
+    };
+    const hook = renderHook((props: { enabled: boolean }) => useBlocks(props.enabled, hub), { initialProps: { enabled } });
+    const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    await wait(0);
+    const stream = (event: { open: true } | { frame: NonNullable<ReturnType<typeof parsePersonFrame>> }) => {
+      const told: PersonEvent = { connection: 1, ...event };
+      act(() => { for (const s of subscribers) s.receive(told); });
+    };
+    return { hook, subscribers, stream, wait };
+  }
+
+  it.each([
+    ['the person stream', ['stream']],
+    ['the events socket, all an older server has', ['events']],
+    ['both sockets', ['events', 'stream']],
+    ['both sockets, the other way round', ['stream', 'events']],
+    ['a burst on both', ['stream', 'events', 'stream', 'events']],
+  ])('a change told by %s is one read', async (_name, tellers) => {
+    const { hook, stream, wait } = await signedIn();
+    expect(reads).toHaveBeenCalledTimes(1);
+    server = [entry];
+    for (const teller of tellers) {
+      if (teller === 'events') act(() => { hook.result.current.signal(); });
+      else if (said !== null) stream({ frame: said });
+      await wait(20);
+    }
+    // In small steps: in one, React would draw two reads as one.
+    for (let ms = 0; ms < 2 * blocksCoalesce; ms += 10) await wait(10);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect([...hook.result.current.blocked]).toEqual([blockedId]);
+  });
+
+  it('each time the person stream opens, since a change while it was not is not sent again', async () => {
+    const { hook, stream, wait } = await signedIn();
+    server = [entry];
+    stream({ open: true });
+    await wait(blocksCoalesce);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect([...hook.result.current.blocked]).toEqual([blockedId]);
+  });
+
+  it('other frames read nothing', async () => {
+    const { stream, wait } = await signedIn();
+    stream({ frame: { kind: 'dm_changed', changed: { schema: 'conch.dm_changed.v1', kind: 'read', conversation_id: 1 } } });
+    await wait(10 * blocksCoalesce);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('it listens only to a connection others hold, and only while signed in', async () => {
+    const { hook, subscribers } = await signedIn();
+    expect([...subscribers].map((s) => s.passive)).toEqual([true]);
+    hook.rerender({ enabled: false });
+    expect(subscribers.size).toBe(0);
+    const guest = await signedIn(false);
+    expect(guest.subscribers.size).toBe(0);
+  });
+});
+
+describe('while the block is sent (#3777)', () => {
+  it('keeps Yes, block focusable and sends one request for two presses', () => {
+    const blocks = blocksOf([], { block: vi.fn(() => held<boolean>()) });
+    render(<BlocksProvider value={blocks}><BlockToggle id={blockedId} name="marlow" viewer={blocker} /></BlocksProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Block…' }));
+    pressTwice(screen.getByRole('button', { name: 'Yes, block' }));
+    expect(blocks.block).toHaveBeenCalledTimes(1);
   });
 });

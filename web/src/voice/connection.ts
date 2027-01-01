@@ -58,10 +58,12 @@
 // system default, and the page says so; one the SDK moved away from, its
 // output gone, is the output it moved to.
 //
-// Each other person has a volume on this page alone (issue #661), held here
-// until the page is reloaded and never stored: handed to every new room
-// before it connects, so that it holds through a reconnect, a renewed room,
-// and a Leave and a Join. Nobody else hears a difference.
+// Each other person has a volume of their own here (issue #661), a mute being
+// 0. What it is, and that it is saved, is volumes.ts's (issue #3575); this
+// client is told the volumes, and hands them to every new room before it
+// connects, so that they hold through a reconnect, a renewed room, and a Leave
+// and a Join. A join waits for the saved ones first (volumesReady). Nobody
+// else hears a difference.
 //
 // And the camera (ADR-015): the person's own (camera.ts), the camera chosen,
 // kept by id and by name and re-matched by name only to exactly one camera
@@ -78,10 +80,13 @@
 // new act, and any end (its own, main's, a lost connection, a renewed room)
 // stops it and the share with it, in words.
 import type { CameraClaimResult, ShareClaimResult, TransmitAnswer, VoiceSessionResult, VoiceViewerResult } from '../api';
+import { CallLine } from '../calls/line';
 import type { CompanionEndReason, CompanionGrantError, CompanionGrantResult, CompanionPageEnd, CompanionShareUnavailable } from '../platform/desktop/bridge';
 import { voicePresenceV3Schema, type VoicePresence, type VoiceTransmitState } from '../schema/voice';
 import type { Clock } from '../state/feed';
+import { OnlineTries, type whenOnline } from '../state/online';
 import { CameraClient, cameraOff, cameraOn, findCamera, type Camera, type CameraLoss, type CameraProfile, type CameraRoom, type CameraState } from './camera';
+import { deviceReason, errorName, findDevice, goneErrors, outputMoved, outputRefused, type Microphone, type Output } from './devices';
 import { afterDisconnect, afterRefusal, afterViewerRefusal, cameraAfter, retryDelay, type DisconnectCause, type Next } from './disconnect';
 import { clampTail, defaultTail, TransmitGate, type GateMode, type GateOptions } from './gate';
 import type { DiagnosticsSource } from './stats';
@@ -91,37 +96,11 @@ import { ReportQueue, type ReportEvent } from './reports';
 import { autoFrameRate, companionShareQuality, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
 import { record } from '../diagnostics';
 
+export { outputMoved, outputRefused, type Microphone, type Output } from './devices';
+
 // The names a browser gives the failures of a microphone it was asked for
 // (DOMException names). Any other error of a connection is not a device's.
 const deviceErrors: ReadonlySet<string> = new Set(['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError', 'SecurityError', 'AbortError']);
-
-// deviceReason says what a device error means for the person, by its name
-// alone, or null for an error that is worth trying again (an AbortError, or
-// one that is not a device's). Retrying a microphone the browser refused, or
-// one that is not there, cannot succeed until the person does something, so
-// those stop instead (issue #586). The words name no device, room or token.
-function deviceReason(name: unknown, watchOnly = false): string | null {
-  // Someone already watching only is not told to watch only.
-  const or = watchOnly ? '.' : ', or use Watch only.';
-  switch (name) {
-    case 'NotAllowedError':
-    case 'SecurityError':
-      return `Your browser blocked the microphone. Allow it for this site in the address bar, then join again${or}`;
-    case 'NotFoundError':
-    case 'OverconstrainedError':
-      return `No microphone was found. Connect one and join again${or}`;
-    case 'NotReadableError':
-      return `The microphone is in use by another program, or could not be opened. Close it and join again${or}`;
-    default:
-      return null;
-  }
-}
-
-// errorName is the name of a thrown error. A DOMException is not an Error
-// everywhere, so its name is read as a property.
-function errorName(err: unknown): unknown {
-  return typeof err === 'object' && err !== null && 'name' in err ? err.name : undefined;
-}
 
 // What a join says when the microphone chosen is not there (issue #658). The
 // choice is let go, so joining again uses the system default.
@@ -130,35 +109,6 @@ export const chosenGone = 'The microphone you chose is not connected. Connect it
 // What a join says when the device its connection was capturing is gone but
 // a newer choice was made meanwhile: the choice is kept (issue #677).
 export const earlierGone = 'The microphone this connection was using is not connected. Your newer choice is kept; join again to use it.';
-
-// The names of a capture that failed because the device asked for is not there.
-const goneErrors: ReadonlySet<string> = new Set(['NotFoundError', 'OverconstrainedError']);
-
-// A microphone the browser lists, or the one chosen: its device id and its
-// name.
-export interface Microphone {
-  readonly id: string;
-  readonly label: string;
-}
-
-// An output the browser lists, or the one chosen (issue #660): its device id
-// and its name.
-export type Output = Microphone;
-
-// outputName names an output: null is the system default.
-function outputName(output: Output | null): string {
-  return output === null ? 'System default' : output.label;
-}
-
-// What the page says when the browser refuses an output, or no longer lists
-// it; and when the output in use went and the SDK moved sound to another.
-export function outputRefused(choice: Output | null, inUse: Output | null): string {
-  return `Could not play sound on ${outputName(choice)}; it stays on ${outputName(inUse)}.`;
-}
-
-export function outputMoved(now: Output | null): string {
-  return `Your speakers were disconnected; sound now plays on ${outputName(now)}.`;
-}
 
 // What a capture says of the browser's voice processing (issue #659): each
 // filter on, off, or null where the browser does not say.
@@ -216,6 +166,11 @@ export interface RoomEvents {
   // The microphone was lost: its capture ended, or the device chosen is no
   // longer listed. The room has stopped the capture.
   readonly onMicrophoneLost: () => void;
+  // LiveKit changed whether this connection may publish the microphone
+  // (issue #3565); never told of a change to anything else. On false the room
+  // has let go of the capture, and nothing is captured or published until
+  // publishMicrophone is asked for again, which it may be on true.
+  readonly onMicrophonePermission: (allowed: boolean) => void;
   // Whether the level meter (the tap on the microphone) works. Without it
   // the open microphone cannot hear speech, so its gate stays shut.
   // When it does not, name is the browser's error name, if it gave one.
@@ -265,6 +220,13 @@ export interface Room extends ShareRoom, CameraRoom {
   // When LiveKit says this connection joined, in whole seconds since the
   // epoch, as it gives the local participant; undefined until it is joined.
   joinedAt?: () => number | undefined;
+  // The same join in milliseconds, exactly as presence gives it (joined_at);
+  // undefined until it is joined, or from a LiveKit too old to say it.
+  joinedAtMs?: () => number | undefined;
+  // The browser's own word on the way to LiveKit: down after about 5 s without
+  // an answer, long before the SDK says that it reconnects; null where the
+  // browser does not say, or nothing is sent or received. Absent: never said.
+  path?: () => 'up' | 'down' | null;
   // Whether another connection with that LiveKit identity is in the room.
   hasRemoteParticipant?: (identity: string) => boolean;
   // The dock reads these track-scoped sources only while diagnostics is open.
@@ -372,19 +334,25 @@ export interface Room extends ShareRoom, CameraRoom {
 }
 
 // Departure is the connection this page last left voice from, by Leave voice
-// (issue #2681): the channel's id and that connection's joined_at exactly as
-// presence showed it while this page was in voice. Presence lists the leaver
-// until the poller's next pass; the page drops exactly that listing, and
-// nothing else. There is one only when this page was the person's only
-// connection that presence could show (no other p<id> or p<id>.view in the
-// room), so the listing it drops is never another device's.
-export interface Departure {
+// (issue #2681): the channel's id, that connection's joined_at, and when it
+// left (Date.now). Presence lists the leaver until the poller's next pass; the
+// page drops that listing. There is one only when this page was the person's
+// only connection that presence could show (no other p<id> or p<id>.view in
+// the room), so every connection of theirs up to joinedAt has ended, and a
+// listing from then or before is never another device's (issue #2762).
+export interface Departure extends Listing {
+  readonly leftAt: number;
+}
+
+// A connection as presence lists it: the channel's id and its joined_at.
+interface Listing {
   readonly channel: number;
   readonly joinedAt: string;
 }
 
 // joinedIn says whether a joined_at from presence falls in the given whole
-// second since the epoch, which is all LiveKit gives the browser's SDK.
+// second since the epoch, all that is known of a connection to a LiveKit that
+// does not say its join in milliseconds.
 function joinedIn(joinedAt: string, second: number): boolean {
   const at = Date.parse(joinedAt);
   return !Number.isNaN(at) && Math.floor(at / 1000) === second;
@@ -394,6 +362,11 @@ export type Phase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unav
 
 export interface VoiceState {
   readonly phase: Phase;
+  // The connection joined is known to be interrupted (issue #3825): the browser
+  // gets no answer from LiveKit, or the SDK has been reconnecting for some
+  // seconds (calls/line.ts). It is for the page's words alone: the gate and the
+  // tracks do not go by it, and sound may still get through.
+  readonly lineDown: boolean;
   readonly channel: string | null;
   readonly participantSid: string | undefined;
   // Why the client stopped, or what is wrong while it retries.
@@ -405,6 +378,8 @@ export interface VoiceState {
   // lasts until the person mutes or unmutes; the page says why meanwhile.
   readonly mutedOnHide: boolean;
   readonly deafened: boolean;
+  // This connection may not publish the microphone: as its session said, or
+  // since LiveKit took the permission away during the call (issue #3565).
   readonly listenOnly: boolean;
   // Joined to watch: connected without the microphone, until asked for it.
   readonly watchOnly: boolean;
@@ -526,6 +501,8 @@ export interface CompanionEnv {
 export interface VoiceEnv {
   readonly clock: Clock;
   readonly random: () => number;
+  // Listens for the browser coming back online; replaceable in tests.
+  readonly whenOnline?: typeof whenOnline;
   readonly createSession: (channel: string) => Promise<VoiceSessionResult>;
   // The viewer grant, and its removal (issue #936). Without them a watch
   // beside another client is refused, never made as the person's own p<id>.
@@ -536,6 +513,10 @@ export interface VoiceEnv {
   readonly companion?: CompanionEnv;
   readonly report: (channel: string, state: VoiceTransmitState, signal: AbortSignal) => Promise<TransmitAnswer>;
   readonly newRoom: () => Room;
+  // Resolves once the person's saved volumes were given to setVolumes, or soon
+  // after anyway (volumes.ts): asked for at every connection, and waited for
+  // before anybody can be heard. Absent, there are none to wait for.
+  readonly volumesReady?: () => Promise<void>;
   readonly claimShare: (channel: string, quality?: SettledQuality) => Promise<ShareClaimResult>;
   // Releases the share whose claim started at startedAt (issue #487).
   readonly stopShare: (channel: string, startedAt: string) => Promise<unknown>;
@@ -606,6 +587,15 @@ function closeAudio(audio: AudioContext | null): void {
 // how often the meter is told of it. The gate's read was every 50 ms until
 // issue #965: an onset waited up to that long before the gate opened.
 export const levelEvery = 10;
+
+// How often the way to LiveKit is looked at, in ms (calls/line.ts).
+export const lineEvery = 1_000;
+
+// pictureDue is whether a watched picture that is not here is on its way: not
+// while the connection is known to be interrupted, or is not up.
+export function pictureDue(state: Pick<VoiceState, 'phase' | 'lineDown'>): boolean {
+  return (state.phase === 'connected' || state.phase === 'reconnecting') && !state.lineDown;
+}
 export const meterEvery = 50;
 // How long a Leave waits for the last report.
 const leaveDrain = 1000;
@@ -762,6 +752,7 @@ function mutesOnHide(s: VoiceState): boolean {
 
 export const initialVoice: VoiceState = {
   phase: 'idle',
+  lineDown: false,
   channel: null,
   participantSid: undefined,
   departed: null,
@@ -849,8 +840,11 @@ export class VoiceClient {
   private attempt = 0;
   private failures = 0;
   private retryTimer: unknown = null;
+  private readonly online: OnlineTries;
+  private retryOnlineOff: (() => void) | null = null;
   private reconnectTimer: unknown = null;
   private levelTimer: unknown = null;
+  private lineTimer: unknown = null;
   private connectedAt = 0;
   private now: () => number;
   private readonly share: ScreenShare;
@@ -869,9 +863,12 @@ export class VoiceClient {
   // Watches and their players are keyed by publisher. awaiting holds one
   // resume timer per watched publisher whose stream went with its renewed
   // room: that watch ends if the publisher's stream is not back by then
-  // (voice-multi-share.md §7.1).
+  // (voice-multi-share.md §7.1). renewedFor is which of them, or of
+  // those held as ending, went with a renewed room, as far as can be told: only
+  // those can come back by themselves (follow).
   private readonly streamSinks = new Map<number, ShareSink>();
   private readonly awaiting = new Map<number, unknown>();
+  private readonly renewedFor = new Set<number>();
   // The live previews by publisher (issue #2556): the ones running now, at
   // most maxPreviews, and the element each plays into; handed to every new
   // connection.
@@ -882,9 +879,9 @@ export class VoiceClient {
   // room, and presence alone cannot tell a stopped share from a renewal
   // (issue #1930).
   private listedSinceJoin = false;
-  // This person's listing in the joined channel's presence while it is this
-  // room's connection (issue #2681): what a Leave voice names as departed.
-  private ownListing: Departure | null = null;
+  // This room's connection as the joined channel's presence lists it (issue
+  // #2681): what a Leave voice names as departed.
+  private ownListing: Listing | null = null;
   // The last presence document given on this connection after LiveKit had
   // answered its join, and that connection's number (issue #2681). Presence
   // says nothing more until something changes, so the listing is read from
@@ -939,6 +936,20 @@ export class VoiceClient {
   // blocked meanwhile, and only the last one's outcome counts.
   private switching = false;
   private switches = 0;
+  // The permission to publish the microphone (issue #3565): whether this
+  // connection has it now, and whether the microphone is away for want of it,
+  // which is what the state calls listen only. The two differ while it is
+  // being published again (returnMicrophone). withdrawals counts the times it
+  // was taken away, and returningOn is the room it is being published on.
+  private micAllowed = true;
+  private micAway = false;
+  private withdrawals = 0;
+  private returningOn: Room | null = null;
+  // Whether a moderator muted the person for everyone here (setServerMuted).
+  private serverMuted = false;
+  // Whether a report conchd does not take may be let go of: the press it is
+  // about ended with the permission, and nothing was pressed since.
+  private reportsExcused = false;
   private readonly processing: ProcessingStore;
   private readonly modes: ModeStore | null;
   // Numbers the changes of output: only the last one's refusal counts.
@@ -971,6 +982,7 @@ export class VoiceClient {
   constructor(env: VoiceEnv, now: () => number = () => Date.now()) {
     this.env = env;
     this.now = now;
+    this.online = new OnlineTries(env.whenOnline);
     this.processing = env.processing ?? memoryStore();
     this.modes = env.mode ?? null;
     this.preferredShareQuality = env.shareQuality ?? (env.companion === undefined ? defaultShareQuality : companionDefaultQuality);
@@ -1089,6 +1101,7 @@ export class VoiceClient {
     // asked for again, as chosen.
     this.set({
       phase: 'connecting',
+      lineDown: false,
       channel,
       departed: null,
       besideOnLeave: false,
@@ -1243,6 +1256,7 @@ export class VoiceClient {
     this.releaseAudio();
     this.audio = audio;
     const mine = this.attempt;
+    const withdrawals = this.withdrawals;
     this.set({ watchOnly: false });
     this.muteIfHidden();
     try {
@@ -1252,11 +1266,13 @@ export class VoiceClient {
       room.setProcessing(this.state.processing);
       await room.publishMicrophone(audio);
     } catch (err: unknown) {
-      if (mine !== this.attempt) return;
+      // Taken away meanwhile: listen only now, and the microphone asked for
+      // here is published if the permission returns (returnMicrophone).
+      if (mine !== this.attempt || withdrawals !== this.withdrawals) return;
       // The connection stays: the person keeps watching, told why. A chosen
       // device that is not there is let go, as at a join.
       const name = errorName(err);
-      if (this.state.microphone !== null && typeof name === 'string' && goneErrors.has(name)) {
+      if (this.state.microphone !== null && goneErrors.has(name)) {
         room.setMicrophone(null);
         this.set({ watchOnly: true, ...this.chosen(null), why: chosenGone });
         return;
@@ -1264,9 +1280,84 @@ export class VoiceClient {
       this.set({ watchOnly: true, why: deviceReason(name, true) ?? 'The microphone could not be used' });
       return;
     }
-    if (mine !== this.attempt) return;
+    if (mine !== this.attempt || withdrawals !== this.withdrawals) return;
     this.set(inUseOn(room));
     this.applyBlock();
+    void this.readMicrophones(mine, room);
+  }
+
+  // withdrawMicrophone is LiveKit taking away the permission to publish the
+  // microphone while the connection stays (issue #3565): the room has let go
+  // of the capture. The gate shuts at once, as for a mute, and only then does
+  // the page say listen only, so it never says both that and sending. The
+  // camera, the share and what is heard are not touched.
+  private withdrawMicrophone(): void {
+    this.withdrawals++;
+    this.micAway = true;
+    // A switch under way went with the capture; its choice is kept.
+    this.switches++;
+    this.switching = false;
+    this.gate.setBlocked(true);
+    // conchd may refuse what is still to be reported of the press just ended.
+    this.reportsExcused = true;
+    // While connecting nothing is shown yet: the connection says it (connect).
+    const { phase } = this.state;
+    if (phase !== 'connected' && phase !== 'reconnecting') return;
+    this.set({ listenOnly: true, microphones: null, reportNote: null, ...nothingInUse });
+  }
+
+  // returnMicrophone publishes the microphone, muted, once LiveKit allows it
+  // (again) and the connection is up. Called at each of the two; it does
+  // nothing unless both hold. Only once it is published does listen only end,
+  // and it opens nothing by ending: a key held needs a new press, and the open
+  // microphone a pause and new speech.
+  //
+  // It is not tried again by itself. A microphone the browser refuses, or a
+  // publish that fails, is a microphone missing: the page says why, and the
+  // person's next choice of one tries again. Only where the permission or the
+  // connection went meanwhile is it left to their return.
+  private async returnMicrophone(mine: number, room: Room): Promise<void> {
+    if (mine !== this.attempt || !this.micAway || !this.micAllowed || this.state.phase !== 'connected' || this.returningOn === room) return;
+    // Nothing was being used: listen only ends, and that is all.
+    if (this.state.watchOnly || this.state.missing) {
+      this.micAway = false;
+      this.set({ listenOnly: false });
+      void this.readMicrophones(mine, room);
+      return;
+    }
+    const { withdrawals, connection } = this;
+    this.returningOn = room;
+    await this.findChosen(room);
+    if (mine !== this.attempt) return;
+    const microphone = this.state.microphone?.id ?? null;
+    const processing = this.state.processing;
+    room.setMicrophone(microphone);
+    room.setProcessing(processing);
+    let failure: { readonly err: unknown } | null = null;
+    try {
+      await room.publishMicrophone();
+    } catch (err: unknown) {
+      failure = { err };
+    }
+    if (mine !== this.attempt) return;
+    this.returningOn = null;
+    // Taken away meanwhile, or failed across a reconnect: begun again if the
+    // permission and the connection are already back, else once they are.
+    if (withdrawals !== this.withdrawals || (failure !== null && connection !== this.connection)) {
+      void this.returnMicrophone(mine, room);
+      return;
+    }
+    this.micAway = false;
+    this.set({
+      listenOnly: false,
+      ...(failure === null ? inUseOn(room) : { missing: true, ...nothingInUse, why: deviceReason(errorName(failure.err)) ?? 'The microphone could not be used' }),
+    });
+    this.muteIfHidden();
+    this.gate.awaitPause();
+    this.applyBlock();
+    // Chosen again meanwhile, as at a join (connect).
+    const now = this.state.microphone?.id ?? null;
+    if (failure === null && (now !== microphone || this.state.processing !== processing)) void this.switchTo(room, now);
     void this.readMicrophones(mine, room);
   }
 
@@ -1341,10 +1432,9 @@ export class VoiceClient {
     const chosen = this.state.microphone;
     if (chosen === null) return;
     const list = await room.microphones().catch(() => null);
-    if (list === null || list.some((m) => m.id === chosen.id) || this.state.microphone !== chosen) return;
-    const named = list.filter((m) => m.label === chosen.label);
-    const found = named.length === 1 ? named[0] : undefined;
-    if (found === undefined) return;
+    if (list === null || this.state.microphone !== chosen) return;
+    const found = findDevice(list, chosen);
+    if (found === null || found.id === chosen.id) return;
     // Its voice processing goes with it to the new id.
     this.processing.set(found.id, this.processing.get(chosen.id));
     this.set(this.chosen(found));
@@ -1385,11 +1475,7 @@ export class VoiceClient {
   // null if neither is listed. While the browser names no output it cannot
   // be told, and is taken as it is.
   private findOutput(list: readonly Output[] | null, chosen: Output): Output | null {
-    if (list === null || list.length === 0) return chosen;
-    const listed = list.find((o) => o.id === chosen.id);
-    if (listed !== undefined) return listed;
-    const named = list.filter((o) => o.label === chosen.label);
-    return named.length === 1 ? (named[0] ?? null) : null;
+    return list === null || list.length === 0 ? chosen : findDevice(list, chosen);
   }
 
   // applyOutput hands the output chosen to a new room before it connects,
@@ -1551,7 +1637,7 @@ export class VoiceClient {
     const channel = this.channel;
     const room = this.room;
     const s = this.state;
-    if (s.phase !== 'connected' || s.watchOnly || s.listenOnly || channel === null || room === null) return;
+    if (s.phase !== 'connected' || s.watchOnly || (s.listenOnly && !this.serverMuted) || channel === null || room === null) return;
     if (s.camera.kind !== 'off' && s.camera.kind !== 'failed') return;
     const mine = this.attempt;
     const hides = this.hides;
@@ -1836,8 +1922,8 @@ export class VoiceClient {
     this.remoteSilenced = new Set(roster.filter((person) => !person.transmitting && (person.muted || person.deafened)).map((person) => person.principal));
     this.set({ speaking: this.speakingNow() });
     const streams = sharers(p);
-    const mine = streams.some((s) => s.principal === this.me);
-    this.share.presence(mine ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended);
+    const mine = streams.find((s) => s.principal === this.me);
+    this.share.presence(mine !== undefined ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended, mine?.startedAt, p.available);
 
     // Keep the claimed quality during a share and record the negotiated
     // version for the next one.
@@ -1857,12 +1943,18 @@ export class VoiceClient {
     if (this.me !== null) holders.delete(this.me);
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
-    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
+    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me), p.available);
     const listed = this.me === null || this.state.companion ? undefined : roster.find((o) => o.principal === this.me);
     if (listed !== undefined) this.seenListing = listed.joinedAt;
     const answered = this.room?.joinedAt?.() !== undefined && this.state.phase !== 'reconnecting';
     this.lastPresence = answered ? { doc: p, connection: this.connection } : null;
     this.recordListing();
+  }
+
+  // presenceLost is the presence socket closing, conchd out of reach or
+  // restarting: the share is told, for why it ends (issue #3825).
+  presenceLost(): void {
+    this.share.presenceLost();
   }
 
   // newConnection begins another connection (issue #2681): nothing read on
@@ -1878,10 +1970,14 @@ export class VoiceClient {
   }
 
   // recordListing reads this person's listing from the last presence
-  // document. Presence shows one connection per person. It is this room's
-  // when its join falls in the second LiveKit gives this room; checked again
-  // at the leave, with the room's other connections (issue #2681). Only while
-  // connected: during a reconnect the room's list of other connections is
+  // document. Presence shows one connection per person. LiveKit gives this
+  // room its own join to the millisecond, so that is what is recorded, and
+  // never an older listing of the same second (issue #2762): one the page
+  // reconnected from, or a tab it displaced. A newer listing is another
+  // connection, and records none. From a LiveKit without the milliseconds the
+  // listing is this room's when its join falls in the room's second. Checked
+  // again at the leave, with the room's other connections (issue #2681). Only
+  // while connected: during a reconnect the room's list of other connections is
   // empty, and its join second may be the previous connection's. The document
   // that first lists the person often comes while the page is still
   // connecting (the room is joined, the microphone not yet published), and
@@ -1892,6 +1988,11 @@ export class VoiceClient {
     const kept = this.lastPresence;
     const p = kept !== null && kept.connection === this.connection ? kept.doc : null;
     const own = p === null || this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : occupants(p).find((o) => o.principal === this.me);
+    const ms = this.room?.joinedAtMs?.();
+    if (ms !== undefined) {
+      this.ownListing = p !== null && own !== undefined && Date.parse(own.joinedAt) <= ms ? { channel: p.channel_id, joinedAt: new Date(ms).toISOString() } : null;
+      return;
+    }
     const second = this.room?.joinedAt?.();
     this.ownListing = p !== null && own !== undefined && !this.retired.includes(own.joinedAt) && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
   }
@@ -1916,35 +2017,48 @@ export class VoiceClient {
   // sharing again while this room stayed is a new share after a stop: the
   // watch ends then, and nothing is watched unasked. Listed meanwhile, the
   // stream still gone, the watch ends at once.
-  private follow(live: ReadonlySet<number>, listed: boolean): void {
+  //
+  // So does a wait that began because conchd could not reach LiveKit
+  // (available is false, issue #3825): everyone was gone from presence for
+  // that, and a share ended by it is not resumed by itself. With LiveKit
+  // reached, everyone gone is a renewal, even if this page's own connection
+  // then ends as lost and not as room_deleted.
+  private follow(live: ReadonlySet<number>, listed: boolean, available: boolean): void {
     if (listed) this.listedSinceJoin = true;
     for (const principal of [...this.state.watched]) {
       if (this.ending.has(principal)) {
         if (listed || live.has(principal)) this.watchStream(principal, false);
       } else if (live.has(principal)) this.endAwaiting(principal);
-      else if (this.awaiting.has(principal)) continue;
-      else if (listed) this.watchStream(principal, false);
-      else if (!this.listedSinceJoin) this.holdEnding(principal);
-      else this.awaitShare(principal);
+      else if (this.awaiting.has(principal)) {
+        if (listed && !this.renewedFor.has(principal)) this.watchStream(principal, false);
+      } else if (listed) this.watchStream(principal, false);
+      else if (!this.listedSinceJoin) this.holdEnding(principal, available);
+      else this.awaitShare(principal, available);
     }
   }
 
   // holdEnding ends one watch after endingLimit, unless a renewal takes this
   // person's room first (follow, drop).
-  private holdEnding(principal: number): void {
+  private holdEnding(principal: number, renewed: boolean): void {
     if (this.ending.has(principal)) return;
+    if (renewed) this.renewedFor.add(principal);
     this.ending.set(principal, this.env.clock.setTimeout(() => {
       this.ending.delete(principal);
+      this.renewedFor.delete(principal);
       this.watchStream(principal, false);
     }, endingLimit));
   }
 
   // awaitShare waits for the same publisher's watched share that went with its
   // room; the timer ends that watch alone if it does not return (#1509).
-  private awaitShare(principal: number): void {
+  // renewed: LiveKit deleted the room, as conchd does when it renews one, or
+  // presence showed it empty (follow).
+  private awaitShare(principal: number, renewed = false): void {
+    if (renewed) this.renewedFor.add(principal);
     if (this.awaiting.has(principal)) return;
     this.awaiting.set(principal, this.env.clock.setTimeout(() => {
       this.awaiting.delete(principal);
+      this.renewedFor.delete(principal);
       this.watchStream(principal, false);
     }, resumeLimit));
   }
@@ -1952,6 +2066,8 @@ export class VoiceClient {
   // endAwaiting ends the wait for one publisher's stream, or for every one,
   // and an ending watch's timer with it (follow).
   private endAwaiting(principal?: number): void {
+    if (principal === undefined) this.renewedFor.clear();
+    else this.renewedFor.delete(principal);
     for (const held of [this.awaiting, this.ending]) {
       if (principal === undefined) {
         for (const timer of held.values()) this.env.clock.clearTimeout(timer);
@@ -1997,7 +2113,7 @@ export class VoiceClient {
     const joinedAt = leaving?.joinedAt?.();
     // The listing is this connection's only if it still has the second
     // LiveKit gives this room: a reconnect since then is another connection.
-    const departed: Departure | null = this.state.companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
+    const departed: Listing | null = this.state.companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
     // Stop reporting presence before the controls or the room are torn down.
     if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     const companion = this.state.companion;
@@ -2051,8 +2167,9 @@ export class VoiceClient {
     this.forgetSpeakers();
     this.set({
       phase: 'idle',
+      lineDown: false,
       channel: null,
-      departed,
+      departed: departed === null ? null : { ...departed, leftAt: this.now() },
       besideOnLeave,
       why: null,
       talking: false,
@@ -2116,6 +2233,19 @@ export class VoiceClient {
     this.applyBlock();
   }
 
+  // setServerMuted is a moderator's mute of the person for everyone (issue
+  // #3609), as the page learnt it from presence. LiveKit has shut the
+  // microphone by itself (withdrawMicrophone); the gate stays shut here too, so
+  // that nothing says it sends before both agree. The mute is of the microphone
+  // alone, so a camera may still be turned on (startCamera). Its end opens
+  // nothing: that takes a new press, or a pause and new speech.
+  setServerMuted(muted: boolean): void {
+    if (muted === this.serverMuted) return;
+    this.serverMuted = muted;
+    if (!muted) this.gate.awaitPause();
+    this.applyBlock();
+  }
+
   // startAudio is the tap on "Tap to hear the channel": the room is asked
   // synchronously, inside the click, which is the gesture the browser wants.
   // Success is told by the room's playback event (which clears the state);
@@ -2140,16 +2270,15 @@ export class VoiceClient {
     this.applyBlock();
   }
 
-  // setVolume sets how loud this page plays one person, 0 to 1, in steps of
-  // 5%: on this connection at once, and on every one after it until the page
-  // is reloaded.
-  setVolume(principal: number, volume: number): void {
-    const v = Number.isFinite(volume) ? Math.round(Math.min(1, Math.max(0, volume)) * 20) / 20 : 1;
-    const volumes = new Map(this.state.volumes);
-    if (v === 1) volumes.delete(principal);
-    else volumes.set(principal, v);
-    this.room?.setVolume(principal, v);
-    this.set({ volumes });
+  // setVolumes sets how loud this page plays each person, 0 to 1, whoever is
+  // not among them at 1: on this connection at once, and on every one after it.
+  // volumes.ts decides them all, and nothing else calls this.
+  setVolumes(volumes: ReadonlyMap<number, number>): void {
+    const before = this.state.volumes;
+    const changed = [...new Set([...before.keys(), ...volumes.keys()])].filter((id) => (before.get(id) ?? 1) !== (volumes.get(id) ?? 1));
+    if (changed.length === 0) return;
+    for (const principal of changed) this.room?.setVolume(principal, volumes.get(principal) ?? 1);
+    this.set({ volumes: new Map(volumes) });
   }
 
   setThreshold(threshold: number): void {
@@ -2197,7 +2326,7 @@ export class VoiceClient {
 
   private applyBlock(): void {
     const s = this.state;
-    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || s.listenOnly || s.watchOnly || s.missing || this.switching);
+    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || this.serverMuted || s.listenOnly || s.watchOnly || s.missing || this.switching);
   }
 
   private clearReconnectTimer(): void {
@@ -2205,13 +2334,21 @@ export class VoiceClient {
     this.reconnectTimer = null;
   }
 
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) this.env.clock.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retryOnlineOff?.();
+    this.retryOnlineOff = null;
+  }
+
   private clearTimers(): void {
-    for (const t of [this.retryTimer, this.reconnectTimer, this.levelTimer]) {
+    this.clearRetryTimer();
+    for (const t of [this.reconnectTimer, this.levelTimer, this.lineTimer]) {
       if (t !== null) this.env.clock.clearTimeout(t);
     }
-    this.retryTimer = null;
     this.reconnectTimer = null;
     this.levelTimer = null;
+    this.lineTimer = null;
   }
 
   // A trace that throws must not change what a press does: it is caught here,
@@ -2278,6 +2415,8 @@ export class VoiceClient {
   // transmitting.
   private async opened(talk: number, edge: number): Promise<void> {
     if (talk !== this.talk) return;
+    // A press still held: conchd is to take its reports again (issue #3565).
+    if (edge === this.edge) this.reportsExcused = false;
     // Always reported, so that the `stopped` that follows a press is never
     // alone, even for one let go before the track could open.
     this.reports.push('started');
@@ -2327,10 +2466,13 @@ export class VoiceClient {
         break;
       case 'retrying':
       case 'rate_limited':
-        this.set({ reportNote: event });
+        if (!this.reportsExcused) this.set({ reportNote: event });
         break;
       case 'gave_up':
       case 'no_session':
+        // About a press the lost permission ended (issue #3565): nothing is
+        // sent any more, so the call goes on without it.
+        if (this.reportsExcused) break;
         // Drop the connection, so nothing is delivered late, and ask conchd.
         // A camera held is claimed again by name on the next connection.
         this.drop({ kind: 'new_session' }, 'keep');
@@ -2377,11 +2519,12 @@ export class VoiceClient {
     // the wait ran out, so its stream went with the room rather than stopped.
     if (next.kind !== 'stop') {
       for (const principal of [...this.ending.keys()]) {
+        const renewed = roomDeleted || this.renewedFor.has(principal);
         this.endAwaiting(principal);
-        this.awaitShare(principal);
+        this.awaitShare(principal, renewed);
       }
     }
-    if (roomDeleted && next.kind !== 'stop') for (const principal of this.state.watched) this.awaitShare(principal);
+    if (roomDeleted && next.kind !== 'stop') for (const principal of this.state.watched) this.awaitShare(principal, true);
     const room = this.room;
     this.room = null;
     // A switch under way goes with its connection; its choice is kept.
@@ -2389,7 +2532,7 @@ export class VoiceClient {
     // The meter and the playback are the next room's to say: a note or a
     // button about this one's would stay up through the retry.
     this.forgetSpeakers();
-    this.set({ speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), previewPictures: new Set(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
+    this.set({ lineDown: false, speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), previewPictures: new Set(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
     if (room !== null) void room.close().catch(() => undefined);
     if (companion && !fromMain) void this.endCompanion(end);
     this.act(next, mine);
@@ -2424,12 +2567,19 @@ export class VoiceClient {
       case 'retry': {
         const wait = retryDelay(this.failures++, this.env.random);
         this.set({ phase: 'unavailable', why: 'Voice is unavailable; trying again' });
-        this.retryTimer = this.env.clock.setTimeout(() => {
-          this.retryTimer = null;
+        const retry = () => {
+          this.clearRetryTimer();
           if (mine !== this.attempt) return;
           this.set({ phase: 'connecting' });
           void this.connect(mine);
-        }, wait);
+        };
+        this.retryTimer = this.env.clock.setTimeout(retry, wait);
+        // As in the feed: back online ends the wait, and the backoff starts
+        // over, for a network that carries nothing yet (issue #3826).
+        this.retryOnlineOff = this.online.wait(() => {
+          this.failures = 0;
+          retry();
+        });
         break;
       }
     }
@@ -2439,6 +2589,8 @@ export class VoiceClient {
     const mine = known ?? ++this.attempt;
     const channel = this.channel;
     if (channel === null) return;
+    // Read beside the session, so that a join waits for the longer of the two.
+    const volumesReady = this.env.volumesReady?.();
     let session: VoiceSessionResult;
     if (this.state.companion) {
       // Only with the grant main hands over, and never a session of the
@@ -2477,6 +2629,11 @@ export class VoiceClient {
       this.act({ kind: 'stop', why: 'This channel has no voice room for everyone' }, mine);
       return;
     }
+    // Someone muted is never heard for a moment first (issue #3575).
+    if (volumesReady !== undefined) {
+      await volumesReady;
+      if (mine !== this.attempt) return;
+    }
     if (this.state.companion && this.notConnectingCompanion()) return;
     // The viewer's identity is p<id>.view: the person it stands for is p<id>.
     this.me = this.state.companion ? personOf(session.value.identity) : principalOf(session.value.identity.replace(/\.view$/, ''));
@@ -2493,6 +2650,9 @@ export class VoiceClient {
     // A companion's connection refused by the CSP is said as such to main
     // (issue #1992), from the connect until it is made or has failed.
     let refusals: ReturnType<typeof cspRefusals> | null = null;
+    const line = new CallLine(() => {
+      if (mine === this.attempt) this.set({ lineDown: line.state() === 'own' });
+    });
     const events: RoomEvents = {
       onReconnecting: () => {
         if (mine !== this.attempt) return;
@@ -2507,6 +2667,7 @@ export class VoiceClient {
         this.ownListing = null;
         this.lastPresence = null;
         this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
+        line.reconnect(true, this.now());
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports
         // Reconnecting again: the limit runs from the first of them.
@@ -2523,7 +2684,9 @@ export class VoiceClient {
         if (this.reconnectTimer !== null) this.env.clock.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
         this.set({ phase: 'connected', participantSid: room.participantSid?.() });
+        line.reconnect(false, this.now());
         this.applyBlock();
+        void this.returnMicrophone(mine, room);
         void this.share.reconnected();
         void this.camera.reconnected();
       },
@@ -2578,6 +2741,12 @@ export class VoiceClient {
         this.set({ missing: true, ...nothingInUse });
         this.applyBlock();
         void this.readMicrophones(mine, room);
+      },
+      onMicrophonePermission: (allowed) => {
+        if (mine !== this.attempt || this.state.companion || this.state.viewer) return;
+        this.micAllowed = allowed;
+        if (allowed) void this.returnMicrophone(mine, room);
+        else this.withdrawMicrophone();
       },
       onMeter: (available, name) => {
         if (mine !== this.attempt) return;
@@ -2651,6 +2820,10 @@ export class VoiceClient {
     // A microphone missing is not captured at all: the connection is made
     // without it, until the person chooses one.
     const publish = grant.can_publish && !this.state.watchOnly;
+    // From here LiveKit's word on the permission is followed (issue #3565).
+    this.micAllowed = grant.can_publish;
+    this.micAway = !grant.can_publish;
+    this.reportsExcused = false;
     if (publish && !this.state.missing) {
       await this.findChosen(room);
       // Left or dropped meanwhile: whoever did closed this room.
@@ -2689,7 +2862,7 @@ export class VoiceClient {
       // go, so the next Join voice uses the system default. It is the device
       // the room was given that is gone: a newer choice made while
       // connecting is a different device, and is kept (issue #677).
-      if (publish && this.state.microphone !== null && typeof name === 'string' && goneErrors.has(name)) {
+      if (publish && this.state.microphone !== null && goneErrors.has(name)) {
         if (this.state.microphone.id !== microphone) {
           this.act({ kind: 'stop', why: earlierGone }, next);
           return;
@@ -2719,7 +2892,7 @@ export class VoiceClient {
       return;
     }
     this.connectedAt = this.now();
-    this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
+    this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: this.micAway, ...inUseOn(room) });
     this.muteIfHidden();
     this.recordListing();
     this.applyBlock();
@@ -2727,11 +2900,14 @@ export class VoiceClient {
     // connecting: the capture may have been made as it was, so it is made
     // again as it is now (issue #669 for the device).
     const now = this.state.microphone?.id ?? null;
-    if (publish && !this.state.missing && (now !== microphone || this.state.processing !== processing)) void this.switchTo(room, now);
+    if (publish && !this.micAway && !this.state.missing && (now !== microphone || this.state.processing !== processing)) void this.switchTo(room, now);
+    // Taken away and given back while connecting: published now.
+    void this.returnMicrophone(mine, room);
     void this.readMicrophones(mine, room);
     // The companion never touches a camera.
     if (!this.state.companion) void this.readCameras(mine, room);
     this.watchLevel(mine, room);
+    this.watchLine(mine, room, line);
     this.share.connected(channel, room);
     this.camera.connected(channel, room);
     // A companion that connected with nothing left to do (a watch undone, or a
@@ -2810,6 +2986,18 @@ export class VoiceClient {
       ...(answer.shareUnavailable === undefined ? {} : { shareUnavailable: answer.shareUnavailable }),
       session: { ok: true, value: { livekit_url: g.livekitUrl, identity: g.identity, rooms: [{ room: '', token: g.token, can_publish: true, expires_at: g.expiresAt }] } },
     };
+  }
+
+  // watchLine looks at the way to LiveKit once a second, as a private call
+  // does (issue #3823). Nothing is asked of the other people's sound: a silent
+  // room says nothing of the line.
+  private watchLine(mine: number, room: Room, line: CallLine): void {
+    const look = () => {
+      if (mine !== this.attempt) return;
+      line.look({ path: room.path?.() ?? null, heard: null }, this.now());
+      this.lineTimer = this.env.clock.setTimeout(look, lineEvery);
+    };
+    this.lineTimer = this.env.clock.setTimeout(look, lineEvery);
   }
 
   private watchLevel(mine: number, room: Room): void {

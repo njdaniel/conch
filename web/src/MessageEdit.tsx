@@ -5,6 +5,7 @@
 // its own line.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from './api';
+import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { archivedLine, channelArchived } from './archived';
 import { Linkified } from './Linkified';
 import { useCoarsePointer } from './phone';
@@ -53,18 +54,22 @@ export function EditedMarker({
   message,
   channel,
   viewer,
+  today,
   onUnauthorized,
 }: {
   readonly message: MessageV2;
   readonly channel: string;
   readonly viewer: number;
+  // When the reader's day began (ms), from a list that draws its rows only
+  // when something of theirs changes: the day is part of the marker's words.
+  readonly today?: number | undefined;
   readonly onUnauthorized?: (() => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const at = message.edited_at;
   if (at === undefined) return null;
-  const name = `Edited at ${when(at)}`;
+  const name = `Edited at ${when(at, today === undefined ? undefined : new Date(today))}`;
   if (message.removed === true) return null;
   if (message.author_id !== viewer) {
     return (
@@ -97,6 +102,7 @@ export function EditedMarker({
       {open ? (
         <EarlierVersions
           channel={channel}
+          channelId={message.channel_id}
           messageId={message.id}
           onUnauthorized={onUnauthorized}
           onClose={() => {
@@ -113,11 +119,13 @@ export function EditedMarker({
 // current one marked. Only the author is ever answered.
 export function EarlierVersions({
   channel,
+  channelId,
   messageId,
   onClose,
   onUnauthorized,
 }: {
   readonly channel: string;
+  readonly channelId?: number;
   readonly messageId: number;
   readonly onClose: () => void;
   readonly onUnauthorized?: (() => void) | undefined;
@@ -140,7 +148,7 @@ export function EarlierVersions({
   useEffect(() => {
     let live = true;
     setFailed(false);
-    void api.messageRevisions(channel, messageId).then((result) => {
+    void api.messageRevisions(channelRef(channel, channelId), messageId).then((result) => {
       if (!live) return;
       if (result.ok) {
         setRevisions(result.value);
@@ -251,6 +259,8 @@ function refusalOf(result: Exclude<api.EditResult, { readonly ok: true }>, atLim
     case 'message_not_found':
     case 'channel_not_found':
       return { line: 'This message is no longer available to you.', gone: true };
+    case channelMismatch:
+      return { line: `${channelMovedLine} Nothing was saved; your text is kept.` };
     case 'rate_limited': {
       if (atLimit) return { line: limitLine, final: true };
       const wait = Math.max(1, result.retryAfter ?? 1);
@@ -378,7 +388,7 @@ export function MessageEditor({
   async function save() {
     if (!canSave) return;
     setSaving(true);
-    const result = await api.editMessage(channel, message.id, text);
+    const result = await api.editMessage(channelRef(channel, message.channel_id), message.id, text);
     if (!live.current) return;
     setSaving(false);
     if (result.ok) {

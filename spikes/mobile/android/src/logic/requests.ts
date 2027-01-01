@@ -8,7 +8,7 @@
 // The bearer is sent only as an Authorization header (authorization below),
 // never in a URL; a socket carries the single-use ticket from POST
 // /v1/ws-tickets in its query and nothing else.
-export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface Route {
   readonly method: Method;
@@ -40,7 +40,7 @@ export const requests = {
   endSession: route('DELETE', '/v1/sessions/{id}'),
   wsTicket: route('POST', '/v1/ws-tickets'),
   voiceSession: route('POST', '/v1/channels/{channel}/voice/session'),
-  voicePresence: route('GET', '/v1/channels/{channel}/voice'),
+  voicePresence: route('GET', '/v1/channels/{channel}/voice', ['schema']),
   voiceTransmit: route('POST', '/v1/channels/{channel}/voice/transmit'),
   voiceOccupancy: route('GET', '/v1/voice/occupancy'),
   claimCamera: route('POST', '/v1/channels/{channel}/voice/camera', ['started_at']),
@@ -54,6 +54,45 @@ export const requests = {
   putNotificationPreferences: route('PUT', '/v1/notifications/preferences'),
   voiceSocket: route('GET', '/v1/voice/ws', ['ticket'], true),
   occupancySocket: route('GET', '/v1/voice/occupancy/ws', ['ticket'], true),
+
+  // Direct messages (#3332; ADR-017, ADR-016's amendment "Direct messages and
+  // 1:1 calls in the Android app"), as in web/src/platform/operations.ts at
+  // aef390b9. The operator's switch, /v1/dms/settings, is never in this list:
+  // the phone app has no administration (the amendment's item 8).
+  openDm: route('POST', '/v1/dms'),
+  listDms: route('GET', '/v1/dms', ['state', 'cursor']),
+  dmSnapshot: route('GET', '/v1/dms/snapshot'),
+  dmPreferences: route('GET', '/v1/dms/preferences'),
+  putDmPreferences: route('PUT', '/v1/dms/preferences'),
+  getDm: route('GET', '/v1/dms/{conversation}'),
+  setDmState: route('PUT', '/v1/dms/{conversation}/state'),
+  listDmChanges: route('GET', '/v1/dms/{conversation}/changes', ['after']),
+  markDmRead: route('PUT', '/v1/dms/{conversation}/read-state'),
+  listDmMessages: route('GET', '/v1/dms/{conversation}/messages', ['order', 'before', 'after', 'limit']),
+  postDmMessage: route('POST', '/v1/dms/{conversation}/messages'),
+  editDmMessage: route('PATCH', '/v1/dms/{conversation}/messages/{message}'),
+  removeDmMessage: route('DELETE', '/v1/dms/{conversation}/messages/{message}'),
+  // An upload names its file in a header (the client's fileNameHeader), so no
+  // file name is in a URL.
+  uploadDmFile: route('POST', '/v1/dms/{conversation}/files'),
+  dmFile: route('GET', '/v1/dms/{conversation}/files/{file}'),
+  dmFileContent: route('GET', '/v1/dms/{conversation}/files/{file}/content'),
+  searchDmMessages: route('GET', '/v1/dms/{conversation}/search', ['q', 'before', 'limit']),
+  // The person's own block list (#1832), no other's.
+  listBlocks: route('GET', '/v1/blocks'),
+  putBlock: route('PUT', '/v1/blocks/{principal_id}'),
+  deleteBlock: route('DELETE', '/v1/blocks/{principal_id}'),
+  // 1:1 calls. The calls issue uses them; this app does not call yet.
+  invitePrivateCall: route('POST', '/v1/dms/{conversation}/calls'),
+  listPrivateCalls: route('GET', '/v1/dms/{conversation}/calls', ['cursor']),
+  currentPrivateCall: route('GET', '/v1/calls/current'),
+  acceptPrivateCall: route('POST', '/v1/calls/{call}/accept'),
+  declinePrivateCall: route('POST', '/v1/calls/{call}/decline'),
+  cancelPrivateCall: route('POST', '/v1/calls/{call}/cancel'),
+  hangupPrivateCall: route('POST', '/v1/calls/{call}/hangup'),
+  privateCallSession: route('POST', '/v1/calls/{call}/session'),
+  // The per-person stream: the ticket is all its address carries.
+  personSocket: route('GET', '/v1/events/person/ws', ['ticket'], true),
 } as const satisfies Record<string, Route>;
 
 export type RequestName = keyof typeof requests;

@@ -248,7 +248,7 @@ test('paste and drop share removable drafts, and a cancelled upload retries with
   let uploads = 0;
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const files = `**/v2/channels/${channel}/files`;
+  const files = `**/v2/channels/${channel}/files*`;
   await page.route(files, async (route) => {
     uploads++;
     if (uploads === 1) await gate;
@@ -324,7 +324,7 @@ test('content that fails the image check goes as a file with no preview', async 
   await expect(page.getByText(largeName, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Remove ${largeName}` }).click();
 
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'uploads_disabled', message: 'file uploads are disabled on this server' }) });
   });
   const disabledName = `${unique('disabled')}.png`;
@@ -344,14 +344,16 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   await signIn(page, world, author.token, author.name);
   await openChannel(page, channel);
   const composer = page.getByLabel(`Message #${channel}`);
+  const log = messages(page);
+  const rows = log.getByRole('listitem');
   await expect(composer).toBeEnabled();
   let uploads = 0;
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     uploads++;
     await route.continue();
   });
   const first = unique('lost-before-post');
-  const posts = `**/v2/channels/${channel}/messages`;
+  const posts = `**/v2/channels/${channel}/messages*`;
   await page.route(posts, async (route) => {
     if (route.request().method() === 'POST' && route.request().postData()?.includes(first) === true) await route.abort('connectionreset');
     else await route.continue();
@@ -359,13 +361,21 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'uncertain.png' });
   await composer.fill(first);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  const pending = messages(page).getByRole('listitem').filter({ hasText: first });
-  await expect(pending).toContainText('Not confirmed: check the conversation before retrying');
+  const firstRow = rows.filter({ has: page.getByText(first, { exact: true }) });
+  await expect(firstRow).toContainText('Not confirmed: check the conversation before retrying');
   expect((await history(world, author.token, channel)).filter((message) => message.body === first)).toHaveLength(0);
-  for (let n = 0; n < 105; n++) await post(world, peer.token, channel, `${first}-history-${String(n)}`);
+  // More than one page of history must arrive while the send is unconfirmed.
+  const peerHistory = unique('peer-history');
+  const historyCount = 105;
+  for (let n = 1; n <= historyCount; n++) await post(world, peer.token, channel, `${peerHistory}-${String(n)}`);
+  await expect(log.getByText(`${peerHistory}-${String(historyCount)}`, { exact: true })).toBeVisible();
+
   await page.unroute(posts);
-  await pending.getByRole('button', { name: 'Retry' }).click();
-  await expect(messages(page).getByRole('listitem').filter({ hasText: first }).filter({ hasText: 'Sent' })).toHaveCount(1);
+  const retry = firstRow.getByRole('button', { name: 'Retry', exact: true });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(firstRow).toHaveCount(1);
+  await expect(firstRow.getByText('Sent', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Enlarge uncertain.png' })).toBeVisible();
   expect((await history(world, author.token, channel)).filter((message) => message.body === first)).toHaveLength(1);
   await expect.poll(() => uploads).toBe(1);
@@ -382,7 +392,9 @@ test('uncertain sends reconcile across complete history walks and never duplicat
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'uncertain-after.png' });
   await composer.fill(second);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(messages(page).getByRole('listitem').filter({ hasText: second }).filter({ hasText: 'Sent' })).toHaveCount(1);
+  const secondRow = rows.filter({ has: page.getByText(second, { exact: true }) });
+  await expect(secondRow).toHaveCount(1);
+  await expect(secondRow.getByText('Sent', { exact: true })).toBeVisible();
   await page.unroute(posts);
   expect(answered).toBe(1);
   expect((await history(world, author.token, channel)).filter((message) => message.body === second)).toHaveLength(1);
@@ -475,7 +487,7 @@ test('revocation clears cached previews and a second credential restores the com
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     await gate;
     await route.abort('connectionreset').catch(() => undefined);
   });
@@ -490,7 +502,7 @@ test('revocation clears cached previews and a second credential restores the com
   if (historyMessage === undefined) throw new Error('the history attachment was not stored');
   for (const id of fileIds(historyMessage)) await expectDenied(world, first.token, id, 401);
   release();
-  await page.unroute(`**/v2/channels/${channel}/files`);
+  await page.unroute(`**/v2/channels/${channel}/files*`);
 
   await (await credentialField(page)).fill(second.token);
   await page.getByRole('button', { name: 'Use credential' }).click();
@@ -513,11 +525,13 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await signIn(page, world, author.token, author.name);
   await channelButton(page, channel).click();
   const caption = unique('origin-caption');
+  // The picker takes files once the box is open; until then its button is off.
+  await expect(page.getByLabel(`Message #${channel}`)).toBeEnabled();
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'origin.png' });
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files*`, async (route) => {
     await gate;
     await route.abort('connectionreset').catch(() => undefined);
   });
@@ -528,7 +542,7 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await page.goto(elsewhere);
   await expect((await credentialField(page))).toBeVisible();
   release();
-  await page.unroute(`**/v2/channels/${channel}/files`);
+  await page.unroute(`**/v2/channels/${channel}/files*`);
   await signIn(page, { appUrl: elsewhere }, author.token, author.name);
   await channelButton(page, channel).click();
   await expect(page.getByLabel(`Message #${channel}`)).toHaveValue('');

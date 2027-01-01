@@ -87,10 +87,10 @@ const FIXED_LINES = [
   /^conch-desktop: compat\.json is missing or malformed; no server release is supported$/u,
   /^conch-desktop: the Linux screen share offers its sound \(CONCH_LINUX_SHARE_AUDIO=0 turns it off\)$/u,
   // Keep the protocol versions implemented by the desktop voice owner.
-  /^voice: helper \d{1,9} speaks conch\.voice_control\.v[1-5]$/u,
+  /^voice: helper \d{1,9} speaks conch\.voice_control\.v[1-6]$/u,
   /^voice: unavailable: runtime-dir-(?:unset|not-absolute|missing|symlink|not-directory|not-owned|not-private)$/u,
   /^voice: helper \d{1,9} exited \(code -?\d{1,10}\)$/u,
-  /^voice: (?:config (?:set|set-mute-binding|set-talk-binding|adopt-keys)|devices): (?:failed|unsupported) \(exit status -?\d{1,10}\)$/u,
+  /^voice: (?:config (?:get|set|set-mute-binding|set-talk-binding|adopt-keys)|devices): (?:failed|unsupported) \(exit status -?\d{1,10}\)$/u,
   /^vault: temporarilyUnavailable$/u,
   /^conch-desktop: refused an IPC call \((?:sender|destroyed|frame|subframe|origin|generation|name|rate|size|shape|gesture|disabled|error)\); \d{1,15} so far$/u,
 ];

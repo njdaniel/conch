@@ -4,13 +4,14 @@
 // conchd learns of a leave from LiveKit on its poller's next pass (at most
 // voicePassGapMax, 1.5 s, apart), so for a moment after Leave voice both its
 // presence and its occupancy still list the leaver. The voice client names
-// the connection the page left (a Departure: the channel and that
-// connection's joined_at, to the millisecond, as presence showed it), and
-// only when it was the person's one connection presence could show. While
-// the channel's presence on screen still shows exactly that listing, the
-// strip leaves it out. The channel list takes the person off the occupancy
-// document current at the leave, even if presence drops the listing first.
-// A new listing (another device, a rejoin, a Watch only viewer) has another
+// the connection the page left (a Departure: the channel, that connection's
+// joined_at, to the millisecond, and when it left), and only when it was the
+// person's one connection presence could show. While the channel's presence
+// on screen still shows that listing, or one from before it (which has ended
+// too, issue #2762), the strip leaves it out. The channel list takes the
+// person off the occupancy document current at the leave, even if presence
+// drops the listing first.
+// A new listing (another device, a rejoin, a Watch only viewer) has a later
 // joined_at and is shown at once. Both corrections end departureBound after
 // the leave. Where presence for that channel is not on screen, the server's
 // count is shown, stale for up to a pass.

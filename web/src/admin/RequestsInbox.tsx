@@ -17,9 +17,10 @@
 // nothing to change for recovery requests (04-multi-community.md §2.3).
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { OpenApproval, SettingsOpen } from '../joiningSettings';
 import { limitsOf } from '../MemberLinkRequests';
-import type { AgentScopeRequestV1, MemberLinkRequestV1, RecoveryRequestV1 } from '../schema/generated';
+import type { AgentScopeRequestV1, KnownAgentScopeVoidReason, MemberLinkRequestV1, RecoveryRequestV1 } from '../schema/generated';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { dateTimeOf } from '../time';
 import { canDo } from './permissions';
@@ -55,11 +56,31 @@ const applyRefusals: Readonly<Record<string, string>> = {
   agent_scope_request_not_found: 'That request is gone.',
   approval_not_approved: 'That request has not been approved.',
   approval_already_run: 'That request was already applied.',
-  agent_scope_request_stale: 'That request no longer applies: the agent’s access changed since it was asked. Write the agent’s access again.',
   forbidden: 'The server does not allow you to apply this request.',
   permission_denied: 'The server does not allow you to apply this request.',
   reauth_required: 'Confirm it is you, then apply the request again.',
 };
+
+// Why the server voided a scope request, and what to do next, by the request's
+// void_reason (pkg/schema/agent_scope_request.go). The type check fails on a
+// reason of the schema with no sentence here.
+const voidSentences: Readonly<Record<KnownAgentScopeVoidReason, string>> = {
+  stale: 'The agent’s access changed after the request was made. Write the access again.',
+  sponsor_changed: 'The agent was moved to another sponsor after the request was made. Write the access again.',
+  paused: 'The agent was paused or disabled. When it is enabled again, write the access again.',
+  over_ceiling: 'It asked for more than the agent may be given. Write the access again with less. Only an owner can give voice.',
+};
+
+const isKnownVoidReason = (reason: string): reason is KnownAgentScopeVoidReason => Object.hasOwn(voidSentences, reason);
+
+// The line after an apply the server voided. It names no cause until the list,
+// read again, says why, nor for a reason a newer server has and this client
+// does not.
+function voidedLine(refused: AgentScopeRequestV1, scopes: Listing<AgentScopeRequestV1>): string {
+  const reason = scopes.state === 'shown' ? scopes.requests.find((r) => r.id === refused.id)?.void_reason : undefined;
+  const next = reason !== undefined && isKnownVoidReason(reason) ? voidSentences[reason] : 'Check the agent’s access before you write it again.';
+  return `The request for ${refused.agent_name} no longer applies. ${next}`;
+}
 
 function applyLine(result: api.InviteRefusal): string {
   if (result.failure === 'network') return 'Cannot reach the server. Try again.';
@@ -89,7 +110,9 @@ export function RequestsInbox({
   const [links, setLinks] = useState<Listing<MemberLinkRequestV1>>({ state: 'loading' });
   const [scopes, setScopes] = useState<Listing<AgentScopeRequestV1>>({ state: 'loading' });
   const [applying, setApplying] = useState<number | null>(null);
-  const [line, setLine] = useState('');
+  // What the last apply came to. A voided request is kept itself: its reason
+  // is in the list, which is read again after the refusal.
+  const [line, setLine] = useState<string | { readonly voided: AgentScopeRequestV1 }>('');
   // Counts the reads started, so an answer to an earlier one is ignored.
   const reads = useRef(0);
   const alive = useRef(true);
@@ -140,7 +163,7 @@ export function RequestsInbox({
         read();
       } else if (result.failure === 'unauthorized') onUnauthorized();
       else {
-        setLine(applyLine(result));
+        setLine(result.failure !== 'network' && result.code === 'agent_scope_request_stale' ? { voided: request } : applyLine(result));
         read();
       }
     });
@@ -236,7 +259,8 @@ export function RequestsInbox({
                         <button
                           type="button"
                           aria-label={`Apply the approved access for ${r.agent_name}`}
-                          disabled={applying !== null}
+                          disabled={applying !== null && applying !== r.id}
+                          {...busyButton(applying === r.id)}
                           onClick={() => {
                             apply(r);
                           }}
@@ -272,7 +296,7 @@ export function RequestsInbox({
           })}
         </ul>
       ) : null}
-      <p role="status">{line}</p>
+      <p role="status">{typeof line === 'string' ? line : voidedLine(line.voided, scopes)}</p>
     </div>
   );
 }

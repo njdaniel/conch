@@ -177,17 +177,13 @@ func TestTexts(t *testing.T) {
 		t.Error("the text isn't in the queue")
 	}
 	for text, kind := range map[string]string{"A~\x00~": "queued", "A\x00~": "question", "M": "question"} {
-		answer := s.answerOnce(wordOK)
-		c := p.result(text)
-		want(t, c, "kind", kind)
-		if kind == "question" {
-			<-answer
-		} else {
-			_ = s.request.Set() // lets the unused server go
-			<-answer
-			_ = s.answer.Reset()
-			m.Store32(layout.Answer, 0)
+		if kind != "question" { // needs no answer
+			want(t, p.result(text), "kind", kind)
+			continue
 		}
+		answer := s.answerOnce(wordOK)
+		want(t, p.result(text), "kind", kind)
+		<-answer
 	}
 }
 
@@ -605,6 +601,30 @@ func TestAskMixed(t *testing.T) {
 	}
 }
 
+// The server can take a question after its first signal, before the second one.
+// That one then stands alone, and the next question has to come through anyway.
+func TestSecondSignalStandsAlone(t *testing.T) {
+	t.Parallel()
+	s, _, p := attached(t, Options{})
+	for i := range 3 {
+		question, answer := fmt.Sprintf("TS_INFO\t%d", i), fmt.Sprintf("answer %d", i)
+		p.send(`{"cmd":"stop_at","step":"6.6"}`) // between the two signals
+		q := s.answerOnce(answer)
+		select {
+		case asked := <-q:
+			t.Fatalf("the server took %q before question %d was asked", asked, i)
+		case <-time.After(50 * time.Millisecond): // time to go wrong
+		}
+		p.call(question)
+		p.next("stopped")
+		if asked := <-q; asked != question {
+			t.Errorf("the server got %q, want %q", asked, question)
+		}
+		p.send(`{"cmd":"go_on"}`)
+		want(t, p.next("call"), "result", answer)
+	}
+}
+
 func TestAnswers(t *testing.T) {
 	t.Parallel()
 	s, m, p := attached(t, Options{})
@@ -951,24 +971,31 @@ func TestCommandsDuringACall(t *testing.T) {
 	p.call("KILLED\tB~")
 	p.send(`{"cmd":"summary"}`)
 	p.send(`{"cmd":"go_on"}`)
-	want(t, p.next("acted"), "effect", true) // before the two that wait
-	a, b := p.next("call"), p.next("call")
+	got := p.all("acted", "call", "call", "summary") // go_on doesn't wait behind the two
+	want(t, got["acted"][0], "effect", true)
+	a, b, sum := got["call"][0], got["call"][1], got["summary"][0]
 	if num(a["call"]) != 1 || num(b["call"]) != 2 || num(b["begin_ns"]) < num(a["at_ns"]) {
 		t.Errorf("the calls overlap: %v, %v", a, b)
 	}
-	want(t, p.next("summary"), "calls", 2)
+	want(t, sum, "calls", 2)
+	if num(sum["at_ns"]) < num(b["at_ns"]) {
+		t.Errorf("the summary came before the end of the second call: %v", sum)
+	}
 	p.send(`{"cmd":"stop_at","step":"5.8","for_ms":60}`)
 	p.call("KILLED\tC~")
 	stopped := p.next("stopped")
 	want(t, stopped, "for_ms", 60)
 	p.send(`{"cmd":"go_on"}`)
-	want(t, p.next("acted"), "effect", false)
-	resumed := p.next("resumed")
+	got = p.all("acted", "resumed", "call")
+	want(t, got["acted"][0], "effect", false)
+	resumed := got["resumed"][0]
 	want(t, resumed, "by", "time")
 	if d := num(resumed["at_ns"]) - num(stopped["at_ns"]); d < 60e6 {
 		t.Errorf("a stop of 60 ms took %d ns", d)
 	}
-	p.next("call")
+	if c := got["call"][0]; num(c["at_ns"]) < num(resumed["at_ns"]) {
+		t.Errorf("the call ended before its stop: %v, %v", c, resumed)
+	}
 	begin := s.Clock()
 	p.send(`{"cmd":"silent","for_ms":100}`)
 	p.call("KILLED\tD~")

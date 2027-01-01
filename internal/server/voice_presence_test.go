@@ -1846,20 +1846,20 @@ func TestVoicePollerSessionsDoNotSpinTheLoop(t *testing.T) {
 	if n := len(f.srv.voice.wakeLoop); n != 0 {
 		t.Fatalf("wake-ups pending before any session = %d", n)
 	}
-	f.srv.voice.noteSession(r)
+	f.srv.voice.noteSession(r, false)
 	if n := len(f.srv.voice.wakeLoop); n != 1 {
 		t.Fatalf("the first session for an idle room left %d wake-ups, want 1", n)
 	}
 	<-f.srv.voice.wakeLoop // the loop takes it
 	for i := 0; i < 100; i++ {
-		f.srv.voice.noteSession(r)
+		f.srv.voice.noteSession(r, false)
 	}
 	if n := len(f.srv.voice.wakeLoop); n != 0 {
 		t.Errorf("100 more sessions for a room already in use left %d wake-ups, want 0", n)
 	}
 	// Once the room has gone quiet again, the next session wakes the loop.
 	f.clock.Advance(voiceSessionRecent + time.Second)
-	f.srv.voice.noteSession(r)
+	f.srv.voice.noteSession(r, false)
 	if n := len(f.srv.voice.wakeLoop); n != 1 {
 		t.Errorf("a session after the room went idle left %d wake-ups, want 1", n)
 	}

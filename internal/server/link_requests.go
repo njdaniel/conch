@@ -124,7 +124,12 @@ func (s *Server) handleCreateLinkRequest(w http.ResponseWriter, r *http.Request)
 			Compose: composeLinkRequestApproval(now),
 		},
 	})
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// The stored link-request channel is a temporary room (issue #3234).
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrLinkRequestsOff), errors.Is(err, store.ErrLinkRequestChannelChanged):
 		writeLinkRequestsOff(w)
 		return
@@ -269,6 +274,8 @@ func (s *Server) handleClaimLinkRequest(w http.ResponseWriter, r *http.Request) 
 		writeInvitesPaused(w)
 	case errors.Is(err, store.ErrInviteAllowanceExceeded):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeInviteAllowanceExceeded, "you already have as many open member links as you may")
+	case errors.Is(err, store.ErrCredentialInvalid):
+		writeUnauthenticated(w)
 	case err != nil:
 		slog.ErrorContext(ctx, "link requests: claim failed", "principal", caller.ID, "request", id, "error", err)
 		writeInternalError(w)

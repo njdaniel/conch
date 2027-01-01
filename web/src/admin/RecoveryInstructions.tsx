@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { refusalLine } from './permissions';
 
 const maxBytes = 2048;
@@ -9,6 +10,7 @@ export function RecoveryInstructions({ onUnauthorized }: { readonly onUnauthoriz
   const [saved, setSaved] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const status = useRef<HTMLParagraphElement>(null);
   const [line, setLine] = useState('');
   const [attempt, setAttempt] = useState(0);
   const writing = useRef<AbortController | null>(null);
@@ -43,6 +45,8 @@ export function RecoveryInstructions({ onUnauthorized }: { readonly onUnauthoriz
     if (result.ok) {
       setSaved(draft);
       setLine(draft === '' ? 'Recovery instructions cleared.' : 'Recovery instructions saved.');
+      // Save is off again now, so the line that says so takes the focus.
+      status.current?.focus();
     } else if (result.failure === 'unauthorized') onUnauthorized();
     else setLine(refusalLine(result, 'Could not confirm the change to recovery instructions.'));
   }
@@ -71,10 +75,10 @@ export function RecoveryInstructions({ onUnauthorized }: { readonly onUnauthoriz
             setAttempt((now) => now + 1);
           }}>Try again</button>
         ) : (
-          <button type="submit" disabled={saved === null || draft === saved || tooLong || busy}>{busy ? 'Saving…' : 'Save recovery instructions'}</button>
+          <button type="submit" disabled={saved === null || draft === saved || tooLong} {...busyButton(busy)}>{busy ? 'Saving…' : 'Save recovery instructions'}</button>
         )}
       </div>
-      <p role="status">{line || (saved === null ? 'Loading recovery instructions…' : '')}</p>
+      <p ref={status} role="status" tabIndex={-1}>{line || (saved === null ? 'Loading recovery instructions…' : '')}</p>
     </form>
   );
 }

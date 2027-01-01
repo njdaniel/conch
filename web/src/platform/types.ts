@@ -26,10 +26,12 @@ import type {
   ShareSoundSource,
   ShareSoundSourceResult,
   ShareSoundStartResult,
+  VoiceCallQualityResult,
   VoiceCommandResult,
   VoiceDiagnostic,
   VoiceDeviceKey,
   VoiceKeyDevicesResult,
+  VoicePersonVolume,
   VoiceSaveResult,
   VoiceTalkModeResult,
   VoiceTalkBindingResult,
@@ -254,10 +256,19 @@ export interface NativeVoice {
   join(request: { readonly channel: ChannelName; readonly muted?: boolean; readonly deafened?: boolean }): Promise<NativeVoiceOutcome>;
   leave(): Promise<NativeVoiceOutcome>;
   retry(): Promise<NativeVoiceOutcome>;
+  readonly rejoin?: (generation: number) => Promise<NativeVoiceOutcome>;
   setMute(muted: boolean): Promise<VoiceCommandResult>;
   setDeafen(deafened: boolean): Promise<VoiceCommandResult>;
   setDevices(devices: { readonly input?: string; readonly output?: string }): Promise<VoiceCommandResult>;
   setTalkMode(mode: VoiceControlTalkMode, save?: true): Promise<VoiceTalkModeResult>;
+  // How loud every person is played, 0 (silence) to 100 (as sent), all of them
+  // at once (issue #3576): held for the running helper and every later start.
+  // It resolves once main has it, false if it could not be given. Whether a
+  // helper can do it is the view's helper.version, 6 or later.
+  readonly setVolumes?: (volumes: readonly VoicePersonVolume[]) => Promise<boolean>;
+  // Every other person's call quality now (issue #2826). Each call asks the
+  // helper once, so it is called only while the diagnostics show the numbers.
+  readonly callQuality?: () => Promise<VoiceCallQualityResult>;
   // The helper's one-shot runs (issue #1379, D3-8): the device list, and a
   // choice kept for the next session (`config set`). Neither changes a live
   // session; setDevices and setTalkMode do.
@@ -268,6 +279,10 @@ export interface NativeVoice {
   readonly saveTalkBinding?: (request: VoiceTalkBindingRequest) => Promise<VoiceTalkBindingResult>;
   // The screen companion (issue #1581). Absent when the bridge has none.
   readonly companion?: NativeCompanion;
+  // Whether main says this computer can't capture the screen at all, known
+  // before anybody presses Share (issue #3807). Not true for a reason that a
+  // press may get past, nor when main can't say.
+  readonly captureUnsupported?: () => Promise<boolean>;
   // The share's sound (issue #1854). Absent when the bridge has none.
   readonly shareSound?: NativeShareSound;
 }

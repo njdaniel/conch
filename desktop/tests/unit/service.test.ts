@@ -368,6 +368,25 @@ describe('the request function', () => {
 
 });
 
+describe('A document’s tag through main (issue #3581)', () => {
+  it('goes to the page with the read and to the server with the write, and with no other operation', async () => {
+    const tag = `"${'a'.repeat(64)}"`;
+    const fake = await startHttp((_r, res) => {
+      res.setHeader('ETag', tag);
+      sendJson(res, 200, { volumes: [] });
+    });
+    servers.push(fake);
+    const { session, service } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt(CANARY_TOKEN);
+    expect(await service.request({ operation: 'getVoicePreferences' })).toEqual({ kind: 'reply', status: 200, body: { volumes: [] }, etag: tag });
+    await service.request({ operation: 'putVoicePreferences', body: { volumes: [] }, ifMatch: tag });
+    expect(fake.seen.map((r) => r.headers['if-match'])).toEqual([undefined, tag]);
+    expect(await service.request({ operation: 'getVoicePreferences', ifMatch: tag })).toEqual({ kind: 'none', reason: 'unsupported' });
+    expect(fake.seen).toHaveLength(2);
+  });
+});
+
 describe('Preview as member through main (issue #1540)', () => {
   it('carries previewAs to a previewable read, and refuses it on any other operation whatever the renderer says', async () => {
     const fake = await startHttp((_r, res) => {

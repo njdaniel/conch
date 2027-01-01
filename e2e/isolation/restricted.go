@@ -213,7 +213,7 @@ func (w *world) auditRows(action string) ([]schema.AuditEventV1, error) {
 // restrictedPhase runs the restricted operator's rows. It answers how many
 // were run.
 func (w *world) restrictedPhase() (int, error) {
-	tag := newTag(w.tag, w.btag, w.ptag, w.qtag)
+	tag := w.names.tag("rho-*-", "no-such-channel-*")
 	name := func(s string) string { return "rho-" + tag + "-" + s }
 	var whoami schema.WhoAmIResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &whoami); err != nil {
@@ -504,6 +504,12 @@ func (w *world) restrictedPhase() (int, error) {
 			"/v1/channels/" + aChan + "/bans/" + itoa(w.a.people[0].id), "/v1/channels/" + ghost + "/bans/" + itoa(w.a.people[0].id)},
 		{"DELETE /v1/channels/{channel}/voice/participants/{principal_id}", http.MethodDelete,
 			"/v1/channels/" + aChan + "/voice/participants/" + itoa(w.a.people[0].id), "/v1/channels/" + ghost + "/voice/participants/" + itoa(w.a.people[0].id)},
+		// The moderator's mute (issue #3607): the same uniform 404.
+		{"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", http.MethodPut,
+			"/v1/channels/" + aChan + "/voice/participants/" + itoa(w.a.people[0].id) + "/mute", "/v1/channels/" + ghost + "/voice/participants/" + itoa(w.a.people[0].id) + "/mute"},
+		{"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", http.MethodDelete,
+			"/v1/channels/" + aChan + "/voice/participants/" + itoa(w.a.people[0].id) + "/mute", "/v1/channels/" + ghost + "/voice/participants/" + itoa(w.a.people[0].id) + "/mute"},
+		{"GET /v1/channels/{channel}/voice/mutes", http.MethodGet, "/v1/channels/" + aChan + "/voice/mutes", "/v1/channels/" + ghost + "/voice/mutes"},
 	} {
 		var body any
 		if c.method == http.MethodPost || c.method == http.MethodPut {

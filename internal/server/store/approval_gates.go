@@ -464,9 +464,13 @@ func (s *Store) auditUnregisteredGate(ctx context.Context, principalID int64, er
 	}
 	actor, subject := principalActor(principalID), approvalSubject(ue.approvalID)
 	detail := fmt.Sprintf("table=%s column=%s", ue.link.Table, ue.link.Column)
-	if _, _, aerr := insertAuditEvent(context.WithoutCancel(ctx), s.db, auditRow{
-		actor: actor, action: AuditApprovalGateUnregistered, subject: subject, detail: detail,
-		at: time.Now(), once: true,
+	actx := context.WithoutCancel(ctx)
+	if aerr := s.writeInTurn(actx, func(db execer) error {
+		_, _, err := insertAuditEvent(actx, db, auditRow{
+			actor: actor, action: AuditApprovalGateUnregistered, subject: subject, detail: detail,
+			at: time.Now(), once: true,
+		})
+		return err
 	}); aerr != nil {
 		slog.ErrorContext(ctx, "store: could not audit a decision refused for an unregistered approval gate",
 			"approval_id", ue.approvalID, "table", ue.link.Table, "column", ue.link.Column, "error", aerr)

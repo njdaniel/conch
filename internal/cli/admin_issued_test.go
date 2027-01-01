@@ -69,7 +69,7 @@ func TestAdminIssuedToOthers(t *testing.T) {
 			writeJSON(w, schema.RoleChangeResponseV1{Principal: schema.PrincipalAdminV1{ID: 7, Role: schema.RoleMember}})
 		}, "principal 7 role member owner false manages - invites closed 0 credentials revoked 0 hooks revoked 0 live credentials 0 hooks bound 0\n", "", 1},
 		{"revoke-issued dry run", []string{"principal", "revoke-issued", "7"}, func(http.ResponseWriter, *http.Request) {},
-			"would revoke every live credential and hook principal 7 issued to others. This also ends what other people made while using a credential principal 7 gave them, including credentials and hooks of agents. Sign-ins of their own stay. Run again with --yes to do it\n", "", 0},
+			"would revoke every live credential and hook principal 7 issued to others. This also ends what other people made while using a credential principal 7 gave them, including credentials and hooks of agents, and closes the sign-in links from any of these that nobody has used yet. Every open invite principal 7 made, or somebody made with such a credential, closes too; whoever already joined stays. Sign-ins of their own stay. Run again with --yes to do it\n", "", 0},
 		{"revoke-issued --yes", []string{"principal", "revoke-issued", "7", "--yes"}, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost || r.URL.Path != "/v1/principals/7/issued/revoke-all" {
 				http.NotFound(w, r)

@@ -434,7 +434,8 @@ fn the_hello_comes_first_and_an_owner_that_never_starts_it_ends_it() {
                     "conch.voice_control.v2",
                     "conch.voice_control.v3",
                     "conch.voice_control.v4",
-                    "conch.voice_control.v5"
+                    "conch.voice_control.v5",
+                    "conch.voice_control.v6"
                 ]
             );
             assert_eq!(
@@ -603,7 +604,7 @@ async fn a_parent_that_dies_while_the_control_pipe_stays_open_is_noticed_and_it_
     assert!(took < bound, "ended {took:?} after its parent died");
     eprintln!("parent died: the helper ended {took:?} after");
     // The final state is best effort (`docs/design/tui-voice.md` §5, rule 11): the helper
-    // gives it 250 ms to be written, and on a machine so loaded that its writer thread
+    // gives it 2 s in all to be written, and on a machine so loaded that its writer thread
     // is not scheduled in that time it leaves without it, and says so. The owner side
     // takes the end of the pipe as the helper ending. So a missing final state passes
     // only with that line in standard error: a helper that left it out when it could
@@ -1366,7 +1367,6 @@ async fn nobody_listening_is_exit_2_at_once_without_a_retry() {
     // The file stays, as a stale one does after a crash.
     drop(owner.listener);
     wait_for_connection_refusal(&owner.socket).await;
-    let began = Instant::now();
     let mut helper = spawn_endpoint(
         &private,
         &owner.run,
@@ -1382,14 +1382,12 @@ async fn nobody_listening_is_exit_2_at_once_without_a_retry() {
         "{}",
         helper.stderr()
     );
-    assert!(
-        began.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        began.elapsed()
-    );
     let stderr = helper.stderr();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.contains("cannot connect"), "{stderr}");
+    // Refused, not given up on: the connect was not waited for or tried until its limit.
+    // That it is tried once is counted in `channel`'s tests.
+    assert!(!stderr.contains("in time"), "{stderr}");
     assert!(!stderr.contains(FAKE_NONCE), "{stderr}");
 }
 

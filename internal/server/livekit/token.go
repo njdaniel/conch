@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// MaxNameBytes is the longest participant name LiveKit lets in, in bytes: its
+// limit.max_participant_name_length, which is 256 unless its configuration
+// says otherwise. A longer one is refused when the holder connects, with HTTP
+// 400 (measured on 1.14.1: 256 bytes admitted, 257 refused; issue #3244).
+const MaxNameBytes = 256
+
 // JoinParams describes one join token. The caller supplies the identity: this
 // package knows nothing about principals.
 type JoinParams struct {
@@ -21,6 +27,12 @@ type JoinParams struct {
 	// CanPublish allows publishing the microphone source alone, for both
 	// channel voice and private calls. Without it the holder can only listen.
 	CanPublish bool
+	// NoSubscribe withholds receiving from a standard join grant: an agent
+	// that may talk in a channel and not listen to it (Permissions V2 B4,
+	// issue #3242). False is a person's grant, exactly as it was before the
+	// field. A companion says whether it receives in Companion, so the two
+	// are not combined.
+	NoSubscribe bool
 	// Companion, when set, replaces the person's grant (a microphone, and
 	// receiving) with a companion's or a viewer's (issue #933). Nil uses
 	// the person's standard join grant.
@@ -28,17 +40,18 @@ type JoinParams struct {
 	// combined, and a caller that sets both gets an error rather than a
 	// guess about which was meant.
 	Companion *CompanionJoin
-	// Metadata is set by conchd for channel voice connections. The join
-	// grant forbids the participant from changing it.
+	// Metadata is set by conchd for channel voice connections.
 	Metadata string
 	// Name, when set, becomes the token's "name": the participant name
-	// LiveKit shows the room API and every other participant. Attributes,
-	// when set, become its "attributes". Either one, like Metadata, makes the
-	// grant forbid the participant from changing its own name, metadata and
-	// attributes (canUpdateOwnMetadata false; measured on 1.13.7, issue
-	// #3239). Both are for marking an agent's connection (Permissions V2 B4,
-	// docs/design/permissions-v2/03-design.md §5.2); no route sets them yet,
-	// and when both are unset the token is exactly what it was without them.
+	// LiveKit shows the room API and every other participant. It may be at
+	// most MaxNameBytes long. Attributes, when set, become its "attributes".
+	// Both mark an agent's connection (Permissions V2 B4,
+	// docs/design/permissions-v2/03-design.md §5.2; issue #3244) and are
+	// unset for a person.
+	//
+	// Every join token, whatever it sets, forbids its holder to change its own
+	// name, metadata and attributes (canUpdateOwnMetadata false; measured in
+	// issue #3239).
 	Name       string
 	Attributes map[string]string
 	// Lifetime sets "exp". LiveKit checks a token only when a connection
@@ -68,7 +81,9 @@ type CompanionJoin struct {
 
 // joinGrant is LiveKit's "video" grant for a participant. LiveKit treats an
 // absent canPublish/canSubscribe/canPublishData as true, so these are never
-// omitted: a false must be written out.
+// omitted: a false must be written out. canUpdateOwnMetadata is written out
+// too, and is false on every token: nothing sets it, and conchd does not rely
+// on LiveKit's default.
 type joinGrant struct {
 	RoomJoin             bool     `json:"roomJoin"`
 	Room                 string   `json:"room"`
@@ -76,7 +91,7 @@ type joinGrant struct {
 	CanPublish           bool     `json:"canPublish"`
 	CanPublishData       bool     `json:"canPublishData"`
 	CanPublishSources    []string `json:"canPublishSources"`
-	CanUpdateOwnMetadata *bool    `json:"canUpdateOwnMetadata,omitempty"`
+	CanUpdateOwnMetadata bool     `json:"canUpdateOwnMetadata"`
 }
 
 // adminGrant is the "video" grant for a room-API call. Each call sets only
@@ -108,7 +123,7 @@ type claims struct {
 	Metadata  string `json:"metadata,omitempty"`
 	// Name and Attributes come after every older claim, and are omitted when
 	// empty, so a token that sets neither is byte for byte what it was before
-	// they existed (pinned by TestJoinTokenUnchangedWithoutMarks).
+	// they existed (pinned by TestJoinTokenWithoutMarks).
 	Name       string            `json:"name,omitempty"`
 	Attributes map[string]string `json:"attributes,omitempty"`
 }
@@ -137,8 +152,14 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 	if p.Companion != nil && p.CanPublish {
 		return "", errors.New("livekit: a companion join token takes its publish rights from Companion alone")
 	}
+	if p.Companion != nil && p.NoSubscribe {
+		return "", errors.New("livekit: a companion join token says whether it receives in Companion alone")
+	}
 	if _, empty := p.Attributes[""]; empty {
 		return "", errors.New("livekit: join token attributes need non-empty keys")
+	}
+	if len(p.Name) > MaxNameBytes {
+		return "", errors.New("livekit: join token name is longer than LiveKit admits")
 	}
 	var id [12]byte
 	if _, err := rand.Read(id[:]); err != nil {
@@ -147,14 +168,11 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 	grant := joinGrant{
 		RoomJoin:          true,
 		Room:              p.Room,
-		CanSubscribe:      true,
+		CanSubscribe:      !p.NoSubscribe,
 		CanPublish:        p.CanPublish,
 		CanPublishData:    false,
 		CanPublishSources: []string{"microphone"},
-	}
-	if p.Metadata != "" || p.Name != "" || len(p.Attributes) > 0 {
-		canUpdate := false
-		grant.CanUpdateOwnMetadata = &canUpdate
+		// CanUpdateOwnMetadata stays false for everybody.
 	}
 	if co := p.Companion; co != nil {
 		grant.CanSubscribe = co.CanSubscribe

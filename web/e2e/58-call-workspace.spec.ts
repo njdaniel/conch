@@ -3,10 +3,11 @@
 // share ends and voice removal never change that layout by themselves. The
 // same machine supplies fake microphone, camera and screen devices through
 // the pinned LiveKit of voice-world.ts; these are not real-device tests.
-import type { Browser, BrowserContextOptions, ConsoleMessage, Locator, Page, Request, Route } from '@playwright/test';
+import type { Browser, BrowserContextOptions, Locator, Page, Request } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
-import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
+import { answered } from './livekit-admin';
+import { enter, inbound as inboundStats, joinVoice, leave, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
 
@@ -91,134 +92,6 @@ async function openWorkspaceChannel(page: Page, name: string): Promise<void> {
   await openChannel(page, name);
 }
 
-const conflictMessage = 'Failed to load resource: the server responded with a status of 409 (Conflict)';
-
-// A claim-scoped release can lose the race with room rotation (#2829).
-// While watching, the page's fetch records each DELETE it issues to the
-// retired claim's URL, and whether the Stop sharing click had happened when
-// the page issued it. One line is excused, and only when exactly one such
-// DELETE was issued, after the click, and conchd answered it 409
-// voice_share_stale, and Chromium logged exactly one 409 for that URL.
-async function watchRetiredShareRelease(
-  stopSharing: Locator, releaseUrl: string, lines: readonly string[],
-): Promise<() => Promise<number | undefined>> {
-  const page = stopSharing.page();
-  const watch = await stopSharing.evaluateHandle((button, url) => {
-    const state = { clicked: false, releases: [] as { afterClick: boolean; status?: number; code?: unknown }[] };
-    const own = Object.getOwnPropertyDescriptor(window, 'fetch');
-    const original = window.fetch.bind(window);
-    const onClick = (event: Event) => {
-      if (event.target instanceof Node && button.contains(event.target)) state.clicked = true;
-    };
-    const watched: typeof window.fetch = async (input, init) => {
-      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-      const target = new URL(input instanceof Request ? input.url : input, location.href).href;
-      const release = method.toUpperCase() === 'DELETE' && target === url
-        ? { afterClick: state.clicked, status: undefined as number | undefined, code: undefined as unknown }
-        : undefined;
-      if (release !== undefined) state.releases.push(release);
-      const response = await original(input, init);
-      if (release !== undefined) {
-        release.status = response.status;
-        const body: unknown = await response.clone().json().catch(() => null);
-        if (body !== null && typeof body === 'object' && 'code' in body) release.code = body.code;
-      }
-      return response;
-    };
-    window.addEventListener('click', onClick, { capture: true });
-    window.fetch = watched;
-    return {
-      state,
-      stop: () => {
-        window.removeEventListener('click', onClick, { capture: true });
-        if (window.fetch === watched && own !== undefined) Object.defineProperty(window, 'fetch', own);
-      },
-    };
-  }, releaseUrl);
-  const errors: number[] = [];
-  const onConsole = (message: ConsoleMessage) => {
-    // Chromium's own network line has no arguments; a script's console.error
-    // of the same text has one.
-    if (message.type() === 'error' && message.text() === conflictMessage &&
-        message.location().url === releaseUrl && message.args().length === 0) {
-      // The page watcher was attached first and already appended this line.
-      errors.push(lines.length - 1);
-    }
-  };
-  page.on('console', onConsole);
-  return async () => {
-    page.off('console', onConsole);
-    const releases = await watch.evaluate(({ state, stop }) => {
-      stop();
-      return state.releases;
-    });
-    await watch.dispose();
-    const [release] = releases;
-    if (releases.length !== 1 || errors.length !== 1 || release === undefined) return;
-    if (release.afterClick && release.status === 409 && release.code === 'voice_share_stale') return errors[0];
-  };
-}
-
-test('only the browser conflict for the retired share release is allowed', async ({ page }) => {
-  const origin = 'http://call-workspace.test';
-  const path = '/v1/channels/voice-room/voice/share';
-  const retired = `${origin}${path}?started_at=2026-12-15T01%3A00%3A00Z`;
-  const current = `${origin}${path}?started_at=2026-12-15T01%3A00%3A01Z`;
-  const lines: string[] = [];
-  page.on('console', (message) => { lines.push(`${message.type()}: ${message.text()}`); });
-  await page.route(origin + '/', (route) => route.fulfill({
-    contentType: 'text/html', body: '<!doctype html><button>Stop sharing</button>',
-  }));
-  await page.goto(origin);
-  const stopSharing = page.getByRole('button', { name: 'Stop sharing' });
-  const requestRelease = (method: string, url: string) => page.evaluate(async ({ url, method }) => {
-    const response = await fetch(url, { method });
-    await response.json();
-  }, { url, method });
-
-  async function check(method: string, url: string, code: string, allowed: boolean, count = 1): Promise<void> {
-    const respond = (route: Route) => route.fulfill({ status: 409, json: { code } });
-    await page.route(url, respond);
-    try {
-      const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
-      // An app log with the same text must still fail expectClean.
-      const scriptLog = page.waitForEvent('console', (message) =>
-        message.location().url === retired && message.text() === conflictMessage && message.args().length === 1);
-      await page.addScriptTag({ content: `console.error(${JSON.stringify(conflictMessage)});\n//# sourceURL=${retired}` });
-      await scriptLog;
-      await stopSharing.click();
-      const before = lines.length;
-      for (let i = 0; i < count; i++) {
-        const logged = page.waitForEvent('console', (message) => message.location().url === url && message.text() === conflictMessage);
-        await requestRelease(method, url);
-        await logged;
-      }
-      expect(await finish()).toBe(allowed ? before : undefined);
-    } finally {
-      await page.unroute(url, respond);
-    }
-  }
-
-  await check('DELETE', retired, 'voice_share_stale', true);
-  await check('POST', retired, 'voice_share_stale', false);
-  await check('DELETE', current, 'voice_share_stale', false);
-  await check('DELETE', retired, 'voice_no_session', false);
-  await check('DELETE', retired, 'voice_share_stale', false, 2);
-
-  const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
-  // The page issues the DELETE before the click; its 409 is held until after
-  // the click, so only when the page issued it tells the two apart.
-  await page.route(retired, async (route) => {
-    await stopSharing.click();
-    await route.fulfill({ status: 409, json: { code: 'voice_share_stale' } });
-  }, { times: 1 });
-  const logged = page.waitForEvent('console', (message) => message.location().url === retired && message.text() === conflictMessage);
-  await requestRelease('DELETE', retired);
-  await logged;
-  expect(await finish(), 'a release issued before the click stays unexpected').toBeUndefined();
-  expect(await page.evaluate(() => window.fetch.toString()), 'the page has its own fetch back').toContain('[native code]');
-});
-
 test.describe('the persistent call workspace', () => {
   let vw: VoiceWorld;
   let stopWorld: (() => void) | undefined;
@@ -261,6 +134,16 @@ test.describe('the persistent call workspace', () => {
 
   test.afterAll(() => {
     stopWorld?.();
+  });
+
+  // Every test starts in an empty room. One whose page closed without its
+  // "leave" reaching LiveKit (people.ts, leave) stays listed until LiveKit
+  // times them out, about 20 s, still sharing: a later test then draws one
+  // tile more than it counts on, and its layout does not fit.
+  test.beforeEach(async ({ }, info) => {
+    const within = 45_000;
+    info.setTimeout(info.timeout + within);
+    await expect.poll(() => answered(vw.participants()), { timeout: within, message: 'the voice room is empty before the test' }).toEqual([]);
   });
 
   // The member cell of use_camera, restored after every revocation check.
@@ -306,13 +189,13 @@ test.describe('the persistent call workspace', () => {
     await expect(button).toHaveAttribute('aria-pressed', String(on));
   }
 
-  async function expectClean(p: Person, renewalLog: readonly BrowserLogEntry[] = [], retiredShareError?: number): Promise<void> {
+  async function expectClean(p: Person, renewalLog: readonly BrowserLogEntry[] = []): Promise<void> {
     await p.watch.settled();
     const lines = withoutJoinTokenInSocketRefusals(p.watch.console, renewalLog, vw.livekitOrigin);
     expect(secretLines(lines, p.watch.browserLog, vw.secrets), 'a secret in the console').toEqual([]);
-    // Skip only a line whose token the shared matcher removed or the confirmed
-    // release of a retired share. Both still went through the secret check.
-    const errors = lines.filter((line, i) => i !== retiredShareError && line === p.watch.console[i] && /^(error|pageerror): /.test(line));
+    // Skip only a line whose token the shared matcher removed. It still went
+    // through the secret check.
+    const errors = lines.filter((line, i) => line === p.watch.console[i] && /^(error|pageerror): /.test(line));
     expect(errors, `${p.member.name} has no unexpected console error`).toEqual([]);
     expect(p.watch.console.filter((line) => /Content Security Policy|Refused to|[Pp]ermissions policy/.test(line))).toEqual([]);
     expect(p.watch.policy, 'Permissions-Policy reports').toEqual([]);
@@ -337,13 +220,39 @@ test.describe('the persistent call workspace', () => {
       };
     });
   };
-  // A pointer over the share shows its controls (they fade after a pause).
+  // A pointer over the share shows its controls (they fade after a pause). Two
+  // moves a pixel apart, so that one is a move wherever the pointer was.
   const wake = async (page: Page): Promise<void> => {
     const box = await shareView(page).locator('.share-frame').boundingBox();
     if (box === null) throw new Error('no share frame');
+    await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 3);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
   };
   const controlsOpacity = (page: Page): Promise<string> => shareView(page).locator('.share-controls').evaluate((el) => getComputedStyle(el).opacity);
+  // Wakes and acts, again until act succeeds. One move is not enough (issue
+  // #3592): a slow machine can let the controls fade again before act gets to
+  // them, and after a resize the members drawer may still lie over the picture
+  // when the move lands, so that the share never sees it.
+  const whileShown = (page: Page, act: () => Promise<void>) => expect(async () => {
+    await wake(page);
+    await act();
+  }).toPass({ timeout: 20_000 });
+  // The row fades in over a moment (app.css): wait that out before another move.
+  const shown = (page: Page, message?: string) => expect.poll(() => controlsOpacity(page), { timeout: 2000, ...(message === undefined ? {} : { message }) }).toBe('1');
+  const wakeShown = (page: Page) => whileShown(page, () => shown(page));
+  // For a tap or a press, which cannot be made again without changing what is
+  // checked: watched in the page from before it, so what it did is not missed.
+  // shown: the row has come back since. onlyWoke: the press came while the row
+  // was faded or waking, which makes it only a wake.
+  type Row = { shown: boolean; onlyWoke: boolean };
+  const watchRow = (page: Page) => shareView(page).evaluate((share) => {
+    const row: Row = { shown: false, onlyWoke: false };
+    (window as unknown as { __row?: Row }).__row = row;
+    share.addEventListener('pointerdown', () => { row.onlyWoke = share.classList.contains('idle') || share.classList.contains('waking'); }, { capture: true, once: true });
+    new MutationObserver(() => { if (!share.classList.contains('idle')) row.shown = true; }).observe(share, { attributeFilter: ['class'] });
+  });
+  const watchedRow = (page: Page) => page.evaluate(() => (window as unknown as { __row?: Row }).__row);
+  const broughtBack = (page: Page, message: string) => expect.poll(async () => (await watchedRow(page))?.shown, { message }).toBe(true);
 
   // Read the layout, not pixels. The stage keeps the size it always had. In
   // the open call view the share's controls are icon buttons on the picture's
@@ -357,7 +266,7 @@ test.describe('the persistent call workspace', () => {
     const stop = share.getByRole('button', { name: 'Stop watching', exact: true });
     await expect(stop).toHaveText('Stop watching');
     await expect(stop.locator('svg')).toHaveCount(0);
-    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen' })).toBeVisible();
+    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
     const g = await share.evaluate((share) => {
       const stage = share.closest('.stage');
       const frame = share.querySelector('.share-frame');
@@ -429,19 +338,18 @@ test.describe('the persistent call workspace', () => {
   // Each control, the pop-out and the focus button take a real pointer: a
   // trial click checks the point it would press is its own, not covered.
   const clickable = async (page: Page) => {
-    await wake(page);
     const view = shareView(page);
     for (const control of [
       view.getByRole('button', { name: /^(Mute|Unmute) share$/ }),
       view.getByRole('slider', { name: 'Share volume' }),
-      view.getByRole('button', { name: 'Full screen' }),
+      view.getByRole('button', { name: 'Full screen', exact: true }),
       view.getByRole('button', { name: 'Stop watching' }),
       view.getByRole('button', { name: 'Pop out' }),
     ]) {
       await expect(control).toBeVisible();
-      await control.click({ trial: true, timeout: 5000 });
+      await whileShown(page, () => control.click({ trial: true, timeout: 5000 }));
     }
-    await view.getByRole('button', { name: /^Focus .*screen$/ }).click({ trial: true, position: { x: 8, y: 8 }, timeout: 5000 });
+    await whileShown(page, () => view.getByRole('button', { name: /^Focus .*screen$/ }).click({ trial: true, position: { x: 8, y: 8 }, timeout: 5000 }));
   };
 
   test('P2187 P2694 a watched share fills its stage with Stop watching in its header', async ({ browser }) => {
@@ -541,14 +449,10 @@ test.describe('the persistent call workspace', () => {
 
       // Desktop: shown at first, hidden after about 3 s (opacity 0, still in
       // the tab order), back on a pointer move.
-      await wake(b.page);
-      await expect.poll(() => controlsOpacity(b.page)).toBe('1');
+      await wakeShown(b.page);
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
-      await expect(shareView(b.page).getByRole('button', { name: 'Full screen' })).toHaveCount(1);
-      await wake(b.page);
-      await b.page.mouse.move(300, 400);
-      await wake(b.page);
-      await expect.poll(() => controlsOpacity(b.page)).toBe('1');
+      await expect(shareView(b.page).getByRole('button', { name: 'Full screen', exact: true })).toHaveCount(1);
+      await wakeShown(b.page);
       // Tab into them: the row is shown and stays while focus is in it.
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
       await b.page.mouse.move(2, 2);
@@ -570,8 +474,13 @@ test.describe('the persistent call workspace', () => {
       await expect.poll(() => controlsOpacity(c.page), { timeout: 10_000 }).toBe('0');
       const frame = await shareView(c.page).locator('.share-frame').boundingBox();
       if (frame === null) throw new Error('no share frame');
-      await c.page.touchscreen.tap(frame.x + frame.width / 2, frame.y + frame.height / 4);
-      await expect.poll(() => controlsOpacity(c.page)).toBe('1');
+      // Each try starts from a faded row, so a retry asks the same of the tap
+      // again: a stall can let the row fade before it is read.
+      await expect(async () => {
+        await expect.poll(() => controlsOpacity(c.page), { timeout: 10_000 }).toBe('0');
+        await c.page.touchscreen.tap(frame.x + frame.width / 2, frame.y + frame.height / 4);
+        await expect.poll(() => controlsOpacity(c.page), { timeout: 2000 }).toBe('1');
+      }).toPass({ timeout: 30_000 });
     } finally {
       for (const p of people) await leave(p);
     }
@@ -579,7 +488,11 @@ test.describe('the persistent call workspace', () => {
 
   // The hit target at the centre of each control: the control (or something in
   // it), not the picture's focus button over the whole frame.
+  // The row's opacity is read in the same turn, so that the targets are known
+  // to be the shown or the faded row's.
   const hitTargets = (page: Page) => shareView(page).evaluate((share) => {
+    const controls = share.querySelector('.share-controls');
+    if (controls === null) throw new Error('no controls');
     const out: { name: string; own: boolean; enlarge: boolean; row: boolean }[] = [];
     for (const el of share.querySelectorAll<HTMLElement>('.share-controls button, .share-controls input, .share-frame .share-pip')) {
       const r = el.getBoundingClientRect();
@@ -592,7 +505,7 @@ test.describe('the persistent call workspace', () => {
         row: el.closest('.share-controls') !== null,
       });
     }
-    return out;
+    return { opacity: getComputedStyle(controls).opacity, targets: out };
   });
 
   test('P2187 every control on the picture is its own hit target when shown, and the picture\'s when faded', async ({ browser }) => {
@@ -616,16 +529,20 @@ test.describe('the persistent call workspace', () => {
         for (const [width, height] of sizes) {
           await p.page.setViewportSize({ width, height });
           const where = `${String(width)}×${String(height)}`;
-          await wake(p.page);
-          await expect.poll(() => controlsOpacity(p.page), { timeout: 10_000 }).toBe('1');
-          const shown = await hitTargets(p.page);
-          expect(shown.length, `${where}: the controls are there`).toBeGreaterThanOrEqual(3);
-          expect(shown.filter((t) => !t.own), `${where}: shown, each control is what a press at its centre reaches`).toEqual([]);
+          let targets: Awaited<ReturnType<typeof hitTargets>>['targets'] = [];
+          await whileShown(p.page, async () => {
+            await shown(p.page, `${where}: a move brings the controls`);
+            const read = await hitTargets(p.page);
+            expect(read.opacity, `${where}: still shown when the targets were read`).toBe('1');
+            targets = read.targets;
+          });
+          expect(targets.length, `${where}: the controls are there`).toBeGreaterThanOrEqual(3);
+          expect(targets.filter((t) => !t.own), `${where}: shown, each control is what a press at its centre reaches`).toEqual([]);
           // Faded, nothing invisible in the row takes a press: it is the
           // picture's, which a tap there also wakes the controls with (the
           // pop-out is not in the row and stays).
           await expect.poll(() => controlsOpacity(p.page), { timeout: 10_000 }).toBe('0');
-          const faded = await hitTargets(p.page);
+          const { targets: faded } = await hitTargets(p.page);
           expect(faded.filter((t) => t.row && (t.own || !t.enlarge)), `${where}: faded, a press at a control reaches the picture`).toEqual([]);
         }
       }
@@ -664,7 +581,7 @@ test.describe('the persistent call workspace', () => {
         };
         const mute = view.getByRole('button', { name: /^(Mute|Unmute) share$/ });
         const slider = view.getByRole('slider', { name: 'Share volume' });
-        const full = view.getByRole('button', { name: 'Full screen' });
+        const full = view.getByRole('button', { name: 'Full screen', exact: true });
         const stop = view.getByRole('button', { name: 'Stop watching' });
         // The state each control would change.
         const state = (): Promise<string> => page.evaluate(() => {
@@ -677,11 +594,18 @@ test.describe('the persistent call workspace', () => {
           await faded(page).toBe('0');
           const before = await state();
           const [x, y] = await centre(control);
+          await watchRow(page);
           await page.touchscreen.tap(x, y);
           await page.waitForTimeout(700);
           expect(await state(), `${where}: the first tap on the faded ${name} presses nothing`).toBe(before);
-          await expect.poll(() => controlsOpacity(page), { message: `${where}: and brings the row back` }).toBe('1');
-          await page.touchscreen.tap(x, y);
+          await broughtBack(page, `${where}: and brings the row back`);
+          // The second tap is the one that lands on a shown row: on a slow
+          // machine the row may have faded again, and that tap only wakes it.
+          await expect(async () => {
+            await watchRow(page);
+            await page.touchscreen.tap(x, y);
+            expect((await watchedRow(page))?.onlyWoke, `${where}: the tap on ${name} lands on a shown row`).toBe(false);
+          }).toPass({ timeout: 20_000 });
           await page.waitForTimeout(700);
           if (name === 'Full screen') {
             // Headless may refuse the request; the tap must still reach the button.
@@ -730,9 +654,10 @@ test.describe('the persistent call workspace', () => {
       await faded(tp).toBe('0');
       const frame = await shareView(tp).locator('.share-frame').boundingBox();
       if (frame === null) throw new Error('no frame');
+      await watchRow(tp);
       await tp.touchscreen.tap(frame.x + 40, frame.y + 40);
       await tp.waitForTimeout(600);
-      await expect.poll(() => controlsOpacity(tp)).toBe('1');
+      await broughtBack(tp, 'a wake tap brings the row back');
       await expect(back(tp), 'a wake tap on the picture enlarges nothing').toHaveCount(0);
       await faded(tp).toBe('0');
       const touchMute = shareView(tp).getByRole('button', { name: /^(Mute|Unmute) share$/ });
@@ -758,19 +683,20 @@ test.describe('the persistent call workspace', () => {
       // Mouse resting on a faded control: its first press only wakes the row.
       const mp = mouse.page;
       const mute = shareView(mp).getByRole('button', { name: /^(Mute|Unmute) share$/ });
-      await wake(mp);
-      await expect.poll(() => controlsOpacity(mp)).toBe('1');
+      await wakeShown(mp);
       const [mx, my] = await centreOf(mute);
       await mp.mouse.move(mx, my);
       await faded(mp).toBe('0');
+      await watchRow(mp);
       await mp.mouse.down();
       await mp.mouse.up();
       await mp.waitForTimeout(500);
-      await expect.poll(() => controlsOpacity(mp)).toBe('1');
+      await broughtBack(mp, 'a press on a faded control brings the row back');
       await expect(mute, 'the first press on a faded control presses nothing').toHaveAttribute('aria-pressed', 'false');
       await expect(back(mp)).toHaveCount(0);
       await mp.waitForTimeout(400);
-      await mute.click();
+      // A faded row takes no click, so none is made: wake it and click again.
+      await whileShown(mp, () => mute.click({ timeout: 2000 }));
       await expect(mute, 'the next press is the control\'s').toHaveAttribute('aria-pressed', 'true');
 
       // A press released outside the share does not leave the next click swallowed.
@@ -780,7 +706,7 @@ test.describe('the persistent call workspace', () => {
       await mp.mouse.move(2, 2);
       await mp.mouse.up();
       await mp.waitForTimeout(700);
-      await mute.click();
+      await whileShown(mp, () => mute.click({ timeout: 2000 }));
       await expect(mute, 'a press released outside leaves nothing swallowed').toHaveAttribute('aria-pressed', 'false');
 
     } finally {
@@ -891,17 +817,14 @@ test.describe('the persistent call workspace', () => {
       await share(a);
       await watching(b);
       const view = shareView(b.page);
-      await wake(b.page);
-      await expect.poll(() => controlsOpacity(b.page)).toBe('1');
+      await wakeShown(b.page);
       for (const control of [view.getByRole('button', { name: /^(Mute|Unmute) share$/ }), view.getByRole('slider', { name: 'Share volume' })]) {
-        await wake(b.page);
-        await control.click();
+        await whileShown(b.page, () => control.click({ timeout: 2000 }));
         await b.page.mouse.move(2, 2);
         await b.page.waitForTimeout(500);
         // The control still has focus, from the press, and the row fades anyway.
         await expect(control).toBeFocused();
         await faded(b.page).toBe('0');
-        await wake(b.page);
       }
     } finally {
       for (const p of people) await leave(p);
@@ -1136,11 +1059,12 @@ test.describe('the persistent call workspace', () => {
       const shown = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks()[0] : undefined;
       return {
         sameTrack: mine !== undefined && shown !== undefined && mine.id === shown.id,
-        playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+        playing: video.readyState >= 2 && video.videoWidth > 0,
         muted: video.muted,
         sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
       };
     }), { message: `${where}: the preview plays the local capture`, timeout: 30_000 }).toEqual({ sameTrack: true, playing: true, muted: true, sound: 0 });
+    expect(await nextPicture(preview(page)), `${where}: the preview's pictures keep coming`).toBe(true);
   };
   const measureOwn = (page: Page) => ownStage(page).evaluate((own) => {
       const stage = own.closest('.stage');
@@ -1648,10 +1572,9 @@ test.describe('the persistent call workspace', () => {
         await p.watch.settled();
         return { p, logFrom: p.watch.browserLog.length, tokensBefore: p.watch.conchdTokens.length };
       }));
-      // Stop sharing is available during resumption. If Alice still holds the
-      // old claim locally, releasing it can race conchd retiring the room.
-      // Allow the resulting 409 only for that claim, on Alice's page, and only
-      // if rotation ended it and the server has no replacement claim to stop.
+      // Stop sharing is available during resumption. Alice's page knows by
+      // then that the old claim ended with its room, so it never asks conchd
+      // to release that one (#2921): only a replacement claim, if it has one.
       const voicePath = `/v1/channels/${encodeURIComponent(vw.channel)}/voice`;
       const aliceShare = async () => {
         const presence = await vw.api(a.member.token, 'GET', `${voicePath}?schema=${voicePresenceV2Schema}`);
@@ -1688,7 +1611,6 @@ test.describe('the persistent call workspace', () => {
       await expect(shareView(d.page)).toHaveCount(0);
       const { active: beforeStop } = await aliceShare();
       const stopSharing = voice(a.page).getByRole('button', { name: 'Stop sharing' });
-      const retiredRelease = await watchRetiredShareRelease(stopSharing, releaseUrl(startedAt), a.watch.console);
       const stopFrom = shareRequests.length;
       await stopSharing.click();
       await expect(voice(a.page).getByRole('button', { name: 'Share screen', exact: true })).toBeEnabled();
@@ -1716,13 +1638,14 @@ test.describe('the persistent call workspace', () => {
       }
       await a.watch.settled();
       a.page.off('request', onShareRequest);
-      const retiredShareError = await retiredRelease();
+      expect(shareRequests.slice(stopFrom).filter((request) => request.method() === 'DELETE' && request.url() === releaseUrl(startedAt)).length,
+        'releases of the retired share after Stop sharing').toBe(0);
 
       // 6. Check every context for unexpected console, policy, request and
       // secret failures. Dave's check ran before disablement, whose 401s are
       // expected.
       await expectClean(b);
-      for (const { p, log } of renewed) await expectClean(p, log, p === a && endedByRotation ? retiredShareError : undefined);
+      for (const { p, log } of renewed) await expectClean(p, log);
     } finally {
       for (const p of people) await leave(p);
     }

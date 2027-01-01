@@ -60,6 +60,9 @@ func (s *Server) serveChannelBan(w http.ResponseWriter, r *http.Request, write f
 		writeInternalError(w)
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var callerID int64
 	if caller, ok := callerFrom(ctx); ok {
 		callerID = caller.ID
@@ -72,15 +75,12 @@ func (s *Server) serveChannelBan(w http.ResponseWriter, r *http.Request, write f
 	// subscription outlives the principal's access, whatever this call wrote.
 	// It runs after the commit; the ban is already in force for every new
 	// request, and the voice entitlement check refuses a token not yet signed.
-	s.hub.DropPrincipal(channel.ID, targetID)
-	s.events.dropPrincipal(channel.ID, targetID)
-	s.ceilingMoved(ctx, targetID)
-	s.events.notifyChannelRoster(channel.ID)
-	if res.Cleaned {
-		s.events.notifyChannelsChanged(targetID)
-		s.directoryMembershipChanged(ctx, channel.ID, targetID)
+	s.memberGone(ctx, channel.ID, targetID, res.Cleaned)
+	// A ban from a lobby took them out of the rooms started from it too
+	// (issue #3235).
+	for _, room := range res.Rooms {
+		s.memberGone(ctx, room, targetID, true)
 	}
-	s.voiceMemberRemoved(ctx, channel.ID, targetID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -98,11 +98,19 @@ func (s *Server) handleListChannelBans(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var callerID int64
 	if caller, ok := callerFrom(ctx); ok {
 		callerID = caller.ID
 	}
 	bans, err := s.store.ListChannelBans(ctx, channel.ID, callerID)
+	var room *store.TemporaryRoomError
+	if errors.As(err, &room) {
+		s.refuseRoom(w, r, room)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "bans: list failed", "channel", channel.ID, "error", err)
 		writeInternalError(w)

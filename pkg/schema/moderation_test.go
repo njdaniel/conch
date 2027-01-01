@@ -18,6 +18,13 @@ func TestModerationGoldenFixtures(t *testing.T) {
 		{name: "ban without creator", file: "channel-ban-v1-no-creator.json", new: func() any { return &ChannelBanV1{} }},
 		{name: "ban list", file: "list-channel-bans-response-v1.json", new: func() any { return &ListChannelBansResponseV1{} }},
 		{name: "ban list empty", file: "list-channel-bans-response-v1-empty.json", new: func() any { return &ListChannelBansResponseV1{} }},
+		{name: "voice mute", file: "channel-voice-mute-v1.json", new: func() any { return &ChannelVoiceMuteV1{} }},
+		{name: "voice mute without creator", file: "channel-voice-mute-v1-no-creator.json", new: func() any { return &ChannelVoiceMuteV1{} }},
+		{name: "voice mute list", file: "list-channel-voice-mutes-response-v1.json", new: func() any { return &ListChannelVoiceMutesResponseV1{} }},
+		{name: "voice mute list, a page with more after it", file: "list-channel-voice-mutes-response-v1-page.json", new: func() any { return &ListChannelVoiceMutesResponseV1{} }},
+		{name: "voice mute list empty", file: "list-channel-voice-mutes-response-v1-empty.json", new: func() any { return &ListChannelVoiceMutesResponseV1{} }},
+		{name: "voice mute audit row", file: "audit-event-v1-voice-server-muted.json", new: func() any { return &AuditEventV1{} }},
+		{name: "voice unmute audit row", file: "audit-event-v1-voice-server-unmuted.json", new: func() any { return &AuditEventV1{} }},
 		{name: "author removal", file: "message-v2-removed-author.json", new: func() any { return &MessageV2{} }},
 		{name: "author removal frame", file: "message-removed-v1-author.json", new: func() any { return &MessageRemovedV1{} }},
 		{name: "removed message", file: "message-v2-removed.json", new: func() any { return &MessageV2{} }},
@@ -103,6 +110,93 @@ func TestListChannelBansResponseV1Validate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			checkErr(t, ListChannelBansResponseV1{Bans: tt.bans}.Validate(), tt.wantErr)
 		})
+	}
+}
+
+func validChannelVoiceMute() ChannelVoiceMuteV1 {
+	return ChannelVoiceMuteV1{
+		PrincipalID: 12, Name: "pat", CreatedBy: 3,
+		CreatedAt: NewTimestamp(time.Date(2026, 12, 29, 10, 2, 0, 0, time.UTC)),
+	}
+}
+
+func TestChannelVoiceMuteV1Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*ChannelVoiceMuteV1)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*ChannelVoiceMuteV1) {}},
+		{name: "valid without creator", mutate: func(m *ChannelVoiceMuteV1) { m.CreatedBy = 0 }},
+		{name: "valid self mute", mutate: func(m *ChannelVoiceMuteV1) { m.CreatedBy = m.PrincipalID }},
+		{name: "valid hidden name", mutate: func(m *ChannelVoiceMuteV1) { m.Name = "hidden-12" }},
+
+		{name: "zero principal", mutate: func(m *ChannelVoiceMuteV1) { m.PrincipalID = 0 }, wantErr: "principal_id must be positive, got 0"},
+		{name: "negative principal", mutate: func(m *ChannelVoiceMuteV1) { m.PrincipalID = -1 }, wantErr: "principal_id must be positive, got -1"},
+		{name: "empty name", mutate: func(m *ChannelVoiceMuteV1) { m.Name = "" }, wantErr: "channel voice mute 12 name is required"},
+		{name: "blank name", mutate: func(m *ChannelVoiceMuteV1) { m.Name = " \t" }, wantErr: "channel voice mute 12 name is required"},
+		{name: "negative creator", mutate: func(m *ChannelVoiceMuteV1) { m.CreatedBy = -3 }, wantErr: "created_by must not be negative, got -3"},
+		{name: "no created_at", mutate: func(m *ChannelVoiceMuteV1) { m.CreatedAt = Timestamp{} }, wantErr: "channel voice mute 12 created_at is required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := validChannelVoiceMute()
+			tt.mutate(&m)
+			checkErr(t, m.Validate(), tt.wantErr)
+		})
+	}
+}
+
+func TestListChannelVoiceMutesResponseV1Validate(t *testing.T) {
+	mutes := func(ids ...int64) []ChannelVoiceMuteV1 {
+		out := []ChannelVoiceMuteV1{}
+		for _, id := range ids {
+			m := validChannelVoiceMute()
+			m.PrincipalID = id
+			out = append(out, m)
+		}
+		return out
+	}
+	upTo := func(n int64) []ChannelVoiceMuteV1 {
+		var ids []int64
+		for id := int64(1); id <= n; id++ {
+			ids = append(ids, id)
+		}
+		return mutes(ids...)
+	}
+	tests := []struct {
+		name    string
+		list    ListChannelVoiceMutesResponseV1
+		wantErr string
+	}{
+		{name: "empty", list: ListChannelVoiceMutesResponseV1{Mutes: mutes()}},
+		{name: "ascending", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(12, 31)}},
+		{name: "a full page with more after it", list: ListChannelVoiceMutesResponseV1{Mutes: upTo(MaxChannelVoiceMutesPage), NextAfter: MaxChannelVoiceMutesPage}},
+
+		{name: "null", list: ListChannelVoiceMutesResponseV1{}, wantErr: "array, not null"},
+		{name: "too many", list: ListChannelVoiceMutesResponseV1{Mutes: upTo(MaxChannelVoiceMutesPage + 1)}, wantErr: "at most 200 mutes, got 201"},
+		{name: "descending", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(31, 12)}, wantErr: "ascending principal_id order, without repeats"},
+		{name: "repeated", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(12, 12)}, wantErr: "ascending principal_id order, without repeats"},
+		{name: "invalid entry", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(0)}, wantErr: "principal_id must be positive"},
+		{name: "next_after without mutes", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(), NextAfter: 12}, wantErr: "next_after must be the last mute's principal_id"},
+		{name: "next_after of another entry", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(12, 31), NextAfter: 12}, wantErr: "next_after must be the last mute's principal_id"},
+		{name: "negative next_after", list: ListChannelVoiceMutesResponseV1{Mutes: mutes(12), NextAfter: -1}, wantErr: "next_after must be the last mute's principal_id"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { checkErr(t, tt.list.Validate(), tt.wantErr) })
+	}
+}
+
+func TestVoiceMuteAuditActions(t *testing.T) {
+	for file, want := range map[string]string{
+		"audit-event-v1-voice-server-muted.json":   AuditActionVoiceServerMuted,
+		"audit-event-v1-voice-server-unmuted.json": AuditActionVoiceServerUnmuted,
+	} {
+		var e AuditEventV1
+		readFixture(t, file, &e)
+		if e.Action != want {
+			t.Errorf("%s: action %q, want %q", file, e.Action, want)
+		}
 	}
 }
 

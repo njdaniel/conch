@@ -596,6 +596,11 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 		if err := closeCreatorInvitesTx(ctx, tx, actor, targetID, sel, InviteClosePermissionRevoked, now); err != nil {
 			return RoleChangeResult{}, err
 		}
+		// Every invite somebody else made with a credential of theirs goes,
+		// whatever its kind (issue #3556). invitesClosed counts their own.
+		if _, err := closeInvitesBehindTx(ctx, tx, actor, targetID, InviteClosePermissionRevoked, now); err != nil {
+			return RoleChangeResult{}, err
+		}
 		if err := closeOpenSignInLinksTx(ctx, tx, actor, targetID, true, SignInLinkCloseOperator, now); err != nil {
 			return RoleChangeResult{}, err
 		}
@@ -644,7 +649,7 @@ func populateRoleChangeResultTx(ctx context.Context, tx execer, targetID int64, 
 		return RoleChangeResult{}, err
 	}
 	manages, err := idsTx(ctx, tx,
-		"SELECT channel_id FROM "+liveMembers+" WHERE principal_id = ? AND manages = 1 ORDER BY channel_id ASC", targetID)
+		"SELECT m.channel_id FROM "+liveMembers+" m WHERE m.principal_id = ? AND "+managesSQL("m")+" ORDER BY m.channel_id ASC", targetID)
 	if err != nil {
 		return RoleChangeResult{}, fmt.Errorf("store: list managed channels of %d: %w", targetID, err)
 	}

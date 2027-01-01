@@ -94,6 +94,90 @@ func (l ListChannelBansResponseV1) Validate() error {
 	return nil
 }
 
+// The audit actions of a moderator's voice mute (issue #2631, moderation.md
+// §12.6), each in the transaction of the change it records. A repeat that
+// changes nothing records nothing.
+const (
+	// AuditActionVoiceServerMuted: a person was muted in a channel's voice for
+	// everyone. Actor the moderator, subject the channel, detail
+	// principal=<target>, as a ban's.
+	AuditActionVoiceServerMuted = "voice_server_muted"
+	// AuditActionVoiceServerUnmuted records a lifted mute, in the same shape.
+	AuditActionVoiceServerUnmuted = "voice_server_unmuted"
+)
+
+// MaxChannelVoiceMutesPage is the most mutes one page of a channel's list
+// holds.
+const MaxChannelVoiceMutesPage = 200
+
+// ChannelVoiceMuteV1 is one entry of GET /v1/channels/{channel}/voice/mutes
+// (issue #3606, moderation.md §12.6): a principal whose microphone a moderator
+// muted for everyone in the channel, who muted it, and when. The principal need
+// not be in the call. Its fields are ChannelBanV1's, with the same meaning:
+// Name is the principal's current name, read at list time, for display only.
+type ChannelVoiceMuteV1 struct {
+	PrincipalID int64  `json:"principal_id"`
+	Name        string `json:"name"`
+	// CreatedBy is the principal who muted; omitted when unknown. Only the
+	// list names them: presence does not, and the muted person is not told.
+	CreatedBy int64     `json:"created_by,omitempty"`
+	CreatedAt Timestamp `json:"created_at"`
+}
+
+// Validate reports whether the entry is well-formed: a positive principal_id,
+// a name that is not blank, a created_by that is absent or positive (it may
+// equal principal_id), and a created_at.
+func (m ChannelVoiceMuteV1) Validate() error {
+	if m.PrincipalID <= 0 {
+		return fmt.Errorf("schema: channel voice mute principal_id must be positive, got %d", m.PrincipalID)
+	}
+	if strings.TrimSpace(m.Name) == "" {
+		return fmt.Errorf("schema: channel voice mute %d name is required", m.PrincipalID)
+	}
+	if m.CreatedBy < 0 {
+		return fmt.Errorf("schema: channel voice mute %d created_by must not be negative, got %d", m.PrincipalID, m.CreatedBy)
+	}
+	if m.CreatedAt.IsZero() {
+		return fmt.Errorf("schema: channel voice mute %d created_at is required", m.PrincipalID)
+	}
+	return nil
+}
+
+// ListChannelVoiceMutesResponseV1 is one page of a channel's voice mutes: GET
+// /v1/channels/{channel}/voice/mutes?after=<principal_id>. Mutes is always a
+// JSON array (empty when none), ordered by principal_id, of at most
+// MaxChannelVoiceMutesPage entries. NextAfter is the principal_id to pass as
+// the next request's after; zero (omitted) means there is no later page.
+type ListChannelVoiceMutesResponseV1 struct {
+	Mutes     []ChannelVoiceMuteV1 `json:"mutes"`
+	NextAfter int64                `json:"next_after,omitempty"`
+}
+
+// Validate reports whether the page is well-formed: a non-nil array of at most
+// MaxChannelVoiceMutesPage valid entries in strictly ascending principal_id
+// order, without repeats, and a next_after, when present, that is the last
+// entry's principal_id.
+func (l ListChannelVoiceMutesResponseV1) Validate() error {
+	if l.Mutes == nil {
+		return errors.New("schema: channel voice mutes must be an array, not null")
+	}
+	if len(l.Mutes) > MaxChannelVoiceMutesPage {
+		return fmt.Errorf("schema: channel voice mutes page holds at most %d mutes, got %d", MaxChannelVoiceMutesPage, len(l.Mutes))
+	}
+	for i, m := range l.Mutes {
+		if err := m.Validate(); err != nil {
+			return err
+		}
+		if i > 0 && m.PrincipalID <= l.Mutes[i-1].PrincipalID {
+			return errors.New("schema: channel voice mutes must be in ascending principal_id order, without repeats")
+		}
+	}
+	if l.NextAfter != 0 && (len(l.Mutes) == 0 || l.NextAfter != l.Mutes[len(l.Mutes)-1].PrincipalID) {
+		return errors.New("schema: channel voice mutes next_after must be the last mute's principal_id")
+	}
+	return nil
+}
+
 // MessageRemovedV1 carries the tombstone as the subscriber may see it, read
 // with the subscriber's own reader when the frame is sent. It is sent only
 // to a subscriber who could see the message: a whisper's removal reveals

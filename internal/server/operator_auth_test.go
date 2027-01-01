@@ -33,8 +33,19 @@ func newOperatorFixture(t *testing.T) *operatorFixture {
 // otherAddress is a client address other than the fixture's default one.
 const otherAddress = "198.51.100.7:4321"
 
+// code is secret's code at the fixture's clock. The server records the latest
+// step in its window that a code is of, so while a later step has the same
+// code, spending it would use that step up too and the code after nextStep
+// would be a replay (issue #2994): code moves the clock past such a step.
 func (f *operatorFixture) code(secret []byte) string {
-	return totpCodeAt(secret, totpStep(f.srv.now()))
+	for {
+		now := f.srv.now()
+		code := totpCodeAt(secret, totpStep(now))
+		if _, later := matchTOTP(secret, code, now, totpStep(now)); !later {
+			return code
+		}
+		f.nextStep()
+	}
 }
 
 func (f *operatorFixture) nextStep() { f.advance(schema.TOTPPeriodSeconds * time.Second) }
@@ -593,7 +604,14 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/agents/settings":                                         {reauthAlways, "names the channel that decides what agents may gain (issue #3151)"},
 	"POST /v1/agents/scope-requests/{id}/apply":                       {reauthOperators, "applies an approved widening (issue #3151): grants an agent access, as an operator's claim makes a link"},
 	"GET /v1/dms/settings":                                            {reauthNone, "reads the server-wide DM switch"},
+	"GET /v1/temporary-rooms/settings":                                {reauthNone, "a settings read"},
 	"PUT /v1/dms/settings":                                            {reauthAlways, "opens or closes direct messages server-wide"},
+	"POST /v1/channels/{lobby}/temporary-rooms":                       {reauthNone, "a member makes a room: no grant beyond their own membership of it (issue #3234)"},
+	"PUT /v1/temporary-rooms/{id}":                                    {reauthNone, "a room's name, capacity and access are its owner's, as a channel manager's changes are (issues #3234, #3235)"},
+	"POST /v1/temporary-rooms/{id}/join":                              {reauthNone, "a member joins a room anyone may join (issue #3235)"},
+	"DELETE /v1/temporary-rooms/{id}":                                 {reauthNone, "ending a room takes away its own memberships and grants nothing; its owner may do it (issue #3236)"},
+	"GET /v1/temporary-rooms/{id}/messages":                           {reauthNonOwners, "a closed room's messages, read by who was not in it: the audit export's rule (issue #3236)"},
+	"PUT /v1/temporary-rooms/settings":                                {reauthAlways, "lets members start temporary rooms, or stops them (issue #3233)"},
 	"PUT /v1/translation/settings":                                    {reauthAlways, "turns chat translation on or off server-wide (issue #2836)"},
 	"POST /v2/channels/{channel}/translations":                        {reauthNone, "the caller's own translation request"},
 	"PUT /v1/translation/preferences":                                 {reauthNone, "the caller's own translation preference"},
@@ -618,38 +636,41 @@ var reauthDecisions = map[string]reauthDecision{
 	// A member's own private call actions make no principal, credential,
 	// link, permit or hook. The room grant is scoped to the caller's own
 	// selected endpoint.
-	"POST /v1/dms/{conversation}/calls":                               {reauthNone, "a member's own call invitation: no principal, credential, link, permit or hook, no grant"},
-	"POST /v1/calls/{call}/accept":                                    {reauthNone, "the callee's own answer: no principal, credential, link, permit or hook"},
-	"POST /v1/calls/{call}/decline":                                   {reauthNone, "the callee's own refusal"},
-	"POST /v1/calls/{call}/cancel":                                    {reauthNone, "the caller's own cancel"},
-	"POST /v1/calls/{call}/hangup":                                    {reauthNone, "either side ends its own call"},
-	"POST /v1/calls/{call}/session":                                   {reauthNone, "joins the call on the caller's selected credential"},
-	"POST /v2/channels/{channel}/messages":                            {reauthNone, "a message"},
-	"POST /v2/channels/{channel}/files":                               {reauthNone, "a file"},
-	"POST /v1/channels/{channel}/voice/session":                       {reauthNone, "joins voice"},
-	"POST /v1/channels/{channel}/voice/transmit":                      {reauthNone, "a transmit report"},
-	"PUT /v1/channels/{channel}/voice/presence-state":                 {reauthNone, "reports the caller's own mute and deafen controls"},
-	"POST /v1/channels/{channel}/voice/share":                         {reauthNone, "a screen share"},
-	"DELETE /v1/channels/{channel}/voice/share":                       {reauthNone, "stops a share"},
-	"POST /v1/channels/{channel}/voice/camera":                        {reauthNone, "a camera"},
-	"DELETE /v1/channels/{channel}/voice/camera":                      {reauthNone, "stops a camera"},
-	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}": {reauthNone, "reduce-only: removes a person from the rooms, grants nothing and changes no membership"},
-	"GET /v1/channels/{channel}/bans":                                 {reauthNone, "a read of the ban list"},
-	"PUT /v1/channels/{channel}/bans/{principal_id}":                  {reauthNone, "reduce-only: bans and removes the membership; grants nothing (issue #851)"},
-	"DELETE /v1/channels/{channel}/bans/{principal_id}":               {reauthNone, "reduce-only: lifts a ban; restores no membership, socket or right (issue #851)"},
-	"POST /v1/channels/{channel}/voice/companion":                     {reauthNone, "a companion's or viewer's join token"},
-	"DELETE /v1/channels/{channel}/voice/companion":                   {reauthNone, "removes the caller's own companion"},
-	"PUT /v1/channels/{channel}/voice/companion/audio":                {reauthNone, "the caller's own consent to their companion's share audio"},
-	"DELETE /v1/channels/{channel}/voice/companion/audio":             {reauthNone, "withdraws the caller's own consent"},
-	"POST /v1/sessions":                                               {reauthNone, "a session of the caller's own credential"},
-	"POST /v1/sessions/{id}/heartbeat":                                {reauthNone, "a heartbeat"},
-	"DELETE /v1/sessions/{id}":                                        {reauthNone, "ends the caller's own session"},
-	"POST /v1/sessions/{id}/runs":                                     {reauthNone, "an agent's run"},
-	"POST /v1/runs/{id}/state":                                        {reauthNone, "a run report"},
-	"POST /v1/runs/{id}/activity":                                     {reauthNone, "a run report"},
-	"POST /v1/runs/{id}/interventions":                                {reauthNone, "asks an agent to stop or change course"},
-	"POST /v1/interventions/{id}/ack":                                 {reauthNone, "an agent's answer"},
-	"PUT /v1/channels/{channel}/read-state":                           {reauthNone, "the caller's read mark"},
+	"POST /v1/dms/{conversation}/calls":                                    {reauthNone, "a member's own call invitation: no principal, credential, link, permit or hook, no grant"},
+	"POST /v1/calls/{call}/accept":                                         {reauthNone, "the callee's own answer: no principal, credential, link, permit or hook"},
+	"POST /v1/calls/{call}/decline":                                        {reauthNone, "the callee's own refusal"},
+	"POST /v1/calls/{call}/cancel":                                         {reauthNone, "the caller's own cancel"},
+	"POST /v1/calls/{call}/hangup":                                         {reauthNone, "either side ends its own call"},
+	"POST /v1/calls/{call}/session":                                        {reauthNone, "joins the call on the caller's selected credential"},
+	"POST /v2/channels/{channel}/messages":                                 {reauthNone, "a message"},
+	"POST /v2/channels/{channel}/files":                                    {reauthNone, "a file"},
+	"POST /v1/channels/{channel}/voice/session":                            {reauthNone, "joins voice"},
+	"POST /v1/channels/{channel}/voice/transmit":                           {reauthNone, "a transmit report"},
+	"PUT /v1/channels/{channel}/voice/presence-state":                      {reauthNone, "reports the caller's own mute and deafen controls"},
+	"POST /v1/channels/{channel}/voice/share":                              {reauthNone, "a screen share"},
+	"DELETE /v1/channels/{channel}/voice/share":                            {reauthNone, "stops a share"},
+	"POST /v1/channels/{channel}/voice/camera":                             {reauthNone, "a camera"},
+	"DELETE /v1/channels/{channel}/voice/camera":                           {reauthNone, "stops a camera"},
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":      {reauthNone, "reduce-only: removes a person from the rooms, grants nothing and changes no membership"},
+	"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute":    {reauthNone, "reduce-only: mutes a microphone in one channel; the same moderators lift it (issue #3607)"},
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute": {reauthNone, "lifts a microphone mute; gives no membership, credential or right beyond the member's own (issue #3607)"},
+	"GET /v1/channels/{channel}/voice/mutes":                               {reauthNone, "a read of who is muted in the channel's voice"},
+	"GET /v1/channels/{channel}/bans":                                      {reauthNone, "a read of the ban list"},
+	"PUT /v1/channels/{channel}/bans/{principal_id}":                       {reauthNone, "reduce-only: bans and removes the membership; grants nothing (issue #851)"},
+	"DELETE /v1/channels/{channel}/bans/{principal_id}":                    {reauthNone, "reduce-only: lifts a ban; restores no membership, socket or right (issue #851)"},
+	"POST /v1/channels/{channel}/voice/companion":                          {reauthNone, "a companion's or viewer's join token"},
+	"DELETE /v1/channels/{channel}/voice/companion":                        {reauthNone, "removes the caller's own companion"},
+	"PUT /v1/channels/{channel}/voice/companion/audio":                     {reauthNone, "the caller's own consent to their companion's share audio"},
+	"DELETE /v1/channels/{channel}/voice/companion/audio":                  {reauthNone, "withdraws the caller's own consent"},
+	"POST /v1/sessions":                                                    {reauthNone, "a session of the caller's own credential"},
+	"POST /v1/sessions/{id}/heartbeat":                                     {reauthNone, "a heartbeat"},
+	"DELETE /v1/sessions/{id}":                                             {reauthNone, "ends the caller's own session"},
+	"POST /v1/sessions/{id}/runs":                                          {reauthNone, "an agent's run"},
+	"POST /v1/runs/{id}/state":                                             {reauthNone, "a run report"},
+	"POST /v1/runs/{id}/activity":                                          {reauthNone, "a run report"},
+	"POST /v1/runs/{id}/interventions":                                     {reauthNone, "asks an agent to stop or change course"},
+	"POST /v1/interventions/{id}/ack":                                      {reauthNone, "an agent's answer"},
+	"PUT /v1/channels/{channel}/read-state":                                {reauthNone, "the caller's read mark"},
 	// Reactions (issue #765): authenticated self-writes, never an operator
 	// grant, and two reduce-only moderation removals, like membership removal.
 	"PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}":                   {reauthNone, "the caller's own reaction"},
@@ -831,8 +852,9 @@ func TestRecentAuthGate(t *testing.T) {
 func (f *operatorFixture) signInWithCode(t *testing.T, secret []byte) (string, time.Time) {
 	t.Helper()
 	ch := f.rootChallenge(t, rootPassword, "")
+	code := f.code(secret) // may move the clock, so before at
 	at := f.srv.now()
-	rec := f.completeLogin(t, ch, f.code(secret), "")
+	rec := f.completeLogin(t, ch, code, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login/totp = %d %s", rec.Code, rec.Body)
 	}
@@ -1030,7 +1052,7 @@ func TestOperatorRecoveryEndToEnd(t *testing.T) {
 		}
 	}
 	assertErrorBody(t, f.completeLogin(t, pending, f.code(oldSecret), ""), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
-	// The password alone: no challenge, since the second factor is gone.
+	// The password is gone with the second factor (issue #3175).
 	assertErrorBody(t, f.login(t, "root", rootPassword, ""), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
 
 	setup := f.redeemSetup(t, rec.Setup.Token)

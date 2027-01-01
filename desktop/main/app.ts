@@ -34,6 +34,7 @@ import { linuxShareAudioEnabled, registeredApplicationName, ShareSound } from '.
 import { PrivateCalls } from './voice/private-calls.ts';
 import { VoiceService } from './voice/service.ts';
 import { createKeysAdoption } from './voice/computer-keys.ts';
+import { TalkKeyName } from './voice/talk-key-name.ts';
 import { createVoiceIdentity } from './voice/identity.ts';
 import { Supervisor } from './voice/supervisor.ts';
 import { quitter } from './quit-action.ts';
@@ -62,7 +63,7 @@ import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names
 import { Autostart } from './autostart.ts';
 import { lifecycleNoticeHooks, Notifications, serverNoticeHooks, serverNoticeOpener, ServerNotices } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
-import { WindowMaximized } from './window.ts';
+import { hideWindow, WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
 import { saveChosenFile } from './save-file.ts';
 import { parseManifest, SCHEME, SCHEME_PRIVILEGES } from './scheme.ts';
@@ -143,7 +144,7 @@ export async function start(): Promise<void> {
   // window of the activation in force.
   const owned = () => live.owned();
   const parent = () => (live.window === null || live.window.isDestroyed() ? null : live.window);
-  const gestures = new Gestures(Date.now);
+  const gestures = new Gestures(() => performance.now());
   const links = new Links({
     gestures,
     owned,
@@ -262,7 +263,7 @@ export async function start(): Promise<void> {
         () => false,
       ).then((working) => {
         if (working && !created.isDestroyed()) {
-          created.hide();
+          void hideWindow(created);
           return;
         }
         if (created.isDestroyed()) return;
@@ -539,7 +540,7 @@ export async function start(): Promise<void> {
   // The Linux screen share's sound (issue #1854): on by default on Linux
   // (issue #2554, Nick, 2026-12-05), read here once from main's own
   // environment. CONCH_LINUX_SHARE_AUDIO=0 is the opt-out: then channel voice
-  // negotiation skips v3 and uses v5 for the microphone participant SID, and
+  // negotiation skips v3 and uses v5 or later for the microphone participant SID, and
   // share sound has no service, view or IPC handler. Neither the renderer nor
   // a profile can change the switch. On is
   // every application's sound except the call clients' and Conch's own
@@ -556,7 +557,12 @@ export async function start(): Promise<void> {
   const oneShot = new OneShot({ resources: process.resourcesPath, env: process.env, log });
   // The computer's keys live in the data root's voice.toml (issue #2632).
   const adoptKeys = createKeysAdoption((from, current) => oneShot.adoptKeys(root, from, current));
+  // That key's name, for the dock of every server (issue #2767).
+  // Its reads have a runner of their own, so that none holds up a save.
+  const keyReader = new OneShot({ resources: process.resourcesPath, env: process.env, log });
+  const talkKey = new TalkKeyName(root, (dir) => keyReader.talkBinding(dir), log);
   const voice = new VoiceService({
+    talkKey,
     locked: () => screenLocked() || (hasMuteKey && unmuteBlocked()),
     supervisor: new Supervisor({ resources: process.resourcesPath, env: process.env, log, shareAudio }),
     ...(hasMuteKey ? {
@@ -599,6 +605,7 @@ export async function start(): Promise<void> {
     recheck: () => installed.check(),
     log,
   });
+  if (checked.ok) void talkKey.refresh();
   callActive = () => voice.state().status === 'running';
   // Main's share sound, made below once the companion exists; the companion
   // tells it of every end of a share (its soundEnded).
@@ -1062,6 +1069,7 @@ export async function start(): Promise<void> {
     // revoked at its server, waited for one revoke bound at most (issue #3019).
     void profiles.close().finally(async () => {
       await maximized?.flush();
+      await keyReader.cancel();
       app.quit();
     });
   });

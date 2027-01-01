@@ -308,6 +308,30 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, row.approveOption(), "x")
 			return err
 		}},
+		{name: "a temporary room's owner without the permission", want: store.ErrDecisionNeedsPermission, run: func(t *testing.T, d *doorFixture, row gateRow, _ store.Principal, id int64) error {
+			// The room's owner may decide in the approval channel, manages
+			// the room, and holds nothing else (issue #3234).
+			lobby, err := d.srv.store.CreateChannel(ctx, "lounge")
+			if err != nil {
+				t.Fatal(err)
+			}
+			openForRooms(t, d.authFixture, lobby)
+			yes := true
+			for _, ch := range []int64{lobby.ID, d.approvalCh.ID} {
+				if _, err := d.srv.store.PutChannelMember(ctx, "system", ch, d.alice.ID, 0, &yes); err != nil {
+					t.Fatal(err)
+				}
+			}
+			room, err := d.srv.store.CreateTemporaryRoom(ctx, d.alice.ID, lobby.Name, schema.CreateTemporaryRoomRequestV1{}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if manages, err := d.srv.store.ManagesChannel(ctx, room.ID, d.alice.ID); err != nil || !manages {
+				t.Fatalf("alice manages her room = %v, %v; want so", manages, err)
+			}
+			_, _, err = d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.alice.ID), id, d.alice.ID, row.approveOption(), "x")
+			return err
+		}},
 		{name: "an act-as credential from a lesser issuer", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
 			quinn := d.operator(t, "quinn")
 			cred, _, err := d.srv.store.CreateCredential(ctx, fmt.Sprintf("principal:%d", quinn.ID), rita.ID, "made by quinn", nil)

@@ -11,6 +11,7 @@ import { SettingsOpen } from './joiningSettings';
 import type { ChannelListingV1, ChannelMemberV1 } from './schema/channel';
 import type { Permission, PermissionsResponseV1 } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -398,7 +399,7 @@ describe('the actions send their requests', () => {
     fireEvent.click(submit);
     fireEvent.click(submit);
     await waitFor(() => {
-      expect(sent(calls, 'POST', /\/members$/)).toEqual([{ method: 'POST', path: '/v1/channels/channel-p/members', query: '', body: { name: 'member-1' } }]);
+      expect(sent(calls, 'POST', /\/members$/)).toEqual([{ method: 'POST', path: '/v1/channels/channel-p/members', query: '?channel_id=2', body: { name: 'member-1' } }]);
     });
     expect(await within(row).findByText('Added member-1 to channel-p.')).toBeTruthy();
   });
@@ -876,5 +877,27 @@ describe('archive and restore', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Archive channel' }));
     expect(await within(row).findByText(/Stop it being a default channel first\./)).toBeTruthy();
     expect(region.textContent).not.toContain(leak);
+  });
+});
+
+describe('buttons while their request runs (#3777)', () => {
+  it.each([
+    { name: 'Add person', channel: 'channel-p', item: 'Add person…', route: 'POST /v1/channels/channel-p/members', field: 'Their name', before: [] as string[], button: 'Add person' },
+    { name: 'Rename channel', channel: 'channel-p', item: 'Rename channel…', route: 'PUT /v1/channels/2/name', field: null, before: [], button: 'Rename channel' },
+    { name: 'Make a manager', channel: 'channel-a', item: 'People and managers…', route: 'PUT /v1/channels/channel-a/members/3', field: null, before: ['Let member-1 manage channel-a'], button: 'Make member-1 a manager' },
+    { name: 'Remove', channel: 'channel-a', item: 'People and managers…', route: 'DELETE /v1/channels/channel-a/members/3', field: null, before: ['Remove member-1 from channel-a'], button: 'Remove member-1' },
+  ])('keeps $name focusable and sends one request for two presses', async ({ channel, item, route, field, before, button }) => {
+    const calls = serve(owner, { routes: { [route]: () => held() } });
+    const region = await open();
+    const row = rowOf(region, channel);
+    await choose(row, channel, item);
+    if (field !== null) fireEvent.change(within(row).getByLabelText(field), { target: { value: 'member-1' } });
+    if (item === 'Rename channel…') fireEvent.change(within(row).getByRole('textbox'), { target: { value: 'channel-q' } });
+    for (const name of before) fireEvent.click(await within(row).findByRole('button', { name }));
+    pressTwice(within(row).getByRole('button', { name: button }));
+    const [method, path] = route.split(' ');
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === method && c.path === path)).toHaveLength(1);
+    });
   });
 });

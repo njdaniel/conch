@@ -5,13 +5,29 @@
 // channel. The rules are the terminal client's.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api';
+import { channelMoved } from './channelTarget';
 import type { ChannelV0 } from './schema/channel';
+import { firstDelay, maxDelay } from './state/feed';
+import type { HistoryStatus } from './state/messages';
 import { noFrames, type Frame } from './useFrames';
 import type { LiveStatus } from './useLiveChannel';
 
-// The least time between two mark requests for one channel; the newest id wins
-// when it is over.
+// The least time between two new marks for one channel; the newest id wins
+// when it is over. A transient retry has its own growing delay below.
 export const markInterval = 2000;
+
+// A transient mark goes through the socket's 1 s .. 30 s back-off. A server's
+// Retry-After can lengthen that wait, but not past five times its upper bound.
+const retryAfterCap = 5 * maxDelay;
+const retryDelay = (failures: number, retryAfter?: number) => Math.max(
+  Math.min(maxDelay, firstDelay * 2 ** failures),
+  Math.min(retryAfter === undefined ? 0 : retryAfter * 1000, retryAfterCap),
+);
+
+// No answer, too many requests and a server's or a proxy's error may pass; any
+// other refusal is final.
+const retryable = (result: { readonly failure: api.ApiFailure; readonly status?: number }): boolean =>
+  result.failure === 'network' || result.status === 429 || (result.status ?? 0) >= 500;
 
 // The server's cap on a count (schema.MaxUnreadCount): a count at it means
 // "at least this many".
@@ -33,8 +49,8 @@ export interface Newest {
 // open (issue #728) keeps its mark, its count and the timer of a mark on its
 // way. The name is looked up only to ask the server, at the moment of asking.
 interface Marks {
-  // The newest id a mark was asked for, per channel. A request that fails is
-  // not repeated until a newer message is shown.
+  // The newest id a mark was asked for, per channel. A transient failure rolls
+  // it back and holds the newest id in pending for the back-off.
   marked: Map<number, number>;
   // The mark the server last confirmed. A read it served before that is older
   // than the person's own reading and must not bring a count back.
@@ -42,6 +58,8 @@ interface Marks {
   markedAt: Map<number, number>;
   pending: Map<number, number>;
   timers: Map<number, number>;
+  // Consecutive transient failures, which set the next retry's delay.
+  retries: Map<number, number>;
   // When counts were last read, and the timer that reads once the interval
   // is over, for opening channels quickly one after another.
   readAt: number;
@@ -51,21 +69,97 @@ interface Marks {
   changed: Map<number, number>;
 }
 
-const newMarks = (): Marks => ({ marked: new Map(), acked: new Map(), markedAt: new Map(), pending: new Map(), timers: new Map(), readAt: 0, readTimer: null, version: 0, changed: new Map() });
+const newMarks = (): Marks => ({ marked: new Map(), acked: new Map(), markedAt: new Map(), pending: new Map(), timers: new Map(), retries: new Map(), readAt: 0, readTimer: null, version: 0, changed: new Map() });
 
 const none: ReadonlyMap<string, number> = new Map();
 
 const idOf = (channels: readonly ChannelV0[], name: string | null): number | null =>
   name === null ? null : (channels.find((c) => c.name === name)?.id ?? null);
 
+const modalSelector = 'dialog[open], [aria-modal="true"]';
+
+// The feed stays mounted to keep its scroll position. Its owner says when
+// another view covers it, and the log can also be outside the viewport.
+export function useFeedVisibility() {
+  const feed = useRef<HTMLElement | null>(null);
+  const [shown, setShown] = useState(false);
+  const isShown = useCallback(() => {
+    const el = feed.current;
+    if (el === null || !el.isConnected || el.matches('[inert]') || el.closest('[hidden], [data-feed-covered]') !== null) return false;
+    if (document.fullscreenElement != null && !document.fullscreenElement.contains(el)) return false;
+    const log = el.querySelector('[role="log"]');
+    if (log === null || getComputedStyle(log).visibility === 'hidden') return false;
+    if (typeof IntersectionObserver !== 'function') return true;
+    const box = log.getBoundingClientRect();
+    const left = Math.max(box.left, 0);
+    const top = Math.max(box.top, 0);
+    const right = Math.min(box.right, window.innerWidth);
+    const bottom = Math.min(box.bottom, window.innerHeight);
+    if (left >= right || top >= bottom) return false;
+    // A backdrop dims the feed. Only a dialog that covers all of the visible
+    // log hides it here. The phone's replacement views report separately.
+    return ![...document.querySelectorAll(modalSelector)].some((modal) => {
+      if (modal.contains(log) || getComputedStyle(modal).visibility === 'hidden') return false;
+      const bounds = modal.getBoundingClientRect();
+      return bounds.left <= left && bounds.top <= top && bounds.right >= right && bounds.bottom >= bottom;
+    });
+  }, []);
+  const refresh = useCallback(() => { setShown(isShown()); }, [isShown]);
+  const ref = useCallback((el: HTMLElement | null) => {
+    if (el === null) return;
+    feed.current = el;
+    // Watch the wrappers that show or cover the feed, without watching posts.
+    const attributes = new MutationObserver(refresh);
+    for (let parent: HTMLElement | null = el; parent !== null; parent = parent.parentElement) {
+      attributes.observe(parent, { attributeFilter: ['hidden', 'inert', 'data-feed-covered', 'class'] });
+    }
+    const log = el.querySelector('[role="log"]');
+    const viewport = typeof IntersectionObserver === 'function' ? new IntersectionObserver(refresh) : null;
+    if (log !== null) viewport?.observe(log);
+    const modalSize = viewport !== null && typeof ResizeObserver === 'function' ? new ResizeObserver(refresh) : null;
+    const watchModals = () => {
+      modalSize?.disconnect();
+      if (modalSize !== null) for (const modal of document.querySelectorAll(modalSelector)) modalSize.observe(modal);
+      refresh();
+    };
+    const isModal = (node: Node) => node instanceof Element && (node.matches(modalSelector) || node.querySelector(modalSelector) !== null);
+    const modals = viewport === null ? null : new MutationObserver((records) => {
+      if (records.some((change) => change.type === 'attributes'
+        ? change.attributeName === 'aria-modal' || (change.target instanceof HTMLDialogElement && change.attributeName === 'open') || isModal(change.target)
+        : [...change.addedNodes, ...change.removedNodes].some(isModal))) watchModals();
+    });
+    modals?.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-modal', 'open', 'hidden'] });
+    // A sliding dialog can cover the log without changing either box's size.
+    const onAnimationEnd = (event: AnimationEvent) => {
+      if (event.target instanceof Element && event.target.matches(modalSelector)) refresh();
+    };
+    if (viewport !== null) document.addEventListener('animationend', onAnimationEnd);
+    document.addEventListener('fullscreenchange', refresh);
+    // Publish after the commit, as the observers do.
+    queueMicrotask(() => { if (feed.current === el) watchModals(); });
+    return () => {
+      feed.current = null;
+      attributes.disconnect();
+      viewport?.disconnect();
+      modalSize?.disconnect();
+      modals?.disconnect();
+      document.removeEventListener('animationend', onAnimationEnd);
+      document.removeEventListener('fullscreenchange', refresh);
+      queueMicrotask(refresh);
+    };
+  }, [refresh]);
+  return { ref, shown, isShown, refresh };
+}
+
 export function useReadState({
   signedIn,
   channels,
   loaded,
   open,
-  ready,
+  history,
   newest,
   atBottom,
+  feed,
   status,
   eventsLive,
   frames,
@@ -80,11 +174,11 @@ export function useReadState({
   // Whether the channel list has been read.
   readonly loaded: boolean;
   readonly open: string | null;
-  // Whether the open channel's history is held, so `newest` is its newest.
-  readonly ready: boolean;
+  readonly history: HistoryStatus;
   readonly newest: Newest | null;
   // Whether the reader is at the newest message of the open channel.
   readonly atBottom: boolean;
+  readonly feed: { readonly shown: boolean; readonly isShown: () => boolean; readonly refresh: () => void };
   readonly status: LiveStatus;
   readonly eventsLive: boolean;
   readonly frames: readonly Frame[];
@@ -103,10 +197,15 @@ export function useReadState({
 }): { readonly counts: ReadonlyMap<string, number>; readonly openingMark: number | null } {
   const [counts, setCounts] = useState<ReadonlyMap<number, number>>(new Map());
   const openId = idOf(channels, open);
-  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
-  // Reading means the newest message is on screen: at the bottom, in a tab that
-  // can be seen.
-  const reading = !paused && atBottom && visible;
+  const ready = history === 'ready';
+  const canRead = ready && newest !== null;
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  // The subscription wakes the mark effect when the feed comes back. Check
+  // the committed feed as well when a post and a view change arrive together.
+  const reading = canRead && !paused && atBottom && feed.shown && visible;
+  const isReading = () => canRead && !paused && atBottom && feed.isShown() && document.visibilityState === 'visible';
+  const refreshFeed = feed.refresh;
+  const connected = status === 'open' || (openId === null && eventsLive);
 
   const marks = useRef(newMarks());
   // Freeze the mark for this visit before sending any read of the open history.
@@ -123,14 +222,28 @@ export function useReadState({
   // Moved on at sign-out: an answer to a question asked before is dropped.
   const epoch = useRef(0);
   // What the callbacks below read, as of the last render.
-  const latest = useRef({ channels, open: openId, ready, reading, newest, connected: status === 'open', onUnauthorized, onMissing, paused });
-  latest.current = { channels, open: openId, ready, reading, newest, connected: status === 'open', onUnauthorized, onMissing, paused };
+  const latest = useRef({ channels, open: openId, isReading, newest, connected, onUnauthorized, onMissing, paused });
+  latest.current = { channels, open: openId, isReading, newest, connected, onUnauthorized, onMissing, paused };
   useEffect(() => {
     if (!paused) return;
     for (const timer of marks.current.timers.values()) window.clearTimeout(timer);
     marks.current.timers.clear();
     marks.current.pending.clear();
+    marks.current.retries.clear();
   }, [paused]);
+  useEffect(() => {
+    const known = new Set(channels.map((channel) => channel.id));
+    const m = marks.current;
+    // A channel that leaves the list ends its queued mark as well as its view.
+    for (const channel of m.pending.keys()) {
+      if (known.has(channel)) continue;
+      const timer = m.timers.get(channel);
+      if (timer !== undefined) window.clearTimeout(timer);
+      m.timers.delete(channel);
+      m.pending.delete(channel);
+      m.retries.delete(channel);
+    }
+  }, [channels]);
 
   const setCount = useCallback((channel: number, count: number) => {
     setCounts((prev) => {
@@ -166,7 +279,7 @@ export function useReadState({
         setOpening((previous) => ({ ...previous, settled: true }));
         return;
       }
-      const { channels: known, open: current, ready: held, reading: now, paused: hidden } = latest.current;
+      const { channels: known, open: current, isReading: now } = latest.current;
       const ids = new Set(known.map((c) => c.id));
       for (const state of result.value) {
         if (ids.has(state.channel_id)) marks.current.acked.set(state.channel_id, Math.max(marks.current.acked.get(state.channel_id) ?? 0, state.last_read_id));
@@ -185,13 +298,7 @@ export function useReadState({
       }
       // The server counted before it had our mark: what is on screen and
       // already marked is not unread.
-      if (current !== null && now && (marks.current.marked.get(current) ?? 0) > 0) next.delete(current);
-      // A channel just opened, whose newest message is not yet known, is about
-      // to be read: its count is dropped while its history loads, so that it
-      // does not flicker. The trade-off: if it turns out not to be read (the
-      // reader is scrolled up, say), the count comes back only with the next
-      // read.
-      if (current !== null && !held && !hidden) next.delete(current);
+      if (current !== null && now() && (marks.current.marked.get(current) ?? 0) > 0) next.delete(current);
       setCounts((prev) => {
         for (const [id, count] of prev) {
           if (ids.has(id) && (marks.current.changed.get(id) ?? 0) > version) next.set(id, count);
@@ -234,36 +341,74 @@ export function useReadState({
   }, [read]);
 
   const send = useCallback(
-    (channel: number, id: number) => {
+    function send(channel: number, id: number): void {
       // The channel's name as the list holds it now: a mark asked for after a
       // rename goes to the new one.
       const name = latest.current.channels.find((c) => c.id === channel)?.name;
       if (name === undefined) return;
       const m = marks.current;
-      m.marked.set(channel, id);
+      m.marked.set(channel, Math.max(m.marked.get(channel) ?? 0, id));
       m.markedAt.set(channel, Date.now());
       m.pending.delete(channel);
       const asked = epoch.current;
       const version = m.version;
-      void api.markRead(name, id).then((result) => {
+      const later = (wait: number) => {
+        const previous = m.timers.get(channel);
+        if (previous !== undefined) window.clearTimeout(previous);
+        const timer = window.setTimeout(() => {
+          if (m.timers.get(channel) !== timer) return;
+          m.timers.delete(channel);
+          const pending = m.pending.get(channel) ?? 0;
+          if (epoch.current !== asked || off.current || latest.current.paused) return;
+          if (!latest.current.channels.some((candidate) => candidate.id === channel)) {
+            m.pending.delete(channel);
+            m.retries.delete(channel);
+            return;
+          }
+          // A socket loss still leaves the mark for the reconnect path below.
+          if (!latest.current.connected) return;
+          if (pending > Math.max(m.marked.get(channel) ?? 0, m.acked.get(channel) ?? 0)) send(channel, pending);
+        }, wait);
+        m.timers.set(channel, timer);
+      };
+      void api.markRead({ name, id: channel }, id).then((result) => {
         if (epoch.current !== asked || off.current) return;
         if (!result.ok) {
-          // No answer, or the channel's name gone (renamed): the mark is not
-          // made. Taken back, and kept to be sent when the socket is.
-          const missing = result.code === api.channelNotFound;
-          if (result.failure === 'network' || missing) {
+          const missing = channelMoved(result.code);
+          const again = retryable(result);
+          // No answer or a transient refusal is taken back and sent with a
+          // back-off. A name gone (renamed) is still held for the socket or the
+          // refreshed list. An older answer cannot roll back a newer request.
+          if ((again || missing) && m.marked.get(channel) === id && latest.current.channels.some((candidate) => candidate.id === channel)) {
             m.marked.set(channel, m.acked.get(channel) ?? 0);
             m.pending.set(channel, Math.max(m.pending.get(channel) ?? 0, id));
+            if (again) {
+              const failures = m.retries.get(channel) ?? 0;
+              m.retries.set(channel, failures + 1);
+              later(retryDelay(failures, result.retryAfter));
+            }
+          } else if (!again && m.marked.get(channel) === id) {
+            m.retries.delete(channel);
           }
           if (missing) latest.current.onMissing?.(channel);
           failed(result);
           return;
         }
+        // An older HTTP answer cannot bring back a count that a newer answer
+        // already cleared.
+        if (result.value.last_read_id < (m.acked.get(channel) ?? 0)) return;
         m.acked.set(channel, Math.max(m.acked.get(channel) ?? 0, result.value.last_read_id));
-        const { open: current, reading: now, newest: head } = latest.current;
+        m.retries.delete(channel);
+        if ((m.pending.get(channel) ?? 0) <= result.value.last_read_id) {
+          m.pending.delete(channel);
+          const timer = m.timers.get(channel);
+          if (timer !== undefined) window.clearTimeout(timer);
+          m.timers.delete(channel);
+        }
+        const { open: current, isReading: now, newest: head } = latest.current;
         // A newer message is on screen and its mark is on the way: this count is
         // already out of date.
-        if (channel === current && now && (head?.id ?? 0) > result.value.last_read_id) return;
+        if (channel === current && now() && (head?.id ?? 0) > result.value.last_read_id) return;
         if ((m.changed.get(channel) ?? 0) > version) return;
         setCount(channel, result.value.unread);
       });
@@ -289,14 +434,14 @@ export function useReadState({
       m.acked.set(id, mark);
       if (id === openId) setOpening((previous) => previous.channel === openId && previous.mark === null && previous.settled
         ? { channel: openId, mark, settled: true } : previous);
-      setCount(id, id === openId && (!ready || reading) ? 0 : unread);
+      setCount(id, id === openId && latest.current.isReading() ? 0 : unread);
     }
-  }, [signedIn, loaded, channels, frames, openId, ready, reading, setCount]);
+  }, [signedIn, loaded, channels, frames, openId, setCount]);
 
   // Whether the tab can be seen.
   useEffect(() => {
     const onChange = () => {
-      setVisible(document.visibilityState !== 'hidden');
+      setVisible(document.visibilityState === 'visible');
     };
     document.addEventListener('visibilitychange', onChange);
     return () => {
@@ -343,52 +488,52 @@ export function useReadState({
     const before = seen.current;
     seen.current = { channel: openId, id: newestId };
     if (before === null || before.channel !== openId || newestId <= before.id) return;
-    if (eventsLive || newestId <= (marks.current.acked.get(openId) ?? 0) || reading || newestAuthor === me || off.current) return;
+    if (eventsLive || newestId <= (marks.current.acked.get(openId) ?? 0) || latest.current.isReading() || newestAuthor === me || off.current) return;
     setCounts((prev) => new Map(prev).set(openId, Math.min((prev.get(openId) ?? 0) + 1, cap)));
   }, [signedIn, openId, ready, newestId, newestAuthor, eventsLive, reading, me]);
 
   // The mark moves to the newest message shown: when a channel is opened, when
   // a message arrives at the bottom, and when the newest comes back into view.
   useEffect(() => {
-    if (!signedIn || openId === null || !opening.settled || !ready || !reading || off.current) return;
-    setCount(openId, 0);
+    if (!signedIn || paused || off.current) return;
     const m = marks.current;
-    if (newestId <= (m.marked.get(openId) ?? 0)) return;
+    const readingNow = latest.current.isReading();
+    // A post can arrive after a dialog covers the log and before its slide ends.
+    if (reading && !readingNow) refreshFeed();
+    if (openId !== null && opening.settled && readingNow) {
+      setCount(openId, 0);
+      if (newestId > (m.marked.get(openId) ?? 0) && newestId > (m.pending.get(openId) ?? 0)) m.pending.set(openId, newestId);
+    }
     // Not while the socket is down: the server may be out of reach, and a mark
     // lost then would be taken for made. It is held, and sent on reconnect.
-    if (status !== 'open') {
-      m.pending.set(openId, newestId);
-      return;
-    }
-    const now = Date.now();
-    const last = m.markedAt.get(openId);
-    if (last === undefined || now - last >= markInterval) {
-      send(openId, newestId);
-      return;
-    }
-    // Too soon: the newest id wins when the interval is over.
-    m.pending.set(openId, newestId);
-    if (m.timers.has(openId)) return;
-    const channel = openId;
-    m.timers.set(
-      channel,
-      window.setTimeout(() => {
+    if (!connected) return;
+    // A pending id was already seen. Hiding the feed or selecting another
+    // channel can stop new marks, but the earlier one still goes out.
+    for (const [channel, id] of m.pending) {
+      if (m.timers.has(channel)) continue;
+      const wait = (m.markedAt.get(channel) ?? 0) + markInterval - Date.now();
+      if (wait <= 0) send(channel, id);
+      else m.timers.set(channel, window.setTimeout(() => {
         m.timers.delete(channel);
-        const id = m.pending.get(channel) ?? 0;
-        if (!off.current && !latest.current.paused && latest.current.connected && id > (m.marked.get(channel) ?? 0)) send(channel, id);
-      }, last + markInterval - now),
-    );
-  }, [signedIn, openId, opening.settled, ready, reading, newestId, status, send, setCount]);
+        const pending = m.pending.get(channel) ?? 0;
+        if (!off.current && !latest.current.paused && latest.current.connected && pending > (m.marked.get(channel) ?? 0)) send(channel, pending);
+      }, wait));
+    }
+  }, [signedIn, openId, opening.settled, reading, newestId, connected, paused, send, setCount, refreshFeed]);
 
   // The counts by name, as the list shows them, from the names it holds now.
+  // Hide the opening badge while history is pending so it does not flicker.
+  // Keep the count for a failed page or for a switch to another channel.
+  const hideOpeningCount = !paused && (history === 'idle' || history === 'loading');
   const byName = useMemo(() => {
     const named = new Map<string, number>();
     for (const c of channels) {
+      if (hideOpeningCount && c.id === openId) continue;
       const count = counts.get(c.id);
       if (count !== undefined) named.set(c.name, count);
     }
     return named;
-  }, [channels, counts]);
+  }, [channels, counts, hideOpeningCount, openId]);
 
   return { counts: off.current ? none : byName, openingMark: off.current ? null : openingMark };
 }

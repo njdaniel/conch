@@ -47,8 +47,8 @@ The confirmation says so in plain words before a block is made
   preferences and push registration. A 404 or a repeat counts.
 - **Reaches all devices.** A change that took effect sends
   `conch.blocks_changed.v1` (no content) to the owner's own human events
-  sockets, and every client re-reads the list on that signal and on each
-  reconnect.
+  sockets and person streams (#3710), and every client re-reads the list on
+  that signal and on each reconnect.
 - **Size limit.** `schema.MaxBlocks` = 1000 per owner. One more is
   `409 block_limit_reached`; a repeat of an existing block always succeeds.
   The count and insert are one immediate transaction.
@@ -60,7 +60,7 @@ The confirmation says so in plain words before a block is made
 | `GET /v1/blocks` | `ListBlocksResponseV1 {blocks: [BlockV1], limit}`, oldest first |
 | `PUT /v1/blocks/{principal_id}` | `200 BlockV1 {principal_id, name, kind, created_at}`; idempotent, the original `created_at` on a repeat |
 | `DELETE /v1/blocks/{principal_id}` | `204`, whether or not there was a block, or anyone |
-| events socket | `BlocksChangedV1 {schema: "conch.blocks_changed.v1"}`, owner only |
+| events socket, person stream | `BlocksChangedV1 {schema: "conch.blocks_changed.v1"}`, owner only |
 
 Refusals: yourself `400 invalid_request`; an id that is nobody, a hidden
 principal, or one the caller may not know `404 principal_not_found`, all
@@ -82,9 +82,10 @@ share the notification limiter (reads per sign-in, writes per person).
 - **Alerts:** no browser alert (`useNotifications`), no pending-feed entry
   (`ListPendingNotifications`) and no push wake (`PushTargets`) for their
   messages or their mentions of the blocker.
-- **Voice:** muted locally by default (volume 0 on that page), once per
-  person per page; the slider and an Unmute button in Voice options undo it,
-  and that choice is kept. Unblocking someone still at 0 plays them again.
+- **Voice:** muted locally by default, whatever volume is saved for them
+  (voice-control-plane.md §14); the slider and Unmute undo it on that page
+  until it is reloaded. The block is never written into the saved volumes, so
+  unblocking brings back what was saved, a mute included.
   Nothing is sent; nobody else hears any difference.
 
 ## 5. Never hidden (D4)

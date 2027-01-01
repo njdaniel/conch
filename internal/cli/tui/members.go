@@ -267,6 +267,9 @@ func (m Model) startEvents(ctx context.Context, gen int, channel string, session
 				ChannelsChanged: func(schema.ChannelsChangedV1) error {
 					return push(eventsChannelsReceived{gen: gen})
 				},
+				BlocksChanged: func(schema.BlocksChangedV1) error {
+					return push(eventsBlocksReceived{gen: gen})
+				},
 				Reaction: func(summary schema.ReactionSummaryV1) error {
 					return push(reactionSummaryReceived{gen: gen, channel: channel, summary: summary})
 				},
@@ -338,7 +341,7 @@ func (m Model) eventsRoster(msg eventsRosterReceived) (tea.Model, tea.Cmd) {
 	cmds := []tea.Cmd{wait}
 	if !wasLive {
 		// Member and reaction frames have no replay; replace them after a drop.
-		cmds = append(cmds, m.loadMembers(), m.reloadReactions(m.current()), m.startReconcile())
+		cmds = append(cmds, m.loadMembers(), m.reloadReactions(m.current()), m.startReconcile(), m.refreshBlocks())
 		if interrupted {
 			// Channel-list signals were missed too. The first roster of a socket
 			// is not a reconnect: that list was just read before the socket opened.

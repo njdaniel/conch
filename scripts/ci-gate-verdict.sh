@@ -5,7 +5,8 @@
 #
 # Input (environment):
 #   NEEDS          toJSON(needs) of the check job, outputs included
-#   EVENT          github.event_name (pull_request, push, workflow_dispatch)
+#   EVENT          github.event_name (pull_request, push, workflow_dispatch,
+#                  schedule)
 #   APPROVAL_PATH  "true" when the pull request carries the approval-path
 #                  label (default false)
 # Output: one "job: result (why)" line per offender on stdout; exit 1 if any,
@@ -19,8 +20,19 @@
 # cannot silently escape the gate), and so does a table job missing from
 # `needs` (it was dropped from check's needs list).
 #
-# Classes (docs-only = changes.outputs.code == "false"):
-#   a  runs on every non-docs run: skipped only when docs-only.
+# A run is one of three kinds, by changes' outputs:
+#   full       code is not "false".
+#   docs-only  code is "false" on a pull request.
+#   reused     code is "false" on a push and reused-run names the pull
+#              request's run that passed on the same files
+#              (scripts/ci-same-tree.sh, #3571). reused-jobs lists the jobs
+#              that passed there: only those may be skipped here.
+# A push with code "false" and no reused-run, or a changes job that failed, is
+# not the third kind: a skipped job is then a mistake.
+#
+# Classes:
+#   a  runs on every full run: skipped only when docs-only, or when reused and
+#      the job is in reused-jobs.
 #   b  runs only when a path filter output says its area changed
 #      (changes.outputs.<area>): skipped only when changes succeeded and that
 #      output is not "true" (a failed changes leaves it unset: fail).
@@ -37,7 +49,7 @@
 #   job                  class  reason
 #   go, go-test-server, go-test, gameipc-windows, rust, voice-windows, web, desktop,
 #   desktop-windows, desktop-smoke, web-e2e, desktop-voice-check,
-#   web-embedded, rust-advisories, web-advisories, nets-check,
+#   linux-voice-e2e, web-embedded, rust-advisories, web-advisories, nets-check,
 #   conch-bot-check, p2-hardening-check, p3-local-check, voice-check,
 #   isolation-check, community-check, webauthn-check
 #                        a      if: code != 'false'
@@ -60,7 +72,7 @@ bad=$("${JQ:-jq}" -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
   def table: {
     "go":"a","go-test-server":"a","go-test":"a","gameipc-windows":"a","rust":"a","voice-windows":"a",
     "web":"a","desktop":"a","desktop-windows":"a","desktop-smoke":"a",
-    "web-e2e":"a","desktop-voice-check":"a","web-embedded":"a",
+    "web-e2e":"a","desktop-voice-check":"a","linux-voice-e2e":"a","web-embedded":"a",
     "rust-advisories":"a","web-advisories":"a","nets-check":"a",
     "conch-bot-check":"a","p2-hardening-check":"a","p3-local-check":"a",
     "voice-check":"a","isolation-check":"a","community-check":"a","webauthn-check":"a",
@@ -68,13 +80,20 @@ bad=$("${JQ:-jq}" -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
     "desktop-deb-touched":"c","dogfood-check":"d","desktop-deb":"e"
   };
   . as $needs
-  | (($needs.changes.outputs.code // "") == "false") as $docs
+  | (($needs.changes.outputs.code // "") == "false") as $light
+  | ($light and $event == "pull_request") as $docs
+  | (($needs.changes.outputs["reused-run"] // "") | tostring) as $run
+  | ($light and $event == "push" and $needs.changes.result == "success" and ($run | test("^[1-9][0-9]*$"))) as $reused
+  | (($needs.changes.outputs["reused-jobs"] // "") | split(" ")) as $passed
   | ($needs | del(.changes) | to_entries[]
      | .key as $job | .value.result as $r | (table[$job]) as $class
      | if $class == null then "\($job): \($r) (not in the gate table: classify it in scripts/ci-gate-verdict.sh)"
        elif $r == "success" then empty
        elif $r != "skipped" then "\($job): \($r)"
-       elif $class == "a" then (if $docs then empty else "\($job): skipped (runs on every code change)" end)
+       elif $class == "a" then
+         (if $docs then empty
+          elif $reused then (if ($passed | index($job)) != null then empty else "\($job): skipped (it did not pass in the reused run \($run))" end)
+          else "\($job): skipped (runs on every code change)" end)
        elif $class == "b" then
          (($job | sub("-spike$"; "")) as $area
           | if $job == "ci-image-build" and $event != "pull_request" then empty
@@ -97,5 +116,9 @@ if [ -n "$bad" ]; then
     echo "$bad"
     exit 1
 fi
-docs=$("${JQ:-jq}" -r '(.changes.outputs.code // "") == "false"' <<<"$NEEDS")
-echo "every check passed (docs only: $docs, event: $EVENT)"
+# shellcheck disable=SC2016 # jq variables
+kind=$("${JQ:-jq}" -r '.changes.outputs as $o
+    | if ($o.code // "") != "false" then "full run"
+      elif ($o["reused-run"] // "") != "" then "reused run \($o["reused-run"])"
+      else "docs only" end' <<<"$NEEDS")
+echo "every check passed ($kind, event: $EVENT)"

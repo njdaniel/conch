@@ -1,6 +1,6 @@
 // The diagnostics export (#1109): a bounded, redacted record that holds no
-// bearer, no address, no device identifier and no voice room or participant
-// identifiers. Built on the browser's
+// bearer, no address, no device identifier, no voice room or participant
+// identifiers, and nothing of a direct message. Built on the browser's
 // Redactor (redact.ts), which hides registered secrets and signed tokens; this
 // adds the shapes a phone's log carries that the browser's does not.
 import { LogRing, Redactor, placeholder } from './redact';
@@ -10,6 +10,8 @@ const patterns: readonly RegExp[] = [
   /\bBearer\s+[\w.~+/=-]+/gi,
   // A ticket or token in a query.
   /([?&](?:ticket|token|access_token)=)[^&\s"']+/gi,
+  // The words of a search, in a path's query (#3335).
+  /([?&]q=)[^&\s"']+/gi,
   // A URL of any scheme the app speaks.
   /\b(?:https?|wss?):\/\/[^\s"'<>]+/gi,
   // An IPv4 address, with or without a port.
@@ -32,6 +34,10 @@ const patterns: readonly RegExp[] = [
   // LiveKit room and participant SIDs, and Conch participant identities.
   /\b(?:RM|PA)_[a-z0-9_-]+\b/gi,
   /\bp\d+(?:\.(?:screen|view))?\b/g,
+  // A direct message route's ids, a call's, and a block's principal (#3332).
+  /(\/v1\/(?:dms|calls|blocks)\/)[^\s"'?#]+/g,
+  // The same ids named in words: "conversation 12", "peer_id=5".
+  /\b((?:conversation|principal|peer|author|caller|callee)(?:[ _-]?id)?["']?[ :=#]+)\d+/gi,
 ];
 
 // scrub replaces recognizable secrets, addresses and identifiers in log text.

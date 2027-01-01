@@ -3,8 +3,9 @@
 // action, and the channel voice is in is a way back to it while another is on
 // screen. Driven by a fake VoiceControl: no SDK, no network, no device.
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelList } from '../ChannelList';
+import { BlocksProvider, type Blocks } from '../blocks';
 import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
 import type { Person } from '../useLiveChannel';
@@ -12,7 +13,7 @@ import { departureBound } from './departure';
 import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import type { Occupant } from './presence';
 import type { InVoice } from './useOccupancy';
-import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState } from './connection';
+import { initialVoice, VoiceClient, type Departure, type Phase, type Processing, type VoiceState } from './connection';
 import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
 import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu';
@@ -22,6 +23,7 @@ import { useState } from 'react';
 import { privateNote } from './MicTest';
 import { MicTestShown, RosterInList, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
+import { listenOnlyCamera } from './camera';
 import type { Snapshot, VoiceControl } from './useVoice';
 import { followsNote, hearLabel, meterNote, meterStripNote, missingNote, noOtherOutputs, noOutputChoice, processingLabel, processingOffNote, processingUseNote, reportedNote, stoppedFor, thresholdHint, Roster, VoicePanel } from './VoicePanel';
 
@@ -52,6 +54,9 @@ function control(state: VoiceState, calls: string[], snapshot: Snapshot): VoiceC
     secure: true,
     features: chrome,
     client,
+    setVolume: () => undefined,
+    setMuted: () => undefined,
+    volumesNote: null,
     setTalkKey: () => undefined,
     setReleaseDelay: (ms: number) => {
       calls.push(`release ${String(ms)}`);
@@ -69,10 +74,10 @@ function control(state: VoiceState, calls: string[], snapshot: Snapshot): VoiceC
   };
 }
 
-function panel(state: VoiceState, viewed: string | null, snapshot: Snapshot = { kind: 'presence', presence }, people: ReadonlyMap<number, Person> = new Map(), viewerName = '') {
+function panel(state: VoiceState, viewed: string | null, snapshot: Snapshot = { kind: 'presence', presence }, people: ReadonlyMap<number, Person> = new Map(), viewerName = '', over: Partial<VoiceControl> = {}) {
   const calls: string[] = [];
   const opened: string[] = [];
-  const voice = control(state, calls, snapshot);
+  const voice = { ...control(state, calls, snapshot), ...over };
   const { rerender, unmount } = render(
     <VoicePanel
       voice={voice}
@@ -124,9 +129,24 @@ it('reads browser call quality from Voice options only while diagnostics is open
   fireEvent.click(button);
   expect(await screen.findByText(/Ada · Packet loss — · Jitter 17 ms/)).toBeTruthy();
   expect(screen.queryByText(/private-track-id/)).toBeNull();
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  // The options closed around the open diagnostics: they stay, hidden, and
+  // nothing is read (issue #3776).
+  vi.useFakeTimers();
+  try {
+    const options = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
   fireEvent.click(button);
   expect(screen.queryByRole('region', { name: 'Call quality' })).toBeNull();
-  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
   redraw(initialVoice);
   expect(screen.queryByRole('button', { name: 'Voice diagnostics' })).toBeNull();
 });
@@ -377,6 +397,16 @@ describe('the push-to-talk control (#2691)', () => {
     expect(within(talk).getByText('Hold to talk').hasAttribute('hidden')).toBe(true);
     expect(talk.classList.contains('transmitting')).toBe(true);
     expect(voice.querySelector('.voice-tx')?.textContent).toBe('Sending');
+    expect(voice.classList.contains('sending')).toBe(true);
+
+    // The connection known to be interrupted (issue #3825): held as before,
+    // and not said to be heard.
+    redraw({ ...idle, talking: true, transmitting: true, lineDown: true });
+    expect(talk.getAttribute('aria-pressed')).toBe('true');
+    expect(talk.classList.contains('transmitting')).toBe(false);
+    expect(within(talk).getByText('Talking').hasAttribute('hidden')).toBe(true);
+    expect(voice.classList.contains('sending')).toBe(false);
+    expect(voice.querySelector('.voice-tx')?.textContent).toBe('Push to talk: connection interrupted');
 
     redraw(idle);
     expect(talk.getAttribute('aria-pressed')).toBe('false');
@@ -685,17 +715,14 @@ describe('the strip in voice', () => {
     const other: Occupant = { principal: 7, transmitting: false, camera: false, sharing: false, sharingAudio: false, joinedAt: '2026-10-18T00:00:00Z' };
     const own: Occupant = { ...other, principal: 3 };
 
-    it('carries the moderation button when the viewer may moderate, hidden and inert', () => {
-      const chip = drawn([], true).querySelector('li.reserved');
+    // The same for a moderator (#2832): what they may do is in a menu, so
+    // their standing arriving after the join changes no chip.
+    it.each([[true], [false]])('is the name alone, hidden and inert, for a moderator: %s', (mayModerate) => {
+      const chip = drawn([], mayModerate).querySelector('li.reserved');
       expect(chip?.getAttribute('aria-hidden')).toBe('true');
       expect(chip?.hasAttribute('inert')).toBe(true);
-      expect(chip?.textContent).toBe('AnaRemove from voice');
-      expect(chip?.querySelector('button')?.tabIndex).toBe(-1);
-      expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull();
-    });
-
-    it('has no button for a viewer who may not moderate', () => {
-      expect(drawn([], false).querySelector('li.reserved button')).toBeNull();
+      expect(chip?.textContent).toBe('Ana');
+      expect(chip?.querySelector('button, [role="button"]')).toBeNull();
     });
 
     // The held chip takes the slot the real one will sort into (by principal).
@@ -713,7 +740,7 @@ describe('the strip in voice', () => {
       const container = drawn([other, own], true);
       expect(container.querySelectorAll('li.reserved')).toHaveLength(0);
       expect(container.querySelectorAll('li')).toHaveLength(2);
-      expect(screen.getByRole('button', { name: 'Remove Ana from voice' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Ana' })).toBeTruthy();
     });
   });
 
@@ -758,10 +785,10 @@ describe('the strip in voice', () => {
       }
     });
 
-    it('opens from the name, Enter or a tap anywhere on the chip but its buttons', () => {
+    it('opens from the name, Enter or a tap anywhere on the chip', () => {
       const restore = clip();
       try {
-        render(roster(new Set(), true));
+        render(roster(new Set()));
         const name = screen.getByRole('button', { name: 'Bartholomew' });
         const chip = name.closest('li');
         if (chip === null) throw new Error('no chip');
@@ -777,8 +804,6 @@ describe('the strip in voice', () => {
         fireEvent.click(avatar);
         expect(show).toHaveBeenCalledTimes(3);
         expect(show).toHaveBeenCalledWith({ source: name });
-        fireEvent.click(within(chip).getByRole('button', { name: 'Remove Bartholomew from voice' }));
-        expect(show).toHaveBeenCalledTimes(3);
       } finally {
         restore();
       }
@@ -847,6 +872,137 @@ describe('the strip in voice', () => {
       fireEvent.blur(name);
       expect(name.hasAttribute('tabindex')).toBe(false);
       expect(name.hasAttribute('role')).toBe(false);
+    });
+  });
+
+  // Issue #2832: a moderator's roster is the list everyone sees, so nothing
+  // moves when it or their standing changes. A person's name is a button that
+  // opens their menu, which has Remove from voice.
+  describe('a person\'s menu in a moderator\'s roster', () => {
+    const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'Ana' } as Person], [7, { name: 'Bartholomew' } as Person], [9, { name: 'Cleo' } as Person]]);
+    const occupant = (principal: number): Occupant => ({ principal, transmitting: false, camera: false, sharing: false, sharingAudio: false, joinedAt: '2026-10-18T00:00:00Z' });
+    const onVolume = vi.fn();
+    const onMute = vi.fn();
+    const roster = ({ ids = [3, 7, 9], mayModerate = true, inVoice: joinedHere = true, channel = 'c' } = {}) => (
+      <Roster channel={channel} mayModerate={mayModerate} roster={ids.map(occupant)} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set()} volumes={new Map()} onVolume={joinedHere ? onVolume : undefined} onMute={joinedHere ? onMute : undefined} />
+    );
+    const nameOfPerson = (name: string) => screen.getByRole('button', { name });
+    const menuFor = (name: string) => screen.getByRole('group', { name: `${name} in voice` });
+    beforeEach(() => { onVolume.mockClear(); onMute.mockClear(); });
+
+    it('has the list everyone sees, and says a person has options', () => {
+      const shape = (mayModerate: boolean) => {
+        const { container } = render(roster({ mayModerate }));
+        const list = Array.from(container.querySelectorAll('ul, ul *')).map((el) => `${el.tagName}.${el.className}`);
+        const hint = container.querySelector('.voice-who-hint')?.textContent;
+        cleanup();
+        return { list, hint };
+      };
+      const moderator = shape(true);
+      const member = shape(false);
+      expect(moderator.list).toEqual(member.list);
+      expect(moderator.hint).toBe('Tap a person for options');
+      expect(member.hint).toBeUndefined();
+    });
+
+    it('opens from the name, a tap on the chip, Enter or Space, and closes from it, Escape, Close or a press outside', () => {
+      render(roster());
+      const name = nameOfPerson('Bartholomew');
+      const avatar = name.closest('li')?.querySelector('.avatar');
+      if (avatar == null) throw new Error('no avatar');
+      const closed = () => {
+        expect(screen.queryByRole('group')).toBeNull();
+        expect(name.getAttribute('aria-expanded')).toBe('false');
+      };
+      closed();
+      const ways: (readonly [() => void, () => void])[] = [
+        [() => { fireEvent.click(name); }, () => { fireEvent.click(name); }],
+        [() => { fireEvent.click(avatar); }, () => { fireEvent.pointerDown(avatar); fireEvent.click(avatar); }],
+        [() => { fireEvent.keyDown(name, { key: 'Enter' }); }, () => { fireEvent.keyDown(document.activeElement ?? name, { key: 'Escape' }); }],
+        [() => { fireEvent.keyDown(name, { key: ' ' }); }, () => { fireEvent.click(within(menuFor('Bartholomew')).getByRole('button', { name: 'Close' })); }],
+      ];
+      for (const [open, close] of ways) {
+        open();
+        expect(name.getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(within(menuFor('Bartholomew')).getByRole('button', { name: 'Close' }));
+        close();
+        closed();
+        expect(document.activeElement).toBe(name);
+      }
+      fireEvent.click(name);
+      fireEvent.pointerDown(document.body);
+      closed();
+      // A held key opens it once.
+      fireEvent.keyDown(name, { key: 'Enter' });
+      fireEvent.keyDown(name, { key: 'Enter', repeat: true });
+      expect(menuFor('Bartholomew')).toBeTruthy();
+    });
+
+    it('holds the volume and Mute for me, then Remove from voice, named for its person', () => {
+      render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      const menu = menuFor('Bartholomew');
+      expect(within(menu).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Close', 'Mute Bartholomew for you', 'Remove Bartholomew from voice']);
+      fireEvent.change(within(menu).getByRole('slider', { name: 'Volume of Bartholomew' }), { target: { value: '40' } });
+      expect(onVolume).toHaveBeenCalledWith(7, 0.4);
+      fireEvent.click(within(menu).getByRole('button', { name: 'Mute Bartholomew for you' }));
+      expect(onMute).toHaveBeenCalledWith(7, true);
+    });
+
+    it.each([
+      ['the viewer\'s own', 'Ana', true],
+      ['anyone\'s, while this page is not in voice', 'Cleo', false],
+    ])('holds Remove from voice alone: %s', (_what, name, joinedHere) => {
+      render(roster({ inVoice: joinedHere }));
+      fireEvent.click(nameOfPerson(name));
+      expect(within(menuFor(name)).queryByRole('slider')).toBeNull();
+      expect(within(menuFor(name)).getByRole('button', { name: `Remove ${name} from voice` })).toBeTruthy();
+    });
+
+    it('asks before it removes, with focus on Cancel, which goes back to the name; a press outside leaves the question', () => {
+      render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Bartholomew from voice' }));
+      const question = screen.getByRole('group', { name: 'Confirm moderation' });
+      expect(question.textContent).toContain('Remove Bartholomew from voice in #c now.');
+      expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Cancel' }));
+      fireEvent.pointerDown(document.body);
+      expect(screen.getByRole('group', { name: 'Confirm moderation' })).toBe(question);
+      fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(nameOfPerson('Bartholomew'));
+    });
+
+    it('closes when its person leaves, giving its focus to a name still there', () => {
+      const { rerender } = render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      rerender(roster({ ids: [3, 9] }));
+      expect(screen.queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(nameOfPerson('Ana'));
+    });
+
+    it('drops the question when the roster becomes another channel\'s', () => {
+      const { rerender } = render(roster());
+      fireEvent.click(nameOfPerson('Bartholomew'));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Bartholomew from voice' }));
+      rerender(roster({ channel: 'd' }));
+      expect(screen.queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(nameOfPerson('Bartholomew'));
+    });
+
+    it('keeps the name and its focus when the standing arrives late, and closes when it goes', () => {
+      const { rerender, container } = render(roster({ mayModerate: false }));
+      const chips = container.querySelector('ul');
+      const name = within(container).getByText('Bartholomew');
+      expect(screen.queryByRole('button')).toBeNull();
+      rerender(roster());
+      expect(container.querySelector('ul')).toBe(chips);
+      expect(nameOfPerson('Bartholomew')).toBe(name);
+      fireEvent.click(name);
+      rerender(roster({ mayModerate: false }));
+      expect(screen.queryByRole('group')).toBeNull();
+      rerender(roster());
+      expect(screen.queryByRole('group')).toBeNull();
     });
   });
 
@@ -1251,8 +1407,8 @@ describe('what is sent, as the strip says it', () => {
       }
     });
 
-    it('reads out "(sending)" after the name and the button, as the pill did', () => {
-      expect(chipOf(true, new Set(), true).textContent).toBe('BartholomewRemove from voice (sending)');
+    it('reads out "(sending)" after the name, as the pill did', () => {
+      expect(chipOf(true, new Set(), true).textContent).toBe('Bartholomew (sending)');
     });
   });
 
@@ -2323,10 +2479,10 @@ describe('what the strip says is true', () => {
     const stale = room(one(3), one(4), one(7));
     const fresh = room(one(3), one(4));
 
-    function withSidebar(state: VoiceState, inList = false) {
+    function withSidebar(state: VoiceState, inList = false, over: Partial<VoiceControl> = {}) {
       const people = new Map([...bob, [4, { name: 'carol', kind: null }]]);
       const voiceNames = new Map([[3, 'bob'], [4, 'carol'], [7, 'alice']]);
-      const voice = control(state, [], stale);
+      const voice = { ...control(state, [], stale), ...over };
       // As useOccupancy keeps them: a frame that changes nothing is the same
       // document, and any change is a new one.
       let previous: { readonly key: string; readonly occupancy: InVoice } | undefined;
@@ -2350,15 +2506,19 @@ describe('what the strip says is true', () => {
 
     // The connection this page left, as the client names it: one(7)'s
     // listing, exactly as presence showed it while this page was in voice.
-    const left: VoiceState = { ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z' } };
+    // leftAt is when it left, so each test has its own.
+    const leftNow = (over: Partial<Departure> = {}): VoiceState => ({ ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z', leftAt: Date.now(), ...over } });
+    let left: VoiceState;
+    beforeEach(() => { left = leftNow(); });
 
     // Issue #3365: where the channel list is beside the section, the section
     // has no roster, only how many are in voice, and the list's rows say who
     // speaks or sends, the viewer included, and set each person's volume.
     it('leaves who is in voice to the channel list where the list is beside it', () => {
       const state = joined({ speaking: new Set([3]) });
-      const { strip, sidebar, redraw, voice } = withSidebar(state, true);
-      const setVolume = vi.spyOn(voice.client, 'setVolume').mockImplementation(() => undefined);
+      const setVolume = vi.fn();
+      const setMuted = vi.fn();
+      const { strip, sidebar, redraw } = withSidebar(state, true, { setVolume, setMuted });
       expect(strip.queryByRole('list', { name: / in voice$/ })).toBeNull();
       expect(strip.queryByRole('heading', { name: / in voice$/ })).toBeNull();
       expect(strip.getByText('3 in voice')).toBeTruthy();
@@ -2370,6 +2530,8 @@ describe('what the strip says is true', () => {
       const volume = screen.getByRole('slider', { name: 'Volume of bob' });
       fireEvent.change(volume, { target: { value: '25' } });
       expect(setVolume).toHaveBeenCalledWith(3, 0.25);
+      fireEvent.click(screen.getByRole('button', { name: 'Mute bob for you' }));
+      expect(setMuted).toHaveBeenCalledWith(3, true);
     });
 
     // Issue #2692 (UI-talk-4): the sidebar's list of who is in the joined
@@ -2492,6 +2654,7 @@ describe('what the strip says is true', () => {
     it(`brings everything back ${String(departureBound)} ms after the leave, whatever the feeds still say`, () => {
       vi.useFakeTimers();
       try {
+        left = leftNow();
         const { strip, sidebar, redraw } = withSidebar(joined());
         redraw(left, stale);
         expect(strip.getByRole('list', { name: '2 in voice' })).toBeTruthy();
@@ -2509,6 +2672,73 @@ describe('what the strip says is true', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    // Issue #2762: the bound runs from the leave, whenever the page gets to
+    // it and however late the browser runs its timers.
+    describe('the bound is measured from the leave', () => {
+      beforeEach(() => { vi.useFakeTimers(); });
+      afterEach(() => { vi.useRealTimers(); });
+      const hidden = () => { expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy(); };
+      const back = () => { expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy(); };
+
+      it('not from when the page drew it', () => {
+        const { redraw } = withSidebar(joined());
+        redraw(leftNow({ leftAt: Date.now() - 1000 }), stale);
+        act(() => { vi.advanceTimersByTime(departureBound - 1001); });
+        hidden();
+        act(() => { vi.advanceTimersByTime(1); });
+        back();
+      });
+
+      it('corrects nothing for a section drawn afresh after it', () => {
+        withSidebar(leftNow({ leftAt: Date.now() - departureBound }));
+        back();
+      });
+
+      // The clock moves on and no timer runs, as in a throttled tab.
+      it.each([
+        ['presence', (redraw: ReturnType<typeof withSidebar>['redraw'], state: VoiceState) => { redraw(state, room(one(3), one(4), one(7))); }],
+        ['the page is shown again', () => { fireEvent(document, new Event('visibilitychange')); }],
+      ] as const)('and ends as %s comes after it, with the timer still to run', (_what, comes) => {
+        const { redraw } = withSidebar(joined());
+        const state = leftNow();
+        const start = Date.now();
+        redraw(state, stale);
+        vi.setSystemTime(start + departureBound - 1);
+        comes(redraw, state);
+        hidden();
+        vi.setSystemTime(start + departureBound);
+        comes(redraw, state);
+        back();
+      });
+
+      it('and no later when the clock is set back meanwhile', () => {
+        const { redraw } = withSidebar(joined());
+        const state = leftNow();
+        redraw(state, stale);
+        vi.setSystemTime(Date.now() - 3_600_000);
+        act(() => { vi.advanceTimersByTime(departureBound - 1); });
+        redraw(state, room(one(3), one(4), one(7)));
+        hidden();
+        act(() => { vi.advanceTimersByTime(1); });
+        back();
+      });
+    });
+
+    // Issue #2762: with nobody of theirs beside this page as it left, every
+    // connection up to its own join has ended: one it reconnected from, or a
+    // tab it displaced. A later one is another device.
+    it.each([
+      ['a connection from before this one, which has ended', '2026-10-18T00:00:00.400Z', 2],
+      ['this connection', '2026-10-18T00:00:00.900Z', 2],
+      ['a later connection in the same second', '2026-10-18T00:00:00.901Z', 3],
+    ] as const)('in the second of its join, tells %s by the millisecond', (_what, joinedAt, count) => {
+      const { strip, redraw } = withSidebar(joined());
+      redraw(leftNow({ joinedAt: '2026-10-18T00:00:00.900Z' }), room(one(3), one(4), { ...one(7), joined_at: joinedAt }));
+      expect(screen.getByRole('img', { name: `${String(count)} in voice` })).toBeTruthy();
+      expect(strip.queryByText('alice (on another device)') !== null).toBe(count === 3);
+      expect(strip.queryByText(elsewhere) !== null).toBe(count === 3);
     });
 
     it('trusts the first occupancy document after the leave: a rejoin and another leave in one pass', () => {
@@ -2691,6 +2921,27 @@ describe('the notes about sharing', () => {
     expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bob · LIVE');
     redraw(joined(), nobodyShares);
     expect(within(voice).getByText(line)).toBeTruthy();
+  });
+
+  // Issue #3565: the microphone's permission went during the call, and the
+  // share and the camera, which go on, must still be the person's to stop.
+  it('listen only during a share keeps Stop sharing and its line, and offers no new share', () => {
+    const { voice, redraw } = panel(joined({ listenOnly: true, share: { kind: 'sharing', audio: false } }), 'c');
+    expect(within(voice).getByRole('button', { name: 'Stop sharing' })).toBeTruthy();
+    expect(voice.querySelector('.sharing-note')).not.toBeNull();
+    redraw(joined({ listenOnly: true }));
+    expect(within(voice).queryByRole('button', { name: 'Stop sharing' })).toBeNull();
+    expect(within(voice).queryByRole('button', { name: 'Share screen' })).toBeNull();
+  });
+
+  it('listen only with the camera on keeps the camera button and its choice, and loses them once it is off', () => {
+    const { voice, redraw } = panel(joined({ listenOnly: true, camera: { kind: 'sending' }, cameraTrack: 'published' }), 'c');
+    expect(within(voice).getByRole('button', { name: 'Camera' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
+    expect(voice.textContent).not.toContain(listenOnlyCamera);
+    redraw(joined({ listenOnly: true }));
+    expect(within(voice).queryByRole('button', { name: 'Camera' })).toBeNull();
+    expect(voice.textContent).toContain(listenOnlyCamera);
   });
 
   it('a listen-only viewer gets the LIVE tile but no sharing options', () => {
@@ -3131,12 +3382,45 @@ describe('the volume of each person', () => {
     const bob = within(options(voice)).getByRole<HTMLInputElement>('slider', { name: 'Volume of bob' });
     expect(bob.value).toBe('40');
     expect(bob.getAttribute('aria-valuetext')).toBe('40%');
-    expect(bob.closest('.voice-volume')?.textContent).toBe('Volume of bob40%');
+    expect(bob.closest('.voice-volume')?.textContent).toBe('Volume of bob40%Mute for me');
   });
 
-  it('moving a slider calls the client for that person alone', () => {
-    const { voice, client } = panel(joined(), 'c', room, people);
-    const set = vi.spyOn(client, 'setVolume').mockReturnValue();
+  // Issue #3575.
+  it('has Mute for me beside each slider, and Unmute for someone muted, saying who', () => {
+    const setMuted = vi.fn();
+    const { voice } = panel(joined({ volumes: new Map([[5, 0]]) }), 'c', room, people, '', { setMuted });
+    const opts = within(options(voice));
+    const mute = opts.getByRole('button', { name: 'Mute bob for you' });
+    const unmute = opts.getByRole('button', { name: 'Unmute carol' });
+    expect([mute.textContent, unmute.textContent]).toEqual(['Mute for me', 'Unmute']);
+    fireEvent.click(mute);
+    fireEvent.click(unmute);
+    expect(setMuted.mock.calls).toEqual([[3, true], [5, false]]);
+  });
+
+  it('says that someone is muted because they are blocked, and offers Unmute', () => {
+    const blocks: Blocks = { blocked: new Set([5]), list: [], loaded: true, block: () => Promise.resolve(true), unblock: () => Promise.resolve(true), signal: () => undefined };
+    render(
+      <BlocksProvider value={blocks}>
+        <VoicePanel voice={control(joined({ volumes: new Map([[3, 0], [5, 0]]) }), [], room)} viewer={7} people={people} viewed="c" onOpen={() => undefined} />
+      </BlocksProvider>,
+    );
+    const opts = within(options(screen.getByRole('region', { name: 'Voice' })));
+    const said = (name: string) => opts.getByRole('button', { name: `Unmute ${name}` }).closest('.voice-volume')?.textContent;
+    expect(said('carol')).toContain('You blocked them, so they are muted here.');
+    expect(said('bob')).not.toContain('blocked');
+  });
+
+  it('says in the notes and beside the volumes that they are not saved', () => {
+    const volumesNote = 'Not saved: for this test.';
+    const { voice } = panel(joined(), 'c', room, people, '', { volumesNote });
+    expect(within(voice).getAllByRole('status').map((s) => s.textContent)).toContain(volumesNote);
+    expect(within(options(voice)).getByRole('group', { name: 'Volume of each person' }).textContent).toContain(volumesNote);
+  });
+
+  it('moving a slider sets the volume of that person alone', () => {
+    const set = vi.fn();
+    const { voice } = panel(joined(), 'c', room, people, '', { setVolume: set });
     const opts = options(voice);
     fireEvent.change(within(opts).getByRole('slider', { name: 'Volume of carol' }), { target: { value: '0' } });
     fireEvent.change(within(opts).getByRole('slider', { name: 'Volume of bob' }), { target: { value: '45' } });
@@ -3152,7 +3436,7 @@ describe('the volume of each person', () => {
   it('tags a chip with the volume while it is not 100%, read as " (volume 40%)"', () => {
     const { voice, redraw } = panel(joined({ volumes: new Map([[3, 0.4], [5, 0]]) }), 'c', room, people);
     expect(chip(voice, 'bob')?.textContent).toBe('bob (volume 40%)');
-    expect(chip(voice, 'carol')?.textContent).toBe('carol (volume 0%)');
+    expect(chip(voice, 'carol')?.textContent).toBe('carol (muted by you)');
     expect(within(chip(voice, 'bob') ?? voice).getByText('volume 40%', { selector: '.tag' })).toBeTruthy();
     expect(chip(voice, 'You')?.querySelector('.tag')).toBeNull();
     redraw(joined());
@@ -3932,6 +4216,52 @@ describe('the sharer\'s preview', () => {
     expect(own.querySelector('video')).not.toBeNull();
   });
 
+  // The rate itself is selfPreview.test.ts's (#2878).
+  it('is drawn only while the page is shown, and nothing is left when it is hidden or goes (#2878)', () => {
+    vi.useFakeTimers();
+    let page: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => page });
+    const turn = (to: DocumentVisibilityState) => {
+      page = to;
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+    const waiting = new Set<number>();
+    let id = 0;
+    const video = HTMLVideoElement.prototype;
+    video.requestVideoFrameCallback = () => { waiting.add(++id); return id; };
+    video.cancelVideoFrameCallback = (handle) => { waiting.delete(handle); };
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue();
+    try {
+      const { unmount } = render(<SelfShareView client={{ attachShareSelf: () => undefined, stopShare: () => undefined, shareSurface: () => null }} />);
+      expect(waiting.size, 'shown: a picture is awaited').toBe(1);
+      const asked = play.mock.calls.length;
+      turn('hidden');
+      expect(waiting.size, 'the page is hidden').toBe(0);
+      expect(pause).toHaveBeenCalled();
+      vi.advanceTimersByTime(10_000);
+      expect(play).toHaveBeenCalledTimes(asked);
+      turn('visible');
+      expect(waiting.size, 'the page is back').toBe(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+      expect(waiting.size, 'the preview is hidden').toBe(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Show preview of your screen' }));
+      expect(waiting.size, 'and shown again').toBe(1);
+      unmount();
+      const last = play.mock.calls.length;
+      vi.advanceTimersByTime(10_000);
+      expect(waiting.size, 'the tile is gone').toBe(0);
+      expect(play).toHaveBeenCalledTimes(last);
+    } finally {
+      play.mockRestore();
+      pause.mockRestore();
+      Reflect.deleteProperty(video, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(video, 'cancelVideoFrameCallback');
+      Reflect.deleteProperty(document, 'visibilityState');
+      vi.useRealTimers();
+    }
+  });
+
   it('goes, and lets the capture go, when the share stops (#2864)', () => {
     const calls: (HTMLVideoElement | null)[] = [];
     const spy = vi.spyOn(VoiceClient.prototype, 'attachShareSelf').mockImplementation((el) => { calls.push(el); });
@@ -3990,5 +4320,99 @@ describe('the sharer\'s preview', () => {
     }
     expect(within(own).queryByRole('slider')).toBeNull();
     expect(own.classList.contains('idle')).toBe(false);
+  });
+});
+
+// Issue #3245 (Permissions V2 B4): every place voice draws someone marks an
+// agent, from the member record's kind, and the mark says what the agent
+// receives.
+describe('the agent mark in voice', () => {
+  const tip = 'This agent can hear and see this room, including screen shares';
+  const one = (id: number, sharing = false) => ({ principal_id: id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...(sharing ? { sharing: true, share_started_at: '2026-10-18T00:00:00Z' } : {}) });
+  const room = (sharing: boolean): Snapshot => ({ kind: 'presence', presence: { ...presence, rooms: [{ participants: [one(7), one(3, sharing), one(4, sharing)] }] } });
+  const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'bot', kind: 'agent' }], [4, { name: 'bob', kind: 'human' }]]);
+  const joined = (patch: Partial<VoiceState> = {}): VoiceState => ({ ...inVoice('connected', 'c'), ...patch });
+
+  // The mark, and what it says to a pointer, a key, a tap and a screen reader.
+  function expectMark(within_: HTMLElement) {
+    const button = within(within_).getByRole('button', { name: /^\[\s*Agent\s*\]$/ });
+    expect(within_.querySelectorAll('.identity-agent')).toHaveLength(1);
+    expect(button.getAttribute('title')).toBe(tip);
+    const words = document.getElementById(button.getAttribute('aria-describedby') ?? '');
+    expect(words?.textContent).toBe(tip);
+    expect(words?.getAttribute('popover')).toBe('auto');
+    expect(button.getAttribute('popovertarget')).toBe(words?.id);
+    expect(button.getAttribute('style')).toBeNull();
+  }
+  const noMark = (within_: HTMLElement) => { expect(within_.querySelector('.identity-agent, .agent-voice-mark')).toBeNull(); };
+  const chip = (name: string) => within(screen.getByRole('list', { name: '3 in voice' })).getByText(name).closest('li') as HTMLElement;
+  const camera = (name: string) => within(screen.getByRole('region', { name: 'Video call' })).getByText(name, { selector: '.call-person-name' }).closest('figure') as HTMLElement;
+  const stream = (name: string) => screen.getByRole('region', { name: `${name}'s stream` });
+
+  it.each([
+    { tile: 'occupant', state: joined(), sharing: false, find: chip },
+    { tile: 'camera', state: joined({ viewing: true }), sharing: false, find: camera },
+    { tile: 'sharer, not watched', state: joined(), sharing: true, find: stream },
+    { tile: 'sharer in the roster', state: joined(), sharing: true, find: (name: string) => within(screen.getByRole('list', { name: '3 in voice' })).getByRole('listitem', { name: `${name}, sharing their screen` }) },
+  ])('marks an agent and not a person: $tile', ({ state, sharing, find }) => {
+    panel(state, 'c', room(sharing), people);
+    expectMark(find('bot'));
+    noMark(find('bob'));
+  });
+
+  it.each([
+    { tile: 'a watched stream', patch: {}, id: 3, marked: true },
+    { tile: 'a watched stream', patch: {}, id: 4, marked: false },
+    { tile: 'a watched stream in a compact tile', patch: { share: { kind: 'sharing' as const, audio: false } }, id: 3, marked: true },
+  ])('marks $tile of $id: $marked', ({ patch, id, marked }) => {
+    panel(joined({ watched: new Set([id]), ...patch }), 'c', room(true), people);
+    if ('share' in patch) fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    const tile = screen.getByRole('region', { name: 'Shared screen' });
+    if (marked) expectMark(tile);
+    else noMark(tile);
+  });
+
+  it('keeps the mark on a watched stream held through a reconnect', () => {
+    const { redraw } = panel(joined({ watched: new Set([3]) }), 'c', room(true), people);
+    redraw(joined({ watched: new Set([3]) }), room(false));
+    expectMark(screen.getByRole('region', { name: 'Shared screen' }));
+  });
+
+  it('says agent in the phone switcher between streams', () => {
+    const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390);
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: !query.includes('pointer: fine'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+    try {
+      panel(joined({ watched: new Set([3]), focusedShare: 3 }), 'c', room(true), people);
+      const options = within(screen.getByRole('combobox')).getAllByRole('option').map((o) => o.textContent);
+      expect(options).toEqual(['bot [agent]', 'bob']);
+    } finally {
+      vi.unstubAllGlobals();
+      width.mockRestore();
+    }
+  });
+
+  it('keeps Enter and Space on the mark from the talk key', () => {
+    const heard: string[] = [];
+    const listen = (event: KeyboardEvent) => { heard.push(event.key); };
+    window.addEventListener('keydown', listen);
+    try {
+      panel(joined(), 'c', room(false), people);
+      const button = within(chip('bot')).getByRole('button', { name: /^\[\s*Agent\s*\]$/ });
+      for (const key of [' ', 'Enter', 'a']) fireEvent.keyDown(button, { key });
+      expect(heard).toEqual(['a']);
+    } finally {
+      window.removeEventListener('keydown', listen);
+    }
+  });
+
+  it('marks an agent occupant in the channel list, outside the row button', () => {
+    const channels = [{ id: 1, name: 'c', created_at: '2026-10-18T00:00:00Z' }];
+    const voiceNames = Object.assign(new Map([[3, 'bot'], [4, 'bob']]), { agents: new Set([3]) });
+    render(<ChannelList channels={channels} selected="c" unread={new Map()} occupancy={new Map([[1, { count: 2, people: [3, 4] }]])} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />);
+    const rows = within(screen.getByRole('list', { name: 'In voice in #c' }));
+    const row = (name: string) => rows.getByText(name).closest('li') as HTMLElement;
+    expectMark(row('bot'));
+    expect(row('bot').querySelector('button button')).toBeNull();
+    noMark(row('bob'));
   });
 });

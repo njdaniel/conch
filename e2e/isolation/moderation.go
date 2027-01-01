@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -82,10 +80,9 @@ type mod struct {
 	notes []string
 }
 
-// text is a private string of M's: its tag and hex, never a word.
+// text is a private string of M's: its tag and drawn letters, never a word.
 func (m *mod) text(what string) string {
-	sum := sha256.Sum256([]byte(m.tag + "/" + what))
-	s := "modx-" + m.tag + "-" + hex.EncodeToString(sum[:4])
+	s := m.w.names.text("modx-", m.tag, what)
 	m.marks.str(what, s)
 	return s
 }
@@ -100,9 +97,9 @@ func (m *mod) say(format string, args ...any) {
 // moderationPhase runs the scenarios in order and returns how many requests
 // the matrix of refusals made.
 func (w *world) moderationPhase(bounds voiceBounds, bsock *bSockets) error {
-	m := &mod{w: w, h: w.h, marks: newMarkers(), bounds: bounds, bsock: bsock, bSeen: map[*feed]int{}}
-	m.tag = newTag(w.tag, w.btag, w.ptag, w.qtag, w.ntag, w.utag)
-	m.ptag = newTag(w.tag, w.btag, w.ptag, w.qtag, w.ntag, w.utag, m.tag)
+	m := &mod{w: w, h: w.h, marks: newMarkers(w.h.redact), bounds: bounds, bsock: bsock, bSeen: map[*feed]int{}}
+	m.tag = w.names.tag("modx-*-", "side-*", "pub-*")
+	m.ptag = w.names.tag("modp-*-")
 	for _, f := range bsock.feeds {
 		m.bSeen[f] = len(f.received())
 	}
@@ -127,6 +124,9 @@ func (w *world) moderationPhase(bounds voiceBounds, bsock *bSockets) error {
 	}
 	if err := m.voiceKick(); err != nil {
 		return fmt.Errorf("voice-only removal: %w", err)
+	}
+	if err := m.voiceMute(); err != nil {
+		return fmt.Errorf("the voice mute: %w", err)
 	}
 	if err := m.voiceRace(); err != nil {
 		return fmt.Errorf("the ban and the final voice check: %w", err)
@@ -933,6 +933,9 @@ func (m *mod) gates() error {
 			{"DELETE /v1/channels/{channel}/bans/{principal_id}", http.MethodDelete, ban, fmt.Sprintf("/v1/channels/%s/bans/%d", url.PathEscape(m.main), ghostTarget)},
 			{"GET /v1/channels/{channel}/bans", http.MethodGet, "/v1/channels/" + url.PathEscape(m.main) + "/bans", "/v1/channels/" + url.PathEscape(m.main) + "/bans"},
 			{"DELETE /v1/channels/{channel}/voice/participants/{principal_id}", http.MethodDelete, kick, fmt.Sprintf("/v1/channels/%s/voice/participants/%d", url.PathEscape(m.main), ghostTarget)},
+			{"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", http.MethodPut, kick + "/mute", fmt.Sprintf("/v1/channels/%s/voice/participants/%d/mute", url.PathEscape(m.main), ghostTarget)},
+			{"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", http.MethodDelete, kick + "/mute", fmt.Sprintf("/v1/channels/%s/voice/participants/%d/mute", url.PathEscape(m.main), ghostTarget)},
+			{"GET /v1/channels/{channel}/voice/mutes", http.MethodGet, "/v1/channels/" + url.PathEscape(m.main) + "/voice/mutes", "/v1/channels/" + url.PathEscape(m.main) + "/voice/mutes"},
 		} {
 			got, err := w.send(c.a, probe{method: r.method, path: r.path})
 			if err != nil {
@@ -958,6 +961,9 @@ func (m *mod) gates() error {
 			{"DELETE /v1/channels/{channel}/bans/{principal_id}", http.MethodDelete, ban},
 			{"GET /v1/channels/{channel}/bans", http.MethodGet, "/v1/channels/" + url.PathEscape(m.main) + "/bans"},
 			{"DELETE /v1/channels/{channel}/voice/participants/{principal_id}", http.MethodDelete, kick},
+			{"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", http.MethodPut, kick + "/mute"},
+			{"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", http.MethodDelete, kick + "/mute"},
+			{"GET /v1/channels/{channel}/voice/mutes", http.MethodGet, "/v1/channels/" + url.PathEscape(m.main) + "/voice/mutes"},
 			{"DELETE /v1/channels/{channel}/members/{principal_id}", http.MethodDelete, fmt.Sprintf("/v1/channels/%s/members/%d", url.PathEscape(m.main), target.id)},
 		} {
 			p := probe{method: r.method, path: r.path}
@@ -1057,7 +1063,7 @@ func (m *mod) gates() error {
 			return err
 		}
 	}
-	m.say("gates: a plain member and an agent were refused the ban, unban, list and voice-removal routes before any target was looked up, and someone of B (her own channel's manager and a plain member) was told the channel does not exist, each exactly as for a ghost; a manager's ban or removal of an approver, an agent or the owner was refused, with the approver's right to decide unchanged")
+	m.say("gates: a plain member and an agent were refused the ban, unban, list, voice-removal and voice-mute routes before any target was looked up, and someone of B (her own channel's manager and a plain member) was told the channel does not exist, each exactly as for a ghost; a manager's ban or removal of an approver, an agent or the owner was refused, with the approver's right to decide unchanged")
 	return nil
 }
 

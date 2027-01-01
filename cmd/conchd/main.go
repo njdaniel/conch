@@ -88,6 +88,8 @@ Usage:
                      [--livekit-url <ws-url>] [--livekit-api-url <http-url>]
                      [--web-dir <dir> | --no-web] [--allowed-origins <origin,...>]
                      [--trusted-proxies <cidr,...>] [--invite-allowance <n>] [--channels-per-member <n>]
+                     [--temporary-rooms-owned-per-person <n>] [--temporary-room-creations-per-hour <n>]
+                     [--temporary-rooms-at-once <n>] [--temporary-room-max-capacity <n>]
                      [--metrics-listen <addr> [--metrics-allow-remote]]
                      [--push-webpush [--push-webpush-allow-private] [--push-vapid-subject <uri>]
                       [--push-max-per-minute <n>] [--push-expire <duration>]]
@@ -101,8 +103,9 @@ Usage:
   conchd ai-admin create --data <dir> --origin https://<host> [--channel admin]
                      [--grant <permission,...>] [--decider <principal id>]... <name>
   conchd ai-admin revoke --data <dir> <principal id>
-  conchd agent fixture --data <dir> --channels <name,...> [--name fixture-agent]
-                     [--sponsor <person>] [--replace] [--credential-file <path>]
+  conchd agent fixture --data <dir> --channels <name,...> [--voice-channel <id>]
+                     [--name fixture-agent] [--sponsor <person>] [--replace]
+                     [--credential-file <path>]
   conchd restore --data <dir> [--force]
   conchd version
 
@@ -133,8 +136,8 @@ and enrols an authenticator app, then signs in with both. "operator bootstrap"
 makes the first operator that way, with no script credential; "operator setup"
 gives an existing operator whose setup is incomplete a token and revokes
 nothing; "operator recover" revokes every credential of the operator, removes
-its authenticator and ends its pending sign-ins first. There is no network
-route that resets an operator.
+its password and authenticator and ends its pending sign-ins first. There is no
+network route that resets an operator.
 
 ai-admin works offline too: "create" makes an AI administrator (an agent that
 holds a few operator permissions and asks the approval channel's deciders
@@ -148,7 +151,8 @@ e2e/fixtures/fixture-agent-manifest.json (read and post) in the channels
 --channels names, and prints its credential once on stdout (or writes it to
 --credential-file, a new file created 0600). It refuses a name that exists
 unless --replace, which rewrites the manifest and revokes the agent's earlier
-credentials. Run "conchd agent help" for the flags.
+credentials. --voice-channel <id> uses the voice manifest beside it instead.
+Run "conchd agent help" for the flags.
 
 restore works offline too, on a data directory unpacked from a backup and
 before any conchd serves it: every credential, sign-in link, pending sign-in,
@@ -232,6 +236,24 @@ Flags for serve:
                          is 10 on a server created from this release and none on one upgraded
                          to it; 0 allows none; holders of manage_channels are not bounded
                          (env CONCHD_CHANNELS_PER_MEMBER, default unset: no ceiling)
+  --temporary-rooms-owned-per-person
+                         how many temporary rooms one person owns at once, a ceiling the owner
+                         can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOMS_OWNED_PER_PERSON, default 1)
+  --temporary-room-creations-per-hour
+                         how many temporary rooms one person makes in an hour, a ceiling the
+                         owner can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOM_CREATIONS_PER_HOUR, default 6)
+  --temporary-rooms-at-once
+                         how many temporary rooms in this community at once, a ceiling the
+                         owner can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOMS_AT_ONCE, default 20)
+  --temporary-room-max-capacity
+                         the most people a temporary room can be set to admit, a ceiling the
+                         owner can lower; 0 allows none
+                         (env CONCHD_TEMPORARY_ROOM_MAX_CAPACITY, default 25)
+                         A higher flag lets the owner raise the limit; the limit's default
+                         does not follow it. No conchd creates a temporary room yet.
   --passkey-rp-id        the instance's exact host name, such as chat.example.org, that
                          passkeys are bound to (env CONCHD_PASSKEY_RP_ID, default none:
                          passkeys off). Never a parent domain, an IP address or a .local
@@ -372,6 +394,7 @@ type serveOptions struct {
 	trustedProxies        []netip.Prefix
 	inviteAllowance       int
 	channelsPerMember     store.Bound
+	temporaryRooms        temporaryRoomCeilings
 	metricsListen         string
 	metricsRemote         bool
 	relaxInviteLimits     bool
@@ -443,6 +466,12 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	// has no compiled ceiling (issue #3157), so the flag is read as text and
 	// an absent one bounds nothing.
 	channelsPerMemberRaw := fs.String("channels-per-member", os.Getenv("CONCHD_CHANNELS_PER_MEMBER"), "the most channels one member may create over their lifetime: a ceiling on the owner's limit; 0 allows none; unset, no ceiling")
+	// The temporary-room ceilings (issue #3233), read as text for the same
+	// reason: unset is the compiled bound, and only a set one is the host's.
+	roomsOwnedRaw := fs.String("temporary-rooms-owned-per-person", os.Getenv("CONCHD_TEMPORARY_ROOMS_OWNED_PER_PERSON"), "how many temporary rooms one person owns at once: a ceiling the owner can lower; 0 allows none; default 1")
+	roomCreationsRaw := fs.String("temporary-room-creations-per-hour", os.Getenv("CONCHD_TEMPORARY_ROOM_CREATIONS_PER_HOUR"), "how many temporary rooms one person makes in an hour: a ceiling the owner can lower; 0 allows none; default 6")
+	roomsAtOnceRaw := fs.String("temporary-rooms-at-once", os.Getenv("CONCHD_TEMPORARY_ROOMS_AT_ONCE"), "how many temporary rooms in this community at once: a ceiling the owner can lower; 0 allows none; default 20")
+	roomCapacityRaw := fs.String("temporary-room-max-capacity", os.Getenv("CONCHD_TEMPORARY_ROOM_MAX_CAPACITY"), "the most people a temporary room can be set to admit: a ceiling the owner can lower; 0 allows none; default 25")
 	metricsListen := fs.String("metrics-listen", os.Getenv("CONCHD_METRICS_LISTEN"), "address of a second listener serving Prometheus metrics at /metrics (loopback only unless --metrics-allow-remote)")
 	// As with --no-web: a switch set to something unreadable is an error, not
 	// unset.
@@ -561,9 +590,23 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *inviteAllowance < 0 {
 		return serveOptions{}, errors.New("serve: --invite-allowance must be 0 or more")
 	}
-	channelsPerMember, err := parseChannelsPerMember(*channelsPerMemberRaw)
+	channelsPerMember, err := parseCeiling("channels-per-member", *channelsPerMemberRaw)
 	if err != nil {
 		return serveOptions{}, err
+	}
+	var rooms temporaryRoomCeilings
+	for _, c := range []struct {
+		flag, raw string
+		to        *store.Bound
+	}{
+		{"temporary-rooms-owned-per-person", *roomsOwnedRaw, &rooms.ownedPerPerson},
+		{"temporary-room-creations-per-hour", *roomCreationsRaw, &rooms.creationsPerHour},
+		{"temporary-rooms-at-once", *roomsAtOnceRaw, &rooms.atOnce},
+		{"temporary-room-max-capacity", *roomCapacityRaw, &rooms.maxCapacity},
+	} {
+		if *c.to, err = parseCeiling(c.flag, c.raw); err != nil {
+			return serveOptions{}, err
+		}
 	}
 	if *serverName != "" {
 		if err := server.ValidateServerName(*serverName); err != nil {
@@ -659,7 +702,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		livekit: lk, livekitRoomPrefix: *livekitRoomPrefix, maxUploadBytes: *maxUpload,
 		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, maxTotalUploadBytes: *totalBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
 		sessionStale: *sessionStale, sessionOffline: *sessionOffline,
-		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance, channelsPerMember: channelsPerMember,
+		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance, channelsPerMember: channelsPerMember, temporaryRooms: rooms,
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
@@ -743,8 +786,18 @@ func runServe(args []string) error {
 		return err
 	}
 
+	// One serve per data directory: everything below may write to it (issue
+	// #3167). The lock is released last, after the store is closed.
+	unlock, err := lockDataDir(ctx, opts.dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// A backup unpacked here and not yet made safe holds every credential
 	// and visit it held when it was taken: it is not served (issue #716).
+	// PrepareStore refuses it too; here it is refused before the push key
+	// below is made in its directory. Checked under the lock, since the
+	// directory may have changed while this start waited for it.
 	if err := refuseUnfinishedRestore("serve", opts.dataDir); err != nil {
 		return err
 	}
@@ -757,44 +810,7 @@ func runServe(args []string) error {
 			return fmt.Errorf("serve: %w", err)
 		}
 	}
-	st, err := store.Open(ctx, filepath.Join(opts.dataDir, "conch.db"))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
-	pushCfg, err := startPush(ctx, st, opts, vapid, time.Now())
-	if err != nil {
-		return err
-	}
-	// The first start after conchd restore refuses the TOTP steps an
-	// operator may have used before, from this start's clock; any other
-	// start finds nothing to do.
-	floor, restored, err := st.StartRestored(ctx, time.Now())
-	if err != nil {
-		return err
-	}
-	if restored {
-		slog.Warn("restore: first start on restored data; authenticator codes are refused until this time step has passed",
-			"totp_floor_step", floor, "until", time.Unix((floor+1)*schema.TOTPPeriodSeconds, 0).UTC().Format(time.RFC3339))
-	}
-	if err := st.SetVoiceRoomPrefix(opts.livekitRoomPrefix); err != nil {
-		return err
-	}
-	// The mode is recorded before anything is served: a switch back to
-	// normal ends, in the same transaction, what temporary mode made
-	// (ADR-011 item 5).
-	started, err := st.StartModeWithKeepSignIn(ctx, opts.mode, store.PasswordOnlyAllowed(opts.mode, opts.operatorTOTP), opts.operatorKeepSignIn, time.Now())
-	if err != nil {
-		return err
-	}
-	logServerMode(opts.mode, opts.operatorTOTP, started)
-	passkeyStart, err := st.StartPasskeys(ctx, opts.passkeys.RPID, opts.passkeys.Origin, time.Now())
-	if err != nil {
-		return err
-	}
-	logPasskeys(opts.passkeys, opts.passkeyWarnings, passkeyStart)
-
-	srv := server.New(server.Config{
+	cfg := server.Config{
 		DisableOperatorKeepSignIn: !opts.operatorKeepSignIn,
 
 		DataDir:               opts.dataDir,
@@ -817,6 +833,12 @@ func runServe(args []string) error {
 		TrustedProxies:        opts.trustedProxies,
 		InviteAllowance:       store.BoundOf(int64(opts.inviteAllowance)),
 		ChannelsPerMember:     opts.channelsPerMember,
+
+		TemporaryRoomsOwnedPerPerson:  opts.temporaryRooms.ownedPerPerson,
+		TemporaryRoomCreationsPerHour: opts.temporaryRooms.creationsPerHour,
+		TemporaryRoomsAtOnce:          opts.temporaryRooms.atOnce,
+		TemporaryRoomMaxCapacity:      opts.temporaryRooms.maxCapacity,
+
 		MetricsListen:         opts.metricsListen,
 		MetricsAllowRemote:    opts.metricsRemote,
 		TestRelaxInviteLimits: opts.relaxInviteLimits,
@@ -824,7 +846,6 @@ func runServe(args []string) error {
 		TOTPKey:               totpKey,
 		Mode:                  opts.mode,
 		OperatorTOTP:          opts.operatorTOTP,
-		Push:                  pushCfg,
 		Translation:           opts.translation,
 		Passkeys:              opts.passkeys,
 		Ntfy: approvals.NtfyConfig{
@@ -833,9 +854,28 @@ func runServe(args []string) error {
 			UrgentTopic:    opts.ntfyUrgentTopic,
 			Timeout:        2 * time.Second,
 		},
-	}, st)
+	}
+	// Everything a start does to the store before it is served, in the one
+	// order a cell host's cells share (issue #3420).
+	st, restored, err := server.PrepareStore(ctx, cfg, server.PrepareOptions{
+		Caller:          "serve",
+		VoiceRoomPrefix: opts.livekitRoomPrefix,
+		PasskeyWarnings: opts.passkeyWarnings,
+		Opened: func(ctx context.Context, st *store.Store) (err error) {
+			cfg.Push, err = startPush(ctx, st, opts, vapid, time.Now())
+			return err
+		},
+	})
+	if st != nil {
+		defer func() { _ = st.Close() }()
+	}
+	if err != nil {
+		return err
+	}
+
+	srv := server.New(cfg, st)
 	if restored {
-		clearRestoredVoice(ctx, srv)
+		srv.ClearRestoredVoice(ctx, slog.Default())
 	}
 	if err := srv.Listen(); err != nil {
 		return err
@@ -849,80 +889,6 @@ func runServe(args []string) error {
 		fmt.Println("conchd metrics: off")
 	}
 	return srv.Serve(ctx)
-}
-
-// logPasskeys says, on a line of its own, whether passkeys are on and for
-// which RP ID (design §6.1); when the RP ID changed, how many passkeys are
-// unusable until it is moved back; and names each operator left enrolled
-// with nothing usable, whom the host re-enrols with conchd operator setup.
-// It does not refuse the start.
-func logPasskeys(p server.PasskeySettings, warnings []string, started store.PasskeyStart) {
-	if p.On() {
-		slog.Info("passkeys: on", "rp_id", p.RPID, "origin", p.Origin)
-	} else {
-		slog.Info("passkeys: off: no passkey RP ID is set (CONCHD_PASSKEY_RP_ID or --passkey-rp-id)")
-	}
-	for _, w := range warnings {
-		slog.Warn(w)
-	}
-	if started.Changed {
-		slog.Warn("passkeys: the RP ID changed: passkeys registered under the old one cannot be used until it is set back; nothing was removed",
-			"previous_rp_id", started.PreviousRPID, "rp_id", p.RPID, "unusable", started.Unusable)
-	}
-	for _, name := range started.SetupUnfinished {
-		slog.Warn("passkeys: an operator has no usable second factor and cannot sign in: set them up again with conchd operator setup", "operator", name)
-	}
-}
-
-// logServerMode says which mode the server starts in (ADR-011 item 1) and,
-// in a line of its own, whether operators need an authenticator (ADR-012
-// item 1); and when password-only sign-in stopped being allowed, what that
-// ended and how many operators are left with no authenticator. It does not
-// refuse the start: the host re-enrols them with conchd operator setup.
-func logServerMode(mode store.Mode, operatorTOTP store.OperatorTOTP, started store.ModeStart) {
-	if mode == store.ModeTemporary {
-		slog.Warn("mode: temporary: the server says so to everyone; keep nothing here you need", "mode", mode)
-	} else {
-		slog.Info("mode: normal", "mode", mode)
-	}
-	if store.PasswordOnlyAllowed(mode, operatorTOTP) {
-		slog.Warn("operator totp: optional: operators sign in and stay signed in as members do; one with no authenticator signs in with a password alone, and a password alone controls the server (set CONCHD_OPERATOR_TOTP=required to require an authenticator)", "operator_totp", operatorTOTP)
-	} else {
-		slog.Info("operator totp: required", "operator_totp", operatorTOTP)
-	}
-	if started.Ended {
-		slog.Warn("operator totp: password-only sign-in is no longer allowed; operators' browser sessions, recent re-authentication, pending sign-ins and unfinished setups were ended",
-			"sessions_revoked", started.SessionsRevoked, "proofs_cleared", started.ProofsCleared,
-			"pending_logins_spent", started.PendingLoginsSpent, "setup_credentials_revoked", started.SetupCredentialsRevoked)
-	}
-	if started.Opened {
-		slog.Warn("operator totp: this start moved the server from required to optional; operators with a password and no authenticator now sign in with the password alone; kept sign-ins were left as they are",
-			"operators_password_only", started.OperatorsPasswordOnly)
-	}
-	if started.OperatorsWithoutAuthenticator > 0 {
-		slog.Warn("operator totp: operators with a password and no authenticator cannot sign in to the browser until each is set up again with conchd operator setup",
-			"operators_without_authenticator", started.OperatorsWithoutAuthenticator)
-	}
-}
-
-// clearRestoredVoice ends, before the first start on restored data accepts
-// traffic, every media session LiveKit holds for this instance: they were
-// joined under sign-ins the restore ended (issue #716). LiveKit is optional,
-// so a LiveKit that does not answer does not stop the start; it is logged
-// with what to do instead.
-func clearRestoredVoice(ctx context.Context, srv *server.Server) {
-	if !srv.VoiceConfigured() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	n, err := srv.ClearVoiceRooms(ctx)
-	if err != nil {
-		slog.Error("restore: could not end the media sessions LiveKit holds for this instance; restart LiveKit (systemctl restart livekit), which ends them all",
-			"rooms_deleted", n, "error", err)
-		return
-	}
-	slog.Info("restore: ended every media session LiveKit held for this instance", "rooms_deleted", n)
 }
 
 // runBootstrapOperator creates the instance's first operator offline. The token
@@ -1121,18 +1087,25 @@ func parseMCPTokens(raw string) (map[string]int64, error) {
 	return mappings, nil
 }
 
-// parseChannelsPerMember reads --channels-per-member (or
-// CONCHD_CHANNELS_PER_MEMBER), the host's ceiling on the lifetime channel
-// cap (issue #3157): empty is unset, no ceiling; a whole number from 0 is
-// the ceiling, 0 allowing none. Anything else cannot be read, so conchd
-// refuses to start rather than run without the bound the host meant.
-func parseChannelsPerMember(raw string) (store.Bound, error) {
+// temporaryRoomCeilings are the host's ceilings on the temporary-room limits
+// (issue #3233), each unset where its flag is.
+type temporaryRoomCeilings struct {
+	ownedPerPerson, creationsPerHour, atOnce, maxCapacity store.Bound
+}
+
+// parseCeiling reads one of the ceiling flags that are unset by default, or
+// its environment variable: --channels-per-member (issue #3157), where unset
+// is no ceiling, and the --temporary-room* flags (issue #3233), where it is
+// the compiled bound. Empty is unset; a whole number from 0 is the ceiling,
+// 0 allowing none. Anything else cannot be read, so conchd refuses to start
+// rather than run without the bound the host meant.
+func parseCeiling(name, raw string) (store.Bound, error) {
 	if raw == "" {
 		return store.Bound{}, nil
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < 0 {
-		return store.Bound{}, fmt.Errorf("serve: --channels-per-member: %q is not a whole number from 0", raw)
+		return store.Bound{}, fmt.Errorf("serve: --%s: %q is not a whole number from 0", name, raw)
 	}
 	return store.BoundOf(n), nil
 }

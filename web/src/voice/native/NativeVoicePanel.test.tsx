@@ -18,7 +18,7 @@ import { confirmWithin, duplicateWarning, NativeVoicePanel } from './NativeVoice
 import { initialVoice, type VoiceState } from '../connection';
 import type { Companion, CompanionClient } from './useCompanion';
 import { usePresence } from './usePresence';
-import { shareDisabledWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyUnreadable, words } from './words';
+import { shareDisabledWords, shareUnavailableWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyRefused, talkKeyUnreadable, words } from './words';
 
 const idle: NativeVoiceView = { status: 'idle', generation: 0, channel: null, retryable: false };
 const helper = (over: Partial<NativeVoiceHelper> = {}): NativeVoiceHelper => ({ version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready', ...over });
@@ -42,7 +42,9 @@ class Fake {
   constructor(view: NativeVoiceView = idle) {
     this.view = view;
   }
+  readonly callQuality = vi.fn(() => Promise.resolve({ ok: true as const, people: [{ principal: 2, lossPercent: 1.2, jitterMs: 3, rttMs: 20 }] }));
   readonly nv: NativeVoice = {
+    callQuality: this.callQuality,
     snapshot: () => this.view,
     subscribe: (l) => {
       this.listeners.add(l);
@@ -126,10 +128,12 @@ async function closeSocket(code: number, reason?: string) {
 const channels: ChannelV0[] = [];
 const people: ReadonlyMap<number, Person> = new Map([[2, { name: 'Ada' } as Person]]);
 
+// binding is the talk key's name as main tells it, for this session and the next.
 function strip(fake: Fake, channel: string | null = 'general', binding?: string, viewerName?: string) {
+  if (binding !== undefined) fake.view = { ...fake.view, talkKey: { saved: binding, session: binding } };
   const ui = (ch: string | null, chat: boolean) => (
     <VoiceStrip.Provider value={chat ? () => undefined : null}>
-      <NativeVoicePanel source={fake.nv} binding={binding} signedIn channel={ch} viewer={1} {...(viewerName === undefined ? {} : { viewerName })} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
+      <NativeVoicePanel source={fake.nv} signedIn channel={ch} viewer={1} {...(viewerName === undefined ? {} : { viewerName })} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
     </VoiceStrip.Provider>
   );
   const r = render(ui(channel, false));
@@ -521,6 +525,33 @@ describe('NativeVoicePanel', () => {
     expect(within(list).getByText('Ada')).toBeTruthy();
   });
 
+  // Issue #2846: the first presence that lists the viewer comes after the
+  // join. Until then the roster holds their place, unseen and unsaid, so that
+  // the controls under it do not move.
+  it('holds the viewer’s place in the roster from the join until presence lists them', async () => {
+    const fake = new Fake();
+    strip(fake);
+    const held = () => document.querySelectorAll('.voice-roster li.reserved').length;
+    await frame(presence());
+    expect(document.querySelector('.voice-who')).toBeNull();
+    fake.set({ status: 'starting', generation: 1, channel: 'general', retryable: false });
+    expect(held()).toBe(1);
+    expect(document.querySelector('.voice-who')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.queryByRole('list')).toBeNull();
+    fake.set(running());
+    expect(held()).toBe(1);
+    await frame(presence([2, '2026-01-01T00:00:00Z']));
+    expect(held()).toBe(1);
+    expect(within(screen.getByRole('list', { name: '1 in voice' })).getAllByRole('listitem')).toHaveLength(1);
+    await frame(presence([1, '2026-01-01T00:00:01Z'], [2, '2026-01-01T00:00:00Z']));
+    expect(held()).toBe(0);
+    expect(within(screen.getByRole('list', { name: '2 in voice' })).getAllByRole('listitem')).toHaveLength(2);
+    await frame(presence());
+    expect(held()).toBe(1);
+    fake.set(idle);
+    expect(document.querySelector('.voice-who')).toBeNull();
+  });
+
   // Issue #3365: beside the channel list the strip has no roster; the list's
   // rows for the room say who sends, who is muted and whose camera is on, and
   // offer no menu.
@@ -556,6 +587,17 @@ describe('NativeVoicePanel', () => {
       strip(new Fake(running()), 'general', undefined, 'nick');
       await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
       expect(roster()).toEqual(['nick', 'Ada']);
+    });
+
+    // An older helper plays everyone as they send. One that can do more is in
+    // NativeVolumes.test.tsx.
+    it('offers no Mute for me and no volume, which a helper before v6 cannot set (#3576)', async () => {
+      strip(new Fake(running({ version: 5 })), 'general', undefined, 'nick');
+      await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
+      fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+      expect(screen.queryByRole('button', { name: /for you$/ })).toBeNull();
+      expect(screen.queryByText('Mute for me')).toBeNull();
+      expect(screen.queryByRole('slider', { name: 'Volume of Ada' })).toBeNull();
     });
 
     it('says You while the name is not known', async () => {
@@ -881,7 +923,7 @@ describe('NativeVoicePanel', () => {
     });
   });
 
-  it('names the talk key from the binding, else the fallback', async () => {
+  it('names the talk key from main’s view, else the fallback', async () => {
     const named = new Fake(running({ ptt: 'ready' }));
     const a = strip(named, 'general', 'Mouse 4');
     expect(await screen.findByText(/hold Mouse 4 to talk/)).toBeTruthy();
@@ -973,20 +1015,40 @@ describe('NativeVoicePanel', () => {
       expect(screen.queryByRole('button', { name: 'Share screen' })).toBeNull();
     });
 
-    it('shows companion share stats alongside the newer-helper call quality message', async () => {
+    it('shows companion share stats beside the call quality of each other person, and asks for neither once closed', async () => {
       const c = companionOf({ phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false } });
       const getRTCStatsReport = vi.fn(() => Promise.resolve(new Map([
         ['out', { type: 'outbound-rtp', kind: 'video', frameWidth: 1280, frameHeight: 720, qualityLimitationReason: 'cpu' }],
       ])));
       const sources = vi.spyOn(c.companion.client, 'diagnosticsSources').mockReturnValue([{ kind: 'sent', track: { getRTCStatsReport } }]);
-      withCompanion(new Fake(running()), c.companion);
-      await frame(presence([1, '2026-01-01T00:00:00Z']));
+      const fake = new Fake(running());
+      withCompanion(fake, c.companion);
+      await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']));
       expect(sources).not.toHaveBeenCalled();
+      expect(fake.callQuality).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
-      expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
+      const quality = within(screen.getByRole('region', { name: 'Call quality' }));
+      await waitFor(() => { expect(quality.getByRole('listitem').textContent).toContain(' · Packet loss — · Jitter 3 ms · Server RTT 20 ms'); });
       expect(await screen.findByText(/Your share .* Resolution 1280×720 · Limit cpu/)).toBeTruthy();
       expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+      expect(fake.callQuality).toHaveBeenCalledTimes(1);
+      // The options closed around the open diagnostics: hidden, so not asked.
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(fake.callQuality).toHaveBeenCalledTimes(1);
+        expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+        expect(fake.callQuality).toHaveBeenCalledTimes(2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+        expect(fake.callQuality).toHaveBeenCalledTimes(4);
+        expect(getRTCStatsReport).toHaveBeenCalledTimes(4);
+        expect(quality.getByRole('listitem').textContent).toContain('Packet loss 1.2%');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('Share starts the companion in the joined channel and leaves mute and deafen alone', async () => {
@@ -1044,6 +1106,41 @@ describe('NativeVoicePanel', () => {
       withCompanion(new Fake(running()), companionOf().companion, 'random');
       await frame(presence([1, '2026-01-01T00:00:00Z']));
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(true);
+    });
+
+    it('is disabled before a press when main reports capture-unsupported, with its reason and no quality choices, but watching stays on', async () => {
+      const captureUnsupported = vi.fn(() => Promise.resolve(true));
+      const c = companionOf();
+      const f = new Fake(running());
+      Object.assign(f.nv, { captureUnsupported });
+      withCompanion(f, c.companion);
+      await frame(sharingPresence());
+      const share = screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' });
+      await waitFor(() => { expect(share.disabled).toBe(true); });
+      expect(captureUnsupported).toHaveBeenCalledOnce();
+      expect(screen.getByText(shareUnavailableWords['capture-unsupported'])).toBeTruthy();
+      expect(share.getAttribute('aria-describedby')).toBe('native-share-why');
+      expect(screen.queryByLabelText('Resolution')).toBeNull();
+      expect(screen.queryByLabelText('Frame rate')).toBeNull();
+      fireEvent.click(share);
+      expect(c.calls).toEqual([]);
+      fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch stream' }));
+      expect(c.calls).toEqual(['watch general 2']);
+    });
+
+    it('keeps Share as it was when main reports no-portal on Linux', async () => {
+      const captureUnsupported = vi.fn(() => Promise.resolve(false));
+      const c = companionOf();
+      const f = new Fake(running());
+      Object.assign(f.nv, { captureUnsupported });
+      withCompanion(f, c.companion);
+      await frame(presence([1, '2026-01-01T00:00:00Z']));
+      await waitFor(() => { expect(captureUnsupported).toHaveBeenCalledOnce(); });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(false);
+      expect(screen.getByLabelText('Resolution')).toBeTruthy();
+      expect(screen.getByLabelText('Frame rate')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Share screen' }));
+      expect(c.calls).toEqual(['share general']);
     });
 
     it('gives the companion the joined channel’s presence, and tiles for the others’ streams with Watch stream', async () => {
@@ -1215,23 +1312,93 @@ function keySetupSource(fake: Fake, platform: 'linux' | 'win32') {
   return { source, saveTalkBinding };
 }
 
-it('keeps the active Linux Talk key label across a save and shows the new one after rejoin', async () => {
-  const fake = new Fake(running());
-  const { source } = keySetupSource(fake, 'linux');
-  function Panel() {
-    const [binding, setBinding] = useState('F9');
-    return <NativeVoicePanel source={source} binding={binding} onBound={setBinding} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
-  }
-  render(<Panel />);
+it('keeps the old Linux talk key label after a save and updates it after rejoin', async () => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: [] }, talkKey: { saved: 'F9', session: 'F9' } });
+  const { source, saveTalkBinding } = keySetupSource(fake, 'linux');
+  saveTalkBinding.mockImplementationOnce(() => {
+    fake.set({ ...fake.view, keyBindings: { pending: ['talk'] }, talkKey: { saved: 'F12', session: 'F9' } });
+    return Promise.resolve({ ok: true });
+  });
+  const rejoin = vi.fn<NonNullable<NativeVoice['rejoin']>>(() => {
+    const view = { ...running(), generation: 2, keyBindings: { pending: [] }, talkKey: { saved: 'F12', session: 'F12' } };
+    fake.set(view);
+    return Promise.resolve({ ok: true, view });
+  });
+  const dock = { ...source, rejoin };
+  render(<NativeVoicePanel source={dock} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
   expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
   openTalkKey();
   const picker = await screen.findByRole('combobox', { name: 'Or pick one' });
   fireEvent.change(picker, { target: { value: 'F12' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  expect(await screen.findByText(/next join/i)).toBeTruthy();
+  expect(await screen.findByText('Rejoin voice to use your new talk key')).toBeTruthy();
+  await waitFor(() => { expect(screen.queryByRole('region', { name: 'Talk key' })).toBeNull(); });
   expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
-  fake.set({ ...running(), generation: fake.view.generation + 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Rejoin' }));
+  expect(rejoin).toHaveBeenCalledWith(1);
   expect(await screen.findByText(/mic on · hold F12 to talk/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+});
+
+// The key is the computer's (issue #2767): a page that never saved one, on a
+// server added later or after a restart, names it from main's view.
+it('names a talk key this page never saved, in the dock and in Voice options', () => {
+  const fake = new Fake({ ...running(), talkKey: { saved: 'F12', session: 'Mouse 5' } });
+  render(<NativeVoicePanel source={keySetupSource(fake, 'linux').source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  expect(screen.getByText('mic on · hold Mouse 5 to talk')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+  expect(screen.getByText('Talk key: F12.')).toBeTruthy();
+  // Changed outside the app, and the helper has not been asked yet.
+  fake.set({ ...running(), talkKey: { session: 'Mouse 5', state: 'unknown' } });
+  expect(screen.getByText('mic on · hold Mouse 5 to talk')).toBeTruthy();
+  expect(screen.getByText('Your talk key isn’t known yet.')).toBeTruthy();
+  fake.set({ ...running(), talkKey: { state: 'unnamed' } });
+  expect(screen.getByText('mic on · hold your talk key to talk')).toBeTruthy();
+  expect(screen.getByText('A talk key is set. Its name isn’t known here.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Change talk key' })).toBeTruthy();
+  fake.set({ ...running(), talkKey: { state: 'refused' } });
+  expect(screen.getByText(talkKeyRefused)).toBeTruthy();
+  fake.set(running());
+  expect(screen.getByText('No talk key chosen.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Set talk key' })).toBeTruthy();
+});
+
+it('names the saved mute key through a reconnect and clears the notice on leave', () => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: ['mute'] } });
+  const rejoin = vi.fn<NonNullable<NativeVoice['rejoin']>>();
+  render(<NativeVoicePanel source={{ ...fake.nv, rejoin }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  expect(screen.getByText('Rejoin voice to use your new mute key').getAttribute('role')).toBe('status');
+  fake.set({ ...running({ phase: 'reconnecting' }), keyBindings: { pending: ['mute'] } });
+  expect(screen.getByRole('button', { name: 'Rejoin' })).toBeTruthy();
+  fake.set(idle);
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+  fake.set({ ...running(), generation: 2, keyBindings: { pending: [] } });
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+});
+
+it.each([true, false])('shows no Rejoin notice without a pending binding (save success: %s)', async (ok) => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: [] } });
+  const { source, saveTalkBinding } = keySetupSource(fake, 'linux');
+  saveTalkBinding.mockResolvedValueOnce(ok ? { ok: true } : { ok: false, error: 'failed' });
+  render(<NativeVoicePanel source={{ ...source, rejoin: vi.fn() }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  openTalkKey();
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Or pick one' }), { target: { value: 'F12' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText(ok ? /Saved: hold F12/ : /Nothing was saved/);
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
+});
+
+it('shows the usual connection error if Rejoin fails', async () => {
+  const fake = new Fake({ ...running(), keyBindings: { pending: ['talk'] } });
+  const rejoin: NonNullable<NativeVoice['rejoin']> = () => {
+    const view = { status: 'ended', channel: 'general', generation: 2, problem: 'connect_failed', retryable: true } as const;
+    fake.set(view);
+    return Promise.resolve({ ok: true, view });
+  };
+  render(<NativeVoicePanel source={{ ...fake.nv, rejoin }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Rejoin' }));
+  expect(await screen.findByText('voice ended: could not connect')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Rejoin' })).toBeNull();
 });
 
 it.each(['linux', 'win32'] as const)('keeps letters in the composer during %s discovery and capture', async (platform) => {
@@ -1498,16 +1665,15 @@ describe.each(['talk', 'mute'] as const)('%s key setup focus (#2220)', (binding)
 });
 
 it.each(['linux', 'win32'] as const)('keeps a successful %s save when the voice panel unmounts', async (platform) => {
-  const fake = new Fake(running());
+  const fake = new Fake({ ...running(), talkKey: { saved: 'Left Ctrl', session: 'Left Ctrl' } });
   const { source, saveTalkBinding } = keySetupSource(fake, platform);
   let resolve!: (result: VoiceTalkBindingResult) => void;
   const pending = new Promise<VoiceTalkBindingResult>((done) => { resolve = done; });
   saveTalkBinding.mockReturnValueOnce(pending);
   function Dock({ open }: { readonly open: boolean }) {
-    const [binding, setBinding] = useState('Left Ctrl');
     return <>
       <button type="button">Chat</button>
-      {open && <NativeVoicePanel source={source} binding={binding} onBound={setBinding} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />}
+      {open && <NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />}
     </>;
   }
   const ui = render(<Dock open />);
@@ -1522,7 +1688,7 @@ it.each(['linux', 'win32'] as const)('keeps a successful %s save when the voice 
     await pending;
   });
   expect(document.activeElement).toBe(chat);
-  fake.set({ ...running(), generation: 2 });
+  fake.set({ ...running(), generation: 2, talkKey: { saved: 'F12', session: 'F12' } });
   ui.rerender(<Dock open />);
   expect(screen.getByText('mic on · hold F12 to talk')).toBeTruthy();
 });
@@ -1669,22 +1835,24 @@ describe('the talk key line', () => {
 });
 
 it('keeps the active Windows binding label until a new helper generation, even when browsing text', async () => {
-  const f = new Fake(running());
+  const f = new Fake({ ...running(), talkKey: { saved: 'Left Ctrl', session: 'Left Ctrl' } });
   const source: NativeVoice = { ...f.nv,
     keyDevices: () => Promise.resolve({ ok: true, platform: 'win32', devices: [], disclosure: [] }),
-    saveTalkBinding: () => Promise.resolve({ ok: true }),
+    saveTalkBinding: () => {
+      f.set({ ...f.view, talkKey: { saved: 'Mouse 5', session: 'Left Ctrl' } });
+      return Promise.resolve({ ok: true });
+    },
   };
-  const onBound = vi.fn();
-  const panel = (binding: string, channel = 'general') => <NativeVoicePanel source={source} binding={binding} onBound={onBound} signedIn channel={channel} viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
-  const ui = render(panel('Left Ctrl'));
+  const panel = (channel = 'general') => <NativeVoicePanel source={source} signedIn channel={channel} viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
+  const ui = render(panel());
   openTalkKey(false);
   await screen.findByText('none chosen');
   fireEvent.change(screen.getByRole('combobox', { name: 'Or pick one' }), { target: { value: 'Mouse5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => { expect(onBound).toHaveBeenCalledWith('Mouse 5'); });
-  ui.rerender(panel('Mouse 5', 'another-text-channel'));
+  expect(await screen.findByText(/Mouse 5/, { selector: '.hint[role=status]' })).toBeTruthy();
+  ui.rerender(panel('another-text-channel'));
   expect(screen.getByText('mic on · hold Left Ctrl to talk')).toBeTruthy();
-  f.set({ ...running(), generation: 2 });
+  f.set({ ...running(), generation: 2, talkKey: { saved: 'Mouse 5', session: 'Mouse 5' } });
   expect(await screen.findByText('mic on · hold Mouse 5 to talk')).toBeTruthy();
   expect(f.calls).toEqual([]);
 });
@@ -1696,8 +1864,7 @@ it('opens the shared Windows capture from Voice options to save a mute key', asy
     keyDevices: () => Promise.resolve({ ok: true, platform: 'win32', devices: [], disclosure: [] }),
     saveTalkBinding,
   };
-  const onBound = vi.fn();
-  render(<NativeVoicePanel source={source} onBound={onBound} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
+  render(<NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
   fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
   const opener = screen.getByRole('button', { name: 'Set up mute key' });
   opener.focus();
@@ -1711,5 +1878,4 @@ it('opens the shared Windows capture from Voice options to save a mute key', asy
     expect(saveTalkBinding).toHaveBeenCalledWith({ windowsCode: 'Mouse5', generation: f.nv.snapshot().generation, binding: 'mute' });
   });
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Voice options' }));
-  expect(onBound).not.toHaveBeenCalled();
 });

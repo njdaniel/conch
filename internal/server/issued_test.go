@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -421,5 +422,128 @@ func TestPermissionsPutIssuedToOthersFromColumns(t *testing.T) {
 	got, err := f.srv.store.IssuedToOthers(context.Background(), f.srv.now())
 	if err != nil || len(got) != 0 {
 		t.Errorf("after the revoke-all, IssuedToOthers = %+v, %v; want none", got, err)
+	}
+}
+
+// TestDisableAndRevokeThroughSignInLinks: what an operator issued includes the
+// sign-ins their sign-in links gave, and an open link quinn stands behind
+// closes with what else is theirs (issue #3434). rita, another operator, uses
+// a credential quinn made for her beside a session of her own; alice and wren
+// are members, and what they have from rita, or from alice's own device link,
+// stays throughout. An invite rita made with quinn's credential closes too
+// (issue #3556; TestInvitesEndOverREST has every path).
+func TestDisableAndRevokeThroughSignInLinks(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		disable bool
+		reason  string
+	}{
+		{"disable, then revoke-all", true, store.SignInLinkCloseCreatorDisabled},
+		{"revoke-all alone", false, store.SignInLinkCloseIssuedRevoked},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			ctx := context.Background()
+			operator := func(name string) (int64, string) {
+				t.Helper()
+				p, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, p.ID, store.RoleOperator, nil); err != nil {
+					t.Fatal(err)
+				}
+				_, tok := mustCredential(t, f.authFixture, p.ID, nil)
+				return p.ID, tok
+			}
+			link := func(tok string, target int64) schema.CreateSignInLinkResponseV1 {
+				t.Helper()
+				rec := f.do(t, "POST", fmt.Sprintf("/v1/principals/%d/sign-in-links", target), tok, `{}`)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("make a link = %d %s", rec.Code, rec.Body)
+				}
+				return decodeBody[schema.CreateSignInLinkResponseV1](t, rec)
+			}
+			redeem := func(l schema.CreateSignInLinkResponseV1) schema.RedeemSignInLinkResponseV1 {
+				t.Helper()
+				rec := f.redeemSignInLink(t, l.Code)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("redeem = %d %s", rec.Code, rec.Body)
+				}
+				return decodeBody[schema.RedeemSignInLinkResponseV1](t, rec)
+			}
+			quinn, quinnTok := operator("quinn")
+			rita, ritaTok := operator("rita")
+			rec := f.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", rita), quinnTok, `{"label":"for rita"}`)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("issue = %d %s", rec.Code, rec.Body)
+			}
+			forRita := decodeBody[schema.CreateCredentialResponseV1](t, rec)
+
+			byQuinn := redeem(link(quinnTok, f.wren.ID))
+			through := redeem(link(forRita.Token, f.alice.ID))
+			theirs := []string{byQuinn.Token, through.Token, forRita.Token}
+			_, aliceTok := f.provenSession(t, "alice", alicePassword)
+			others := []string{ritaTok, f.wrenTok, aliceTok, redeem(f.deviceLink(t, aliceTok, "Phone")).Token, redeem(link(ritaTok, f.wren.ID)).Token}
+
+			direct, chained, ritas := link(quinnTok, f.wren.ID), link(forRita.Token, f.wren.ID), link(ritaTok, f.wren.ID)
+			invite := f.createMemberLink(t, forRita.Token, schema.CreateInviteRequestV2{Kind: schema.InviteKindMember})
+
+			whoami := func(when string, want int, toks ...string) {
+				t.Helper()
+				for i, tok := range toks {
+					if code := f.status(t, tok); code != want {
+						t.Errorf("%s: whoami %d = %d, want %d", when, i, code, want)
+					}
+				}
+			}
+			if tt.disable {
+				rec := f.do(t, "POST", f.disablePath(quinn), f.rootTok, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("disable = %d %s", rec.Code, rec.Body)
+				}
+				got := map[int64]int64{}
+				for _, it := range decodeBody[schema.DisablePrincipalResponseV1](t, rec).IssuedToOthers {
+					got[it.ID] = it.PrincipalID
+					if it.Kind != schema.IssuedCredential || it.IssuedBy != quinn {
+						t.Errorf("listed %+v; want a credential issued by quinn", it)
+					}
+				}
+				want := map[int64]int64{byQuinn.Credential.ID: f.wren.ID, through.Credential.ID: f.alice.ID, forRita.Credential.ID: rita}
+				if !maps.Equal(got, want) {
+					t.Errorf("the disable lists %v, want %v", got, want)
+				}
+				whoami("after the disable", http.StatusOK, append(theirs, others...)...)
+				assertErrorBody(t, f.redeemSignInLink(t, chained.Code), http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid)
+			}
+
+			rec = f.do(t, "POST", issuedRevokeAllPath(quinn), f.rootTok, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("revoke-all = %d %s", rec.Code, rec.Body)
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != `{"credentials_revoked":3,"hooks_revoked":0}` {
+				t.Errorf("revoke-all = %s, want 3 credentials, no hook and no other field", got)
+			}
+			whoami("quinn's, after the revoke-all", http.StatusUnauthorized, theirs...)
+			whoami("the others', after the revoke-all", http.StatusOK, others...)
+			for _, l := range []schema.CreateSignInLinkResponseV1{direct, chained} {
+				assertErrorBody(t, f.redeemSignInLink(t, l.Code), http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid)
+			}
+			redeem(ritas)
+			assertErrorBody(t, f.previewV2(t, invite.Code), http.StatusNotFound, schema.ErrorCodeInviteInvalid)
+
+			var closed []string
+			for _, e := range auditRows(t, f.authFixture, store.AuditSignInLinkClosed) {
+				closed = append(closed, e.Actor+" "+e.Detail)
+			}
+			root := fmt.Sprintf("principal:%d", f.root.ID)
+			want := []string{
+				fmt.Sprintf("%s sign_in_link=%d reason=%s", root, direct.SignInLink.ID, tt.reason),
+				fmt.Sprintf("%s sign_in_link=%d reason=%s", root, chained.SignInLink.ID, tt.reason),
+			}
+			if !slices.Equal(closed, want) {
+				t.Errorf("sign_in_link_closed rows = %q, want %q", closed, want)
+			}
+		})
 	}
 }

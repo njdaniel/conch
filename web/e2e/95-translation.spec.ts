@@ -109,6 +109,97 @@ test('C1 explicit: the disclosure first, then the translation, told apart by tex
   await expect(row(page, body).getByRole('button', { name: /^Show translation of ada's message/ })).toBeVisible();
 });
 
+// Save in Settings by the keyboard, then Escape (#3777): the focus stays on
+// Save while it runs and after, so Escape still closes Settings. It runs in the
+// test below because one more reader would pass the file's invite rate limit.
+async function saveThenEscape(page: Page): Promise<void> {
+  // The save is held, to see the button while it is busy.
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let puts = 0;
+  await page.route('**/v1/translation/preferences', async (route) => {
+    if (route.request().method() === 'PUT') {
+      puts += 1;
+      await held;
+    }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const panel = page.getByRole('dialog', { name: 'Settings' });
+  const section = panel.getByRole('region', { name: 'Language and translation' });
+  await section.getByLabel('Preferred reading language').selectOption('fr');
+  // The button reads "Saving…" while it runs.
+  const save = section.getByRole('button', { name: /^Sav(e|ing…)$/ });
+  const look = () => save.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { opacity: style.opacity, cursor: style.cursor, color: style.color, background: style.backgroundColor };
+  });
+  await save.focus();
+  // How the button looks when it is `disabled`, which a busy one must match.
+  await save.evaluate((el) => { el.setAttribute('disabled', ''); });
+  const off = await look();
+  await save.evaluate((el) => { el.removeAttribute('disabled'); });
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect(save).toHaveAttribute('aria-disabled', 'true');
+  await expect(save).toBeFocused();
+  await page.mouse.move(0, 0);
+  await expect.poll(look).toEqual(off);
+  await page.keyboard.press('Enter');
+  release();
+  await expect(section.getByText('Saved.')).toBeVisible();
+  await expect(save).toBeFocused();
+  expect(puts).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+}
+
+test('About translation opens the explanation in Settings and gives focus back, its line fits a phone (#2863), and Save keeps the focus (#3777)', async ({ meet, secrets }) => {
+  const who = await reader(secrets, { target: 'en', auto: false });
+  const body = spanish(6);
+  await server.post(author.token, who.channel, body);
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  await open(page, who);
+  await choose(page, body, 'Translate');
+  const line = row(page, translated('en', body)).locator('.translation-line');
+  const about = line.getByRole('button', { name: 'About translation' });
+  // The least target, and how far a phone's reaches past the sign.
+  for (const [width, height, target, past] of [[1440, 900, 24, 0], [360, 780, 44, 4]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(about).toBeVisible({ timeout: 15_000 });
+    const drawn = await line.evaluate((el, [size, beyond]) => {
+      const words = el.querySelector('.translation-what');
+      const sign = el.querySelector('.translation-about');
+      if (words === null || sign === null) throw new Error('no words or no sign');
+      const s = sign.getBoundingClientRect();
+      // The middle of each edge: a button's corners are round.
+      const right = s.right + beyond;
+      const middle = s.top + s.height / 2;
+      const edges = [[right - size + 1, middle], [right - 1, middle], [right - size / 2, middle - size / 2 + 1], [right - size / 2, middle + size / 2 - 1]] as const;
+      return { row: el.getBoundingClientRect().height, over: el.scrollWidth - el.clientWidth, cut: words.scrollWidth > words.clientWidth || words.scrollHeight > words.clientHeight + 1, missed: edges.filter(([x, y]) => !sign.contains(document.elementFromPoint(x, y))) };
+    }, [target, past] as const);
+    expect(drawn, `at ${String(width)} px`).toMatchObject({ over: 0, cut: false, missed: [] });
+    expect(drawn.row, `one row at ${String(width)} px`).toBeLessThanOrEqual(45);
+    await about.click();
+    const heading = page.getByRole('heading', { name: 'Language and translation' });
+    await expect(heading).toBeFocused();
+    const section = page.getByRole('region', { name: 'Language and translation' });
+    await expect(section).toContainText(providerA.url.replace(/\/$/, ''));
+    await expect(section).toContainText("run by this server's operator");
+    const head = await page.locator('#settings-panel .drawer-head').boundingBox();
+    const at = await heading.boundingBox();
+    if (head === null || at === null) throw new Error('no heading');
+    expect(at.y, 'the heading is not under the drawer’s own').toBeGreaterThanOrEqual(head.y + head.height);
+    expect(at.y, 'and near the top, with the explanation below it').toBeLessThan(height / 3);
+    await page.keyboard.press('Escape');
+    await expect(about).toBeFocused();
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await saveThenEscape(page);
+});
+
 test('C1 auto: messages in view are translated as they arrive; the reader’s own language is left as written', async ({ meet, secrets }) => {
   const who = await reader(secrets, { target: 'en', auto: true, never_translate: ['en'] });
   providerA.rules = [{ match: 'Good morning', lang: 'en', confidence: 98 }];
@@ -381,20 +472,12 @@ async function expectBounded(page: Page, menu: Locator, where: string): Promise<
   if (box === null || composer === null) throw new Error(`${where}: no menu or composer`);
   expect(box.y + box.height, `${where}: the sheet's bottom edge is at or above the composer's top edge`).toBeLessThanOrEqual(composer.y + 0.5);
   expect(box.y, `${where}: the sheet starts on the screen`).toBeGreaterThanOrEqual(-0.5);
-  // The composer's centre, or the centre of the part of it on the screen
-  // above the phone's view tabs. At 200 % text on these phones the app's own
-  // layout leaves the composer no room: it starts at the tabs' top edge and
-  // runs under them, menu or no menu. That is issue #2861, a layout fault
-  // outside the menu's reach: the check is skipped there and asserted once
-  // #2861 is fixed. The sheet must still end above the composer, which the
-  // check above holds.
+  // The composer is whole above the phone's view tabs, at 200 % text too
+  // (issue #2861), and a tap at its centre reaches it.
   const tabs = await page.getByRole('navigation', { name: 'Main navigation' }).boundingBox();
-  const bottom = Math.min(composer.y + composer.height, tabs?.y ?? Number.POSITIVE_INFINITY, page.viewportSize()?.height ?? Number.POSITIVE_INFINITY);
-  if (bottom - composer.y < 4) {
-    test.info().annotations.push({ type: 'composer off screen', description: `${where}: the composer is ${String(Math.round(composer.y))}-${String(Math.round(composer.y + composer.height))}, under the view tabs at ${String(tabs?.y)}` });
-    return;
-  }
-  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('form.composer') != null, { x: composer.x + composer.width / 2, y: (composer.y + bottom) / 2 });
+  if (tabs === null) throw new Error(`${where}: no view tabs`);
+  expect(composer.y + composer.height, `${where}: the composer ends at or above the view tabs`).toBeLessThanOrEqual(tabs.y + 0.5);
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('form.composer') != null, { x: composer.x + composer.width / 2, y: composer.y + composer.height / 2 });
   expect(hit, `${where}: elementFromPoint at the composer's centre is the composer`).toBe(true);
 }
 

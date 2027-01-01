@@ -107,6 +107,11 @@ var (
 	// ErrBotNoReadGrant: the bot's manifest does not grant messages.read with
 	// read in the channel.
 	ErrBotNoReadGrant = errors.New("store: the bot may not read the channel")
+	// ErrBotReadSuspended: the bot's manifest does grant it, and its sponsor's
+	// ceiling suspends the grant now, or the sponsor may not sponsor at all
+	// (issue #3417). It matches ErrBotNoReadGrant, and the bot is answered
+	// the same; the audit row alone says sponsor_ceiling.
+	ErrBotReadSuspended = fmt.Errorf("%w: the grant is above its sponsor's ceiling", ErrBotNoReadGrant)
 	// ErrBotNoWriteGrant: the bot's manifest does not grant messages.post
 	// with the permission its reply needs in the channel (post, or whisper
 	// for a whisper trigger's reply).
@@ -215,6 +220,11 @@ func (s *Store) PutChannelBotPolicy(ctx context.Context, actor string, channelID
 	var out ChannelBotPolicyWrite
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		out = ChannelBotPolicyWrite{}
+		// The table refuses a room by name; this holds when one took the
+		// name since (issue #3235).
+		if err := refuseRoomTx(ctx, tx, channelID, "a temporary room has no bot policy"); err != nil {
+			return err
+		}
 		prev, err := channelBotPolicyTx(ctx, tx, channelID)
 		if err != nil {
 			return err
@@ -484,11 +494,14 @@ func deleteBotCursorTx(ctx context.Context, tx execer, channelID, principalID in
 
 // botStandingTx is the part of the frame gate that concerns the bot and the
 // channel, not one message (design §2.2(2)): the bot is profiled and enabled,
-// an enabled principal, self-hosted (hosted delivery is closed until SB10), a
-// live member of channelID, granted messages.read with read there by its
-// manifest; the channel is not archived and its policy admits the bot. It
-// returns the profile, the bot's current name (the mention rule's) and the
-// channel's policy.
+// an enabled principal, a live member of channelID, self-hosted (hosted
+// delivery is closed until SB10), granted messages.read with read there by
+// its manifest within its sponsor's ceiling, as at every other use
+// (agentManifestWithinCeilingTx, issue #3417); the channel is not archived
+// and its policy admits the bot. Membership is asked before anything a bot
+// can be told about the channel or itself there, so a bot that is not in the
+// channel is answered as for one that does not exist. It returns the profile,
+// the bot's current name (the mention rule's) and the channel's policy.
 func botStandingTx(ctx context.Context, tx execer, botID, channelID int64) (schema.BotProfileV1, string, schema.ChannelBotPolicyV1, error) {
 	var none schema.ChannelBotPolicyV1
 	profile, err := botProfileTx(ctx, tx, botID)
@@ -509,11 +522,6 @@ func botStandingTx(ctx context.Context, tx execer, botID, channelID int64) (sche
 	if disabledAt.Valid {
 		return schema.BotProfileV1{}, "", none, ErrBotDisabled
 	}
-	// Hosted delivery is closed in conchd until SB10 (design §2.5): the
-	// locality alone refuses, whatever the channel opted in to.
-	if profile.ProviderLocality == schema.BotLocalityHosted {
-		return schema.BotProfileV1{}, "", none, ErrBotHostedUnavailable
-	}
 	member, err := isChannelMemberTx(ctx, tx, channelID, botID)
 	if err != nil {
 		return schema.BotProfileV1{}, "", none, err
@@ -521,13 +529,18 @@ func botStandingTx(ctx context.Context, tx execer, botID, channelID int64) (sche
 	if !member {
 		return schema.BotProfileV1{}, "", none, ErrNotChannelMember
 	}
-	switch m, err := agentManifestTx(ctx, tx, botID); {
+	// Hosted delivery is closed in conchd until SB10 (design §2.5): the
+	// locality alone refuses, whatever the channel opted in to.
+	if profile.ProviderLocality == schema.BotLocalityHosted {
+		return schema.BotProfileV1{}, "", none, ErrBotHostedUnavailable
+	}
+	switch m, err := agentManifestWithinCeilingTx(ctx, tx, botID); {
 	case errors.Is(err, ErrNotFound):
 		return schema.BotProfileV1{}, "", none, ErrBotNoReadGrant
 	case err != nil:
 		return schema.BotProfileV1{}, "", none, err
-	case !m.Allows(schema.CapabilityMessagesRead) || !m.AllowsChannel(channelID, schema.ChannelPermissionRead):
-		return schema.BotProfileV1{}, "", none, ErrBotNoReadGrant
+	case !manifestReadsChannel(m, channelID):
+		return schema.BotProfileV1{}, "", none, botReadRefusalTx(ctx, tx, botID, channelID)
 	}
 	var archived sql.NullInt64
 	if err := tx.QueryRowContext(ctx, "SELECT archived_at FROM channels WHERE id = ?", channelID).Scan(&archived); err != nil {
@@ -549,6 +562,26 @@ func botStandingTx(ctx context.Context, tx execer, botID, channelID int64) (sche
 		return schema.BotProfileV1{}, "", none, ErrBotPolicyOff
 	}
 	return profile, name, policy, nil
+}
+
+// manifestReadsChannel reports whether m grants messages.read with read in
+// channelID.
+func manifestReadsChannel(m schema.AgentManifestV1, channelID int64) bool {
+	return m.Allows(schema.CapabilityMessagesRead) && m.AllowsChannel(channelID, schema.ChannelPermissionRead)
+}
+
+// botReadRefusalTx is why botID may not read channelID, once the manifest
+// within the ceiling was found not to let it: ErrBotReadSuspended when the
+// stored manifest grants the read, else ErrBotNoReadGrant. It never allows.
+func botReadRefusalTx(ctx context.Context, tx execer, botID, channelID int64) error {
+	stored, err := agentManifestTx(ctx, tx, botID)
+	if err != nil {
+		return err
+	}
+	if manifestReadsChannel(stored, channelID) {
+		return ErrBotReadSuspended
+	}
+	return ErrBotNoReadGrant
 }
 
 // BotStanding is botStandingTx on its own, for a bot socket's admission

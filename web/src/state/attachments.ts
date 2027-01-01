@@ -4,6 +4,7 @@
 import { fileAttachmentPayloadSchema, type FileAttachmentV1 } from '../schema/file';
 import type { Audience, Payload } from '../schema/message';
 import { canSpoilerName } from '../spoilerFiles';
+import { rekey } from './messages';
 
 export const maxDraftAttachments = 10;
 
@@ -80,7 +81,7 @@ export type AttachmentDraftAction =
       readonly generation: number;
       readonly attempt: number;
     }
-  | { readonly type: 'renamed'; readonly from: string; readonly to: string }
+  | { readonly type: 'renamed'; readonly names: ReadonlyMap<string, string> }
   // Kept from the same person's expired session. Current drafts win, as with
   // text drafts; bytes and object URLs never leave this tab.
   | { readonly type: 'restore'; readonly drafts: AttachmentDrafts }
@@ -229,12 +230,8 @@ export function attachmentDraftsReducer(state: AttachmentDrafts, action: Attachm
           : attachment,
       ), action);
     case 'renamed': {
-      const moved = state.channels[action.from];
-      if (action.from === action.to || moved === undefined) return state;
-      const channels: Record<string, Readonly<Record<string, readonly DraftAttachment[]>>> = {};
-      for (const [name, scopes] of Object.entries(state.channels)) if (name !== action.from) channels[name] = scopes;
-      channels[action.to] = moved;
-      return { ...state, channels };
+      const channels = rekey(state.channels, action.names);
+      return channels === state.channels ? state : { ...state, channels };
     }
     case 'restore': {
       let nextClientId = Math.max(state.nextClientId, action.drafts.nextClientId);

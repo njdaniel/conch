@@ -43,6 +43,17 @@ const paths = {
       <path d="M15 10V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5 2.2M5 11a7 7 0 0 0 11.2 5.6M19 11a7 7 0 0 1-.6 2.8M12 18v3M3 3l18 18" />
     </>
   ),
+  // A moderator's mute (issue #3609): a filled shield with the microphone cut
+  // out of it, so its shape is neither the crossed microphone of somebody's
+  // own mute nor the crossed speaker of Mute for me.
+  shieldMic: (
+    <path
+      fill="currentColor"
+      stroke="none"
+      fillRule="evenodd"
+      d="M12 2l8.5 3v6.5c0 5-3.4 8.6-8.5 10.5-5.1-1.9-8.5-5.5-8.5-10.5V5zM12 5.2a2.2 2.2 0 0 0-2.2 2.2v3.2a2.2 2.2 0 0 0 4.4 0V7.4A2.2 2.2 0 0 0 12 5.2zM7.3 10.6a4.7 4.7 0 0 0 3.9 4.7V18h1.6v-2.7a4.7 4.7 0 0 0 3.9-4.7h-1.5a3.2 3.2 0 0 1-6.4 0z"
+    />
+  ),
   headphones:<path d="M4 17v-4a8 8 0 0 1 16 0v4M4 15h3v6H5a1 1 0 0 1-1-1zM20 15h-3v6h2a1 1 0 0 0 1-1z" />,
   headphonesOff: <path d="M4 17v-4c0-1.4.4-2.7 1-3.8M8.1 6a8 8 0 0 1 11.9 7v4m0-2h-3M4 15h3v6H5a1 1 0 0 1-1-1zm13 5v1h1M3 3l18 18" />,
   screen: (
@@ -95,6 +106,12 @@ const paths = {
       <path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01" />
     </>
   ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5.5M12 7.5h.01" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6 6 18" />,
   bell: <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />,
   fullscreen: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
@@ -138,9 +155,10 @@ export function PrivateMark() {
 
 // A person's picture or initial in a coloured circle. CSS reads the initial
 // from data-initial, including on the element positioned below the agent
-// marker. Screen readers read the name beside the avatar.
-export function Avatar({ id, name, avatar, agent = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean }) {
-  const url = useAvatar(id, avatar);
+// marker. Screen readers read the name beside the avatar. A place that has a
+// principal's id and not their picture draws a Face (pictures.tsx).
+export function Avatar({ id, name, avatar, agent = false, behind = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean; readonly behind?: boolean }) {
+  const url = useAvatar(id, avatar, behind);
   const initial = Array.from(name.trim())[0]?.toUpperCase() ?? '?';
   return (
     <span className={`avatar hue-${String(Math.abs(id) % 6)}${agent ? ' agent-avatar' : ''}`} data-initial={url === null ? initial : undefined} aria-hidden="true">

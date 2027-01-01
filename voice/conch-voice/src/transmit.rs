@@ -18,10 +18,20 @@
 //!   frame the gate had already let through could otherwise follow the mute into the track
 //!   (issue #631). The frame's hand-over and the mute both take one [`TrackLock`]: a frame
 //!   is handed over before the mute, or not at all.
+//! - Nothing that ends a transmission has to wait for the session loop, which can be busy
+//!   (issue #3750). A release, a mute, a deafen, a change of talk mode or the server's no is
+//!   counted when it arrives (`stops.rs`), and this task looks at the counts before each
+//!   frame. While a release waits for the loop, the release tail runs from here; while a stop
+//!   at once waits, no frame is offered to the gate. The loop's own command follows and finds
+//!   the tail begun or over. This only ever ends a transmission sooner: what opens the gate
+//!   is the machine's word alone.
 //! - In open mode (`docs/design/tui-voice.md` §20.6) the level detector is given each
 //!   captured frame before the gate is, and hands nothing onward: it reports the start of
 //!   sound or quiet ([`TxEvent::Sound`]) to the push-to-talk machine. The transmit task
-//!   finishes a zero-tail opening as soon as it detects quiet.
+//!   begins the release tail as soon as it detects quiet, and finishes a zero-tail opening
+//!   there and then.
+//!   An opening asked for once the quiet after its onset has come is refused: the sound it
+//!   was for is over.
 //!   The attack frames meet a shut gate on the first onset and go nowhere. Open-mic
 //!   transmissions ramp in on the first forwarded frame and ramp out on the final tail frame
 //!   or at the frame limit. With no tail, the frame that completes the hang ramps out if
@@ -77,7 +87,7 @@ use std::time::Duration;
 
 use conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS;
 use conch_voice_audio::{
-    AudioError, FRAME_LEN, FRAME_MS, ForceShut, Frame, GateConfig, GateShut, GateStatus,
+    AudioError, FRAME_LEN, FRAME_MS, ForceShut, Frame, GateConfig, GateShut, GateStatus, Gated,
     LevelChange, LevelConfig, LevelDetector, MicRead, MicSource, OpenOutcome, Pacing, SILENCE,
     ShutReason as GateShutReason, TransmitGate,
 };
@@ -90,6 +100,7 @@ use tokio::time::Instant;
 use crate::echo::EchoCanceller;
 use crate::pace::Pace;
 use crate::sdk::{LeaveFeed, MicFeed};
+use crate::stops::{Stop, Stops};
 
 /// A microphone source that can be moved into the task.
 pub type BoxedMic = Box<dyn MicSource + Send>;
@@ -98,6 +109,11 @@ pub type BoxedMic = Box<dyn MicSource + Send>;
 pub enum TxCommand<F> {
     /// A command for the gate, from the push-to-talk machine.
     Gate(GateCommand),
+    /// In place of [`GateCommand::Open`], for a press whose release was already waiting when
+    /// the session loop got to it: whatever could be sent now was captured after the release.
+    /// The gate stays shut and is said to have shut ([`TxEvent::GateShut`]), as when it
+    /// refuses to open.
+    OpenedTooLate,
     /// The microphone, opened because a session allowed publishing, or in place of one that
     /// was closed. It is read from now until it is closed or the task ends, and taken to have
     /// audio until it says otherwise.
@@ -172,6 +188,9 @@ pub struct Transmitter<F> {
     pub frames_sent: Arc<AtomicU64>,
     /// Closed before the track is muted, and reopened after it is unmuted.
     pub track_lock: TrackLock,
+    /// What ends a transmission and waits for the session loop: the task heeds it before each
+    /// frame.
+    pub stops: Stops,
     /// Commands sent through [`Transmitter::send`] that restart the level detector.
     restarts_sent: u64,
     /// Commands sent through [`Transmitter::send`] that change the microphone.
@@ -542,6 +561,7 @@ pub fn spawn_with_press_cap<F: MicFeed>(
     let (event_tx, events) = mpsc::unbounded_channel();
     let frames_sent = Arc::new(AtomicU64::new(0));
     let track_lock = TrackLock::new();
+    let stops = Stops::default();
     let task = Task {
         gate,
         open_max_ms: config.max_open_ms,
@@ -556,6 +576,7 @@ pub fn spawn_with_press_cap<F: MicFeed>(
         events: event_tx,
         frames_sent: Arc::clone(&frames_sent),
         track_lock: track_lock.clone(),
+        stops: stops.clone(),
         listen,
         mic_changes: 0,
         echo,
@@ -566,6 +587,7 @@ pub fn spawn_with_press_cap<F: MicFeed>(
         events,
         frames_sent,
         track_lock,
+        stops,
         restarts_sent: 0,
         mic_changes_sent: 0,
     })
@@ -592,6 +614,8 @@ struct Task<F> {
     events: mpsc::UnboundedSender<TxEvent>,
     frames_sent: Arc<AtomicU64>,
     track_lock: TrackLock,
+    /// What ends a transmission and has not reached this task as a command yet.
+    stops: Stops,
     /// The talk mode, and in open mode the level detector.
     listen: Listen,
     /// How many commands that change the microphone have been taken ([`changes_microphone`]).
@@ -672,6 +696,11 @@ impl Listen {
         }
     }
 
+    /// Whether it is quiet by the detector's last word, in open mode.
+    fn is_quiet(&self) -> bool {
+        self.is_open() && !self.detector.is_sounding()
+    }
+
     /// A captured frame, before the gate: what the detector says of it, in open mode.
     fn frame(&mut self, frame: &Frame) -> Option<TxEvent> {
         if !self.is_open() {
@@ -714,13 +743,8 @@ impl Listen {
 
     /// Quiet ends the opening immediately when the configured tail holds no whole frame.
     fn quiet_without_tail(&self, event: TxEvent, status: GateStatus) -> bool {
-        matches!(
-            event,
-            TxEvent::Sound {
-                sounding: false,
-                ..
-            }
-        ) && status == GateStatus::Open
+        is_quiet(event)
+            && status == GateStatus::Open
             && self.tail < Duration::from_millis(u64::from(FRAME_MS))
     }
 
@@ -731,6 +755,17 @@ impl Listen {
         self.tail_from
             .is_some_and(|from| self.elapsed_since(from) >= self.tail + TAIL_SLACK)
     }
+}
+
+/// Whether this is the level detector's word that quiet has started.
+fn is_quiet(event: TxEvent) -> bool {
+    matches!(
+        event,
+        TxEvent::Sound {
+            sounding: false,
+            ..
+        }
+    )
 }
 
 /// How long past its length the release tail may run, by the clock, before a microphone
@@ -776,6 +811,7 @@ fn restarts_detector<F>(command: &TxCommand<F>) -> bool {
         | TxCommand::Microphone(_)
         | TxCommand::SwitchedMicrophone(_) => true,
         TxCommand::Gate(_)
+        | TxCommand::OpenedTooLate
         | TxCommand::CloseMicrophone
         | TxCommand::Attach(_)
         | TxCommand::Detach => false,
@@ -839,6 +875,10 @@ impl<F: MicFeed> Task<F> {
             self.mic_steady = None;
         }
         match command {
+            TxCommand::OpenedTooLate => self.refuse_open(),
+            // The same for the open microphone: the onset this opening is for is over, and
+            // its quiet is on its way to the session loop.
+            TxCommand::Gate(GateCommand::Open) if self.listen.is_quiet() => self.refuse_open(),
             TxCommand::Gate(GateCommand::Open) => {
                 let was_shut = matches!(self.gate.status(), GateStatus::Shut(_));
                 self.discard_waiting();
@@ -855,21 +895,10 @@ impl<F: MicFeed> Task<F> {
                         self.listen.tail_from = None;
                     }
                     OpenOutcome::AlreadyOpen => self.listen.tail_from = None,
-                    // The machine believes the gate open and it is not. Saying that it shut
-                    // ends the machine's transmission, so the two agree again.
-                    OpenOutcome::Refused(_) => self.report(TxEvent::GateShut {
-                        limit_reached: false,
-                    }),
+                    OpenOutcome::Refused(_) => self.refuse_open(),
                 }
             }
-            TxCommand::Gate(GateCommand::Shut) => {
-                let was_open = self.gate.status() == GateStatus::Open;
-                if let Some(shut) = self.gate.shut() {
-                    self.shut(shut);
-                } else if was_open {
-                    self.listen.tail_began();
-                }
-            }
+            TxCommand::Gate(GateCommand::Shut) => self.release(),
             TxCommand::Gate(GateCommand::ForceShut(reason)) => {
                 if let Some(shut) = self.gate.force_shut(force(reason)) {
                     self.shut(shut);
@@ -921,10 +950,33 @@ impl<F: MicFeed> Task<F> {
         }
     }
 
+    /// The machine believes the gate open and it is not. Saying that it shut ends the
+    /// machine's transmission, so the two agree again.
+    fn refuse_open(&self) {
+        self.report(TxEvent::GateShut {
+            limit_reached: false,
+        });
+    }
+
+    /// The gate shuts after its release tail, counted from now. Nothing changes if the tail
+    /// is running already or the gate is shut.
+    fn release(&mut self) {
+        let was_open = self.gate.status() == GateStatus::Open;
+        if let Some(shut) = self.gate.shut() {
+            self.shut(shut);
+        } else if was_open {
+            self.listen.tail_began();
+        }
+    }
+
     /// Reads one captured frame, offers it to the gate, and sends it if the gate lets it
     /// through. Says whether there was a frame, so that a ring that may hold more is read
     /// again at once.
     async fn frame(&mut self, captured: &mut conch_voice_audio::Frame) -> bool {
+        // A release that the session loop has not come to yet.
+        if self.stops.waits(Stop::Release) {
+            self.release();
+        }
         let Some(mic) = self.mic.as_mut() else {
             return false;
         };
@@ -994,7 +1046,13 @@ impl<F: MicFeed> Task<F> {
         if self.listen.is_open() && !matches!(status, GateStatus::Shut(_)) {
             self.fade_open_mic(captured, status, quiet_without_tail);
         }
-        let gated = self.gate.pass(captured);
+        // A mute, or another stop with no tail, that the session loop has not come to yet:
+        // the frame goes nowhere, and the gate is shut by the loop's command.
+        let gated = if self.stops.waits(Stop::AtOnce) {
+            Gated::Dropped
+        } else {
+            self.gate.pass(captured)
+        };
         let passed = gated.frame();
         let mut sent_at = 0;
         if let (Some(frame), Some(feed)) = (passed, self.feed.as_mut()) {
@@ -1019,6 +1077,10 @@ impl<F: MicFeed> Task<F> {
         }
         if let Some(shut) = shut {
             self.shut(shut);
+        } else if sound.is_some_and(is_quiet) {
+            // Quiet is the open microphone's release: the tail runs from here, and the
+            // machine, told above, says the same when the session loop comes to it.
+            self.release();
         }
         true
     }
@@ -1072,15 +1134,11 @@ impl<F: MicFeed> Task<F> {
     /// milliseconds late can lose the tail's last frame.
     fn no_frame(&mut self) {
         if let Some(said) = self.listen.no_frame() {
-            // The source ran out of frames before the hang ended. Shut immediately.
-            let shut = if self.listen.quiet_without_tail(said, self.gate.status()) {
-                self.gate.shut()
-            } else {
-                None
-            };
+            // The source ran out of frames before the hang ended. The tail begins now, or
+            // with none the gate shuts.
             self.report(said);
-            if let Some(shut) = shut {
-                self.shut(shut);
+            if is_quiet(said) {
+                self.release();
             }
         }
         if matches!(self.gate.status(), GateStatus::Closing { .. })
@@ -1110,7 +1168,11 @@ impl<F: MicFeed> Task<F> {
 }
 
 #[cfg(test)]
+#[path = "."]
 mod tests {
+    #[path = "../tests/support/returned_speech.rs"]
+    mod returned_speech;
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1372,6 +1434,7 @@ mod tests {
             events,
             frames_sent: Arc::new(AtomicU64::new(0)),
             track_lock: open_lock(),
+            stops: Stops::default(),
             listen: push_to_talk(),
             mic_changes: 0,
             echo: None,
@@ -1419,6 +1482,7 @@ mod tests {
             events,
             frames_sent: Arc::new(AtomicU64::new(0)),
             track_lock: open_lock(),
+            stops: Stops::default(),
             listen: Listen::new(level_config(-40, 400), Duration::ZERO, hand.clock()).unwrap(),
             mic_changes: 0,
             echo: Some(echo),
@@ -1533,6 +1597,7 @@ mod tests {
                 events,
                 frames_sent: Arc::new(AtomicU64::new(0)),
                 track_lock: open_lock(),
+                stops: Stops::default(),
                 listen: Listen::new(level_config(-40, 400), Duration::ZERO, hand.clock()).unwrap(),
                 mic_changes: 0,
                 echo: Some(echo),
@@ -1610,6 +1675,7 @@ mod tests {
             events,
             frames_sent: Arc::new(AtomicU64::new(0)),
             track_lock: open_lock(),
+            stops: Stops::default(),
             listen: push_to_talk(),
             mic_changes: 0,
             echo: None,
@@ -1694,6 +1760,7 @@ mod tests {
             events,
             frames_sent: Arc::clone(&counted),
             track_lock: open_lock(),
+            stops: Stops::default(),
             listen: push_to_talk(),
             mic_changes: 0,
             echo: None,
@@ -1744,6 +1811,7 @@ mod tests {
             events,
             frames_sent: Arc::new(AtomicU64::new(0)),
             track_lock: open_lock(),
+            stops: Stops::default(),
             listen: push_to_talk(),
             mic_changes: 0,
             echo: None,
@@ -1836,6 +1904,7 @@ mod tests {
             events,
             frames_sent: Arc::clone(&counted),
             track_lock: track_lock.clone(),
+            stops: Stops::default(),
             listen: push_to_talk(),
             mic_changes: 0,
             echo: None,
@@ -2029,6 +2098,7 @@ mod tests {
                 events,
                 frames_sent: Arc::new(AtomicU64::new(0)),
                 track_lock: open_lock(),
+                stops: Stops::default(),
                 listen: Listen::new(
                     level_config(DEFAULT_OPEN_THRESHOLD_DB, hang_ms),
                     Duration::from_millis(u64::from(tail_ms)),
@@ -2170,6 +2240,9 @@ mod tests {
                 let (mut task, ring, record, mut said) = listening(20).await;
                 task.open_max_ms = cap_ms;
                 task.gate.set_max_open_ms(cap_ms).unwrap();
+                push_onset(&ring, 1);
+                read_all(&mut task).await;
+                assert_eq!(reported(&mut said), [sound(true)]);
                 task.obey(TxCommand::Gate(GateCommand::Open));
                 ring.push(1);
                 read_all(&mut task).await;
@@ -2278,10 +2351,16 @@ mod tests {
         async fn a_zero_tail_shut_or_mute_cuts_the_open_mic_immediately() {
             for shut in [GateCommand::Shut, GateCommand::ForceShut(ShutReason::Muted)] {
                 let (mut task, ring, record, mut said) = listening(0).await;
+                push_onset(&ring, 1);
+                read_all(&mut task).await;
+                assert_eq!(reported(&mut said), [sound(true)]);
                 task.obey(TxCommand::Gate(GateCommand::Open));
                 ring.push(1);
                 read_all(&mut task).await;
                 task.obey(TxCommand::Gate(shut));
+                for n in 1..=10 {
+                    push_quiet(&ring, n);
+                }
                 push_onset(&ring, 1);
                 read_all(&mut task).await;
 
@@ -2292,6 +2371,7 @@ mod tests {
                         TxEvent::GateShut {
                             limit_reached: false
                         },
+                        sound(false),
                         sound(true)
                     ]
                 );

@@ -1022,6 +1022,19 @@ describe('the registry', () => {
     expect(parseRequest({ operation: 'login', body: {} })).toBeNull();
   });
 
+  it('lets ifMatch through on the voice preferences’ write, as a tag, and on nothing else (issue #3581)', () => {
+    const ifMatch = `"${'a'.repeat(64)}"`;
+    const write = { operation: 'putVoicePreferences', body: { volumes: [] } };
+    expect(parseRequest({ ...write, ifMatch })).toEqual({ ...write, ifMatch });
+    for (const bad of ['', '*', 'a', `W/${ifMatch}`, `${ifMatch}, ${ifMatch}`, `${ifMatch}\r\nX: y`, `${ifMatch}\n`, 7, null]) {
+      expect(parseRequest({ ...write, ifMatch: bad })).toBeNull();
+    }
+    expect(parseRequest({ operation: 'getVoicePreferences', ifMatch })).toBeNull();
+    const other = { operation: 'putNotificationPreferences', body: { policy: 'all', muted: [], preview: true, quiet_when_unreachable: false } };
+    expect(parseRequest(other)).not.toBeNull();
+    expect(parseRequest({ ...other, ifMatch })).toBeNull();
+  });
+
   it('lets previewAs through on the five previewable reads, and on nothing else (issue #1540)', () => {
     const params = { listMembers: { channel: 'general' } } as const;
     for (const operation of ['preview', 'listChannels', 'channelDirectory', 'directoryMembers', 'listMembers'] as const) {
@@ -1064,12 +1077,16 @@ describe('the voice family (issue #1374)', () => {
     await f.ipc.invoke(f.event(), 'voiceJoin', [join]);
     await f.ipc.invoke(f.event(), 'voiceLeave', []);
     await f.ipc.invoke(f.event(), 'voiceRetry', []);
+    await f.ipc.invoke(f.event(), 'voiceRejoin', [2]);
     await f.ipc.invoke(f.event(), 'voiceSetMute', [true]);
     await f.ipc.invoke(f.event(), 'voiceSetDeafen', [false]);
     await f.ipc.invoke(f.event(), 'voiceSetDevices', [{ output: 'Speakers' }]);
     await f.ipc.invoke(f.event(), 'voiceSetDevices', [{ input: 'Mic', output: 'Speakers' }]);
     await f.ipc.invoke(f.event(), 'voiceSetTalkMode', ['open']);
     await f.ipc.invoke(f.event(), 'voiceSetTalkMode', ['push_to_talk']);
+    await f.ipc.invoke(f.event(), 'voiceSetVolumes', [[]]);
+    await f.ipc.invoke(f.event(), 'voiceSetVolumes', [[{ principal: 7, percent: 0 }, { principal: Number.MAX_SAFE_INTEGER, percent: 100 }]]);
+    await f.ipc.invoke(f.event(), 'voiceCallQuality', []);
     await f.ipc.invoke(f.event(), 'voiceDevices', []);
     await f.ipc.invoke(f.event(), 'voiceSaveDevice', [{ key: 'audio.output', value: 'default' }]);
     await f.ipc.invoke(f.event(), 'voiceSaveDevice', [{ key: 'audio.talk_mode', value: 'open' }]);
@@ -1084,12 +1101,16 @@ describe('the voice family (issue #1374)', () => {
       ['companion.end', ['leave']],
       ['voice.leave', []],
       ['voice.retry', []],
+      ['voice.rejoin', [2, expect.any(Function), expect.any(Function)]],
       ['voice.setMute', [true]],
       ['voice.setDeafen', [false]],
       ['voice.setDevices', [{ output: 'Speakers' }]],
       ['voice.setDevices', [{ input: 'Mic', output: 'Speakers' }]],
       ['voice.setTalkMode', ['open']],
       ['voice.setTalkMode', ['push_to_talk']],
+      ['voice.setVolumes', [new Map()]],
+      ['voice.setVolumes', [new Map([[7, 0], [Number.MAX_SAFE_INTEGER, 100]])]],
+      ['voice.callQuality', []],
       ['voice.devices', []],
       ['voice.saveDevice', [{ key: 'audio.output', value: 'default' }]],
       ['voice.saveDevice', [{ key: 'audio.talk_mode', value: 'open' }]],
@@ -1108,8 +1129,13 @@ describe('the voice family (issue #1374)', () => {
     ['voiceSaveTalkBinding', [{ windowsCode: 'private text', generation: 1 }]],
     ['voiceSaveTalkBinding', [{ windowsCode: 'KeyA' }]],
     ['voiceState', [1]],
+    ['voiceCallQuality', [7]],
     ['voiceLeave', ['x']],
     ['voiceRetry', [{}]],
+    ['voiceRejoin', []],
+    ['voiceRejoin', [-1]],
+    ['voiceRejoin', [1.5]],
+    ['voiceRejoin', ['2']],
     ['voiceJoin', []],
     ['voiceJoin', ['general']],
     ['voiceJoin', [null]],
@@ -1163,6 +1189,28 @@ describe('the voice family (issue #1374)', () => {
     ['voiceSetTalkMode', ['open', true, 'extra']],
     ['voiceSetTalkMode', ['hold', true]],
     ['voiceSetTalkMode', ['toString']],
+    // How loud each person is (issue #3576): the protocol's own bounds, each
+    // person once, and nothing but the two.
+    ['voiceSetVolumes', []],
+    ['voiceSetVolumes', [null]],
+    ['voiceSetVolumes', [{ 7: 0 }]],
+    ['voiceSetVolumes', [[7, 0]]],
+    ['voiceSetVolumes', [[null]]],
+    ['voiceSetVolumes', [[{ principal: 7 }]]],
+    ['voiceSetVolumes', [[{ percent: 0 }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: -1 }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: 101 }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: 0.5 }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: '50' }]]],
+    ['voiceSetVolumes', [[{ principal: 0, percent: 50 }]]],
+    ['voiceSetVolumes', [[{ principal: -7, percent: 50 }]]],
+    ['voiceSetVolumes', [[{ principal: 1.5, percent: 50 }]]],
+    ['voiceSetVolumes', [[{ principal: 2 ** 53, percent: 50 }]]],
+    ['voiceSetVolumes', [[{ principal: 'p7', percent: 50 }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: 50, name: 'ada' }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: 0 }, { principal: 7, percent: 100 }]]],
+    ['voiceSetVolumes', [[{ principal: 7, percent: 0 }], 'extra']],
+    ['voiceSetVolumes', [Array.from({ length: 2049 }, (_, i) => ({ principal: i + 1, percent: 0 }))]],
     ['voiceKeyDevices', [1]],
     ['voiceSaveTalkBinding', []],
     ['voiceSaveTalkBinding', [{ deviceId: 'abc' }]],
@@ -1237,6 +1285,7 @@ describe('the voice family (issue #1374)', () => {
   it.each([
     ['voiceJoin', [{ channel: 'general', muted: false, deafened: false }]],
     ['voiceRetry', []],
+    ['voiceRejoin', [2]],
     ['voiceSetTalkMode', ['open']],
     ['voiceSetTalkMode', ['open', true]],
     ['voiceSaveDevice', [{ key: 'audio.talk_mode', value: 'open' }]],
@@ -1287,6 +1336,7 @@ describe('the voice family (issue #1374)', () => {
     const f = fixture();
     for (const [name, args] of [
       ['voiceState', []],
+      ['voiceCallQuality', []],
       ['voiceDevices', []],
       ['voiceKeyDevices', []],
       ['voiceLeave', []],
@@ -1325,9 +1375,9 @@ describe('the voice family (issue #1374)', () => {
     f.input.recent = true;
     const event = make(f);
     const calls: [string, unknown[]][] = [
-      ['voiceState', []], ['voiceJoin', [join]], ['voiceLeave', []], ['voiceRetry', []], ['voiceSetMute', [true]],
-      ['voiceSetDeafen', [true]], ['voiceSetDevices', [{ input: 'Mic' }]], ['voiceSetTalkMode', ['open']],
-      ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
+      ['voiceState', []], ['voiceJoin', [join]], ['voiceLeave', []], ['voiceRetry', []], ['voiceRejoin', [2]], ['voiceSetMute', [true]],
+      ['voiceSetDeafen', [true]], ['voiceSetDevices', [{ input: 'Mic' }]], ['voiceSetTalkMode', ['open']], ['voiceSetVolumes', [[{ principal: 7, percent: 0 }]]],
+      ['voiceCallQuality', []], ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
       ['voiceKeyDevices', []], ['voiceSaveTalkBinding', [{ deviceId: 'abc', code: 275 }]],
       ['reportVoiceDiagnostic', ['encoder-cpu']],
       ['privateCall', [{ action: 'arm-answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg', permit: '0'.repeat(32), leaveChannel: true }]],
@@ -1352,9 +1402,11 @@ describe('the voice family (issue #1374)', () => {
 
   it.each([
     ['voiceState', [], 600],
+    ['voiceCallQuality', [], 120],
     ['voiceJoin', [join], 20],
     ['voiceLeave', [], 60],
     ['voiceRetry', [], 20],
+    ['voiceRejoin', [2], 20],
     ['voiceSetMute', [true], 120],
     ['voiceSetDeafen', [true], 120],
     ['voiceSetDevices', [{ input: 'Mic' }], 30],

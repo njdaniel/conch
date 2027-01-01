@@ -4,6 +4,11 @@
 // moved 24.8 px, Hold to talk under the finger while it was held. A fourth
 // person joining or leaving moved them by the roster's gap.
 //
+// A manager's list is the one everybody sees (issue #2832): Remove from voice
+// is in the person's menu, a sheet a tap on the person opens, so neither the
+// people nor the viewer's standing, which can arrive after voice has
+// connected, move a control, at 320, 360 or 390 px.
+//
 // The voice strip's controls must not move after joining (issue #2202): on a
 // phone a row appeared above them a moment after Join voice and pushed them
 // down by about 44 px. From the first in-voice frame the boxes of Share
@@ -18,8 +23,8 @@ import { syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { loadWorld } from './world';
 
-// who: a plain member alone in the room; a manager alone, whose chip also
-// carries Remove from voice (44 px tall on a phone); a member joining a room
+// who: a plain member alone in the room; a manager alone, whose chip opens a
+// menu with Remove from voice; a member joining a room
 // where two people with long names are already in voice, so that their own
 // chip wraps to a second row; or a viewer beside their own voice on another page.
 const layouts = [
@@ -28,6 +33,7 @@ const layouts = [
   { name: '390×844 phone', who: 'member', context: phones[0][1] },
   { name: '390×844 phone, a channel manager', who: 'manager', context: phones[0][1] },
   { name: '360×740 phone, a channel manager', who: 'manager', context: phones[1][1] },
+  { name: '320×640 phone, a channel manager', who: 'manager', context: phoneSizes[0][1] },
   { name: '1440×900 browser, a channel manager', who: 'manager', context: { viewport: { width: 1440, height: 900 } } },
   // Open microphone: the chip's sending badge shows about 333 ms after the join.
   { name: '390×844 phone, a channel manager in the open microphone', who: 'manager', mode: 'unchosen', context: phones[0][1] },
@@ -401,10 +407,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
     // With content-sized chips (before #2512), the fallback fitted beside
     // Alice but this name pushed the chip onto a second row, 40.375 px.
     const member = await vw.addMember('W'.repeat(14));
-    const membersUrl = `${vw.origin}/v1/channels/${vw.channel}/members`;
-    let releaseNames: () => void = () => undefined;
-    const namesReady = new Promise<void>((resolve) => { releaseNames = resolve; });
-    let namesReleased = false;
+    const held = holdMemberList(vw);
     const people: Someone[] = [];
     try {
       const other = await enter(browser, vw, member);
@@ -412,19 +415,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       await joinVoice(other, 'Join voice');
       const phone = await enter(browser, vw, vw.alice, {
         context: phones[1][1],
-        before: async (page) => {
-          // Hold the HTTP member list and suppress its duplicate on the
-          // channel events socket. Voice presence and LiveKit stay live.
-          await page.route(membersUrl, async (route) => {
-            await namesReady;
-            await route.continue();
-          });
-          await page.routeWebSocket(/\/v1\/events\/ws(?:\?|$)/, (socket) => {
-            socket.connectToServer().onMessage((message) => {
-              if (namesReleased || parseEventFrame(message)?.kind !== 'members') socket.send(message);
-            });
-          });
-        },
+        before: held.before,
       });
       people.push(phone);
       await joinVoice(phone, 'Join voice');
@@ -436,8 +427,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       const labels = ['Hold to talk', ...controls];
       const before = await boxesOf(page, labels);
 
-      namesReleased = true;
-      releaseNames();
+      held.release();
       await expect(names).toHaveText([vw.alice.name, member.name], { timeout: 30_000 });
       const after = await boxesOf(page, labels);
       for (const label of labels) {
@@ -467,7 +457,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         await expect(fullName).toBeVisible();
       });
     } finally {
-      releaseNames();
+      held.release();
       for (const person of people.reverse()) await person.close();
     }
   });
@@ -595,6 +585,30 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
 // one is not there.
 type Boxes = Record<string, readonly number[] | null>;
 
+// holdMemberList keeps the channel's member list from a page (enter's before)
+// until release: the names in it, and who manages the channel. Voice presence
+// and LiveKit stay live.
+function holdMemberList(vw: VoiceWorld): { readonly before: (page: Page) => Promise<void>; readonly release: () => void } {
+  let resolve: () => void = () => undefined;
+  const ready = new Promise<void>((done) => { resolve = done; });
+  let released = false;
+  return {
+    before: async (page) => {
+      // The HTTP list, and its duplicate on the channel events socket.
+      await page.route(`${vw.origin}/v1/channels/${vw.channel}/members*`, async (route) => {
+        await ready;
+        await route.continue();
+      });
+      await page.routeWebSocket(/\/v1\/events\/ws(?:\?|$)/, (socket) => {
+        socket.connectToServer().onMessage((message) => {
+          if (released || parseEventFrame(message)?.kind !== 'members') socket.send(message);
+        });
+      });
+    },
+    release: () => { released = true; resolve(); },
+  };
+}
+
 async function boxesOf(page: Page, labels: readonly string[]): Promise<Boxes> {
   const out: Boxes = {};
   for (const label of labels) {
@@ -654,6 +668,7 @@ function sampleEvery(page: Page, labels: readonly string[]) {
 }
 
 const hold = [
+  { name: '320×640 phone', context: phoneSizes[0][1] },
   { name: '390×844 phone', context: phones[0][1] },
   { name: '360×740 phone', context: phones[1][1] },
 ] as const;
@@ -707,9 +722,10 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
     });
   }
 
-  // The sending icon stays beside its avatar however the chip wraps, and
-  // never over Remove from voice (the mark was anchored to the chip's bottom).
-  test('P2211 the sending icon stays beside the avatar of a wrapped chip and covers no button at 390×844', async ({ browser }) => {
+  // The sending icon stays beside its avatar in a chip with a long name (the
+  // mark was once anchored to the chip's bottom), and a tap on it is a tap on
+  // the chip: it opens the person's menu (#2832).
+  test('P2211 the sending icon stays beside the avatar of a long name and takes no tap from the chip at 390×844', async ({ browser }) => {
     if (vw === undefined) throw new Error('no voice world');
     const me = await vw.addMember(`Alexandria Wellington ${String(++crowds)}`);
     expect((await vw.api(vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(me.id)}`, { manages: true })).status).toBe(204);
@@ -719,30 +735,26 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       await joinVoice(person, 'Join voice');
       const voice = page.getByRole('region', { name: 'Voice', exact: true });
       const chip = voiceRosterItem(voice.getByRole('list', { name: / in voice$/ }), me.name);
-      const remove = chip.getByRole('button', { name: `Remove ${me.name} from voice`, exact: true });
       await expect(chip.locator('.state svg')).toBeVisible({ timeout: 15_000 });
       const got = await chip.evaluate((chipEl) => {
         const icon = chipEl.querySelector('.state svg')?.getBoundingClientRect();
         const face = chipEl.querySelector('.avatar')?.getBoundingClientRect();
-        const button = chipEl.querySelector('button')?.getBoundingClientRect();
-        if (icon === undefined || face === undefined || button === undefined) return null;
-        const at = document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2);
+        const name = chipEl.querySelector('.who');
+        if (icon === undefined || face === undefined || name === null) return null;
         return {
-          icon: { left: icon.left, top: icon.top, bottom: icon.bottom },
+          icon: { left: icon.left, top: icon.top, bottom: icon.bottom, x: icon.x + icon.width / 2, y: icon.y + icon.height / 2 },
           face: { right: face.right, width: face.width, top: face.top, bottom: face.bottom },
-          onButton: at?.tagName === 'BUTTON',
-          chipHeight: chipEl.getBoundingClientRect().height,
+          clipped: name.scrollWidth > name.clientWidth,
         };
       });
-      if (got === null) throw new Error('no mark, avatar or button');
-      // The chip is the wrapped one: taller than a single line.
-      expect(got.chipHeight, 'the name should wrap the chip').toBeGreaterThan(40);
+      if (got === null) throw new Error('no mark, avatar or name');
+      expect(got.clipped, 'the name should be longer than its chip').toBe(true);
       expect(got.icon.left, 'the icon clears the initial').toBeGreaterThanOrEqual(got.face.right - got.face.width / 4);
       expect(got.icon.left, 'the icon starts at the avatar edge').toBeLessThan(got.face.right);
       expect(got.icon.top, 'the icon starts within the avatar’s row').toBeGreaterThanOrEqual(got.face.top - 0.5);
       expect(got.icon.bottom, 'the icon ends within the avatar’s row').toBeLessThanOrEqual(got.face.bottom + 0.5);
-      expect(got.onButton, 'the mark must not take a press meant for Remove from voice').toBe(true);
-      await expect(remove).toBeVisible();
+      await page.touchscreen.tap(got.icon.x, got.icon.y);
+      await expect(voice.getByRole('group', { name: `${me.name} in voice`, exact: true }).getByRole('button', { name: `Remove ${me.name} from voice`, exact: true })).toBeVisible();
     } finally {
       await person.close();
     }
@@ -791,22 +803,154 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
     });
   }
 
+  // Issue #2832: a channel manager's phone, whose member list, and with it
+  // their standing and the others' names, arrives after voice has connected.
+  // Then people join up to four and one leaves. No control moves. Everybody
+  // in the room can be removed from their own menu, opened by a 44 px target,
+  // where Remove from voice is apart from the person's own controls and a
+  // second tap in its place is Cancel; the menu moves nothing either.
+  for (const [size, context] of phoneSizes.slice(0, 3)) {
+    test(`P2832 a channel manager's late standing, joins and leaves move no control, and everybody can be removed at ${size} phone`, async ({ browser }) => {
+      test.setTimeout(120_000);
+      if (vw === undefined) throw new Error('no voice world');
+      const [me] = await vw.members(1);
+      if (me === undefined) throw new Error('no member');
+      expect((await vw.api(vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(me.id)}`, { manages: true })).status).toBe(204);
+      const held = holdMemberList(vw);
+      const others: Someone[] = [];
+      const arrive = async (name: string) => {
+        if (vw === undefined) throw new Error('no voice world');
+        const other = await enter(browser, vw, await vw.addMember(`${name} ${String(++crowds).padStart(2, '0')}`), { context: { viewport: { width: 1440, height: 900 } } });
+        others.push(other);
+        await joinVoice(other, 'Join voice');
+        return other;
+      };
+      let person: Someone | undefined;
+      try {
+        const first = await arrive('Bartholomew Wellington');
+        person = await enter(browser, vw, me, { context, before: held.before });
+        const { page } = person;
+        await joinVoice(person, 'Join voice');
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
+        const roster = voice.getByRole('list', { name: / in voice$/ });
+        const names = roster.getByRole('listitem').locator('.who');
+        await expect(names).toHaveText([me.name, `Member ${String(first.member.id)}`], { timeout: 30_000 });
+        await page.waitForTimeout(1_000);
+        const labels = ['Hold to talk', 'Open mic', 'Mute', 'Deafen', ...controls];
+        const late = sampleEvery(page, labels);
+        await page.waitForTimeout(200);
+        held.release();
+        await expect(names).toHaveText([me.name, first.member.name], { timeout: 30_000 });
+        await page.waitForTimeout(500);
+        expect(await late.stop(), 'the late standing and name').toEqual([]);
+        // The standing is in: what it offers is there.
+        await expect(voice.getByText('Tap a person for options', { exact: true })).toBeVisible();
+
+        const joins = sampleEvery(page, labels);
+        await arrive('Jo');
+        const third = await arrive('Christopher Montgomery');
+        await expect(names).toHaveText([me.name, ...others.map((o) => o.member.name)], { timeout: 30_000 });
+        await page.waitForTimeout(500);
+        await leaveVoice(third);
+        await expect(names).toHaveCount(3, { timeout: 30_000 });
+        await joinVoice(third, 'Join voice');
+        await expect(names).toHaveCount(4, { timeout: 30_000 });
+        expect(await joins.stop(), 'people joining and leaving').toEqual([]);
+
+        const before = await boxesOf(page, labels);
+        for (const { name } of [me, ...others.map((o) => o.member)]) {
+          const chip = voiceRosterItem(roster, name);
+          // A finger's size, and a tap near each edge of it is the chip's.
+          // (A box starts between two pixels, so 1 px inside the edge.)
+          expect((await chip.boundingBox())?.height, `${name}'s chip is a finger's size`).toBeGreaterThanOrEqual(43.5);
+          expect(await chip.evaluate((li) => {
+            const box = li.getBoundingClientRect();
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            return [[0, -21], [0, 21], [-21, 0], [21, 0]].map(([dx = 0, dy = 0]) => li.contains(document.elementFromPoint(x + dx, y + dy)));
+          }), `${name}'s chip takes a tap near its edges`).toEqual([true, true, true, true]);
+          await chip.tap();
+          const menu = voice.getByRole('group', { name: `${name} in voice`, exact: true });
+          const remove = menu.getByRole('button', { name: `Remove ${name} from voice`, exact: true });
+          await expect(menu).toContainText(name);
+          const box = await remove.boundingBox();
+          const sheet = await menu.boundingBox();
+          const nav = await page.getByRole('navigation', { name: 'Main navigation' }).boundingBox();
+          if (box === null || sheet === null || nav === null) throw new Error('no box for the menu, its button or the navigation');
+          expect(Math.min(box.width, box.height), `Remove ${name} from voice is a finger's size`).toBeGreaterThanOrEqual(43.5);
+          expect(sheet.y + sheet.height, 'the menu is above the navigation').toBeLessThanOrEqual(nav.y + 0.5);
+          const mute = menu.getByRole('button', { name: `Mute ${name} for you`, exact: true });
+          if (name === me.name) await expect(mute).toHaveCount(0);
+          else {
+            const own = await mute.boundingBox();
+            if (own === null) throw new Error('no box for Mute for me');
+            expect(own.height, 'Mute for me is a finger\'s size').toBeGreaterThanOrEqual(43.5);
+            expect(box.y - own.y - own.height, 'Remove from voice is apart from Mute for me').toBeGreaterThanOrEqual(16);
+          }
+          await expectFits(page, `${name}'s menu`);
+          // The question, and a second tap where the first was: Cancel.
+          await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+          await expect(voice.getByRole('group', { name: 'Confirm moderation' })).toContainText(`Remove ${name} from voice in #${vw.channel} now.`);
+          expect(await boxesOf(page, labels), `the controls under ${name}'s menu`).toEqual(before);
+          await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+          await expect(menu).toHaveCount(0);
+          await expect(chip.locator('.who')).toBeFocused();
+          await expect(names).toHaveCount(4);
+        }
+
+        // By keyboard: the person goes, the rest stay, and the answer is said.
+        const target = voiceRosterItem(roster, first.member.name).locator('.who');
+        await target.focus();
+        await page.keyboard.press('Enter');
+        await expect(target).toHaveAttribute('aria-expanded', 'true');
+        await page.keyboard.press('Escape');
+        await expect(target).toBeFocused();
+        await expect(target).toHaveAttribute('aria-expanded', 'false');
+        await page.keyboard.press('Enter');
+        await voice.getByRole('button', { name: `Remove ${first.member.name} from voice`, exact: true }).press('Enter');
+        const question = voice.getByRole('group', { name: 'Confirm moderation' });
+        await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused();
+        await question.getByRole('button', { name: 'Remove from voice', exact: true }).press('Enter');
+        await expect(first.page.getByRole('region', { name: 'Voice', exact: true })).toContainText('You were removed from voice', { timeout: 30_000 });
+        await expect(question.getByRole('status')).toHaveText('Removed or already absent/removed.');
+        await expect(names).toHaveCount(3, { timeout: 30_000 });
+        await question.getByRole('button', { name: 'Close' }).click();
+        await expect(names.first()).toBeFocused();
+        expect(await boxesOf(page, labels), 'the controls after a removal').toEqual(before);
+      } finally {
+        held.release();
+        if (person !== undefined) await person.close();
+        for (const o of others) await o.close();
+      }
+    });
+  }
+
   // Issue #2512: four people on a 360 px phone, and the fourth, in the second
   // row, starts and stops sharing. LIVE coming and going changes no row (it
   // pushed the chip beside it onto a third), and the sharer's clipped name
   // keeps its keyboard focus and its open popover throughout. The share's
   // stage opens above the dock and moves the whole dock, so the controls are
   // measured from the roster's top, and the roster's height with them.
-  test('P2512 LIVE coming and going moves no control and keeps the name\'s focus at 360×740 phone', async ({ browser }) => {
+  // For a channel manager (issue #2832) the same at every width; their names
+  // open a menu, so there is no popover to keep.
+  for (const { who, size, context } of [
+    { who: 'member', size: phoneSizes[1][0], context: phoneSizes[1][1] },
+    ...phoneSizes.slice(0, 3).map(([size, context]) => ({ who: 'manager', size, context }) as const),
+  ] as const) test(`${who === 'member' ? 'P2512' : 'P2832 for a channel manager'} LIVE coming and going moves no control and keeps the name's focus at ${size} phone`, async ({ browser }) => {
     if (vw === undefined) throw new Error('no voice world');
     const [me] = await vw.members(1);
     if (me === undefined) throw new Error('no member');
-    const person = await enter(browser, vw, me, { context: phones[1][1] });
+    const manages = who === 'manager';
+    if (manages) expect((await vw.api(vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(me.id)}`, { manages: true })).status).toBe(204);
+    const person = await enter(browser, vw, me, { context });
     const others: Someone[] = [];
     try {
       const { page } = person;
       const names: string[] = [];
-      for (const n of ['Abigail', 'Bartholomew Wellington', 'Christopher Wellington']) {
+      // The last one shares. Before #2832 a manager's chip with a name of this
+      // length and Remove from voice filled a row at 360 and 390 px, and LIVE
+      // wrapped it; at 320 px every such chip had two rows already.
+      for (const n of manages ? ['Bartholomew Wellington', 'Christopher Wellington', 'Abby'] : ['Abigail', 'Bartholomew Wellington', 'Christopher Wellington']) {
         const m = await vw.addMember(`${n} ${String(++crowds).padStart(2, '0')}`);
         names.push(m.name);
         const other = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
@@ -820,15 +964,15 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       const voice = page.getByRole('region', { name: 'Voice', exact: true });
       const roster = voice.getByRole('list', { name: '4 in voice' });
       await expect(roster.getByRole('listitem').locator('.who')).toHaveText([me.name, ...names], { timeout: 30_000 });
-      const name = roster.getByRole('button', { name: sharerName, exact: true });
-      const chip = roster.getByRole('listitem').filter({ has: page.getByRole('button', { name: sharerName, exact: true }) });
+      const chip = voiceRosterItem(roster, sharerName);
+      const name = chip.locator('.who');
       const fullName = chip.locator('.voice-full-name');
       const live = chip.getByText('LIVE', { exact: true });
       await expect(name).toBeVisible({ timeout: 15_000 });
       await page.waitForTimeout(1_000);
 
       await name.focus();
-      await expect(fullName).toBeVisible();
+      if (!manages) await expect(fullName).toBeVisible();
       // Every frame, in the page: the roster's height and each control's
       // place below the roster's top, against the first frame. A jump that
       // lasts one frame fails as one that stays does.
@@ -860,6 +1004,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       }, handles);
       const moved = () => page.evaluate(() => (window as unknown as { conchFrameWatch?: FrameWatch }).conchFrameWatch?.moved ?? ['no watch']);
       const stillOpen = async (when: string) => {
+        if (manages) return;
         await expect(name, `${when}: the name keeps focus`).toBeFocused();
         await expect(fullName, `${when}: the popover stays open`).toBeVisible();
         expect(await name.evaluate((el) => el.isConnected && el.nextElementSibling?.matches(':popover-open') === true), `${when}: the same name and popover`).toBe(true);
@@ -877,6 +1022,10 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       // The element is the one focused before the share began, not a new one.
       await expect(name).toHaveAttribute('data-before', 'share');
       expect(await moved(), 'the roster height and the controls below it, every frame').toEqual([]);
+      if (manages) {
+        await expect(name, 'the name keeps focus').toBeFocused();
+        await expect(name).toHaveAccessibleName(sharerName);
+      }
       await page.evaluate(() => { const watch = (window as unknown as { conchFrameWatch?: FrameWatch }).conchFrameWatch; if (watch !== undefined) watch.running = false; });
     } finally {
       await person.close();

@@ -88,15 +88,17 @@ func (e *ChannelNotFoundError) Error() string {
 // *DelegationExceedsSponsorError (an element added above the sponsor's
 // ceiling; issue #3150), ErrAgentScopeRequestNeeded or
 // ErrAgentScopeRequestsOff (a widening held for approval, issue #3151), or
-// the request's validation error without writing anything.
+// the request's validation error without writing anything. An added voice
+// grant is a *DelegationExceedsSponsorError for anybody but the host and an
+// owner acting for themselves (checkVoiceGrantTx, issue #3241).
 func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID int64, req schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, bool, error) {
 	m, created, _, err := s.PutAgentManifestRevoking(ctx, actor, principalID, req)
 	return m, created, err
 }
 
 // PutAgentManifestRevoking is PutAgentManifest that also returns the ids of
-// the credentials a widened grant revoked (issue #2286), for the caller to
-// drop their open sockets.
+// the credentials a widened grant or an added voice grant revoked (issues
+// #2286 and #3241), for the caller to drop their open sockets.
 //
 // A write that widens the manifest (manifestWidens) by anyone but an owner or
 // the host is held (Permissions V2 B5g, issue #3151; ADR-010 amendment item
@@ -284,16 +286,30 @@ func prepareManifestWriteTx(ctx context.Context, tx execer, actor string, princi
 	default:
 		return nil, err
 	}
+	// A voice grant is an owner's to add, by their own act, or the host's
+	// (issue #3241): asked first, so everyone else gets one answer, and
+	// before the caller could hold the write for approval.
+	if err := checkVoiceGrantTx(ctx, tx, actor, prev, req); err != nil {
+		return nil, err
+	}
 	if err := checkManifestCeilingTx(ctx, tx, actor, principalID, prev, req); err != nil {
 		return nil, err
 	}
 	if err := manifestChannelsExistTx(ctx, tx, req); err != nil {
 		return nil, err
 	}
+	// Here so that no request is raised for it, and again where it is
+	// written (writeManifestTx).
+	if err := refuseRoomGrantsTx(ctx, tx, req.Channels); err != nil {
+		return nil, err
+	}
 	// Whoever decides this agent's approvals decides what it may do, so
 	// every decider there must hold manage_members (G06): refused here,
 	// under the write lock, with their names.
 	if req.Admin != nil {
+		if err := refuseRoomApprovalChannelTx(ctx, tx, req.Admin.ApprovalChannelID); err != nil {
+			return nil, err
+		}
 		if err := decidersHoldManageMembersTx(ctx, tx, req.Admin.ApprovalChannelID); err != nil {
 			return nil, err
 		}
@@ -320,9 +336,14 @@ func manifestChannelsExistTx(ctx context.Context, tx execer, req schema.PutAgent
 // audits it as actor's, and records the ceiling's view of it: the write's
 // own half, shared by a direct write and the apply of an approved scope
 // request. It reports whether the manifest was newly created; credentials a
-// widened permission grant revoked are added to revokedIDs and the sessions
-// that ended to runs.
+// widened permission grant or an added voice grant revoked are added to
+// revokedIDs and the sessions that ended to runs.
 func writeManifestTx(ctx context.Context, tx execer, actor string, principalID int64, req schema.PutAgentManifestRequestV1, enc manifestEncoding, now time.Time, runs *[]EndedRun, revokedIDs *[]int64) (schema.AgentManifestV1, bool, error) {
+	// A grant that names a temporary room is refused at the write itself, so
+	// that applying an approved scope request meets it too (issue #3235).
+	if err := refuseRoomGrantsTx(ctx, tx, req.Channels); err != nil {
+		return schema.AgentManifestV1{}, false, err
+	}
 	var created bool
 	createdAt, updatedAt := now, now
 	var prevCreated, prevUpdated int64
@@ -340,6 +361,18 @@ func writeManifestTx(ctx context.Context, tx execer, actor string, principalID i
 			updatedAt = time.UnixMilli(prevUpdated + 1)
 		}
 	}
+
+	// The voice the write adds, against the row it replaces. A row that does
+	// not decode grants nothing, so all of req's voice is added.
+	var prev *schema.AgentManifestV1
+	switch stored, err := agentManifestTx(ctx, tx, principalID); {
+	case err == nil:
+		prev = &stored
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidManifest):
+	default:
+		return schema.AgentManifestV1{}, false, err
+	}
+	addsVoice := len(addedVoiceGrants(prev, req)) > 0
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO agent_manifests
@@ -396,6 +429,22 @@ func writeManifestTx(ctx context.Context, tx execer, actor string, principalID i
 		}
 		if err != nil {
 			return schema.AgentManifestV1{}, false, err
+		}
+	}
+
+	// An added voice grant ends what stands on the authority of somebody who
+	// could not hold it (issue #3241), after the wider rule above.
+	if addsVoice {
+		credIDs, hooks, err := revokeVoiceForeignAccessTx(ctx, tx, actor, principalID, req, now, runs)
+		if err != nil {
+			return schema.AgentManifestV1{}, false, err
+		}
+		*revokedIDs = append(*revokedIDs, credIDs...)
+		if creds := len(credIDs); creds+hooks > 0 {
+			if err := appendAuditEventTx(ctx, tx, actor, AuditAgentAccessRevoked, principalActor(principalID),
+				fmt.Sprintf("credentials=%d hooks=%d reason=voice widened", creds, hooks), now); err != nil {
+				return schema.AgentManifestV1{}, false, err
+			}
 		}
 	}
 

@@ -52,12 +52,16 @@ const (
 
 // Why an invite was closed, the reason= of its invite_closed row (issue
 // #438): by an operator who did not make it, by its maker, because its maker
-// was disabled, or because its maker lost the right to invite.
+// was disabled, because its maker lost the right to invite, or because an
+// owner ended everything its maker issued (RevokeIssued). In the last three,
+// "maker" is also anyone whose credential it was made with (issue #3556),
+// except where the right to invite is taken by the may_invite brake.
 const (
 	InviteCloseOperator          = "operator"
 	InviteCloseCreator           = "creator"
 	InviteCloseCreatorDisabled   = "creator_disabled"
 	InviteClosePermissionRevoked = "permission_revoked"
+	InviteCloseIssuedRevoked     = "issued_revoked"
 )
 
 // The values of invites.link (migration 40, community model §2.1): 'legacy'
@@ -415,6 +419,11 @@ func inviteChannelsTx(ctx context.Context, tx execer, inviteID int64) ([]schema.
 // An archived channel is dropped as one a joiner may not enter (issue #844):
 // the redemption still succeeds for the others, and an invite left with no
 // channel fails as one whose maker lost access does.
+//
+// A live temporary room among those left fails the whole redemption, or the
+// preview, with ErrTemporaryRoomNotAllowed (03 §6.9, issue #3235): no link is
+// made with one, so a row that names one is not to be trusted, and dropping it
+// would hide that. Nothing is written and no use is spent.
 func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept []schema.InviteChannelV1, dropped []droppedChannel, err error) {
 	kept, dropped, err = permittedChannelsTx(ctx, tx, r)
 	if err != nil {
@@ -428,6 +437,9 @@ func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept []sc
 		case err != nil:
 			return nil, nil, err
 		default:
+			if err := refuseRoomTx(ctx, tx, c.ID, roomNotLanding); err != nil {
+				return nil, nil, err
+			}
 			live = append(live, c)
 		}
 	}
@@ -531,7 +543,7 @@ func legacyLandingTx(ctx context.Context, tx execer, channelID, makerID int64) (
 	var manages bool
 	var visibility string
 	switch err := tx.QueryRowContext(ctx,
-		`SELECT m.manages, c.visibility FROM `+liveMembers+` m JOIN channels c ON c.id = m.channel_id
+		`SELECT `+managesSQL("m")+`, c.visibility FROM `+liveMembers+` m JOIN channels c ON c.id = m.channel_id
 		 WHERE m.channel_id = ? AND m.principal_id = ?`, channelID, makerID).Scan(&manages, &visibility); {
 	case errors.Is(err, sql.ErrNoRows):
 		return dropNotMember, nil
@@ -683,7 +695,9 @@ func (s *Store) InvitesRemaining(ctx context.Context, principalID int64, now tim
 //     not exist is the same answer without manage_channels, and ErrNotFound
 //     with it);
 //   - without manage_members, the creator has fewer outstanding personal
-//     invites than the allowance (ErrInviteAllowanceExceeded).
+//     invites than the allowance (ErrInviteAllowanceExceeded);
+//   - the credential it is made with is still live (ErrCredentialInvalid,
+//     inviteCredentialIssuerTx).
 //
 // invite_created is audited in the same transaction. The code is not.
 func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64, req schema.CreateInviteRequestV1, opts InviteOptions, now time.Time) (schema.CreateInviteResponseV1, error) {
@@ -781,6 +795,10 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 					return inviteRefusal(ErrInviteGrantExceedsInviter, schema.PermManageChannels, "a private channel you do not manage")
 				}
 			}
+			// A temporary room is no invite's channel (03 §6.9, issue #3235).
+			if err := refuseRoomTx(ctx, tx, id, roomNotLanding); err != nil {
+				return err
+			}
 			// The archived guard of an invite naming the channel (issue
 			// #844): after the creator's standing in it is established.
 			if err := channelNotArchivedTx(ctx, tx, id); err != nil {
@@ -829,6 +847,9 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 		id, err := res.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("store: create invite: id: %w", err)
+		}
+		if err := recordInviteCredentialTx(ctx, tx, id, creatorID, issuer); err != nil {
+			return err
 		}
 		for _, cid := range channelIDs {
 			if _, err := tx.ExecContext(ctx,
@@ -1286,53 +1307,30 @@ func selectDemotedInvites(kind schema.InviteKind, brakeOn bool) inviteSelector {
 // closeCreatorInvitesTx closes every open invite creatorID made that sel
 // selects, writing one invite_closed row each with reason. Open means usable
 // at now: not closed, not used up and not expired; the others need no
-// closing. closed_by is left empty, since no principal closed them by hand.
-// The caller holds the write lock.
+// closing. The caller holds the write lock.
 func closeCreatorInvitesTx(ctx context.Context, tx execer, actor string, creatorID int64, sel inviteSelector, reason string, now time.Time) error {
-	q := `SELECT id, kind, link, uses FROM invites
-		 WHERE created_by = ? AND closed_at IS NULL AND expires_at > ? AND (max_uses IS NULL OR uses < max_uses)`
-	args := []any{creatorID, now.UnixMilli()}
-	extra, extraArgs := sel.clause()
-	q += extra
-	args = append(args, extraArgs...)
-	rows, err := tx.QueryContext(ctx, q+" ORDER BY id", args...)
+	extra, args := sel.clause()
+	found, err := openInvitesTx(ctx, tx, now, " AND i.created_by = ?"+extra, append([]any{creatorID}, args...)...)
 	if err != nil {
-		return fmt.Errorf("store: list open invites: %w", err)
-	}
-	type open struct {
-		id   int64
-		kind schema.InviteKind
-		link string
-		uses int64
-	}
-	var found []open
-	for rows.Next() {
-		var o open
-		var k string
-		if err := rows.Scan(&o.id, &k, &o.link, &o.uses); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("store: list open invites: scan: %w", err)
-		}
-		o.kind = schema.InviteKind(k)
-		found = append(found, o)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("store: list open invites: %w", err)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("store: list open invites: %w", err)
+		return err
 	}
 	for _, o := range found {
-		if _, err := tx.ExecContext(ctx,
-			"UPDATE invites SET closed_at = ? WHERE id = ? AND closed_at IS NULL", now.UnixMilli(), o.id); err != nil {
-			return fmt.Errorf("store: close invite %d: %w", o.id, err)
-		}
-		if err := appendAuditEventTx(ctx, tx, actor, AuditInviteClosed, inviteSubject(o.id),
-			inviteClosedDetail(o.id, o.kind, o.link, o.uses, reason), now); err != nil {
+		if err := closeOpenInviteTx(ctx, tx, actor, o, reason, now); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// closeOpenInviteTx closes o and audits it with reason. closed_by is left
+// empty, since no principal closed it by hand.
+func closeOpenInviteTx(ctx context.Context, tx execer, actor string, o openInvite, reason string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE invites SET closed_at = ? WHERE id = ? AND closed_at IS NULL", now.UnixMilli(), o.id); err != nil {
+		return fmt.Errorf("store: close invite %d: %w", o.id, err)
+	}
+	return appendAuditEventTx(ctx, tx, actor, AuditInviteClosed, inviteSubject(o.id),
+		inviteClosedDetail(o.id, schema.InviteKind(o.kind), o.link, o.uses, reason), now)
 }
 
 // ListInvites returns the invites matching f, newest first (ties by id

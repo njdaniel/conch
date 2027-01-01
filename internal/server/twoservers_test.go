@@ -362,6 +362,7 @@ func TestRunStopsEveryJob(t *testing.T) {
 		"(*voicePoller).",
 		"startSessionSweeper",
 		"startUploadSweeper",
+		"startRoomPurger",
 		"startGuestSweeper",
 		"startPrivateCallSweeper",
 		"startPendingLoginSweeper",

@@ -161,6 +161,9 @@ func (s *Server) handleListNets(w http.ResponseWriter, r *http.Request) {
 	if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
 		return
 	}
+	if !channelIDMatches(w, r, channel.ID) {
+		return
+	}
 	var nets []store.Net
 	var err error
 	if seeAll {
@@ -289,9 +292,12 @@ func (s *Server) writeNetError(w http.ResponseWriter, r *http.Request, err error
 	if s.refuseLostPermission(w, r, caller, err) {
 		return true
 	}
+	var room *store.TemporaryRoomError
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &room):
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrNotFound):
 		writeNetNotFound(w)
 	case errors.Is(err, store.ErrOwnerProtected):

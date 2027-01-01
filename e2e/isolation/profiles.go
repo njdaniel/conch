@@ -171,7 +171,7 @@ func (w *world) profilePhase() (int, error) {
 	if !slices.Equal(order, schema.MemberProfiles) {
 		return 0, fmt.Errorf("the server offers profiles %v, want %v", order, schema.MemberProfiles)
 	}
-	tag := newTag(w.tag, w.btag, w.ptag, w.qtag)
+	tag := w.names.tag("prf-*-")
 	name := func(s string) string { return "prf-" + tag + "-" + s }
 	room := name("room")
 	if err := w.op.call(http.MethodPost, "/v0/channels", schema.CreateChannelRequest{Name: room}, nil); err != nil {

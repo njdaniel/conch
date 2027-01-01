@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/livekit"
@@ -146,10 +145,13 @@ func (p *voicePoller) companionRemoved(roomName string, principalID int64, role 
 // The checks, in order, are the contract, so that a non-member learns nothing:
 //
 //  1. a verified caller; 2. the channel exists and the caller is a member;
-//  3. the caller is human; 4. the caller holds voice; 5. voice is configured
-//     (voiceSessionCaller, shared with the session route);
+//  3. the caller is a person, or an agent with voice in the channel; 4. the
+//     caller holds voice; 5. voice is configured (voiceSessionCaller, shared
+//     with the session route);
 //  6. the optional channel_id precondition matches, then the body is one
-//     strictly decoded request;
+//     strictly decoded request, and asks an agent for nothing its manifest
+//     does not give, and for a screen only while it holds share_screen
+//     (agentVoiceCompanion);
 //  7. the request carries a credential to record the holder under;
 //  8. the channel has a live channel-wide room someone holds a session for;
 //  9. (screen) the caller's own p<id> is in it, as the last pass saw;
@@ -170,7 +172,7 @@ func (s *Server) handleVoiceCompanion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !voiceCompanionChannelMatches(w, r, channel.ID) {
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 
@@ -184,6 +186,11 @@ func (s *Server) handleVoiceCompanion(w http.ResponseWriter, r *http.Request) {
 		}
 		// A fixed message: the decoder's own names what the client sent.
 		writeError(w, http.StatusBadRequest, "invalid_request", `request body must be a voice companion request: a publish of screen or none, and subscribe`)
+		return
+	}
+
+	// An agent's grants, now that the body says what is asked for.
+	if !s.agentVoiceCompanion(w, r, caller, channel, req) {
 		return
 	}
 
@@ -221,11 +228,20 @@ func (s *Server) handleVoiceCompanion(w http.ResponseWriter, r *http.Request) {
 	}
 	identity := voiceParticipantIdentity(caller.ID, role)
 
-	grant, err := s.voiceCompanionGrant(ctx, caller, channel, credID, identity, req, room.ID)
+	if !s.agentVoiceIssue(w, r, caller) {
+		return
+	}
+	grant, given, err := s.voiceCompanionGrant(ctx, caller, channel, credID, identity, req, room.ID)
 	switch {
+	case errors.Is(err, errAgentVoiceNotGranted):
+		s.refuseAgentVoice(w, r, caller, channel.ID, false)
+		return
 	case errors.Is(err, errVoiceNotAllowed):
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodeVoiceNotAllowed, "voice is not part of your access to this server",
 			refusedPermission(caller, schema.PermUseVoice))
+		return
+	case errors.Is(err, errVoiceShareNotAllowed):
+		s.refuseAgentScreen(w, r, caller)
 		return
 	case errors.Is(err, errVoiceNoLongerEntitled):
 		writeChannelNotFound(w)
@@ -277,7 +293,7 @@ func (s *Server) handleVoiceCompanion(w http.ResponseWriter, r *http.Request) {
 	// The audit row is written before the response, and a failure to write it
 	// withholds the token: a participant conchd cannot account for is not
 	// issued.
-	detail := fmt.Sprintf("channel=%d identity=%s grants=%s", channel.ID, identity, voiceCompanionLabel(req))
+	detail := fmt.Sprintf("channel=%d identity=%s grants=%s", channel.ID, identity, given.label) + voiceIssue{issuer: given.issuer}.issuedBy()
 	if _, err := s.store.AppendAuditEvent(context.WithoutCancel(ctx), auditActor(ctx),
 		store.AuditVoiceSessionIssued, fmt.Sprintf("channel:%d", channel.ID), detail); err != nil {
 		slog.ErrorContext(ctx, "voice: audit voice_session_issued failed", "channel", channel.ID, "error", err)
@@ -307,7 +323,7 @@ func voiceCompanionLabel(req schema.VoiceCompanionRequestV1) string {
 // the caller is checked again after CreateRoom, and a room rotated under the
 // request starts it over, at most voiceRoomAttempts times. The grant is fixed
 // here from the validated request and nothing else in it.
-func (s *Server) voiceCompanionGrant(ctx context.Context, p store.Principal, ch store.Channel, credID int64, identity string, req schema.VoiceCompanionRequestV1, roomID int64) (schema.VoiceRoomGrant, error) {
+func (s *Server) voiceCompanionGrant(ctx context.Context, p store.Principal, ch store.Channel, credID int64, identity string, req schema.VoiceCompanionRequestV1, roomID int64) (schema.VoiceRoomGrant, voiceGiven, error) {
 	a := voiceAudience{
 		// canPublish stays false: it is the person's microphone right, and
 		// a companion's publish right comes from companion alone.
@@ -353,7 +369,7 @@ func (s *Server) handleVoiceCompanionDelete(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !voiceCompanionChannelMatches(w, r, channel.ID) {
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	roles := []voiceRole{voiceRoleScreen, voiceRoleView}
@@ -431,30 +447,6 @@ func (s *Server) removeCompanion(ctx context.Context, w http.ResponseWriter, cha
 		store.AuditVoiceCompanionRemoved, fmt.Sprintf("channel:%d", channel.ID), detail); err != nil {
 		// The participant is gone either way; an unwritten row is logged.
 		slog.ErrorContext(ctx, "voice: audit voice_companion_removed failed", "channel", channel.ID, "error", err)
-	}
-	return true
-}
-
-// voiceCompanionChannelMatches checks the optional precondition after access
-// checks, before any grant, removal, consent or audit effect. All later work
-// uses this resolved id, even if the name is renamed or retaken meanwhile.
-func voiceCompanionChannelMatches(w http.ResponseWriter, r *http.Request, channelID int64) bool {
-	values, present := r.URL.Query()[schema.VoiceCompanionChannelIDParam]
-	if !present {
-		return true
-	}
-	var id int64
-	var err error
-	if len(values) == 1 {
-		id, err = strconv.ParseInt(values[0], 10, 64)
-	}
-	if len(values) != 1 || err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "channel_id must be a positive integer, given once")
-		return false
-	}
-	if id != channelID {
-		writeError(w, http.StatusConflict, schema.ErrorCodeChannelMismatch, "the channel name now resolves to another channel")
-		return false
 	}
 	return true
 }

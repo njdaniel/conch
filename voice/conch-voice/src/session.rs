@@ -20,6 +20,14 @@
 //!   reconnect the SDK publishes the track again. The event is handled before any other,
 //!   and the SDK reports that it reconnected only after it.
 //!   Should a republish ever come outside a reconnect, a press in progress is ended.
+//! - **The permission to publish the microphone can go while the connection stays**
+//!   ([`SdkEvent::PermissionChanged`], issue #3391). The gate is forced shut and the track
+//!   muted at once, as for any reason ([`PttInput::PublishGrant`]), and the audio source is
+//!   let go of. The server has closed the track and the SDK does not say so, so that
+//!   publication is never sent on again: it is unpublished, and if the permission comes back
+//!   the microphone is published anew and muted. Only then does the reason end, and like
+//!   every reason it opens nothing by ending. If the publish fails the session listens only,
+//!   until the permission changes again, a reconnect, or the next session.
 //! - **`Reconnecting` is not connected.** The gate is forced shut from that moment until
 //!   `Reconnected`. If that has not come within the grace period (20 s) the loop closes the
 //!   connection itself and goes back to `conchd`.
@@ -40,6 +48,19 @@
 //!     (`transmit::TrackLock`).
 //!
 //!   So the track is unmuted for the whole of a transmission's audio and for nothing else.
+//! - **What ends a transmission does not wait for this loop** (issue #3750). A step can take
+//!   long, and a release, a mute, a deafen, a change of talk mode, a leave, the permission
+//!   taken back or the connection lost would wait behind it. The transmit task therefore
+//!   learns of each as it arrives (`stops.rs`) and stops the frames itself: after the release
+//!   tail, or at once where there is none. This loop still carries each out, in the order it
+//!   was sent, and only then is the track muted, the status changed and `stopped` reported, so
+//!   the order above holds. While the loop is busy the track can be unmuted with nothing sent
+//!   on it. What opens the gate does wait for this loop, and a press that was released before
+//!   the loop got to it sends nothing.
+//! - **A sound device is opened on this loop**, which waits for it. With PipeWire a switch
+//!   took 0.2 ms, and up to 12 ms with its server gone or just back. On Windows each open
+//!   waits up to 250 ms for the device's first answer (`audio_windows.rs`). A device is closed
+//!   on the task that reads or plays it, never here.
 //! - **No other wait for a report.** Reports are queued, in the order the machine produced
 //!   them, for the task in `reports.rs`; nothing but a press's wait for its `started` is
 //!   held up by one.
@@ -98,8 +119,9 @@ use std::time::Duration;
 
 use conch_voice_api::Destination;
 use conch_voice_api::{
-    Client, Error as ApiError, Secret, ServerAddress, VoiceControlErrorCode, VoiceControlPhase,
-    VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
+    CallQualityV4, Client, Error as ApiError, Secret, ServerAddress, SetVolumesV6,
+    VoiceControlErrorCode, VoiceControlPhase, VoiceControlPlayback, VoiceControlReason,
+    VoiceTransmitState,
 };
 use conch_voice_audio::{LevelConfig, MicState, MicWatch};
 use conch_voice_control::{
@@ -119,12 +141,14 @@ use crate::managed::{
 };
 use crate::output::{Connection, Event, Output, Stats, speaker_label};
 use crate::presence::{self, Presence, PresenceTimings};
+use crate::quality::{Asked, CallQuality};
 use crate::receive::{self, BoxedSink, MixCommand, MixStats, Playing};
 use crate::reports::{Answer, MakeClient, ReportEvent, ReportTimings, Reports};
 use crate::sdk::{DisconnectReason, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent, Transport};
 use crate::secrets::Scrubber;
 use crate::share_audio::{Answer as ShareAnswer, Link, STOP_LIMIT, ShareAudio};
 use crate::share_capture::ShareSource;
+use crate::stops::{self, Stop, Watched};
 use crate::transmit::{self, BoxedMic, Transmitter, TxCommand, TxEvent};
 
 /// Opens the microphone source with this name, a PipeWire `node.name`, or PipeWire's default
@@ -642,6 +666,9 @@ pub fn disconnect_outcome(reason: DisconnectReason) -> (Outcome, &'static str) {
 
 type Track<T> = <<T as Transport>::Room as RoomHandle>::Track;
 type Feed<T> = <<T as Transport>::Room as RoomHandle>::Feed;
+/// The microphone's new track, published and muted, with its source; `None` when there was
+/// only an old one to unpublish; or why there is none.
+type Mended<T> = Result<Option<(Track<T>, Feed<T>)>, SdkError>;
 type Boxed<O> = Pin<Box<dyn Future<Output = O> + Send>>;
 
 /// A room that was joined, with its track published and muted if it has one.
@@ -861,9 +888,16 @@ fn share_link<T: Transport>(live: Option<&Live<T>>, connected: bool) -> Link<'_,
 /// A connection in use.
 struct Live<T: Transport> {
     room: T::Room,
-    events: mpsc::UnboundedReceiver<SdkEvent>,
-    /// `None` when the grant does not allow publishing.
+    events: Watched<SdkEvent>,
+    /// `None` when the grant does not allow publishing, and while the track is unpublished
+    /// or published again ([`Session::mend_microphone`]).
     track: Option<Track<T>>,
+    /// Whether this participant may publish the microphone: the session's grant, and then
+    /// what each change of the permission said.
+    mic_allowed: bool,
+    /// Whether `track` is a publication nothing may be sent on any more, since the
+    /// permission for it was taken back or it is gone: it is only still to be unpublished.
+    withdrawn: bool,
     /// This client's own identity in the room.
     identity: String,
     /// Whether `conchd` named a companion in this connection's session.
@@ -925,9 +959,33 @@ async fn progress<T: Transport>(phase: &mut Phase<T>) -> Progress<T> {
 
 /// The next event of the live connection; never, if there is none. `None` means the SDK
 /// stopped reporting without saying that the connection ended.
-async fn sdk_event<T: Transport>(live: &mut Option<Live<T>>) -> Option<SdkEvent> {
+///
+/// What comes with an event is the stop it is to the transmit task, until it is dropped
+/// (`stops.rs`): once the event has been carried out.
+async fn sdk_event<T: Transport>(
+    live: &mut Option<Live<T>>,
+) -> Option<(SdkEvent, Option<stops::Waiting>)> {
     match live {
         Some(live) => live.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The microphone's track being unpublished, published again, or both, on a task of its own
+/// ([`Session::mend_microphone`]). Dropped, that task takes back what it publishes.
+struct Mending<T: Transport> {
+    done: oneshot::Receiver<Mended<T>>,
+    /// Whether the permission was taken back or the connection interrupted since it began:
+    /// what it publishes may be closed already, and is not used.
+    overtaken: bool,
+}
+
+/// What became of the microphone's track. Never, if nothing is being done to it.
+async fn mended<T: Transport>(mending: &mut Option<Mending<T>>) -> Mended<T> {
+    match mending {
+        Some(mending) => (&mut mending.done)
+            .await
+            .unwrap_or_else(|_| Err(SdkError::scrubbed("the publish ended without an answer"))),
         None => std::future::pending().await,
     }
 }
@@ -979,14 +1037,14 @@ async fn reconnect_settled<T: Transport>(live: &mut Live<T>, deadline: Instant) 
     loop {
         let event = if live.reconnecting_since.is_none() && live.room.is_connected() {
             // Even a settled SDK can have a republish waiting in its event queue.
-            live.events.try_recv().ok()
+            live.events.try_recv()
         } else {
             tokio::time::timeout_at(deadline, live.events.recv())
                 .await
                 .ok()
                 .flatten()
         };
-        match event {
+        match event.map(|(event, _)| event) {
             Some(SdkEvent::Reconnected) => {
                 live.reconnecting_since = None;
             }
@@ -1038,7 +1096,7 @@ struct Session<T: Transport> {
     test_stats: Option<Output>,
     key_device: Option<String>,
     unreachable_note: Option<String>,
-    inputs: mpsc::UnboundedReceiver<Input>,
+    inputs: Watched<Input>,
     inputs_open: bool,
     /// The origin of the times the machine and the policy are given.
     start: Instant,
@@ -1052,6 +1110,8 @@ struct Session<T: Transport> {
     rosters: mpsc::UnboundedReceiver<Presence>,
     phase: Phase<T>,
     live: Option<Live<T>>,
+    /// The microphone's track of `live` on its way out or back, after the permission changed.
+    mending: Option<Mending<T>>,
     shown: Option<Connection>,
     frames_sent_shown: u64,
     /// Set when the loop is to end, with what `join` then returns.
@@ -1084,6 +1144,8 @@ struct Session<T: Transport> {
     playback: Playback,
     /// The owner's screen share's sound (v3): its track, its captures and its state.
     share: ShareAudio<T::Room>,
+    /// The call's quality, when a managed owner asks for it.
+    quality: CallQuality,
 }
 
 /// Where the microphone is, as a managed helper's owner is told it.
@@ -1165,7 +1227,11 @@ pub async fn serve<T: Transport>(
         talk_key,
         switch,
         share_muted,
+        volumes,
     } = handoff;
+    // How loud each person is played, before the first connection attempt: the mix task takes
+    // its commands in order, so no track can be mixed before it has them.
+    let _ = session.receiver.commands.send(MixCommand::Volumes(volumes));
     session.owner = Some(owner);
     session.key_state = key_state;
     session.talk_key = talk_key;
@@ -1196,6 +1262,16 @@ pub async fn serve<T: Transport>(
     session.settle(false);
     session.run().await;
     session.leave_managed().await
+}
+
+/// The principal an identity names: `p` and the id as `conchd` writes it. Anything else (a
+/// companion's `p7.screen`) is no person whose volume could be set.
+pub(crate) fn principal_of(identity: &str) -> Option<i64> {
+    let digits = identity.strip_prefix('p')?;
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Mutes and disables without holding the session loop or waiting past Leave's capture bound.
@@ -1259,6 +1335,11 @@ impl<T: Transport> Session<T> {
             timings.transmit_clock.clone(),
             echo,
         )?;
+        let inputs = Watched::new(
+            inputs,
+            transmitter.stops.clone(),
+            stops::of_input(talk_mode),
+        );
         let output = Device::configured(output.as_deref());
         let speakers = match output.opened_as() {
             Some(name) => open_sink(name)?,
@@ -1314,6 +1395,7 @@ impl<T: Transport> Session<T> {
             rosters,
             phase: Phase::Ask(None),
             live: None,
+            mending: None,
             shown: None,
             frames_sent_shown: 0,
             exit: None,
@@ -1330,6 +1412,7 @@ impl<T: Transport> Session<T> {
             mic_lines: MicLines::default(),
             playback,
             share: ShareAudio::new(share_audio),
+            quality: CallQuality::default(),
         };
         // The machine's first words: the gate is told why it is shut, and the first status.
         session.obey(first);
@@ -1363,10 +1446,20 @@ impl<T: Transport> Session<T> {
                 // What the SDK says about the connection comes first, so a republished
                 // track is muted before anything else is done; then what the gate says.
                 biased;
-                event = sdk_event(&mut self.live) => self.on_sdk(event),
+                // What ends a transmission stops waiting only once it has been carried out.
+                event = sdk_event(&mut self.live) => {
+                    let (event, _stop) = event.unzip();
+                    self.on_sdk(event);
+                }
+                // After every permission change that is waiting: one that says no is never
+                // overtaken by the publish it is about.
+                published = mended(&mut self.mending) => self.on_mended(published),
                 Some(event) = self.transmitter.events.recv() => self.on_transmit(event),
                 progress = progress(&mut self.phase) => self.on_progress(progress),
-                input = self.inputs.recv(), if self.inputs_open => self.on_input(input),
+                input = self.inputs.recv(), if self.inputs_open => {
+                    let (input, _stop) = input.unzip();
+                    self.on_input(input);
+                }
                 // After the inputs: a release that is already waiting ends the press before
                 // its track would open.
                 answer = answered(&mut self.opening) => self.on_answer(answer),
@@ -1377,6 +1470,8 @@ impl<T: Transport> Session<T> {
                     let link = share_link::<T>(self.live.as_ref(), connected);
                     self.share.on_wake(wake, &link);
                 }
+                // What the owner's diagnostics asked for, read on a task of its own.
+                sample = self.quality.sample() => self.sampled(sample),
                 // The machine's own deadline: a press that has reached the transmit limit.
                 () = sleep_until(tick_at) => self.tell(PttInput::Tick),
                 () = sleep_until(mic_retry_at) => self.retry_microphone(),
@@ -1411,6 +1506,14 @@ impl<T: Transport> Session<T> {
         self.ending.is_none() && self.managed_phase().0 == VoiceControlPhase::Connected
     }
 
+    /// Answers the owner's `get_call_quality` with the sample it waits for.
+    fn sampled(&mut self, sample: Vec<CallQualityV4>) {
+        let now = self.snapshot();
+        if let Some(owner) = self.owner.as_mut() {
+            owner.sampled(sample, &now);
+        }
+    }
+
     /// Answers the commands whose acks waited for the share's sound to settle, now that the
     /// state that says how it settled has been written.
     fn release_held(&mut self) {
@@ -1439,7 +1542,14 @@ impl<T: Transport> Session<T> {
                     // is unmuted before the gate opens, so that no frame meets a muted track.
                     self.with_track(MicTrack::unmute);
                     self.transmitter.track_lock.reopen();
-                    self.transmitter.send(TxCommand::Gate(GateCommand::Open));
+                    // A press that was released before this loop got to it is a transmission
+                    // like any other, but with nothing in it (issue #3750).
+                    let released = self.transmitter.stops.waits(Stop::Release);
+                    self.transmitter.send(if released {
+                        TxCommand::OpenedTooLate
+                    } else {
+                        TxCommand::Gate(GateCommand::Open)
+                    });
                     if matches!(self.destination, Destination::Channel(_)) {
                         self.opening = Some(Opening {
                             answer: None,
@@ -1636,20 +1746,16 @@ impl<T: Transport> Session<T> {
         } = established;
         self.tell(PttInput::PublishGrant(can_publish));
         let track = mic.map(|(track, feed)| {
-            // The first time a session allows publishing, and never again: a microphone
-            // opened once stays open across reconnections, and is replaced only by a switch.
-            if self.mic == Mic::NotOpened {
-                self.open_microphone();
-            }
-            self.transmitter.track_lock.on_close(feed.leave_handle());
-            self.transmitter.send(TxCommand::Attach(feed));
+            self.attach(feed);
             track
         });
         self.policy.connected(self.now());
         self.live = Some(Live {
             room,
-            events,
+            events: Watched::new(events, self.transmitter.stops.clone(), stops::of_sdk),
             track,
+            mic_allowed: can_publish,
+            withdrawn: false,
             identity,
             companion,
             tracks: BTreeMap::new(),
@@ -1664,6 +1770,132 @@ impl<T: Transport> Session<T> {
         // A share's sound refused while not connected is not kept: it is off now, and the
         // owner asks again.
         self.share.connected();
+    }
+
+    /// Hands the transmit task the audio source of a track that was published and muted.
+    fn attach(&mut self, feed: Feed<T>) {
+        // The first time a session allows publishing, and never again: a microphone
+        // opened once stays open across reconnections, and is replaced only by a switch.
+        if self.mic == Mic::NotOpened {
+            self.open_microphone();
+        }
+        self.transmitter.track_lock.on_close(feed.leave_handle());
+        self.transmitter.send(TxCommand::Attach(feed));
+    }
+
+    /// The server changed whether this participant may publish the microphone, or changed
+    /// something else and says so again.
+    fn microphone_permission(&mut self, allowed: bool) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        live.mic_allowed = allowed;
+        if !allowed {
+            self.withdraw_microphone();
+        }
+        self.mend_microphone();
+    }
+
+    /// Nothing may be sent on the microphone's track any more, though the connection stays:
+    /// the gate is forced shut and the track muted at once, and its audio source let go of.
+    fn withdraw_microphone(&mut self) {
+        self.tell(PttInput::PublishGrant(false));
+        self.transmitter.send(TxCommand::Detach);
+        if let Some(live) = self.live.as_mut() {
+            live.withdrawn = true;
+        }
+        if let Some(mending) = self.mending.as_mut() {
+            mending.overtaken = true;
+        }
+    }
+
+    /// Brings the microphone's track in line with the permission: a withdrawn one is
+    /// unpublished, since the SDK keeps a local track the server closed (and would publish it
+    /// again after a full reconnect), and where publishing is allowed and there is no track,
+    /// one is published and muted. One such piece of work at a time, and none while the SDK
+    /// reconnects, when it republishes tracks itself: called again when either is over.
+    fn mend_microphone(&mut self) {
+        if self.mending.is_some() || self.stopping() {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.reconnecting_since.is_some() || !live.room.is_connected() {
+            return;
+        }
+        let old = if live.withdrawn {
+            live.track.take()
+        } else {
+            None
+        };
+        let publishing =
+            (live.mic_allowed && live.track.is_none()).then(|| live.room.publish_microphone());
+        if old.is_none() && publishing.is_none() {
+            return;
+        }
+        let limit = self.timings.publish_limit;
+        let (answer, done) = oneshot::channel();
+        tokio::spawn(async move {
+            let work = async {
+                if let Some(old) = old {
+                    old.unpublish().await;
+                }
+                let Some(publishing) = publishing else {
+                    return Ok(None);
+                };
+                let (track, feed) = publishing.await?;
+                // Straight after the publish, which left the track enabled.
+                track.mute();
+                Ok(Some((track, feed)))
+            };
+            let result = tokio::time::timeout(limit, work).await.unwrap_or_else(|_| {
+                Err(SdkError::scrubbed(format!(
+                    "publishing the microphone took longer than {} s",
+                    limit.as_secs_f32()
+                )))
+            });
+            // Nobody waits any more, since the connection is over or being left.
+            if let Err(Ok(Some((track, _feed)))) = answer.send(result) {
+                let _ = tokio::time::timeout(limit, track.unpublish()).await;
+            }
+        });
+        self.mending = Some(Mending {
+            done,
+            overtaken: false,
+        });
+    }
+
+    /// The microphone's track was unpublished or published again, or could not be.
+    fn on_mended(&mut self, result: Mended<T>) {
+        let overtaken = self.mending.take().is_some_and(|mending| mending.overtaken);
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(Some((track, feed))) => {
+                live.track = Some(track);
+                live.withdrawn = overtaken;
+                if !overtaken {
+                    // Muted, and its source in place: only now may a press open the gate.
+                    self.attach(feed);
+                    self.tell(PttInput::PublishGrant(true));
+                    return;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!(
+                    "listening only: the microphone could not be published again: {}",
+                    self.shown_text(&error)
+                );
+                if !overtaken {
+                    // Not tried over and over: the next change or reconnect tries again.
+                    return;
+                }
+            }
+        }
+        self.mend_microphone();
     }
 
     /// Opens the microphone `input` names and hands it to the transmit task. One that cannot
@@ -1816,11 +2048,25 @@ impl<T: Transport> Session<T> {
                     // And the share's captures close; its track and request are kept for
                     // this room.
                     self.share.reconnecting();
+                    // A track published into the interruption may not have survived it.
+                    if let Some(mending) = self.mending.as_mut() {
+                        mending.overtaken = true;
+                    }
                 }
             }
             Some(SdkEvent::Reconnected) => {
                 if let Some(live) = self.live.as_mut() {
                     live.reconnecting_since = None;
+                    // A republish that failed leaves no track to send on, and is reported
+                    // nowhere else. While the SDK reconnects once more it proves nothing.
+                    let gone = live.room.is_connected()
+                        && live
+                            .track
+                            .as_ref()
+                            .is_some_and(|track| !track.is_published());
+                    if gone {
+                        self.withdraw_microphone();
+                    }
                     self.show(Connection::Connected);
                     // A republished track was muted and disabled before this: the SDK
                     // reports the republish first, and events are handled in order.
@@ -1828,17 +2074,26 @@ impl<T: Transport> Session<T> {
                     let connected = self.is_connected();
                     let link = share_link::<T>(self.live.as_ref(), connected);
                     self.share.reconnected(&link);
+                    // What the reconnect put off, or a publish that failed before it.
+                    self.mend_microphone();
                 }
             }
             // The share's track, never the microphone's: its own mute is applied again.
             Some(SdkEvent::ShareRepublished) => self.share.republished(),
-            // This participant's permission changed: if the share's grant was taken back,
-            // its track is unpublished here and its captures close.
-            Some(SdkEvent::PermissionChanged { allowed }) => {
-                self.share.permission_changed(allowed);
+            // This participant's permission changed: if the microphone's was taken back the
+            // gate is forced shut, and if the share's grant was, its track is unpublished here
+            // and its captures close. Each is judged by its own word and leaves the other
+            // alone: a share or a camera that comes or goes does not end a transmission.
+            Some(SdkEvent::PermissionChanged {
+                microphone,
+                share_audio,
+            }) => {
+                self.microphone_permission(microphone);
+                self.share.permission_changed(share_audio);
             }
             Some(SdkEvent::TrackSubscribed {
                 speaker,
+                voice,
                 track,
                 frames,
             }) => {
@@ -1849,6 +2104,8 @@ impl<T: Transport> Session<T> {
                     // This client's own audio is never in its own mix.
                     return;
                 }
+                // From the identity as it came: a label is for showing.
+                let voice = voice.then(|| principal_of(&speaker)).flatten();
                 let speaker = speaker_label(&speaker);
                 let of_speaker = live.tracks.values().filter(|s| **s == speaker).count();
                 if live.tracks.len() >= MAX_TRACKS || of_speaker >= MAX_TRACKS_PER_SPEAKER {
@@ -1870,6 +2127,7 @@ impl<T: Transport> Session<T> {
                 });
                 let _ = self.receiver.commands.send(MixCommand::Add {
                     speaker,
+                    voice,
                     track,
                     frames,
                 });
@@ -1929,6 +2187,7 @@ impl<T: Transport> Session<T> {
         // The share's captures close, and nothing of its request is kept for the next
         // connection.
         self.share.disconnected();
+        self.mending = None;
         let Some(live) = self.live.take() else {
             return;
         };
@@ -2152,6 +2411,35 @@ impl<T: Transport> Session<T> {
                 self.tell(PttInput::TalkMode(talk_mode));
                 self.settle(false);
                 self.ack(id, None);
+            }
+            // How loud people are played, connected or not. No state says it.
+            Control::SetVolumes(set) => {
+                if self.stopping() {
+                    self.ack(set.id, Some(VoiceControlErrorCode::Stopping));
+                    return;
+                }
+                let id = set.id;
+                let _ = self.receiver.commands.send(MixCommand::SetVolumes(set));
+                self.ack(id, None);
+            }
+            Control::GetCallQuality { id } => {
+                if self.stopping() {
+                    self.ack(id, Some(VoiceControlErrorCode::Stopping));
+                    return;
+                }
+                if self.owner.as_ref().is_some_and(Owner::sampling) {
+                    self.ack(id, Some(VoiceControlErrorCode::Invalid));
+                    return;
+                }
+                let read = self.live.as_ref().map(|live| || live.room.call_stats());
+                match self.quality.ask(read) {
+                    Asked::Reading => {
+                        if let Some(owner) = self.owner.as_mut() {
+                            owner.hold_quality(id);
+                        }
+                    }
+                    Asked::Nothing => self.ack(id, None),
+                }
             }
             Control::Refused { id, code } => self.ack(id, Some(code)),
             Control::Fatal { code } => {
@@ -2411,6 +2699,8 @@ impl<T: Transport> Session<T> {
         // The share's track is silenced and its captures begin to close at once; leaving
         // waits for them before it says the share's sound is off.
         self.share.leave();
+        // A microphone track being published again is let go of: its task takes it back.
+        self.mending = None;
         // Do not make a synchronous SDK mute or disable here: the send gates are already
         // closed, and such a call could consume more than the deadline taken above.
         if let Some(track) = self.live.as_ref().and_then(|live| live.track.clone()) {
@@ -2681,6 +2971,9 @@ impl<T: Transport> Session<T> {
         let leave_deadline = self
             .leave_deadline
             .unwrap_or_else(|| Instant::now() + ROOM_LIMIT);
+        // Nobody waits for a sample any more: what it held is answered without it.
+        self.quality.give_up();
+        self.sampled(Vec::new());
         let mut result = self.exit.take().unwrap_or(Ok(()));
         let mut ending = self.ending.unwrap_or(match result {
             Ok(()) => Ending::stopped(VoiceControlReason::Left),
@@ -2773,6 +3066,8 @@ impl<T: Transport> Session<T> {
         // The deadline was taken by `begin_stopping`: the 500 ms capture and 500 ms gate
         // limits consume it too, leaving settle and close only what remains. Adding the
         // 250 ms final-state limit gives 2.25 s < 2.5 s; owner loss gives 1.25 s < 2.5 s.
+        // Only a computer that gives the writer thread no turn takes longer (#3713): up to
+        // FINAL_STATE_LONGEST more, and the watchdog still ends that at its bound.
         let room_deadline = leave_deadline;
         let left = async {
             if let Some(mut live) = live {
@@ -2814,14 +3109,16 @@ impl<T: Transport> Session<T> {
         // nothing captured.
         let stopping = self.snapshot_in(VoiceControlPhase::Stopping, Some(ending.reason), None);
         let mut owner = self.owner.take();
+        let mut said = None;
         if ending.reason == VoiceControlReason::ProtocolError
             && let Some(owner) = owner.take()
         {
             // A protocol_error is followed by the failed state and nothing else: it is
             // written now, with the gate shut and nothing captured, and what is left to do
-            // is done without a word to the owner.
+            // is done without a word to the owner. It is waited for once the room is left:
+            // waiting here would take the time from the room.
             let last = self.snapshot_in(VoiceControlPhase::Failed, Some(ending.reason), None);
-            owner.finish(&last).await;
+            said = Some(owner.say_last(&last));
         }
         // The events pipe can close before the control reader delivers an explicit leave.
         // Keep the owner-loss cutoff separate so that leave can clear it without restarting
@@ -2860,7 +3157,7 @@ impl<T: Transport> Session<T> {
                         }
                         break;
                     }
-                    input = self.inputs.recv(), if self.inputs_open => match input {
+                    input = self.inputs.recv(), if self.inputs_open => match input.map(|(input, _)| input) {
                         Some(Input::Control(control)) => {
                             if matches!(control, Control::Leave { .. }) {
                                 leave_asked = true;
@@ -2874,8 +3171,8 @@ impl<T: Transport> Session<T> {
                             &mut result,
                             );
                         }
-                        Some(Input::OwnerLost | Input::Eof) | None => {
-                            if input.is_none() {
+                        ended @ (Some(Input::OwnerLost | Input::Eof) | None) => {
+                            if ended.is_none() {
                                 self.inputs_open = false;
                             }
                             // After explicit leave, closing the pipes is part of stopping.
@@ -2892,7 +3189,7 @@ impl<T: Transport> Session<T> {
         }
         crate::managed::set_room_leave_under_way(false);
         // Commands already read are answered before the last state, which nothing follows.
-        while let Ok(input) = self.inputs.try_recv() {
+        while let Some((input, _)) = self.inputs.try_recv() {
             if let Input::Control(control) = input {
                 answer_while_stopping(owner.as_mut(), control, &stopping, &mut ending, &mut result);
             }
@@ -2907,7 +3204,10 @@ impl<T: Transport> Session<T> {
         // not proof that a timed-out device acknowledged its close.
         last.capture = Capture::Off;
         if let Some(owner) = owner {
-            owner.finish(&last).await;
+            said = Some(owner.say_last(&last));
+        }
+        if let Some(said) = said {
+            said.written().await;
         }
         if ending.failed && result.is_ok() {
             result = Err(Error::Managed(PROTOCOL_ERROR));
@@ -2934,7 +3234,9 @@ fn answer_while_stopping(
         | Control::SetDevices { id, .. }
         | Control::SetTalkMode { id, .. }
         | Control::SetShareAudio { id, .. }
-        | Control::SetShareAudioMute { id, .. } => {
+        | Control::SetShareAudioMute { id, .. }
+        | Control::SetVolumes(SetVolumesV6 { id, .. })
+        | Control::GetCallQuality { id } => {
             owner.ack(id, Some(VoiceControlErrorCode::Stopping));
         }
         Control::GetState { id } => {
@@ -2991,8 +3293,10 @@ mod tests {
         type ShareTrack = NoTrack;
         type ShareFeed = NoFeed;
 
-        async fn publish_microphone(&self) -> Result<(NoTrack, NoFeed), SdkError> {
-            std::future::pending().await
+        fn publish_microphone(
+            &self,
+        ) -> impl Future<Output = Result<(NoTrack, NoFeed), SdkError>> + Send + 'static {
+            std::future::pending()
         }
 
         fn publish_share_audio(
@@ -3055,6 +3359,12 @@ mod tests {
             }
         }
         fn disable(&self) {}
+        fn is_published(&self) -> bool {
+            true
+        }
+        fn unpublish(self) -> impl Future<Output = ()> + Send + 'static {
+            std::future::ready(())
+        }
     }
 
     struct NoFeed;
@@ -3080,6 +3390,15 @@ mod tests {
         fn playing(&self) -> bool {
             self.0.load(Ordering::SeqCst)
         }
+    }
+
+    /// `inputs` as a session takes them, in place of the ones it was made with.
+    fn watched(
+        session: &Session<Nowhere>,
+        inputs: mpsc::UnboundedReceiver<Input>,
+    ) -> Watched<Input> {
+        let stops = session.transmitter.stops.clone();
+        Watched::new(inputs, stops, stops::of_input(session.ptt.talk_mode()))
     }
 
     /// A session as `join` makes it, with speakers opened by `open_sink`, not yet running.
@@ -3144,7 +3463,7 @@ mod tests {
             let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
             session.reports = Reports::disabled();
             let (inputs, received) = mpsc::unbounded_channel();
-            session.inputs = received;
+            session.inputs = watched(&session, received);
             let (muting, at_mute) = std::sync::mpsc::channel();
             let (queued, wait_for_press) = std::sync::mpsc::channel();
             let wait_for_press = Mutex::new(Some(wait_for_press));
@@ -3207,7 +3526,7 @@ mod tests {
             assert!(buffer.lock().unwrap().is_empty());
 
             for _ in 0..2 {
-                let input = session.inputs.try_recv().unwrap();
+                let (input, _stop) = session.inputs.try_recv().unwrap();
                 session.on_input(Some(input));
             }
             if timer_first {
@@ -3387,7 +3706,7 @@ mod tests {
         let (joined, room_closed) = room_that_closes_after(1500);
         session.connected(joined);
         let (inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         // Closing the events pipe can be noticed before the control reader
         // handles Leave and EOF, even when the owner wrote Leave first.
         session.on_input(Some(Input::OwnerLost));
@@ -3399,6 +3718,40 @@ mod tests {
 
         session.leave_managed().await.unwrap();
         room_closed.await.expect("the room close was cancelled");
+    }
+
+    /// After a line that cannot be acted on, waiting for the owner to be told takes nothing
+    /// from the time the room is given to be left, and the owner is told all the same
+    /// (#3713): the writer thread gets its turn only after the room was left.
+    #[tokio::test]
+    async fn a_protocol_error_that_cannot_be_written_yet_takes_no_time_from_the_room() {
+        use crate::lines::tests::Stallable;
+        use conch_voice_api::VoiceControlErrorCode;
+
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        let (joined, room_closed) = room_that_closes_after(500);
+        session.connected(joined);
+        // The owner is still there: its end of the control pipe is open.
+        let (_inputs, received) = mpsc::unbounded_channel();
+        session.inputs = watched(&session, received);
+        let writer = Stallable::default();
+        let (owner, held) = Owner::with_a_held_writer(Box::new(writer.clone()));
+        session.owner = Some(owner);
+        session.on_input(Some(Input::Control(Control::Fatal {
+            code: VoiceControlErrorCode::Malformed,
+        })));
+        let turn = async {
+            room_closed.await.expect("the room close was cancelled");
+            assert_eq!(writer.text(), "");
+            drop(held);
+        };
+        let (left, ()) = tokio::join!(session.leave_managed(), turn);
+        assert!(matches!(left, Err(Error::Managed(PROTOCOL_ERROR))));
+        let text = writer.text();
+        let events: Vec<&str> = text.lines().collect();
+        assert_eq!(events.len(), 2, "{text}");
+        assert!(events[0].contains(r#""kind":"protocol_error""#), "{text}");
+        assert!(events[1].contains(r#""phase":"failed""#), "{text}");
     }
 
     #[tokio::test]
@@ -3475,7 +3828,7 @@ mod tests {
             Ok(joined)
         }));
         let (_inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         let asked = Instant::now();
         session.on_input(Some(Input::OwnerLost));
 
@@ -3494,7 +3847,7 @@ mod tests {
         session.connected(joined);
         session.on_answer(Some(Answer::Unauthorized));
         let (_inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         // The control reader sends one OwnerLost at EOF. The events pipe stays open.
         session.on_input(Some(Input::OwnerLost));
         assert_eq!(
@@ -3659,13 +4012,14 @@ mod tests {
         let mut session = session_for(Destination::Call("test".to_owned()), open_sink);
         session.phase = Phase::Settled;
         let (inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
         let (frames, received) = mpsc::channel(16);
         session
             .receiver
             .commands
             .send(MixCommand::Add {
                 speaker: "p3".to_owned(),
+                voice: None,
                 track: "TR_a".to_owned(),
                 frames: received,
             })
@@ -3728,7 +4082,7 @@ mod tests {
         );
         session.phase = Phase::Settled;
         let (inputs, received) = mpsc::unbounded_channel();
-        session.inputs = received;
+        session.inputs = watched(&session, received);
 
         switch_speakers(&mut session, "broken");
         switch_speakers(&mut session, "absent");
@@ -3939,7 +4293,7 @@ mod tests {
         session.test_stats = Some(Output::new(true, Box::new(stats.clone())));
         session.timings.stats_every = Duration::from_millis(10);
         let (_stdin, inputs) = mpsc::unbounded_channel();
-        session.inputs = inputs;
+        session.inputs = watched(&session, inputs);
         let (mut joined, _closed) = room_that_closes_after(0);
         let (_sdk, events) = mpsc::unbounded_channel();
         joined.events = events;

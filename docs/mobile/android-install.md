@@ -3,8 +3,17 @@
 **Status: technical preview.** Releases that include Android provide
 `conch-android-<tag>.apk` beside the desktop installers. It is the signed
 preview for testing channel voice and camera. Install it from the file
-(sideloading). Google Play does not list the app. For chat, open your
-server’s `/app/` [in the browser](../pwa.md).
+(sideloading). Google Play does not list the app. For chat in channels, open
+your server’s `/app/` [in the browser](../pwa.md).
+
+**Messages**, above the channel list, has your direct messages while the app
+is open. You can send and see pictures, edit or remove your own messages, and
+search a conversation. Other files open in the browser. Conch asks for no
+access to your photos: you choose each one in Android's own picker. Photos keep
+their location data when sent.
+
+**Settings** in Messages is where you choose who can message you and unblock
+people. **⋮** beside a conversation hides it or blocks the person.
 
 You need Android 12 or newer and a compatible Conch server over
 `https://`. Start with the APK from the same published release your server
@@ -49,6 +58,9 @@ your phone.
 
 ## Install
 
+The app is called **Conch**. Older versions are called **Conch Spike**: with
+one of those installed, look for that name wherever this guide says Conch.
+
 1. Open the APK on the phone: from the browser's downloads, or copy it over
    USB and open it in **Files**.
 2. Android asks to allow installs from that app (the browser or Files): turn
@@ -57,8 +69,10 @@ your phone.
    access → Install unknown apps**.
 3. Google Play Protect may say the app is from an unknown developer or offer
    to scan it. Scanning is fine; install only an APK you verified.
-4. Open **Conch Spike** (the preview's name on the phone), type your server's `https://` address, and sign in with
-   your name and password, or paste a one-use sign-in link.
+4. Open **Conch**, type your server's `https://` address, and sign in with
+   your name and password, or paste a one-use sign-in link. An operator
+   account that needs a code from an authenticator app can't sign in here yet:
+   use the browser.
 
 With USB debugging on, `adb install -r conch-android-<tag>.apk` does the
 same from a computer.
@@ -113,7 +127,7 @@ If something is wrong:
 - **"Notifications need ntfy…"**: no UnifiedPush app is installed. Do steps
   1 and 2.
 - **"Notifications are off for this app in Settings"**: allow notifications
-  for Conch Spike in **Settings → Apps → Conch Spike → Notifications**, then
+  for Conch in **Settings → Apps → Conch → Notifications**, then
   turn them on again in Conch.
 - **"ntfy stopped delivering to Conch"**: ntfy was removed or its
   subscription deleted. Turn notifications on again.
@@ -121,25 +135,55 @@ If something is wrong:
   optimisation (step 2). After **Force stop** on Conch, nothing arrives until
   you open Conch again. This is how Android works.
 
+## Talk with the open microphone
+
+Tap **Use open microphone** and speak. The app sends while you speak and stops
+after a short pause. In a pause it goes on listening on the phone for your next
+words, so Android's microphone indicator stays on. Nothing you say below the
+opening level leaves the phone. The indicator goes out when you mute or deafen
+yourself, use push to talk, leave the voice screen or the app, lock the phone,
+take a call or leave voice.
+
+If you read "The open microphone isn't working: nothing comes from the
+microphone.", nobody hears you. Use push to talk, or leave and join again.
+
+With push to talk, Android's microphone indicator is lit only while you hold
+the button. Android may show it for a moment when you join, too. Nothing is sent
+then.
+
+## If a moderator mutes you in voice
+
+The app shows "Muted by a moderator. Others can't hear you." The talk button
+is shut and Android's microphone indicator goes out. You still hear
+everyone, and your camera stays on. When the mute is lifted you read "You can
+talk again." Press the talk button anew, or pause and then speak if you use
+the open microphone. You don't have to join again.
+
+In the list, a shield with "muted by a moderator" marks someone a moderator
+muted. A crossed microphone in a ring with "muted" is a person's own mute.
+An older server doesn't send what the marks show. You can't mute others from
+this app.
+
 ## Update
 
 Install the newer signed APK over the installed app. The release APKs
 share the application ID `com.gankbears.conch` and signing key. The newer
 version code lets Android update the app in place. Sign in again after the
 update unless notifications are on: otherwise the preview keeps sign-ins in
-memory. **Settings → Apps → Conch Spike** shows the installed release tag.
+memory. **Settings → Apps → Conch** shows the installed release tag.
 Android refuses downgrades.
 
 ## Uninstall
 
-**Settings → Apps → Conch Spike → Uninstall**, or `adb uninstall com.gankbears.conch`.
+**Settings → Apps → Conch → Uninstall**, or `adb uninstall com.gankbears.conch`.
 
 ## Other Android builds
 
 CI's `conch-android-spike-<commit>` artifact and local builds are signed with
 the spike's public debug key, under their own IDs
-(`com.gankbears.conch.spike`, `com.gankbears.conch.debug`). They install beside
-the release app, never over it. They are for development only: see
+(`com.gankbears.conch.spike`, `com.gankbears.conch.debug`) and their own names,
+**Conch (test)** and **Conch (dev)**. They install beside the release app,
+never over it. They are for development only: see
 [the spike's README](../../spikes/mobile/android/README.md).
 
 ## Common errors

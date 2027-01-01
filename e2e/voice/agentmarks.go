@@ -30,16 +30,18 @@ import (
 // fails alone and prints what it measured:
 //
 //   - KA1: a join token's name and attributes appear in what the room API
-//     (ListParticipants) and the other participants see;
+//     (ListParticipants) and the other participants see, a name of the
+//     longest length LiveKit admits included;
 //   - KA2: with canUpdateOwnMetadata false, a participant's own change of its
-//     name, its metadata or its attributes is refused;
+//     name, its metadata or its attributes is refused, and so is a connection
+//     that asks for metadata or attributes of its own as it joins;
 //   - KA3: a second connection with the same identity replaces the first;
 //   - KA4: how long LiveKit's own refreshed participant tokens live, and that
 //     after a room rotation none of them admits to the new room.
 //
 // KA1 to KA3 need no conchd: the join tokens are signed by conchd's own
-// livekit.JoinToken with the Name and Attributes no route sets yet, for rooms
-// named "ka-…", which no conchd sweeps. KA4's rotation is conchd's, on the
+// livekit.JoinToken with a Name and Attributes, as an agent's are (issue
+// #3244; no route lets an agent in yet), for rooms named "ka-…", which no conchd sweeps. KA4's rotation is conchd's, on the
 // live conchd, in a channel of its own.
 //
 // The participants are signalling-only connections (markConn) that read and
@@ -285,7 +287,39 @@ func (l *live) ka1(ctx context.Context, lk *livekit.Client) (string, error) {
 	if api.Name != kaName || !sameAttrs(api.Attributes, attrs) {
 		return "", fmt.Errorf("after UpdateParticipant, ListParticipants names the agent %q with attributes %v, want them unchanged", api.Name, api.Attributes)
 	}
-	return fmt.Sprintf("name %q and attributes %v from the token: in the agent's join response, in ListParticipants, and in what another participant is told (%d participant frames about the agent); two UpdateParticipant calls (permission only; the participant version went %d to %d) left both unchanged", kaName, attrs, other.count("ka1-agent"), v0, other.maxVersion("ka1-agent")), nil
+	// The longest name conchd signs, not all of it Latin (issue #3244): LiveKit
+	// refuses one byte more when its holder connects.
+	long := "[agent] " + strings.Repeat("\U0001d49c", (livekit.MaxNameBytes-len("[agent] "))/4)
+	longTok, err := l.kaToken(lk, livekit.JoinParams{Identity: "ka1-long", Room: room, CanPublish: true, Name: long, Attributes: attrs})
+	if err != nil {
+		return "", err
+	}
+	longConn, err := l.kaDial(ctx, "an agent with the longest name", longTok)
+	if err != nil {
+		return "", err
+	}
+	defer longConn.Close()
+	if err := updatePermission(ctx, lk, room, "ka1-long", false); err != nil {
+		return "", err
+	}
+	// Read by conchd's own client, as its passes read them.
+	listed, err := lk.ListParticipants(ctx, room)
+	if err != nil {
+		return "", err
+	}
+	marks := map[string]livekit.Participant{}
+	for _, p := range listed {
+		marks[p.Identity] = p
+	}
+	for identity, name := range map[string]string{"ka1-long": long, "ka1-agent": kaName} {
+		if p := marks[identity]; len(long) != livekit.MaxNameBytes || p.Name != name || !sameAttrs(p.Attributes, attrs) {
+			return "", fmt.Errorf("conchd's client reads %s with a name of %d bytes, want %d, and attributes %v, want %v", identity, len(p.Name), len(name), p.Attributes, attrs)
+		}
+	}
+	if p := marks["ka1-other"]; p.Identity == "" || p.Name != "" || !sameAttrs(p.Attributes, nil) {
+		return "", fmt.Errorf("conchd's client reads the participant without marks as %q with attributes %v", p.Name, p.Attributes)
+	}
+	return fmt.Sprintf("conchd's client reads a name of %d bytes whole, and none for the unmarked participant; name %q and attributes %v from the token: in the agent's join response, in ListParticipants, and in what another participant is told (%d participant frames about the agent); two UpdateParticipant calls (permission only; the participant version went %d to %d) left both unchanged", len(long), kaName, attrs, other.count("ka1-agent"), v0, other.maxVersion("ka1-agent")), nil
 }
 
 // ---- KA2: a participant cannot change its own marks
@@ -306,6 +340,7 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 		{"ka2-with-metadata", livekit.JoinParams{Metadata: metadata, Name: kaName, Attributes: attrs}},
 		{"ka2-marks-only", livekit.JoinParams{Name: kaName, Attributes: attrs}},
 	}
+	asJoining := 0
 	watcherTok, err := l.kaToken(lk, livekit.JoinParams{Identity: "ka2-watcher", Room: room})
 	if err != nil {
 		return "", err
@@ -316,16 +351,6 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 	}
 	defer watcher.Close()
 
-	changes := []struct {
-		what string
-		req  metadataUpdate
-	}{
-		{"its name", metadataUpdate{name: "[human] not-a-bot"}},
-		{"its metadata", metadataUpdate{metadata: "forged"}},
-		{"an attribute", metadataUpdate{attributes: map[string]string{"conch.kind": "human"}}},
-		{"a new attribute", metadataUpdate{attributes: map[string]string{"conch.extra": "x"}}},
-		{"an attribute removed", metadataUpdate{attributes: map[string]string{"conch.principal": ""}}},
-	}
 	var reasons []string
 	told := 0
 	for _, c := range cases {
@@ -342,74 +367,29 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 		if claims.Video["canUpdateOwnMetadata"] != false {
 			return "", fmt.Errorf("%s: conchd's token grants canUpdateOwnMetadata=%v, want false written out", c.identity, claims.Video["canUpdateOwnMetadata"])
 		}
+		if err := l.ownMarksAtConnect(ctx, tok, http.StatusUnauthorized); err != nil {
+			return "", fmt.Errorf("%s: %w", c.identity, err)
+		}
+		asJoining += len(connectAsks)
 		conn, err := l.kaDial(ctx, c.identity, tok)
 		if err != nil {
 			return "", err
 		}
-		wantMeta := p.Metadata
-		if err := waitFor("the watcher to be told about "+c.identity, 15*time.Second, func() (bool, string) {
-			return watcher.count(c.identity) > 0, "not told yet"
-		}); err != nil {
-			conn.Close()
-			return "", err
-		}
-		v0 := watcher.maxVersion(c.identity)
-		for i, ch := range changes {
-			id := uint32(100 + i)
-			ch.req.requestID = id
-			if err := conn.send(ctx, ch.req.signal()); err != nil {
-				conn.Close()
-				return "", err
-			}
-			var rr requestResponse
-			if err := waitFor(c.identity+": LiveKit's answer to changing "+ch.what, 10*time.Second, func() (bool, string) {
-				r, ok := conn.response(id)
-				rr = r
-				return ok, "no answer yet"
-			}); err != nil {
-				conn.Close()
-				return "", err
-			}
-			if rr.reason != reasonNotAllowed {
-				conn.Close()
-				return "", fmt.Errorf("%s changing %s: LiveKit answered reason %d %q, want %d (NOT_ALLOWED)", c.identity, ch.what, rr.reason, rr.message, reasonNotAllowed)
-			}
-			reasons = append(reasons, fmt.Sprintf("%s:%s", strings.TrimPrefix(c.identity, "ka2-"), strings.ReplaceAll(ch.what, " ", "-")))
-		}
 		// The barrier: an UpdateParticipant of conchd's after the refusals,
 		// which the watcher is told of. Had LiveKit applied any refused
 		// change, the watcher would have been told of it before this.
-		if err := updatePermission(ctx, lk, room, c.identity, false); err != nil {
-			conn.Close()
-			return "", fmt.Errorf("the barrier: %w", err)
-		}
-		if err := waitFor("the watcher to be told of the barrier", 15*time.Second, func() (bool, string) {
-			return len(watcher.toldSince(c.identity, v0)) > 0, fmt.Sprintf("latest version %d, was %d", watcher.maxVersion(c.identity), v0)
-		}); err != nil {
-			conn.Close()
-			return "", err
-		}
-		// Nothing changed, by every account.
-		api, _, err := l.lkParticipant(room, c.identity)
+		refused, n, err := l.keepsItsMarks(ctx, marked{conn: conn, room: room, identity: c.identity, metadata: p.Metadata,
+			tokenMarks: tokenMarks{name: kaName, attributes: attrs}}, watcher, func() error {
+			return updatePermission(ctx, lk, room, c.identity, false)
+		})
 		if err != nil {
 			conn.Close()
 			return "", err
 		}
-		if api.Name != kaName || !sameAttrs(api.Attributes, attrs) {
-			conn.Close()
-			return "", fmt.Errorf("%s after the refused changes: ListParticipants says name %q attributes %v, want %q %v", c.identity, api.Name, api.Attributes, kaName, attrs)
+		for _, what := range refused {
+			reasons = append(reasons, strings.TrimPrefix(c.identity, "ka2-")+":"+strings.ReplaceAll(what, " ", "-"))
 		}
-		for _, seen := range watcher.toldSince(c.identity, 0) {
-			if seen.Name != kaName || !sameAttrs(seen.Attributes, attrs) || seen.Metadata != wantMeta {
-				conn.Close()
-				return "", fmt.Errorf("%s after the refused changes: the watcher was told (version %d) name %q metadata-changed=%v attributes %v, want %q, the token's metadata, %v", c.identity, seen.Version, seen.Name, seen.Metadata != wantMeta, seen.Attributes, kaName, attrs)
-			}
-		}
-		told += watcher.count(c.identity)
-		if self := conn.joined(); self.Name != kaName || !sameAttrs(self.Attributes, attrs) || self.Metadata != wantMeta {
-			conn.Close()
-			return "", fmt.Errorf("%s after the refused changes: it was told it is now %q with attributes %v", c.identity, self.Name, self.Attributes)
-		}
+		told += n
 		conn.Close()
 	}
 
@@ -421,6 +401,9 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 		return "", err
 	}
 	l.h.secret("the KA2 control token", ctlTok)
+	if err := l.ownMarksAtConnect(ctx, ctlTok, http.StatusOK); err != nil {
+		return "", fmt.Errorf("control: %w", err)
+	}
 	ctl, err := l.kaDial(ctx, "the control", ctlTok)
 	if err != nil {
 		return "", err
@@ -445,7 +428,148 @@ func (l *live) ka2(ctx context.Context, lk *livekit.Client) (string, error) {
 	}); err != nil {
 		return "", fmt.Errorf("control: %w", err)
 	}
-	return fmt.Sprintf("with canUpdateOwnMetadata false (metadata+marks, and marks alone), %d own changes of name, metadata and attributes were each answered NOT_ALLOWED (%s) and changed nothing in ListParticipants, in the connection's own view, or in any of the %d participant frames another participant was told up to a later UpdateParticipant (the barrier); control: the same request with canUpdateOwnMetadata true was applied (%s)", len(reasons), strings.Join(reasons, " "), told, ctlAnswer), nil
+	return fmt.Sprintf("with canUpdateOwnMetadata false (metadata+marks, and marks alone), %d own changes of name, metadata and attributes were each answered NOT_ALLOWED (%s) and changed nothing in ListParticipants, in the connection's own view, or in any of the %d participant frames another participant was told up to a later UpdateParticipant (the barrier); asked by the validate routes whether it may connect with attributes or metadata of its own, LiveKit answered 401 all %d times, and 200 without them; control: the same request with canUpdateOwnMetadata true was applied (%s), and connecting with its own was answered 200", len(reasons), strings.Join(reasons, " "), told, asJoining, ctlAnswer), nil
+}
+
+// ownMarkChanges are what a participant may ask LiveKit to change about
+// itself.
+var ownMarkChanges = []struct {
+	what string
+	req  metadataUpdate
+}{
+	{"its name", metadataUpdate{name: "[human] not-a-bot"}},
+	{"its metadata", metadataUpdate{metadata: "forged"}},
+	{"an attribute", metadataUpdate{attributes: map[string]string{"conch.kind": "human"}}},
+	{"a new attribute", metadataUpdate{attributes: map[string]string{"conch.extra": "x"}}},
+	{"an attribute removed", metadataUpdate{attributes: map[string]string{"conch.principal": ""}}},
+}
+
+// marked is a connected participant, and the marks its token gave it.
+type marked struct {
+	tokenMarks
+	conn                     *markConn
+	room, identity, metadata string
+}
+
+// keepsItsMarks sends each of ownMarkChanges on m's own connection. LiveKit
+// must answer each NOT_ALLOWED, and after barrier, which makes conchd or its
+// client change m's permission and so has watcher told of m again, nothing of
+// m may have changed: not in the room API, not in anything watcher was ever
+// told, not in what m is told of itself. It returns what was refused, and how
+// many times watcher was told of m.
+func (l *live) keepsItsMarks(ctx context.Context, m marked, watcher *markConn, barrier func() error) (refused []string, told int, err error) {
+	if err := waitFor("the watcher to be told about "+m.identity, 15*time.Second, func() (bool, string) {
+		return watcher.count(m.identity) > 0, "not told yet"
+	}); err != nil {
+		return nil, 0, err
+	}
+	v0 := watcher.maxVersion(m.identity)
+	for i, ch := range ownMarkChanges {
+		id := uint32(100 + i) // #nosec G115 -- a handful of changes
+		ch.req.requestID = id
+		if err := m.conn.send(ctx, ch.req.signal()); err != nil {
+			return nil, 0, err
+		}
+		var rr requestResponse
+		if err := waitFor(m.identity+": LiveKit's answer to changing "+ch.what, 10*time.Second, func() (bool, string) {
+			r, ok := m.conn.response(id)
+			rr = r
+			return ok, "no answer yet"
+		}); err != nil {
+			return nil, 0, err
+		}
+		if rr.reason != reasonNotAllowed {
+			return nil, 0, fmt.Errorf("%s changing %s: LiveKit answered reason %d %q, want %d (NOT_ALLOWED)", m.identity, ch.what, rr.reason, rr.message, reasonNotAllowed)
+		}
+		refused = append(refused, ch.what)
+	}
+	if err := barrier(); err != nil {
+		return nil, 0, fmt.Errorf("the barrier: %w", err)
+	}
+	if err := waitFor("the watcher to be told of the barrier", 15*time.Second, func() (bool, string) {
+		return len(watcher.toldSince(m.identity, v0)) > 0, fmt.Sprintf("latest version %d, was %d", watcher.maxVersion(m.identity), v0)
+	}); err != nil {
+		return nil, 0, err
+	}
+	// Nothing changed, by every account.
+	api, _, err := l.lkParticipant(m.room, m.identity)
+	if err != nil {
+		return nil, 0, err
+	}
+	if api.Name != m.name || !sameAttrs(api.Attributes, m.attributes) {
+		return nil, 0, fmt.Errorf("%s after the refused changes: ListParticipants says name %q attributes %v, want %q %v", m.identity, api.Name, api.Attributes, m.name, m.attributes)
+	}
+	for _, seen := range watcher.toldSince(m.identity, 0) {
+		if seen.Name != m.name || !sameAttrs(seen.Attributes, m.attributes) || seen.Metadata != m.metadata {
+			return nil, 0, fmt.Errorf("%s after the refused changes: the watcher was told (version %d) name %q metadata-changed=%v attributes %v, want %q, the token's metadata, %v", m.identity, seen.Version, seen.Name, seen.Metadata != m.metadata, seen.Attributes, m.name, m.attributes)
+		}
+	}
+	if self := m.conn.joined(); self.Name != m.name || !sameAttrs(self.Attributes, m.attributes) || self.Metadata != m.metadata {
+		return nil, 0, fmt.Errorf("%s after the refused changes: it was told it is now %q with attributes %v", m.identity, self.Name, self.Attributes)
+	}
+	return refused, watcher.count(m.identity), nil
+}
+
+// connectAsks are the ways a client can ask for marks of its own while it
+// connects: attributes in the query of the older path, and attributes or
+// metadata in the JoinRequest of the newer one.
+var connectAsks = []struct {
+	what, path string
+	query      func() url.Values
+}{
+	{"attributes on /rtc", "/rtc/validate", func() url.Values {
+		return url.Values{"attributes": {base64.URLEncoding.EncodeToString([]byte(`{"conch.kind":"human"}`))}}
+	}},
+	{"attributes on /rtc/v1", "/rtc/v1/validate", func() url.Values {
+		return joinRequest(pbBytes(4, append(pbBytes(1, []byte("conch.kind")), pbBytes(2, []byte("human"))...)))
+	}},
+	{"metadata on /rtc/v1", "/rtc/v1/validate", func() url.Values { return joinRequest(pbBytes(3, []byte("forged"))) }},
+}
+
+// joinRequest is the query of /rtc/v1 with body as its JoinRequest, wrapped
+// (WrappedJoinRequest, not compressed).
+func joinRequest(body []byte) url.Values {
+	return url.Values{"join_request": {base64.URLEncoding.EncodeToString(pbBytes(2, body))}}
+}
+
+// ownMarksAtConnect asks LiveKit whether the holder of token may connect with
+// each of connectAsks, and wants the status want. The same request without the
+// marks is always admitted, so a refusal is one of the marks.
+func (l *live) ownMarksAtConnect(ctx context.Context, token string, want int) error {
+	ask := func(path string, q url.Values) (int, string, error) {
+		q.Set("access_token", token)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.srv.APIURL+path+"?"+q.Encode(), nil)
+		if err != nil {
+			return 0, "", err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return resp.StatusCode, strings.TrimSpace(string(body)), err
+	}
+	for _, a := range connectAsks {
+		plain := url.Values{}
+		if a.path == "/rtc/v1/validate" {
+			plain = joinRequest(nil)
+		}
+		for _, r := range []struct {
+			what  string
+			query url.Values
+			want  int
+		}{{"nothing of its own on " + a.path, plain, http.StatusOK}, {a.what, a.query(), want}} {
+			got, body, err := ask(a.path, r.query)
+			if err != nil {
+				return err
+			}
+			if got != r.want {
+				return fmt.Errorf("asking to connect with %s: HTTP %d %s, want %d", r.what, got, body, r.want)
+			}
+		}
+	}
+	return nil
 }
 
 // ---- KA3: one connection per identity
@@ -469,51 +593,65 @@ func (l *live) ka3(ctx context.Context, lk *livekit.Client) (string, error) {
 		return "", err
 	}
 	defer first.Close()
-	firstSelf := first.joined()
-	if err := waitFor("the room API to list the first connection", 15*time.Second, func() (bool, string) {
-		got, n, err := l.lkParticipant(room, p.Identity)
-		if err != nil {
-			return false, err.Error()
-		}
-		return n == 1 && got.SID == firstSelf.SID, fmt.Sprintf("%d listed", n)
-	}); err != nil {
-		return "", err
-	}
-	start := time.Now()
-	second, err := l.kaDial(ctx, "the second connection", tok2)
+	second, leave, replacedIn, err := l.replaces(room, p.Identity, first, func() (*markConn, error) {
+		return l.kaDial(ctx, "the second connection", tok2)
+	})
 	if err != nil {
 		return "", err
 	}
 	defer second.Close()
-	secondSelf := second.joined()
-	if secondSelf.SID == firstSelf.SID {
-		return "", fmt.Errorf("the second connection was given the first one's participant SID")
+	return fmt.Sprintf("a second connection for the same identity was admitted; the first was sent leave reason DUPLICATE_IDENTITY (action %d) and closed within %s, and ListParticipants lists exactly one participant for the identity, the second (new SID)", leave.action, replacedIn.Round(time.Millisecond)), nil
+}
+
+// replaces requires that a second connection of identity, made by connect,
+// takes the place of first: first is told to leave (DUPLICATE_IDENTITY) and
+// closed, and LiveKit lists the second alone. The caller closes both.
+func (l *live) replaces(room, identity string, first *markConn, connect func() (*markConn, error)) (second *markConn, leave leaveInfo, took time.Duration, err error) {
+	listed := func(what, sid string) error {
+		return waitFor("the room API to list only "+what, 15*time.Second, func() (bool, string) {
+			got, n, err := l.lkParticipant(room, identity)
+			if err != nil {
+				return false, err.Error()
+			}
+			return n == 1 && got.SID == sid, fmt.Sprintf("%d listed", n)
+		})
 	}
-	var leave leaveInfo
-	if err := waitFor("the first connection to be told to leave and closed", 15*time.Second, func() (bool, string) {
+	firstSID := first.joined().SID
+	if err := listed("the first connection", firstSID); err != nil {
+		return nil, leave, 0, err
+	}
+	start := time.Now()
+	if second, err = connect(); err != nil {
+		return nil, leave, 0, err
+	}
+	defer func() {
+		if err != nil {
+			second.Close()
+			second = nil
+		}
+	}()
+	secondSID := second.joined().SID
+	if secondSID == firstSID {
+		return second, leave, 0, errors.New("the second connection was given the first one's participant SID")
+	}
+	if err = waitFor("the first connection to be told to leave and closed", 15*time.Second, func() (bool, string) {
 		lv, told := first.left()
 		leave = lv
 		return told && first.Closed(), fmt.Sprintf("told=%v closed=%v", told, first.Closed())
 	}); err != nil {
-		return "", err
+		return second, leave, 0, err
 	}
-	replacedIn := time.Since(start)
+	took = time.Since(start)
 	if leave.reason != disconnectDuplicateIdentity {
-		return "", fmt.Errorf("the first connection was told to leave with reason %d, want %d (DUPLICATE_IDENTITY)", leave.reason, disconnectDuplicateIdentity)
+		return second, leave, took, fmt.Errorf("the first connection was told to leave with reason %d, want %d (DUPLICATE_IDENTITY)", leave.reason, disconnectDuplicateIdentity)
 	}
-	if err := waitFor("the room API to list only the second connection", 15*time.Second, func() (bool, string) {
-		got, n, err := l.lkParticipant(room, p.Identity)
-		if err != nil {
-			return false, err.Error()
-		}
-		return n == 1 && got.SID == secondSelf.SID, fmt.Sprintf("%d listed", n)
-	}); err != nil {
-		return "", err
+	if err = listed("the second connection", secondSID); err != nil {
+		return second, leave, took, err
 	}
 	if second.Closed() {
-		return "", errors.New("the second connection was closed too")
+		err = errors.New("the second connection was closed too")
 	}
-	return fmt.Sprintf("a second connection for the same identity was admitted; the first was sent leave reason DUPLICATE_IDENTITY (action %d) and closed within %s, and ListParticipants lists exactly one participant for the identity, the second (new SID)", leave.action, replacedIn.Round(time.Millisecond)), nil
+	return second, leave, took, err
 }
 
 // ---- KA4: LiveKit's own tokens, and rotation
@@ -612,11 +750,7 @@ func (l *live) ka4(ctx context.Context, lk *livekit.Client) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	type held struct {
-		who    string
-		tokens []string
-	}
-	var all []held
+	var all []heldTokens
 	var oldRoom string
 	for _, p := range []*person{stay, goner} {
 		s, err := h.session(p, ch)
@@ -635,34 +769,31 @@ func (l *live) ka4(ctx context.Context, lk *livekit.Client) (string, error) {
 		}); err != nil {
 			return "", err
 		}
-		for _, canPublish := range []bool{!g.CanPublish, g.CanPublish} {
-			before := len(c.refreshes())
+		// A pass of conchd's may write the second permission first: it gives
+		// somebody nobody muted their microphone back (issue #3607). LiveKit
+		// then sends the token for conchd's write and none for the one here,
+		// so the tokens are counted from before the first.
+		before := len(c.refreshes())
+		for i, canPublish := range []bool{!g.CanPublish, g.CanPublish} {
 			if err := updatePermission(ctx, lk, g.Room, identity(p.id), canPublish); err != nil {
 				return "", fmt.Errorf("%s: %w", p.name, err)
 			}
 			if err := waitFor(p.name+": LiveKit's token after UpdateParticipant", 30*time.Second, func() (bool, string) {
-				return len(c.refreshes()) > before, fmt.Sprintf("%d tokens", len(c.refreshes()))
+				return len(c.refreshes()) > before+i, fmt.Sprintf("%d tokens", len(c.refreshes()))
 			}); err != nil {
 				return "", err
 			}
 		}
-		hd := held{who: p.name}
+		hd := heldTokens{who: p.name}
 		for _, r := range c.refreshes() {
 			hd.tokens = append(hd.tokens, r.token)
 		}
 		all = append(all, hd)
 	}
 	// Control: before the rotation, each of LiveKit's tokens admits.
-	n := 0
-	for _, hd := range all {
-		for i, t := range hd.tokens {
-			c, status, body, err := dialMarks(ctx, l.srv.WSURL, t, h)
-			if err != nil {
-				return "", fmt.Errorf("control: %s's LiveKit token %d before the rotation: HTTP %d %s", hd.who, i, status, h.redact(body))
-			}
-			c.Close()
-			n++
-		}
+	n, err := l.tokensAdmitted(ctx, all)
+	if err != nil {
+		return "", err
 	}
 	before, err := l.rotations()
 	if err != nil {
@@ -688,33 +819,9 @@ func (l *live) ka4(ctx context.Context, lk *livekit.Client) (string, error) {
 		return "", err
 	}
 	defer inNew.Close()
-	newSelf := inNew.joined()
-	refused := map[string]int{}
-	for _, hd := range all {
-		for i, t := range hd.tokens {
-			cl, err := decodeLKClaims(t)
-			if err != nil {
-				return "", err
-			}
-			if cl.Video["room"] == newRoom {
-				return "", fmt.Errorf("%s's LiveKit token %d names the new room", hd.who, i)
-			}
-			c, status, body, err := dialMarks(ctx, l.srv.WSURL, t, h)
-			if err == nil {
-				self := c.joined()
-				c.Close()
-				return "", fmt.Errorf("%s's LiveKit token %d was admitted after the rotation (as %q)", hd.who, i, self.Identity)
-			}
-			refused[fmt.Sprintf("HTTP %d %q", status, h.redact(body))]++
-		}
-	}
-	// The new room holds the new connection and no other.
-	parts, err := l.adm.ListParticipants(ctx, newRoom)
+	refused, err := l.tokensRefused(ctx, all, newRoom, inNew)
 	if err != nil {
 		return "", err
-	}
-	if len(parts) != 1 || parts[0].SID != newSelf.SID {
-		return "", fmt.Errorf("the new room lists %d participants, want exactly the new connection", len(parts))
 	}
 	var answers []string
 	for a, k := range refused {
@@ -722,6 +829,62 @@ func (l *live) ka4(ctx context.Context, lk *livekit.Client) (string, error) {
 	}
 	return fmt.Sprintf("LiveKit's own tokens live %s to %s (exp−nbf) [%s], are HS256 under the API secret, and carry the join token's name, attributes and metadata (a rejoin on one keeps the marks); rotation: %d tokens of LiveKit's (two members: on connect and after each of two UpdateParticipant calls) each admitted before the rotation and each refused after it, with the new room live: %s; the new room lists only the new connection",
 		minLife, maxLife, strings.Join(lifetimes, ", "), n, strings.Join(answers, "; ")), nil
+}
+
+// heldTokens is the tokens somebody held for a room.
+type heldTokens struct {
+	who    string
+	tokens []string
+}
+
+// tokensAdmitted requires that each token admits its holder to its room now,
+// and returns how many there are: the control for tokensRefused.
+func (l *live) tokensAdmitted(ctx context.Context, all []heldTokens) (int, error) {
+	n := 0
+	for _, hd := range all {
+		for i, t := range hd.tokens {
+			c, status, body, err := dialMarks(ctx, l.srv.WSURL, t, l.h)
+			if err != nil {
+				return n, fmt.Errorf("control: %s's token %d before the rotation: HTTP %d %s", hd.who, i, status, l.h.redact(body))
+			}
+			c.Close()
+			n++
+		}
+	}
+	return n, nil
+}
+
+// tokensRefused requires that no token admits anybody after a rotation, that
+// none names newRoom, and that newRoom, which is live, lists inNew and nobody
+// else. It returns LiveKit's answers, counted.
+func (l *live) tokensRefused(ctx context.Context, all []heldTokens, newRoom string, inNew *markConn) (map[string]int, error) {
+	refused := map[string]int{}
+	for _, hd := range all {
+		for i, t := range hd.tokens {
+			cl, err := decodeLKClaims(t)
+			if err != nil {
+				return nil, err
+			}
+			if cl.Video["room"] == newRoom {
+				return nil, fmt.Errorf("%s's token %d names the new room", hd.who, i)
+			}
+			c, status, body, err := dialMarks(ctx, l.srv.WSURL, t, l.h)
+			if err == nil {
+				self := c.joined()
+				c.Close()
+				return nil, fmt.Errorf("%s's token %d was admitted after the rotation (as %q)", hd.who, i, self.Identity)
+			}
+			refused[fmt.Sprintf("HTTP %d %q", status, l.h.redact(body))]++
+		}
+	}
+	parts, err := l.adm.ListParticipants(ctx, newRoom)
+	if err != nil {
+		return nil, err
+	}
+	if len(parts) != 1 || parts[0].SID != inNew.joined().SID {
+		return nil, fmt.Errorf("the new room lists %d participants, want exactly the new connection", len(parts))
+	}
+	return refused, nil
 }
 
 // ------------------------------------------- LiveKit's claims, decoded

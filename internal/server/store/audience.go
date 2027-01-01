@@ -189,6 +189,229 @@ func (s *Store) CountVisibleUnreadMessagesAfter(ctx context.Context, channelID i
 	return n, nil
 }
 
+// messageVisibleTo is messageVisible with the reader's principal id taken from
+// reader, a column of the statement that embeds it, where the single reads
+// bind it: every parameter of messageVisible is the reader's principal id
+// (visibilityArgs). So a statement that answers for many readers asks, for
+// each of them, exactly the condition a read of their own asks.
+func messageVisibleTo(scoped bool, reader string) string {
+	return strings.ReplaceAll(messageVisible(scoped), "?", reader)
+}
+
+// messageKey names one message to one kind of reader.
+type messageKey struct {
+	channelID, id int64
+	scoped        bool
+}
+
+// joinedMessage is a message and the readers, among those who asked, who may
+// see it. With no such reader it holds no message.
+type joinedMessage struct {
+	msg     Message
+	readers map[int64]bool
+}
+
+// JoinedVisibleMessage returns message id of channelID as reader may see it
+// now, and false when there is none that reader may see: what
+// ListVisibleMessages(ctx, channelID, reader, id-1, 1) returns when its first
+// row is that message. It is a joined read (joined_reads.go): the readers who
+// ask for one message together are answered by one read. The message is
+// shared between them and must not be changed.
+func (s *Store) JoinedVisibleMessage(ctx context.Context, channelID int64, reader Reader, id int64) (Message, bool, error) {
+	scoped, _ := visibilityArgs(reader)
+	who := boundReader(reader)
+	got, _, err := s.joinedMessages.do(ctx, messageKey{channelID, id, scoped}, who, func(ctx context.Context, asked []int64) (joinedMessage, error) {
+		return s.visibleMessageTo(ctx, channelID, id, scoped, asked)
+	})
+	if err != nil {
+		return Message{}, false, fmt.Errorf("store: read message %d of channel %d: %w", id, channelID, err)
+	}
+	if !got.readers[who] {
+		return Message{}, false, nil
+	}
+	return got.msg, true, nil
+}
+
+func visibleToAskedSQL(scoped bool) string {
+	return `WITH asked AS MATERIALIZED (SELECT DISTINCT value AS id FROM json_each(?))
+		SELECT asked.id FROM messages m, asked
+		 WHERE m.channel_id = ? AND m.id = ? AND ` + messageVisibleTo(scoped, "asked.id")
+}
+
+// visibleMessageTo asks which of the readers asked may see the message, and
+// reads it as one of them, in one read transaction: both see the same state
+// of the database. If none may see it, it is not read.
+func (s *Store) visibleMessageTo(ctx context.Context, channelID, id int64, scoped bool, asked []int64) (joinedMessage, error) {
+	var out joinedMessage
+	list, err := json.Marshal(asked)
+	if err != nil {
+		return out, err
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, visibleToAskedSQL(scoped), string(list), channelID, id)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = rows.Close() }()
+	readers := make(map[int64]bool, len(asked))
+	var one int64
+	for rows.Next() {
+		if err := rows.Scan(&one); err != nil {
+			return out, err
+		}
+		readers[one] = true
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	if len(readers) == 0 {
+		return out, nil
+	}
+	_, predArgs := visibilityArgs(Reader{PrincipalID: one, Scoped: scoped})
+	found, err := tx.QueryContext(ctx, listSQL(scoped, false),
+		append(append([]any{channelID, id - 1, id + 1}, predArgs...), 1)...)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = found.Close() }()
+	msgs, err := scanMessagesWith(ctx, tx, found)
+	if err != nil {
+		return out, err
+	}
+	if len(msgs) != 1 {
+		return out, fmt.Errorf("a message visible to %d readers was not found", len(readers))
+	}
+	return joinedMessage{msg: msgs[0], readers: readers}, nil
+}
+
+// unreadKey names the unread counts of one channel for one kind of reader.
+type unreadKey struct {
+	channelID int64
+	scoped    bool
+	limit     int
+}
+
+// UnreadCount is a reader's unread count in a channel, and what the next
+// count needs in order to look at new messages only.
+type UnreadCount struct {
+	// Mark is the reader's read mark, the zero value when there is none.
+	Mark ReadMark
+	// Unread is the count, no higher than the limit it was asked with.
+	Unread int
+	// through is the newest message of the channel, visible or not, that
+	// was there when this was counted. It is a cursor and is never shown.
+	through int64
+}
+
+// unreadAsk is one reader's question: who, and the count it has, if any.
+type unreadAsk struct {
+	reader int64
+	have   UnreadCount
+}
+
+// JoinedUnreadMessages is the reader's mark in channelID and
+// CountVisibleUnreadMessagesAfter it, no further than limit, as a joined read
+// (joined_reads.go).
+//
+// have is an earlier answer for the same reader and channel, or the zero
+// value. With one, and while the mark has not moved, only messages newer than
+// that answer are looked at, each under the whole visibility condition as it
+// is now, and added to its count. What it counted then is not judged again:
+// a message that has since become visible to the reader, or stopped being
+// visible, leaves the number as it was. No message reaches anyone through
+// that, and the reader was told that number already, but it is why a caller
+// must ask without have after a change of membership and from time to time.
+func (s *Store) JoinedUnreadMessages(ctx context.Context, channelID int64, reader Reader, have UnreadCount, limit int) (UnreadCount, error) {
+	if limit <= 0 {
+		return UnreadCount{}, fmt.Errorf("store: count messages: limit must be positive, got %d", limit)
+	}
+	scoped, _ := visibilityArgs(reader)
+	counts, at, err := s.joinedUnread.do(ctx, unreadKey{channelID, scoped, limit}, unreadAsk{boundReader(reader), have}, func(ctx context.Context, asked []unreadAsk) ([]UnreadCount, error) {
+		return s.unreadOf(ctx, channelID, scoped, asked, limit)
+	})
+	if err != nil && ctx.Err() == nil {
+		// The joined count failed, most likely on its time limit: it costs
+		// every asker's messages, also those hidden from them, which limit
+		// does not bound. One reader's count must not fail another's, so
+		// each now counts alone, under its own context. This read too began
+		// after the question was asked.
+		counts, err = s.unreadOf(ctx, channelID, scoped, []unreadAsk{{boundReader(reader), have}}, limit)
+		at = 0
+	}
+	if err != nil {
+		return UnreadCount{}, fmt.Errorf("store: count unread messages in channel %d: %w", channelID, err)
+	}
+	return counts[at], nil
+}
+
+// unreadAskedSQL takes the questions as JSON arrays [reader, mark, through],
+// the channel three times and the limit. Each question's count is the one
+// CountVisibleUnreadMessagesAfter makes, of the messages after start: the
+// reader's mark, or, for a count that adds to an earlier one, that count's
+// through. It adds only where the mark is still the one the earlier count was
+// made with.
+func unreadAskedSQL(scoped bool) string {
+	return `WITH questions AS MATERIALIZED (
+			SELECT q.key AS place, q.value ->> 0 AS reader, q.value ->> 1 AS mark, q.value ->> 2 AS through FROM json_each(?) q),
+		marked AS MATERIALIZED (
+			SELECT q.place, q.reader, q.through, COALESCE(rm.last_read_id, 0) AS mark, COALESCE(rm.updated_at, 0) AS marked_at,
+			       (q.through > 0 AND q.mark = COALESCE(rm.last_read_id, 0)) AS adds
+			FROM questions q LEFT JOIN read_marks rm ON rm.principal_id = q.reader AND rm.channel_id = ?),
+		asked AS MATERIALIZED (
+			SELECT place, reader, mark, marked_at, adds, CASE WHEN adds THEN through ELSE mark END AS start FROM marked)
+		SELECT asked.place, asked.mark, asked.marked_at, asked.adds,
+		       (SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel_id = ?),
+		       (SELECT COUNT(*) FROM (SELECT 1 FROM messages m
+		         WHERE m.channel_id = ? AND m.id > asked.start AND m.author_id <> asked.reader AND ` + messageVisibleTo(scoped, "asked.reader") + `
+		         LIMIT ?))
+		FROM asked`
+}
+
+func (s *Store) unreadOf(ctx context.Context, channelID int64, scoped bool, asked []unreadAsk, limit int) ([]UnreadCount, error) {
+	questions := make([][3]int64, len(asked))
+	for i, a := range asked {
+		questions[i] = [3]int64{a.reader, a.have.Mark.LastReadID, a.have.through}
+	}
+	list, err := json.Marshal(questions)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, unreadAskedSQL(scoped), string(list), channelID, channelID, channelID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]UnreadCount, len(asked))
+	seen := 0
+	for rows.Next() {
+		var place, at int64
+		var adds bool
+		var c UnreadCount
+		if err := rows.Scan(&place, &c.Mark.LastReadID, &at, &adds, &c.through, &c.Unread); err != nil {
+			return nil, err
+		}
+		if at != 0 {
+			c.Mark.ChannelID, c.Mark.UpdatedAt = channelID, time.UnixMilli(at)
+		}
+		if adds {
+			c.Unread = min(c.Unread+asked[place].have.Unread, limit)
+		}
+		out[place] = c
+		seen++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if seen != len(asked) {
+		return nil, fmt.Errorf("%d of %d readers counted", seen, len(asked))
+	}
+	return out, nil
+}
+
 // newestVisibleMessageID returns the id of the newest message in channelID
 // that reader may see, or 0 when there is none. MarkRead clamps a mark to it,
 // so a mark can never point past what the reader has seen, nor be used to
@@ -475,14 +698,29 @@ func boundReader(reader Reader) int64 {
 	return max(reader.PrincipalID, 0)
 }
 
+// notInClosedRoom is that the message is not one of a closed temporary room
+// (issue #3236), whose messages are kept for its moderators alone and read
+// through ReadClosedTemporaryRoom. It takes no argument and knows no
+// exemption, so a closed room's messages are in no list, search, thread,
+// reaction, file, translation, notification or author read, whoever asks and
+// whatever row of theirs outlived the room.
+const notInClosedRoom = `NOT EXISTS (SELECT 1 FROM channels zr
+			WHERE zr.id = m.channel_id AND zr.temporary = 1 AND zr.archived_at IS NOT NULL)`
+
+// fileNotInClosedRoom is notInClosedRoom for a file, which its uploader reads
+// without asking for the message.
+const fileNotInClosedRoom = `NOT EXISTS (SELECT 1 FROM channels zf
+			WHERE zf.id = f.channel_id AND zf.temporary = 1 AND zf.archived_at IS NOT NULL)`
+
 // messageVisible is the whole message condition: the audience rule for the
-// reader's protocol, and the history bound. It is the one condition every
-// statement here embeds, for messages and for what is read through them.
+// reader's protocol, the history bound, and that the channel is no closed
+// temporary room. It is the one condition every statement here embeds, for
+// messages and for what is read through them.
 func messageVisible(scoped bool) string {
 	if scoped {
-		return visibleToScopedReader + ` AND ` + withinHistoryBound
+		return visibleToScopedReader + ` AND ` + withinHistoryBound + ` AND ` + notInClosedRoom
 	}
-	return visibleToAnyReader + ` AND ` + withinHistoryBound
+	return visibleToAnyReader + ` AND ` + withinHistoryBound + ` AND ` + notInClosedRoom
 }
 
 func listSQL(scoped, newestFirst bool) string {
@@ -765,7 +1003,7 @@ var (
 		   AND (f.uploader_id = ? OR EXISTS (
 		         SELECT 1 FROM messages m
 		          WHERE m.id = f.message_id AND m.channel_id = f.channel_id AND `
-	fileTail = `))`
+	fileTail = `)) AND ` + fileNotInClosedRoom
 )
 
 func fileSQL(scoped bool) string {
@@ -950,7 +1188,7 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 	scoped, predArgs := visibilityArgs(reader)
 	var msg Message
 	var recipients []int64
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, &recipients, func(tx execer) error {
 		if reader.PrincipalID > 0 {
 			member, err := isChannelMemberTx(ctx, tx, post.ChannelID, post.AuthorID)
 			if err != nil {
@@ -1133,7 +1371,7 @@ func (s *Store) InsertScopedMessage(ctx context.Context, p ScopedPost) (Message,
 	now := time.Now().Truncate(time.Millisecond)
 	var msg Message
 	var recipients []int64
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, &recipients, func(tx execer) error {
 		author, err := isChannelMemberTx(ctx, tx, p.ChannelID, p.AuthorID)
 		if err != nil {
 			return err
@@ -3670,7 +3908,7 @@ func (s *Store) PutTranslationDetection(ctx context.Context, key TranslationKey,
 	if key.Kind != schema.TranslationMessageChannel {
 		return false, errTranslationKind
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.execWrite(ctx,
 		`INSERT INTO translation_detections (kind, message_id, revision, provider_id, source_lang, confidence, created_at, last_read_at)
 		 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
 		 ON CONFLICT (kind, message_id, revision, provider_id) DO UPDATE SET source_lang = excluded.source_lang, confidence = excluded.confidence`,
@@ -3706,7 +3944,7 @@ func (s *Store) PutTranslationOutcome(ctx context.Context, key TranslationKey, o
 	if !o.ExpiresAt.IsZero() {
 		expires = o.ExpiresAt.UnixMilli()
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.execWrite(ctx,
 		`INSERT INTO translation_cache (kind, message_id, revision, target_lang, provider_id, state, reason, parts_json, expires_at, created_at, last_read_at)
 		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
 		 ON CONFLICT (kind, message_id, revision, target_lang, provider_id) DO UPDATE SET state = excluded.state,
@@ -4129,7 +4367,7 @@ func (s *Store) InsertBotReply(ctx context.Context, p BotReply) (Message, []int6
 	now := time.Now().Truncate(time.Millisecond)
 	var msg Message
 	var recipients []int64
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withMessageTx(ctx, &msg, &recipients, func(tx execer) error {
 		msg, recipients = Message{}, nil
 		trigger, err := botBoundTx(ctx, tx, p.BotID, p.ChannelID, p.TriggerID, p.Revision)
 		if err != nil {
@@ -4270,4 +4508,289 @@ func botRunStillBoundTx(ctx context.Context, tx execer, run Run) error {
 	}
 	_, err = botBoundTx(ctx, tx, run.PrincipalID, run.ChannelID, trigger, revision)
 	return err
+}
+
+// ---------------------------------------------------------------------------
+// Closed temporary rooms (issue #3236, temporary_room_lifecycle.go)
+
+// closedRoomOfMessage is, for a trigger of migration 95, whether the message
+// whose id is the expression id is one of a closed temporary room. A released
+// migration never changes, so neither does this text.
+func closedRoomOfMessage(id string) string {
+	return `EXISTS (SELECT 1 FROM messages crm JOIN channels crc ON crc.id = crm.channel_id WHERE crm.id = ` + id + ` AND crc.temporary = 1 AND crc.archived_at IS NOT NULL)`
+}
+
+// noRoomWithMessages is the condition of the trigger of migration 95 that
+// keeps an ordinary channel with messages from becoming a temporary room.
+const noRoomWithMessages = `NEW.temporary IS NOT OLD.temporary AND NEW.temporary IS NOT 0
+  AND EXISTS (SELECT 1 FROM messages crm WHERE crm.channel_id = OLD.id)`
+
+// roomShell is a message of a closed room that the purge emptied and could not
+// delete yet (purgeRoomMessagesTx). No message is posted without a body, so
+// nothing else looks like one.
+const roomShell = `(m.body = '' AND m.payload_schema IS NULL)`
+
+// closedRoomMessagesTx is ReadClosedTemporaryRoom's read of the closed room
+// channelID, after it asked the reader's permission: the one read that shows a
+// closed room's messages, and it shows no other channel's. The audience rule
+// holds here too: a whisper stays between its people, and the audit log is the
+// oversight of it. A removed message is a tombstone, as everywhere.
+func closedRoomMessagesTx(ctx context.Context, tx execer, channelID int64, page MessagePage, limit int) ([]Message, error) {
+	if limit <= 0 || page.After < 0 || page.Before < 0 || (page.NewestFirst && page.After != 0) || (!page.NewestFirst && page.Before != 0) {
+		return nil, fmt.Errorf("store: read closed room %d: not a page: %+v, limit %d", channelID, page, limit)
+	}
+	before := page.Before
+	if before == 0 {
+		before = math.MaxInt64
+	}
+	tail := listTail
+	if page.NewestFirst {
+		tail = listDescTail
+	}
+	rows, err := tx.QueryContext(ctx, listHead+visibleToAnyReader+` AND NOT `+notInClosedRoom+` AND NOT `+roomShell+tail,
+		channelID, page.After, before, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: read closed room %d: %w", channelID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	msgs, err := scanMessagesWith(ctx, tx, rows)
+	if err != nil {
+		return nil, fmt.Errorf("store: read closed room %d: %w", channelID, err)
+	}
+	return msgs, nil
+}
+
+// purgeableRooms is the temporary rooms closed at or before cutoff that still
+// have a message, a file or a run with its text, oldest first.
+func purgeableRooms(ctx context.Context, q execer, cutoff time.Time) ([]int64, error) {
+	ids, err := queryIDs(ctx, q,
+		`SELECT c.id FROM channels c WHERE c.temporary = 1 AND c.archived_at <= ?
+		   AND (EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id)
+		        OR EXISTS (SELECT 1 FROM files f WHERE f.channel_id = c.id)
+		        OR EXISTS (SELECT 1 FROM runs r WHERE r.channel_id = c.id AND r.task <> ''))
+		 ORDER BY c.id`, cutoff.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: list temporary rooms to purge: %w", err)
+	}
+	return ids, nil
+}
+
+// roomPurge is what purgeRoomMessagesTx did: the messages and files it
+// deleted, the runs whose text it took, the hashes the files named, and the
+// messages it kept because they are held. more is that messages are left for
+// another call.
+type roomPurge struct {
+	messages, files, runs, kept int64
+	hashes                      []string
+	more                        bool
+}
+
+// roomPurgeBatch is how many messages one purge transaction takes. Taking a
+// word out of the search index for good (secure-delete, migration 95) costs
+// about a millisecond and a half a message, all of it under the write lock,
+// and another writer gives up after five seconds.
+const roomPurgeBatch = 250
+
+// purgeRoomMessagesTx deletes the messages of the closed temporary room
+// channelID that are not held, at most roomPurgeBatch of them, and every file
+// of the room that no message carries any more. The newest go first: a message
+// refers only to older ones. It touches no other channel: each statement
+// repeats that the room is temporary and closed, and the triggers of migration
+// 95 refuse the rest.
+//
+// held is the messages to keep. What a held message answers (its thread's
+// root, and the message a bot replied to) is kept with it.
+//
+// A run that answered or was started by a deleted message keeps its row and
+// loses the reference. Every run started in the room loses its text with the
+// first batch, held messages or not: what it was asked, its link, outcome and
+// activity, and what people wrote to it. The rows stay, so no id is used
+// twice.
+//
+// The newest message of the whole server is never deleted, because SQLite
+// would give its id to the next message anyone posts: read markers, audit rows
+// and clients' cursors all take a message id to be used once. It is emptied
+// instead (roomShell), with what it answers, and goes at the first purge after
+// another message was posted anywhere.
+func purgeRoomMessagesTx(ctx context.Context, tx execer, channelID int64, held []int64) (roomPurge, error) {
+	var out roomPurge
+	fail := func(err error) (roomPurge, error) {
+		return roomPurge{}, fmt.Errorf("store: purge temporary room %d: %w", channelID, err)
+	}
+	const inRoom = `m.channel_id = ? AND NOT ` + notInClosedRoom
+	keep, err := withAnsweredTx(ctx, tx, channelID, held)
+	if err != nil {
+		return fail(err)
+	}
+	out.kept = int64(len(keep))
+	all, err := queryIDs(ctx, tx, `SELECT m.id FROM messages m WHERE `+inRoom+` ORDER BY m.id DESC`, channelID)
+	if err != nil {
+		return fail(err)
+	}
+	shells, err := queryIDs(ctx, tx, `SELECT m.id FROM messages m WHERE `+inRoom+` AND `+roomShell, channelID)
+	if err != nil {
+		return fail(err)
+	}
+	var newest int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&newest); err != nil {
+		return fail(err)
+	}
+	empty, err := withAnsweredTx(ctx, tx, channelID, []int64{newest})
+	if err != nil {
+		return fail(err)
+	}
+	if out.runs, err = purgeRunTextTx(ctx, tx, channelID); err != nil {
+		return fail(err)
+	}
+	// gone is every message that loses its content now; emptied is those of
+	// them whose row stays for now.
+	gone, emptied := make([]int64, 0, min(len(all), roomPurgeBatch)), []int64{}
+	for _, id := range all {
+		if keep[id] || (empty[id] && slices.Contains(shells, id)) {
+			continue
+		}
+		if len(gone) == roomPurgeBatch {
+			out.more = true
+			break
+		}
+		gone = append(gone, id)
+		if empty[id] {
+			emptied = append(emptied, id)
+		}
+		if !slices.Contains(shells, id) { // a handful at most
+			out.messages++
+		}
+	}
+	raw, err := json.Marshal(gone)
+	if err != nil {
+		return fail(err)
+	}
+	rawEmptied, err := json.Marshal(emptied)
+	if err != nil {
+		return fail(err)
+	}
+	ids := string(raw)
+	// The files of the messages that go, and any that no message carries.
+	const goneFiles = `channel_id = ? AND (message_id IS NULL OR message_id IN (SELECT value FROM json_each(?)))`
+	files, err := tx.QueryContext(ctx, `SELECT sha256 FROM files WHERE `+goneFiles, channelID, ids)
+	if err != nil {
+		return fail(err)
+	}
+	for files.Next() {
+		var sum string
+		if err := files.Scan(&sum); err != nil {
+			_ = files.Close()
+			return fail(err)
+		}
+		if out.files++; !slices.Contains(out.hashes, sum) {
+			out.hashes = append(out.hashes, sum)
+		}
+	}
+	if err := errors.Join(files.Err(), files.Close()); err != nil {
+		return fail(err)
+	}
+	if out.files > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE `+goneFiles, channelID, ids); err != nil {
+			return fail(err)
+		}
+		if err := noteBlobsTx(ctx, tx, out.hashes); err != nil {
+			return fail(err)
+		}
+	}
+	if len(gone) == 0 {
+		return out, nil
+	}
+	const isGone = ` IN (SELECT value FROM json_each(?))`
+	for _, stmt := range []string{
+		`UPDATE runs SET message_id = NULL WHERE message_id` + isGone,
+		`UPDATE runs SET bot_trigger_id = NULL WHERE bot_trigger_id` + isGone,
+		`DELETE FROM message_reactions WHERE message_id` + isGone,
+		`DELETE FROM message_recipients WHERE message_id` + isGone,
+		`DELETE FROM message_revisions WHERE message_id` + isGone,
+		`DELETE FROM message_removals WHERE message_id` + isGone,
+		`DELETE FROM message_guest_attribution WHERE message_id` + isGone,
+		`DELETE FROM translation_cache WHERE kind = 'channel' AND message_id` + isGone,
+		`DELETE FROM translation_detections WHERE kind = 'channel' AND message_id` + isGone,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, ids); err != nil {
+			return fail(err)
+		}
+	}
+	const goes = isGone + ` AND id NOT IN (SELECT value FROM json_each(?))`
+	for _, stmt := range []string{
+		// The search index holds no copy of the text, so it must be given
+		// each row's own text to forget it, before the row goes.
+		`INSERT INTO messages_fts (messages_fts, rowid, body, fts_channel)
+		 SELECT 'delete', id, body, fts_channel FROM messages WHERE id` + goes,
+		`DELETE FROM messages WHERE id` + goes,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, ids, string(rawEmptied)); err != nil {
+			return fail(err)
+		}
+	}
+	// messages_fts_update takes the old text out of the search index.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE messages SET body = '', payload_schema = NULL, payload_json = NULL WHERE id`+isGone, string(rawEmptied)); err != nil {
+		return fail(err)
+	}
+	return out, nil
+}
+
+// purgeRunTextTx takes the text out of every run started in the closed
+// temporary room channelID, and returns how many runs had any. No run is
+// started without a task, so an empty one is a purged one. A failed
+// intervention must have a reason and a message to a run a body: both are
+// replaced.
+func purgeRunTextTx(ctx context.Context, tx execer, channelID int64) (int64, error) {
+	ids, err := queryIDs(ctx, tx, `SELECT r.id FROM runs r JOIN channels c ON c.id = r.channel_id
+		WHERE r.channel_id = ? AND r.task <> '' AND c.temporary = 1 AND c.archived_at IS NOT NULL`, channelID)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return 0, err
+	}
+	const these = ` IN (SELECT value FROM json_each(?))`
+	for _, stmt := range []string{
+		`UPDATE run_activity SET summary = '', outcome = '', data = NULL WHERE run_id` + these,
+		`UPDATE interventions SET body = CASE body WHEN '' THEN '' ELSE '(purged)' END,
+		        reason = CASE reason WHEN '' THEN '' ELSE '(purged)' END WHERE run_id` + these,
+		`UPDATE runs SET task = '', link = '', outcome = '' WHERE id` + these,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, string(raw)); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(ids)), nil
+}
+
+// withAnsweredTx is those of ids that are messages of channelID, and all they
+// answer: a thread's root and the message a bot replied to, each a row that a
+// message refers to and that cannot go before it.
+func withAnsweredTx(ctx context.Context, tx execer, channelID int64, ids []int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	for todo := slices.Clone(ids); len(todo) > 0; {
+		id := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if out[id] {
+			continue
+		}
+		var root, trigger sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT m.thread_root_id, m.bot_in_reply_to FROM messages m WHERE m.id = ? AND m.channel_id = ?`, id, channelID).
+			Scan(&root, &trigger)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[id] = true
+		for _, ref := range []sql.NullInt64{root, trigger} {
+			if ref.Valid {
+				todo = append(todo, ref.Int64)
+			}
+		}
+	}
+	return out, nil
 }

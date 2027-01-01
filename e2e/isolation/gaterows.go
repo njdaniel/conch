@@ -32,7 +32,7 @@ import (
 // that has a row.
 
 // rowSources are the files whose text holds the phases' rows.
-var rowSources = []string{"restricted.go", "preset.go", "hiderows.go", "voicegates.go"}
+var rowSources = []string{"restricted.go", "preset.go", "hiderows.go", "voicegates.go", "temporaryrooms.go"}
 
 // gateRows names, for each gate with a restricted row, a phrase of the
 // phase that runs it.
@@ -68,6 +68,10 @@ var gateRows = map[string]string{
 	"voice_occupancy.go Server.voiceOccupancyCaller": "a member without use_voice at voice occupancy",
 	"voice_share.go Server.handleVoiceShareStart":    "a member without share_screen at the share claim",
 
+	// Issue #3235: coming into a temporary voice room.
+	"store/temporary_room_access.go Store.JoinTemporaryRoom": "a member stopped from using voice joins a room",
+	"store/temporary_room_access.go admitToRoomTx":           "adds a member stopped from using voice",
+
 	// The live-media voice gates (voicegates.go; with LiveKit).
 	"voice_presence.go Server.voiceWithheldAmong": "a participant whose member use_voice cell was cut (voiceWithheldAmong)",
 	"voice_presence.go Server.voiceEntitlement":   "a participant on a token from before the switch (voiceEntitlement)",
@@ -91,6 +95,9 @@ var pendingGates = map[string]string{ // #nosec G101 -- gate names, not credenti
 	"store/queries.go Store.ChannelSettings":   "reached only by a race with a cut after handleChannelSettings' own check: no request in the isolation world lands a cut between the handler's check and the store's read; covered by internal/server/store/channels_v1_test.go TestChannelSettingsStore (issue #1217)",
 	"voice.go Server.voiceStillEntitled":       "reached only by a cut landing between the handler's check and the token's signing: a race the isolation world has no seam for; covered by internal/server/voice_permission_test.go TestVoicePermissionFlipUnderRequests (issue #1217)",
 	"voice_share.go voicePoller.shareEntitled": "the claim's re-read under the room's claims, reached only by a cut landing inside a claim after the handler's own share_screen check (every later claim is refused by the handler first, voicegates.go): a race the isolation world has no seam for; covered by internal/server/voice_share_revoke_test.go TestVoiceShareClaimRevokedBeforeGrant (issue #1217)",
+	// Starting a temporary room (issue #3234): the server refuses every
+	// creation before it asks the store, until issues #3236 and #3237.
+	"store/temporary_rooms.go Store.CreateTemporaryRoom": "no request reaches the gate while the server makes no room (temporaryRoomCreationReady); covered by internal/server/temporary_rooms_create_test.go TestCreateTemporaryRoomRoute (issue #3234)",
 	// The camera's (issue #1241). Each ends or refuses a live claim, which a
 	// request-and-response row cannot hold; the media half's camera rows
 	// (media.go) run the PUT's hook against a real one, and the server's

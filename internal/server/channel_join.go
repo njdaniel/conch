@@ -24,7 +24,9 @@ import (
 // console reads one list rather than every channel's members; it reads no
 // channel's content. Guests are refused before the handler runs. An agent
 // lists it on channels.join_public (issue #3152), as a member sees it:
-// public channels and the private ones it is in, never ?scope=all.
+// public channels and the private ones it is in, never ?scope=all. Of the
+// temporary rooms it gets those it is in and those it could join by the lobby's
+// grants (issue #3664), and while agents are not let into voice only the first.
 func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var all bool
@@ -47,7 +49,9 @@ func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) 
 			s.denyForbidden(w, r, caller, "forbidden", "listing every channel needs manage_channels")
 			return
 		}
-		listing, err := s.store.ChannelDirectoryForAgent(ctx, caller.ID)
+		// 0 while no agent is let into voice: no room is then one to join.
+		voiceCredID, _ := s.agentVoiceCredential(r, caller)
+		listing, err := s.store.ChannelDirectoryForAgent(ctx, caller.ID, voiceCredID)
 		if s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, 0) {
 			return
 		}
@@ -106,6 +110,12 @@ func channelDirectoryResponse(listing []store.ChannelListing, all bool) schema.C
 			ArchivedAt: archivedAtWire(l.Channel),
 			Topic:      l.Topic,
 			Posting:    l.Posting,
+
+			Temporary:          l.Temporary,
+			LobbyID:            l.LobbyID,
+			RoomOwnerID:        l.RoomOwnerID,
+			Capacity:           l.Capacity,
+			TemporaryRoomLobby: l.TemporaryRoomLobby,
 		}
 		if all {
 			n := l.Members
@@ -181,8 +191,14 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, channel.ID) {
 		return
 	}
+	var room *store.TemporaryRoomError
 	switch {
 	case err == nil:
+	case errors.As(err, &room):
+		// A temporary room took the name since the route table looked
+		// (issue #3235).
+		s.refuseRoom(w, r, room)
+		return
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
 		return
@@ -225,14 +241,15 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 // handleLeaveChannel serves POST /v1/channels/{channel}/leave: any member
 // of the channel leaves it, managers and operators included, losing a
 // manager grant with the membership. The last member of a private channel
-// may not (409 channel_last_member); the last member of a public channel,
+// may not (409 channel_last_member), except of a temporary room; the last member of a public channel,
 // and a member of a default channel, may. A channel the caller is not in is
 // the one 404 channel_not_found, whether it exists or not. Guests are refused
 // before the handler runs: a guest ends its visit instead.
 //
 // An agent leaves on channels.join_public (issue #3152), and only a channel
 // it joined or made (403 forbidden for one a person put it in, which is that
-// person's to change).
+// person's to change). A temporary room it is in it always may leave (issue
+// #3662), without that grant and its rate limit: agentLeaveAllowed.
 //
 // None of the admin door's catalog dispatches this route. The gate passes a
 // dispatched agent (ownAgentCall), but the store still decides any agent
@@ -242,7 +259,7 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
-	if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic) {
+	if !s.agentLeaveAllowed(w, r) {
 		return
 	}
 	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
@@ -258,6 +275,18 @@ func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	if !authed {
 		// Authentication off: there is nobody whose membership to end.
 		writeError(w, http.StatusBadRequest, "invalid_request", "leaving a channel needs a signed-in member")
+		return
+	}
+	// The caller's own id for the channel (issue #3736) is compared only for
+	// a member of it: anyone else gets the store's not-found below, which
+	// does not say that a channel they may not see holds the name now.
+	member, err := s.callerIsMember(r, channel.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "channels: check membership to leave failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	if member && !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	err = s.store.LeaveChannel(ctx, channel.ID, caller.ID, s.now())

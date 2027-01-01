@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -81,12 +79,9 @@ type plazaInvite struct {
 	code string
 }
 
-// privName is a private string of the plaza: its run tag and hex, never a
-// word, as A's are (world.aName).
-func (w *world) privName(s string) string {
-	sum := sha256.Sum256([]byte(w.ptag + "/" + s))
-	return "early-" + w.ptag + "-" + hex.EncodeToString(sum[:4])
-}
+// privName is a private string of the plaza: its run tag and drawn letters,
+// never a word, as A's are (world.aName).
+func (w *world) privName(s string) string { return w.names.text("early-", w.ptag, s) }
 
 // pubName is any other string of the plaza. It is not scanned for, so it may
 // be plain; its tag is not the private one.
@@ -267,7 +262,7 @@ func attachment(body string, file int64) schema.PostMessageRequestV2 {
 // buildPlaza makes the plaza, its two members and its agent, and fills it
 // with what is there before any guest comes.
 func (w *world) buildPlaza() error {
-	w.priv = newMarkers()
+	w.priv = newMarkers(w.h.redact)
 	p := &plaza{invites: map[schema.InviteJoinMode]plazaInvite{}}
 	w.p = p
 	p.channel = w.pubName("square")

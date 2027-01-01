@@ -171,7 +171,7 @@ export function TalkKeySetup({
   readonly openRequest?: number;
   // A successful write reaches the parent even after setup closes.
   // Windows says whether the change waits for a join.
-  readonly onSaved: (label: string, nextJoinOnly?: boolean) => void;
+  readonly onSaved: (label: string) => void;
   readonly onDetachedSaveError?: (message: string) => void;
   readonly onClose: () => void;
 }) {
@@ -332,7 +332,7 @@ export function TalkKeySetup({
     } catch {
       result = { ok: false, error: 'failed' };
     }
-    if (result.ok) onSaved(key.label, true);
+    if (result.ok) onSaved(key.label);
     const message = result.ok ? savedBindingWords(binding, key.label, joined) : failedWords(result);
     const root = setup.current;
     if (root === null) {

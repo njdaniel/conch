@@ -617,14 +617,18 @@ func (e *ServerError) Error() string {
 // it is set, has proved the password again: the refusal comes before the
 // route does anything, so the second send is the first that acts.
 func (c *Client) roundTrip(ctx context.Context, what, method string, endpoint *url.URL, in, out any) error {
-	return c.roundTripWithPreview(ctx, what, method, endpoint, in, out, 0)
+	return c.roundTripWithHeaders(ctx, what, method, endpoint, in, out, nil, nil)
 }
 
 func (c *Client) roundTripPreview(ctx context.Context, what string, endpoint *url.URL, out any, memberID int64) error {
-	return c.roundTripWithPreview(ctx, what, http.MethodGet, endpoint, nil, out, memberID)
+	var headers http.Header
+	if memberID > 0 {
+		headers = http.Header{previewAsHeader: {strconv.FormatInt(memberID, 10)}}
+	}
+	return c.roundTripWithHeaders(ctx, what, http.MethodGet, endpoint, nil, out, headers, nil)
 }
 
-func (c *Client) roundTripWithPreview(ctx context.Context, what, method string, endpoint *url.URL, in, out any, memberID int64) error {
+func (c *Client) roundTripWithHeaders(ctx context.Context, what, method string, endpoint *url.URL, in, out any, headers http.Header, responseHeaders *http.Header) error {
 	var encoded []byte
 	if in != nil {
 		var err error
@@ -632,18 +636,18 @@ func (c *Client) roundTripWithPreview(ctx context.Context, what, method string, 
 			return fmt.Errorf("cli: encode %s request: %w", what, err)
 		}
 	}
-	err := c.roundTripOncePreview(ctx, what, method, endpoint, encoded, in != nil, out, memberID)
+	err := c.roundTripOnce(ctx, what, method, endpoint, encoded, in != nil, out, headers, responseHeaders)
 	if c.reauth == nil || !IsServerCode(err, schema.ErrorCodeReauthRequired) {
 		return err
 	}
 	if err := c.reauth(ctx); err != nil {
 		return err
 	}
-	return c.roundTripOncePreview(ctx, what, method, endpoint, encoded, in != nil, out, memberID)
+	return c.roundTripOnce(ctx, what, method, endpoint, encoded, in != nil, out, headers, responseHeaders)
 }
 
-// roundTripOncePreview is one send of roundTrip's request.
-func (c *Client) roundTripOncePreview(ctx context.Context, what, method string, endpoint *url.URL, encoded []byte, hasBody bool, out any, memberID int64) error {
+// roundTripOnce is one send of roundTrip's request.
+func (c *Client) roundTripOnce(ctx context.Context, what, method string, endpoint *url.URL, encoded []byte, hasBody bool, out any, headers http.Header, responseHeaders *http.Header) error {
 	var body io.Reader
 	if hasBody {
 		body = bytes.NewReader(encoded)
@@ -652,11 +656,11 @@ func (c *Client) roundTripOncePreview(ctx context.Context, what, method string, 
 	if err != nil {
 		return fmt.Errorf("cli: create %s request: %w", what, err)
 	}
+	if headers != nil {
+		req.Header = headers.Clone()
+	}
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	if memberID > 0 {
-		req.Header.Set(previewAsHeader, strconv.FormatInt(memberID, 10))
 	}
 	resp, err := c.do(req)
 	if err != nil {
@@ -665,6 +669,9 @@ func (c *Client) roundTripOncePreview(ctx context.Context, what, method string, 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return c.decodeError(resp)
+	}
+	if responseHeaders != nil {
+		*responseHeaders = resp.Header
 	}
 	if out == nil {
 		return nil
@@ -762,7 +769,7 @@ func (c *Client) ListMessagesV2Page(ctx context.Context, channel string, page Me
 // message the caller may see, scoped ones included. A server shutdown is
 // reported through websocket.StatusGoingAway.
 func (c *Client) SubscribeV2(ctx context.Context, channel string, receive func(schema.MessageV2) error) error {
-	return c.subscribeV2(ctx, channel, nil, nil, receive)
+	return c.subscribeV2(ctx, channel, nil, 0, nil, receive)
 }
 
 // SubscribeV2After is SubscribeV2 that first sends every visible message with
@@ -772,10 +779,13 @@ func (c *Client) SubscribeV2(ctx context.Context, channel string, receive func(s
 // stream may have nothing to send for a long time, and this is how the caller
 // learns it is back.
 func (c *Client) SubscribeV2After(ctx context.Context, channel string, after int64, opened func(), receive func(schema.MessageV2) error) error {
-	return c.subscribeV2(ctx, channel, &after, opened, receive)
+	return c.subscribeV2(ctx, channel, &after, 0, opened, receive)
 }
 
-func (c *Client) subscribeV2(ctx context.Context, channel string, after *int64, opened func(), receive func(schema.MessageV2) error) error {
+// A channelID above 0 is sent as schema.ChannelIDParam: a server that knows
+// it refuses (409 channel_mismatch) when the name is now another channel's,
+// and an older one ignores it.
+func (c *Client) subscribeV2(ctx context.Context, channel string, after *int64, channelID int64, opened func(), receive func(schema.MessageV2) error) error {
 	endpoint := c.resolve("v2", "ws")
 	if endpoint.Scheme == "http" {
 		endpoint.Scheme = "ws"
@@ -786,6 +796,9 @@ func (c *Client) subscribeV2(ctx context.Context, channel string, after *int64, 
 	query.Set("channel", channel)
 	if after != nil {
 		query.Set("after", strconv.FormatInt(*after, 10))
+	}
+	if channelID > 0 {
+		query.Set(schema.ChannelIDParam, strconv.FormatInt(channelID, 10))
 	}
 	endpoint.RawQuery = query.Encode()
 	conn, resp, err := c.dial(ctx, endpoint.String())
@@ -916,6 +929,72 @@ func (c *Client) VoiceOccupancy(ctx context.Context) (schema.VoiceOccupancyV1, e
 // removal from the channel (or a disabled or signed-out credential) through
 // websocket.StatusPolicyViolation.
 func (c *Client) SubscribeVoicePresence(ctx context.Context, channel string, receive func(schema.VoicePresenceV2) error) error {
+	return followVoicePresence(ctx, c, channel, schema.VoicePresenceSchemaV2, receive)
+}
+
+// voiceStatusPresence is VoicePresence for 'voice status', which also says
+// whom a moderator muted. Only v3 presence carries that; the rest of the
+// document is given in v2's terms, so status prints what it always has. A
+// server that does not serve v3 is asked for v2, and nobody is marked.
+func (c *Client) voiceStatusPresence(ctx context.Context, channel string) (schema.VoicePresenceV2, map[int64]bool, error) {
+	endpoint := c.resolve("v1", "channels", channel, "voice")
+	query := endpoint.Query()
+	query.Set(schema.VoicePresenceSchemaParam, schema.VoicePresenceSchemaV3)
+	endpoint.RawQuery = query.Encode()
+	var result schema.VoicePresenceV3
+	if err := c.roundTrip(ctx, "voice presence", http.MethodGet, endpoint, nil, &result); err != nil {
+		if presenceVersionRefused(err) {
+			doc, err := c.VoicePresence(ctx, channel)
+			return doc, nil, err
+		}
+		return schema.VoicePresenceV2{}, nil, err
+	}
+	if err := result.Validate(); err != nil {
+		return schema.VoicePresenceV2{}, nil, fmt.Errorf("cli: invalid voice presence: %w", err)
+	}
+	doc, serverMuted := voicePresenceFromV3(result)
+	return doc, serverMuted, nil
+}
+
+// subscribeVoiceStatus is SubscribeVoicePresence as voiceStatusPresence reads.
+func (c *Client) subscribeVoiceStatus(ctx context.Context, channel string, receive func(schema.VoicePresenceV2, map[int64]bool) error) error {
+	err := followVoicePresence(ctx, c, channel, schema.VoicePresenceSchemaV3, func(v3 schema.VoicePresenceV3) error {
+		return receive(voicePresenceFromV3(v3))
+	})
+	if presenceVersionRefused(err) {
+		return c.SubscribeVoicePresence(ctx, channel, func(doc schema.VoicePresenceV2) error { return receive(doc, nil) })
+	}
+	return err
+}
+
+// presenceVersionRefused is a server's refusal of the presence version asked.
+func presenceVersionRefused(err error) bool {
+	var se *ServerError
+	return errors.As(err, &se) && se.Status == http.StatusBadRequest && se.Code == "invalid_request"
+}
+
+// voicePresenceFromV3 is doc in v2's terms, and whom a moderator muted.
+func voicePresenceFromV3(doc schema.VoicePresenceV3) (schema.VoicePresenceV2, map[int64]bool) {
+	out := schema.VoicePresenceV2{
+		Schema: schema.VoicePresenceSchemaV2, ChannelID: doc.ChannelID, Configured: doc.Configured, Available: doc.Available,
+		Rooms: []schema.VoicePresenceRoomV2{}, ShareEnded: doc.ShareEnded, CameraEnded: doc.CameraEnded,
+	}
+	serverMuted := map[int64]bool{}
+	for _, room := range doc.Rooms {
+		v2 := schema.VoicePresenceRoomV2{Audience: room.Audience, Participants: []schema.VoiceParticipantV2{}}
+		for _, p := range room.Participants {
+			if p.ServerMuted {
+				serverMuted[p.PrincipalID] = true
+			}
+			v2.Participants = append(v2.Participants, p.Legacy())
+		}
+		out.Rooms = append(out.Rooms, v2)
+	}
+	return out, serverMuted
+}
+
+// followVoicePresence follows the presence socket in one version.
+func followVoicePresence[D interface{ Validate() error }](ctx context.Context, c *Client, channel, version string, receive func(D) error) error {
 	endpoint := c.resolve("v1", "voice", "ws")
 	if endpoint.Scheme == "http" {
 		endpoint.Scheme = "ws"
@@ -924,7 +1003,7 @@ func (c *Client) SubscribeVoicePresence(ctx context.Context, channel string, rec
 	}
 	query := endpoint.Query()
 	query.Set("channel", channel)
-	query.Set(schema.VoicePresenceSchemaParam, schema.VoicePresenceSchemaV2)
+	query.Set(schema.VoicePresenceSchemaParam, version)
 	endpoint.RawQuery = query.Encode()
 	conn, resp, err := c.dial(ctx, endpoint.String())
 	if err != nil {
@@ -936,7 +1015,7 @@ func (c *Client) SubscribeVoicePresence(ctx context.Context, channel string, rec
 	}
 	defer func() { _ = conn.CloseNow() }()
 	for {
-		var doc schema.VoicePresenceV2
+		var doc D
 		if err := wsjson.Read(ctx, conn, &doc); err != nil {
 			return fmt.Errorf("cli: read voice presence: %w", err)
 		}
@@ -1328,6 +1407,9 @@ type EventHandler struct {
 	// ChannelsChanged is called when the caller's channel list may have
 	// changed; the document carries nothing else, so the caller re-reads it.
 	ChannelsChanged func(schema.ChannelsChangedV1) error
+	// BlocksChanged is called when the caller's block list may have changed;
+	// the document carries nothing else, so the caller re-reads it.
+	BlocksChanged func(schema.BlocksChangedV1) error
 }
 
 // SubscribeEvents follows channel's events socket and calls the handler with
@@ -1440,6 +1522,15 @@ func dispatchEvent(frame json.RawMessage, handler EventHandler) error {
 			return err
 		}
 		return receiveEvent(handler.ChannelsChanged(doc))
+	case schema.BlocksChangedSchemaV1:
+		if handler.BlocksChanged == nil {
+			return nil
+		}
+		var doc schema.BlocksChangedV1
+		if err := decodeEvent(frame, &doc, "blocks changed"); err != nil {
+			return err
+		}
+		return receiveEvent(handler.BlocksChanged(doc))
 	case schema.ReactionSummarySchemaV1:
 		if handler.Reaction == nil {
 			return nil

@@ -5,7 +5,7 @@
 // opens a room or asks for the microphone: the helper owns all of that.
 import type { VoiceControlTalkMode } from '../../schema/generated';
 import type { NativeCompanion, NativeShareSound, NativeVoice, NativeVoiceOutcome } from '../types';
-import { bridge } from './access';
+import { bridge, settingsBridge } from './access';
 import type {
   CompanionGrantResult,
   DesktopCompanionBridge,
@@ -14,6 +14,7 @@ import type {
   NativeVoiceDevicesResult,
   NativeVoiceView,
   Unsubscribe,
+  VoiceCallQualityResult,
   VoiceCommandResult,
   VoiceSaveResult,
 } from './bridge';
@@ -217,7 +218,7 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
     }
   };
 
-  const command = async <R extends VoiceCommandResult>(call: (b: DesktopVoiceBridge) => Promise<R>): Promise<R | typeof unsupported | typeof lost> => {
+  const command = async <R extends VoiceCommandResult | VoiceCallQualityResult>(call: (b: DesktopVoiceBridge) => Promise<R>): Promise<R | typeof unsupported | typeof lost> => {
     const b = get();
     if (b === undefined) return unsupported;
     try {
@@ -251,10 +252,22 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
     join: (r) => viewCall((b) => b.voiceJoin({ channel: r.channel, muted: r.muted ?? false, deafened: r.deafened ?? false })),
     leave: () => viewCall((b) => b.voiceLeave()),
     retry: () => viewCall((b) => b.voiceRetry()),
+    rejoin: (generation) => viewCall((b) => b.voiceRejoin?.(generation) ?? Promise.reject(new Error('Rejoin is unavailable'))),
     setMute: (muted: boolean) => command((b) => b.voiceSetMute(muted)),
     setDeafen: (deafened: boolean) => command((b) => b.voiceSetDeafen(deafened)),
     setDevices: (devices) => command((b) => b.voiceSetDevices(devices)),
     setTalkMode: (mode: VoiceControlTalkMode, save?: true) => command((b) => save === true ? b.voiceSetTalkMode(mode, save) : b.voiceSetTalkMode(mode)),
+    setVolumes: async (volumes) => {
+      const b = get();
+      if (typeof b?.voiceSetVolumes !== 'function') return false;
+      try {
+        await b.voiceSetVolumes(volumes);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    callQuality: () => command((b) => b.voiceCallQuality?.() ?? Promise.resolve(unsupported)),
     devices: () => oneShot((b) => b.voiceDevices(), { ok: false, error: 'unsupported' }),
     saveDevice: (request) => oneShot((b) => b.voiceSaveDevice(request), { ok: false, error: 'failed' }),
     keyDevices: async () => {
@@ -267,6 +280,14 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
       }
     },
     companion,
+    captureUnsupported: async () => {
+      try {
+        const states = await settingsBridge()?.integrations?.();
+        return states?.rows.some((row) => row.id === 'capture' && row.state === 'unavailable' && row.why === 'capture-unsupported') ?? false;
+      } catch {
+        return false;
+      }
+    },
     shareSound,
     saveTalkBinding: async (request) => {
       const b = get();

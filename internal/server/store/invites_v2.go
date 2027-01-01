@@ -160,7 +160,9 @@ func parseMemberLinkExpiry(v string) int64 {
 //     channel is ErrNotFound;
 //   - without manage_members, the creator has fewer open member links than
 //     the allowance (ErrInviteAllowanceExceeded; an uncapped link counts as
-//     open).
+//     open);
+//   - the credential it is made with is still live (ErrCredentialInvalid,
+//     inviteCredentialIssuerTx).
 //
 // Under opts.WithoutProof (an operator's browser session with no recent
 // proof, issue #2830) it first holds the request to a limited link
@@ -243,6 +245,10 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 			case err != nil:
 				return fmt.Errorf("store: create member link: find channel: %w", err)
 			}
+			// A temporary room is no landing channel (03 §6.9, issue #3235).
+			if err := refuseRoomTx(ctx, tx, id, roomNotLanding); err != nil {
+				return err
+			}
 			// The archived guard of a link naming the channel (issue #844);
 			// landing channels are named only by a holder of manage_channels.
 			if err := channelNotArchivedTx(ctx, tx, id); err != nil {
@@ -300,6 +306,9 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 		id, err := res.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("store: create member link: id: %w", err)
+		}
+		if err := recordInviteCredentialTx(ctx, tx, id, creatorID, issuer); err != nil {
+			return err
 		}
 		for _, cid := range channelIDs {
 			if _, err := tx.ExecContext(ctx,

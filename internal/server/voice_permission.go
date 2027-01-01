@@ -15,6 +15,9 @@ import (
 // handleVoicePermission serves PUT /v1/principals/{id}/voice-permission
 // (ADR-013 decision 4, issue #984): a holder of manage_members switches a
 // person's voice off or on at any time, with immediate effect on live media.
+// An agent has the same switch (ADR-014 A4, issue #3241): it is stored and
+// audited alike. No agent is in a voice room until the voice routes take
+// agents (#3242), and what the switch does to its live media is #3243's.
 // The route table gives the access class (manage_members) and the
 // recent-authentication rule; owner protection (ADR-010) comes before any
 // lookup, and the store re-checks it in the write's transaction.
@@ -82,9 +85,6 @@ func (s *Server) handleVoicePermission(w http.ResponseWriter, r *http.Request) {
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, "this needs the manage_members permission",
 			refusedPermission(caller, schema.PermManageMembers))
 		return
-	case errors.Is(err, store.ErrNotAPerson):
-		writeError(w, http.StatusConflict, schema.ErrorCodeNotAPerson, "agents do not use voice")
-		return
 	case err != nil:
 		slog.ErrorContext(ctx, "voice: set voice permission failed", "principal", id, "error", err)
 		writeInternalError(w)
@@ -113,7 +113,7 @@ func (s *Server) handleVoicePermission(w http.ResponseWriter, r *http.Request) {
 // bound by the brake (design §5) and stays; a failed read of the right fails
 // closed and removes them, and the next pass judges again.
 func (s *Server) voiceAfterVoiceOff(ctx context.Context, id int64) {
-	holds, err := s.store.Permitted(context.WithoutCancel(ctx), id, schema.PermUseVoice)
+	holds, err := s.mediaHeldBy(context.WithoutCancel(ctx), id, schema.PermUseVoice)
 	if err != nil {
 		slog.ErrorContext(ctx, "voice: read use_voice after switch-off failed; removing from voice", "principal", id, "error", err)
 	} else if holds {

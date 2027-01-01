@@ -40,7 +40,7 @@ func TestNewRefusesBadSpecs(t *testing.T) {
 		{"slug too long", []CellSpec{good("x", strings.Repeat("a", 64))}, Options{}, "slug"},
 		{"no directory", []CellSpec{{ID: "x", Slug: "a"}}, Options{}, "no directory"},
 		{"duplicate id", []CellSpec{good("x", "a"), good("x", "b")}, Options{}, "given twice"},
-		{"duplicate slug", []CellSpec{good("x", "a"), good("y", "a")}, Options{}, "given twice"},
+		{"duplicate slug", []CellSpec{good("x", "a"), good("y", "a")}, Options{}, "same slug"},
 		{"negative concurrency", []CellSpec{good("x", "a")}, Options{OpenConcurrency: -1}, "negative"},
 		{"negative stop timeout", []CellSpec{good("x", "a")}, Options{StopTimeout: -1}, "negative"},
 	}
@@ -49,6 +49,23 @@ func TestNewRefusesBadSpecs(t *testing.T) {
 			_, err := New(tt.specs, tt.opts)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("New = %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+	// The caller logs New's error, and logs carry ids only (T19, issue
+	// #3323): a refusal over a slug does not quote it.
+	for _, tt := range []struct {
+		name  string
+		specs []CellSpec
+	}{
+		{"invalid slug", []CellSpec{{ID: "x", Slug: "Wombat", Dir: "/d"}}},
+		{"duplicate slug", []CellSpec{{ID: "x", Slug: "wombat", Dir: "/d"}, {ID: "y", Slug: "wombat", Dir: "/e"}}},
+		{"id containing the slug", []CellSpec{{ID: "c-wombat", Slug: "wombat", Dir: "/d"}}},
+	} {
+		t.Run("no slug in the error: "+tt.name, func(t *testing.T) {
+			_, err := New(tt.specs, Options{})
+			if err == nil || strings.Contains(strings.ToLower(err.Error()), "wombat") {
+				t.Fatalf("New = %v, want an error without the slug", err)
 			}
 		})
 	}
@@ -169,9 +186,7 @@ func TestStartFailsBeforeReady(t *testing.T) {
 	if s := h.state(t, bad.ID); s.State != StateQuarantined || s.Reason != ReasonStart {
 		t.Fatalf("alpha = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonStart)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=start_failed", "metrics"); len(lines) != 1 {
-		t.Errorf("quarantine log lines = %q, want one naming the metrics address", lines)
-	}
+	h.checkStartupQuarantineLog(t, bad.ID, "reason=start_failed", "metrics")
 	if got := h.call(t, "GET", "/c/bravo/healthz", "", nil); got.status != http.StatusOK {
 		t.Errorf("bravo /healthz = %d, want 200", got.status)
 	}
@@ -303,26 +318,23 @@ func postMessage(t *testing.T, h *testHost, slug, token, body string) {
 func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 	w := newWorld(t)
 	h := runHost(t, []CellSpec{specOf(w[0].slug, w[0].dir)}, Options{StopTimeout: 20 * time.Millisecond})
-	body, bodyW := io.Pipe()
-	uploadDone := make(chan response, 1)
+	// The server's own work, which cutting the client off does not end
+	// (TestStopCutsOffSlowClients has the client's).
+	gate := make(chan struct{})
+	swapHandler(h, idOf("alpha"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-gate
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	workDone := make(chan struct{})
 	go func() {
-		req, _ := http.NewRequest("POST", h.url+"/c/alpha/v2/channels/general/files?filename=a.txt", body)
-		req.Header.Set("Authorization", "Bearer "+w[0].token)
-		req.Header.Set("Content-Type", "text/plain")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			uploadDone <- response{status: -1, body: err.Error()}
-			return
+		defer close(workDone)
+		// The connection was cut off: whether an answer arrives is not pinned.
+		if resp, err := http.Get(h.url + "/c/alpha/healthz"); err == nil { // #nosec G107 -- the test's own listener
+			_ = resp.Body.Close()
 		}
-		b, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		uploadDone <- response{status: resp.StatusCode, body: string(b)}
 	}()
-	if _, err := bodyW.Write([]byte("slow ")); err != nil {
-		t.Fatal(err)
-	}
 	a := h.byID[idOf("alpha")]
-	waitFor(t, "the upload is in flight", func() bool {
+	waitFor(t, "the request is in flight", func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.inflight == 1
@@ -347,16 +359,14 @@ func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 		t.Fatalf("Stop returned %v with a request in flight", err)
 	default:
 	}
-	_ = bodyW.Close()
+	close(gate)
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
 	if s := h.state(t, idOf("alpha")); s.State != StateStopped {
 		t.Fatalf("alpha = %s, want stopped", s.State)
 	}
-	if got := <-uploadDone; got.status == -1 {
-		t.Logf("the upload ended with %s", got.body)
-	}
+	<-workDone
 	if err := h.Start(context.Background(), idOf("alpha")); err != nil {
 		t.Fatalf("Start once stopped: %v", err)
 	}

@@ -113,6 +113,16 @@ type Config struct {
 	// one member without manage_channels may create on this server. Unset,
 	// the default, the host does not bound it; a set 0 means none allowed.
 	ChannelsPerMember store.Bound
+	// The host's ceilings on the temporary-room limits (issue #3233,
+	// limits.go), which an owner can lower: how many rooms one person owns
+	// at once and makes in an hour, how many are live at once, and the
+	// largest capacity of one. Unset means the compiled bound
+	// (schema.DefaultTemporaryRooms... and its three siblings); a set 0
+	// means none allowed. They change nothing while the feature is off.
+	TemporaryRoomsOwnedPerPerson  store.Bound
+	TemporaryRoomCreationsPerHour store.Bound
+	TemporaryRoomsAtOnce          store.Bound
+	TemporaryRoomMaxCapacity      store.Bound
 	// MetricsListen, when set, is the address of a second listener that
 	// serves Prometheus metrics at /metrics and nothing else (issue #562,
 	// metrics.go). Empty, the default, means no such listener. /metrics is
@@ -199,7 +209,9 @@ func (c Config) passwordOnlyAllowed() bool {
 }
 
 // Broadcaster is the delivery seam invoked after a message is persisted.
-// The server's WebSocket hub implements it; Config.Broadcaster taps it.
+// The server's WebSocket hub implements it; Config.Broadcaster taps it. New
+// messages reach it one at a time, in the order of their ids. It must not
+// block: the posts after the message wait for it (deliverMessage).
 type Broadcaster interface {
 	BroadcastMessage(context.Context, schema.MessageV0)
 }
@@ -221,6 +233,14 @@ type Server struct {
 	// after a guess at how long that takes. Nil in production, where it does
 	// nothing.
 	awaitPolled func()
+	// stopping is closed when Serve is asked to stop, so that an
+	// await_decision answers then, with the last state it read, instead of
+	// holding the stop up (issue #3802). Under Run it stays open: a cell host
+	// ends its cells' requests itself.
+	stopping chan struct{}
+	// drain is how long Serve waits for the requests in flight on a stop:
+	// shutdownTimeout, and shorter in tests.
+	drain       time.Duration
 	cfg         Config
 	store       *store.Store
 	hub         *hub.Hub
@@ -261,10 +281,26 @@ type Server struct {
 	pingInterval, pingTimeout time.Duration
 	// limits counts agents' uses against their manifest rate limits and
 	// denials coalesces repeated access_denied rows (issue #80). Both are in
-	// memory only. now is their clock; tests replace it before serving.
+	// memory only. now is their clock and the write probe's; tests replace it
+	// before serving.
 	limits  agentRateLimiter
 	denials denialCoalescer
 	now     func() time.Time
+	// writeProbe spaces the test writes of /healthz on a full disk.
+	writeProbe writeProbe
+	// isTemporaryRoom says whether a channel is a temporary room, for the
+	// route table's refusals (route_room_policy.go). New sets it to
+	// channelIsTemporaryRoom; tests replace it before serving.
+	isTemporaryRoom func(store.Channel) bool
+	// agentVoice says whether agents are let into voice (agent_voice.go).
+	// New sets it from agentVoiceReady and nothing else does; tests of the
+	// agent branch set it before serving.
+	agentVoice bool
+	// makesRooms is temporaryRoomCreationReady (temporary_rooms.go), which
+	// refuses every new temporary room while it is false. Unexported and set
+	// by New alone, so that tests of the creation, and nothing else, turn it
+	// on.
+	makesRooms bool
 	// bots is the server-wide bot gate generation (bot_profiles.go,
 	// server-chatbots.md §2.2(3)): every bot profile write runs inside it.
 	bots botGate
@@ -276,6 +312,10 @@ type Server struct {
 	// bytes an upload in flight is about to name (upload_quota.go).
 	uploadSweepInterval time.Duration
 	blobMu              sync.RWMutex
+	// roomPurgeInterval is how often closed temporary rooms are purged
+	// (temporary_room_close.go); zero means defaultRoomPurgeInterval. Tests
+	// set it.
+	roomPurgeInterval time.Duration
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -336,6 +376,10 @@ type Server struct {
 	// before serving.
 	botSweepInterval time.Duration
 	botHooks         botStreamHooks
+	// botGateBodyTimeout is how long the body of a request to a gate input
+	// route may take to arrive (readBotGateBody); zero means
+	// defaultBotGateBodyTimeout. Tests set it before serving.
+	botGateBodyTimeout time.Duration
 	// beforeDecide, when a test sets it, runs between the decision handler's
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
@@ -390,6 +434,9 @@ type Server struct {
 	// (voice_preference_limits.go), in memory only; its clock is now. Tests
 	// replace it with setVoicePreferenceLimits before serving.
 	voicePreferenceLimits *voicePreferenceLimiter
+	// voicePreferencesTagKey keys the ETag of a voice preferences document
+	// (voicePreferencesTag).
+	voicePreferencesTagKey [32]byte
 	// agentUploadLimits is each agent's upload budget (agent_uploads.go), in
 	// memory only; its clock is now. Tests replace it with
 	// setAgentUploadsPerHour before serving.
@@ -455,6 +502,15 @@ type Server struct {
 	// write transaction, so a test can remove the caller's permission or
 	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
 	beforeAuthorityWrite func()
+	// beforeMessageInsert is the same seam for a channel-wide post: it runs
+	// after the channel was resolved and checked and before the insert, so a
+	// test can rename the channel in that gap (issue #3736). Nil in conchd.
+	beforeMessageInsert func()
+	// posted holds the order in which new messages are sent, and
+	// beforeDelivery, when set by a test, runs in the poster's own handler
+	// between the commit and the sending (message_delivery.go).
+	posted         postQueue
+	beforeDelivery func(store.Message)
 	// gzWorkers is the static-file compression pool (static.go): the host's
 	// when Config.Host shares one, otherwise this Server's own.
 	gzWorkers chan struct{}
@@ -499,7 +555,7 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
+	s := &Server{cfg: cfg, store: st, stopping: make(chan struct{}), drain: shutdownTimeout, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), voicePreferencesTagKey: newVoicePreferencesTagKey(), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
@@ -509,7 +565,8 @@ func New(cfg Config, st *store.Store) *Server {
 		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
-		gzWorkers: cfg.Host.gzipWorkers()}
+		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
+	s.agentVoice = agentVoiceReady
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
@@ -537,6 +594,7 @@ func New(cfg Config, st *store.Store) *Server {
 	s.events = newEventsHub()
 	s.person = newPersonHub()
 	st.OnPrivateCallUpdate(s.privateCallCommitted)
+	st.OnMessagePosted(s.messagePosted)
 	s.dmSnapshotSource = s.dmSnapshot
 	s.dmFrameAccess = st.DMFrameAllowed
 	s.metrics = newServerMetrics(s)
@@ -735,11 +793,15 @@ func (s *Server) Addr() string {
 const (
 	lifecycleServed uint32 = 1 << iota
 	lifecycleRan
+	lifecycleStopping
 )
 
 // Serve accepts connections until ctx is cancelled, then gracefully shuts down,
-// draining in-flight requests up to shutdownTimeout. It returns nil on a clean
-// shutdown. The store is left open for the caller to close.
+// draining in-flight requests up to shutdownTimeout. Agents waiting in
+// await_decision are answered at once. A request that is still not done then,
+// such as a stuck upload, loses its connection: that is logged and is no
+// error, since the stop was asked for (issue #3802). The store is left open
+// for the caller to close.
 //
 // Serve is Run's jobs with two things of its own around them: the listener
 // (Listen) and the metrics listener. Like Run, it rehydrates the approvals
@@ -776,9 +838,17 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		return fmt.Errorf("server: serve: %w", err)
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		if s.lifecycle.Or(lifecycleStopping)&lifecycleStopping == 0 {
+			close(s.stopping)
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.drain)
 		defer cancel()
-		if err := s.http.Shutdown(shutdownCtx); err != nil {
+		err := s.http.Shutdown(shutdownCtx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			slog.Warn("server: requests were still running at the end of the shutdown wait; closing their connections", "waited", s.drain)
+			err = s.http.Close()
+		}
+		if err != nil {
 			return fmt.Errorf("server: shutdown: %w", err)
 		}
 		// Drain the serve goroutine; ErrServerClosed is the expected result.
@@ -939,6 +1009,10 @@ func (s *Server) startJobs(ctx context.Context, stops *stopList, own jobsOf) {
 	// their bytes. It stops with ctx, waited for like the rest.
 	stops.push(s.startUploadSweeper(ctx))
 
+	// Closed temporary rooms: the purger deletes the messages and files of
+	// those whose retention is over. Waited for like the rest.
+	stops.push(s.startRoomPurger(ctx))
+
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.
 	stops.push(s.startGuestSweeper(ctx))
@@ -976,10 +1050,50 @@ func runStops(stops []func()) {
 	stops[len(stops)-1]()
 }
 
+// writeProbeEvery is the least time between two test writes of /healthz.
+const writeProbeEvery = 30 * time.Second
+
+// writeProbe spaces the test writes that /healthz makes while the store has
+// no space (issue #3804). mu is held for the length of one.
+type writeProbe struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+// probeFullStore gives a store whose writes need space one chance to show
+// that they work again, at most once in writeProbeEvery and never two at once.
+// It waits for the answer until ctx ends: a write can stand in line for longer
+// than a health check may take, and then the state already known is the answer
+// and a later request sees what the write found. A request that finds one
+// running doesn't wait at all.
+func (s *Server) probeFullStore(ctx context.Context) {
+	if !s.writeProbe.mu.TryLock() {
+		return
+	}
+	now := s.now()
+	if !s.writeProbe.last.IsZero() && now.Sub(s.writeProbe.last) < writeProbeEvery {
+		s.writeProbe.mu.Unlock()
+		return
+	}
+	s.writeProbe.last = now
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer s.writeProbe.mu.Unlock()
+		own, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeProbeEvery)
+		defer cancel()
+		_ = s.store.ProbeWrite(own)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
 // handleHealth serves GET /healthz: 200 with a schema.Health body when the
-// store is reachable, 503 with status "degraded" when it is not. Voice is
-// reported but never decides either: it is optional, and the core works
-// without it (ADR-002).
+// store is reachable and has not refused writes for want of space, 503 with
+// status "degraded" otherwise. Voice is reported but never decides either: it
+// is optional, and the core works without it (ADR-002).
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	h := schema.Health{
 		Status:       schema.HealthOK,
@@ -1004,10 +1118,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := s.store.Ping(ctx); err != nil {
+	full := s.store.WritesFull()
+	if full {
+		probe, stop := context.WithTimeout(ctx, time.Second)
+		s.probeFullStore(probe)
+		stop()
+		full = s.store.WritesFull()
+	}
+	pingErr := s.store.Ping(ctx)
+	if pingErr != nil {
+		slog.ErrorContext(ctx, "healthz: store ping failed", "error", pingErr)
+	}
+	if full || pingErr != nil {
 		// The wire body carries only the stable "degraded" marker; the
 		// underlying error may embed driver detail or filesystem paths.
-		slog.ErrorContext(ctx, "healthz: store ping failed", "error", err)
 		h.Status = schema.HealthDegraded
 		h.DB = schema.HealthDegraded
 		code = http.StatusServiceUnavailable

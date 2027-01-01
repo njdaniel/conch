@@ -98,6 +98,11 @@ func (s *Store) InsertFile(ctx context.Context, n NewFile) (File, error) {
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The table refuses a room by name; this holds when one took the
+		// name since (issue #3235).
+		if err := refuseRoomTx(ctx, tx, n.ChannelID, "a file cannot be uploaded to a temporary room"); err != nil {
+			return err
+		}
 		var err error
 		id, err = insertFileTx(ctx, tx, n, now)
 		if err != nil {
@@ -224,18 +229,16 @@ func (u *MessageUploads) place() error {
 // every audit event are one transaction (see MessageUploads).
 func (s *Store) InsertMessageWithUploads(ctx context.Context, channelID, authorID int64, body string, uploads *MessageUploads, origin ...PostingOrigin) (Message, error) {
 	now := time.Now().Truncate(time.Millisecond)
-	var id int64
-	var payload *schema.Payload
-	var guest *schema.GuestAttributionV1
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	msg := Message{ChannelID: channelID, AuthorID: authorID, Body: body, CreatedAt: now}
+	err := s.withMessageTx(ctx, &msg, nil, func(tx execer) error {
 		var err error
-		if payload, err = recordUploadsTx(ctx, tx, channelID, authorID, uploads, nil, now, postingOrigin(origin)); err != nil {
+		if msg.Payload, err = recordUploadsTx(ctx, tx, channelID, authorID, uploads, nil, now, postingOrigin(origin)); err != nil {
 			return err
 		}
-		if id, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now, origin...); err != nil {
+		if msg.ID, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, msg.Payload, 0, now, origin...); err != nil {
 			return err
 		}
-		if guest, err = guestAuthorTx(ctx, tx, id); err != nil {
+		if msg.GuestAuthor, err = guestAuthorTx(ctx, tx, msg.ID); err != nil {
 			return err
 		}
 		return uploads.place()
@@ -243,7 +246,7 @@ func (s *Store) InsertMessageWithUploads(ctx context.Context, channelID, authorI
 	if err != nil {
 		return Message{}, err
 	}
-	return Message{ID: id, ChannelID: channelID, AuthorID: authorID, Body: body, Payload: payload, CreatedAt: now, GuestAuthor: guest}, nil
+	return msg, nil
 }
 
 // CountFiles returns how many file rows exist, attached or not. It exists for

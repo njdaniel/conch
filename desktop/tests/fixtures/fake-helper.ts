@@ -10,8 +10,9 @@
 // is made up here.
 //
 // usage: fake-helper.ts <scenario.json> managed --events-pipe <path> [...]
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 interface Step {
@@ -58,6 +59,23 @@ export interface Scenario {
   // writes to standard output before the helper exits 0 (otherwise it is the
   // managed session's replay, which has no device list to give).
   readonly devices?: string;
+  // Answer whatever the owner writes, in place of a transcript (issue #3576):
+  // the hello fixture, then an ack for each command in the version the owner
+  // starts in, and the state fixture just before the start's.
+  // refuse names a kind that is refused, with refuseWith or invalid;
+  // ackDelayMs is how late each ack is. quality is what each get_call_quality
+  // is answered with before its ack (issue #2826): call_quality fixtures, or
+  // lines made from one.
+  readonly session?: {
+    readonly hello: string;
+    readonly state: string;
+    readonly refuse?: string;
+    readonly refuseWith?: string;
+    readonly ackDelayMs?: number;
+    readonly quality?: readonly Record<string, unknown>[];
+  };
+  // Let the packaged talk-key smoke exercise the app's one-shot save.
+  readonly saveTalkBinding?: boolean;
 }
 
 const scenarioPath = process.argv[2] ?? '';
@@ -80,6 +98,32 @@ if (args[0] === 'devices' && scenario.devices !== undefined) {
 // before a join: a one-shot with nothing to adopt, never a replay.
 if (args[0] === 'config' && args[1] === 'adopt-keys') {
   report({ t: 'adopt-keys' });
+  process.exit(0);
+}
+
+// `config get keys.talk` (issue #2767), by the exit statuses of the real one:
+// the talk key the test or the save below wrote, or 3 for none.
+if (args[0] === 'config' && args[1] === 'get') {
+  let text = '';
+  try {
+    text = readFileSync(join(process.env['CONCH_CONFIG_DIR'] ?? '', 'voice.toml'), 'utf8');
+  } catch {
+    // No file: no key.
+  }
+  const talk = /^talk = (\d+)$/mu.exec(text)?.[1];
+  if (talk === undefined) process.exit(3);
+  writeFileSync(1, `${talk}\n`);
+  process.exit(0);
+}
+
+if (scenario.saveTalkBinding === true && args[0] === 'config' && args[1] === 'set-talk-binding') {
+  const [, , separator, device, code] = args;
+  const dir = process.env['CONCH_CONFIG_DIR'];
+  if (separator !== '--' || !device || !code || !dir) process.exit(1);
+  const file = join(dir, 'voice.toml');
+  const next = file + '.tmp';
+  writeFileSync(next, `[keys]\ndevice = ${JSON.stringify(device)}\ntalk = ${code}\n`, { mode: 0o600 });
+  renameSync(next, file);
   process.exit(0);
 }
 
@@ -200,6 +244,21 @@ async function main(): Promise<void> {
   const write = (doc: Record<string, unknown>): void => {
     if (!events.destroyed) events.write(`${JSON.stringify(doc)}\n`);
   };
+
+  if (scenario.session !== undefined) {
+    const { hello, state, refuse, refuseWith = 'invalid', ackDelayMs = 0, quality = [] } = scenario.session;
+    let seq = 1;
+    write({ ...(JSON.parse(readFileSync(hello, 'utf8')) as Record<string, unknown>), seq });
+    for (let line = await nextLine(); line !== null; line = await nextLine()) {
+      const { schema, kind, id } = JSON.parse(line) as Record<string, unknown>;
+      if (ackDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, ackDelayMs));
+      report({ t: 'answer', id });
+      if (kind === 'start') write({ ...(JSON.parse(readFileSync(state, 'utf8')) as Record<string, unknown>), schema, seq: ++seq });
+      if (kind === 'get_call_quality' && kind !== refuse) for (const person of quality) write({ ...person, schema, seq: ++seq });
+      write(kind === refuse ? { schema, kind: 'ack', seq: ++seq, id, ok: false, error: refuseWith } : { schema, kind: 'ack', seq: ++seq, id, ok: true });
+    }
+    process.exit(0);
+  }
 
   const steps: Step[] = scenario.transcript === undefined ? [] : (JSON.parse(readFileSync(scenario.transcript, 'utf8')) as { steps: Step[] }).steps;
   const end = scenario.stopAt ?? steps.length;

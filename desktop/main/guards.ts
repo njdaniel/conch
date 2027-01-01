@@ -12,7 +12,7 @@ import type { BlockedDiagnosticKey, GeometricSampler, MainLog } from './diagnost
 import type { App, Event, Session, WebContents } from 'electron';
 
 import { displayPermission, type DisplayCapture } from './display-capture.ts';
-import { CLIPBOARD_GESTURE_MS, type Gestures } from './gestures.ts';
+import { CLIPBOARD_GESTURE_MS, FULLSCREEN_GESTURE_MS, type Gestures } from './gestures.ts';
 import type { Links } from './links.ts';
 import { INITIAL_URL, SCHEME, HOST } from './scheme.ts';
 
@@ -67,8 +67,9 @@ function describe(url: string): string {
 export interface GuardDeps {
   readonly log: MainLog;
   readonly blockedSamples: GeometricSampler<BlockedDiagnosticKey>;
-  // What lets a clipboard write through and a link out (issue #947). Without
-  // them (a unit test of the refusals alone) nothing is let through.
+  // What lets a clipboard write through and a link out (issue #947), and full
+  // screen (#3661). Without them (a unit test of the refusals alone) nothing
+  // is let through.
   readonly gestures?: Gestures;
   // The one web contents that is the app's window.
   readonly owned?: () => object | null;
@@ -81,10 +82,10 @@ export interface GuardDeps {
   readonly capture?: Pick<DisplayCapture, 'permits' | 'allow' | 'handle'>;
 }
 
-// clipboardWriteAllowed is the one permission the page is given: writing
-// plain text to the clipboard (clipboard-sanitized-write), from the owned
-// window's main frame at the app's own origin, right after the person's own
-// input. clipboard-read is never given; paste reaches the page as a paste
+// clipboardWriteAllowed is one of the two permissions the page is given:
+// writing plain text to the clipboard (clipboard-sanitized-write), from the
+// owned window's main frame at the app's own origin, right after the person's
+// own input. clipboard-read is never given; paste reaches the page as a paste
 // event.
 export function clipboardWriteAllowed(
   deps: Pick<GuardDeps, 'owned' | 'gestures'>,
@@ -98,15 +99,42 @@ export function clipboardWriteAllowed(
   return deps.gestures.recent(contents, CLIPBOARD_GESTURE_MS);
 }
 
+// fullscreenAllowed is the other permission (#3661): the Full screen button of
+// a watched stream or a camera. The same conditions as the clipboard's, and
+// stricter about the input: a page in full screen can imitate the desktop or a
+// password prompt, so only a click, a tap, Enter or Space counts (take), and
+// one act gives one full screen.
+//
+// Measured with Electron 44.10.0: requestFullscreen() asks the request handler
+// for 'fullscreen' each time, with isMainFrame and requestingUrl in the
+// details. The check handler is asked about 'automatic-fullscreen' only, which
+// is full screen without the person's input and stays refused. Escape always
+// leaves: Electron acts on it before the page or before-input-event sees the
+// key, unless the page holds the keyboard lock, whose own permission
+// ('keyboardLock') stays refused too.
+export function fullscreenAllowed(
+  deps: Pick<GuardDeps, 'owned' | 'gestures'>,
+  contents: object | null,
+  permission: string,
+  details: { readonly isMainFrame?: boolean; readonly requestingUrl?: string },
+): boolean {
+  if (permission !== 'fullscreen' || contents === null) return false;
+  if (deps.owned === undefined || deps.gestures === undefined || contents !== deps.owned()) return false;
+  if (details.isMainFrame !== true || !(details.requestingUrl ?? '').startsWith(ALLOWED_PREFIX)) return false;
+  return deps.gestures.take(contents, FULLSCREEN_GESTURE_MS) !== null;
+}
+
 // guardSession denies, on a session, what a page might ask of the host: every
 // permission (the permission handlers answer for check and request alike),
 // display capture, device choosers, downloads, and any request that is not to
-// the app's own scheme. Idempotent in effect: handlers are replaced. Two
-// exceptions, each with its own conditions: the permission request and the
-// display-media request of one screen capture (display-capture.ts), and
-// requests to the live companion grant's LiveKit origin (livekitAllowed).
-// Microphone and camera stay denied, and no permission check is ever
-// answered yes but the clipboard write's: getDisplayMedia makes none.
+// the app's own scheme. Idempotent in effect: handlers are replaced. Four
+// exceptions, each with its own conditions: a clipboard write
+// (clipboardWriteAllowed), full screen (fullscreenAllowed), the permission
+// request and the display-media request of one screen capture
+// (display-capture.ts), and requests to the live companion grant's LiveKit
+// origin (livekitAllowed). Microphone and camera stay denied, and no
+// permission check is ever answered yes but the clipboard write's:
+// getDisplayMedia makes none, and full screen's is not the one it needs.
 export function guardSession(ses: Session, deps: GuardDeps): void {
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
     const capture = deps.capture;
@@ -118,7 +146,7 @@ export function guardSession(ses: Session, deps: GuardDeps): void {
       callback(false);
       return;
     }
-    callback(clipboardWriteAllowed(deps, contents, permission, details));
+    callback(fullscreenAllowed(deps, contents, permission, details) || clipboardWriteAllowed(deps, contents, permission, details));
   });
   ses.setPermissionCheckHandler((contents, permission, _origin, details) => clipboardWriteAllowed(deps, contents, permission, details));
   ses.setDevicePermissionHandler(() => false);

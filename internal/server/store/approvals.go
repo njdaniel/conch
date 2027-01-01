@@ -175,7 +175,8 @@ type execer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// withImmediateTx runs fn inside BEGIN IMMEDIATE … COMMIT on a dedicated
+// immediateTxInTurn is withImmediateTx for a caller whose turn to write has
+// come (takeWriteTurn). It runs fn inside BEGIN IMMEDIATE … COMMIT on a dedicated
 // connection. IMMEDIATE takes the write lock up front, so concurrent
 // approval-path transactions serialize at begin instead of failing with a
 // busy-snapshot error at their first write — this is what makes the in-tx
@@ -190,7 +191,7 @@ type execer interface {
 // the abandoned transaction: reported as done, never committed. So the
 // transaction is ended on a context that cannot be cancelled, and a connection
 // that cannot be shown to be clean is discarded instead of reused.
-func (s *Store) withImmediateTx(ctx context.Context, fn func(tx execer) error) error {
+func (s *Store) immediateTxInTurn(ctx context.Context, fn func(tx execer) error) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("store: acquire connection: %w", err)
@@ -338,6 +339,13 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 			// check shares the insert's transaction, so an archive cannot
 			// slip in between. Approvals already open there are untouched:
 			// they can still be decided, escalate and expire.
+			return err
+		}
+		// Nobody decides approvals in a temporary room (issue #3234). It is
+		// asked for every kind of approval: naming a room as the link-request
+		// or agent-scope channel is refused, and this refuses one that is in
+		// the stored setting all the same.
+		if err := refuseRoomApprovalChannelTx(ctx, tx, p.ChannelID); err != nil {
 			return err
 		}
 		// The admin door's payload is the door's alone (F1 of #1328's

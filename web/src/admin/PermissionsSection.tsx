@@ -29,6 +29,7 @@
 // knows).
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { SettingsOpen } from '../joiningSettings';
 import { isOwner } from '../memberActions';
 import { usePhone } from '../phone';
@@ -729,6 +730,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
   const [column, setColumn] = useState<Role>('member');
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const status = useRef<HTMLParagraphElement>(null);
   const [line, setLine] = useState<Line>(null);
   const [flagged, setFlagged] = useState<string | null>(null);
   // The list a write answered with; it stays (empty once all are revoked) until dismissed.
@@ -1109,6 +1111,9 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
   function answered(result: Awaited<ReturnType<typeof api.putPermissions>>, done: string, sent: PutPermissionsRequestV1) {
     setBusy(false);
     setConfirming(false);
+    // Save is off after this (nothing left to save, or a new preview first), so
+    // the line that says how it went takes the focus.
+    if (result.ok || (result.failure !== 'network' && result.code === 'permissions_stale')) status.current?.focus();
     if (result.ok) {
       // Anything read before this answer is older than it.
       reads.current++;
@@ -1403,9 +1408,9 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       <div className="actions">
         <button
           type="button"
-          disabled={!dirty || !canWrite || busy || !ready}
+          disabled={!dirty || !canWrite || !ready}
           title={dirty && !ready ? 'Save waits until what this changes is shown.' : undefined}
-          aria-busy={busy}
+          {...busyButton(busy)}
           onClick={save}
         >
           {busy ? 'Saving…' : 'Save changes'}
@@ -1431,7 +1436,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
             Operators {actAsMembersSentence}. {actAsMembersPrivate} Turn it on for operators?
           </p>
           <div className="actions">
-            <button type="button" disabled={busy || !canWrite} onClick={save}>
+            <button type="button" disabled={!canWrite} {...busyButton(busy)} onClick={save}>
               Turn it on for operators
             </button>
             <button
@@ -1447,7 +1452,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         </div>
       ) : null}
 
-      <p role="status" className={line?.refused === true ? 'notice' : 'hint'}>
+      <p ref={status} role="status" tabIndex={-1} className={line?.refused === true ? 'notice' : 'hint'}>
         {line?.text ?? ''}
       </p>
 
@@ -1597,11 +1602,12 @@ export function IssuedList({
                 ) : null}
                 <button
                   type="button"
-                  disabled={!canRevoke || busy !== null || revoke === null}
+                  disabled={!canRevoke || (busy !== null && busy !== key) || revoke === null}
+                  {...busyButton(busy === key)}
                   title={revoke === null ? 'This page has no words for this kind, so it cannot revoke it here.' : undefined}
                   aria-label={`Revoke ${item.kind} #${String(item.id)}`}
                   onClick={() => {
-                    if (revoke === null) return;
+                    if (revoke === null || busy !== null) return;
                     const go = () => {
                       run(key, revoke, (i) => i.kind === item.kind && i.id === item.id, `Revoked ${item.kind} #${String(item.id)}.`);
                     };
@@ -1624,7 +1630,7 @@ export function IssuedList({
           disabled={busy !== null}
           onClick={() => {
             setAsking({
-              text: `Revoke everything ${revokeAllFor.name} issued to other people? The ${counts(credentials, hooks)} listed here end at once, and so does any that has run out but was never revoked. This also ends what other people made while using a credential ${revokeAllFor.name} gave them, including credentials and hooks of agents. Sign-ins of their own stay. Whatever was issued to an owner stays. This cannot be undone.`,
+              text: `Revoke everything ${revokeAllFor.name} issued to other people? The ${counts(credentials, hooks)} listed here end at once, and so does any that has run out but was never revoked. This also ends what other people made while using a credential ${revokeAllFor.name} gave them, including credentials and hooks of agents. Sign-ins of their own stay. Open sign-in links and invites that ${revokeAllFor.name}, or somebody using such a credential, made close too; whoever already joined stays. Whatever was issued to an owner stays. This cannot be undone.`,
               yes: 'Yes, revoke all',
               go: revokeAll,
             });

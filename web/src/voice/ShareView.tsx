@@ -13,9 +13,14 @@ import { Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
+import { LeaveFullScreen } from './LeaveFullScreen';
+import { AgentVoiceMark } from '../Identity';
+import type { PrincipalKind } from '../schema/principal';
 import { LiveBadge, LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
-import type { ShareSurface, VoiceClient, VoiceState } from './connection';
+import { usePreviewShown } from './previews';
+import { playSelfPreview } from './selfPreview';
+import { pictureDue, type ShareSurface, type VoiceClient, type VoiceState } from './connection';
 import { askedText, nextShortfall, noShortfall, shareReadout, type ShortfallState } from './sdk';
 import type { SettledQuality, ShareDirection, ShareSample } from './share';
 
@@ -155,6 +160,7 @@ export function ShareView({
   state,
   principal,
   name,
+  kind,
   audio,
   volume: keptVolume,
   onVolumeChange,
@@ -172,6 +178,8 @@ export function ShareView({
   // Who shares, as the panel names them, and whether presence says the share
   // has sound.
   readonly name: string;
+  // What conchd's record says they are, which marks an agent (#3245).
+  readonly kind?: PrincipalKind | null;
   readonly audio: boolean;
   // This stream's volume belongs to the panel, so moving its tile keeps it.
   readonly volume?: number;
@@ -187,6 +195,7 @@ export function ShareView({
 }) {
   const browserPhone = usePhone() && platform.services.browserVoice;
   const box = useRef<HTMLDivElement>(null);
+  const fullButton = useRef<HTMLButtonElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const sound = useRef<HTMLAudioElement>(null);
   const pip = usePictureInPicture(video);
@@ -229,9 +238,9 @@ export function ShareView({
     timer.current = window.setTimeout(then, ms);
   };
   const pressDown = (e: PointerEvent) => {
-    // Pop out and Stop watching never fade with the row: their presses
-    // go straight to the button.
-    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop') !== null;
+    // Pop out, Stop watching and Leave full screen never fade with the row:
+    // their presses go straight to the button.
+    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop, .leave-fullscreen') !== null;
     // Only where the row really is faded: the row fades in the single-share
     // overlay alone (CSS says where), so what the page computes for it, not
     // the idle timer, decides; elsewhere the first press is the control's.
@@ -358,8 +367,9 @@ export function ShareView({
             <span className="share-compact-identity">
               <span className="share-compact-publisher" title={name}>{name}</span>
               {reconnecting ? null : <LiveBadge />}
+              <AgentVoiceMark kind={kind} />
             </span>
-          ) : !reconnecting && <LiveBadge />
+          ) : <>{!reconnecting && <LiveBadge />}<AgentVoiceMark kind={kind} /></>
         ) : (
           <>
             <p className="share-title">
@@ -367,6 +377,7 @@ export function ShareView({
               <span className="share-words">
                 <span className="share-identity">
                   {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+                  <AgentVoiceMark kind={kind} />
                   {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
                 </span>
                 <span className="share-details">
@@ -387,7 +398,7 @@ export function ShareView({
       </header>
       <div ref={box} className="share-frame">
         <video ref={video} aria-label={`${name}'s screen`} playsInline autoPlay muted />
-        {tracks.video ? null : <p className="hint">{reconnecting ? 'Waiting for the stream to come back' : 'Waiting for the picture'}</p>}
+        {tracks.video ? null : <p className="hint">{reconnecting || !pictureDue(state) ? 'Waiting for the stream to come back' : 'Waiting for the picture'}</p>}
         {onFocus === undefined ? null : <button type="button" className="call-enlarge" aria-label={`Focus ${name}'s screen`} onClick={onFocus} />}
         {/* Picture-in-picture (#1839): on the picture's corner, not in the
             row below, which is full on a phone (the log keeps its floor,
@@ -397,6 +408,7 @@ export function ShareView({
         {/* The tap that starts the sound is the picture's, centred on it; the
             compact row keeps it among its controls. */}
         {!compact && blocked && hasSound ? <button type="button" className="primary share-tap" onClick={tapToPlay}>Tap to play sound</button> : null}
+        <LeaveFullScreen frame={box} back={fullButton} />
       </div>
       <audio ref={sound} autoPlay aria-label={`${name}'s stream audio`} />
       <div ref={controls} className="share-controls">
@@ -414,7 +426,7 @@ export function ShareView({
                 onVolumeChange?.(next);
               }} />
             </label>
-            <button type="button" onClick={fullscreen}>
+            <button ref={fullButton} type="button" onClick={fullscreen}>
               <Glyph name="fullscreen" />
               <span className="label">Full screen</span>
             </button>
@@ -487,8 +499,9 @@ export function surfaceWords(surface: ShareSurface | null): string | null {
 // are sharing. The picture is the raw local capture, muted (the sharing sound
 // is never played back) and with no subscription or upload of its own; the
 // client follows it through the capture's stopping or replacing, so no frame is
-// left after Stop sharing. The title names the kind of surface shared. Hide
-// preview collapses the tile to the title (LIVE in compact) and controls.
+// left after Stop sharing. It is drawn once a second, and only while the tile
+// can be seen (playSelfPreview, #2878). The title names the kind of surface
+// shared. Hide preview collapses the tile to the title (LIVE in compact) and controls.
 // None of a watched share's controls (mute, volume, full screen, pop out)
 // applies to one's own share, so none wakes or fades. The tile is the
 // container its toggle is sized by: icon alone when it is narrow (CSS).
@@ -505,17 +518,23 @@ export function SelfShareView({ client, quality, compact = false, stop = true }:
   readonly quality?: string | null;
 }) {
   const hidden = useSharePreviewHidden();
+  const tile = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const shown = usePreviewShown(tile);
   useEffect(() => {
     if (hidden) return;
     client.attachShareSelf(video.current);
     return () => { client.attachShareSelf(null); };
   }, [client, hidden]);
+  useEffect(() => {
+    if (hidden || video.current === null) return;
+    return playSelfPreview(video.current, shown);
+  }, [hidden, shown]);
   const label = hidden ? 'Show preview' : 'Hide preview';
   const surface = surfaceWords(client.shareSurface());
   const details = `${surface === null ? '' : ` · ${surface}`}${quality === null || quality === undefined ? '' : ` · ${quality}`}`;
   return (
-    <section aria-label="Your stream" className={`share-view own${hidden ? '' : ' self'}`}>
+    <section ref={tile} aria-label="Your stream" className={`share-view own${hidden ? '' : ' self'}`}>
       {compact ? <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />

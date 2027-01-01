@@ -118,7 +118,7 @@ test('two clients converge on add/remove/count/list/reload/reconnect without mov
   // as well as after rollback. The server's reaction state stays unchanged.
   let failRemoval!: () => void;
   const removalHeld = new Promise<void>((resolve) => { failRemoval = resolve; });
-  await first.page.route(`**${path('general', message.id, '👍')}`, async (route) => {
+  await first.page.route(`**${path('general', message.id, '👍')}*`, async (route) => {
     expect(route.request().method()).toBe('DELETE');
     await removalHeld;
     await route.abort('failed');

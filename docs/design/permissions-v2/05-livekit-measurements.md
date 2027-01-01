@@ -28,7 +28,7 @@ The rows are the "agent marks (KA1–KA4)" step of `go run ./e2e/voice` (`e2e/vo
 
 - §5.2's marking works as designed. conchd writes the name and attributes, and the participant can't change them. conchd's permission-only `UpdateParticipant` leaves them alone, and LiveKit's refreshed tokens carry them, so a reconnect keeps them.
 - One connection per identity holds (KA3). LiveKit closes the replaced connection itself, with `DUPLICATE_IDENTITY`.
-- The revocation window §5.2 assumed, "about ten minutes", is exactly 600 s from each refreshed token's issue. Every `UpdateParticipant` restarts that window by sending a new token. Rotation ends it: an old token names a room that no longer exists.
+- The revocation window §5.2 assumed, "about ten minutes", is exactly 600 s from each refreshed token's issue. Every `UpdateParticipant` restarts that window by sending a new token. Rotation ends it: an old token names a room that no longer exists. Measured later: a join at the very moment of the deletion can bring that room back ([voice-late-join.md](../voice-late-join.md)).
 
 ### Not measured here
 
@@ -60,6 +60,14 @@ Runs, all on 2026-12-26:
 In every run the name and both `conch.*` attributes were as conchd had set them. `e2e/voice` now ignores exactly that key. Any other attribute that isn't ours, another `lk.rtc.` one included, still fails the checks (`TestSameAttrs`).
 
 **Decision (Nick, 2026-12-26).** §5.2 of [03-design.md](03-design.md) sends a failed check back to Nick. He decided that KA1, KA2 and KA4 may ignore LiveKit's own attribute `lk.rtc.joinRequestTime`, and only that one.
+
+## Name length (2026-12-29, issue #3244)
+
+LiveKit 1.14.1 has a limit on a participant's name: `limit.max_participant_name_length`, 256 bytes unless its configuration says otherwise. It is checked when the holder of a token connects. Measured on the pinned image with its default configuration, by asking `/rtc/validate`: names of 14 and 256 bytes were admitted; 257 and 408 bytes were refused with HTTP 400, "name length exceeds limits: max length 256". A name in Conch may be 100 characters, up to 400 bytes, so conchd cuts an agent's to fit (`agentLiveKitName`). KA1 now also joins with a name of exactly 256 bytes, partly in four-byte characters, and requires it to be listed whole after an `UpdateParticipant`.
+
+LiveKit also takes attributes and metadata from the client as it connects, and the same grant guards them: on 1.14.1 `/rtc/validate` with attributes, and `/rtc/v1/validate` with attributes and with metadata, answer 401 when `canUpdateOwnMetadata` is false or absent and 200 when it is true (measured on a throwaway server, 2026-12-29; KA2 now checks false and true).
+
+Since #3244 conchd writes `canUpdateOwnMetadata: false` on every join token. `TestJoinTokenUnchangedWithoutMarks`, named above, is now `TestJoinTokenWithoutMarks`.
 
 ## Reproducing
 

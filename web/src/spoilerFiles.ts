@@ -98,16 +98,15 @@ export function forgetFileNames(): void {
   for (const listener of [...knownListeners]) listener();
 }
 
+function subscribeKnownNames(listener: () => void): () => void {
+  knownListeners.add(listener);
+  return () => { knownListeners.delete(listener); };
+}
+
 // useKnownFileNames re-renders its caller when a file name is recorded, so an
 // excerpt or a preview drawn from the record catches up with it.
 export function useKnownFileNames(): number {
-  return useSyncExternalStore(
-    (listener) => {
-      knownListeners.add(listener);
-      return () => { knownListeners.delete(listener); };
-    },
-    () => knownVersion,
-  );
+  return useSyncExternalStore(subscribeKnownNames, () => knownVersion);
 }
 
 // attachmentNames is the stored names an image-only message carries as its
@@ -137,6 +136,12 @@ export function attachmentNames(message: Pick<MessageV2, 'body' | 'payload'>): r
 export function displayBody(message: Pick<MessageV2, 'body' | 'payload'>): string {
   const names = attachmentNames(message);
   return names !== null && names.some(isSpoilerName) ? names.map(shownName).join(', ') : message.body;
+}
+
+// useDisplayBody is displayBody for a row that is drawn only when something of
+// its own changes: it is drawn again when a recorded file name changes its text.
+export function useDisplayBody(message: Pick<MessageV2, 'body' | 'payload'> | null | undefined): string {
+  return useSyncExternalStore(subscribeKnownNames, () => message === null || message === undefined ? '' : displayBody(message));
 }
 
 // messagePreview is a message's body outside the message view (a system

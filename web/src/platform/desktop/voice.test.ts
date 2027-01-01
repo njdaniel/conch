@@ -41,6 +41,49 @@ describe('createNativeVoice', () => {
     expect(await nv.setMute(true)).toEqual({ ok: false, error: 'unsupported' });
   });
 
+  // Issue #3576: false tells the page that main does not have them.
+  it('hands main the volumes, and says when main did not take them', async () => {
+    const volumes = [{ principal: 7, percent: 0 }];
+    const voiceSetVolumes = vi.fn(() => Promise.resolve());
+    expect(await createNativeVoice(() => ({ ...fake().b, voiceSetVolumes })).setVolumes?.(volumes)).toBe(true);
+    expect(voiceSetVolumes).toHaveBeenCalledExactlyOnceWith(volumes);
+    voiceSetVolumes.mockRejectedValueOnce(new Error('refused'));
+    expect(await createNativeVoice(() => ({ ...fake().b, voiceSetVolumes })).setVolumes?.(volumes)).toBe(false);
+    expect(await createNativeVoice(() => fake().b).setVolumes?.(volumes)).toBe(false);
+    expect(await createNativeVoice(() => undefined).setVolumes?.(volumes)).toBe(false);
+  });
+
+  // Issue #3807: only this reason is final; Linux's portal may come back.
+  it('says that the screen cannot be captured only when main says so', async () => {
+    const nv = createNativeVoice(() => fake().b);
+    const say = (integrations?: () => Promise<unknown>) => { vi.stubGlobal('conchDesktop', integrations === undefined ? undefined : { integrations }); };
+    const row = (state: string, why?: string) => () => Promise.resolve({ rows: [{ id: 'tray', state: 'working' }, { id: 'capture', state, why }] });
+    try {
+      say(row('unavailable', 'capture-unsupported'));
+      expect(await nv.captureUnsupported?.()).toBe(true);
+      for (const other of [undefined, row('unavailable', 'no-portal'), row('working'), () => Promise.reject(new Error('gone'))]) {
+        say(other);
+        expect(await nv.captureUnsupported?.()).toBe(false);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Issue #2826: an older app has no such call, and its helper no numbers.
+  it('asks main for the call quality once a call, and says when there is none', async () => {
+    const answer = { ok: true, people: [{ principal: 7, lossPercent: 1 }] } as const;
+    const voiceCallQuality = vi.fn(() => Promise.resolve(answer));
+    const nv = createNativeVoice(() => ({ ...fake().b, voiceCallQuality }));
+    expect(voiceCallQuality).not.toHaveBeenCalled();
+    expect(await nv.callQuality?.()).toBe(answer);
+    expect(voiceCallQuality).toHaveBeenCalledTimes(1);
+    voiceCallQuality.mockRejectedValueOnce(new Error('refused'));
+    expect(await nv.callQuality?.()).toEqual({ ok: false, error: 'lost' });
+    expect(await createNativeVoice(() => fake().b).callQuality?.()).toEqual({ ok: false, error: 'unsupported' });
+    expect(await createNativeVoice(() => undefined).callQuality?.()).toEqual({ ok: false, error: 'unsupported' });
+  });
+
   it('starts idle, follows onVoiceState, and keeps the snapshot stable', async () => {
     const f = fake();
     const nv = createNativeVoice(() => f.b);

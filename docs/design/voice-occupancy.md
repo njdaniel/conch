@@ -115,7 +115,7 @@ Parity (CLAUDE.md rule 4): the read exists first and the browser is a client of 
 
 ### 3.5 Agents and the TUI
 
-Agents keep no voice (ADR-004 defers them; voice-control-plane.md §6 says whether an agent may see who is talking is part of that decision). A count is the same information, smaller: both routes refuse an agent as presence does, and `/mcp` gains no tool, so there is no MCP-only capability (rule 4) and no agent capability before the decision. `conch-voice` is unchanged. The TUI's channel list gets the same mark in a follow-up under tui-polish, not in #596.
+Agents keep no voice (ADR-004 defers them; voice-control-plane.md §6 says whether an agent may see who is talking is part of that decision). A count is the same information, smaller: both routes refuse an agent as presence does, and `/mcp` gains no tool, so there is no MCP-only capability (rule 4) and no agent capability before the decision. `conch-voice` is unchanged. (Decided since in ADR-014 A4: an agent is told of the channels it holds voice in, once agents are let into voice; voice-control-plane.md §15.) The TUI's channel list gets the same mark in a follow-up under tui-polish, not in #596.
 
 ## 4. Cost on the server
 

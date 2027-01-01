@@ -78,6 +78,10 @@ var principalReads = []principalRead{
 	// operator holding manage_channels, or a manager of the channel), and a
 	// manager's ban target, a member of the channel it manages.
 	{"store/bans.go", "Store.ListChannelBans", 1, readOperatorOrMaker},
+	// #3607: the list of voice mutes, behind the same class; besides them the
+	// manager of a temporary room's lobby, who is told the name of nobody they
+	// may not know.
+	{"store/voice_mutes.go", "Store.ListVoiceMutes", 1, readOperatorOrMaker},
 	// #2017, #2018: a DM's peer, only when the caller may know it by
 	// knownPrincipalsSQL and it is not hidden or an ended guest; any other
 	// id is the same ErrPrincipalNotFound as one never issued. For a pair
@@ -285,6 +289,7 @@ var principalReads = []principalRead{
 	{"store/passkeys.go", "setupUnfinishedTx", 1, readOwnOrInternal},
 	{"store/passkeys.go", "operatorFactorRequiredTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "recheckLoginTx", 1, readOwnOrInternal},
+	{"store/passwords.go", "recoveryUnfinishedTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "auditLinkSuspensionsTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "initializePermissions", 1, readOwnOrInternal},
 	{"store/queries.go", "ownerProtectedTx", 1, readOwnOrInternal},
@@ -333,12 +338,27 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
+	// #3243: which of a room's holders, and of the ids LiveKit or a socket
+	// named, are agents. Ids alone, for the enforcement; nobody is served
+	// them.
+	{"store/agent_voice_holders.go", "invalidAgentHoldersTx", 1, readOwnOrInternal},
+	{"store/agent_voice_holders.go", "Store.AgentsAmong", 1, readOwnOrInternal},
 	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
+	// #3236: whether anyone but an agent joined a temporary room since it was
+	// seen empty, or is connected to it: kinds by id, never served.
+	{"store/temporary_room_lifecycle.go", "Store.CloseEmptyTemporaryRoom", 1, readOwnOrInternal},
+	{"store/temporary_room_lifecycle.go", "Store.HoldsTemporaryRoomOpen", 1, readOwnOrInternal},
 	// #3250: a permission write's dry run. The snapshot reads every
 	// person's holdings and the links' makers, by id, never served; the
 	// names it may give go through the caller's may-know view.
 	{"store/permissions_dry_run.go", "Store.dryRunSnapshotTx", 2, readOwnOrInternal},
 	{"store/permissions_dry_run.go", "dryRunViewTx", 1, readPredicate},
+	// #3235: how many members of a temporary room hold a place, which leaves
+	// the disabled ones out. A count for the capacity check, never served.
+	{"store/temporary_room_access.go", "roomHasPlaceTx", 1, readOwnOrInternal},
+	// #3662: whether the member an add names is an agent, in the write itself;
+	// nothing of the row is answered.
+	{"store/temporary_room_access.go", "addSelfJoinedAgentTx", 1, readOwnOrInternal},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.

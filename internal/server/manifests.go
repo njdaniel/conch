@@ -105,6 +105,9 @@ func (s *Server) afterManifestWrite(ctx context.Context, id int64, manifest sche
 	if m, reason, err := s.agentManifest(ctx, id); err == nil && reason == "" {
 		s.dropAgentSubscriptionsRevokedBy(ctx, id, m)
 	}
+	// A voice grant it no longer holds ends in the room it is in now, one of
+	// the two halves as well as both (issue #3243).
+	s.agentVoiceMoved(ctx)
 }
 
 // writeManifestRefusal answers a manifest write the store refused, for the
@@ -122,7 +125,12 @@ func (s *Server) writeManifestRefusal(w http.ResponseWriter, r *http.Request, ca
 	var lacking *store.DeciderLacksManageMembersError
 	var botPolicy *store.BotManifestPolicyError
 	var exceeds *store.DelegationExceedsSponsorError
+	var room *store.TemporaryRoomError
 	switch {
+	case errors.As(err, &room):
+		// A temporary room as the admin approval channel (issue #3234), or
+		// in a channel grant (issue #3235).
+		s.refuseRoom(w, r, room)
 	case errors.Is(err, store.ErrAgentScopeRequestsOff):
 		// A held write with no agent-scope approval channel named (issue
 		// #3151): refused, nothing written, no request raised.
@@ -133,6 +141,18 @@ func (s *Server) writeManifestRefusal(w http.ResponseWriter, r *http.Request, ca
 		// read, so this says nothing of what the sponsor holds.
 		s.denyForbiddenFor(w, r, caller, "forbidden",
 			"only an owner or the agent's sponsor may widen its manifest; you may narrow it", "")
+	case errors.As(err, &exceeds) && exceeds.OwnerOnly:
+		// A voice grant (issue #3241), named as the writer gave it. Said to
+		// any writer who may not add one: it says nothing of the sponsor.
+		// Audited as the 403 above is, and without the element, which the
+		// caller chooses: varying it would get past the coalescer.
+		subject := r.Pattern
+		if subject == "" {
+			subject = "<unmatched>"
+		}
+		s.auditDenied(ctx, caller, subject, schema.ErrorCodeDelegationExceedsSponsor+" reason=voice_owner_only")
+		writeError(w, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor,
+			"only an owner, signed in themselves, may give an agent voice ("+exceeds.Element()+"); nothing was written")
 	case errors.As(err, &exceeds):
 		// Said only to an owner, the sponsor or the host, who may widen:
 		// the element as the writer gave it, and no reason.
