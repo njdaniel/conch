@@ -11,6 +11,7 @@ import { onCredentialReplacing, type CredentialMark } from './api';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { channelVoiceBusy, leaveVoiceForCall, readKey } from './voice/useVoice';
+import { translationSettingsHeading } from './translation/About';
 import { keyLabel } from './voice/keys';
 import { talkKeyInUse } from './voice/native/words';
 import type { InVoice } from './voice/useOccupancy';
@@ -25,7 +26,7 @@ import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
-import { AddPerson, JoiningSettings, OpenApproval, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
+import { AddPerson, JoiningSettings, OpenApproval, OpenTranslationSettings, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, RosterInList, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
@@ -408,6 +409,16 @@ export function Lobby({
     }),
     [joiningAsks],
   );
+  // Settings at Language and translation, asked for from a message's
+  // translation line (issue #2863): its heading takes focus, and focus goes
+  // back to that line's control after.
+  const toTranslation = useRef(false);
+  const translationOpener = useRef<HTMLElement | null>(null);
+  const openTranslation = useCallback((opener: HTMLElement) => {
+    toTranslation.current = true;
+    translationOpener.current = opener;
+    setSettingsOpen(true);
+  }, []);
   const asking = overlay !== undefined && overlay !== null;
   // The members panel is drawn over the page below the wide breakpoint, with a
   // backdrop, and then it is a modal drawer like Settings: focus goes into it,
@@ -578,8 +589,14 @@ export function Lobby({
   useEffect(() => {
     if (asking) return;
     if (settingsOpen) {
+      const translation = toTranslation.current ? document.getElementById(translationSettingsHeading) : null;
+      toTranslation.current = false;
       if (toJoining.current) toJoining.current = false;
-      else settingsHeading.current?.focus();
+      else if (translation !== null) {
+        // To the top, not only into view: what it explains comes after it.
+        translation.scrollIntoView({ block: 'start' });
+        translation.focus({ preventScroll: true });
+      } else settingsHeading.current?.focus();
     } else if (settingsClosed.current) {
       settingsClosed.current = false;
       // The button is inert behind the voice options sheet: focus belongs in
@@ -588,7 +605,11 @@ export function Lobby({
       // moves only from the body, nothing, the closed panel or an inert subtree.
       const at = document.activeElement;
       const stranded = at === null || at === document.body || at.closest('[inert]') !== null || at.closest('#settings-panel') !== null;
-      if (!sheetModal.current && stranded) settingsButton.current?.focus();
+      const opener = translationOpener.current;
+      translationOpener.current = null;
+      // The message may have been drawn again, or be gone, by now.
+      const back = opener?.isConnected === true && opener.closest('[hidden], [inert]') === null ? opener : settingsButton.current;
+      if (!sheetModal.current && stranded) back?.focus();
     }
   }, [settingsOpen, asking]);
   // Focus goes back to Members once the panel has closed: until then the
@@ -615,6 +636,7 @@ export function Lobby({
       button = membersButton.current ?? opener;
     } else if (settingsOpen && opener.closest('#settings-panel') !== null) {
       setSettingsOpen(false);
+      translationOpener.current = null;
       button = settingsButton.current ?? opener;
     }
     dmOpener.current = { button, view };
@@ -858,6 +880,7 @@ export function Lobby({
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
+    <OpenTranslationSettings.Provider value={openTranslation}>
     <OverlayReport.Provider value={reportOverlay}>
     <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
@@ -1275,6 +1298,7 @@ export function Lobby({
     </AddPerson.Provider>
     </DmOpened.Provider>
     </OverlayReport.Provider>
+    </OpenTranslationSettings.Provider>
     </SettingsOpen.Provider>
     </JoiningSettings.Provider>
   );

@@ -16,8 +16,6 @@
 // memory for this run, which the poll may use.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -25,7 +23,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { startConchd, type Disposable } from './conchd.ts';
 import { startSecretBus, type SecretBus } from './keyring.ts';
-import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, windows, type Launched } from './launch.ts';
 
 interface Notice {
   readonly id: number;
@@ -82,6 +80,7 @@ async function startNotifyDaemon(bus: SecretBus) {
 }
 
 test.describe('a notice about a server not in force', () => {
+  test.skip(windows, 'D-Bus: the notice is read and clicked on a notification server of the test\'s own; Windows gives no other program a toast to read or click');
   test.skip(why !== null && process.env['CI'] === undefined, why ?? '');
 
   let a: Disposable;
@@ -100,7 +99,7 @@ test.describe('a notice about a server not in force', () => {
     b = await startConchd();
     bus = await startSecretBus({ keyring: 'none' });
     daemon = await startNotifyDaemon(bus);
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-notices-'));
+    userData = privateDir('conch-desktop-notices-');
     app = launch({ debugPort: true, userData, env: bus.env, args: ['--password-store=basic'] });
     browser = await chromium.connectOverCDP(await app.cdpUrl());
     page = await livePage(browser);
@@ -113,7 +112,7 @@ test.describe('a notice about a server not in force', () => {
     await bus.stop();
     await a.stop();
     await b.stop();
-    rmSync(userData, { recursive: true, force: true });
+    removeDir(userData);
   });
 
   test('a message posted on B while A is in force brings one notice; its click switches to B', async () => {

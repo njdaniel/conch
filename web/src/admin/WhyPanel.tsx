@@ -11,6 +11,7 @@
 // it again. Refusals are shown by code in the page's own words.
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { SettingsOpen } from '../joiningSettings';
 import type { ChannelV0 } from '../schema/channel';
 import type { PermissionWhyAction, PermissionWhyResponseV1 } from '../schema/generated';
@@ -144,7 +145,7 @@ export function WhoCanPanel({ who, channels, onUnauthorized }: { readonly who: W
         aria-label="Who can, and why"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!ready) return;
+          if (!ready || asked.phase === 'asking') return;
           ask(action, picked?.id, channelId);
         }}
       >
@@ -211,7 +212,7 @@ export function WhoCanPanel({ who, channels, onUnauthorized }: { readonly who: W
             </select>
           </label>
         ) : null}
-        <button type="submit" disabled={!ready || asked.phase === 'asking'} aria-busy={asked.phase === 'asking'}>
+        <button type="submit" disabled={!ready} {...busyButton(asked.phase === 'asking')}>
           {asked.phase === 'asking' ? 'Asking…' : 'Ask'}
         </button>
       </form>
@@ -235,8 +236,9 @@ export function WhyButton({ action, label, onUnauthorized }: { readonly action: 
         className="quiet"
         aria-expanded={open}
         aria-label={`Why can't you ${label}?`}
-        disabled={asked.phase === 'asking'}
+        {...busyButton(asked.phase === 'asking')}
         onClick={() => {
+          if (asked.phase === 'asking') return;
           if (open) reset();
           else ask(action);
         }}

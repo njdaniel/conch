@@ -149,8 +149,11 @@ bash ops/issue-claim.sh release 123 --agent 'codex-session-20261026-01' \
 - `review` requires one open PR on the recorded branch, records its link, and
   moves to Review. The reservation and busy label remain through review.
 - `complete` requires a merged PR on that branch, moves to Ready to test and
-  removes the busy label/reservation. It does not close acceptance issues or
-  mark Done: deployed acceptance evidence is still required. With
+  removes the busy label/reservation. When a fix went to main in a group PR
+  instead, finish its claim by adding `--pr NUMBER` to `complete`. The named PR
+  must be merged into the repository's default branch and close the issue in
+  this repository; the issue must be closed too. It does not close acceptance
+  issues or mark Done: deployed acceptance evidence is still required. With
   `--remove-worktree` it then removes the branch's worktree through
   `ops/worktree-gc.sh` (below), which keeps and reports one that is not safe
   to remove.
