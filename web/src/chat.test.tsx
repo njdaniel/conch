@@ -8,6 +8,7 @@ import { heldOverText, heldText, pausedText } from './Composer';
 import { clock } from './Conversation';
 import { maxHeld, pageSize } from './state/messages';
 import { dateOf, dateTimeOf } from './time';
+import type * as Translation from './translation/MessageTranslation';
 
 // A test that renders a whole held history, or is otherwise slow: about 6 s
 // locally and three times that on CI runners (#1940).
@@ -78,6 +79,16 @@ class FakeSocket {
     });
   }
 }
+
+// A message row calls useMessageTranslation once when it is drawn.
+const { drawn } = vi.hoisted(() => ({ drawn: [] as number[] }));
+vi.mock('./translation/MessageTranslation', async (original) => {
+  const real = await original<typeof Translation>();
+  return { ...real, useMessageTranslation: (args: Parameters<typeof real.useMessageTranslation>[0]) => {
+    drawn.push(args.message.id);
+    return real.useMessageTranslation(args);
+  } };
+});
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -520,6 +531,22 @@ describe('dates in the message history', () => {
     const thread = within(await screen.findByRole('list', { name: 'Root and replies' }));
     expect(thread.getAllByRole('separator').map((row) => row.textContent)).toEqual([dateOf(beforeMidnight), dateOf(midnight)]);
     expect(thread.getAllByRole('listitem').map((row) => row.querySelector('.body')?.textContent)).toEqual(['thread root', 'next day reply']);
+  });
+});
+
+describe('writing', () => {
+  it('draws no message row for a key, with all the page hands the conversation (issue #3817)', async () => {
+    server.history['general'] = [message(1, 'one'), message(2, 'two', { thread_root_id: 1 }), message(3, 'three', { author_id: 2 })];
+    await connect(await openChat());
+    await waitFor(() => { expect(lines()).toHaveLength(3); });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(drawn.length).toBeGreaterThan(0);
+    drawn.length = 0;
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
+    fireEvent.change(box, { target: { value: 'h' } });
+    fireEvent.change(box, { target: { value: 'he' } });
+    expect(box.value).toBe('he');
+    expect(drawn).toEqual([]);
   });
 });
 
