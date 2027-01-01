@@ -1215,6 +1215,25 @@ describe('sharing', () => {
     }
   });
 
+  // Issue #3876.
+  it('the sharer is told that a share waits for the connection, and nothing of a renewed room', async () => {
+    const t = setup();
+    t.client.join('general');
+    await act(settle);
+    fireEvent.click(await within(voice()).findByRole('button', { name: 'Share screen' }));
+    await act(settle);
+    act(() => {
+      t.rooms[0]?.events?.onScreenInterrupted();
+    });
+    expect(await within(voice()).findByText('Voice is reconnecting. Your share goes on once it is back.')).toBeTruthy();
+    act(() => {
+      t.rooms[0]?.events?.onReconnected();
+    });
+    await act(settle);
+    expect(await within(voice()).findByText('You are sharing your screen with sound.')).toBeTruthy();
+    expect(within(voice()).queryByText(/voice room was renewed/)).toBeNull();
+  });
+
   it('the reason may come after the room withdrew the share, and replaces the guess', async () => {
     const t = setup();
     t.client.join('general');

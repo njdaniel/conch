@@ -160,7 +160,11 @@ test.describe('the camera on a phone with LiveKit', () => {
     const cameraCalls: string[] = [];
     page.on('request', (req) => {
       const url = new URL(req.url());
-      if (url.pathname.endsWith('/voice/camera')) cameraCalls.push(`${req.method()} ${url.search}`);
+      if (!url.pathname.endsWith('/voice/camera')) return;
+      // But for the join each claim comes from (#3879), which is random.
+      if (req.method() === 'POST') expect(url.searchParams.get('join')).toMatch(/^[0-9a-f]{32}$/);
+      url.searchParams.delete('join');
+      cameraCalls.push(`${req.method()} ${url.search}`);
     });
     await signIn(page, vw, member.token, member.name);
     await openChannel(page, vw.channel);

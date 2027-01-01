@@ -433,6 +433,7 @@ func (s *Server) temporaryRoomsClosed(ctx context.Context, closed []store.Closed
 	var members []int64
 	for _, room := range closed {
 		s.voice.unwatchRoom(room.ChannelID)
+		s.voice.forgetJoins(room.ChannelID, 0)
 		for _, id := range room.Members {
 			s.hub.DropPrincipal(room.ChannelID, id)
 			s.events.dropPrincipal(room.ChannelID, id)

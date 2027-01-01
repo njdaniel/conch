@@ -76,7 +76,7 @@ import { keyLabel, talkKeyForMouseButton } from './keys';
 import { departureBound, useDepartedOccupancy, useVisibleOccupancy } from './departure';
 import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import { occupants, qualityLabel, serverMutedIn, serverMutes, sharers, type Occupant } from './presence';
-import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
+import { endedNote, ownPageNote, reconnectingNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { MuteForEveryone } from './MuteForEveryone';
 import { channelNamed, mutedByModerator, mutedByModeratorShort, mutedByModeratorTitle, mutedLine, liftedLine, useReadMutes, useRoomMutes, useServerMute, type ServerMute } from './serverMute';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
@@ -2796,7 +2796,7 @@ function ShareNotes({ voice, onMore, othersShare, showLine = true }: { readonly 
         </>
       );
     case 'resuming':
-      return <p role="status">{resumingNote}</p>;
+      return <p role="status">{share.reconnecting === true ? reconnectingNote : resumingNote}</p>;
     case 'claiming':
     case 'picking':
     case 'publishing':

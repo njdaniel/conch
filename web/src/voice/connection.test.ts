@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CompanionEndReason, CompanionGrantResult, CompanionPageEnd } from '../platform/desktop/bridge';
-import type { ShareClaimResult, TransmitAnswer, VoiceSessionResult, VoiceViewerResult } from '../api';
-import { voicePresenceV2Schema, voicePresenceV3Schema, type VoicePresenceV2 } from '../schema/voice';
+import type { ShareClaimResult, TransmitAnswer, VoiceJoinStanding, VoiceSessionResult, VoiceViewerResult } from '../api';
+import { voicePresenceV2Schema, voicePresenceV3Schema, type VoicePresenceV2, type VoiceSessionRequestV1 } from '../schema/voice';
 import type { CameraClaimResult } from '../api';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
-import { VoiceClient, openAudio, chosenGone, companionDefaultQuality, companionInsecure, companionQualities, companionEnds, companionQuality, companionLeftWatching, companionLost, companionRefusals, shareQualityRefusedNote, type CompanionEnv, earlierGone, levelEvery, lineEvery, meterEvery, outputMoved, outputRefused, endingLimit, reconnectLimit, reportWait, type CameraTrack, type Microphone, type ModeStore, type Output, type Phase, type Processing, type ProcessingStore, type Room, type RoomEvents, type ShareSink } from './connection';
+import { VoiceClient, openAudio, chosenGone, companionDefaultQuality, companionInsecure, companionQualities, companionEnds, companionQuality, companionLeftWatching, companionLost, companionRefusals, shareQualityRefusedNote, type CompanionEnv, earlierGone, levelEvery, lineEvery, meterEvery, outputMoved, outputRefused, endingLimit, handoffLimit, reconnectLimit, reportWait, standingAgain, standingWait, type CameraTrack, type Microphone, type ModeStore, type Output, type Phase, type Processing, type ProcessingStore, type Room, type RoomEvents, type ShareSink } from './connection';
 import { shareNote } from './native/words';
 import { qualityLaterNote, resumeLimit, settleQuality, type Captured, type KeptScreen, type SettledQuality, type ShareQuality } from './share';
 import { defaultTail } from './gate';
@@ -13,6 +13,8 @@ import { FakeClock, settle } from './fakes';
 
 const token = 'join-token-secret-value';
 const roomName = 'conch-room-secret-name';
+// What a page names its join by (issue #3879).
+const joinIds = /^[0-9a-f]{32}$/;
 
 class StubRoom implements Room {
   events: RoomEvents | null = null;
@@ -436,11 +438,17 @@ function setup(
   companion?: (order: string[]) => CompanionEnv,
   // Issue #3575: when the saved volumes are known; absent, nothing is waited for.
   volumesReady?: () => Promise<void>,
+  // Issue #3879: conchd's word on the page's join; absent, it is not asked.
+  standing?: () => Promise<VoiceJoinStanding>,
 ) {
   const clock = new FakeClock();
   const order: string[] = [];
   const rooms: StubRoom[] = [];
   const asked: string[] = [];
+  // The join each session, question and claim named.
+  const joins: VoiceSessionRequestV1[] = [];
+  const questions: string[] = [];
+  const claimedFrom: (string | undefined)[] = [];
   const reports: string[] = [];
   // The channel each report named (issue #728).
   const reportedIn: string[] = [];
@@ -489,8 +497,15 @@ function setup(
       },
       trace: (line) => trace.push(line),
       random: () => 0.999999,
-      createSession: (channel) => {
+      ...(standing === undefined ? {} : {
+        joinStanding: (_channel: string, join: string) => {
+          questions.push(join);
+          return standing();
+        },
+      }),
+      createSession: (channel, join) => {
         asked.push(channel);
+        joins.push(join);
         camLog.push(`session ${channel}`);
         return Promise.resolve(sessions.shift() ?? okSession());
       },
@@ -515,7 +530,8 @@ function setup(
         rooms.push(room);
         return room;
       },
-      claimShare: (channel, quality) => {
+      claimShare: (channel, quality, _startedAt, join) => {
+        claimedFrom.push(join);
         order.push(`claim ${channel}`);
         shares.push(`claim ${channel}`);
         shareQualities.push(quality);
@@ -526,7 +542,8 @@ function setup(
         shares.push(`stop ${channel}`);
         return Promise.resolve();
       },
-      claimCamera: (channel, startedAt) => {
+      claimCamera: (channel, startedAt, join) => {
+        claimedFrom.push(join);
         camLog.push(startedAt === undefined ? `POST ${channel}` : `POST ${channel} ?started_at=${startedAt}`);
         const answer = cameraAnswers.shift() ?? cameraGranted;
         if (camera?.holdClaims !== true) return Promise.resolve(answer);
@@ -549,7 +566,7 @@ function setup(
   const emitOnline = () => {
     for (const listener of [...online]) listener();
   };
-  return { client, clock, rooms, asked, reports, reportedIn, shares, shareQualities, shareAnswers, log, answer, trace, camLog, claimsWaiting, viewerLog, order, emitOnline, onlineCount: () => online.size };
+  return { client, clock, rooms, asked, joins, questions, claimedFrom, reports, reportedIn, shares, shareQualities, shareAnswers, log, answer, trace, camLog, claimsWaiting, viewerLog, order, emitOnline, onlineCount: () => online.size };
 }
 
 const cameraGranted: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-10-16T00:00:01.000Z' } };
@@ -1368,15 +1385,15 @@ describe('disconnects', () => {
     u.rooms[0]?.events?.onDisconnected('duplicate_identity');
     await settle();
     u.client.removed('You were removed from voice');
-    expect(u.client.snapshot().why).toMatch(/Another device/);
+    expect(u.client.snapshot().why).toBe('You joined voice on another device.');
   });
 
-  it('a duplicate identity stops, saying another device took over', async () => {
+  it('a duplicate identity stops, saying the person joined on another device', async () => {
     const t = await joined();
     t.rooms[0]?.events?.onDisconnected('duplicate_identity');
     await settle();
     expect(t.client.snapshot().phase).toBe('stopped');
-    expect(t.client.snapshot().why).toMatch(/Another device/);
+    expect(t.client.snapshot().why).toBe('You joined voice on another device.');
     t.clock.advance(60_000);
     await settle();
     expect(t.asked).toHaveLength(1);
@@ -2006,6 +2023,8 @@ const presenceWith = (sharing: number | null): VoicePresenceV2 => ({
     },
   ],
 });
+// Somebody else alone is in the room.
+const without = (doc: VoicePresenceV2): VoicePresenceV2 => ({ ...doc, rooms: doc.rooms.map((r) => ({ ...r, participants: r.participants.filter((p) => p.principal_id !== 7) })) });
 // A conchd that cannot reach LiveKit shows nobody.
 const unreachable: VoicePresenceV2 = { ...presenceWith(null), available: false, rooms: [] };
 
@@ -2050,8 +2069,10 @@ it.each((['browser', 'desktop'] as const).flatMap((platform) => ([
   }
   await settle();
   expect(claimShare).toHaveBeenCalledTimes(2);
-  expect(claimShare).toHaveBeenNthCalledWith(1, 'general', legacyQuality);
-  expect(claimShare).toHaveBeenNthCalledWith(2, 'general', legacyQuality);
+  // Claimed from the page's join (issue #3879), which the companion has none of.
+  const from: unknown = platform === 'desktop' ? undefined : expect.stringMatching(joinIds);
+  expect(claimShare).toHaveBeenNthCalledWith(1, 'general', legacyQuality, undefined, from);
+  expect(claimShare).toHaveBeenNthCalledWith(2, 'general', legacyQuality, undefined, from);
   client.presence({ ...presenceWith(7), schema: voicePresenceV3Schema }, voicePresenceV3Schema);
   expect(client.snapshot()).toMatchObject({ share: { kind: 'sharing' }, shareQualityV3: true, shareQuality: legacyQuality });
   client.stopShare();
@@ -2279,6 +2300,27 @@ describe('sharing through the client', () => {
     await t.client.leave();
     expect(t.client.snapshot()).toMatchObject({ phase: 'idle', share: { kind: 'idle', ended: 'left' } });
     expect(t.shares).toEqual(['claim general', 'claim general', 'stop general']);
+  });
+
+  // Issue #3876: a full reconnect takes this person's connection out of the room
+  // for a moment.
+  it.each([
+    ['says nothing', {}, null],
+    ['says an operator stopped the share', { share_ended: { reason: 'operator', started_at: '2026-10-16T00:00:00.000Z', ended_at: '2026-10-16T00:01:00.000Z' } } as const, 'operator'],
+  ])('presence without this person, which %s, in a full reconnect', async (_what, words, ended) => {
+    const t = await joined();
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.rooms[0]?.events?.onReconnecting();
+    t.client.presence({ ...without(presenceWith(null)), ...words }, voicePresenceV2Schema);
+    await settle();
+    expect(t.client.snapshot().share).toMatchObject(ended === null ? { kind: 'sharing' } : { kind: 'idle', ended });
+    // Back in the room without the share, it has ended.
+    t.rooms[0]?.events?.onReconnected();
+    t.client.presence(presenceWith(null), voicePresenceV2Schema);
+    await settle();
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: ended ?? 'server' });
   });
 
   it('a connection that goes while conchd does not reach LiveKit ends the share as lost', async () => {
@@ -2726,7 +2768,42 @@ describe('watching several streams', () => {
     expect([...t.client.snapshot().watched]).toEqual([8]);
   });
 
-  it('a sharer who leaves while this person stays is let go at once, not waited for', async () => {
+  it.each([
+    ['back with the same stream', twoStreams(), [8, 9]],
+    ['back without it', twoStreams([7, 8, 9], [9]), [9]],
+    ['not back in time', null, [9]],
+  ])('a sharer missing from the room for a moment is waited for: %s', async (_what, next, watched) => {
+    const t = setup();
+    await joined(t);
+    t.client.presence(twoStreams(), voicePresenceV2Schema);
+    t.client.watchStream(8, true);
+    t.client.watchStream(9, true);
+    t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    t.clock.advance(handoffLimit - 1);
+    // A second document without them does not begin the wait again.
+    t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    expect([...t.client.snapshot().watched]).toEqual([8, 9]);
+    if (next === null) t.clock.advance(1);
+    else t.client.presence(next, voicePresenceV2Schema);
+    expect([...t.client.snapshot().watched]).toEqual(watched);
+    t.clock.advance(resumeLimit);
+    expect([...t.client.snapshot().watched]).toEqual(watched);
+  });
+
+  it('a sharer missing from the room that is then renewed is waited for as long as everyone else', async () => {
+    const t = setup([okSession(), okSession()]);
+    await joined(t);
+    t.client.presence(twoStreams(), voicePresenceV2Schema);
+    t.client.watchStream(8, true);
+    t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    t.client.presence(twoStreams([], []), voicePresenceV2Schema);
+    t.clock.advance(resumeLimit - 1);
+    expect([...t.client.snapshot().watched]).toEqual([8]);
+    t.clock.advance(1);
+    expect([...t.client.snapshot().watched]).toEqual([]);
+  });
+
+  it('a sharer who left and comes back with a new share is not watched unasked', async () => {
     const t = setup();
     await joined(t);
     t.client.presence(twoStreams(), voicePresenceV2Schema);
@@ -2735,11 +2812,10 @@ describe('watching several streams', () => {
     t.client.focusShare(8);
     // 8 left voice altogether; 7 and 9 are still here.
     t.client.presence(twoStreams([7, 9], [9]), voicePresenceV2Schema);
+    const again = twoStreams();
+    t.client.presence({ ...again, rooms: again.rooms.map((r) => ({ participants: r.participants.map((p) => (p.principal_id === 8 ? { ...p, share_started_at: '2026-10-16T00:30:00.000Z' } : p)) })) }, voicePresenceV2Schema);
     expect([...t.client.snapshot().watched]).toEqual([9]);
     expect(t.client.snapshot().focusedShare).toBeNull();
-    // Nothing waits for 8: back with a new share, it is not watched unasked.
-    t.client.presence(twoStreams(), voicePresenceV2Schema);
-    expect([...t.client.snapshot().watched]).toEqual([9]);
     t.clock.advance(resumeLimit);
     expect([...t.client.snapshot().watched]).toEqual([9]);
   });
@@ -5637,5 +5713,424 @@ describe('the meter\'s audio context', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+// Issue #3879: the person's own voice on two devices, one of which comes back
+// by itself after the person has joined on the other.
+describe('moving voice to another device', () => {
+  const standsAs = (...answers: VoiceJoinStanding[]) => () => Promise.resolve(answers.length > 1 ? (answers.shift() ?? 'none') : (answers[0] ?? 'none'));
+  const asking = (standing: () => Promise<VoiceJoinStanding>, sessions?: VoiceSessionResult[]) =>
+    setup(sessions, [], 0, false, undefined, undefined, undefined, undefined, undefined, [], undefined, undefined, standing);
+  const first = (t: ReturnType<typeof setup>): StubRoom => {
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    return room;
+  };
+  const never = () => new Promise<VoiceJoinStanding>(() => undefined);
+  const movedTo = 'You joined voice on another device.';
+
+  // restarted is a full reconnect LiveKit has taken.
+  const restarted = async (t: ReturnType<typeof setup>, back = true) => {
+    const { events } = first(t);
+    events?.onReconnecting();
+    events?.onRestarted();
+    if (back) events?.onReconnected();
+    await settle();
+  };
+
+  it('each press of Join is a join of its own, and a later session of it is a rejoin', async () => {
+    const t = await joined(asking(standsAs('current')));
+    first(t).events?.onDisconnected('room_deleted');
+    await settle();
+    await t.client.leave();
+    t.client.join('general');
+    await settle();
+    const [pressed, renewed, again] = t.joins;
+    expect(pressed).toEqual({ join_id: expect.stringMatching(joinIds) as string });
+    expect(renewed).toEqual({ join_id: pressed?.join_id, rejoin: true });
+    expect(again).toEqual({ join_id: expect.stringMatching(joinIds) as string });
+    expect(again?.join_id).not.toBe(pressed?.join_id);
+    expect(JSON.stringify(t.client.snapshot())).not.toContain(again?.join_id);
+  });
+
+  it('a press conchd has not answered with a session is still the press', async () => {
+    const t = asking(standsAs('current'), [{ ok: false, failure: 'network' }, okSession()]);
+    t.client.join('general');
+    await settle();
+    t.clock.advance(60_000);
+    await settle();
+    expect(t.joins).toHaveLength(2);
+    expect(t.joins[1]).toEqual(t.joins[0]);
+    expect(t.questions).toEqual([]);
+  });
+
+  it('the camera and the share are claimed from the join', async () => {
+    const t = await joined(asking(standsAs('current')));
+    void t.client.startCamera();
+    await settle();
+    t.client.startShare();
+    await settle();
+    expect(t.claimedFrom.length).toBeGreaterThan(1);
+    expect(new Set(t.claimedFrom)).toEqual(new Set([t.joins[0]?.join_id]));
+  });
+
+  it('a rejoin refused because the person joined elsewhere stops, and Join is offered', async () => {
+    const t = await joined(asking(standsAs('current'), [okSession(), { ok: false, failure: 'invalid', status: 409, code: 'voice_session_replaced' }]));
+    first(t).events?.onDisconnected('room_deleted');
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'stopped', why: movedTo });
+    expect(t.rooms).toHaveLength(1);
+  });
+
+  describe('put out by another connection', () => {
+    it.each<[string, VoiceJoinStanding, boolean]>([
+      ['comes back if conchd says the join is current', 'current', true],
+      ['stops if the person joined elsewhere', 'replaced', false],
+      ['stops if conchd cannot tell: an older one, one restarted, or voice moved to another client', 'unknown', false],
+      ['stops without an answer', 'none', false],
+    ])('%s', async (_what, standing, back) => {
+      const t = await joined(asking(standsAs(standing)));
+      first(t).events?.onDisconnected('duplicate_identity');
+      await settle();
+      expect(t.questions).toEqual(back ? [t.joins[0]?.join_id, t.joins[0]?.join_id] : [t.joins[0]?.join_id]);
+      expect(t.client.snapshot()).toMatchObject(back ? { phase: 'connected', why: null } : { phase: 'stopped', why: movedTo });
+      t.clock.advance(60_000);
+      await settle();
+      expect(t.asked).toHaveLength(back ? 2 : 1);
+    });
+
+    it('stops when the answer takes too long', async () => {
+      const t = await joined(asking(never));
+      first(t).events?.onDisconnected('duplicate_identity');
+      await settle();
+      t.clock.advance(standingWait);
+      await settle();
+      expect(t.client.snapshot()).toMatchObject({ phase: 'stopped', why: movedTo });
+      expect(t.asked).toHaveLength(1);
+    });
+  });
+
+  describe('a connection made anew without a press', () => {
+    it('a resume of the old one asks nothing', async () => {
+      const t = await joined(asking(standsAs('replaced')));
+      first(t).events?.onReconnecting();
+      first(t).events?.onReconnected();
+      await settle();
+      expect(t.questions).toEqual([]);
+      expect(t.client.snapshot().phase).toBe('connected');
+    });
+
+    it.each<[string, (client: VoiceClient) => void, { readonly pressed: boolean }]>([
+      ['push to talk stays shut until a new press', () => undefined, { pressed: true }],
+      ['a muted person stays muted', (client) => { client.setMuted(true); }, { pressed: false }],
+      ['a deafened person stays deafened', (client) => { client.setDeafened(true); }, { pressed: false }],
+      ['a moderator’s mute holds', (client) => { client.setServerMuted(true); }, { pressed: false }],
+    ])('sends nothing until conchd answers, and then as the person had it: %s', async (_what, before, { pressed }) => {
+      for (const standing of ['current', 'unknown', 'late'] as const) {
+        const t = await joined(asking(standing === 'late' ? never : standsAs(standing)));
+        t.client.press();
+        await settle();
+        before(t.client);
+        await settle();
+        const { events } = first(t);
+        events?.onReconnecting();
+        await settle();
+        first(t).sending = [];
+        events?.onRestarted();
+        events?.onReconnected();
+        t.client.press();
+        expect(t.client.snapshot().phase).toBe('reconnecting');
+        await settle();
+        if (standing === 'late') {
+          t.client.press();
+          t.clock.advance(standingWait - 1);
+          await settle();
+          expect(t.client.snapshot().phase).toBe('reconnecting');
+          t.clock.advance(1);
+          await settle();
+        }
+        expect(t.client.snapshot().phase).toBe('connected');
+        expect(first(t).sending, standing).not.toContain(true);
+        t.client.press();
+        await settle();
+        expect(first(t).sending.includes(true), standing).toBe(pressed);
+      }
+    });
+
+    it('stops if the person joined elsewhere, without a sound or a picture', async () => {
+      const t = await joined(asking(standsAs('replaced')));
+      void t.client.startCamera();
+      await settle();
+      expect(first(t).camState).toBe('published');
+      first(t).events?.onReconnecting();
+      first(t).events?.onRestarted();
+      first(t).events?.onCameraInterrupted();
+      first(t).camLog.length = 0;
+      await settle();
+      first(t).events?.onReconnected();
+      t.client.press();
+      await settle();
+      expect(t.client.snapshot()).toMatchObject({ phase: 'stopped', why: movedTo, camera: { kind: 'off' } });
+      expect(first(t).closed).toBe(true);
+      expect(first(t).sending).not.toContain(true);
+      expect(t.camLog).not.toContain('publish camera');
+      expect(t.camLog.filter((l) => l.startsWith('POST'))).toEqual([]);
+    });
+
+    it('goes on after a while without an answer, keeps asking, and stops on a late one', async () => {
+      let answer: VoiceJoinStanding = 'none';
+      const t = await joined(asking(() => Promise.resolve(answer)));
+      await restarted(t);
+      expect(t.client.snapshot().phase).toBe('reconnecting');
+      t.clock.advance(standingWait);
+      await settle();
+      expect(t.client.snapshot().phase).toBe('connected');
+      t.client.press();
+      await settle();
+      expect(first(t).sending.at(-1)).toBe(true);
+      answer = 'replaced';
+      t.clock.advance(standingAgain);
+      await settle();
+      expect(t.client.snapshot()).toMatchObject({ phase: 'stopped', why: movedTo });
+      const asked = t.questions.length;
+      t.clock.advance(60_000);
+      await settle();
+      expect(t.questions).toHaveLength(asked);
+    });
+
+    it('answered before the reconnect is over waits for the reconnect', async () => {
+      const t = await joined(asking(standsAs('current')));
+      await restarted(t, false);
+      expect(t.client.snapshot().phase).toBe('reconnecting');
+      first(t).events?.onReconnected();
+      await settle();
+      expect(t.client.snapshot().phase).toBe('connected');
+      expect(t.questions).toHaveLength(1);
+    });
+
+    it('lost again while it waits is not up with the first answer', async () => {
+      const answers: ((s: VoiceJoinStanding) => void)[] = [];
+      const t = await joined(asking(() => new Promise((resolve) => { answers.push(resolve); })));
+      await restarted(t);
+      first(t).events?.onReconnecting();
+      first(t).events?.onRestarted();
+      answers[0]?.('current');
+      await settle();
+      expect(t.client.snapshot().phase).toBe('reconnecting');
+      answers[1]?.('current');
+      await settle();
+      expect(t.client.snapshot().phase).toBe('reconnecting');
+      first(t).events?.onReconnected();
+      await settle();
+      expect(t.client.snapshot().phase).toBe('connected');
+    });
+
+    it('out of voice for another reason while it waits, it is not asked about again', async () => {
+      const t = await joined(asking(standsAs('none'), [okSession(), { ok: false, failure: 'invalid', status: 404 }]));
+      await restarted(t);
+      expect(t.questions).toHaveLength(1);
+      first(t).events?.onDisconnected('room_deleted');
+      await settle();
+      expect(t.client.snapshot().phase).toBe('stopped');
+      t.clock.advance(60_000);
+      await settle();
+      expect(t.questions).toHaveLength(1);
+    });
+
+    it('made by the page itself, and lost for a moment while it waits, is up only once it is back', async () => {
+      const t = await joined(asking(never));
+      first(t).events?.onDisconnected('room_deleted');
+      await settle();
+      const room = t.rooms[1];
+      expect(t.questions).toHaveLength(1);
+      expect(t.client.snapshot().phase).toBe('connecting');
+      room?.events?.onReconnecting();
+      t.clock.advance(standingWait);
+      await settle();
+      expect(t.client.snapshot().phase).toBe('reconnecting');
+      room?.events?.onReconnected();
+      await settle();
+      expect(t.client.snapshot().phase).toBe('connected');
+    });
+
+    it('leaving while it waits ends the question', async () => {
+      const t = await joined(asking(standsAs('none')));
+      await restarted(t);
+      await t.client.leave();
+      const asked = t.questions.length;
+      t.clock.advance(60_000);
+      await settle();
+      expect(t.questions).toHaveLength(asked);
+      expect(t.client.snapshot()).toMatchObject({ phase: 'idle', why: null });
+    });
+  });
+
+  // Two pages of one person, one conchd and one LiveKit, which has a person in
+  // the room once: a connection puts the one before it out.
+  const world = (conchd: 'new' | 'older') => {
+    let current: string | null = null;
+    let inRoom: StubRoom | null = null;
+    let connections = 0;
+    // Pages whose way to LiveKit is down: they are not told they were put out.
+    const away = new Set<StubRoom>();
+    const take = (room: StubRoom) => {
+      connections++;
+      const before = inRoom;
+      inRoom = room;
+      if (before !== null && before !== room && !away.has(before)) before.events?.onDisconnected('duplicate_identity');
+    };
+    const device = () => {
+      const clock = new FakeClock();
+      const rooms: StubRoom[] = [];
+      const camLog: string[] = [];
+      const standingOf = (join: string | undefined): VoiceJoinStanding => {
+        if (conchd === 'older' || current === null) return 'unknown';
+        return join === current ? 'current' : 'replaced';
+      };
+      const client = new VoiceClient({
+        clock, mode: pushToTalk, random: () => 0.5,
+        createSession: (_channel, { join_id, rejoin }) => {
+          if (conchd === 'older') return Promise.resolve(okSession());
+          if (rejoin === true && standingOf(join_id) === 'replaced') return Promise.resolve({ ok: false, failure: 'invalid', status: 409, code: 'voice_session_replaced' });
+          current = join_id ?? null;
+          return Promise.resolve(okSession());
+        },
+        joinStanding: (_channel, join) => Promise.resolve(standingOf(join)),
+        report: () => Promise.resolve('ok'),
+        newRoom: () => {
+          const room = new StubRoom();
+          room.camLog = camLog;
+          const { connect, close } = room;
+          room.connect = async (...args) => {
+            await connect(...args);
+            take(room);
+          };
+          room.close = () => {
+            if (inRoom === room) inRoom = null;
+            return close();
+          };
+          rooms.push(room);
+          return room;
+        },
+        claimShare: () => Promise.resolve(claim),
+        stopShare: () => Promise.resolve(),
+        claimCamera: (_channel, startedAt, join) => {
+          const refused = standingOf(join) === 'replaced' || (startedAt !== undefined && standingOf(join) !== 'current' && conchd === 'new');
+          return Promise.resolve(refused ? { ok: false, failure: 'invalid', status: 409, code: 'voice_camera_stale' } : cameraGranted);
+        },
+        stopCamera: () => Promise.resolve(),
+      }, () => clock.now);
+      const last = () => rooms.at(-1);
+      return {
+        client, clock, camLog,
+        inVoice: () => inRoom !== null && inRoom === last(),
+        sent: () => rooms.some((r) => r.sending.at(-1) === true),
+        press: async () => {
+          client.join('general');
+          await settle();
+        },
+        away: async () => {
+          const room = last();
+          if (room === undefined) throw new Error('no room');
+          away.add(room);
+          room.events?.onReconnecting();
+          await settle();
+        },
+        // The SDK's own reconnect, LiveKit taking it at once.
+        back: async () => {
+          const room = last();
+          if (room === undefined) throw new Error('no room');
+          expect(client.snapshot().phase).toBe('reconnecting');
+          away.delete(room);
+          take(room);
+          room.events?.onRestarted();
+          room.events?.onCameraInterrupted();
+          await settle();
+          room.events?.onReconnected();
+          await settle();
+        },
+        // The room this page was in is gone from LiveKit.
+        gone: async (cause: 'room_deleted' | 'lost') => {
+          if (inRoom === last()) inRoom = null;
+          last()?.events?.onDisconnected(cause);
+          await settle();
+          clock.advance(60_000);
+          await settle();
+        },
+      };
+    };
+    return { old: device(), fresh: device(), connections: () => connections, restart: () => { current = null; } };
+  };
+  type World = ReturnType<typeof world>;
+
+  // Who is in voice at the end, and the page that is not says why.
+  it.each<[string, 'new' | 'older', (w: World) => Promise<void>, 'old' | 'fresh', number]>([
+    ['the old one in voice when the person joins', 'new', async ({ fresh }) => { await fresh.press(); }, 'fresh', 2],
+    ['the old one back after the new one is in voice', 'new', async ({ old, fresh }) => {
+      await old.away();
+      await fresh.press();
+      await old.back();
+    }, 'fresh', 4],
+    ['the old one back before the new one is in voice', 'new', async ({ old, fresh }) => {
+      await old.away();
+      const pressed = fresh.press();
+      await old.back();
+      await pressed;
+    }, 'fresh', 4],
+    ['the person going back to the old one', 'new', async ({ old, fresh }) => {
+      await fresh.press();
+      await old.press();
+    }, 'old', 3],
+    ['a renewed room, with the old one away', 'new', async ({ old, fresh }) => {
+      await old.away();
+      await fresh.press();
+      await fresh.gone('room_deleted');
+      await old.gone('room_deleted');
+    }, 'fresh', 3],
+    ['a renewed room, the old one asking first', 'new', async ({ old, fresh }) => {
+      await old.away();
+      await fresh.press();
+      await old.gone('lost');
+      await fresh.gone('room_deleted');
+    }, 'fresh', 3],
+    // As before this change: the two never put each other out in turn.
+    ['an older conchd', 'older', async ({ old, fresh }) => {
+      await old.away();
+      await fresh.press();
+      await old.back();
+    }, 'old', 3],
+    ['an older conchd, with the old one in voice', 'older', async ({ fresh }) => { await fresh.press(); }, 'fresh', 2],
+    ['a conchd restarted in between', 'new', async (w) => {
+      await w.old.away();
+      await w.fresh.press();
+      w.restart();
+      await w.old.back();
+    }, 'old', 3],
+  ])('%s, on a %s conchd', async (_what, conchd, steps, ends, connections) => {
+    const w = world(conchd);
+    await w.old.press();
+    void w.old.client.startCamera();
+    await settle();
+    expect(w.old.camLog).toContain('publish camera');
+    const swaps = async () => {
+      for (let i = 0; i < 4; i++) {
+        w.old.clock.advance(60_000);
+        w.fresh.clock.advance(60_000);
+        await settle();
+      }
+    };
+    w.old.camLog.length = 0;
+    await steps(w);
+    await swaps();
+    const [winner, loser] = ends === 'old' ? [w.old, w.fresh] : [w.fresh, w.old];
+    expect([winner.inVoice(), loser.inVoice()]).toEqual([true, false]);
+    expect(winner.client.snapshot().phase).toBe('connected');
+    expect(loser.client.snapshot()).toMatchObject({ phase: 'stopped', why: movedTo, camera: { kind: 'off' } });
+    loser.client.press();
+    await settle();
+    expect(loser.sent()).toBe(false);
+    if (conchd === 'new') expect(w.old.camLog).not.toContain('publish camera');
+    expect(w.connections()).toBeLessThanOrEqual(connections);
   });
 });

@@ -2894,7 +2894,7 @@ describe('what the strip says is true', () => {
     });
 
     it('says so on a page another device took over', () => {
-      const why = 'Another device took over your place in this voice room';
+      const why = 'You joined voice on another device.';
       const { voice } = panel({ ...initialVoice, phase: 'stopped', why }, 'c', room(one(7)));
       expect(names(voice)).toEqual(['You (on another device)']);
       expect(voice.textContent).toContain(elsewhere);

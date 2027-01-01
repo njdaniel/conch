@@ -126,6 +126,8 @@ describe('the operation table', () => {
         'setupRedeem',
         'totpEnroll',
         'voiceSession',
+        // The person's own voice is the helper's there (issue #3879).
+        'voiceSessionCurrent',
         'voiceViewer',
         // Main keeps the record of the desktop's screen companion and ends it
         // itself (issue #1579).

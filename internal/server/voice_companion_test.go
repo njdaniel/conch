@@ -681,8 +681,7 @@ func TestVoiceShareByCompanion(t *testing.T) {
 				f.at(5_000)
 				f.pass(t)
 				f.lk.drop(room, f.identity("ann"))
-				f.at(5_500)
-				f.pass(t)
+				f.passGone(t, 5_500)
 			},
 			wantSharing: "-",
 			wantRows:    []string{a + " started audio=true", a + " stopped principal=" + a + " reason=left"},
@@ -699,8 +698,7 @@ func TestVoiceShareByCompanion(t *testing.T) {
 				f.lk.mu.Lock()
 				f.lk.rooms[room] = append(f.lk.rooms[room], fakeParticipant{identity: f.viewID("ann"), joinedMs: 9_000})
 				f.lk.mu.Unlock()
-				f.at(5_500)
-				f.pass(t)
+				f.passGone(t, 5_500)
 				if got := f.who(t, f.ops); got != "ann,ann2" {
 					t.Fatalf("presence = %q, want the viewer standing for ann", got)
 				}

@@ -500,6 +500,10 @@ type voicePoller struct {
 	// it outlives the room, and goes when they claim a camera in that
 	// channel again.
 	cameraEnded map[voiceShareEndKey]schema.VoiceCameraEnded
+	// currentJoins is each person's current join in a channel, and joinQuestions
+	// bounds asking about it (voice_join.go, issue #3879).
+	currentJoins  voiceJoins
+	joinQuestions voiceReportLimiter
 	// cameraClaims bounds camera claims per principal (voice_camera.go).
 	cameraClaims voiceCameraLimiter
 	// qualityChanges bounds a holder's quality changes per principal
@@ -615,6 +619,7 @@ func newVoicePoller(s *Server) *voicePoller {
 		rooms:           make(map[string]*voiceRoomState),
 		shareEnded:      make(map[voiceShareEndKey]schema.VoiceShareEnded),
 		cameraEnded:     make(map[voiceShareEndKey]schema.VoiceCameraEnded),
+		currentJoins:    make(voiceJoins),
 		retiring:        make(map[*voiceRoomState]int64),
 		removed:         make(map[string]time.Time),
 		subs:            make(map[*voiceSub]struct{}),
@@ -3329,6 +3334,7 @@ func withoutRotated(rooms []store.VoiceRoom, rotated []voiceRotation) []store.Vo
 // not rotated, in case they are in one without having been issued a session.
 func (s *Server) voiceMemberRemoved(ctx context.Context, channelID, principalID int64) {
 	s.voice.dropPrincipal(channelID, principalID)
+	s.voice.forgetJoins(channelID, principalID)
 	// Their occupancy sockets stay open and lose the channel's row, before
 	// the removal is answered.
 	s.voice.occupancyChannelLost(channelID, principalID)
@@ -3376,6 +3382,7 @@ func (s *Server) voiceMemberRemoved(ctx context.Context, channelID, principalID 
 // do (LiveKit down) is left to the sweep, which deletes the retired rooms. ctx
 // is made uncancellable and bounded here.
 func (s *Server) voiceChannelArchived(ctx context.Context, channelID int64) {
+	s.voice.forgetJoins(channelID, 0)
 	if s.lk == nil {
 		return
 	}
@@ -3410,8 +3417,9 @@ func (s *Server) voiceChannelArchived(ctx context.Context, channelID int64) {
 }
 
 // channelClaimants is everyone the poller holds a share, a camera claim or a
-// running claim for in a room of channelID, live or retiring, each once, in
-// id order. It reads p.mu only.
+// running claim for in a room of channelID, live or retiring, or whose last one
+// a rotation ended and may still be adopted, each once, in id order. It reads
+// p.mu only.
 func (p *voicePoller) channelClaimants(channelID int64) []int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -3435,6 +3443,16 @@ func (p *voicePoller) channelClaimants(channelID int64) []int64 {
 			seen[pid] = true
 		}
 	}
+	for key, end := range p.shareEnded {
+		if key.channelID == channelID && p.shareAdoptable(end) {
+			seen[key.principalID] = true
+		}
+	}
+	for key, end := range p.cameraEnded {
+		if key.channelID == channelID && p.cameraAdoptable(end) {
+			seen[key.principalID] = true
+		}
+	}
 	out := make([]int64, 0, len(seen))
 	for pid := range seen {
 		out = append(out, pid)
@@ -3455,6 +3473,9 @@ func (p *voicePoller) channelClaimants(channelID int64) []int64 {
 // voiceReasonCredsRevoked or voiceReasonVoiceOff.
 func (s *Server) voicePrincipalLostAccess(ctx context.Context, principalID int64, reason string) {
 	s.voice.dropPrincipalAll(principalID)
+	if reason == voiceReasonPrincipalOff {
+		s.voice.forgetJoins(0, principalID)
+	}
 	if s.lk == nil {
 		return
 	}

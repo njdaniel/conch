@@ -230,8 +230,9 @@ export type ShareState =
   // #1659). A concrete choice is its own and leaves it out.
   | { readonly kind: 'sharing'; readonly audio: boolean; readonly resumed?: true; readonly settled?: SettledQuality }
   // The room was renewed: the capture is kept until this page is in the new
-  // room and the share is claimed again.
-  | { readonly kind: 'resuming' }
+  // room and the share is claimed again. reconnecting: the connection is being
+  // made anew instead, in the same room (issue #3876).
+  | { readonly kind: 'resuming'; readonly reconnecting?: true }
   | { readonly kind: 'stopping' };
 
 export const idleShare: ShareState = { kind: 'idle', ended: null };
@@ -300,7 +301,10 @@ export const releaseWait = 1_000;
 export const earlierReleaseWait = 10_000;
 
 export interface ShareApi {
-  readonly claim: (channel: string, quality?: SettledQuality) => Promise<ShareClaimResult>;
+  // startedAt names the claim to go on with: conchd answers with it, or that
+  // it has ended, and never starts another. Only the person's own act, the
+  // button, claims without a name.
+  readonly claim: (channel: string, quality?: SettledQuality, startedAt?: string) => Promise<ShareClaimResult>;
   // Releases the claim whose started_at is startedAt, and no other.
   readonly release: (channel: string, startedAt: string) => Promise<unknown>;
 }
@@ -314,6 +318,12 @@ export function refusalEnd(r: Refusal): ShareEnd {
   if (r.code === 'voice_unavailable' || r.failure === 'network') return 'unavailable';
   return 'failed';
 }
+
+// stale says that the claim a request named has ended, and older that this
+// conchd is from before a request could name one: it refuses the name as a body
+// it doesn't know, and starts nothing.
+const stale = (r: Refusal): boolean => r.code === 'voice_share_stale';
+const older = (r: Refusal): boolean => r.status === 400;
 
 // pickCause is the more that a failed pick says, from the shapes getDisplayMedia
 // gives. In the browser, NotAllowedError is the picker closed or refused (or
@@ -402,6 +412,10 @@ export class ScreenShare {
   // renewed. Kept apart from told, which a claim granted again clears: a
   // resume cut short by another lost connection is tried again.
   private renewal = false;
+  // Whether the capture was last kept for the SDK's own full reconnect instead,
+  // and until that is over the room it is for (issue #3876).
+  private forReconnect = false;
+  private returning: ShareRoom | null = null;
   // A quality change refused for the rate bound, waiting to be sent again
   // (changeQuality); the one quality change on its way, and whether a newer
   // choice waits for it to be answered.
@@ -545,11 +559,12 @@ export class ScreenShare {
 
   // changeQuality keeps the declared choice for later claims and, while live,
   // tells conchd so presence can show it: a holder's repeat claim with the
-  // new body (voice-multi-share.md §3.1, #1509). Its answer is a claim's:
-  //  - granted: the share of that started_at, which a conchd restarted
-  //    meanwhile may have issued anew;
-  //  - full or no session: the server no longer holds this share, which ends
-  //    as one the server ended (or waits, if presence said the room was
+  // new body (voice-multi-share.md §3.1, #1509), naming its claim. Its answer
+  // is a claim's:
+  //  - granted: the share of that started_at, which an older conchd, asked
+  //    without the name, may have issued anew;
+  //  - stale, full or no session: the server no longer holds this share, which
+  //    ends as one the server ended (or waits, if presence said the room was
   //    renewed);
   //  - 429 rate_limited (#1546): conchd kept the quality it had. The page
   //    keeps the person's choice (the encodings already carry it) and sends it
@@ -632,7 +647,9 @@ export class ScreenShare {
     const channel = this.channel;
     if (this.state.kind !== 'sharing' || channel === null) return 'sent';
     const mine = this.attempt;
-    const answer = await this.api.claim(channel, this.declared());
+    let answer = await this.api.claim(channel, this.declared(), this.claimed ?? undefined);
+    // An older conchd is asked as it always was.
+    if (!answer.ok && older(answer) && mine === this.attempt) answer = await this.api.claim(channel, this.declared());
     if (mine !== this.attempt) {
       if (answer.ok) await this.grantedLate(channel, answer.value.started_at);
       return 'sent';
@@ -652,7 +669,7 @@ export class ScreenShare {
       return 'later';
     }
     const end = refusalEnd(answer);
-    if (end === 'full' || end === 'not_connected') {
+    if (end === 'full' || end === 'not_connected' || stale(answer)) {
       if (this.renewed()) this.suspend();
       else await this.serverEnded();
     }
@@ -759,6 +776,30 @@ export class ScreenShare {
     else void this.serverEnded();
   }
 
+  // reconnecting is the SDK making its connection to LiveKit anew in a full
+  // reconnect (issue #3876). It publishes the share again at once, before
+  // conchd has been asked; so the capture is kept, black and silent, as between
+  // two rooms, and goes on once the claim is continued by name (reconnected).
+  // A share not live yet ends, and so does a companion's (suspend).
+  reconnecting(): void {
+    if (this.state.kind !== 'sharing') {
+      this.ended('server');
+      return;
+    }
+    const room = this.room;
+    this.suspend(true);
+    if (this.kept !== null) this.returning = room;
+  }
+
+  // endReconnect makes a capture kept for a reconnect one kept for the next
+  // connection, as any renewal's is.
+  private endReconnect(): void {
+    this.returning = null;
+    if (!this.forReconnect) return;
+    this.forReconnect = false;
+    if (this.state.kind === 'resuming') this.set({ kind: 'resuming' });
+  }
+
   // presence is who the voice socket shows sharing, and why this person's
   // last share ended when the server ended it. A share shown as someone
   // else's, or nobody's, is no longer ours to stop. While the picker is open a
@@ -767,7 +808,8 @@ export class ScreenShare {
   // The reason counts only for the share of the last claim (by its
   // started_at). It may come before the room's withdrawal is seen, or after
   // the share already ended without it: then the end is said again, with
-  // the reason.
+  // the reason. A renewal may turn into an operator's stop of the share that was
+  // to come back (issue #3876).
   //
   // startedAt is the start of this person's own share, when it shows one. The
   // claim of a deleted room still shown so was not retired: it is ours again,
@@ -776,19 +818,21 @@ export class ScreenShare {
   // conchd keeps the reason in memory until the next claim. One that comes back
   // after the socket was lost, without the share and without a reason, has
   // restarted and forgotten both (issue #3825). available is whether conchd
-  // reaches LiveKit. If not, it shows nobody, which is no word about a share
-  // whose picture goes on between this page and LiveKit (issue #3857): only a
-  // reason for this very claim ends it then. The room going, the connection
-  // going, or the next document from a conchd that reaches LiveKit end it as
-  // always.
+  // reaches LiveKit and finds this person in the room. If not, it does not show
+  // the share, which is no word about one whose picture goes on between this
+  // page and LiveKit (issues #3857 and #3876): only a reason for this very
+  // claim ends it then. The room going, the connection going, or the next document that has this person in it end it as always.
   presence(holder: Holder, ended?: VoiceShareEnded, startedAt?: string, available = true): void {
     if (ended !== undefined && this.claimed !== null && sameInstant(ended.started_at, this.claimed)) {
       this.told = toldEnd(ended.reason, this.companion);
-      if (this.told === 'rotated' && (this.onAir() || this.state.kind === 'resuming')) this.renewal = true;
+      if (this.told === 'rotated' && (this.onAir() || this.state.kind === 'resuming')) {
+        this.renewal = true;
+        this.endReconnect();
+      }
     } else if (available && holder !== 'me' && this.socketLost && this.told === null && this.judged()) {
       this.told = 'server_interrupted';
     }
-    if (this.told !== null && this.state.kind === 'idle' && this.state.ended === 'server') this.set({ kind: 'idle', ended: this.told });
+    if (this.told !== null && this.state.kind === 'idle' && (this.state.ended === 'server' || (this.state.ended === 'rotated' && this.told !== 'rotated'))) this.set({ kind: 'idle', ended: this.told });
     if (available) {
       this.unexplained = false;
       if (holder === 'me' || this.told !== null) this.socketLost = false;
@@ -846,6 +890,10 @@ export class ScreenShare {
       this.roomGone = true;
     }
     if (this.companion && this.renewed()) return this.stop('rotated');
+    // A reconnect that failed ends the share, as a lost connection does, unless
+    // the room was deleted.
+    if (this.forReconnect && !roomDeleted && this.state.kind === 'resuming') return this.stop('lost');
+    this.endReconnect();
     if (!this.companion && this.onAir() && (roomDeleted || this.renewed())) this.suspend();
     // A resume under way on the connection going stops where it is; the next
     // connection resumes again.
@@ -933,7 +981,10 @@ export class ScreenShare {
   // A share renewed again before it was back (issue #535) carries on with
   // what is left of the first wait, and one whose wait ran out while it was
   // being published ends here.
-  private suspend(): void {
+  //
+  // forReconnect says that the capture waits for the SDK's own reconnect, in
+  // the same room (reconnecting).
+  private suspend(forReconnect = false): void {
     // A companion's share is not resumable: the helper's connection may
     // already be in the renewed room, so a claim made again without a click
     // could succeed and publish onto the retired one.
@@ -942,7 +993,8 @@ export class ScreenShare {
       return;
     }
     this.attempt++;
-    this.set({ kind: 'resuming' });
+    this.forReconnect = forReconnect;
+    this.set(forReconnect ? { kind: 'resuming', reconnecting: true } : { kind: 'resuming' });
     if (!this.interrupted) {
       this.interrupted = true;
       this.resumeTimer = this.clock.setTimeout(() => {
@@ -959,21 +1011,22 @@ export class ScreenShare {
     if (this.kept === null || this.resumeTimer === null) void this.giveUp(this.told ?? 'lost');
   }
 
-  // resume claims the share again and publishes the kept capture on the new
-  // connection, once all three are there: the capture, the connection, and
-  // presence saying the room was renewed.
+  // resume claims the share again, by name, and publishes the kept capture on
+  // the new connection, once all three are there: the capture, the connection,
+  // and presence saying the room was renewed (a reconnect needs no such word).
   private async resume(): Promise<void> {
-    const { kept, room, channel } = this;
-    if (this.state.kind !== 'resuming' || this.reclaiming || kept === null || room === null || channel === null || !this.renewal) return;
+    const { kept, room, channel, forReconnect } = this;
+    if (this.state.kind !== 'resuming' || this.reclaiming || kept === null || room === null || channel === null || !(this.renewal || forReconnect)) return;
     if (!kept.live()) {
       await this.giveUp('browser');
       return;
     }
     const mine = ++this.attempt;
     this.reclaiming = true;
-    this.seen = false;
+    // After a reconnect it is the same claim, and presence went on showing it.
+    if (!forReconnect) this.seen = false;
     const sent = this.declared();
-    const answer = await this.api.claim(channel, sent);
+    const answer = await this.api.claim(channel, sent, this.claimed ?? undefined);
     this.reclaiming = false;
     // Renamed meanwhile (issue #728): what follows names the new name.
     const at = () => this.channel ?? channel;
@@ -984,9 +1037,14 @@ export class ScreenShare {
       if (this.ending()) await this.releaseHeld(at());
       return;
     }
+    if (forReconnect && !this.forReconnect) {
+      // The room was renewed meanwhile: the next connection carries the share.
+      if (this.room === room) this.room = null;
+      return;
+    }
     if (!answer.ok) {
       const end = refusalEnd(answer);
-      if (end === 'not_connected') {
+      if (end === 'not_connected' && !forReconnect) {
         // No session for the channel's current room: the room was renewed
         // again after this connection was made (several people removed one
         // after another). The next connection resumes, within the limit.
@@ -995,7 +1053,9 @@ export class ScreenShare {
       }
       // The room is full, or this person may no longer share here: conchd said
       // no, and the capture stops (voice-multi-share.md §5.1, #1509).
-      await this.giveUp(end);
+      if (stale(answer)) this.held = false;
+      const why = this.told ?? 'server';
+      await this.giveUp(stale(answer) || older(answer) || (forReconnect && end !== 'unavailable') ? why : end);
       return;
     }
     if (!kept.live()) {
@@ -1038,7 +1098,7 @@ export class ScreenShare {
     // The share carried on: what ended the last room's is not about this one.
     this.endInterruption();
     this.told = null;
-    this.set({ kind: 'sharing', ...this.sharingFields(room, kept.audio, true) });
+    this.set({ kind: 'sharing', ...this.sharingFields(room, kept.audio, !forReconnect) });
     this.catchUp(sent);
   }
 
@@ -1070,18 +1130,26 @@ export class ScreenShare {
     if (this.resumeTimer !== null) this.clock.clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
     this.interrupted = false;
+    this.returning = null;
   }
 
   // reconnected claims the caller's share again after the SDK reconnected, as
   // conchd asks: a connection made anew needs the sources granted to it again,
-  // with the same declared quality. A claim refused as full means the share is
-  // gone; any other failure leaves it to the server's own passes
-  // (voice-multi-share.md §5.1, #1509).
+  // with the same declared quality. A claim refused as stale or full means the
+  // share is gone; any other failure leaves it to the server's own passes
+  // (voice-multi-share.md §5.1, #1509). A capture kept for this reconnect goes
+  // on once conchd has answered.
   async reconnected(): Promise<void> {
+    if (this.returning !== null) {
+      this.room = this.returning;
+      this.returning = null;
+      await this.resume();
+      return;
+    }
     if (this.state.kind !== 'sharing' || this.channel === null) return;
     const mine = this.attempt;
     const channel = this.channel;
-    const answer = await this.api.claim(channel, this.declared());
+    const answer = await this.api.claim(channel, this.declared(), this.claimed ?? undefined);
     if (mine !== this.attempt) {
       if (answer.ok) await this.grantedLate(channel, answer.value.started_at);
       return;
@@ -1091,7 +1159,7 @@ export class ScreenShare {
       this.granted(answer.value.started_at);
       return;
     }
-    if (refusalEnd(answer) === 'full') await this.serverEnded();
+    if (stale(answer) || refusalEnd(answer) === 'full') await this.serverEnded();
   }
 
   // newShare handles a claim granted again to a companion with a started_at
@@ -1256,6 +1324,7 @@ export function endedNote(end: ShareEnd, inVoice = false): string {
 // What the sharer is told while a share is carried into a renewed room
 // (issue #516), and once it was.
 export const resumingNote = 'The voice room was renewed. Resuming your share…';
+export const reconnectingNote = 'Voice is reconnecting. Your share goes on once it is back.';
 export const resumedNote = 'The voice room was renewed, and your share carried on in the new one.';
 
 // ownPageNote is said before the picker opens: the Conch tab is left out of

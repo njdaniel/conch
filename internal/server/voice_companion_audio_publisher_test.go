@@ -391,8 +391,7 @@ func TestVoiceCompanionAudioPersonEndsWithTheShare(t *testing.T) {
 		}},
 		{name: "left", actor: "ann", end: func(t *testing.T, f *presenceFixture, room string) {
 			f.lk.drop(room, f.identity("ann"))
-			f.at(3_000)
-			f.pass(t)
+			f.passGone(t, 3_000)
 		}},
 		{name: "access_lost", actor: "ann", end: func(t *testing.T, f *presenceFixture, _ string) {
 			f.revokeShareScreen(t)

@@ -344,6 +344,8 @@ var TSTypes = []TSType{
 	// Browser voice (issue #442): the session that admits the page to a room,
 	// the presence snapshot its socket streams, and the transmit report.
 	{Value: VoiceRoomGrant{}},
+	// The request's optional body names the join it is for (issue #3879).
+	{Value: VoiceSessionRequestV1{}, Family: "voice-session-request-v1"},
 	{Value: VoiceSessionResponseV1{}, Family: "voice-session-response-v1"},
 	// The quality a sharer declared (issue #1483, design §3.2): on their
 	// participant in presence, in the claim's body and in its answer.

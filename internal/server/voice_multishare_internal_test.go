@@ -34,12 +34,12 @@ func TestVoiceShareCapIsReadAfterTheEntitlement(t *testing.T) {
 		t.Fatalf("room: %v %v", ok, err)
 	}
 	seventh := f.ids[names[voiceShareCap]]
-	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil); !errors.Is(err, errVoiceShareFull) {
+	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil, nil, ""); !errors.Is(err, errVoiceShareFull) {
 		t.Fatalf("an entitled claim into a full room: %v, want errVoiceShareFull", err)
 	}
 	f.revokeShareScreen(t)
 	grants := f.lk.count("UpdateParticipant")
-	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil); !errors.Is(err, errVoiceShareNotAllowed) {
+	if _, err := f.srv.voice.claimShare(context.Background(), r, seventh, nil, nil, ""); !errors.Is(err, errVoiceShareNotAllowed) {
 		t.Fatalf("a revoked claim into a full room: %v, want errVoiceShareNotAllowed", err)
 	}
 	if f.lk.count("UpdateParticipant") != grants {
@@ -78,14 +78,12 @@ func TestVoiceShareStopPersonWithoutShare(t *testing.T) {
 	f.mustClaim(t, "ann")
 	r, _, _ := f.srv.voiceChannelRoom(context.Background(), f.ops.ID)
 	rows := len(f.shareRows(t))
-	if err := f.srv.voice.stopShare(context.Background(), r, f.ids["root"], f.ids["ann2"], nil); err != nil {
-		t.Fatal(err)
-	}
+	f.srv.voice.stopShareOf(context.Background(), f.ops.ID, f.ids["root"], f.ids["ann2"])
 	if len(f.shareRows(t)) != rows || !f.granted(t, room, "ann") {
 		t.Error("a stop of a person who shares nothing touched another's stream")
 	}
 	stale := schema.NewTimestamp(time.Unix(1, 0))
-	if err := f.srv.voice.stopShare(context.Background(), r, f.ids["ann2"], f.ids["ann2"], &stale); !errors.Is(err, errVoiceShareStale) {
+	if err := f.srv.voice.stopShare(context.Background(), r, f.ids["ann2"], &stale); !errors.Is(err, errVoiceShareStale) {
 		t.Errorf("a named stale release by a non-holder: %v, want stale", err)
 	}
 }
