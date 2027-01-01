@@ -14,6 +14,7 @@ import type { ChannelNotificationsV1 } from './schema/generated';
 import type { ChannelV0 } from './schema/channel';
 import type { MessageV2 } from './schema/message';
 import { later } from './dm/testkit';
+import { sounds } from './sounds';
 
 const at = '2026-12-09T12:00:00.000Z';
 const channels: ChannelV0[] = [
@@ -74,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('the browser decides by the channel rule', () => {
@@ -164,26 +166,118 @@ describe('the browser decides by the channel rule', () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it('keeps an unknown channel quiet until a read succeeds', async () => {
-    let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-    const read = later<ListResult>();
-    listed().mockReturnValueOnce(read.promise);
-    const view = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
-    act(() => { view.result.current.setPolicy('all'); });
-    const emit = (m: MessageV2) => { view.rerender({ ...props(), frames: [{ kind: 'message', message: m }] }); };
-    emit(message(1, 'while loading'));
-    await act(async () => {
-      read.resolve({ ok: false, failure: 'network' });
-      await read.promise;
+  function startup(overrides: Partial<Props> = {}) {
+    vi.useFakeTimers();
+    vi.spyOn(api, 'guardSignIn').mockReturnValue(() => true);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const play = vi.spyOn(sounds, 'play').mockImplementation(() => undefined);
+    const base = { ...props(), ...overrides };
+    api.writeNotificationPreferences(base.origin, 2, { policy: 'mentions', muted: [], native: false });
+    const view = renderHook((p: Props) => useNotifications(p), { initialProps: base });
+    const emit = (...messages: MessageV2[]) => {
+      view.rerender({ ...base, frames: messages.map((m) => ({ kind: 'message', message: m })) });
+    };
+    const ids = () => channelAlerts(view.result.current.alerts).map((a) => a.message.id);
+    return { ...view, emit, ids, play };
+  }
+
+  it('honors Retry-After in the background and only alerts for the unmuted channel', async () => {
+    const list = listed({ ...quiet, muted: true }).mockResolvedValueOnce({
+      ok: false, failure: 'invalid', status: 429, retryAfter: 1,
     });
-    emit(message(2, 'after a refused read'));
-    expect(view.result.current.alerts).toHaveLength(0);
-    now += 60_000;
+    const { emit, ids, play } = startup();
+    emit(message(1, 'hi @ada', 8), message(2, 'hi @ada'));
+    await act(() => vi.advanceTimersByTimeAsync(999));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ids()).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(ids()).toEqual([1]);
+    emit(message(1, 'hi @ada', 8), message(2, 'hi @ada'));
+    expect(ids()).toEqual([1]);
+    expect(play.mock.calls).toEqual([['message']]);
+  });
+
+  it('releases at two seconds by the general choice when the read never answers', async () => {
+    listed().mockReturnValue(later<ListResult>().promise);
+    const { emit, ids, rerender } = startup({ waitingForBlocks: true });
+    emit(message(1, 'hi @ada'), message(2, 'plain'));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    rerender(props());
+    await act(() => vi.advanceTimersByTimeAsync(999));
+    expect(ids()).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(ids()).toEqual([1]);
+  });
+
+  it('backs off after failures without a Retry-After', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const list = listed()
+      .mockResolvedValueOnce({ ok: false, failure: 'network' })
+      .mockResolvedValueOnce({ ok: false, failure: 'invalid', status: 503 });
+    startup();
+    await act(() => vi.advanceTimersByTimeAsync(749));
+    expect(list).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1_499));
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([403, 404])('settles on the general choice after a %i without asking again', async (status) => {
+    const list = listed().mockResolvedValue({ ok: false, failure: 'invalid', status });
+    const { emit, ids } = startup();
+    emit(message(1, 'hi @ada'));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(ids()).toEqual([1]);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     await focusPage();
-    emit(message(3, 'after a good read'));
-    expect(channelAlerts(view.result.current.alerts).map((a) => a.message.id)).toEqual([3]);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors a pending choice at release and clears a late mute from the alerts', async () => {
+    const read = later<ListResult>();
+    listed().mockReturnValue(read.promise);
+    const save = later<api.InviteResult<ChannelNotificationsV1>>();
+    vi.spyOn(api, 'patchChannelNotifications').mockReturnValue(save.promise);
+    const { emit, ids, result } = startup();
+    act(() => { void result.current.setChannelLevel(7, 'off'); });
+    emit(message(1, 'hi @ada'), message(2, 'hi @ada', 8));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(ids()).toEqual([2]);
+    expect(result.current.isChannelSettingKnown(7)).toBe(false);
+    await act(() => {
+      read.resolve(listing(loud, { ...quiet, channel_id: 8 }));
+      return read.promise;
+    });
+    expect(ids()).toEqual([]);
+    expect(result.current.isChannelSettingKnown(7)).toBe(false);
+    await act(() => {
+      save.resolve({ ok: true, value: quiet });
+      return save.promise;
+    });
+    expect(result.current.channelSettings.get(7)).toEqual(quiet);
+  });
+
+  it('releases a live message and mention together once with one sound', async () => {
+    const read = later<ListResult>();
+    listed().mockReturnValue(read.promise);
+    const { emit, ids, play, result } = startup();
+    act(() => { result.current.setPolicy('all'); });
+    emit(message(1, 'plain'));
+    emit(message(2, 'hi @ada'));
+    expect(ids()).toEqual([]);
+    await act(() => {
+      read.resolve(listing());
+      return read.promise;
+    });
+    expect(ids()).toEqual([1, 2]);
+    emit(message(1, 'plain'), message(2, 'hi @ada'));
+    expect(ids()).toEqual([1, 2]);
+    expect(play.mock.calls).toEqual([['message']]);
   });
 
   it('refreshes only in front, with one read at a time and a pause on rate limit', async () => {
@@ -209,7 +303,7 @@ describe('the browser decides by the channel rule', () => {
     await focusPage();
     expect(list).toHaveBeenCalledTimes(2);
     await act(async () => {
-      pending.resolve({ ok: false, failure: 'invalid', code: 'rate_limited', retryAfter: 42 });
+      pending.resolve({ ok: false, failure: 'invalid', status: 429, retryAfter: 42 });
       await pending.promise;
     });
     emit(message(1, 'still quiet'));
@@ -282,6 +376,7 @@ describe('the ⋯ menu offers the channel’s notifications', () => {
       policy: 'mentions',
       legacyMuted: legacy,
       settings,
+      isKnown: () => true,
       onLevel: vi.fn(() => Promise.resolve(null)),
       onMute: vi.fn(() => Promise.resolve(null)),
     };
@@ -312,6 +407,19 @@ describe('the ⋯ menu offers the channel’s notifications', () => {
     fireEvent.keyDown(panel, { key: 'Escape' });
     expect(screen.queryByRole('group', { name: 'Notifications for general' })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for general' }));
+  });
+
+  it('shows no saved level until the channel’s setting is known', () => {
+    const c = controls(new Map());
+    const view = (isKnown: () => boolean) => (
+      <ChannelList channels={channels} selected="general" unread={new Map()} onOpen={() => undefined} notifications={{ ...c, isKnown }} />
+    );
+    const { rerender } = render(view(() => false));
+    const panel = within(open('general'));
+    expect(panel.queryByRole('radio', { checked: true })).toBeNull();
+    expect(panel.getByText('Saved channel settings haven’t been read yet.')).toBeTruthy();
+    rerender(view(() => true));
+    expect(panel.getByRole('radio', { name: 'Default (mentions only)', checked: true })).toBeTruthy();
   });
 
   it('marks a muted channel with when the mute ends, and offers Unmute', async () => {
@@ -362,7 +470,7 @@ describe('Settings lists the channels with their own setting', () => {
     ]);
     render(
       <NotificationSettings policy="all" native={false} permission="default" supported={false} channels={channels}
-        onPolicy={() => undefined} onEnable={() => undefined} onToggleMute={() => undefined} overrides={{ settings, onClear }} />,
+        onPolicy={() => undefined} onEnable={() => undefined} onToggleMute={() => undefined} overrides={{ settings, loaded: true, onClear }} />,
     );
     const list = screen.getByRole('list', { name: 'Channels with their own notification setting' });
     expect(within(list).getAllByRole('listitem').map((li) => li.querySelector('span')?.textContent)).toEqual([
@@ -376,7 +484,7 @@ describe('Settings lists the channels with their own setting', () => {
   it('says how to set one when none is set', () => {
     render(
       <NotificationSettings policy="all" native={false} permission="default" supported={false} channels={channels}
-        onPolicy={() => undefined} onEnable={() => undefined} overrides={{ settings: new Map(), onClear: () => Promise.resolve(null) }} />,
+        onPolicy={() => undefined} onEnable={() => undefined} overrides={{ settings: new Map(), loaded: true, onClear: () => Promise.resolve(null) }} />,
     );
     expect(screen.getByText(/No channel has its own setting/)).toBeTruthy();
   });

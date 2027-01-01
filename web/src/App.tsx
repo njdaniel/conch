@@ -2289,7 +2289,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
                 {...(principal !== null && principal.kind === 'human' && visit === null ? {
-                  overrides: { settings: notifications.channelSettings, onClear: notifications.clearChannelSettings },
+                  overrides: { settings: notifications.channelSettings, loaded: notifications.channelSettingsLoaded, onClear: notifications.clearChannelSettings },
                 } : {})}
                 direct={dm === null ? undefined : {
                   conversations: dm.inbox.state.conversations,
@@ -2480,6 +2480,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               policy: notifications.policy,
               legacyMuted: notifications.muted,
               settings: notifications.channelSettings,
+              isKnown: notifications.isChannelSettingKnown,
               onLevel: notifications.setChannelLevel,
               onMute: notifications.muteChannel,
             },

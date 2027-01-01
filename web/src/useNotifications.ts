@@ -169,7 +169,10 @@ export function useNotifications({
 
   const [preferences, setPreferences] = useStoredPreference(origin, account, preference);
   const mutedDms = preferences.mutedDms ?? noDmMutes;
-  const { settingsOf, channelSettings, write: writeChannelSettings } = useChannelNotificationSettings(origin, account, channelSettingsAllowed);
+  const {
+    settingsOf, channelSettings, loaded: channelSettingsLoaded, waiting: waitingForChannelSettings,
+    isKnown: isChannelSettingKnown, write: writeChannelSettings,
+  } = useChannelNotificationSettings(origin, account, channelSettingsAllowed);
   useEffect(() => {
     setSoundAudience({ me: account, allows: (channel) => signedIn && eventsLive && account !== 0 &&
       channelPolicy(preferences.policy, preferences.muted.includes(channel), settingsOf(channel), Date.now()) !== 'off' && channels.some((c) => c.id === channel) });
@@ -373,11 +376,12 @@ export function useNotifications({
     }
   }, [browserPermission, close, dismiss, navigate, preferences.native, updateAlerts]);
 
-  // Keep receiving reads and removals while the first block list is in flight.
+  // Keep receiving reads and removals while the lists are in flight.
   // Keep the newest candidates if a burst fills the queue.
   const hold = useCallback((id: string, candidate: HeldAlert) => {
     const queue = held.current;
-    if (!waitingForBlocks && queue.size === 0) return false;
+    const waiting = waitingForBlocks || (waitingForChannelSettings && 'message' in candidate);
+    if (!waiting && (waitingForChannelSettings || queue.size === 0)) return false;
     if (!signedIn || delivered.current.has(id) || queue.has(id)) return true;
     queue.set(id, candidate);
     if (queue.size > maxHeldAlerts) {
@@ -389,7 +393,7 @@ export function useNotifications({
       }
     }
     return true;
-  }, [signedIn, waitingForBlocks]);
+  }, [signedIn, waitingForBlocks, waitingForChannelSettings]);
 
   const canDeliverDirect = useCallback((alert: DirectAlert | MissedCallAlert) => {
     if (dmSession.current !== alert.session || preferences.policy === 'off' ||
@@ -576,8 +580,9 @@ export function useNotifications({
 
   useEffect(() => {
     if (waitingForBlocks || !signedIn || held.current.size === 0) return;
-    const queue = [...held.current];
-    held.current.clear();
+    // DMs and missed calls only need the block list.
+    const queue = [...held.current].filter(([, candidate]) => !waitingForChannelSettings || 'alert' in candidate);
+    for (const [id] of queue) held.current.delete(id);
     // Apply the same history limit after checking the current block list and
     // settings, then deliver the surviving alerts in arrival order.
     const history = new Map<number, number>();
@@ -601,7 +606,7 @@ export function useNotifications({
         delivered.current.add(id);
       }
     }
-  }, [waitingForBlocks, signedIn, deliver, deliverDirect, eligible]);
+  }, [waitingForBlocks, waitingForChannelSettings, signedIn, deliver, deliverDirect, eligible]);
 
   useEffect(() => api.watchRemovals((message) => {
     removed.current.add(message.id);
@@ -685,11 +690,11 @@ export function useNotifications({
   }, [preferences.muted, setPreferences, dismissWhere]);
 
   const setChannelLevel = useCallback((channel: number, level: NotificationLevel) =>
-    writeChannelSettings(channel, () => api.patchChannelNotifications(channel, { level })), [writeChannelSettings]);
+    writeChannelSettings(channel, { level }), [writeChannelSettings]);
   const muteChannel = useCallback((channel: number, mute: NotificationMute) =>
-    writeChannelSettings(channel, () => api.patchChannelNotifications(channel, { mute })), [writeChannelSettings]);
+    writeChannelSettings(channel, { mute }), [writeChannelSettings]);
   const clearChannelSettings = useCallback((channel: number) =>
-    writeChannelSettings(channel, () => api.clearChannelNotifications(channel)), [writeChannelSettings]);
+    writeChannelSettings(channel, null), [writeChannelSettings]);
 
   const toggleDmMute = useCallback((conversation: number) => {
     const mute = !mutedDms.includes(conversation);
@@ -717,6 +722,8 @@ export function useNotifications({
     policy: preferences.policy,
     muted: new Set(preferences.muted),
     channelSettings,
+    channelSettingsLoaded,
+    isChannelSettingKnown,
     setChannelLevel,
     muteChannel,
     clearChannelSettings,

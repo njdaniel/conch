@@ -50,6 +50,7 @@ export interface ChannelNotificationControls {
   readonly policy: NotificationPolicy;
   readonly legacyMuted: ReadonlySet<number>;
   readonly settings: ReadonlyMap<number, ChannelNotificationsV1>;
+  readonly isKnown: (channel: number) => boolean;
   readonly onLevel: (channel: number, level: NotificationLevel) => Promise<ChannelSettingsFailure | null>;
   readonly onMute: (channel: number, mute: NotificationMute) => Promise<ChannelSettingsFailure | null>;
 }
@@ -851,7 +852,7 @@ function ChannelRow({
       {notifying && notifications !== undefined ? (
         <ChannelNotificationMenu
           channel={channel.name}
-          settings={settings}
+          settings={notifications.isKnown(channel.id) ? settings : null}
           policy={notifications.policy}
           legacyMuted={notifications.legacyMuted.has(channel.id)}
           onLevel={(level) => notifications.onLevel(channel.id, level)}

@@ -73,6 +73,7 @@ export interface PushSettings {
 // channels whose level or mute is not the default, each with Clear.
 export interface ChannelOverrides {
   readonly settings: ReadonlyMap<number, ChannelNotificationsV1>;
+  readonly loaded: boolean;
   readonly onClear: (channel: number) => Promise<ChannelSettingsFailure | null>;
 }
 
@@ -83,9 +84,11 @@ function ChannelOverrideList({ channels, overrides }: { readonly channels: reado
   return (
     <details>
       <summary>Channel notification settings</summary>
-      {listed.length === 0 ? (
+      {!overrides.loaded ? <p className="hint">Saved channel settings haven’t been read yet.</p> : null}
+      {overrides.loaded && listed.length === 0 ? (
         <p className="hint">No channel has its own setting. Choose Notifications… in a channel’s ⋯ menu to give it one.</p>
-      ) : (
+      ) : null}
+      {listed.length > 0 ? (
         <ul className="channel-overrides" aria-label="Channels with their own notification setting">
           {listed.map((channel) => {
             const settings = overrides.settings.get(channel.id);
@@ -101,7 +104,7 @@ function ChannelOverrideList({ channels, overrides }: { readonly channels: reado
             );
           })}
         </ul>
-      )}
+      ) : null}
     </details>
   );
 }
