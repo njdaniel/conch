@@ -575,6 +575,33 @@ describe('sending', () => {
     expect(screen.queryByText('Sending')).toBeNull();
   });
 
+  it('holds the second quick request until the first answers while both lines show Sending', async () => {
+    await connect(await openChat());
+    const answers: ((response: Response) => void)[] = [];
+    server.post = () => new Promise<Response>((resolve) => {
+      answers.push(resolve);
+    });
+    type('first quick send');
+    enter();
+    type('second quick send');
+    enter();
+    expect(server.posts).toEqual([{ channel: 'general', body: 'first quick send' }]);
+    expect(screen.getAllByText('Sending')).toHaveLength(2);
+
+    await act(async () => {
+      answers[0]?.(json({ message: message(100, 'first quick send', { author_id: 2 }) }, 201));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(server.posts).toHaveLength(2);
+    });
+    expect(server.posts[1]).toEqual({ channel: 'general', body: 'second quick send' });
+    await act(async () => {
+      answers[1]?.(json({ message: message(101, 'second quick send', { author_id: 2 }) }, 201));
+      await Promise.resolve();
+    });
+  });
+
   it('does not send an empty message', async () => {
     await connect(await openChat());
     type('   ');
@@ -731,6 +758,32 @@ describe('sending', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText('Sent');
     expect(server.posts.map((post) => post.channel)).toEqual(['general', 'original']);
+  });
+
+  it('never sends a message that was waiting for its turn when the channel was renamed, and offers Retry (issue #3818)', async () => {
+    const events = await openWithEvents();
+    let answer: (response: Response) => void = () => undefined;
+    server.post = () => new Promise<Response>((resolve) => { answer = resolve; });
+    type('goes out');
+    enter();
+    type('waits its turn');
+    enter();
+    expect(server.posts).toHaveLength(1);
+    server.channels = [
+      { id: 9, name: 'general', created_at: at },
+      { id: 7, name: 'original', created_at: at },
+      { id: 8, name: 'ops', created_at: at },
+    ];
+    events.send({ schema: 'conch.channel.v1', channel_id: 7, name: 'original', created_at: at });
+    await screen.findByLabelText('Message #original');
+    await waitFor(() => { expect(screen.getAllByText(/^Not confirmed/)).toHaveLength(2); });
+    await act(async () => {
+      answer(json({ message: message(100, 'goes out', { author_id: 2 }) }, 201));
+      await Promise.resolve();
+    });
+    expect(server.posts).toHaveLength(1);
+    expect(screen.getAllByText(/^Not confirmed/)).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2);
   });
 
   it('drops reconciliation history after rename and old-name recreation, then retries under the current name', async () => {
@@ -1211,6 +1264,25 @@ describe('composing to a net or a whisper', () => {
     expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').value).toBe('');
     expect(to().value).toBe('channel');
     expect(document.body.innerHTML).not.toContain('psst');
+  });
+
+  it('keeps every quick message when the first one is answered with a 401 (issue #3818)', async () => {
+    await ready();
+    server.post = () => json({}, 401);
+    for (const text of ['first of three', 'second of three', 'third of three']) {
+      type(text);
+      send();
+    }
+    await screen.findByText('Signed out: the credential is no longer valid');
+    expect(server.posts.map((post) => post.body)).toEqual(['first of three']);
+    server.post = (_channel, body) => json({ message: message(nextId++, body, { author_id: 2 }) }, 201);
+    await signBackIn(secret);
+    await checked();
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').value).toBe('first of three');
+    for (const text of ['second of three', 'third of three']) {
+      expect(screen.getByText(text).closest('li')?.textContent).toContain('Not confirmed');
+    }
+    expect(server.posts).toHaveLength(1);
   });
 
   it('a whisper a 401 gives back keeps the audience it was sent to, not the one chosen since, and is held until checked', async () => {

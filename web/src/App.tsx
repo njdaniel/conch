@@ -68,6 +68,7 @@ import {
   type NewDraftAttachment,
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
+import { createSendLanes } from './state/sendLane';
 import { useLiveChannel } from './useLiveChannel';
 import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
@@ -1140,10 +1141,16 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // the other, and could widen a draft's audience (issue #1066).
   const [pageNonce] = useState(api.newClientNonce);
   const nextRequest = useRef(1);
+  const sendLanes = useRef(createSendLanes());
+  // The generation whose credential the server has refused. The reset that
+  // starts the next one comes only after a render, and until then the lane
+  // would start the next message, lose it to the same 401 and put its text over
+  // the one just given back (issue #3818).
+  const endedGeneration = useRef<number | null>(null);
 
   const activeSend = useCallback((send: FrozenSend): boolean => {
     return mounted.current && originNow.current === send.origin && principalNow.current === send.principal &&
-      attachmentsNow.current.generation === send.generation &&
+      attachmentsNow.current.generation === send.generation && endedGeneration.current !== send.generation &&
       (channelEpochs.current.get(send.channelId) ?? 0) === send.channelEpoch &&
       channelsNow.current.channels.some((channel) => channel.id === send.channelId && channel.name === send.channel);
   }, []);
@@ -1182,9 +1189,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [nameOf, dispatchChat]);
 
   // One POST per click. Nothing here sends a message a second time on its own.
-  const post = useCallback((send: FrozenSend, localId: number) => {
-    if (!activeSend(send)) return;
-    void api.postMessage(channelRef(send.channel, send.channelId), send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
+  const post = useCallback((send: FrozenSend, localId: number): Promise<void> => {
+    if (!activeSend(send)) return Promise.resolve();
+    return api.postMessage(channelRef(send.channel, send.channelId), send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
       if (!activeSend(send)) return;
       const name = nameOf(send.channelId) ?? send.channel;
       if (result.ok) {
@@ -1202,6 +1209,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         } else {
           dispatchChat({ type: 'sendFailed', channel: name, localId, outcome: 'failed', requestId: send.requestId });
         }
+        endedGeneration.current = send.generation;
         dispatchAuth({ type: 'unauthorized' });
       } else {
         // A refusal stays as a Failed line with Retry and Dismiss, so the text
@@ -1224,6 +1232,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
     });
   }, [activeSend, nameOf, markSent, dispatchChat, onMissing, refreshChannels]);
+
+  // Only the request waits. post asks activeSend again when the lane starts it,
+  // so a send left behind by a sign-out or a lost channel never goes out.
+  const queuePost = useCallback((send: FrozenSend, localId: number) => {
+    sendLanes.current.enqueue(send.generation, send.channelId, () => post(send, localId));
+  }, [post]);
 
   const uploadOne = useCallback(async (send: FrozenSend, attachment: DraftAttachment): Promise<DraftAttachment> => {
     if (attachment.status === 'ready') return attachment;
@@ -1248,6 +1262,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return { ...attachment, status: 'cancelled', attempt, error: undefined };
     }
     if (result.outcome === 'unauthorized') {
+      endedGeneration.current = send.generation;
       dispatchAuth({ type: 'unauthorized' });
       return { ...attachment, status: 'failed', attempt, error: 'Your sign-in ended before the upload finished.' };
     }
@@ -1285,8 +1300,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       ...(send.threadRootId === undefined ? {} : { threadRootId: send.threadRootId }),
     });
     if (send.threadRootId === undefined) dispatchDrafts({ type: 'edit', channel: name, text: '' });
-    post(send, localId);
-  }, [nameOf, dispatchChat, post]);
+    queuePost(send, localId);
+  }, [nameOf, dispatchChat, queuePost]);
 
   const send = useCallback((channelId: number, channel: string, body: string, audience: Audience | undefined, files: readonly DraftAttachment[], threadRootId?: number) => {
     const plain = freezeSend(channelId, channel, body, audience, files, threadRootId);
@@ -1299,6 +1314,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       beginSend(frozen);
       return;
     }
+    // Known limit (issue #3818): files upload outside the lane. This send joins
+    // only when every upload is ready and beginSend runs, in that completion order.
     dispatchAttachments({ type: 'seal', channel: nameOf(channelId) ?? channel, ...(audience === undefined ? {} : { audience }) });
     void (async () => {
       let attachments = [...frozen.attachments];
@@ -1345,9 +1362,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         return;
       }
       dispatchChat({ type: 'retrying', channel: currentName, localId, requestId: send.requestId });
-      post(send, localId);
+      queuePost(send, localId);
     });
-  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, post]);
+  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, queuePost]);
 
   const retrySend = useCallback((channelId: number, channel: string, localId: number) => {
     const pending = chatFor(chatNow.current, channel).pending.find((p) => p.localId === localId);
@@ -1362,9 +1379,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (pending.phase === 'unconfirmed') reconcile(send, localId, pending.reconcileAfter);
     else {
       dispatchChat({ type: 'retrying', channel: current.name, localId, requestId: send.requestId });
-      post(send, localId);
+      queuePost(send, localId);
     }
-  }, [freezeSend, reconcile, dispatchChat, post]);
+  }, [freezeSend, reconcile, dispatchChat, queuePost]);
 
   // Voice is left first, while the credential still works: the camera's
   // capture stops and its claim is released, naming it, before anything is
