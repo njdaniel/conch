@@ -1689,6 +1689,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 )`,
 		},
 	},
+	// 97: invite_credentials (issue #3556): the credential an invite was made
+	// with, where several people stand behind it and
+	// invites.credential_issuer says 0. Nothing is backfilled: it was not
+	// recorded. The statements are in invite_credentials.go.
+	{name: "invite_credentials", stmts: inviteCredentialsMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

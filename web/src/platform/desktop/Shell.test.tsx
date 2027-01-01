@@ -8,6 +8,7 @@ import { SWAP_GUARD_MS } from './ui/InviteLink';
 import { KeepSignIn } from './ui/KeepSignIn';
 import { setPageModal } from '../../pageModal';
 import { serverOrigin, setServerOrigin } from './state';
+import { held, pressTwice } from '../../pressTwice.testing';
 
 const ID_A = 'a'.repeat(32);
 const ID_B = 'b'.repeat(32);
@@ -656,6 +657,32 @@ describe('the desktop app settings (issue #1587)', () => {
     const box = screen.getByRole('checkbox', { name: 'Notify me about my other servers' });
     expect(box).toHaveProperty('disabled', true);
     expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toContain('Needs “Check my other servers for new messages”.');
+  });
+
+  // Issue #3785: a control keeps the focus while main saves, and a second
+  // press asks main nothing.
+  it.each([
+    { role: 'radio', name: 'Keep running in the tray', with: { trayDetected: true } },
+    { role: 'radio', name: 'Quit Conch', with: { trayDetected: true, closeToTray: true, trayConfirmed: true } },
+    { role: 'button', name: 'Yes, I can see it', with: { trayDetected: true, closeToTray: true } },
+    { role: 'button', name: 'No, quit when I close', with: { trayDetected: true, closeToTray: true } },
+    { role: 'checkbox', name: 'Open Conch when I log in', with: {} },
+    { role: 'checkbox', name: 'Check for updates automatically', with: {} },
+    { role: 'checkbox', name: 'Check my other servers for new messages', with: {} },
+    { role: 'checkbox', name: 'Notify me about my other servers', with: {} },
+  ])('keeps "$name" focusable while main saves, and asks once for two presses', async ({ role, name, with: over }) => {
+    const settingsSet = vi.fn(() => held<SettingsResult>());
+    installSettings(settings(over), settingsSet);
+    await open();
+    pressTwice(screen.getByRole(role, { name }));
+    expect(settingsSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a choice that cannot be made disabled while main saves', async () => {
+    installSettings(settings(), () => held<SettingsResult>());
+    await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Check for updates automatically' }));
+    expect(screen.getByRole('radio', { name: 'Keep running in the tray' })).toHaveProperty('disabled', true);
   });
 
   it('lets the tray choice be made once a tray works', async () => {

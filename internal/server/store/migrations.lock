@@ -94,3 +94,4 @@
 94 temporary_room_storage unreleased
 95 temporary_room_lifecycle unreleased
 96 channel_voice_mutes unreleased
+97 invite_credentials unreleased
