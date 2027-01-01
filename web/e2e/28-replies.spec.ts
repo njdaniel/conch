@@ -243,11 +243,60 @@ for (const [size, options] of phoneSizes.filter(([size]) => size === '390×844' 
   });
 }
 
-// A half-typed reply is kept across a reload, by thread root (issue #1080).
 const kept = [
   ['1440×900', { viewport: { width: 1440, height: 900 } }],
   ['390×844', phones[0][1]],
 ] as const;
+
+for (const [size, options] of kept) {
+  test(`blocking a thread author keeps the reply box reachable at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = unique('blocked-root');
+    const author = unique('author');
+    const operator = world.tokens.operator;
+    const viewer = world.tokens.browser;
+    const { principal } = await ok(world, operator, 'POST', '/v0/principals', createPrincipalResponse, { kind: 'human', name: author } satisfies CreatePrincipalRequest);
+    const { token } = await ok(world, operator, 'POST', `/v1/principals/${String(principal.id)}/credentials`, createCredentialResponseV1, { label: author } satisfies CreateCredentialRequestV1);
+    secrets.push(token);
+    await makeChannel(world, channel);
+    await memberOf(world, channel, principal.id, true);
+    await memberOf(world, channel, await principalId(world, viewer), true);
+    const root = await post(world, token, channel, 'First message from the author');
+    const blockedReply = await reply(world, token, channel, root.id, 'Another message from the author');
+    const visibleReply = await reply(world, viewer, channel, root.id, 'Reply from the reader');
+
+    const { page } = await meet(options);
+    await signIn(page, world, viewer, 'browser-test');
+    await openChannel(page, channel);
+    await openThread(page, root.id);
+    const thread = page.locator('.thread-view');
+    const composer = thread.getByRole('textbox');
+    await composer.fill('A reply I am still writing');
+    await thread.getByRole('button', { name: author, exact: true }).first().click();
+    const card = page.getByRole('dialog', { name: author, exact: true });
+    await card.getByRole('button', { name: 'Block…', exact: true }).click();
+    await card.getByRole('button', { name: 'Yes, block', exact: true }).click();
+    await expect(card).toHaveCount(0);
+
+    await expect(thread).toBeVisible();
+    if (options.viewport.width < 700) {
+      await expect(page.locator('.thread-page .thread-view')).toBeVisible();
+      await expect(page.locator('.log')).toBeHidden();
+    }
+    await expect(thread.getByRole('list', { name: 'Root and replies' }).getByRole('note')).toHaveCount(2);
+    await expect(page.getByText(root.body, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(blockedReply.body, { exact: true })).toHaveCount(0);
+    await expect(thread.getByText(visibleReply.body, { exact: true })).toBeVisible();
+    await expect(thread).toHaveAccessibleName('Thread');
+    await expect(composer).toHaveAccessibleName('Reply in thread');
+    await expect(composer).toHaveValue('A reply I am still writing');
+    const blockedRoot = thread.locator(`[data-message-id="${String(root.id)}"]`);
+    await expect(blockedRoot).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(blockedRoot.getByRole('button', { name: 'Show', exact: true })).toBeFocused();
+  });
+}
+
+// A half-typed reply is kept across a reload, by thread root (issue #1080).
 for (const [size, options] of kept) {
   test(`a half-typed reply comes back after a reload, and is gone once sent at ${size}`, async ({ meet, world }) => {
     const { page } = await meet(options);

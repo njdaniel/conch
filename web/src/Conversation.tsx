@@ -183,18 +183,20 @@ export function messageName(message: MessageV2, people: ReadonlyMap<number, Pers
 // row and is never stored, so another list, or this one read again, collapses
 // it again. Approval and admin-action cards and tombstones never collapse
 // (isBlockExempt).
-export function Message(props: Parameters<typeof ShownMessage>[0]) {
+export function Message(props: Omit<Parameters<typeof ShownMessage>[0], 'row'>) {
   const { blocked } = useBlocksContext();
   const [revealed, setRevealed] = useState(false);
+  // A profile card can return focus to the row after its message collapses.
+  const row = useRef<HTMLLIElement>(null);
   if (!revealed && isCollapsedFor(blocked, props.message)) {
     return (
-      <li className="message blocked" data-message-id={props.message.id} tabIndex={props.stop === true ? 0 : -1}>
+      <li ref={row} className="message blocked" data-message-id={props.message.id} tabIndex={props.stop === true ? 0 : -1}>
         <BlockedRow onShow={() => { setRevealed(true); }} />
         {props.thread}
       </li>
     );
   }
-  return <ShownMessage {...props} />;
+  return <ShownMessage {...props} row={row} />;
 }
 
 // Row is a message of a conversation's log or thread. It is drawn again only
@@ -206,6 +208,7 @@ export function Message(props: Parameters<typeof ShownMessage>[0]) {
 const Row = memo(Message);
 
 function ShownMessage({
+  row,
   message,
   people,
   nets,
@@ -232,6 +235,7 @@ function ShownMessage({
   onConfirming,
   inSearch = false,
 }: {
+  readonly row: RefObject<HTMLLIElement | null>;
   readonly message: MessageV2;
   readonly people: ReadonlyMap<number, Person>;
   readonly nets: ReadonlyMap<number, string>;
@@ -276,13 +280,14 @@ function ShownMessage({
   // composer (design §6.3), which is hidden while search is open.
   readonly inSearch?: boolean;
 }) {
-  const row = useRef<HTMLLIElement>(null);
   const jumpedNow = useRef(onJumped);
   jumpedNow.current = onJumped;
   useLayoutEffect(() => {
     const node = row.current;
-    return () => { if (node?.contains(document.activeElement) === true) node.focus(); };
-  }, [message.removed]);
+    return () => {
+      if (node !== null && document.activeElement?.closest('li[data-message-id], .thread-view') === node) node.focus();
+    };
+  }, [message.removed, row]);
   const mayModerate = useMayModerate();
   const mayRemoveOwn = useMayRemoveOwn() && message.author_id === viewer && !/^conch\.(approval|admin_action)(\.|$)/.test(message.payload?.schema ?? '');
   const mayRemove = mayModerate || mayRemoveOwn;
@@ -605,6 +610,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   readonly onDismissSend: (localId: number) => void;
   readonly onUnauthorized?: () => void;
 }) {
+  const { blocked } = useBlocksContext();
   const { removed, safe } = useTombstones();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -686,6 +692,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   const lastRoot = useRef<MessageV2 | undefined>(undefined);
   if (rootMessage !== undefined) lastRoot.current = rootMessage;
   const replyTo = rootMessage ?? (lastRoot.current === undefined ? undefined : safe(lastRoot.current));
+  const rootCollapsed = replyTo !== undefined && isCollapsedFor(blocked, replyTo);
   const writable = live === 'open' || live === 'reconnecting';
   // While older messages are still being read again, the channel's copy of the
   // root may be one that is gone or out of sight by now. The thread's own read,
@@ -695,7 +702,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
   const today = startOfToday();
   return (
     <ReactionScope key={`${String(viewer)}/${channel}/${String(rootId)}`} channel={channel} channelId={messages[0]?.channel_id ?? 0} ids={messages.filter((m) => m.removed !== true).map((m) => m.id)} onUnauthorized={onUnauthorized}>
-    <section className="thread-view" aria-label={rootMessage === undefined ? 'Thread' : `Thread around ${messageName(rootMessage, people)}`} onKeyDown={(event) => {
+    <section className="thread-view" aria-label={rootMessage === undefined || rootCollapsed ? 'Thread' : `Thread around ${messageName(rootMessage, people)}`} onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
@@ -738,7 +745,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
           if (!repliesPaused) sendReply(replyTo.audience);
         }}>
           <p className="hint">Replying to {replyTo.audience === undefined ? `#${channel}` : audienceLabel(replyTo.audience, viewer, nets)}; the audience cannot be changed.</p>
-          <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(replyTo, people)}</label>
+          <label htmlFor={`reply-${String(rootId)}`}>{rootCollapsed ? 'Reply in thread' : `Reply to ${authorOf(replyTo, people)}`}</label>
           <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={writable} paused={repliesPaused} pausedText={live === 'open' ? replyWaitsText : replyPausedText} onDraft={onDraft} onSend={() => { sendReply(replyTo.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
         </form>
       )}
@@ -1230,7 +1237,28 @@ export function Conversation({
     return host;
   });
   const inlineThreadSlot = useRef<HTMLDivElement>(null);
-  const [inlineThread] = useState(() => <div className="thread-slot" ref={inlineThreadSlot} />);
+  const [inlineThread] = useState(() => {
+    let previousSlot: HTMLDivElement | null = null;
+    let focused: HTMLElement | null = null;
+    // Collapsing or revealing the row replaces the slot even if the anchor
+    // did not change. Move the same thread into the new slot.
+    return <div className="thread-slot" ref={(slot) => {
+      if (slot === null) return;
+      inlineThreadSlot.current = slot;
+      if (previousSlot !== null && threadHost.parentElement === previousSlot) {
+        if (previousSlot !== slot) slot.append(threadHost);
+        focused?.focus({ preventScroll: true });
+      }
+      previousSlot = null;
+      focused = null;
+      return () => {
+        const active = document.activeElement;
+        focused = active instanceof HTMLElement && slot.contains(threadHost) && threadHost.contains(active) ? active : null;
+        previousSlot = slot;
+        inlineThreadSlot.current = null;
+      };
+    }} />;
+  });
   const pageThreadSlot = useRef<HTMLDivElement>(null);
   const placedThread = useRef<number | null>(null);
   // Follow the reader's place in the thread as they scroll and as its rows
