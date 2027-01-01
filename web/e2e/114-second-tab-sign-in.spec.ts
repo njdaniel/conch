@@ -70,7 +70,9 @@ test('#3931 a second tab says who the browser is signed in as, and never opens t
   await first.getByRole('button', { name: /^Settings/ }).click();
   await first.getByRole('button', { name: 'Sign out', exact: true }).click();
   await first.getByRole('button', { name: 'Yes, sign out' }).click();
-  await expect(second.getByText('Signed out in another tab')).toBeVisible();
+  // Its notice depends on what the tab hears first, the browser's word or the
+  // server's refusal; that it is signed out does not.
+  await expect(nameField(second)).toBeVisible();
   await signInWithPassword(second, bo.name, accountPassword);
   await expect(statusLine(second)).toContainText(bo.name);
 });
