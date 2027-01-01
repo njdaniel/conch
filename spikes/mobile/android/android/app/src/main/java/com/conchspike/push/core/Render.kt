@@ -78,12 +78,11 @@ fun renderLine(kind: String, author: String?): String {
     Kinds.WHISPER -> if (from == null) "A whisper to you" else "$from whispered to you"
     Kinds.DIRECT -> if (from == null) "A direct message" else "Direct message from $from"
     Kinds.MESSAGE -> if (from == null) "A new message" else "New message from $from"
-    // #2240 (missed calls) adds its branch here when the schema has it.
     else -> "New activity"
   }
 }
 
-private val KNOWN = setOf(Kinds.MESSAGE, Kinds.MENTION, Kinds.WHISPER, Kinds.DIRECT)
+internal val KNOWN = setOf(Kinds.MESSAGE, Kinds.MENTION, Kinds.WHISPER, Kinds.DIRECT)
 
 fun render(profile: String, s: Summary): Rendered {
   val title =
