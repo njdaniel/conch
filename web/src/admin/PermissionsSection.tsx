@@ -56,6 +56,7 @@ import type { WhoAmIResponseV1 } from '../schema/principal';
 import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 import { ManifestReads } from './AIAdminCard';
 import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, presetLimitLines, profileLimitLines, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
+import { isRoomLimit, notYet, roomsOpenLine, temporaryRoomsDisclosure, temporaryRoomsNotYet } from './temporaryRooms';
 import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
@@ -75,10 +76,6 @@ export const auditSentence = "sees every member and every private channel's name
 // the operator can still reach messages through the database.
 export const actAsMembersPrivate = 'It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told.';
 export const actAsMembersNotEnded = 'Taking this away does not end credentials and hooks already issued; the answer lists them.';
-// Beside "Start temporary voice rooms": that nothing uses the permission yet
-// (issue #3414), then the restricted-server disclosure of Permissions V2
-// design 03 §6.2 (issue #3230), word for word.
-export const temporaryRoomsDisclosure = 'Not available yet: turning this on changes nothing until a later release adds temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.';
 export const ownersLine = 'Owners hold every permission.';
 export const managersBlock = 'In their channels: add and remove members, rename, stop a share, moderate. Set per channel in Channels.';
 // What Agents column says about itself (ADR-014 decision 1: an agent holds
@@ -210,7 +207,8 @@ function warningText(warning: PermissionsWarning): string {
 export function activityLines(activity: PermissionAuditActivityV1 | null): string[] {
   if (activity === null) return [];
   const n = activity.member_channels_created_7d;
-  return n > 0 ? [`Members created ${String(n)} ${n === 1 ? 'channel' : 'channels'} this week.`] : [];
+  const rooms = activity.temporary_rooms_open ?? 0;
+  return [...(n > 0 ? [`Members created ${String(n)} ${n === 1 ? 'channel' : 'channels'} this week.`] : []), ...(rooms > 0 ? [roomsOpenLine(rooms)] : [])];
 }
 
 function labels(permissions: readonly string[]): string {
@@ -323,6 +321,10 @@ interface MatrixProps {
   readonly busy: boolean;
   // True while a change of another kind waits (limits, a preset, a profile).
   readonly other?: boolean;
+  // True on a server that has no temporary rooms yet (temporaryRooms.ts).
+  readonly noRooms?: boolean;
+  // The document as the dry run on the page would leave it.
+  readonly after?: PermissionsResponseV1 | null;
   // The stored profile's table and its words, for the customized markers.
   readonly profile?: { readonly name: string; readonly table: MemberProfileV1 } | null;
   // The Agents column; absent, it is not drawn.
@@ -335,6 +337,28 @@ interface MatrixProps {
 function customizedOf(props: MatrixProps, row: PermissionRowV1, role: Role, value: boolean): boolean {
   if (role !== 'member' || props.profile == null || fixedOf(row, role) || !known(row.permission)) return false;
   return props.profile.table.member.includes(row.permission) !== value;
+}
+
+// roomsLocked is why a cell cannot be turned on while this server has no
+// temporary rooms: a switch that would seem to work and do nothing. One that
+// is on, as a member profile or an operator's default leaves it, can still be
+// turned off, and back.
+function roomsLocked(props: MatrixProps, row: PermissionRowV1, role: Role, value: boolean): string | null {
+  return props.noRooms === true && row.permission === 'create_temporary_rooms' && !value && !cellOf(row, role) ? temporaryRoomsNotYet : null;
+}
+
+// reasonOf is why a cell cannot be changed now, or null when it can.
+function reasonOf(props: MatrixProps, row: PermissionRowV1, role: Role): string | null {
+  const value = props.edits[keyOf(row.permission, role)] ?? cellOf(row, role);
+  return lockedReason(props.doc, props.who, row, role, value, props.busy, props.other === true) ?? roomsLocked(props, row, role, value);
+}
+
+// membersStartRooms reports whether the member cell of the temporary-rooms
+// row is on, or is being turned on: by an unsaved edit, or by the preset or
+// profile whose dry run is on the page.
+function membersStartRooms(props: MatrixProps, row: PermissionRowV1): boolean {
+  if (row.permission !== 'create_temporary_rooms') return false;
+  return props.edits[keyOf(row.permission, 'member')] ?? props.after?.rows.find((r) => r.permission === row.permission)?.member ?? row.member;
 }
 
 // A cell: a checkbox that stays focusable when it is locked (aria-disabled,
@@ -352,10 +376,10 @@ function Cell({
   readonly props: MatrixProps;
   readonly label: string;
 }) {
-  const { doc, who, edits, stale, busy, onToggle } = props;
+  const { edits, stale, onToggle } = props;
   const edit = edits[keyOf(row.permission, role)];
   const value = edit ?? cellOf(row, role);
-  const reason = lockedReason(doc, who, row, role, value, busy, props.other === true);
+  const reason = reasonOf(props, row, role);
   const reasonId = `${id}-reason`;
   const changed = edit !== undefined;
   const custom = customizedOf(props, row, role, value);
@@ -390,13 +414,16 @@ function Cell({
   );
 }
 
-function Describe({ row }: { readonly row: PermissionRowV1 }) {
+// `said` is the reason the row's one cell gives beside it on a phone, so that
+// the same words are not in the row twice.
+function Describe({ row, props, said = null }: { readonly row: PermissionRowV1; readonly props: MatrixProps; readonly said?: string | null }) {
   return (
     <>
       <strong>{labelOf(row.permission)}</strong>
       <span className="what">{known(row.permission) ? info[row.permission].text : 'A permission this page has no words for.'}</span>
       {row.permission === 'act_as_members' ? <span className="what">{actAsMembersNotEnded}</span> : null}
-      {row.permission === 'create_temporary_rooms' ? <span className="what">{temporaryRoomsDisclosure}</span> : null}
+      {row.permission === 'create_temporary_rooms' && props.noRooms === true && said !== temporaryRoomsNotYet ? <span className="what">{temporaryRoomsNotYet}</span> : null}
+      {membersStartRooms(props, row) ? <span className="what">{temporaryRoomsDisclosure}</span> : null}
     </>
   );
 }
@@ -460,7 +487,7 @@ export function PermissionMatrix(props: MatrixProps) {
             <li key={row.permission} className={props.flagged === row.permission ? 'flagged' : undefined}>
               <label className="switch-row">
                 <span className="describe">
-                  <Describe row={row} />
+                  <Describe row={row} props={props} said={reasonOf(props, row, column)} />
                   {line === null ? null : <span className="what agents-line">{line}</span>}
                 </span>
                 <Cell id={`${id}-${row.permission}`} row={row} role={column} props={props} label={`${labelOf(row.permission)}, ${roleLabels[column]}`} />
@@ -487,7 +514,7 @@ export function PermissionMatrix(props: MatrixProps) {
         {doc.rows.map((row) => (
           <tr key={row.permission} className={props.flagged === row.permission ? 'flagged' : undefined}>
             <th scope="row">
-              <Describe row={row} />
+              <Describe row={row} props={props} />
             </th>
             {roles.map((role) => (
               <td key={role}>
@@ -532,7 +559,7 @@ const maxLimitValue = 1_000_000;
 // LimitRow is one limit, and with `edit` its form: a number, at most the
 // ceiling as the page shows it (the server refuses more, limit_above_ceiling,
 // whatever this field says), and Use the default for a stored value.
-function LimitRow({ l, edit, profile }: { readonly l: PermissionLimitV1; readonly edit: LimitsEditing | undefined; readonly profile: LimitsEditing['profile'] }) {
+function LimitRow({ l, edit, profile, unused }: { readonly l: PermissionLimitV1; readonly edit: LimitsEditing | undefined; readonly profile: LimitsEditing['profile']; readonly unused: boolean }) {
   const id = useId();
   const [draft, setDraft] = useState('');
   const [bad, setBad] = useState(false);
@@ -555,6 +582,7 @@ function LimitRow({ l, edit, profile }: { readonly l: PermissionLimitV1; readonl
       <li data-limit={l.limit}>
         {read}
         {mark}
+        {unused ? <span className="hint"> {notYet}</span> : null}
       </li>
     );
   }
@@ -636,17 +664,19 @@ function LimitRow({ l, edit, profile }: { readonly l: PermissionLimitV1; readonl
 // LimitsList is the limits block (Permissions V2 B6): each limit's bound in
 // force, where it comes from and the host's ceiling, and with `edit` a form
 // to set it or clear it back to its default (B7a). A server from before the
-// block sends none and the list is not drawn.
-export function LimitsList({ limits, edit, profile }: { readonly limits: readonly PermissionLimitV1[] | undefined; readonly edit?: LimitsEditing; readonly profile?: LimitsEditing['profile'] }) {
+// block sends none and the list is not drawn. With `noRooms` the limits of
+// temporary rooms are read-only and say why: they limit nothing yet.
+export function LimitsList({ limits, edit, profile, noRooms = false, label = 'Limits' }: { readonly limits: readonly PermissionLimitV1[] | undefined; readonly edit?: LimitsEditing; readonly profile?: LimitsEditing['profile']; readonly noRooms?: boolean; readonly label?: string }) {
   if (limits === undefined || limits.length === 0) return null;
   return (
-    <section className="limits-list" aria-label="Limits">
+    <section className="limits-list" aria-label={label}>
       <h4>Limits</h4>
       {edit?.locked == null ? null : <p className="hint">{edit.locked}</p>}
       <ul>
-        {limits.map((l) => (
-          <LimitRow key={l.limit} l={l} edit={edit} profile={profile ?? edit?.profile ?? null} />
-        ))}
+        {limits.map((l) => {
+          const unused = noRooms && isRoomLimit(l.limit);
+          return <LimitRow key={l.limit} l={l} edit={unused ? undefined : edit} profile={profile ?? edit?.profile ?? null} unused={unused} />;
+        })}
       </ul>
     </section>
   );
@@ -713,10 +743,12 @@ export interface PermissionsSectionProps {
   // A request to bring a cell into view and focus (the Server section's
   // summary lines link here); n counts the requests, so each is met once.
   readonly focus?: { readonly permission: Permission; readonly n: number };
+  // True on a server that has no temporary rooms yet (temporaryRooms.ts).
+  readonly noRooms?: boolean;
   readonly onUnauthorized: () => void;
 }
 
-export function PermissionsSection({ who, refresh, names, focus, onUnauthorized }: PermissionsSectionProps) {
+export function PermissionsSection({ who, refresh, names, focus, noRooms = false, onUnauthorized }: PermissionsSectionProps) {
   const shown = useContext(SettingsOpen);
   const manifests = useContext(ManifestReads);
   const phone = usePhone();
@@ -1347,6 +1379,8 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         flagged={flagged}
         busy={busy}
         other={choice !== null || limitsPending}
+        noRooms={noRooms}
+        after={ready ? preview.result.document : null}
         profile={profile}
         {...(operator ? { agents } : {})}
         onToggle={toggle}
@@ -1358,6 +1392,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       <LimitsList
         limits={doc.limits}
         profile={profile}
+        noRooms={noRooms}
         // The forms are the writer's alone; anyone else reads the block.
         {...(canWrite ? { edit: {
           edits: limitEdits,

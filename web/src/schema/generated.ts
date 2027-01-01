@@ -13,6 +13,8 @@ export const DEFAULT_PERMISSION_AUDIT_LIMIT = 50;
 export const MAX_PERMISSION_AUDIT_LIMIT = 200;
 export const PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS = 604800;
 export const PERMISSION_AUDIT_AGENTS_HELP = 'Agent manifests, scope requests, sponsors, and grants the sponsor ceiling suspends or restores.';
+export const MIN_TEMPORARY_ROOM_GRACE_SECONDS = 1;
+export const MAX_TEMPORARY_ROOM_GRACE_SECONDS = 600;
 export const SIGN_IN_CLIENT_DESKTOP = 'desktop';
 export const SIGN_IN_CLIENT_ANDROID = 'android';
 export const KEPT_OPERATOR_SIGN_IN_HARD_SECONDS = 2592000;
@@ -6361,10 +6363,12 @@ export const auditEventV1 = object<AuditEventV1>({
 // schema.PermissionAuditActivityV1
 export interface PermissionAuditActivityV1 {
   member_channels_created_7d: number;
+  temporary_rooms_open?: number;
 }
 
 export const permissionAuditActivityV1 = object<PermissionAuditActivityV1>({
   member_channels_created_7d: int,
+  temporary_rooms_open: optional(int),
 });
 
 // schema.PermissionAuditCategory: closed on the server and client-tolerant, so a value this
@@ -6877,11 +6881,15 @@ export const channelSettingsResponseV1 = object<ChannelSettingsResponseV1>({
 export interface TemporaryRoomSettingsV1 {
   enabled: boolean;
   grace_seconds: number;
+  available?: boolean;
+  rooms_open?: number;
 }
 
 export const temporaryRoomSettingsV1 = object<TemporaryRoomSettingsV1>({
   enabled: bool,
   grace_seconds: int,
+  available: optional(bool),
+  rooms_open: optional(int),
 });
 
 // schema.PutTemporaryRoomSettingsRequestV1

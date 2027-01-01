@@ -42,13 +42,15 @@ var (
 	// the non-gating allowlist.
 	ErrDecisionNeedsPermission = errors.New("store: decider does not hold the permission the approved action needs")
 	// ErrSelfDecision is returned by CastMemberDecision when the decider is
-	// the requester of an approval that gates an administrative action and
-	// is not an owner (issue #2287).
+	// the requester of a gated approval, or another party to it
+	// (approvalPartiesTx), and is not an owner (issue #2287).
 	ErrSelfDecision = errors.New("store: the requester of an approval may not decide it")
 	// ErrActAsDecision is returned by CastMemberDecision when the decider of
-	// an approval that gates an administrative action authenticated with a
-	// credential someone else issued for them (act-as) and that issuer is
-	// neither an owner nor holds the action's permission (issue #2287).
+	// a gated approval authenticated with a credential someone else stands
+	// behind (act-as) and that person could not decide it themselves: they
+	// are neither an owner nor hold the action's permission (issue #2287),
+	// or they are the requester or another party and not an owner (issue
+	// #3162).
 	ErrActAsDecision = errors.New("store: a credential issued by someone else may not decide approvals")
 	// ErrNoDecidingCredential is returned by CastMemberDecision when its
 	// context names no deciding credential (WithDecidingCredential): the
@@ -668,15 +670,15 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     issuer, the issuer of the credential that one acted with, and so on:
 //     credentialMakersTx, issue #3415) is an owner or holds the action's
 //     permission now, so no one launders an approval through a credential
-//     they made; the requester may not decide it unless an owner; and the
-//     decider must hold, now, the permission that action needs. Only an
-//     explicit issuer other than the holder counts as act-as, so
-//     credentials that predate provenance (migration 52 marked them "not
+//     they made; and the decider must hold, now, the permission that action
+//     needs. Only an explicit issuer other than the holder counts as act-as,
+//     so credentials that predate provenance (migration 52 marked them "not
 //     self-made" without an issuer) keep working.
-//   - for a gate whose rows name parties (agent scope requests, issue
-//     #3151): none of them decides unless an owner, and a credential one of
-//     them stands behind decides nothing unless that maker is an owner
-//     (approvalPartiesTx).
+//   - no party to it decides unless an owner, and a credential a party
+//     stands behind decides nothing unless that party is an owner (issue
+//     #3162). The parties (approvalPartiesTx) are the requester, for every
+//     gate, and whoever else the gate's rows name (agent scope requests,
+//     issue #3151).
 //   - An ordinary approval, which grants nothing its requester could not
 //     do, keeps today's rule: any member with the decide right, the
 //     requester included, with any of their credentials (operators issue
@@ -710,7 +712,7 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	}
 	var parties []int64
 	if gated {
-		if parties, err = s.approvalPartiesTx(ctx, tx, a.ID); err != nil {
+		if parties, err = s.approvalPartiesTx(ctx, tx, a); err != nil {
 			return keptProof{}, err
 		}
 	}
@@ -740,10 +742,10 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 				if !ok {
 					return keptProof{}, fmt.Errorf("store: decide approval %d with a credential principal %d stands behind without %s: %w", a.ID, maker, perm, ErrActAsDecision)
 				}
-				// For a gate with parties (agent scope requests, issue
-				// #3151; ADR-010 amendment item 4), "its maker could
-				// decide" means the maker passes clause (c) too: a
-				// credential a requester or the sponsor stands behind
+				// "Its maker could decide" means the maker passes clause
+				// (c) too, for every gate (issue #3162; issue #3151 and
+				// ADR-010 amendment item 4 for agent scope requests): a
+				// credential the requester or another party stands behind
 				// decides nothing, unless that maker is an owner.
 				if slices.Contains(parties, maker) {
 					owner, err := principalIsOwnerTx(ctx, tx, maker)
@@ -756,26 +758,17 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 				}
 			}
 		}
-		// Clause (c): the requester, and for a gate with parties each of
-		// them (the writer, everyone behind the writer's credential, and the
-		// agent's sponsor), may not decide unless an owner. Being the
-		// sponsor gives no standing (ADR-010 amendment item 1).
-		if slices.Contains(parties, principalID) && a.RequesterID != principalID {
+		// Clause (c): no party decides unless an owner: the requester, and
+		// for a gate that names more (approvalGate.parties) each of them.
+		// Being an agent's sponsor gives no standing (ADR-010 amendment
+		// item 1).
+		if slices.Contains(parties, principalID) {
 			owner, err := principalIsOwnerTx(ctx, tx, principalID)
 			if err != nil {
 				return keptProof{}, err
 			}
 			if !owner {
-				return keptProof{}, fmt.Errorf("store: decide approval %d as a party to it: %w", a.ID, ErrSelfDecision)
-			}
-		}
-		if a.RequesterID == principalID {
-			p, found, err := queryPrincipal(ctx, tx, principalID)
-			if err != nil {
-				return keptProof{}, err
-			}
-			if !found || !p.IsOwner() {
-				return keptProof{}, fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
+				return keptProof{}, fmt.Errorf("store: decide approval %d as its requester or another party to it: %w", a.ID, ErrSelfDecision)
 			}
 		}
 		held, err := permittedTx(ctx, tx, principalID, perm)
