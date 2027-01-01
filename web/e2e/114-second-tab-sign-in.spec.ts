@@ -44,8 +44,13 @@ test('#3931 a second tab says who the browser is signed in as, and never opens t
   await second.getByRole('button', { name: 'Go back' }).click();
   await expect(second.getByLabel('Password', { exact: true })).toHaveValue('');
 
-  // The person who is signed in may go straight on, however they type it.
-  await signInWithPassword(same, ` ${ann.name.toUpperCase()} `);
+  // The person who is signed in goes straight on with their name as it is
+  // spelled. Another spelling could be another account's on an old server, so
+  // the page asks.
+  await signInWithPassword(same, ann.name.toUpperCase());
+  await expect(asked(same)).toBeVisible();
+  await same.getByRole('button', { name: 'Go back' }).click();
+  await signInWithPassword(same, ` ${ann.name} `);
   await expect(statusLine(same)).toContainText(ann.name);
 
   // A pasted credential is not looked into: the page asks, even for ann's own.

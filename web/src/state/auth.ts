@@ -100,13 +100,14 @@ export function isSought(sought: Sought, who: WhoAmIResponseV1): boolean {
   return 'id' in sought ? sought.id === who.id : sameName(sought.name, who.name);
 }
 
-// sameName says whether a typed name signs in as the one called name, as far
-// as the page can tell: case and extra spaces make no difference to the
-// server (internal/server/names). It also takes look-alike characters for one
-// another, which is not done here: then the page asks.
+// sameName says whether a typed name is for certain the one called name. Only
+// the spelling itself is, without the spaces around it. The server mostly
+// takes another one too (other capitals, say), but an old database can hold
+// both "Alice" and "alice", and there only the exact spelling signs in
+// (LoginCandidate in internal/server/store/passwords.go). whoami doesn't tell
+// whether there are two, so for any other spelling the page asks.
 function sameName(typed: string, name: string): boolean {
-  const key = (text: string) => text.normalize('NFC').toLowerCase().replace(/\p{White_Space}+/gu, ' ').trim();
-  return key(typed) === key(name);
+  return typed.normalize('NFC').trim() === name.normalize('NFC');
 }
 
 export function initialAuth(hasStoredToken: boolean): AuthState {

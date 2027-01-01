@@ -939,6 +939,10 @@ export async function restore(signal?: AbortSignal, meant?: (who: WhoAmIResponse
     if (result.failure === 'unauthorized') {
       platform.credentials.drop(held);
       unchecked = null;
+      // Another tab may have signed that person out and someone else in while
+      // this was asked. Nothing of this page's has ended then: the one kept
+      // now is checked instead. On load (no meant) the answer stands.
+      if (meant !== undefined && !stillStored(held) && hasToken()) return restore(signal, meant);
     }
     return result;
   }

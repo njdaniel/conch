@@ -1197,7 +1197,7 @@ describe('sign-in', () => {
       expect(window.localStorage.getItem(key)).toBe(secret);
     };
 
-    it.each(['ada', 'Ada', '  ADA '])('goes straight on as the person whose name was typed (%j)', async (name) => {
+    it.each(['ada', '  ada '])('goes straight on as the person whose name was typed (%j)', async (name) => {
       const page = open();
       withPassword(name);
       await lobby();
@@ -1206,6 +1206,9 @@ describe('sign-in', () => {
 
     it.each([
       { way: 'another name and a password', act: () => { withPassword('bo'); } },
+      // An old database can hold both "ada" and "Ada", and the page can't tell.
+      { way: 'other capitals', act: () => { withPassword('Ada'); } },
+      { way: 'other capitals with spaces around them', act: () => { withPassword('  ADA '); } },
       { way: 'a look-alike name', act: () => { withPassword('\u0430da'); } },
       { way: 'another person’s credential', act: () => { signIn(typedCredential); } },
       { way: 'the same credential, which is not compared', act: () => { signIn(secret); } },
@@ -1239,6 +1242,29 @@ describe('sign-in', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
       await screen.findByRole('heading', { name: 'This browser is signed in as bo' });
       expect(screen.queryByRole('navigation', { name: 'Channels' })).toBeNull();
+    });
+
+    // The other tab signs ada out and bo in between the question and its
+    // answer, which is then a 401 for ada's credential.
+    const switched = { '/v1/whoami': (a: string | null) => {
+      if (a !== `Bearer ${secret}`) return json({ id: 3, kind: 'human', name: 'bo', role: 'member' });
+      window.localStorage.setItem(key, 'conch_bo');
+      return json({}, 401);
+    } };
+
+    it('asks about the one kept now when the other tab switched accounts meanwhile', async () => {
+      open({ ...asMember, ...switched });
+      withPassword('cy');
+      await screen.findByRole('heading', { name: 'This browser is signed in as bo' });
+      expect(screen.queryByText(/no longer valid/)).toBeNull();
+      expect(window.localStorage.getItem(key)).toBe('conch_bo');
+    });
+
+    it('goes straight on then if it is the person whose name was typed', async () => {
+      open({ '/v1/channels': () => json(channels), '/v1/notifications/channels': () => json({ channels: [], limit: 1000 }), ...switched });
+      withPassword('bo');
+      await lobby();
+      expect(window.localStorage.getItem(key)).toBe('conch_bo');
     });
 
     it('keeps asking who it is while the server is away, and still does not go on as someone else', async () => {
