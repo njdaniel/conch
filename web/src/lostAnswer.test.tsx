@@ -90,9 +90,9 @@ describe.each(losses)('recovery codes, $loss', ({ lose }) => {
   const warning = /cannot tell whether your recovery codes were replaced\. Codes you saved before may no longer work\. Make a new set and save it\./;
   const codes = Array.from({ length: 10 }, (_, i) => `test-recovery-code-${String(i)}`);
 
-  async function open(answer: Route) {
+  async function open(answer: Route, who = wren) {
     window.localStorage.setItem(key, memberToken);
-    const calls = serve({ ...asWren, [`GET ${path}`]: () => json({ remaining: 10 }), [`POST ${path}`]: answer });
+    const calls = serve({ ...asWren, 'GET /v1/whoami': () => json(who), [`GET ${path}`]: () => json({ remaining: 10 }), [`POST ${path}`]: answer });
     render(<App origin={origin} />);
     await screen.findByRole('navigation', { name: 'Channels' });
     press('Settings');
@@ -134,6 +134,27 @@ describe.each(losses)('recovery codes, $loss', ({ lose }) => {
     press('Done');
     expect(screen.getByText('10 recovery codes remaining.')).toBeDefined();
     expect(window.sessionStorage.getItem('conch.web.recovery-codes-unseen')).toBeNull();
+  });
+
+  it('says nothing of it to someone else who signs in in the same tab', async () => {
+    const bo = { ...wren, id: 10, name: 'bo' };
+    await open(lose);
+    unfold();
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate new recovery codes' }));
+    press('Replace recovery codes');
+    await screen.findByText(warning);
+    cleanup();
+
+    await open(lose, bo);
+    unfold();
+    await screen.findByText('10 recovery codes remaining.');
+    expect(screen.queryByText(warning)).toBeNull();
+    cleanup();
+
+    // The one it is about still finds it.
+    await open(lose);
+    unfold();
+    await screen.findByText(warning);
   });
 
   it('a refusal alone raises no doubt', async () => {
