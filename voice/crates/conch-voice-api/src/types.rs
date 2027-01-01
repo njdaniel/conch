@@ -799,7 +799,8 @@ pub struct VoicePresenceV1 {
     pub channel_id: i64,
     /// Whether this `conchd` has LiveKit configured at all.
     pub configured: bool,
-    /// Whether LiveKit answered on the last pass. Never true when `configured` is false.
+    /// Whether the server knows who is in the channel's voice: LiveKit answers and the
+    /// channel's room has been read since. Never true when `configured` is false.
     pub available: bool,
     /// The rooms the caller may see. Empty unless `available`.
     pub rooms: Vec<VoicePresenceRoom>,
@@ -1072,7 +1073,8 @@ pub struct VoicePresenceV2 {
     pub channel_id: i64,
     /// Whether this `conchd` has LiveKit configured at all.
     pub configured: bool,
-    /// Whether LiveKit answered on the last pass. Never true when `configured` is false.
+    /// Whether the server knows who is in the channel's voice: LiveKit answers and the
+    /// channel's room has been read since. Never true when `configured` is false.
     pub available: bool,
     /// The rooms the caller may see. Empty unless `available`.
     pub rooms: Vec<VoicePresenceRoomV2>,

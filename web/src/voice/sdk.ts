@@ -105,6 +105,7 @@ import {
   AudioPresets,
   ConnectionState,
   DisconnectReason,
+  EngineEvent,
   LocalAudioTrack,
   LocalVideoTrack,
   LogLevel,
@@ -326,6 +327,50 @@ async function soundReceived(remote: ReadonlySet<RemoteTrack>): Promise<number |
   return received;
 }
 
+// disconnectForGood ends a room, and sees to it that it never comes back.
+//
+// livekit-client 2.22.3 can bring a room back after its disconnect, if a
+// reconnect of its own was under way (issue #3858). Its next connect waits for
+// the one before (SignalClient.connect, SignalClient.ts:432) without looking
+// again whether the room was closed meanwhile, and a join that then succeeds
+// marks the closed engine open (`_isClosed = false`, RTCEngine.ts:378), so that
+// it goes on reconnecting. LiveKit holds one connection for an identity: the
+// room left behind put out the page's own new one, and the person was told that
+// another device had taken over.
+//
+// The SDK has no option or call for it, so this is the one place that reaches
+// into it. connect sets its client's connectOptions between that wait and
+// opening its socket (SignalClient.ts:435): on a room being ended, setting it
+// throws, which fails that connect before anything reaches LiveKit. A connect
+// past that point is closed by the disconnect; one that slips through, a join or
+// a resume of the old session, is left and closed again as it comes up. A
+// resume leaves the engine closed and only its client open, so the client is
+// closed by itself too. sdkClosedRoom.test.ts runs
+// the SDK itself, and fails when a new version has changed any of this.
+export async function disconnectForGood(room: LiveKitRoom): Promise<void> {
+  // Gone once the room is disconnected, so taken before.
+  const { engine } = room as { readonly engine?: LiveKitRoom['engine'] };
+  if (engine !== undefined) {
+    Object.defineProperty(engine.client, 'connectOptions', {
+      configurable: true,
+      get: () => undefined,
+      set: () => { throw new Error('voice: this room was left'); },
+    });
+  }
+  try {
+    await room.disconnect(true);
+  } finally {
+    if (engine !== undefined) {
+      const closeAgain = () => {
+        void engine.client.sendLeave().catch(() => undefined).then(() => engine.close()).then(() => engine.client.close()).catch(() => undefined);
+      };
+      // Listened for only now: the disconnect takes every listener off.
+      engine.on(EngineEvent.SignalConnected, closeAgain).on(EngineEvent.SignalResumed, closeAgain);
+      if (!engine.isClosed || !engine.client.isDisconnected) closeAgain();
+    }
+  }
+}
+
 export async function connectPrivateCall(
   grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void, start: PrivateCallStart = { microphone: null, transmit: true },
 ): Promise<PrivateCallMediaHandle> {
@@ -383,7 +428,7 @@ export async function connectPrivateCall(
       redactor.release(room);
       onDisconnected();
     } else {
-      void room.disconnect().catch(() => undefined).finally(() => { redactor.release(room); });
+      void disconnectForGood(room).catch(() => undefined).finally(() => { redactor.release(room); });
     }
   };
   const stop = () => { close(false); };
@@ -1374,6 +1419,10 @@ export function audioPublishOptions(stereo: boolean): TrackPublishOptions {
 // the claim granted the screen-share sources (issue #525). Within conchd's
 // wait for a share's first track (15 s), past which the claim ends anyway.
 export const grantWait = 10_000;
+
+// unpublishWait is how long a stopped share waits for LiveKit to take its
+// tracks down, in ms; the capture has stopped before it.
+export const unpublishWait = 1_000;
 
 // within reports whether done settles before ms have passed.
 function within(done: Promise<void>, ms: number): Promise<boolean> {
@@ -3222,9 +3271,11 @@ class LiveKitAdapter implements Room {
     // never answers.
     for (const track of tracks) track.stop();
     try {
-      for (const track of tracks) {
-        await this.room.localParticipant.unpublishTrack(track, true).catch(() => undefined);
-      }
+      // The SDK lets go of each at once, and then waits for LiveKit's answer.
+      // That can take as long as its own limits (15 s) from a LiveKit that is
+      // away, and a Stop sharing or a Leave is not held up by it (issue #3857).
+      const unpublished = Promise.all(tracks.map((track) => this.room.localParticipant.unpublishTrack(track, true).catch(() => undefined)));
+      await within(unpublished.then(() => undefined), unpublishWait);
     } finally {
       this.stoppingScreen = false;
     }
@@ -3796,7 +3847,7 @@ class LiveKitAdapter implements Room {
     // sent its leave, so LiveKit listed the person until it timed the dead
     // connection out. The two run side by side; a failed untap was never
     // thrown (untap swallows it), and a failed disconnect still is.
-    const disconnected = this.room.disconnect(true);
+    const disconnected = disconnectForGood(this.room);
     try {
       const [, left] = await Promise.allSettled([untapped, disconnected]);
       if (left.status === 'rejected') throw left.reason;
