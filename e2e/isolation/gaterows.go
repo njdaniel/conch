@@ -53,6 +53,9 @@ var gateRows = map[string]string{
 	"manifests.go Server.handlePutManifest":            "a manifest granting A's channel",
 	"store/members.go channelCreatePermission":         " channel under personal",
 
+	// Issue #3790: profile badges.
+	"profile_badges.go Server.handleRemoveProfileBadge": "the restricted operator takes a badge off a member",
+
 	// Issue #1190: the gates #1017 left pending.
 	"principals.go Server.handleRenamePrincipal":     "the restricted operator renames a member",
 	"avatars.go Server.handleDeleteAvatar":           "the restricted operator removes a member's picture",

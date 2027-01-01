@@ -116,6 +116,11 @@ type ChannelMember struct {
 	// AvatarSHA256 is the member's avatar hash (avatarHashSQL): "" for none,
 	// and for an agent, a guest, a disabled or a hidden principal.
 	AvatarSHA256 string
+	// Badges are the member's profile badges (profileBadgesSQL), newest
+	// first, the first of them beside the name: none for a guest, a disabled
+	// or a hidden principal. ListChannelMembers alone fills it; a caller that
+	// answers one row it got another way asks Store.WornBadges.
+	Badges []schema.ProfileBadgeV1
 	// Via is how the membership was made (issue #3147, membershipViaTx),
 	// written at the add and never rewritten.
 	Via schema.ChannelMembershipVia
@@ -1581,6 +1586,8 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 	return m, nil
 }
 
+// channelMemberTx reads one member's row without its badges: writes and checks
+// read it, and a badge must not be able to make one fail (issue #3790).
 func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int64) (ChannelMember, error) {
 	row := tx.QueryRowContext(ctx,
 		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
@@ -1600,7 +1607,7 @@ func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int6
 // when there are none. The join cannot drop a member: principal_id is a
 // foreign key, and principals are never deleted.
 func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]ChannelMember, error) {
-	members, err := s.ListChannelMembersBare(ctx, channelID)
+	members, err := s.listChannelMembers(ctx, channelID, profileBadgesSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -1616,11 +1623,18 @@ func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]Chan
 	return members, nil
 }
 
-// ListChannelMembersBare is ListChannelMembers without Creator, for a caller
-// that does not show it.
+// ListChannelMembersBare is ListChannelMembers without Creator and Badges, for
+// a caller that does not show the list: one that decides by it or tells its
+// members something.
 func (s *Store) ListChannelMembersBare(ctx context.Context, channelID int64) ([]ChannelMember, error) {
+	return s.listChannelMembers(ctx, channelID, "NULL")
+}
+
+// listChannelMembers reads channelID's members with the SQL expression badges,
+// profileBadgesSQL or NULL, for what each wears.
+func (s *Store) listChannelMembers(ctx context.Context, channelID int64, badges string) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (`+managesSQL("m")+` AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via, `+badges+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1631,9 +1645,13 @@ func (s *Store) ListChannelMembersBare(ctx context.Context, channelID int64) ([]
 	defer func() { _ = rows.Close() }()
 	members := []ChannelMember{}
 	for rows.Next() {
-		m, err := scanChannelMember(rows.Scan)
+		var worn sql.NullString
+		m, err := scanChannelMember(func(dest ...any) error { return rows.Scan(append(dest, &worn)...) })
 		if err != nil {
 			return nil, fmt.Errorf("store: list members of channel %d: %w", channelID, err)
+		}
+		if m.Badges, err = profileBadgesOf(worn); err != nil {
+			return nil, err
 		}
 		members = append(members, m)
 	}

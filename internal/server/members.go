@@ -300,6 +300,7 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		AvatarSHA256: m.AvatarSHA256,
 		Via:          via,
 		Creator:      creator,
+		Badges:       m.Badges,
 	}
 }
 
@@ -576,7 +577,7 @@ func (s *Server) handleAddChannelMemberByName(w http.ResponseWriter, r *http.Req
 	if authed {
 		viewer = &caller
 	}
-	doc := memberDoc(member, viewer, true)
+	doc := memberDoc(s.shownMember(ctx, member), viewer, true)
 	if added {
 		s.events.notifyChannelRoster(channel.ID)
 		s.events.notifyChannelsChanged(member.PrincipalID)

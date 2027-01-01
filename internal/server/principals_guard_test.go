@@ -178,6 +178,11 @@ var principalReads = []principalRead{
 	{"store/avatars.go", "avatarVisibleTx", 1, readPredicate},
 	// #2596: the caller's own hash, for whoami.
 	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
+	// #3790: whether anyone shows a badge, never served; and who may know one
+	// of those who do, for the signal.
+	{"store/profile_badges.go", "badgeWatchTx", 2, readPredicate},
+	// #3790: the badges of the member an add or a join has just answered with.
+	{"store/profile_badges.go", "Store.WornBadges", 1, readGated},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
 	// Store.ListDirectory and Store.ListDirectoryForAgent (issue #3152)
@@ -237,7 +242,7 @@ var principalReads = []principalRead{
 	{"store/act_as_subset.go", "ownerMarkTx", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
-	{"store/members.go", "Store.ListChannelMembersBare", 1, readGated},
+	{"store/members.go", "Store.listChannelMembers", 1, readGated},
 	{"store/members.go", "Store.ManagesChannel", 1, readGated},
 	{"store/members.go", "Store.RemoveChannelMember", 1, readGated},
 	{"store/members.go", "channelMemberTx", 1, readGated},
@@ -367,6 +372,7 @@ var predicateNames = map[string][]string{
 	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},
+	"badgeWatchTx":                      {"knowsCond"},
 	"Store.DirectoryMembershipAudience": {"knowsCondExcept"},
 	"Store.PutBlock":                    {"listedPrincipalSQL"},
 	"openDMTx":                          {"knownPrincipalsSQL", "listedPrincipalSQL"},

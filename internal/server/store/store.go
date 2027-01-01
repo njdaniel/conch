@@ -1694,6 +1694,10 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// invites.credential_issuer says 0. Nothing is backfilled: it was not
 	// recorded. The statements are in invite_credentials.go.
 	{name: "invite_credentials", stmts: inviteCredentialsMigration},
+	// 98 (profileBadgesMigration): profile badges and who wears them (issue
+	// #3790, docs/design/profile-badges.md §8). The statements are in
+	// profile_badges.go. Nothing to back-fill.
+	{name: "profile_badges", stmts: profileBadgesMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

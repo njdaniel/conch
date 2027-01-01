@@ -234,7 +234,7 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, status, schema.JoinChannelResponseV1{
 		Channel: channelDoc(res.Channel),
-		Member:  memberDoc(res.Member, &caller, false),
+		Member:  memberDoc(s.shownMember(ctx, res.Member), &caller, false),
 	})
 }
 

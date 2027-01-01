@@ -44,6 +44,7 @@ type hideWorld struct {
 	aliceLink, bobLink                 schema.CreateInviteResponseV2
 	marks, marksBob                    *markers
 	ghostName                          string
+	badges                             hideBadges
 	// aliceF, bobF, zedF and ownerF are events sockets, open from before
 	// the cell is cut: the directory signal travels on them.
 	aliceF, bobF, zedF, ownerF *feed
@@ -151,6 +152,10 @@ func (w *world) buildHideWorld(name func(string) string, mtag, atag string) (*hi
 	// Pictures for alice, dep, carol, bob and zed (issue #2596), set while
 	// the cell is on and before the sockets open.
 	if err := hw.setHideAvatars(); err != nil {
+		return nil, err
+	}
+	// Badges, one alice may know and one she may not (issue #3790).
+	if err := w.setHideBadges(hw); err != nil {
 		return nil, err
 	}
 	// Alice and bob ask for every notification with its text, so that the
@@ -453,6 +458,17 @@ func (w *world) hidePersonalRows(hw *hideWorld) (int, error) {
 	// The pictures of §3.6 (issue #2596), before bob joins the public
 	// channel alice is in below.
 	n, err := w.checkAvatars(hw, "personal", false)
+	rows += n
+	if err != nil {
+		return rows, err
+	}
+	// The badges, and who hears of a change of one (issue #3790).
+	n, err = w.checkBadges(hw, "personal", false)
+	rows += n
+	if err != nil {
+		return rows, err
+	}
+	n, err = w.hideBadgeSignals(hw)
 	rows += n
 	if err != nil {
 		return rows, err
@@ -866,6 +882,11 @@ func (w *world) hideGroupRows(hw *hideWorld) (int, error) {
 	}
 	rows++
 	n, err := w.checkAvatars(hw, "group", true)
+	rows += n
+	if err != nil {
+		return rows, err
+	}
+	n, err = w.checkBadges(hw, "group", true)
 	rows += n
 	if err != nil {
 		return rows, err

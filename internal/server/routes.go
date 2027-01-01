@@ -88,6 +88,17 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/principals/{id}/avatar", accessOperatorOrSelf, s.avatarRoute(s.membersOnly(hf(s.handlePutAvatar)))).policy(refuseAgentsAvatar, breakGlassRefused),
 		rt("DELETE /v1/principals/{id}/avatar", accessOperatorOrSelf, s.avatarRoute(s.membersOnly(hf(s.handleDeleteAvatar)))).policy(refuseAgentsAvatar, breakGlassRefused),
 		rt("GET /v1/principals/{id}/avatar", accessAuthenticated, s.avatarRoute(hf(s.handleGetAvatar))).policy(refuseAgentsAvatar, breakGlassRefused),
+		// Profile badges (issue #3790, docs/design/profile-badges.md §8): a
+		// holder of manage_members makes them, sees them all and gives them,
+		// and takes one off anyone (owner-protected); a person takes off
+		// their own (checked in the handler). Badge names can be private, so
+		// the list is for managers only.
+		rt("GET /v1/badges", accessPermission, hf(s.handleListProfileBadges)).needs(schema.PermManageMembers).policy(refuseAgentsBadges, breakGlassRefused),
+		rt("POST /v1/badges", accessPermission, hf(s.handleCreateProfileBadge)).needs(schema.PermManageMembers).policy(refuseAgentsBadges, breakGlassRefused),
+		rt("PUT /v1/badges/{id}", accessPermission, hf(s.handleChangeProfileBadge)).needs(schema.PermManageMembers).policy(refuseAgentsBadges, breakGlassRefused),
+		rt("DELETE /v1/badges/{id}", accessPermission, hf(s.handleDeleteProfileBadge)).needs(schema.PermManageMembers).policy(refuseAgentsBadges, breakGlassRefused),
+		rt("PUT /v1/principals/{id}/badges/{badge_id}", accessPermission, hf(s.handleGiveProfileBadge)).needs(schema.PermManageMembers).policy(refuseAgentsBadges, breakGlassRefused),
+		rt("DELETE /v1/principals/{id}/badges/{badge_id}", accessOperatorOrSelf, s.membersOnly(hf(s.handleRemoveProfileBadge))).policy(refuseAgentsBadges, breakGlassRefused),
 		// Role and owner-mark administration (issue #790, ADR-010 §6).
 		rt("PUT /v1/principals/{id}/role", accessOwner, hf(s.handleSetRole)).policy(agentsRefusedByClass, breakGlassRefused),
 		// An agent's sponsor (issue #3148): only an owner moves it, and no

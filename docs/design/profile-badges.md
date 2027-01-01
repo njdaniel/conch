@@ -61,7 +61,7 @@ One fact matters for safety. An ordinary member sees Operator in the community l
 - **Order.** Marks come first. When space is short, the badge goes, never a mark.
 - **Icons that are left out:** crown, shield, key, gavel, tick, lock, robot, bell, warning sign, eye, and anything that means a live state (microphone, camera, headphones, screen).
 - **The 20 icons:** star, heart, flame, bolt, sun, moon, leaf, flower, paw, coffee, cake, music, dice, gamepad, sword, book, brush, rocket, trophy, bug.
-- **Reserved words.** A badge name may not contain one of these as a whole word: owner, admin, administrator, operator, manager, moderator, mod, approver, agent, bot, staff, official, verified, guest, system, conch. The server compares look-alike forms with the same keys that protect people's names (`internal/server/names`), so "Admin" spelled with a Cyrillic letter is refused too. The cost: "Mod maker" is refused as well. The list is English only. It stops mistakes, not a determined operator. The shape is the main protection.
+- **Reserved words.** A badge name may not contain one of these as a whole word: owner, admin, administrator, operator, manager, moderator, mod, approver, agent, bot, staff, official, verified, guest, system, conch. The server compares look-alike forms with the same keys that protect people's names (`internal/server/names`), so "Admin" spelled with a Cyrillic letter is refused too. "Admin", "administrator" and "moderator" are also refused as the start or the end of a longer word ("Superadmin"), but not inside one ("Badminton"). The cost: "Mod maker" is refused as well. The list is English only. It stops mistakes, not a determined operator. The shape is the main protection.
 - **Not where decisions are made.** No badge appears on approval cards, in Permissions, in "Who can, and why" or in the audit view.
 - **No code may use it.** A test fails if anything outside the badge store and the two member-list reads names the badge tables. So no permission check can ever depend on one.
 
@@ -78,7 +78,7 @@ This means "Moderator" and "Staff" cannot be badges, although the issue gives "M
 | Take it off someone | `manage_members` | `badge_removed` (`principal:<id>`, `badge=<id>`) |
 | Take off one's own | The person | `badge_removed` (`principal:<id>`, `badge=<id> self=true`) |
 
-- Only an owner gives a badge to an owner or takes one off. Removing a picture already works this way.
+- Only an owner gives a badge to an owner or takes one off. Removing a picture already works this way. The rule covers giving and taking off, not the badge itself: an operator can rename or delete a badge that an owner wears.
 - An operator may give themself a badge. It is in the audit log like any other.
 - Doing something twice changes nothing and writes no row.
 - No password or code is asked for again. A badge grants nothing and ends nothing.

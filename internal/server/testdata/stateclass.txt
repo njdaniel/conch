@@ -30,9 +30,16 @@ avatar.jpegSignature immutable constant lookup table or value built at init; nev
 avatar.maxDecodeTime test_hook decode time limit; tests shorten it
 avatar.pngSignature immutable constant lookup table or value built at init; never written
 livekit.jwtHeader immutable constant lookup table or value built at init; never written
+names.authorityParts immutable constant lookup table or value built at init; never written
+names.authorityPatterns immutable constant lookup table or value built at init; never written
+names.authorityWords immutable constant lookup table or value built at init; never written
 names.defaultIgnorable immutable constant lookup table or value built at init; never written
+names.digitLetters immutable constant lookup table or value built at init; never written
 names.fold immutable constant lookup table or value built at init; never written
+names.latinBase immutable constant lookup table or value built at init; never written
+names.latinForms immutable constant lookup table or value built at init; never written
 names.prototypes immutable constant lookup table or value built at init; never written
+names.spacedLetters immutable constant lookup table or value built at init; never written
 push.defaultResolver test_hook DNS resolver; tests replace it
 push.ErrAddressRefused immutable error value or refusal built once at init; read-only
 push.ErrLookupFailed immutable error value or refusal built once at init; read-only
@@ -105,6 +112,7 @@ server.recoveryPerName immutable constant lookup table or value built at init; n
 server.recoveryPerServer immutable constant lookup table or value built at init; never written
 server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
 server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
+server.refuseAgentsBadges immutable error value or refusal built once at init; read-only
 server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
 server.refuseAgentsTemporaryRooms immutable error value or refusal built once at init; read-only
 server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
@@ -231,6 +239,7 @@ server.agentVoiceNeeds immutable constant lookup table or value built at init; n
 server.agentVoiceSessionLimit immutable constant lookup table or value built at init; never written
 server.wakeReadRoutes immutable constant lookup table or value built at init; never written
 store.DefaultCellOpenOptions immutable constant lookup table or value built at init; never written (#3280: the cell host passes it to store.OpenWithOptions)
+store.ErrTooManyWorn immutable an error that wraps ErrTooManyBadges; never written
 store.agentGrantSuspensionsMigration immutable schema migration statements; read-only
 store.agentOwnedChannelsMigration immutable schema migration statements; read-only
 store.agentScopeRequestsMigration immutable schema migration statements; read-only
@@ -293,6 +302,7 @@ store.permissionLimitsMigration immutable schema migration statements; read-only
 store.privateCallMediaMigration immutable schema migration statements; read-only
 store.privateCallMediaWatchMigration immutable schema migration statements; read-only
 store.privateCallMigration immutable schema migration statements; read-only
+store.profileBadgesMigration immutable migration statements; never written
 store.pushTargetScanBound test_hook scan bound; tests lower it
 store.pushVisibleSQL immutable constant lookup table or value built at init; never written
 store.reactionMessageCond immutable constant lookup table or value built at init; never written
