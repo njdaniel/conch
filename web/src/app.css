@@ -11769,7 +11769,7 @@ button.reaction-chip[aria-disabled="true"] {
 }
 .dm-draft-file-info .draft-attachment-size { flex: none; }
 .dm-draft-file-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.dm-draft-attachments .draft-attachment-error { overflow-wrap: anywhere; }
+.dm-composer .draft-attachment-error { overflow-wrap: anywhere; }
 .dm-composer .composer-box { align-items: center; }
 .dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }

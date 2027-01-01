@@ -532,7 +532,10 @@ describe('the transcript', () => {
     }
 
     it('shows the notice and takes it away, and keeps what was typed', async () => {
-      const { f, turn } = open();
+      // Start with nothing to mark read, so only the settings frames can refresh the inbox.
+      const { f, turn } = open({
+        get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), last_read_id: peerMessage().id } }),
+      });
       const log = await ready();
       expect(banner()).toBeNull();
       if (box() === null) throw new Error('no composer');

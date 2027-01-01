@@ -1,3 +1,5 @@
+import { uploadRefusalLine } from '../fileSize';
+import { waitWords } from '../Invite';
 import type { DMFileV1 } from '../schema/generated';
 import type { DmApi } from './api';
 
@@ -6,13 +8,15 @@ export const dmFileLimit = 10;
 
 type DraftFile = { readonly key: number } & (
   | { readonly status: 'uploading'; readonly chosen: File; readonly controller: AbortController }
-  | { readonly status: 'failed' | 'cancelled'; readonly chosen: File }
+  | { readonly status: 'failed'; readonly chosen: File; readonly error: string; readonly retryable: boolean }
+  | { readonly status: 'cancelled'; readonly chosen: File }
   | { readonly status: 'ready' | 'refused'; readonly uploaded: DMFileV1 }
 );
 
 interface Draft {
   readonly text: string;
   readonly files: readonly DraftFile[];
+  readonly skipped: readonly string[];
 }
 
 export function attachedFiles(draft: Draft): readonly DMFileV1[] | null {
@@ -27,10 +31,11 @@ export function attachedFiles(draft: Draft): readonly DMFileV1[] | null {
 // One owner per conversation. Only the owner starts and cancels requests,
 // even when two mounted views refer to the same draft.
 export function dmDraft(api: DmApi | null, conversation: number, text = '') {
-  let draft: Draft = { text, files: [] };
+  let draft: Draft = { text, files: [], skipped: [] };
   let nextKey = 0;
   let active = true;
   const listeners = new Set<() => void>();
+  const retryTimers = new Map<number, number>();
 
   function update(next: Draft) {
     draft = next;
@@ -50,7 +55,28 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
 
     const result = await api.uploadFile(conversation, chosen.name, chosen.type || 'application/octet-stream', chosen, controller.signal);
     if (controller.signal.aborted) return;
-    replaceFile(key, result.ok ? { key, status: 'ready', uploaded: result.value } : { key, status: 'failed', chosen });
+    if (result.ok) {
+      replaceFile(key, { key, status: 'ready', uploaded: result.value });
+    } else if (result.code === 'file_too_large') {
+      const error = uploadRefusalLine(chosen.name, result.code, result.message ?? '');
+      replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
+    } else if (result.code === 'uploads_disabled') {
+      const error = `${chosen.name}: File uploads are disabled on this server.`;
+      replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
+    } else if (result.failure === 'rate_limited') {
+      // A DM upload budget refills over 40 seconds. Use that wait if the
+      // refusal supplied no delay.
+      const wait = Math.min(Math.max(1, result.retryAfter ?? 40), 2_147_483);
+      const error = `${chosen.name}: Too many uploads. Try again in ${waitWords(wait)}.`;
+      replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
+      retryTimers.set(key, window.setTimeout(() => {
+        retryTimers.delete(key);
+        replaceFile(key, { key, status: 'failed', chosen, error: `${chosen.name}: Too many uploads. You can try again now.`, retryable: true });
+      }, wait * 1000));
+    } else {
+      const error = `${chosen.name}: Upload failed. Try again.`;
+      replaceFile(key, { key, status: 'failed', chosen, error, retryable: true });
+    }
   }
 
   return {
@@ -63,7 +89,11 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
       if (active && draft.text !== next) update({ ...draft, text: next });
     },
     add: (files: readonly File[]) => {
-      for (const file of files.slice(0, dmFileLimit - draft.files.length)) void upload(++nextKey, file);
+      if (!active || files.length === 0) return;
+      const slots = dmFileLimit - draft.files.length;
+      const skipped = files.slice(slots).map((file) => file.name);
+      if (skipped.length > 0 || draft.skipped.length > 0) update({ ...draft, skipped });
+      for (const file of files.slice(0, slots)) void upload(++nextKey, file);
     },
     cancel: (key: number) => {
       const item = draft.files.find((file) => file.key === key);
@@ -73,11 +103,13 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
     },
     retry: (key: number) => {
       const item = draft.files.find((file) => file.key === key);
-      if (item?.status === 'failed' || item?.status === 'cancelled') void upload(key, item.chosen);
+      if (item?.status === 'cancelled' || (item?.status === 'failed' && item.retryable)) void upload(key, item.chosen);
     },
     remove: (key: number) => {
       const item = draft.files.find((file) => file.key === key);
       if (item?.status === 'uploading') item.controller.abort();
+      window.clearTimeout(retryTimers.get(key));
+      retryTimers.delete(key);
       update({ ...draft, files: draft.files.filter((file) => file.key !== key) });
     },
     cancelUploads: () => {
@@ -89,10 +121,10 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
       });
       update({ ...draft, files });
     },
-    sent: () => { update({ text: '', files: [] }); },
-    restoreRefused: (body: string, files: readonly DMFileV1[]): boolean => {
+    sent: () => { update({ text: '', files: [], skipped: [] }); },
+    restoreRefused: (text: string, files: readonly DMFileV1[]): boolean => {
       if (!active || draft.text !== '' || draft.files.length > 0) return false;
-      update({ text: body, files: files.map((uploaded) => ({ key: ++nextKey, status: 'refused', uploaded })) });
+      update({ ...draft, text, files: files.map((uploaded) => ({ key: ++nextKey, status: 'refused', uploaded })) });
       return true;
     },
     start: () => { active = true; },
@@ -101,7 +133,9 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '') {
       for (const item of draft.files) {
         if (item.status === 'uploading') item.controller.abort();
       }
-      update({ text: '', files: [] });
+      for (const timer of retryTimers.values()) window.clearTimeout(timer);
+      retryTimers.clear();
+      update({ text: '', files: [], skipped: [] });
     },
   };
 }

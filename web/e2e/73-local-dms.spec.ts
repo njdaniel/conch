@@ -135,6 +135,18 @@ test('#3880 a DM attachment survives a conversation switch and reaches the recip
   const { room, aliceName, bobName } = await seedDm(world, secrets, ['First message'], 'carol');
   const { page: sender } = await meet();
   const { page: recipient } = await meet();
+  await sender.addInitScript(() => {
+    const streams: WebSocket[] = [];
+    Object.assign(window, { closePersonStreams: () => {
+      for (const stream of streams.splice(0)) stream.close();
+    } });
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(url).pathname === '/v1/events/person/ws') streams.push(this);
+      }
+    };
+  });
   for (const [page, name] of [[sender, aliceName], [recipient, bobName]] as const) {
     await page.goto(world.appUrl);
     await signInWithPassword(page, name);
@@ -161,6 +173,16 @@ test('#3880 a DM attachment survives a conversation switch and reaches the recip
   await dmRow(sender, bobName).click();
   await expect(text).toHaveValue('Here is the agenda');
   await expect(remove).toBeVisible();
+
+  await sender.route('**/v1/dms/snapshot', (route) => route.fulfill({
+    status: 404, contentType: 'text/plain', body: '404 page not found',
+  }), { times: 1 });
+  await sender.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+  await expect(dmInbox(sender).getByText('This server does not support direct messages.')).toBeVisible();
+  await sender.evaluate(() => { (window as unknown as { closePersonStreams: () => void }).closePersonStreams(); });
+  await dmRow(sender, bobName).click();
+  await expect(text).toHaveValue('Here is the agenda');
+  await expect(remove).toBeVisible();
   await dm.getByRole('button', { name: 'Send', exact: true }).click();
 
   const log = transcript(recipient, aliceName).getByRole('log', { name: 'Messages' });
@@ -171,6 +193,51 @@ test('#3880 a DM attachment survives a conversation switch and reaches the recip
   ]);
   expect(download.suggestedFilename()).toBe(filename);
   expect(readFileSync(await download.path())).toEqual(contents);
+});
+
+test('#3880 editing a refused draft and removing files returns focus to the composer', async ({ meet, secrets, world }) => {
+  const { aliceName, bobName } = await seedDm(world, secrets, ['First message']);
+  const { page } = await meet();
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, aliceName);
+  await dmRow(page, bobName).click();
+  const dm = transcript(page, bobName);
+  const text = dm.getByRole('textbox', { name: `Message to ${bobName}` });
+  const first = dm.getByRole('button', { name: 'Remove first.txt' });
+  const next = dm.getByRole('button', { name: 'Remove next.txt' });
+  const nodeBuffer = (globalThis as unknown as { Buffer: { from(value: string): Uint8Array<ArrayBuffer> } }).Buffer;
+  await text.fill('My first draft');
+  await dm.getByLabel('Attach a file').setInputFiles(['first.txt', 'next.txt'].map((name) => ({
+    name, mimeType: 'text/plain', buffer: nodeBuffer.from(name),
+  })));
+  await expect(first).toBeVisible();
+  await expect(next).toBeVisible();
+
+  let release = () => {};
+  const newerDraft = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/v1\/dms\/\d+\/messages$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await newerDraft;
+    await route.fulfill({ status: 409, json: { code: 'dm_file_not_attachable', message: 'The server refused an attachment.' } });
+  });
+  try {
+    await dm.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(text).toHaveValue('');
+    await text.fill('Newer draft');
+  } finally {
+    release();
+  }
+  const edit = dm.getByRole('button', { name: 'Edit draft' });
+  await expect(edit).toBeDisabled();
+  await expect(text).toHaveValue('Newer draft');
+  await text.clear();
+  await edit.click();
+  await expect.soft(text).toBeFocused({ timeout: dmLiveTimeout });
+  await expect(text).toHaveValue('My first draft');
+  await first.click();
+  await expect.soft(next).toBeFocused({ timeout: dmLiveTimeout });
+  await next.click();
+  await expect(text).toBeFocused({ timeout: dmLiveTimeout });
 });
 
 function authorClearance(author: Locator): Promise<number> {

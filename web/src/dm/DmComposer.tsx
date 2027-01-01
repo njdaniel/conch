@@ -3,34 +3,42 @@
 // breaks the line) and none that do not (no mentions, whispers, threads or
 // typed payloads: a DM carries text and files alone). A draft is kept per
 // conversation by the provider, so switching away and back keeps it.
-import { useId, useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react';
 import { Glyph } from '../Icons';
 import { formatSize } from '../fileSize';
 import type { DMFileV1 } from '../schema/generated';
 import { isDmOperationServed } from './api';
 import { attachedFiles, dmFileLimit, type DmDraft } from './drafts';
 
-export function DmComposer({ name, draft, onDraft, onSend }: {
+export function DmComposer({ name, draft, inputRef, onDraft, onSend }: {
   readonly name: string;
   readonly draft: DmDraft;
+  readonly inputRef?: Ref<HTMLTextAreaElement>;
   readonly onDraft?: (text: string) => void;
   // Once the transcript queues the send, it owns the text and attachments.
-  readonly onSend: (body: string, files: readonly DMFileV1[]) => boolean;
+  readonly onSend: (text: string, files: readonly DMFileV1[]) => boolean;
 }) {
   const messageId = useId();
-  const state = useSyncExternalStore(draft.subscribe, draft.get);
+  const [state, setState] = useState(draft.get);
+  // The first input must update the box and Send even before passive effects run.
+  useLayoutEffect(() => {
+    const sync = () => { setState(draft.get()); };
+    const unsubscribe = draft.subscribe(sync);
+    sync();
+    return unsubscribe;
+  }, [draft]);
   const picker = useRef<HTMLInputElement>(null);
   const attached = attachedFiles(state);
   const canSend = attached !== null && (state.text.trim() !== '' || attached.length > 0);
   const full = state.files.length >= dmFileLimit;
+  const countError = `Only ${String(dmFileLimit)} files can be attached to one message.`;
 
   function send() {
     // Read the owner here in case another view has already changed the draft.
     const current = draft.get();
     const files = attachedFiles(current);
     if (files === null) return;
-    const body = current.text.trim() === '' ? files.map((f) => f.filename).join(', ') : current.text;
-    if (!onSend(body, files)) return;
+    if (!onSend(current.text, files)) return;
     draft.sent();
     onDraft?.('');
   }
@@ -39,6 +47,14 @@ export function DmComposer({ name, draft, onDraft, onSend }: {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     send();
+  }
+
+  function remove(key: number, button: HTMLButtonElement) {
+    const form = button.form;
+    const buttons = Array.from(form?.querySelectorAll<HTMLButtonElement>('[data-dm-remove-file]') ?? []);
+    const index = buttons.indexOf(button);
+    (buttons[index + 1] ?? buttons[index - 1] ?? form?.querySelector('textarea'))?.focus();
+    draft.remove(key);
   }
 
   return (
@@ -64,7 +80,7 @@ export function DmComposer({ name, draft, onDraft, onSend }: {
                   <span role="status" aria-label={`Uploading ${name}`} className="hint">Uploading…</span>
                 ) : null}
                 {item.status === 'failed' ? (
-                  <span role="alert" className="draft-attachment-error">{name}: Upload failed. Try again.</span>
+                  <span role="alert" className="draft-attachment-error">{item.error}</span>
                 ) : null}
                 {item.status === 'refused' ? (
                   <span role="alert" className="draft-attachment-error">Check {name}. The server refused an attachment.</span>
@@ -75,10 +91,10 @@ export function DmComposer({ name, draft, onDraft, onSend }: {
                     <button type="button" aria-label={`Cancel upload of ${name}`} onClick={() => { draft.cancel(item.key); }}>Cancel</button>
                   ) : (
                     <>
-                      {item.status === 'failed' || item.status === 'cancelled' ? (
+                      {item.status === 'cancelled' || (item.status === 'failed' && item.retryable) ? (
                         <button type="button" aria-label={`Retry upload of ${name}`} onClick={() => { draft.retry(item.key); }}>Retry</button>
                       ) : null}
-                      <button type="button" aria-label={`Remove ${name}`} onClick={() => { draft.remove(item.key); }}>Remove</button>
+                      <button type="button" data-dm-remove-file aria-label={`Remove ${name}`} onClick={(event) => { remove(item.key, event.currentTarget); }}>Remove</button>
                     </>
                   )}
                 </div>
@@ -90,6 +106,7 @@ export function DmComposer({ name, draft, onDraft, onSend }: {
       <label htmlFor={messageId} className="composer-label">{`Message to ${name}`}</label>
       <div className="composer-box">
         <textarea
+          ref={inputRef}
           id={messageId}
           rows={2}
           placeholder="Write a message…"
@@ -128,7 +145,9 @@ export function DmComposer({ name, draft, onDraft, onSend }: {
           <span className="label">Send</span>
         </button>
       </div>
-      {full ? <p role="status" className="hint">A direct message can have up to {dmFileLimit} files.</p> : null}
+      {state.skipped.length > 0 ? (
+        <p role="alert" className="hint draft-attachment-error">{countError} Could not add {state.skipped.join(', ')}.</p>
+      ) : full ? <p role="status" className="hint">{countError}</p> : null}
     </form>
   );
 }

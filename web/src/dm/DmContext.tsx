@@ -65,8 +65,8 @@ export function useDmValue(allowed: boolean, scope: string, me: number, source?:
   // Text and files share a lifetime. A temporary inbox error can recover;
   // losing DM access or changing sign-in ends the drafts.
   const { status, enabled } = inbox.state;
-  const canKeepDrafts = status === 'ready' || status === 'loading' || status === 'failed';
-  const drafts = useMemo(() => dmDrafts(canKeepDrafts ? api : null), [api, canKeepDrafts, scope, me]);
+  const draftApi = status === 'revoked' || status === 'forbidden' || status === 'own_sign_in_required' ? null : api;
+  const drafts = useMemo(() => dmDrafts(draftApi), [draftApi, scope, me]);
   useLayoutEffect(() => {
     drafts.start();
     return drafts.stop;

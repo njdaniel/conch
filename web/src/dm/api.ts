@@ -70,7 +70,7 @@ export type DmFailure =
 
 export type DmResult<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly failure: DmFailure; readonly code?: string; readonly retryAfter?: number };
+  | { readonly ok: false; readonly failure: DmFailure; readonly code?: string; readonly message?: string; readonly retryAfter?: number };
 
 // What a send came to. unconfirmed is no answer: the message may or may not be
 // stored, and sending it again with the same nonce is safe, since the server
@@ -128,8 +128,8 @@ export interface DmApi {
 export function failureOf(status: number | undefined, code: string | undefined): DmFailure {
   if (status === 401) return 'unauthorized';
   if (status === 404 && code === undefined) return 'unsupported';
-  // A contact or send-policy refusal still allows access to retained history.
-  if (status === 403 && code !== 'contact_unavailable' && code !== 'dms_off' && code !== 'own_sign_in_required') return 'forbidden';
+  // A contact, send-policy or file-upload refusal leaves retained history available.
+  if (status === 403 && code !== 'contact_unavailable' && code !== 'dms_off' && code !== 'own_sign_in_required' && code !== 'uploads_disabled') return 'forbidden';
   if (status === 429 || code === 'rate_limited') return 'rate_limited';
   switch (code) {
     case 'dm_not_found':
@@ -148,17 +148,23 @@ export function failureOf(status: number | undefined, code: string | undefined):
   }
 }
 
-async function refusal(res: Response): Promise<{ readonly code?: string; readonly retryAfter?: number }> {
+async function refusal(res: Response): Promise<{ readonly code?: string; readonly message?: string; readonly retryAfter?: number }> {
+  const headerWait = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
+  const wait = Number.isSafeInteger(headerWait) && headerWait > 0 ? { retryAfter: headerWait } : {};
   try {
     const body: unknown = await res.json();
     if (fromServer(errorV0)(body).length === 0) {
       const doc = body as ErrorV0;
-      return { code: doc.code, ...(doc.retry_after_seconds === undefined ? {} : { retryAfter: doc.retry_after_seconds }) };
+      return {
+        code: doc.code,
+        ...(doc.code === 'file_too_large' ? { message: doc.message } : {}),
+        ...(doc.retry_after_seconds === undefined ? wait : { retryAfter: doc.retry_after_seconds }),
+      };
     }
   } catch {
     // No document, or not one.
   }
-  return {};
+  return wait;
 }
 
 async function readResult<T>(request: DmCall, check: Validator<T>, signal: AbortSignal): Promise<DmResult<T>> {
@@ -177,6 +183,7 @@ async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, 
   if (res.status >= 500) return { ok: false, failure: 'network' };
   if (!res.ok) {
     const why = await refusal(res);
+    if (res.status === 413) return { ok: false, failure: 'refused', ...why, code: 'file_too_large' };
     return { ok: false, failure: failureOf(res.status, why.code), ...why };
   }
   if (check === null) return { ok: true, value: value(null) };

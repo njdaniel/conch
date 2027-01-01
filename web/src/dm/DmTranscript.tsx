@@ -309,14 +309,14 @@ function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: P
   const { text, files } = useSyncExternalStore(draft.subscribe, draft.get);
   return (
     <button type="button" disabled={text !== '' || files.length !== 0} onClick={() => {
-      if (draft.restoreRefused(pending.body, pending.files)) onRestored();
+      if (draft.restoreRefused(pending.draftText, pending.files)) onRestored();
     }}>
       Edit draft
     </button>
   );
 }
 
-function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
+function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
   const line =
     pending.status === 'sending' ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
@@ -334,7 +334,7 @@ function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry,
       {pending.status === 'sending' ? null : (
         <div className="msg-actions">
           {canWrite && canRetrySend(pending) ? <button type="button" onClick={onRetry}>Retry</button> : null}
-          {canWrite && pending.failure === 'file_not_attachable' ? <ReviseRefusedSend pending={pending} draft={draft} onRestored={onDiscard} /> : null}
+          {canWrite && pending.failure === 'file_not_attachable' ? <ReviseRefusedSend pending={pending} draft={draft} onRestored={onRestored} /> : null}
           <button type="button" onClick={onDiscard}>Discard</button>
         </div>
       )}
@@ -439,6 +439,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const { state, canWrite } = t;
   const [searching, setSearching] = useState(false);
   const log = useRef<HTMLDivElement>(null);
+  const composerBox = useRef<HTMLTextAreaElement>(null);
   // Direct messages on: while they are off, history is all there is.
   const translates = enabled && state.access !== 'off';
   const translation = useTranslationClient();
@@ -547,7 +548,10 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
             />
           ))}
           {t.pending.map((p) => (
-            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
+            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} onRestored={() => {
+              t.discard(p.nonce);
+              composerBox.current?.focus();
+            }} />
           ))}
         </ol>
       </div>
@@ -556,6 +560,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         <DmComposer
           name={peer}
           draft={filesAndText}
+          inputRef={composerBox}
           onDraft={draftOwner === undefined ? (next) => { onDraft(conversationId, next); } : undefined}
           onSend={t.send}
         />

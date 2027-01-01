@@ -48,6 +48,7 @@ export interface Pending {
   readonly nonce: string;
   readonly at: string;
   readonly body: string;
+  readonly draftText: string;
   readonly files: readonly DMFileV1[];
   readonly status: 'sending' | 'failed' | 'unconfirmed';
   readonly failure?: DmFailure | 'unconfirmed';

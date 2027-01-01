@@ -433,7 +433,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       return;
     }
     if (result.failure === 'file_not_attachable' && files.length > 0 &&
-      sends.get().some((item) => item.nonce === nonce) && draft?.restoreRefused(body, files)) {
+      sends.get().some((item) => item.nonce === nonce) && draft?.restoreRefused(send.draftText, files)) {
       discard(nonce);
       return;
     }
@@ -442,10 +442,11 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (recovery.active && result.failure !== 'unconfirmed') fail(result.failure);
   }, [api, conversation, act, discard, recovery, catchUp, sends, fail, draft]);
 
-  const send = useCallback((body: string, files: readonly DMFileV1[]): boolean => {
+  const send = useCallback((draftText: string, files: readonly DMFileV1[]): boolean => {
+    const body = draftText.trim() === '' ? files.map((file) => file.filename).join(', ') : draftText;
     if (!canWrite || body.trim() === '') return false;
     const nonce = newClientNonce();
-    const pending: Pending = { nonce, at: new Date().toISOString(), body, files, status: 'sending' };
+    const pending: Pending = { nonce, at: new Date().toISOString(), body, draftText, files, status: 'sending' };
     sends.update((held) => [...held, pending]);
     void transmit(pending);
     return true;
