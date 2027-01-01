@@ -31,6 +31,7 @@ export interface DraftAttachment {
   // without uploading the same local bytes again.
   readonly fileId?: number;
   readonly error?: string;
+  // When a rate limit ends, on performance.now()'s clock.
   readonly retryAt?: number;
 }
 

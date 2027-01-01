@@ -65,7 +65,7 @@ test('#3944 a full upload allowance leaves the same refusal and Retry in a chann
     const next = { name: filename, mimeType: 'text/plain', buffer: buffer.from('x') };
     const retryName = `Retry upload of ${filename}`;
     const removeName = `Remove ${filename}`;
-    const line = `${filename}: Your storage for files on this server is full.`;
+    const line = `${filename}: You've reached your limit for uploaded files on this server.`;
     await openChannel(page, channel);
     await page.getByLabel('Choose files').setInputFiles(next);
     await page.getByRole('button', { name: 'Send', exact: true }).click();

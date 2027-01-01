@@ -1337,7 +1337,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     if ('code' in result && channelMoved(result.code)) onMissing(send.channelId);
     const wait = result.code === 'rate_limited' ? uploadWaitSeconds(result.retryAfter) : undefined;
-    const retryAt = wait === undefined ? undefined : Date.now() + wait * 1000;
+    const retryAt = wait === undefined ? undefined : performance.now() + wait * 1000;
     const error = uploadRefusalLine(attachment.filename, result.code, result.reason, wait);
     dispatchAttachments({ ...action, type: 'uploadFailed', error, retryAt });
     return { ...attachment, status: 'failed', attempt, error, retryAt };
@@ -2009,7 +2009,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (selected === null || channelId === null) return;
     const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
     if (attachment === undefined || attachment.status === 'ready' || attachment.status === 'uploading') return;
-    if ((attachment.retryAt ?? 0) > Date.now()) return;
+    if ((attachment.retryAt ?? 0) > performance.now()) return;
     editedImages();
     const frozen = freezeSend(channelId, selected, draftFor(draftsNow.current, selected), composerAudience, [attachment]);
     if (frozen !== null) void uploadOne(frozen, attachment);

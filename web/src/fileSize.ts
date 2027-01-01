@@ -29,7 +29,8 @@ export function uploadRefusalLine(filename: string, code: string | undefined, re
   if (code === channelAnnouncementOnly) return announcementLine;
   if (code === channelArchived) return archivedLine;
   if (code === channelMismatch) return `${channelMovedLine} The file was not sent.`;
-  if (code === 'upload_quota_exceeded') return `${filename}: Your storage for files on this server is full.`;
+  // One code for two limits: files not sent yet, and all files of the account.
+  if (code === 'upload_quota_exceeded') return `${filename}: You've reached your limit for uploaded files on this server.`;
   if (code === 'uploads_disabled') return `${filename}: File uploads are disabled on this server.`;
   if (code === 'internal_error') return `${filename}: Upload failed. Try again.`;
   if (code !== 'file_too_large') return reason;

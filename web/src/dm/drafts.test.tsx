@@ -766,7 +766,8 @@ describe('DM draft files', () => {
 
   it('uses the channel upload words for every refusal of the server', async () => {
     // Both upload routes, including their route guards. Some answers can only
-    // come from one route. Feed both clients the same answer to compare them.
+    // come from one route. The channel's composer takes its line from the same
+    // function; fileSize.test.ts holds the words themselves.
     const refusals = [
       [400, 'files_require_auth', 'files require authentication'],
       [400, 'dm_require_auth', 'direct messages need authentication to be on'],

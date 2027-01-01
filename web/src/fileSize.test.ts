@@ -15,7 +15,7 @@ describe('uploadRefusalLine', () => {
     expect(uploadRefusalLine('a.txt', 'temporary_room_not_allowed', 'this cannot be done in a temporary room')).toBe('this cannot be done in a temporary room');
   });
   it.each([
-    ['upload_quota_exceeded', 'a.txt: Your storage for files on this server is full.'],
+    ['upload_quota_exceeded', "a.txt: You've reached your limit for uploaded files on this server."],
     ['uploads_disabled', 'a.txt: File uploads are disabled on this server.'],
     ['internal_error', 'a.txt: Upload failed. Try again.'],
   ])('names the file in plain words for %s', (code, line) => {

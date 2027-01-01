@@ -324,12 +324,13 @@ export function Composer({
   const fileDraft = useContext(ComposerAttachmentContext);
   const attachments = fileDraft.attachments;
   const [retryClock, setRetryClock] = useState(0);
-  const now = Math.max(Date.now(), retryClock);
+  // The page's own clock: a computer clock that is set back must not stretch the wait.
+  const now = Math.max(performance.now(), retryClock);
   const nextRetry = attachments.reduce((next, { retryAt }) =>
     retryAt !== undefined && retryAt > now ? Math.min(next, retryAt) : next, Infinity);
   useEffect(() => {
     if (nextRetry === Infinity) return;
-    const timer = window.setTimeout(() => { setRetryClock(nextRetry); }, Math.max(0, nextRetry - Date.now()));
+    const timer = window.setTimeout(() => { setRetryClock(nextRetry); }, Math.max(0, nextRetry - performance.now()));
     return () => { window.clearTimeout(timer); };
   }, [nextRetry]);
   const [inputError, setInputError] = useState<string | null>(null);

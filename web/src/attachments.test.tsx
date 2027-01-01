@@ -343,7 +343,10 @@ describe('Composer and App attachment sending', () => {
     });
   });
 
-  it('holds both Retry and Send until the upload rate limit ends', async () => {
+  it.each([
+    ['', 0],
+    [', with the computer clock set back an hour', -3_600_000],
+  ])('holds both Retry and Send until the upload rate limit ends%s', async (_name, shift) => {
     await openChat();
     const accept = server.upload;
     server.upload = () => new Response(JSON.stringify({ code: 'rate_limited', message: 'slow down' }), {
@@ -353,10 +356,11 @@ describe('Composer and App attachment sending', () => {
     await screen.findByText('later.png');
     const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
     fireEvent.change(box, { target: { value: 'caption kept' } });
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
       clickSend();
       await vi.waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('later.png: Too many uploads. Try again in 17 seconds.'); });
+      vi.setSystemTime(Date.now() + shift);
       expect(screen.queryByRole('button', { name: 'Retry upload of later.png' })).toBeNull();
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
       expect(box.value).toBe('caption kept');
