@@ -466,20 +466,21 @@ describe('lists, headings and code controls', () => {
     vi.spyOn(platform.services.notifications, 'supported').mockReturnValue(true);
     vi.spyOn(platform.services.notifications, 'permission').mockReturnValue('granted');
     const show = vi.spyOn(platform.services.notifications, 'show').mockReturnValue({ close: () => undefined, onclick: null });
-    vi.spyOn(api, 'readNotificationPreferences').mockReturnValue({ policy: 'all', muted: [], native: true });
-    vi.spyOn(api, 'writeNotificationPreferences').mockImplementation(() => undefined);
     vi.spyOn(api, 'loadMessagesAscending').mockResolvedValue({ ok: true, complete: true, value: [] });
+    vi.spyOn(api, 'listChannelNotifications').mockResolvedValue({ ok: true, value: { channels: [], limit: 1000 } });
     const initial: Parameters<typeof useNotifications>[0] = {
       signedIn: true, origin: 'https://markdown.example', principal: { id: 2, name: 'ada' },
       channels: [{ id: 7, name: 'general', created_at: '2026-11-18T00:00:00Z' }],
       loaded: true, eventsLive: true, frames: noFrames, onOpen: () => undefined,
     };
+    api.writeNotificationPreferences(initial.origin, 2, { policy: 'all', muted: [], native: true });
     try {
       const { rerender } = renderHook((props: typeof initial) => useNotifications(props), { initialProps: initial });
       await act(async () => { await Promise.resolve(); });
       rerender({ ...initial, frames: [{ kind: 'message', message: { schema: 'conch.message.v2', id: 1836, channel_id: 7, author_id: 3, created_at: '2026-11-18T00:00:00Z', body } }] });
       expect(show).toHaveBeenCalledWith('New message in #general', preview.replace(/\s+/g, ' ').trim(), expect.any(String), 'general');
     } finally {
+      window.localStorage.removeItem(api.notificationPreferencesKey(initial.origin, 2));
       cleanup();
       if (visibility === undefined) Reflect.deleteProperty(document, 'visibilityState');
       else Object.defineProperty(document, 'visibilityState', visibility);

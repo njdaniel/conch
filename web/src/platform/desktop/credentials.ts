@@ -73,7 +73,9 @@ export const credentials: CredentialStore = {
   },
   onLastingChange: () => () => undefined,
   readPreference: (key: string) => preferences.get(key) ?? null,
-  writePreference(key: string, value: string) {
-    preferences.set(key, value);
+  writePreference(key, value) {
+    if (value === null) preferences.delete(key);
+    else preferences.set(key, value);
+    return true;
   },
 };

@@ -13,6 +13,7 @@ import { noFrames } from './useFrames';
 import type { ChannelNotificationsV1 } from './schema/generated';
 import type { ChannelV0 } from './schema/channel';
 import type { MessageV2 } from './schema/message';
+import { later } from './dm/testkit';
 
 const at = '2026-12-09T12:00:00.000Z';
 const channels: ChannelV0[] = [
@@ -23,6 +24,31 @@ const message = (id: number, body = 'hello', channel = 7, created = at): Message
   schema: 'conch.message.v2', id, channel_id: channel, author_id: 3, created_at: created, body,
 });
 const channelAlerts = (alerts: readonly NotificationAlert[]) => alerts.filter((alert) => 'message' in alert);
+const quiet: ChannelNotificationsV1 = { channel_id: 7, level: 'off', muted: false };
+const loud: ChannelNotificationsV1 = { channel_id: 7, level: 'all', muted: false };
+const listing = (...settings: ChannelNotificationsV1[]) => ({ ok: true as const, value: { channels: settings, limit: 1000 } });
+
+function focusPage() {
+  return act(() => {
+    window.dispatchEvent(new Event('focus'));
+    return Promise.resolve();
+  });
+}
+
+function changeVisibility() {
+  return act(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    return Promise.resolve();
+  });
+}
+type ListResult = Awaited<ReturnType<typeof api.listChannelNotifications>>;
+
+function signal(value: unknown, origin = props().origin, account = 2) {
+  window.dispatchEvent(new StorageEvent('storage', {
+    key: `conch.web.tab.channel-notifications.v1.${JSON.stringify([origin, account])}`,
+    newValue: JSON.stringify(value), storageArea: window.localStorage,
+  }));
+}
 
 type Props = Parameters<typeof useNotifications>[0];
 const props = (): Props => ({
@@ -37,7 +63,7 @@ const props = (): Props => ({
 });
 
 function listed(...settings: ChannelNotificationsV1[]) {
-  return vi.spyOn(api, 'listChannelNotifications').mockResolvedValue({ ok: true, value: { channels: settings, limit: 1000 } });
+  return vi.spyOn(api, 'listChannelNotifications').mockResolvedValue(listing(...settings));
 }
 
 beforeEach(() => {
@@ -136,6 +162,114 @@ describe('the browser decides by the channel rule', () => {
     renderHook((p: Props) => useNotifications(p), { initialProps: { ...props(), channelSettingsAllowed: false } });
     await act(async () => { await Promise.resolve(); });
     expect(list).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unknown channel quiet until a read succeeds', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const read = later<ListResult>();
+    listed().mockReturnValueOnce(read.promise);
+    const view = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
+    act(() => { view.result.current.setPolicy('all'); });
+    const emit = (m: MessageV2) => { view.rerender({ ...props(), frames: [{ kind: 'message', message: m }] }); };
+    emit(message(1, 'while loading'));
+    await act(async () => {
+      read.resolve({ ok: false, failure: 'network' });
+      await read.promise;
+    });
+    emit(message(2, 'after a refused read'));
+    expect(view.result.current.alerts).toHaveLength(0);
+    now += 60_000;
+    await focusPage();
+    emit(message(3, 'after a good read'));
+    expect(channelAlerts(view.result.current.alerts).map((a) => a.message.id)).toEqual([3]);
+  });
+
+  it('refreshes only in front, with one read at a time and a pause on rate limit', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const { result, emit } = await hook(quiet);
+    const list = vi.mocked(api.listChannelNotifications);
+    const pending = later<ListResult>();
+    list.mockReturnValueOnce(pending.promise).mockResolvedValue(listing(loud));
+    act(() => { result.current.setPolicy('all'); });
+
+    await focusPage();
+    expect(list).toHaveBeenCalledTimes(1);
+    now += 10_000;
+    visible.mockReturnValue('hidden');
+    await changeVisibility();
+    expect(list).toHaveBeenCalledTimes(1);
+    visible.mockReturnValue('visible');
+    await changeVisibility();
+    expect(list).toHaveBeenCalledTimes(2);
+    now += 15_000;
+    await focusPage();
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      pending.resolve({ ok: false, failure: 'invalid', code: 'rate_limited', retryAfter: 42 });
+      await pending.promise;
+    });
+    emit(message(1, 'still quiet'));
+    expect(result.current.alerts).toHaveLength(0);
+    now += 41_000;
+    await focusPage();
+    expect(list).toHaveBeenCalledTimes(2);
+    now += 1_000;
+    await focusPage();
+    expect(list).toHaveBeenCalledTimes(3);
+    emit(message(2, 'now loud'));
+    expect(channelAlerts(result.current.alerts).map((a) => a.message.id)).toEqual([2]);
+  });
+
+  it('keeps a channel write and a tab update ahead of an older read', async () => {
+    const read = later<ListResult>();
+    listed().mockReturnValueOnce(read.promise);
+    const save = later<api.InviteResult<ChannelNotificationsV1>>();
+    vi.spyOn(api, 'patchChannelNotifications').mockReturnValue(save.promise);
+    const view = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
+    let written: ReturnType<typeof view.result.current.setChannelLevel>;
+    act(() => {
+      written = view.result.current.setChannelLevel(7, 'off');
+      signal({ channel_id: 8, level: 'default', muted: false });
+    });
+    await act(async () => {
+      read.resolve(listing(loud, { ...quiet, channel_id: 8 }));
+      await read.promise;
+    });
+    expect(view.result.current.channelSettings.has(7)).toBe(false);
+    expect(view.result.current.channelSettings.has(8)).toBe(false);
+    await act(async () => {
+      save.resolve({ ok: true, value: quiet });
+      await written;
+    });
+    expect(view.result.current.channelSettings.get(7)).toEqual(quiet);
+  });
+
+  it('ignores malformed or foreign settings and drops pending answers on sign-out', async () => {
+    const { result, rerender } = await hook(loud);
+    act(() => {
+      signal(quiet, 'https://other.example');
+      signal(quiet, props().origin, 3);
+      signal({ ...quiet, channel_id: 0 });
+      signal({ ...quiet, muted: 'yes' });
+    });
+    expect(result.current.channelSettings.get(7)).toEqual(loud);
+    expect(result.current.channelSettings.size).toBe(1);
+    const save = later<api.InviteResult<ChannelNotificationsV1>>();
+    vi.spyOn(api, 'patchChannelNotifications').mockReturnValue(save.promise);
+    act(() => { void result.current.setChannelLevel(7, 'mentions'); });
+    act(() => { signal(quiet); });
+    expect(result.current.channelSettings.get(7)).toEqual(quiet);
+    rerender({ ...props(), signedIn: false });
+    await act(async () => {
+      save.resolve({ ok: true, value: { ...quiet, level: 'mentions' } });
+      signal(loud);
+      await save.promise;
+    });
+    expect(result.current.channelSettings.size).toBe(0);
   });
 });
 

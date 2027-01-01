@@ -50,6 +50,9 @@ const props = (): Props => ({
   channels,
   loaded: true,
   eventsLive: true,
+  // These tests exercise the general policy. Channel overrides are covered
+  // in channelnotifications.test.tsx, including the initial read.
+  channelSettingsAllowed: false,
   frames: noFrames,
   onOpen: vi.fn(),
 });
@@ -70,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   visibility('visible');
 });
@@ -154,6 +158,39 @@ describe('notification policies and preferences', () => {
     window.localStorage.setItem('conch.web.notifications.v1.https://one.example.3', '{broken');
     rerender({ ...props(), principal: { id: 3, name: 'bob' } });
     expect(result.current.policy).toBe('off');
+  });
+
+  it('merges general notification choices and accepts only this account and server’s storage changes', async () => {
+    const a = renderHook(() => useNotifications(props()));
+    const b = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
+    act(() => { a.result.current.setPolicy('mentions'); });
+    await act(async () => { await b.result.current.enableNative(); });
+    act(() => {
+      a.result.current.toggleMute(7);
+      b.result.current.toggleMute(7);
+      b.result.current.toggleDmMute(12);
+    });
+    expect(api.readNotificationPreferences(props().origin, 2)).toEqual({
+      policy: 'mentions', muted: [7], mutedDms: [12], native: true,
+    });
+
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    const change = (key: string) => {
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }));
+      });
+    };
+    change('conch.web.notifications.v1.https://two.example.2');
+    change('conch.web.notifications.v1.https://one.example.3');
+    expect(a.result.current.mutedDms.size).toBe(0);
+    change('conch.web.notifications.v1.https://one.example.2');
+    expect(a.result.current.mutedDms.has(12)).toBe(true);
+    expect(a.result.current.native).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    b.rerender({ ...props(), signedIn: false });
+    change('conch.web.notifications.v1.https://one.example.2');
+    expect(b.result.current.policy).toBe('off');
+    expect(b.result.current.muted.size).toBe(0);
   });
 
   it('keeps working in memory when browser storage is blocked', () => {

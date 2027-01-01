@@ -72,7 +72,7 @@ export const credentials: CredentialStore = {
       } catch {
         return;
       }
-      callback();
+      callback(event.newValue, event.key);
     };
     window.addEventListener('storage', listener);
     return () => {
@@ -90,9 +90,13 @@ export const credentials: CredentialStore = {
 
   writePreference(key, value) {
     try {
-      storageAt('lasting').setItem(key, value);
+      const storage = storageAt('lasting');
+      if (value === null) storage.removeItem(key);
+      else storage.setItem(key, value);
+      return true;
     } catch {
       // Storage can be unavailable; the in-memory preference still applies.
+      return false;
     }
   },
 };

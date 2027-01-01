@@ -3123,7 +3123,7 @@ export interface NotificationPreferences {
 }
 
 const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], mutedDms: [], native: false };
-const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
+export const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
 
 export function readNotificationPreferences(origin: string, account: number): NotificationPreferences {
   try {
@@ -3144,11 +3144,12 @@ export function readNotificationPreferences(origin: string, account: number): No
   }
 }
 
-export function writeNotificationPreferences(origin: string, account: number, preferences: NotificationPreferences): void {
+export function writeNotificationPreferences(origin: string, account: number, preferences: NotificationPreferences): boolean {
   try {
-    platform.credentials.writePreference(notificationPreferencesKey(origin, account), JSON.stringify(preferences));
+    return platform.credentials.writePreference(notificationPreferencesKey(origin, account), JSON.stringify(preferences));
   } catch {
     // Storage can be unavailable; the in-memory preference still applies.
+    return false;
   }
 }
 
@@ -3396,7 +3397,7 @@ export function writeApprovalCards(account: number, channelId: number, ids: read
 // the order in them, kept in this browser for one account on one server. It is
 // a view and nothing more; arrangement.ts reads whatever is here defensively,
 // so this hands back the raw parsed value (null when none or unreadable).
-const arrangementKey = (origin: string, account: number) => `conch.web.arrangement.v1.${origin}.${String(account)}`;
+export const arrangementKey = (origin: string, account: number) => `conch.web.arrangement.v1.${origin}.${String(account)}`;
 
 export function readArrangement(origin: string, account: number): unknown {
   try {
@@ -3406,11 +3407,12 @@ export function readArrangement(origin: string, account: number): unknown {
   }
 }
 
-export function writeArrangement(origin: string, account: number, value: unknown): void {
+export function writeArrangement(origin: string, account: number, value: unknown): boolean {
   try {
-    platform.credentials.writePreference(arrangementKey(origin, account), JSON.stringify(value));
+    return platform.credentials.writePreference(arrangementKey(origin, account), JSON.stringify(value));
   } catch {
     // Storage can be unavailable; the arrangement still applies until the page closes.
+    return false;
   }
 }
 
@@ -4185,7 +4187,11 @@ export async function writeVoicePreferences(preferences: VoicePreferencesV1, tag
 // the preferences (whose PUT replaces the whole object). The server decides a
 // mute's end by its clock.
 export async function listChannelNotifications() {
-  return readSent(await authedSend(call('listChannelNotifications')), listChannelNotificationsResponseV1);
+  const reply = await authedSend(call('listChannelNotifications'));
+  if (reply.kind === 'reply' && reply.res.status === 429) {
+    return { ...(await inviteRefused(reply.res)), code: 'rate_limited' };
+  }
+  return readSent(reply, listChannelNotificationsResponseV1);
 }
 export async function patchChannelNotifications(channel: number, request: PatchChannelNotificationsRequestV1) {
   return readSent(await authedSend(call('patchChannelNotifications', { channel }), request), channelNotificationsV1);

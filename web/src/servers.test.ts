@@ -12,8 +12,10 @@ function memoryStore(initial: string | null = null) {
   return {
     kept,
     readPreference: (key: string) => kept.get(key) ?? null,
-    writePreference: (key: string, value: string) => {
-      kept.set(key, value);
+    writePreference: (key: string, value: string | null) => {
+      if (value === null) kept.delete(key);
+      else kept.set(key, value);
+      return true;
     },
   };
 }

@@ -70,6 +70,7 @@ import {
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { createSendLanes } from './state/sendLane';
+import { onSettingsSignal, sendSettingsSignal } from './state/settingsTabs';
 import { useLiveChannel } from './useLiveChannel';
 import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
@@ -837,6 +838,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       else if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
     });
   }, []);
+  useLayoutEffect(() => {
+    if (principal?.id === undefined) return;
+    return onSettingsSignal('name', origin, principal.id, (signal) => {
+      if (signal === true) readWho();
+    });
+  }, [origin, principal?.id, readWho]);
   const permissionsChanged = useCallback(() => {
     setPermissionsTick((n) => n + 1);
     readWho();
@@ -2336,10 +2343,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {/* A person renames themselves; an agent's name is an operator's to
                   set, and a guest's is its handle (issue #713). */}
               <ChangeName
+                key={scopeKey(origin, auth.principal.id)}
                 id={auth.principal.id}
                 name={auth.principal.name}
                 onRenamed={(p) => {
+                  whoReads.current++;
                   dispatchAuth({ type: 'renamed', name: p.name });
+                  sendSettingsSignal('name', origin, p.id, true);
                 }}
                 onUnauthorized={onUnauthorized}
               />

@@ -7,7 +7,7 @@ import { ActionsMenu, useOpeners, type MenuItem } from './MessageMenu';
 import { leaveLine } from './leaveChannel';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { MoveToGroup, type ArrangementControls } from './ChannelGroups';
-import { emptyArrangement, expandGroup, layoutOf, moveToGroup, moveWithin, toggleCollapsed, toggleFavorite, type Group } from './arrangement';
+import { emptyArrangement, expandGroup, layoutOf, moveToGroup, moveWithin, setCollapsed, setFavorite, type Group } from './arrangement';
 import type { ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
 import { decisionsText } from './useOpenApprovals';
@@ -1111,7 +1111,7 @@ export function ChannelList({
       groups: a.groups,
       groupId: group?.id ?? null,
       onFavorite: () => {
-        edit((x) => toggleFavorite(x, channel.id));
+        edit((x) => setFavorite(x, channel.id, !favorite));
         announce(favorite ? `${channel.name} removed from favorites` : `${channel.name} added to favorites`, channel.id);
         refocus(channel.name);
       },
@@ -1187,7 +1187,7 @@ export function ChannelList({
                 aria-expanded={!group.collapsed}
                 aria-controls={body}
                 onClick={() => {
-                  arrangement?.edit((a) => toggleCollapsed(a, group.id));
+                  arrangement?.edit((a) => setCollapsed(a, group.id, !group.collapsed));
                 }}
               >
                 <span className="channel-group-caret" aria-hidden="true">

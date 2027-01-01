@@ -5,9 +5,8 @@ import type { ChannelV0 } from './schema/channel';
 // favorites, named groups and the order within them. It is a view of the list
 // the server answered and nothing more: grouping grants, hides and changes
 // nothing about a channel. Channels are held by id, so a rename keeps its
-// place; an id the viewer no longer holds is pruned on every list change and
-// never rendered or counted. Pure: the kept shape is read defensively, since
-// whatever is in storage may be old, edited or corrupt.
+// place; only channels in the current list are rendered or counted.
+// The kept shape is read defensively since storage may be old, edited or corrupt.
 
 export interface Group {
   readonly id: string;
@@ -62,10 +61,18 @@ export function parseArrangement(raw: unknown): Arrangement {
 // same object when nothing was dropped.
 export function pruneArrangement(a: Arrangement, channels: readonly ChannelV0[]): Arrangement {
   const held = new Set(channels.map((c) => c.id));
-  const favorites = a.favorites.filter((id) => held.has(id));
+  return filterChannels(a, (id) => held.has(id));
+}
+
+export function removeChannels(a: Arrangement, lost: ReadonlySet<number>): Arrangement {
+  return filterChannels(a, (id) => !lost.has(id));
+}
+
+function filterChannels(a: Arrangement, keep: (id: number) => boolean): Arrangement {
+  const favorites = a.favorites.filter(keep);
   let changed = favorites.length !== a.favorites.length;
   const groups = a.groups.map((g) => {
-    const kept = g.channels.filter((id) => held.has(id));
+    const kept = g.channels.filter(keep);
     if (kept.length === g.channels.length) return g;
     changed = true;
     return { ...g, channels: kept };
@@ -113,7 +120,12 @@ export function visualOrder(a: Arrangement, channels: readonly ChannelV0[]): Cha
 }
 
 export function toggleFavorite(a: Arrangement, id: number): Arrangement {
-  return { ...a, favorites: a.favorites.includes(id) ? a.favorites.filter((x) => x !== id) : [...a.favorites, id] };
+  return setFavorite(a, id, !a.favorites.includes(id));
+}
+
+export function setFavorite(a: Arrangement, id: number, favorite: boolean): Arrangement {
+  if (a.favorites.includes(id) === favorite) return a;
+  return { ...a, favorites: favorite ? [...a.favorites, id] : a.favorites.filter((x) => x !== id) };
 }
 
 // moveWithin moves a channel one place up (-1) or down (1) among those drawn
@@ -180,11 +192,16 @@ export function renameGroup(a: Arrangement, id: string, name: string): Arrangeme
 }
 
 export function toggleCollapsed(a: Arrangement, id: string): Arrangement {
-  return { ...a, groups: a.groups.map((g) => (g.id === id ? { ...g, collapsed: !g.collapsed } : g)) };
+  return setCollapsed(a, id, !a.groups.find((g) => g.id === id)?.collapsed);
+}
+
+export function setCollapsed(a: Arrangement, id: string, collapsed: boolean): Arrangement {
+  if (!a.groups.some((g) => g.id === id && g.collapsed !== collapsed)) return a;
+  return { ...a, groups: a.groups.map((g) => (g.id === id ? { ...g, collapsed } : g)) };
 }
 
 export function expandGroup(a: Arrangement, id: string): Arrangement {
-  return a.groups.some((g) => g.id === id && g.collapsed) ? toggleCollapsed(a, id) : a;
+  return setCollapsed(a, id, false);
 }
 
 export function deleteGroup(a: Arrangement, id: string): Arrangement {
