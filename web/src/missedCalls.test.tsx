@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import type { ApiResult } from './api';
@@ -117,6 +118,22 @@ describe('MissedCallFeed', () => {
 
 describe('useMissedCalls', () => {
   afterEach(cleanup);
+
+  it('ignores an old account’s live frames before its subscription cleans up', () => {
+    const { hub, tell } = fakeHub();
+    const { read } = reads([]);
+    const first = vi.fn();
+    const second = vi.fn();
+    const view = renderHook(({ scope }) => {
+      useMissedCalls({ enabled: true, scope, receive: scope === 'first' ? first : second, clear: vi.fn(), read, hub });
+      useLayoutEffect(() => {
+        if (scope === 'second') tell(missedFrame('callee'));
+      }, [scope]);
+    }, { initialProps: { scope: 'first' } });
+    view.rerender({ scope: 'second' });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
 
   it('reads at once, on each open and on the callee\'s missed ring, and clears on access loss', async () => {
     const { hub, tell, subscribers } = fakeHub();

@@ -507,9 +507,12 @@ describe('channel addresses with a DM open', () => {
 
   it('closes the DM when a person opens a channel notification', async () => {
     writeNotificationPreferences(origin, member.id, { policy: 'all', muted: [], native: false });
-    const sockets = start('#/c/general');
+    const sockets = start('#/c/general', { '/v1/blocks': () => json({ blocks: [], limit: 1000 }) });
     await screen.findByRole('button', { name: 'ops' });
     const emit = await openEvents(sockets);
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/ }));
+    await screen.findByRole('heading', { name: 'Blocked people' });
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Settings' })).getByRole('button', { name: 'Close' }));
     await openDm();
     const message: MessageV2 = { schema: 'conch.message.v2', id: 42, channel_id: 2, author_id: 6, body: 'A new message', created_at };
     emit(message);

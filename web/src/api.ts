@@ -1,4 +1,4 @@
-import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, type ListBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
@@ -301,6 +301,7 @@ let pending: string | null = null;
 // and a call never falls through to whatever else is stored, which could be
 // another person's credential under this page's name.
 let pinned: Held | null = null;
+let signInVersion = 0;
 
 // A write that replaces the credential it is sent with (a password write
 // rotates it; a guest's conversion makes it a member's) races every other
@@ -380,6 +381,7 @@ async function holdSockets(): Promise<void> {
 // pin sets the credential this page signs in with, as a new sign-in (or none).
 function pin(held: Held | null): void {
   pinned = held;
+  signInVersion++;
   replaced.clear();
   // A sign-in that is over lets go of what waited on a change of its credential.
   for (const release of [...pinWatchers]) release();
@@ -511,6 +513,13 @@ function current(): Held | null {
   if (stillStored(held)) return held;
   pin(null);
   return null;
+}
+
+// guardSignIn lets delayed work check that the same sign-in is still in
+// force, including after another tab changes storage. A rotation keeps it.
+export function guardSignIn(): () => boolean {
+  const version = signInVersion;
+  return () => version === signInVersion && pinned !== null && stillStored(pinned);
 }
 
 // forget drops the credential held, from memory and from its storage. The
@@ -4192,8 +4201,11 @@ export async function listChannelBans(channel: ChannelTarget) {
 // Personal blocks (issue #1832, docs/design/blocks.md): the caller's own list.
 // A block is a preference of the caller's, stored on the server so it reaches
 // every device and quiets push; it is never shown to the person blocked.
-export async function listBlocks() {
-  return readSent(await authedSend(call('listBlocks')), listBlocksResponseV1);
+export async function listBlocks(signal?: AbortSignal): Promise<ApiResult<ListBlocksResponseV1>> {
+  const reply = await authedSend(call('listBlocks'), undefined, false, signal);
+  const result = await readSent(reply, listBlocksResponseV1);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  return !result.ok && reply.kind === 'reply' && !reply.res.ok ? { ...result, status: reply.res.status } : result;
 }
 // How loud each other person in voice plays for the signed-in person, 0 being a
 // mute (issue #3575; voice-control-plane.md §14): their own document, replaced
