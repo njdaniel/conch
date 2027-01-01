@@ -2800,6 +2800,129 @@ describe('scrolling', () => {
     expect(latest() === null).toBe(to === 1260);
   });
 
+  // Firefox tells of the wheel a frame or two before the log moves, and never
+  // says when that scroll has ended. A row that grows in between must not take
+  // the scroll away (issue #3863). A nudge that stays near the end, or a turn
+  // that has not moved the log some frames later (over the picture viewer, or
+  // an open menu), keeps the reader at the end.
+  it.each([
+    { what: 'the wheel turned up', turns: [-120], to: 700 },
+    { what: 'the wheel turned up, two frames later', turns: [-120], wait: 2, to: 700 },
+    { what: 'small turns that add up', turns: [-10, -10, -10], to: 700 },
+    { what: 'the first step of a smooth scroll', turns: [-120], top: 695, to: 695 },
+    { what: 'a nudge not yet drawn', turns: [-3], to: 1260 },
+    { what: 'a nudge', turns: [-3], top: 697, to: 1260 },
+    { what: 'a turn that moves nothing', turns: [-120], wait: 20, to: 1260 },
+    { what: 'turns that move nothing', turns: [-120, -120, -120], wait: 20, to: 1260 },
+    { what: 'the wheel turned up and down again', turns: [-120, 120], to: 1260 },
+    { what: 'the wheel turned down', turns: [120], to: 1260 },
+    { what: 'a zoom', turns: [-120], keys: { ctrlKey: true }, to: 1260 },
+  ])('after $what, a row that grows leaves the log at $to', async ({ turns, top, wait, keys, to }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    for (const deltaY of turns) fireEvent.wheel(rows, { deltaY, ...keys });
+    if (top !== undefined) {
+      geo.top = top;
+      fireEvent.scroll(log);
+    }
+    await frames(wait ?? 0);
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(to);
+    expect(latest() === null).toBe(to === 1260);
+  });
+  const frames = async (count: number) => {
+    for (let n = 0; n < count; n++) await new Promise((done) => { requestAnimationFrame(done); });
+  };
+
+  // A row that gets shorter for a moment moves the log up too, by more than
+  // the wheel would. That is not the turn arriving.
+  it('does not take the browser moving the log for the turn of the wheel', async () => {
+    const { log, rows, geo, tall } = await oneMessage();
+    fireEvent.wheel(rows, { deltaY: -120 });
+    tall(700);
+    await act(async () => {
+      rows.append(document.createComment('a change'));
+      await Promise.resolve();
+    });
+    geo.top = 400;
+    fireEvent.scroll(log);
+    await frames(2);
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(400);
+    expect(latest()).not.toBeNull();
+  });
+
+  // The row can grow, or a message come, while the page still waits for the
+  // log to move. It makes up for it once the turn has come to nothing.
+  it.each([
+    { what: 'nothing moved', to: 1260 },
+    { what: 'the reader moved', top: 580, to: 580 },
+  ])('goes to the end after all when a row grew right after the wheel and $what', async ({ top, to }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    fireEvent.wheel(rows, { deltaY: -120 });
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(700);
+    if (top !== undefined) {
+      geo.top = top;
+      fireEvent.scroll(log);
+    }
+    await frames(20);
+    expect(geo.top).toBe(to);
+    fireEvent.scroll(log);
+    if (to === 1260) expect(latest()).toBeNull();
+    else expect(latest()).not.toBeNull();
+  });
+
+  // A taller log (a draft cleared, a larger window) has its end further up, and
+  // the browser moves it there. Once it is at its end no scroll event comes.
+  it.each([
+    { what: 'the log gets taller', grown: 1000, client: 400 },
+    { what: 'a row grows and the log gets as much taller', grown: 1260, client: 560 },
+  ])('still follows when $what right after a turn that moves nothing', async ({ grown, client }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    // As in a browser, no further than the end.
+    const end = () => geo.height - geo.client;
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => geo.top, set: (to: number) => { geo.top = Math.min(to, end()); } });
+    fireEvent.wheel(rows, { deltaY: -120 });
+    tall(grown);
+    resized(log);
+    geo.client = client;
+    if (geo.top > end()) {
+      geo.top = end();
+      fireEvent.scroll(log);
+    }
+    resized(log);
+    await frames(20);
+    tall(1500);
+    resized(log);
+    expect(geo.top).toBe(end());
+    expect(latest()).toBeNull();
+  });
+
+  // The page's own way to the end counts more than a turn just before it.
+  it.each(['sending', 'Jump to latest'])('follows again after %s, right after the wheel', async (way) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    if (way === 'Jump to latest') {
+      geo.top = 300;
+      fireEvent.scroll(log);
+    }
+    fireEvent.wheel(rows, { deltaY: -120 });
+    if (way === 'sending') {
+      const box = screen.getByRole('textbox', { name: /^Message / });
+      fireEvent.change(box, { target: { value: 'mine' } });
+      fireEvent.keyDown(box, { key: 'Enter' });
+    } else fireEvent.click(screen.getByRole('button', { name: /^Jump to latest/ }));
+    // As the browser does: no further than the end, and it says so.
+    geo.top = Math.min(geo.top, geo.height - geo.client);
+    fireEvent.scroll(log);
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(1260);
+    expect(latest()).toBeNull();
+  });
+
   // Nobody is moved while they write in the log. A box out of view, or one
   // without the focus, holds nothing.
   it.each([
@@ -2824,16 +2947,32 @@ describe('scrolling', () => {
 
   // What the reader opens in a message is read from its start (a blocked
   // message's Show): the page stays if the end would put the start above it.
+  // A click alone does not hold the page when only another message grows.
   it.each([
-    { what: 'a click makes the message taller than the view', click: true, grown: 1260, to: 700 },
-    { what: 'a click makes the message a little taller', click: true, grown: 1060, to: 1060 },
-    { what: 'the message grows by itself', click: false, grown: 1260, to: 1260 },
-  ])('reads from its start what a click opens: $what', async ({ click, grown, to }) => {
-    const { log, rows, geo } = await oneMessage();
-    rowPositions(log, geo, new Map([[1, 800]]), new Map([[1, grown - 800]]));
+    { what: 'only the clicked message grows', click: true, first: 260, second: 0, to: 700 },
+    { what: 'only another message grows', click: true, first: 0, second: 260, to: 1260 },
+    { what: 'both messages grow', click: true, first: 260, second: 260, to: 700 },
+    { what: 'the clicked message grows but its start still fits', click: true, first: 60, second: 0, to: 1060 },
+    { what: 'a message grows without a click', click: false, first: 260, second: 0, to: 1260 },
+  ])('reads from its start what a click opens: $what', async ({ click, first, second, to }) => {
+    stubObserver();
+    server.history.general = [message(1, 'one'), message(2, 'two')];
+    await openChat();
+    const body = await screen.findByText('one');
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 700, client: 300 };
+    geometry(log, geo);
+    const offsets = new Map([[1, 800], [2, 900]]);
+    const heights = new Map([[1, 100], [2, 100]]);
+    rowPositions(log, geo, offsets, heights);
+    resized(log);
+    geo.top = 700;
     fireEvent.scroll(log);
-    if (click) fireEvent.click(rows.querySelector('li .body') ?? rows);
-    geo.height = grown;
+    if (click) fireEvent.click(body);
+    heights.set(1, 100 + first);
+    heights.set(2, 100 + second);
+    offsets.set(2, 900 + first);
+    geo.height += first + second;
     resized(log);
     expect(geo.top).toBe(to);
   });

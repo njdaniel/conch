@@ -6713,3 +6713,69 @@ for (const [width, height] of [[390, 844], [320, 568]] as const) for (const font
     }
   });
 }
+
+test.describe('P3862 long names in phone messages', () => {
+  const viewports = [smallPhones[1][1].viewport, phoneSizes[2][1].viewport] as const;
+  const firstLetter = { chromium: 'W', firefox: 'M', webkit: 'N' };
+
+  async function expectNameLineFits(page: Page, line: Locator, text: string): Promise<void> {
+    await expect(line).toBeVisible();
+    // The DM prompt inherits the body's 15px font. Scale that text as well as rem sizes.
+    await page.evaluate(() => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('body { font-size: 0.9375rem; }');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    });
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport);
+      for (const size of ['100%', '200%'] as const) {
+        await setText(page, 'DejaVu Sans', size);
+        await expect(page.locator('html')).toHaveCSS('font-size', size === '200%' ? '32px' : '16px');
+        await line.scrollIntoViewIfNeeded();
+        const at = `${String(viewport.width)}×${String(viewport.height)} at ${size} text`;
+        const { x, width } = await boxOf(line, at);
+        const fit = await line.evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }));
+        expect.soft(x, at).toBeGreaterThanOrEqual(-0.5);
+        expect.soft(x + width, at).toBeLessThanOrEqual(viewport.width + 0.5);
+        expect.soft(fit.scroll, `${at}, the text fits the line`).toBeLessThanOrEqual(fit.client + 1);
+        expect(await line.ariaSnapshot(), at).toContain(text);
+      }
+    }
+  }
+
+  test('the thread reply hint fits with a long channel name', { tag: '@cross' }, async ({ browserName, meet, secrets, world }) => {
+    const channel = firstLetter[browserName] + 'W'.repeat(99);
+    await makeChannel(world, channel);
+    const me = await member(world, channel, `p3862-thread-${browserName}`);
+    secrets.push(me.token);
+    const root = await post(world, me.token, channel, 'The root of a thread');
+    await reply(world, me.token, channel, root.id, 'A reply in it');
+
+    const { page } = await meet({ viewport: viewports[0], hasTouch: true });
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await messages(page).getByRole('button', { name: '1 reply', exact: true }).click();
+    const thread = page.getByRole('region', { name: /^Thread around / });
+    const text = `Replying to #${channel}; the audience cannot be changed.`;
+    await expectNameLineFits(page, thread.getByText(text, { exact: true }), text);
+  });
+
+  test('the empty direct message fits with a long peer name', { tag: '@cross' }, async ({ browserName, meet, secrets, world }) => {
+    const peerName = firstLetter[browserName] + 'W'.repeat(99);
+    const readerName = `p3862-dm-${browserName}`;
+    const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2 });
+    secrets.push(code);
+    const reader = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: readerName, password: accountPassword });
+    const peer = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: peerName, password: accountPassword });
+    secrets.push(reader.token, peer.token);
+    await ok(world, reader.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+
+    const { page } = await meet({ viewport: viewports[0], hasTouch: true });
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, readerName);
+    await showView(page, 'Channels');
+    await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: peerName, exact: true }).click();
+    const text = `No messages yet. Say hello to ${peerName}.`;
+    await expectNameLineFits(page, messages(page).getByText(text, { exact: true }), text);
+  });
+});
