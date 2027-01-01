@@ -116,6 +116,8 @@ export interface Transcript {
   readonly edit: (message: number, body: string) => Promise<DmFailure | null>;
   readonly remove: (message: number) => Promise<DmFailure | null>;
   readonly loadOlder: () => Promise<void>;
+  // The reader is at the end of the log, with this as its newest message.
+  readonly reach: (newest: number) => void;
   readonly reload: () => void;
 }
 
@@ -368,11 +370,17 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (enabled) act({ type: 'clearAccess', previous: 'off' });
   }, [act, enabled, snapshotVersion]);
 
-  // The read mark follows the newest message the person can see here.
+  // The read mark follows the newest message the person has been at the end of
+  // the log with: one that comes in below the view waits (issue #3878). Null
+  // until the log is drawn.
   const messages = useMemo(() => ordered(state.messages), [state.messages]);
-  const newest = messages.at(-1)?.id ?? 0;
+  const [reached, setReached] = useState<{ readonly key: string; readonly id: number } | null>(null);
+  const reach = useCallback((id: number) => {
+    setReached((old) => old?.key === key && old.id >= id ? old : { key, id });
+  }, [key]);
+  const newest = reached?.key === key ? reached.id : null;
   useEffect(() => {
-    if (state.status !== 'ready' || !viewing || !visible || newest <= state.lastRead) return;
+    if (newest === null || state.status !== 'ready' || !viewing || !visible || newest <= state.lastRead) return;
     if (reading.id >= newest && !reading.retry) return;
     reading.id = newest;
     reading.retry = false;
@@ -401,7 +409,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   // open and only while it is shown, visible and focused. The mark moves
   // nothing, so the unread counts stay as they are.
   useEffect(() => {
-    if (missedCall === null || state.status !== 'ready' || !viewing || !visible || !focused || newest > state.lastRead) return;
+    if (newest === null || missedCall === null || state.status !== 'ready' || !viewing || !visible || !focused || newest > state.lastRead) return;
     if (missedMark.entry === missedCall) return;
     missedMark.entry = missedCall;
     missedMark.retry = false;
@@ -517,6 +525,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     edit,
     remove,
     loadOlder,
+    reach,
     reload: useCallback(() => {
       act({ type: 'status', status: 'loading' });
       void load();

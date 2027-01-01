@@ -232,6 +232,55 @@ describe('the transcript', () => {
     expect(scrollTo).toHaveBeenCalled();
   });
 
+  // A direct message counts as read where a channel's does: at the end of the
+  // log. What comes in below the view waits for the reader.
+  it('marks a message that came in below the view read only once the reader has reached it', async () => {
+    let observed = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { observed = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const f = fake();
+    const done = vi.fn();
+    const view = (missed: string | null) => <DmTranscript conversationId={12} api={f.api} scope={scope} viewer={me} draft="" onDraft={() => undefined} missedCall={missed} onMissedCallRead={done} />;
+    const { rerender } = render(view(null));
+    const log = await ready();
+    // Opening reads up to the newest message.
+    const opened = 4310;
+    await waitFor(() => { expect(f.api.markRead).toHaveBeenCalledExactlyOnceWith(12, opened); });
+    Object.defineProperty(log, 'scrollHeight', { value: 1000 });
+    Object.defineProperty(log, 'clientHeight', { value: 300 });
+    act(observed);
+    const scrolled = (top: number) => {
+      log.scrollTop = top;
+      fireEvent.scroll(log);
+    };
+    const receive = async (id: number) => {
+      act(() => { f.frames({ type: 'message', message: { ...peerMessage(), id, revision: id, body: `Message ${String(id)}` } }); });
+      await screen.findByText(`Message ${String(id)}`);
+      await act(async () => {});
+    };
+    scrolled(100);
+    await receive(5000);
+    await receive(5001);
+    expect(f.api.markRead).toHaveBeenCalledTimes(1);
+    // A call they missed is seen all the same: the mark stays where it is.
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    fireEvent.focus(window);
+    rerender(view('entry-1'));
+    await waitFor(() => { expect(done).toHaveBeenCalledWith('entry-1'); });
+    expect(vi.mocked(f.api.markRead).mock.calls.slice(1)).toEqual([[12, opened]]);
+    scrolled(500);
+    await act(async () => {});
+    expect(f.api.markRead).toHaveBeenCalledTimes(2);
+    scrolled(700);
+    await waitFor(() => { expect(f.api.markRead).toHaveBeenLastCalledWith(12, 5001); });
+    // At the end, the next one is read as it comes.
+    await receive(5002);
+    await waitFor(() => { expect(f.api.markRead).toHaveBeenLastCalledWith(12, 5002); });
+  });
+
   it('moves focus into the last page of history when the focused paging button disappears', async () => {
     mount(fake({ history: vi.fn<DmApi['history']>()
       .mockResolvedValueOnce({ ok: true, value: { order: 'desc', messages: [ownMessage()], next_before: 4305 } })

@@ -1,10 +1,11 @@
 // Issue #3867: where a reader of a direct message is as a row grows right
 // after the wheel, before the log has moved. The channel's log has the same
-// rule (99-follow-late-growth.spec.ts).
+// rule (99-follow-late-growth.spec.ts). Issue #3878: what one further up is
+// told of a new message, and when it counts as read.
 import type { Locator, Page } from '@playwright/test';
 import { openDMResponseV1, postDMMessageResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import { makeChannel, makeMemberLink } from './api';
-import { accountPassword, expect, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, expect, showView, signInWithPassword, statusLine, test } from './fixtures';
 import { ok, type World } from './world';
 
 const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -29,6 +30,7 @@ async function open(page: Page, world: World, secrets: string[]): Promise<{ read
   await page.goto(world.appUrl);
   await signInWithPassword(page, me.principal.name);
   await expect(statusLine(page)).toContainText('Connected');
+  await showView(page, 'Channels');
   await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: new RegExp(`^${peer.principal.name}\\b`) }).click();
   const log = page.getByRole('region', { name: `Conversation with ${peer.principal.name}` }).getByRole('log', { name: 'Messages' });
   await expect(log.locator('li[data-message]')).toHaveCount(16);
@@ -144,4 +146,62 @@ test('P3867 a message received, or sent and confirmed, leaves a reader further u
   await receive('Received at the end');
   await expect(log.getByText('Received at the end', { exact: true })).toBeInViewport({ ratio: 1 });
   await atEnd(page, log);
+});
+
+for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+  test(`P3878 at ${String(width)}×${String(height)} one further up is told of a new message, which is read once they reach it`, { tag: '@cross' }, async ({ meet, secrets, world }) => {
+    const { page } = await meet({ viewport: { width, height } });
+    const { log, receive } = await open(page, world, secrets);
+    const cue = page.getByRole('button', { name: /^Jump to latest/ });
+    await expect(cue).toHaveCount(0);
+    await page.mouse.wheel(0, -900);
+    await expect(cue).toBeVisible();
+    await frames(page);
+    const count = async () => Number(/\((\d+) newer/.exec(await cue.innerText())?.[1]);
+    const before = await count();
+    // The message at the top of the view, and how far below the log's top.
+    const place = () => log.evaluate((el) => {
+      const from = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll<HTMLElement>('li[data-message]')].find((r) => r.getBoundingClientRect().bottom > from);
+      return { id: row?.dataset.message, y: Math.round((row?.getBoundingClientRect().top ?? 0) - from) };
+    });
+    const at = await place();
+    const marks: number[] = [];
+    page.on('request', (request) => {
+      if (/\/v1\/dms\/\d+\/read-state$/.test(request.url())) marks.push((request.postDataJSON() as { last_read_id: number }).last_read_id);
+    });
+
+    await receive('Received meanwhile');
+    const received = log.locator('li[data-message]').filter({ hasText: 'Received meanwhile' });
+    await expect(received).toBeAttached();
+    await expect.poll(count).toBe(before + 1);
+    await frames(page);
+    expect(await place(), 'the message at the top of the view').toEqual(at);
+    expect(marks, 'marked as read before it was seen').toEqual([]);
+
+    const id = Number((await received.getAttribute('data-message'))?.split(':').at(-1));
+    await cue.click();
+    await expect(received).toBeInViewport({ ratio: 0.9 });
+    await expect(cue).toHaveCount(0);
+    await atEnd(page, log);
+    await expect.poll(() => marks).toEqual([id]);
+  });
+}
+
+test('P3878 a click that makes the newest direct message taller than the view keeps its start in view', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { page } = await meet({ viewport: { width: 1280, height: 800 } });
+  const { log, receive } = await open(page, world, secrets);
+  await receive('Short, and then long');
+  const newest = log.locator('li[data-message]').last();
+  await expect(newest).toContainText('Short, and then long');
+  await atEnd(page, log);
+  // As a translation does that is shown or taken away.
+  await newest.evaluate((row) => {
+    row.addEventListener('click', () => { row.style.minHeight = '1500px'; }, { once: true });
+  });
+  const y = (await newest.boundingBox())?.y ?? 0;
+  await newest.getByText('Short, and then long').click();
+  await expect(page.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeVisible();
+  await frames(page);
+  expect(Math.abs(((await newest.boundingBox())?.y ?? 0) - y)).toBeLessThanOrEqual(1);
 });
