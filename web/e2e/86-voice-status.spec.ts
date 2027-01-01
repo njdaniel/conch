@@ -127,6 +127,8 @@ test.describe('the voice strip status', () => {
         // (#3365): its name says the state, its class draws the badge.
         const listed = width >= 700;
         const item = voiceRosterItem(inVoiceList(page, vw.channel), p.member.name);
+        // The people of the test before can be listed for a moment more.
+        await expect(item).toHaveCount(1, { timeout: 30_000 });
         const chip = listed ? item.getByRole('button') : item;
         const badge = (label: string) => listed ? expect(item).toHaveClass(new RegExp(`\\b${label.toLowerCase()}\\b`)) : expect(chip.getByRole('img', { name: label })).toBeVisible();
         const noMark = () => listed ? expect(item).not.toHaveClass(/\b(sending|speaking)\b/) : expect(chip.locator('.state')).toHaveCount(0);
