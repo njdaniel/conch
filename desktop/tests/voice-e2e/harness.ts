@@ -2,6 +2,7 @@
 // Playwright's separate headless browser supplies independent watcher/churn
 // accounts, leaving only the sharer and moving pattern on the captured output.
 import { chromium, expect, test, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { appendFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { join } from 'node:path';
 import { startConchd, type Disposable } from '../smoke/conchd.ts';
 import { fillSecret, launch, livePage } from '../smoke/launch.ts';
 import { livekitTLS } from './livekit-tls.ts';
+import { scrub, type RoomLabels } from './scrub.ts';
 
 export const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 export const sharedScreen = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
@@ -44,8 +46,12 @@ export async function startServer(): Promise<{ readonly server: Disposable; read
   const api = await readyLiveKit();
   const tls = await livekitTLS(api, needed('LINUX_VOICE_E2E_TLS_CERT'), needed('LINUX_VOICE_E2E_TLS_KEY'));
   try {
+    // Beside the session's other logs, which a failed run keeps (#3915).
+    const logs = process.env['CI_WAYLAND_LOG_DIR'];
+    const rooms: RoomLabels = new Map();
     const server = await startConchd({
       web: true,
+      ...(logs === undefined ? {} : { log: (line: string) => { appendFileSync(join(logs, 'conchd.log'), `${scrub(line, rooms)}\n`); } }),
       livekit: { url: tls.url, apiUrl: api.href, key: needed('LINUX_VOICE_E2E_LIVEKIT_KEY'), secret: needed('LINUX_VOICE_E2E_LIVEKIT_SECRET') },
     });
     return { server, stop: async () => { try { await server.stop(); } finally { await tls.close(); } } };
