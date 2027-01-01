@@ -433,9 +433,15 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const newest = t.messages.at(-1)?.id;
   const newestPending = t.pending.at(-1)?.nonce;
 
-  // A new message at the bottom is brought into view; reading older history is not.
+  // A new message is brought into view for a reader at the newest one, and for
+  // whoever sends it here. Only the send itself says so: the newest pending
+  // message also changes as a later one is confirmed or discarded.
+  const sent = useRef(false);
   const toEnd = useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
-  useEffect(toEnd, [toEnd, newest, newestPending, state.status]);
+  useEffect(() => {
+    toEnd(sent.current);
+    sent.current = false;
+  }, [toEnd, newest, newestPending, state.status]);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
@@ -542,7 +548,10 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
             setText(next);
             onDraft(conversationId, next);
           }}
-          onSend={t.send}
+          onSend={(body, files) => {
+            sent.current = t.send(body, files);
+            return sent.current;
+          }}
         />
       ) : null}
     </section>

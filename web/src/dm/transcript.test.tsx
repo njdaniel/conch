@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -186,6 +187,49 @@ describe('the transcript', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
     await screen.findByText('Earlier');
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  // Only what is sent from this box takes a reader who is further up to it. An
+  // older send that failed is the newest pending one again each time a later
+  // one is confirmed or discarded: that is no send.
+  it.each(['confirmed', 'discarded'])('leaves a reader further up in place when a send is %s', async (how) => {
+    let observed = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { observed = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const late = later<Awaited<ReturnType<DmApi['send']>>>();
+    mount(fake({ send: vi.fn<DmApi['send']>().mockResolvedValueOnce({ ok: false, failure: 'rate_limited' }).mockReturnValueOnce(late.promise) }));
+    const log = await ready();
+    const scrollTo = vi.fn();
+    Object.defineProperty(log, 'scrollTo', { value: scrollTo });
+    Object.defineProperty(log, 'scrollHeight', { value: 1000 });
+    Object.defineProperty(log, 'clientHeight', { value: 300 });
+    const send = async (body: string) => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: body } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await act(async () => {});
+    };
+    await send('first');
+    await send('second');
+    const waiting = () => log.querySelectorAll('.pending');
+    expect(waiting()).toHaveLength(2);
+    const answer = (result: Awaited<ReturnType<DmApi['send']>>) => act(async () => {
+      late.resolve(result);
+      await Promise.resolve();
+    });
+    if (how === 'discarded') await answer({ ok: false, failure: 'rate_limited' });
+    act(observed);
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    scrollTo.mockClear();
+    if (how === 'confirmed') await answer({ ok: true, message: { ...ownMessage(), id: 5000, revision: 90, body: 'second' } });
+    else fireEvent.click(screen.getAllByRole('button', { name: 'Discard' })[1] as HTMLElement);
+    expect(waiting()).toHaveLength(1);
+    expect(scrollTo).not.toHaveBeenCalled();
+    await send('third');
+    expect(scrollTo).toHaveBeenCalled();
   });
 
   it('moves focus into the last page of history when the focused paging button disappears', async () => {

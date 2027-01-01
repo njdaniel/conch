@@ -11,7 +11,7 @@ const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6
 let next = 0;
 
 // Opens a real conversation with more messages than the window shows.
-async function open(page: Page, world: World, secrets: string[]): Promise<Locator> {
+async function open(page: Page, world: World, secrets: string[]): Promise<{ readonly log: Locator; readonly receive: (body: string) => Promise<void> }> {
   const room = `p3867${stamp}${String(++next)}`;
   await makeChannel(world, room);
   const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [room] });
@@ -21,10 +21,11 @@ async function open(page: Page, world: World, secrets: string[]): Promise<Locato
   const peer = await redeem(`${room}-peer`);
   secrets.push(me.token, peer.token);
   const { conversation } = await ok(world, me.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
-  for (let n = 1; n <= 16; n++) {
-    await ok(world, (n % 2 === 1 ? me : peer).token, 'POST', `/v1/dms/${String(conversation.id)}/messages`, postDMMessageResponseV1,
-      { body: `Message ${String(n)} ${'and more words '.repeat(50)}`, client_nonce: `${room}-${String(n)}` });
-  }
+  let nonce = 0;
+  const post = async (who: { readonly token: string }, body: string) => {
+    await ok(world, who.token, 'POST', `/v1/dms/${String(conversation.id)}/messages`, postDMMessageResponseV1, { body, client_nonce: `${room}-${String(++nonce)}` });
+  };
+  for (let n = 1; n <= 16; n++) await post(n % 2 === 1 ? me : peer, `Message ${String(n)} ${'and more words '.repeat(50)}`);
   await page.goto(world.appUrl);
   await signInWithPassword(page, me.principal.name);
   await expect(statusLine(page)).toContainText('Connected');
@@ -35,7 +36,7 @@ async function open(page: Page, world: World, secrets: string[]): Promise<Locato
   const box = await log.boundingBox();
   if (box === null) throw new Error('no log');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  return log;
+  return { log, receive: (body) => post(peer, body) };
 }
 
 const gap = (log: Locator) => log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
@@ -64,7 +65,7 @@ const growsWithTheWheel = (log: Locator, still = false) => log.evaluate((el, kee
 
 test('P3867 a row that grows right after the wheel leaves a direct message where the wheel takes it', { tag: '@cross' }, async ({ meet, secrets, world }) => {
   const { page } = await meet({ viewport: { width: 1280, height: 800 } });
-  const log = await open(page, world, secrets);
+  const { log } = await open(page, world, secrets);
   const start = await top(log);
   await growsWithTheWheel(log);
   await page.mouse.wheel(0, -120);
@@ -82,7 +83,7 @@ test('P3867 a row that grows right after the wheel leaves a direct message where
 
 test('P3867 a nudge, or a turn that moves nothing, keeps a direct message at its end', { tag: '@cross' }, async ({ meet, secrets, world }) => {
   const { page } = await meet({ viewport: { width: 1280, height: 800 } });
-  const log = await open(page, world, secrets);
+  const { log } = await open(page, world, secrets);
   await growsWithTheWheel(log);
   await page.mouse.wheel(0, -3);
   await atEnd(page, log);
@@ -98,5 +99,49 @@ test('P3867 a nudge, or a turn that moves nothing, keeps a direct message at its
   await atEnd(page, log);
   await growsWithTheWheel(log, true);
   await page.mouse.wheel(0, 1);
+  await atEnd(page, log);
+});
+
+test('P3867 a message received, or sent and confirmed, leaves a reader further up in place', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { page } = await meet({ viewport: { width: 1280, height: 800 } });
+  const { log, receive } = await open(page, world, secrets);
+  const up = async () => {
+    const start = await top(log);
+    // Firefox takes one turn no further than the log is high.
+    await page.mouse.wheel(0, -700);
+    await expect.poll(() => top(log)).toBeLessThan(start - 300);
+    await frames(page);
+    return top(log);
+  };
+  let at = await up();
+  await receive('Received meanwhile');
+  await expect(log.getByText('Received meanwhile', { exact: true })).toBeAttached();
+  await frames(page);
+  expect(Math.abs(await top(log) - at), 'after a received message').toBeLessThanOrEqual(1);
+
+  // Their own message goes out, they scroll up, and only then is it confirmed.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/v1\/dms\/\d+\/messages$/, async (route) => {
+    if (route.request().method() === 'POST') await held;
+    await route.continue();
+  });
+  const write = page.locator('.dm-composer').getByRole('textbox');
+  await write.fill('Sent slowly');
+  await write.press('Enter');
+  await expect(log.getByText('Sent slowly', { exact: true })).toBeInViewport({ ratio: 1 });
+  await atEnd(page, log);
+  at = await up();
+  release();
+  await expect(log.locator('li[data-message]').getByText('Sent slowly', { exact: true })).toBeAttached();
+  await expect(log.locator('.pending')).toHaveCount(0);
+  await frames(page);
+  expect(Math.abs(await top(log) - at), 'after their own is confirmed').toBeLessThanOrEqual(1);
+
+  // One who is at the end is taken along.
+  await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await atEnd(page, log);
+  await receive('Received at the end');
+  await expect(log.getByText('Received at the end', { exact: true })).toBeInViewport({ ratio: 1 });
   await atEnd(page, log);
 });
