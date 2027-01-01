@@ -400,6 +400,7 @@ export function useVoice({
       clock: realClock,
       random: Math.random,
       createSession: api.createVoiceSession,
+      joinStanding: api.voiceJoinStanding,
       createViewer: api.createVoiceViewer,
       removeViewer: api.removeVoiceViewer,
       // The desktop's screen companion; absent in the browser (issue #1581).

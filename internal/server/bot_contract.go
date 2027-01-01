@@ -136,6 +136,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"GET /v1/channels/{channel}/nets":                            botRefuse,
 	"GET /v1/channels/{channel}/voice":                           botRefuse,
 	"GET /v1/channels/{channel}/voice/mutes":                     botRefuse,
+	"GET /v1/channels/{channel}/voice/session":                   botRefuse,
 	"GET /v1/credentials/mine":                                   botRefuse,
 	"GET /v1/directory/channels":                                 botRefuse,
 	"GET /v1/directory/members":                                  botRefuse,
