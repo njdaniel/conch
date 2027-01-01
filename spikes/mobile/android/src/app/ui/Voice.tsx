@@ -1,13 +1,14 @@
 // The voice screen: presence, the hand-off warning, Join and Leave, hold to
 // talk, mute, deafen, the open microphone and listen-only. The minimum the
 // matrix needs (#1109: production UI is M2's).
-import { useSyncExternalStore, useEffect, useState } from 'react';
+import { useSyncExternalStore, useEffect, useLayoutEffect, useState } from 'react';
 import { DeviceEventEmitter, Text, View } from 'react-native';
 import { useTrackVolume } from '@livekit/react-native';
 import type { LocalAudioTrack } from 'livekit-client';
 import { developmentNotice } from '../../logic/development';
 import { noSamplesLine } from '../../logic/openMicrophone';
 import { closedShort, markOf, mutedShort, personWords, sayLine, serverMuted, type MuteSays, type VoicePerson } from '../../logic/serverMute';
+import { guardTime, joinButton, TapGuard } from '../joinButton';
 import { client, controller, micStore, principal } from '../services';
 import { useVoiceState } from './useVoiceState';
 import { Button, Note, Screen, colours, styles } from './common';
@@ -142,6 +143,38 @@ export function Voice(props: { channel: string; onBack: () => void }) {
     };
   }, []);
 
+  // The button is always the first thing under the title, and nothing above it
+  // comes or goes, so it doesn't move while joining.
+  const button = joinButton(v.phase, mine);
+  const [guard] = useState(() => new TapGuard(Date.now));
+  useLayoutEffect(() => {
+    guard.shows(button?.action ?? null);
+  });
+  const tapped = (): void => {
+    switch (guard.tap()) {
+      case 'join':
+        return void controller.join(props.channel);
+      case 'cancel':
+        return controller.cancelJoin();
+      case 'leave':
+        return void controller.leave();
+      case null:
+    }
+  };
+
+  // The controls of a call appear under a finger that may just have tapped
+  // twice, so they take no touch in their first moment.
+  const here = inVoice && mine;
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!here) return undefined;
+    const timer = setTimeout(() => setSettled(true), guardTime);
+    return () => {
+      clearTimeout(timer);
+      setSettled(false);
+    };
+  }, [here]);
+
   const busy = v.phase === 'checking' || v.phase === 'joining';
   const status = !mine
     ? 'Not in voice'
@@ -159,23 +192,32 @@ export function Voice(props: { channel: string; onBack: () => void }) {
 
   return (
     <Screen title={'# ' + props.channel} right={<Button label="Back" onPress={props.onBack} />}>
-      <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.text }}>
+      {button === null ? null : (
+        <Button
+          label={button.label}
+          kind={button.action === 'join' ? 'primary' : button.action === 'leave' ? 'danger' : 'plain'}
+          disabled={!button.enabled}
+          onPressIn={() => {
+            guard.touch();
+          }}
+          onPress={tapped}
+        />
+      )}
+      <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.text, marginTop: 12 }}>
         {status}
       </Text>
       {mine && v.phase === 'confirm' ? (
         <View>
           <Note text={v.warning} kind="warn" />
           <Button label="Join here" kind="primary" onPress={() => void controller.confirmJoin()} />
-          <Button label="Cancel" onPress={() => controller.cancelJoin()} />
         </View>
       ) : null}
       {mine ? <Note text={v.why} kind="warn" /> : null}
       {mine ? <Note text={v.note} kind="warn" /> : null}
       {mine && v.blocked.length > 0 ? <Note text={'The microphone is held shut: ' + v.blocked.join(', ') + '.'} /> : null}
 
-      {!inVoice && v.phase !== 'confirm' ? <Button label="Join voice" kind="primary" disabled={busy} onPress={() => void controller.join(props.channel)} /> : null}
-      {inVoice && mine ? (
-        <View>
+      {here ? (
+        <View pointerEvents={settled ? 'auto' : 'none'}>
           <View style={styles.row}>
             <View style={styles.grow}>
               <Button label={v.muted ? 'Unmute' : 'Mute'} disabled={listener} onPress={() => controller.setMuted(!v.muted)} />
@@ -201,7 +243,6 @@ export function Voice(props: { channel: string; onBack: () => void }) {
           {line === null ? <Text style={styles.small}>{v.transmitting ? 'Audio is being sent.' : 'Nothing is being sent.'}</Text> : <Note text={line} kind={v.server === 'lifted' ? 'plain' : 'warn'} />}
           <CameraControl />
           <CameraGrid me={me.id} names={names} muted={new Set(v.participants.filter(serverMuted).map((p) => p.principal_id))} />
-          <Button label="Leave voice" kind="danger" onPress={() => void controller.leave()} />
         </View>
       ) : null}
 
@@ -218,7 +259,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
         );
       }) : null}
       {v.route !== '' ? <Text style={styles.small}>{'Audio devices: ' + v.route}</Text> : null}
-      {/* Last, so on a small screen it can't push Leave voice out of reach. */}
+      {/* Last, so on a small screen it can't push the controls out of reach. */}
       <Note text={developmentNotice(client.server, 'voice')} kind="warn" />
     </Screen>
   );

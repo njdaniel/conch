@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ApiClient, callNow, dmDeadline, signInCode, signInTarget, type Fetch, type HttpInit } from '../src/app/client';
+import { ApiClient, callNow, requestDeadline, signInCode, signInTarget, type Fetch, type HttpInit } from '../src/app/client';
 import type { DmResult } from '../src/logic/dm';
 import { developmentLine, developmentNotice, developmentState } from '../src/logic/development';
 import { cameraTiles } from '../src/app/camera/tiles';
@@ -478,11 +478,36 @@ void test('a direct message request without an answer ends at its deadline, and 
   });
   api.restore('http://example.test:1', 'b');
   const asked = api.dmSnapshot();
-  clock.advance(dmDeadline);
+  clock.advance(requestDeadline);
   assert.deepEqual(await asked, { ok: false, failure: 'network' });
   assert.equal(abort?.aborted, true);
   assert.equal(clock.pending, 0);
 });
+
+// Of the two requests a join waits for (#3712).
+for (const ask of ['presence', 'voiceSession'] as const) {
+  void test(`${ask} without an answer ends at its deadline, and is stopped`, async () => {
+    for (const part of ['the answer', 'its body'] as const) {
+      const clock = new FakeClock();
+      let abort: AbortSignal | undefined;
+      const api = new ApiClient({
+        fetch: (_, init) => {
+          abort = init.signal;
+          return part === 'the answer' ? new Promise(() => undefined) : Promise.resolve({ ok: true, status: 200, json: () => new Promise(() => undefined) });
+        },
+        onSignal: () => undefined,
+        clock,
+      });
+      api.restore('http://example.test:1', 'b');
+      const asked = api[ask]('general');
+      await settle();
+      clock.advance(requestDeadline);
+      assert.deepEqual(await asked, { ok: false, failure: 'network' }, part);
+      assert.equal(abort?.aborted, true);
+      assert.equal(clock.pending, 0);
+    }
+  });
+}
 
 void test('a 401 on a direct message route signs out, like any other', async () => {
   const { api, signals } = client(() => ({ status: 401, body: {} }));

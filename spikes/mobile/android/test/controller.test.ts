@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { CameraClaimResult, VoiceSessionResult } from '../src/logic/api';
 import type { CameraRoom, KeptCamera } from '../src/logic/camera';
 import type { CameraWants } from '../src/app/camera/policy';
-import { turnedAwayMax, VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
+import { departureBound, turnedAwayMax, VoiceController, type NativePort, type RoomEvents, type RoomPort, type VoiceApi } from '../src/app/controller';
 import { appStateOf, deliver } from '../src/app/bridge';
 import { defaultTail, phoneMax } from '../src/logic/gate';
 import { reportWait } from '../src/logic/mic';
@@ -80,6 +80,7 @@ const refused = (cause: DisconnectCause = 'lost'): Connect => (events) => {
 
 class FakeRoom implements RoomPort {
   events: RoomEvents | null = null;
+  left = false;
   readonly camera: FakeCamera;
   wants: CameraWants[] = [];
   constructor(
@@ -110,9 +111,12 @@ class FakeRoom implements RoomPort {
   }
   disconnect(): Promise<void> {
     this.log.push('room disconnect');
+    this.left = true;
     return Promise.resolve();
   }
 }
+
+type Step = 'presence' | 'permissions' | 'service' | 'focus' | 'session' | 'room';
 
 interface Rig {
   c: VoiceController;
@@ -143,6 +147,10 @@ function rig(
     // session, in order; after the last, they succeed.
     connects?: Connect[];
     sessions?: VoiceSessionResult[];
+    // What a step of the join waits for before it is done.
+    wait?: (step: Step) => Promise<void> | undefined;
+    // What the phone holds now: the service and the audio focus.
+    holds?: Set<'service' | 'focus'>;
   } = {},
 ): Rig {
   const clock = new FakeClock();
@@ -151,13 +159,18 @@ function rig(
   const reports: VoiceTransmitState[] = [];
   const claims: CameraClaimResult[] = [];
   let self: VoiceController | null = null;
+  const held = options.holds ?? new Set();
+  const done = <T,>(step: Step, value: () => T): Promise<T> => {
+    const wait = options.wait?.(step);
+    return wait === undefined ? Promise.resolve(value()) : wait.then(value);
+  };
   const api: VoiceApi = {
     presence: (channel) => {
       log.push('presence');
       options.asked?.push(channel);
       const value = presence(options.idsByChannel?.[channel] ?? options.ids ?? []);
       const rooms = value.rooms.map((r) => ({ ...r, participants: r.participants.map((p) => ({ ...p, ...(options.cameraPeers?.includes(p.principal_id) === true ? { camera: true } : {}) })) }));
-      return Promise.resolve({ ok: true, value: { ...value, rooms, ...(options.cameraEnded === undefined ? {} : { camera_ended: options.cameraEnded }) } } as const);
+      return done('presence', () => ({ ok: true, value: { ...value, rooms, ...(options.cameraEnded === undefined ? {} : { camera_ended: options.cameraEnded }) } } as const));
     },
     claimCamera: (channel, named) => {
       log.push(`claim ${channel} ${named ?? 'new'}`);
@@ -167,7 +180,7 @@ function rig(
       log.push(`release ${channel} ${named}`);
       return Promise.resolve(null);
     },
-    voiceSession: () => (log.push('session'), Promise.resolve(options.sessions?.shift() ?? { ok: true, value: session(options.canPublish ?? true, options.livekitUrl) } as const)),
+    voiceSession: () => (log.push('session'), done('session', () => options.sessions?.shift() ?? { ok: true, value: session(options.canPublish ?? true, options.livekitUrl) } as const)),
     reportTransmit: (_c, state) => {
       log.push(`report ${state}`);
       reports.push(state);
@@ -180,12 +193,16 @@ function rig(
       if (options.prompt !== undefined) return options.prompt(clock, () => self as VoiceController);
       return Promise.resolve(options.camera !== false);
     },
-    ensurePermissions: () => (log.push('permissions'), Promise.resolve(options.mic ?? 'granted')),
-    startService: () => (log.push('service start'), options.service === false ? Promise.reject(new Error('ForegroundServiceStartNotAllowedException')) : Promise.resolve()),
-    stopService: () => (log.push('service stop'), Promise.resolve()),
+    ensurePermissions: () => (log.push('permissions'), done('permissions', () => options.mic ?? 'granted')),
+    startService: () => (log.push('service start'), options.service === false ? Promise.reject(new Error('ForegroundServiceStartNotAllowedException')) : done('service', () => void held.add('service'))),
+    stopService: () => (log.push('service stop'), held.delete('service'), Promise.resolve()),
     // Each request takes the next answer of options.focus; granted by default.
-    requestFocus: () => (log.push('focus'), Promise.resolve(options.focus?.shift() ?? true)),
-    abandonFocus: () => (log.push('focus abandoned'), Promise.resolve()),
+    requestFocus: () => (log.push('focus'), done('focus', () => {
+      const granted = options.focus?.shift() ?? true;
+      if (granted) held.add('focus');
+      return granted;
+    })),
+    abandonFocus: () => (log.push('focus abandoned'), held.delete('focus'), Promise.resolve()),
   };
   const c = new VoiceController({
     api,
@@ -443,11 +460,11 @@ test('a connection lost in the foreground is retried through conchd with the gat
 const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
 const sessions = (r: Rig) => r.log.filter((l) => l === 'session').length;
 
-const firstFailures: readonly { name: string; options: Parameters<typeof rig>[0] }[] = [
+const firstFailures: readonly { name: string; why?: string; options: Parameters<typeof rig>[0] }[] = [
   { name: 'the SDK reports the connection lost, then the error', options: { connects: [refused()] } },
   { name: 'the SDK reports a shutdown, then the error', options: { connects: [refused('server_shutdown')] } },
   { name: 'only the error', options: { connects: [() => Promise.reject(new Error('ConnectionError'))] } },
-  { name: 'conchd cannot be reached for the session', options: { sessions: [{ ok: false, failure: 'network' }] } },
+  { name: 'conchd cannot be reached for the session', why: 'Could not reach the server.', options: { sessions: [{ ok: false, failure: 'network' }] } },
   { name: 'conchd finds voice unavailable', options: { sessions: [{ ok: false, failure: 'invalid', status: 503, code: 'voice_unavailable' }] } },
 ];
 
@@ -459,7 +476,7 @@ for (const f of firstFailures) {
     await r.c.join('general');
     await settle();
     assert.equal(r.c.state.phase, 'idle');
-    assert.equal(r.c.state.why, unreachable);
+    assert.equal(r.c.state.why, f.why ?? unreachable);
     assert.ok(!phases.includes('reconnecting'), 'it never says Reconnecting');
     assert.equal(r.log.filter((l) => l === 'room disconnect').length, r.rooms.length, 'the room is let go of, and the call audio with it');
     assert.ok(r.log.includes('focus abandoned'));
@@ -654,6 +671,141 @@ for (const g of goings) {
     });
   }
 }
+
+// ---- leaving while joining (#3712)
+
+// Each step of a join waits, and the person leaves during it.
+const joinSteps: readonly { step: Step; phase: string }[] = [
+  { step: 'presence', phase: 'checking' },
+  { step: 'permissions', phase: 'joining' },
+  { step: 'service', phase: 'joining' },
+  { step: 'focus', phase: 'joining' },
+  { step: 'session', phase: 'joining' },
+  { step: 'room', phase: 'joining' },
+];
+
+// waitAt holds the first go at one step until let() is called.
+function waitAt(step: Step): { let: () => void; options: NonNullable<Parameters<typeof rig>[0]>; holds: Set<'service' | 'focus'> } {
+  let go = (): void => undefined;
+  const late = new Promise<void>((resolve) => (go = resolve));
+  let waited = false;
+  const wait = (at: Step): Promise<void> | undefined => {
+    if (at !== step || waited) return undefined;
+    waited = true;
+    return late;
+  };
+  const holds = new Set<'service' | 'focus'>();
+  const connects: Connect[] = step === 'room' ? [(events) => late.then(() => { events.onConnected(); })] : [];
+  return { let: () => { go(); }, options: { wait, holds, connects }, holds };
+}
+
+for (const { step, phase } of joinSteps) {
+  test(`Leave while the join waits for ${step}: out at once, and what comes late is given back`, async () => {
+    const w = waitAt(step);
+    const r = rig(w.options);
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, phase);
+    void r.c.leave();
+    await settle();
+    // No time has passed: nothing is waited for.
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, null);
+    const asked = sessions(r);
+    w.let();
+    await settle();
+    r.clock.advance(60_000);
+    await settle();
+    assert.equal(r.c.state.phase, 'idle');
+    assert.equal(r.c.state.why, null);
+    assert.deepEqual([...w.holds], [], 'neither the service nor the focus is kept');
+    assert.equal(sessions(r), asked, 'and nothing more is asked for');
+    assert.ok(r.rooms.every((room) => room.left), 'no room is left open');
+  });
+
+  for (const when of ['before the new join', 'during it'] as const) {
+    test(`a join after that, with the late ${step} coming ${when}, has all it needs`, async () => {
+      const w = waitAt(step);
+      const r = rig(w.options);
+      void r.c.join('general');
+      await settle();
+      void r.c.leave();
+      await settle();
+      if (when === 'before the new join') w.let();
+      void r.c.join('general');
+      await settle();
+      w.let();
+      await settle();
+      assert.equal(r.c.state.phase, 'connected');
+      assert.deepEqual([...w.holds].sort(), ['focus', 'service']);
+      assert.deepEqual(r.rooms.filter((room) => !room.left), r.rooms.slice(-1), 'one room, the new one');
+    });
+  }
+}
+
+test('the focus asked for again in voice, and granted after Leave, is given back', async () => {
+  let go = (): void => undefined;
+  const holds = new Set<'service' | 'focus'>();
+  let asked = 0;
+  const r = rig({ holds, wait: (step) => (step === 'focus' && ++asked === 2 ? new Promise((resolve) => (go = resolve)) : undefined) });
+  await joined(r);
+  deliver(r.c, { type: 'focus', state: 'lost', detail: '' });
+  r.c.appState('active');
+  await settle();
+  assert.equal(asked, 2);
+  void r.c.leave();
+  await settle();
+  go();
+  await settle();
+  assert.deepEqual([...holds], []);
+});
+
+const listed: readonly { name: string; connect?: Connect; goneAfter: number; phase: string; warned: boolean }[] = [
+  // LiveKit may have let the phone in although the SDK has not said so yet.
+  { name: 'left while connecting, and gone with the next pass', connect: () => new Promise(() => undefined), goneAfter: 1400, phase: 'connected', warned: false },
+  { name: 'this phone, and gone with the next pass', goneAfter: 1400, phase: 'connected', warned: false },
+  { name: 'still there after the bound, so another device', goneAfter: Infinity, phase: 'confirm', warned: true },
+];
+
+for (const l of listed) {
+  test(`joining again while the server still lists the person: ${l.name}`, async () => {
+    const ids: number[] = [];
+    const r = rig({ ids, connects: l.connect === undefined ? [] : [l.connect] });
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.rooms.length, 1);
+    ids.push(me);
+    await r.c.leave();
+    const left = r.clock.now;
+    const warnings: string[] = [];
+    r.c.subscribe(() => {
+      if (r.c.state.warning !== null) warnings.push(r.c.state.warning);
+    });
+    void r.c.join('general');
+    await settle();
+    assert.equal(r.c.state.phase, 'checking');
+    while (r.clock.now < left + departureBound) {
+      r.clock.advance(100);
+      if (r.clock.now - left >= l.goneAfter) ids.length = 0;
+      await settle();
+    }
+    assert.equal(r.c.state.phase, l.phase);
+    assert.equal(warnings.length > 0, l.warned);
+  });
+}
+
+test('joining again elsewhere, or later, warns at once about another device', async () => {
+  for (const [channel, wait] of [['random', 0], ['general', departureBound]] as const) {
+    const ids: number[] = [];
+    const r = rig({ ids });
+    await joined(r);
+    ids.push(me);
+    await r.c.leave();
+    r.clock.advance(wait);
+    await r.c.join(channel);
+    assert.equal(r.c.state.phase, 'confirm', channel);
+  }
+});
 
 test('opening the app never joins voice', () => {
   const r = rig();

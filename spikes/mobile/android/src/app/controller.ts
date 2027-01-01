@@ -157,7 +157,13 @@ export interface ControllerOptions {
 }
 
 export const pollEvery = 3000;
+const noServer = 'Could not reach the server.';
 const unreachable = 'Could not connect to voice. Voice may be unavailable on this server.';
+// How long conchd may go on listing this phone in a room it has left, in ms: two
+// of its passes, as the browser allows for (web/src/voice/departure.ts). And how
+// often a new join looks again meanwhile.
+export const departureBound = 3000;
+export const lookAgain = 500;
 // How often a join that never worked is turned away before it ends with the
 // sentence. LiveKit may have replaced the room just then, so it is more than one.
 export const turnedAwayMax = 4;
@@ -213,6 +219,10 @@ export class VoiceController {
   private letIn = false;
   // How often this join was turned away before it got all the way.
   private turnedAway = 0;
+  // The channel whose room this phone left last, and when.
+  private departed: { readonly channel: string; readonly at: number } | null = null;
+  // The service and the focus are asked for one at a time (inTurn).
+  private phone: Promise<void> = Promise.resolve();
   private held = false;
   // Nothing but the lifecycle holds the gate shut (applyBlock).
   private unblocked = false;
@@ -331,19 +341,24 @@ export class VoiceController {
     this.camera.reset();
     this.forgetMute();
     this.set({ ...initialFor(this.s), phase: 'checking', channel, why: null, warning: null, note: null });
-    const presence = await this.o.api.presence(channel);
+    let presence = await this.o.api.presence(channel);
+    // The person may be listed only because this phone was there a moment ago
+    // (#3712). That is not another device, so it is given the time to go.
+    while (mine === this.attempt && presence.ok && this.lists(presence.value) && this.justLeft(channel)) {
+      await this.after(lookAgain);
+      if (mine !== this.attempt) return;
+      presence = await this.o.api.presence(channel);
+    }
     if (mine !== this.attempt) return;
     if (!presence.ok) {
-      this.fail(presence.failure === 'network' ? 'Could not reach the server.' : 'Could not read who is in this voice room.');
+      this.fail(presence.failure === 'network' ? noServer : 'Could not read who is in this voice room.');
       return;
     }
     if (!presence.value.configured || !presence.value.available) {
       this.fail('Voice is not available on this server right now.');
       return;
     }
-    const me = this.o.me();
-    const here = presence.value.rooms.flatMap((r) => r.audience === undefined ? r.participants : []).some((p) => p.principal_id === me);
-    if (here) {
+    if (this.lists(presence.value)) {
       this.set({
         phase: 'confirm',
         warning: 'You are already in this voice room on another device. Joining here takes your place: the other device will stop.',
@@ -351,6 +366,23 @@ export class VoiceController {
       return;
     }
     await this.start(channel, mine);
+  }
+
+  // lists says whether presence has the person in the room.
+  private lists(presence: VoicePresenceV1 | VoicePresenceV3): boolean {
+    const me = this.o.me();
+    return presence.rooms.flatMap((r) => r.audience === undefined ? r.participants : []).some((p) => p.principal_id === me);
+  }
+
+  private justLeft(channel: string): boolean {
+    if (this.departed?.channel !== channel) return false;
+    const ago = this.nowMs() - this.departed.at;
+    // (Less than nothing is the phone's clock set back.)
+    return ago >= 0 && ago < departureBound;
+  }
+
+  private nowMs(): number {
+    return (this.o.now ?? Date.now)();
   }
 
   // confirmJoin is the person agreeing to the displacement.
@@ -374,27 +406,50 @@ export class VoiceController {
       this.fail('Voice needs the microphone. Allow it for this app in Android settings, then join again.');
       return;
     }
+    this.retries = 0;
+    this.everConnected = false;
+    this.letIn = false;
+    this.turnedAway = 0;
+    let granted: boolean;
     try {
-      // From the Join press, with the activity visible (Android 14, M-P3).
-      await this.o.native.startService();
+      granted = await this.inTurn(() => this.takePhone(mine));
     } catch (e) {
       if (mine !== this.attempt) return;
       this.o.log(`service refused: ${errorName(e)}`);
       this.fail(`Android would not start the voice service (${errorName(e)}).`);
       return;
     }
-    if (mine !== this.attempt) {
-      void this.o.native.stopService();
-      return;
-    }
-    this.retries = 0;
-    this.everConnected = false;
-    this.letIn = false;
-    this.turnedAway = 0;
-    const granted = await this.o.native.requestFocus().catch(() => false);
     if (mine !== this.attempt) return;
     this.applyFocus(granted);
     await this.connect(channel, mine);
+  }
+
+  // takePhone starts the service and asks for the audio focus. What comes after
+  // the person has left is given back: nobody else would.
+  private async takePhone(mine: number): Promise<boolean> {
+    if (mine !== this.attempt) return false;
+    // From the Join press, with the activity visible (Android 14, M-P3).
+    await this.o.native.startService();
+    if (mine !== this.attempt) {
+      await this.o.native.stopService().catch(() => undefined);
+      return false;
+    }
+    return this.askFocus(mine);
+  }
+
+  private async askFocus(mine: number): Promise<boolean> {
+    const granted = await this.o.native.requestFocus().catch(() => false);
+    if (mine === this.attempt || !granted) return granted;
+    await this.o.native.abandonFocus().catch(() => undefined);
+    return false;
+  }
+
+  // inTurn runs step after the ones before it. Without it a join right after a
+  // cancelled one could lose its service or its focus to the other's late end.
+  private inTurn<T>(step: () => Promise<T>): Promise<T> {
+    const turn = this.phone.then(step);
+    this.phone = turn.then(() => undefined, () => undefined);
+    return turn;
   }
 
   // applyFocus is the answer to a focus request: granted lifts an interruption
@@ -414,7 +469,7 @@ export class VoiceController {
   private async regainFocus(): Promise<void> {
     const mine = this.attempt;
     if (!this.focusLost || (this.s.phase !== 'connected' && this.s.phase !== 'reconnecting')) return;
-    const granted = await this.o.native.requestFocus().catch(() => false);
+    const granted = await this.inTurn(() => (mine === this.attempt && this.focusLost ? this.askFocus(mine) : Promise.resolve(false)));
     if (mine !== this.attempt || !this.focusLost) return;
     if (granted) this.applyFocus(true);
   }
@@ -433,7 +488,9 @@ export class VoiceController {
     if (mine !== this.attempt) return;
     if (!session.ok) {
       this.camera.refused();
-      this.act(afterRefusal(session), mine);
+      // No answer from conchd says nothing of voice. A first join says which.
+      const silent = session.failure === 'network' && !this.letIn;
+      this.act(silent ? { kind: 'stop', why: noServer } : afterRefusal(session), mine);
       return;
     }
     const grant = session.value.rooms.find((g) => g.audience === undefined);
@@ -667,8 +724,9 @@ export class VoiceController {
     this.claimed = new Set();
   }
 
-  // leave is the Leave button. graceful waits (briefly) for the microphone to
-  // mute and `stopped` to be reported before the room goes.
+  // leave is the Leave button, in voice and while joining. graceful waits
+  // (briefly) for the microphone to mute and `stopped` to be reported before the
+  // room goes.
   async leave(why: string | null = null, graceful = true): Promise<void> {
     if (this.s.phase === 'idle') return;
     const mine = ++this.attempt;
@@ -684,6 +742,9 @@ export class VoiceController {
       await this.reports.drain(1500);
     }
     if (mine !== this.attempt) return;
+    // Also while connecting: LiveKit may have let the phone in by now.
+    if (this.s.channel !== null && (this.room !== null || this.letIn)) this.departed = { channel: this.s.channel, at: this.nowMs() };
+    this.letIn = false;
     this.dropRoom();
     // Once more, after the room is gone: a camera tap that was still in
     // flight when Leave began must not turn the camera on afterwards.

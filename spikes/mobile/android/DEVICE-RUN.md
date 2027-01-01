@@ -73,13 +73,14 @@ to ask the operator.
   link under **Or a one-use sign-in link**, then **Use the link**.
 - **Channels**: your channels, and the buttons **Refresh**, **Diagnostics** and
   **Sign out**. Tap a channel to open it.
-- **The channel's voice screen**: the status at the top (**Not in voice**,
-  **Joining**, **In voice**, **Reconnecting**, **Waiting for you to confirm**),
-  then **Join voice**. In voice it shows **Mute**, **Deafen**, **Use open
+- **The channel's voice screen**: **Join voice** at the top, then the status
+  (**Not in voice**, **Joining**, **In voice**, **Reconnecting**, **Waiting for
+  you to confirm**). From the tap on, the same button says **Leave voice**, also
+  while joining. In voice the screen shows **Mute**, **Deafen**, **Use open
   microphone** (or **Use push to talk**), the big **Hold to talk** button (it
   says **Talking** while held), the line **Audio is being sent.** or **Nothing
-  is being sent.**, **Turn camera on** (or **Turn camera off**), **Cameras**,
-  and **Leave voice**. Under **In this voice room** are the people in voice;
+  is being sent.**, **Turn camera on** (or **Turn camera off**) and
+  **Cameras**. Under **In this voice room** are the people in voice;
   your own line ends in "(you)". Any warning appears in a box under the status.
   **Back** returns to Channels.
 
@@ -456,6 +457,11 @@ otherwise.
   conchd running, at a time nobody else needs voice there; removing the
   server's voice setup instead tests something else. Open the channel and tap **Join voice**. Expect a message that voice is unavailable
   and no crash. Write down whether anything else in the app still works.
+- **Leaving while joining (#3712).** On a slow connection tap **Join voice**, and
+  tap the button again while it says **Joining**. Expect **Not in voice** at
+  once, and the listener not to see you in the room afterwards. Tap **Join
+  voice** again: expect no question about another device. Then tap **Join voice**
+  twice quickly: expect to end up **In voice**.
 
 ### Bluetooth headset, wired headset and buttons (listener)
 

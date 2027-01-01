@@ -143,7 +143,7 @@ export interface ClientOptions {
   // Told when the bearer is forgotten: signed out, refused with a 401, or
   // another server typed. What was read with it goes with it (#3332).
   readonly onForgotten?: () => void;
-  // The clock of the DM requests' deadline, and what opens a socket. Without
+  // The clock of the requests' deadline, and what opens a socket. Without
   // them there is no deadline and no socket.
   readonly clock?: Clock;
   readonly socket?: (url: string, events: SocketEvents) => SocketHandle;
@@ -320,22 +320,29 @@ export class ApiClient {
   // the question and answers version 1, and one that knows others refuses it
   // with a 400. That one is asked for version 1 instead, and from then on only
   // for that, so it costs one request more in all.
-  async presence(channel: string): Promise<Result<VoicePresenceV1 | VoicePresenceV3>> {
+  presence(channel: string): Promise<Result<VoicePresenceV1 | VoicePresenceV3>> {
+    return withDeadline<Result<VoicePresenceV1 | VoicePresenceV3>>(this.options.clock, (abort) => this.presenceNow(channel, abort), { ok: false, failure: 'network' }, requestDeadline);
+  }
+
+  private async presenceNow(channel: string, abort: AbortSignal): Promise<Result<VoicePresenceV1 | VoicePresenceV3>> {
     const { origin } = this;
     if (this.presenceV1At !== origin) {
-      const reply = await this.send('voicePresence', { channel }, { schema: voicePresenceV3Schema }, undefined, true, undefined, 'whoami_401');
+      const reply = await this.send('voicePresence', { channel }, { schema: voicePresenceV3Schema }, undefined, true, abort, 'whoami_401');
       if (reply.ok) return this.read<VoicePresenceV1 | VoicePresenceV3>(reply.value, eitherPresence);
       if (reply.status !== 400 || origin !== this.origin) return reply;
     }
-    const old = await this.getJson('voicePresence', { channel }, voicePresenceV1, 'whoami_401');
+    const old = await this.getJson('voicePresence', { channel }, voicePresenceV1, 'whoami_401', abort);
     if (old.ok) this.presenceV1At = origin;
     return old;
   }
 
-  async voiceSession(channel: string): Promise<VoiceSessionResult> {
-    const reply = await this.send('voiceSession', { channel }, {}, undefined, true);
-    if (!reply.ok) return reply;
-    return this.read(reply.value, voiceSessionResponseV1);
+  voiceSession(channel: string): Promise<VoiceSessionResult> {
+    const ask = async (abort: AbortSignal): Promise<VoiceSessionResult> => {
+      const reply = await this.send('voiceSession', { channel }, {}, undefined, true, abort);
+      if (!reply.ok) return reply;
+      return this.read(reply.value, voiceSessionResponseV1);
+    };
+    return withDeadline<VoiceSessionResult>(this.options.clock, ask, { ok: false, failure: 'network' }, requestDeadline);
   }
 
   // reportTransmit is one transmit report; the ReportQueue calls it.
@@ -366,8 +373,8 @@ export class ApiClient {
 
   // ---- internals
 
-  private async getJson<T>(name: RequestName, params: Record<string, string>, check: Validator<T>, signal: AuthSignal): Promise<Result<T>> {
-    const reply = await this.send(name, params, {}, undefined, true, undefined, signal);
+  private async getJson<T>(name: RequestName, params: Record<string, string>, check: Validator<T>, signal: AuthSignal, abort?: AbortSignal): Promise<Result<T>> {
+    const reply = await this.send(name, params, {}, undefined, true, abort, signal);
     if (!reply.ok) return reply;
     return this.read(reply.value, check);
   }
@@ -471,7 +478,7 @@ export class ApiClient {
       if (failure === 'own_sign_in_required' && bearer !== null && bearer === this.bearer) this.dmRefused = bearer;
       return { ok: false, failure, ...(reply.code === undefined ? {} : { code: reply.code }), ...(reply.refused === undefined ? {} : { refused: reply.refused }), ...(reply.said === undefined ? {} : { said: reply.said }) };
     };
-    return withDeadline(this.options.clock, run, { ok: false, failure: 'network' }, more.file === undefined && more.bytes === undefined ? dmDeadline : fileDeadline, more.abort);
+    return withDeadline(this.options.clock, run, { ok: false, failure: 'network' }, more.file === undefined && more.bytes === undefined ? requestDeadline : fileDeadline, more.abort);
   }
 
   // The inbox.
@@ -665,10 +672,10 @@ export function callNow(refusal: DmRefusal): PrivateCallV1 | null {
   return refusal.code === 'call_state_changed' && refusal.refused !== undefined ? (refusal.refused as PrivateCallConflictV1).call : null;
 }
 
-// How long one of these requests may take, its body included. React Native
-// sets no limit of its own, so without one a server that never answers would
-// leave "Sending…" up for good.
-export const dmDeadline = 10_000;
+// How long one of these requests may take, its body included, and the two a
+// join waits for (#3712). React Native sets no limit of its own, so without one
+// a server that never answers would leave "Sending…" or "Joining" up for good.
+export const requestDeadline = 10_000;
 // A file's bytes take longer on a phone's connection (#3334): 10 MB at
 // 0.5 Mbit/s fit in this.
 export const fileDeadline = 180_000;
