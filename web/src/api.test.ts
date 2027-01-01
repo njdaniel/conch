@@ -142,6 +142,25 @@ async function signedInFrom(storage: Storage, token: string): Promise<void> {
   expect(result.ok).toBe(true);
 }
 
+describe('block list reads', () => {
+  it('keeps the status and Retry-After from a refusal with no Conch body', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => new Response('Try again later', { status: 429, headers: { 'Retry-After': '2' } }));
+    expect(await api.listBlocks()).toEqual({ ok: false, failure: 'invalid', status: 429, retryAfter: 2 });
+  });
+
+  it('recognizes a new sign-in even before a storage event', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const sameSignIn = api.guardSignIn();
+    expect(sameSignIn()).toBe(true);
+    window.localStorage.setItem(key, otherMemberToken);
+    expect(sameSignIn()).toBe(false);
+    await signedInFrom(window.localStorage, otherMemberToken);
+    expect(sameSignIn()).toBe(false);
+    expect(api.guardSignIn()()).toBe(true);
+  });
+});
+
 describe('DM session access', () => {
   it('keeps a successful in-flight send after a separate request loses access', async () => {
     await signedInFrom(window.sessionStorage, otherMemberToken);
