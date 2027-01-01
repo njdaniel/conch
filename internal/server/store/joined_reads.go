@@ -31,7 +31,8 @@ import (
 
 // joinedReadTimeout bounds one joined read. A read of several statements gives
 // each statement this limit instead. The read serves callers whose own
-// contexts may end while others still wait, so it runs under none of them.
+// contexts may end while others still wait, so it runs under none of them. Once
+// begun, it is cancelled when nobody still waits for it.
 const joinedReadTimeout = 5 * time.Second
 
 // errJoinedRead is what callers get if a joined read ended without an answer.
@@ -60,14 +61,30 @@ func (j *joinedReads[K, A, V]) readTimeout() time.Duration {
 // joinedRead is one read and the questions it answers.
 type joinedRead[A, V any] struct {
 	asked []A
-	start chan struct{} // closed when the read before it has ended
-	done  chan struct{} // closed when v and err are set
-	v     V
-	err   error
+	// waiters includes the caller that makes the read. started and cancel are
+	// used to end a begun read when that count reaches zero. These three fields
+	// are protected by joinedReads.mu.
+	waiters int
+	started bool
+	cancel  context.CancelFunc
+	start   chan struct{} // closed when the read before it has ended
+	done    chan struct{} // closed when v and err are set
+	v       V
+	err     error
 }
 
 func newJoinedRead[A, V any]() *joinedRead[A, V] {
 	return &joinedRead[A, V]{start: make(chan struct{}), done: make(chan struct{}), err: errJoinedRead}
+}
+
+// leave takes one caller whose own context ended off the read's waiter count.
+func (j *joinedReads[K, A, V]) leave(mine *joinedRead[A, V]) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	mine.waiters--
+	if mine.started && mine.waiters == 0 {
+		mine.cancel()
+	}
 }
 
 // do answers ask with read, which is given the question of every caller it
@@ -94,30 +111,50 @@ func (j *joinedReads[K, A, V]) doRead(ctx context.Context, key K, ask A, read fu
 	if busy && next != nil {
 		at = len(next.asked)
 		next.asked = append(next.asked, ask)
+		next.waiters++
 		j.mu.Unlock()
 		select {
 		case <-next.done:
 			return next.v, at, next.err
 		case <-ctx.Done():
+			j.leave(next)
 			return v, 0, ctx.Err()
 		}
 	}
 	mine := newJoinedRead[A, V]()
 	mine.asked = []A{ask}
+	mine.waiters = 1
+	rctx, cancelRead := context.WithCancel(context.WithoutCancel(ctx))
+	mine.cancel = cancelRead
 	if busy {
 		// The first to come while a read runs makes the next one, for
-		// everybody who joins until then. It waits even if ctx ends, since
-		// the others count on it; the read before it is bounded.
+		// everybody who joins until then. It still makes that read if its own
+		// ctx ends while others count on it; the read before it is bounded.
 		j.running[key] = mine
 		j.mu.Unlock()
-		<-mine.start
 	} else {
 		j.running[key] = nil
 		j.mu.Unlock()
 	}
+	// The maker cannot select its own context while it makes the read, so watch
+	// it separately. A caller that left before the read begins may be replaced
+	// by another joining the same read; zero does not cancel it until it begins.
+	stopWatching := context.AfterFunc(ctx, func() { j.leave(mine) })
+	if busy {
+		<-mine.start
+	}
 	// Nobody joins mine any more: its predecessor took it off the map before
 	// it closed start, or it never was there.
+	j.mu.Lock()
+	mine.started = true
+	abandoned := mine.waiters == 0
+	if abandoned {
+		mine.cancel()
+	}
+	j.mu.Unlock()
 	defer func() {
+		stopWatching()
+		cancelRead()
 		j.mu.Lock()
 		if after := j.running[key]; after != nil {
 			j.running[key] = nil
@@ -128,13 +165,21 @@ func (j *joinedReads[K, A, V]) doRead(ctx context.Context, key K, ask A, read fu
 		j.mu.Unlock()
 		close(mine.done)
 	}()
-	rctx := context.WithoutCancel(ctx)
+	if abandoned {
+		mine.err = rctx.Err()
+		return v, 0, ctx.Err()
+	}
 	if wholeReadTimeout {
 		var cancel context.CancelFunc
 		rctx, cancel = context.WithTimeout(rctx, j.readTimeout())
 		defer cancel()
 	}
 	mine.v, mine.err = read(rctx, mine.asked)
+	// Only leave cancels rctx before this returns, so the read failed because
+	// nobody waited any more, whatever words the database has for that.
+	if ownErr := ctx.Err(); ownErr != nil && mine.err != nil && errors.Is(rctx.Err(), context.Canceled) {
+		return mine.v, 0, ownErr
+	}
 	return mine.v, 0, mine.err
 }
 
