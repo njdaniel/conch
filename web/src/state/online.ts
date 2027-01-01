@@ -18,9 +18,10 @@ export function whenOnline(
   return () => { source.removeEventListener?.('online', tryNow); };
 }
 
-// How long after a try made at the event another event makes none. A network
-// that comes and goes every few seconds then costs a few requests, not one
-// for each time; the back-off, short again after the first, goes on meanwhile.
+// How long after a try made at the event another event makes none: ten in a
+// second cost one try. The back-off, short again after that try, goes on
+// meanwhile, so a network that comes and goes for long still costs more
+// requests than waiting would.
 export const onlineEvery = 10_000;
 
 // OnlineTries lets the event end one owner's waits, at most once in
