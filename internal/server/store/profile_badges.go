@@ -98,8 +98,10 @@ const wearsInListsSQL = `((` + memberPredicateSQL + `) OR (p.kind = 'agent' AND 
 // profileBadgesSQL is the badges a document naming the principals row aliased
 // p carries: a JSON array, newest first, and NULL when there are none to show.
 // It is part of the statement that lists the row, so whoever does not get the
-// row does not get the badges. The directory and the channel member list are
-// its only readers.
+// row does not get the badges. The directory, the channel member list and
+// WornBadges are its only readers. A statement that holds it fails when a badge
+// can't be read, so nothing that decides or writes may: channelMemberTx and
+// ListChannelMembersBare do without.
 const profileBadgesSQL = `(SELECT CASE WHEN COUNT(*) = 0 THEN NULL ELSE
 	json_group_array(json_object('id', b.id, 'name', b.name, 'icon', b.icon, 'colour', b.colour) ORDER BY pb.id DESC) END
 	FROM principal_badges pb JOIN profile_badges b ON b.id = pb.badge_id
@@ -119,6 +121,18 @@ func profileBadgesOf(column sql.NullString) ([]schema.ProfileBadgeV1, error) {
 		badges[0].Beside = true
 	}
 	return badges, nil
+}
+
+// WornBadges is what the rows of a member list show principalID wearing, for
+// an answer that holds one such row. It is read after the write that the answer
+// is about: a badge can't make an add or a join fail.
+func (s *Store) WornBadges(ctx context.Context, principalID int64) ([]schema.ProfileBadgeV1, error) {
+	var worn sql.NullString
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT "+profileBadgesSQL+" FROM principals p WHERE p.id = ?", principalID).Scan(&worn); err != nil { // #nosec G202 -- a constant fragment
+		return nil, fmt.Errorf("store: badges of principal %d: %w", principalID, err)
+	}
+	return profileBadgesOf(worn)
 }
 
 // BadgeWatch is who is owed the directory signal after a badge changed for

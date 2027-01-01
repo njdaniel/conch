@@ -30,6 +30,7 @@ avatar.jpegSignature immutable constant lookup table or value built at init; nev
 avatar.maxDecodeTime test_hook decode time limit; tests shorten it
 avatar.pngSignature immutable constant lookup table or value built at init; never written
 livekit.jwtHeader immutable constant lookup table or value built at init; never written
+names.authorityParts immutable constant lookup table or value built at init; never written
 names.authorityPatterns immutable constant lookup table or value built at init; never written
 names.authorityWords immutable constant lookup table or value built at init; never written
 names.defaultIgnorable immutable constant lookup table or value built at init; never written

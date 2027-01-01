@@ -577,7 +577,7 @@ func (s *Server) handleAddChannelMemberByName(w http.ResponseWriter, r *http.Req
 	if authed {
 		viewer = &caller
 	}
-	doc := memberDoc(member, viewer, true)
+	doc := memberDoc(s.shownMember(ctx, member), viewer, true)
 	if added {
 		s.events.notifyChannelRoster(channel.ID)
 		s.events.notifyChannelsChanged(member.PrincipalID)

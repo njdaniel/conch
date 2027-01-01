@@ -311,7 +311,7 @@ func runAIAdminCreate(args []string, stdout, stderr io.Writer) error {
 	// write after the agent exists. The others are named, so nobody decides
 	// the agent's approvals unnamed (security review of #1341).
 	if err == nil {
-		members, err := st.ListChannelMembers(ctx, ch.ID)
+		members, err := st.ListChannelMembersBare(ctx, ch.ID)
 		if err != nil {
 			return fmt.Errorf("%s: %w", cmd, err)
 		}

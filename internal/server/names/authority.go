@@ -2,6 +2,7 @@ package names
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -19,6 +20,11 @@ var authorityWords = []string{
 	"agent", "bot", "staff", "official", "verified", "guest", "system", "conch",
 }
 
+// authorityParts are the words that claim standing also as the first or the
+// last part of a longer word: "Superadmin", "Comoderator", "Adminteam". Inside
+// one they do not count, for that is where "Badminton" has its.
+var authorityParts = []string{"admin", "administrator", "moderator"}
+
 // authorityPattern finds one of the words in a reading (authorityReading).
 // Each is found with an s after it too: "Admins" claims what "Admin" does.
 type authorityPattern struct {
@@ -30,6 +36,10 @@ type authorityPattern struct {
 	// digits is the word in one piece, where more digits and signs stand for
 	// the letters they are used for: "4dm1n", "5taff", "Bo+".
 	digits *regexp.Regexp
+	// part is a word of authorityParts in one piece at the start or the end of
+	// a longer one, and nil for the other words. In one piece, or "Ad mint"
+	// and "Mad min" would hold one.
+	part *regexp.Regexp
 }
 
 var authorityPatterns = compileAuthorityPatterns()
@@ -59,11 +69,16 @@ func compileAuthorityPatterns() []authorityPattern {
 	out := make([]authorityPattern, 0, len(authorityWords))
 	for _, word := range authorityWords {
 		read := authorityReading(word, false)
-		out = append(out, authorityPattern{
+		whole := letters(read, digitLetters, "")
+		p := authorityPattern{
 			word:   word,
 			spaced: regexp.MustCompile(start + letters(read, spacedLetters, gap) + `(?:` + gap + `s)?` + end),
-			digits: regexp.MustCompile(start + letters(read, digitLetters, "") + `[s5]?` + end),
-		})
+			digits: regexp.MustCompile(start + whole + `[s5]?` + end),
+		}
+		if slices.Contains(authorityParts, word) {
+			p.part = regexp.MustCompile(start + whole + `|` + whole + `[s5]?` + end)
+		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -73,41 +88,65 @@ func compileAuthorityPatterns() []authorityPattern {
 // would: whatever the case, accents, script or style of its letters, with
 // characters nobody can see left out, with digits and signs put for letters,
 // and with a word pulled apart by spaces, dots or dashes. A word counts only
-// when no other letter touches it: "Modern art" is no mod. A capital after a
-// small letter starts a word, so "GameAdmin" is an admin.
+// when no other letter touches it: "Modern art" is no mod. Only the words of
+// authorityParts count also as the start or the end of a longer one. A capital
+// after a small letter starts a word, so "GameAdmin" is an admin, and so does
+// a small letter after a run of capitals, so "ADMINteam" is one.
 //
 // It refuses a few harmless names, such as "What a gent". That costs somebody
 // another name, and the other mistake would make a badge look like standing.
 func AuthorityWord(name string) string {
-	split := splitCapitals(name)
-	readings := []string{
-		authorityReading(name, false), authorityReading(split, false),
-		authorityReading(name, true), authorityReading(split, true),
+	var readings []string
+	for _, form := range []string{name, splitCapitals(name, false), splitCapitals(name, true)} {
+		readings = append(readings, authorityReading(form, false), authorityReading(form, true))
 	}
 	for _, p := range authorityPatterns {
-		for _, read := range readings {
-			if p.spaced.MatchString(read) || p.digits.MatchString(read) {
-				return p.word
-			}
+		if slices.ContainsFunc(readings, func(read string) bool { return p.spaced.MatchString(read) || p.digits.MatchString(read) }) {
+			return p.word
+		}
+	}
+	for _, p := range authorityPatterns {
+		if p.part != nil && slices.ContainsFunc(readings, p.part.MatchString) {
+			return p.word
 		}
 	}
 	return ""
 }
 
-// splitCapitals puts a space before each capital that follows a small letter.
-func splitCapitals(name string) string {
-	var b strings.Builder
-	small := false
+// splitCapitals puts a space where the case of the letters says that a word
+// starts: before a capital that follows a small letter ("GameAdmin"), and
+// where a run of two or more capitals meets a small letter. There the last
+// capital may end its word ("ADMINteam") or start the next one ("ADMINTeam"),
+// so the caller asks for both: lastStarts is the second. One capital is no
+// run: "Artist" stays whole. A digit or a sign that may stand for a letter
+// does not end a run ("ADM1Nteam").
+func splitCapitals(name string, lastStarts bool) string {
+	var out []rune
+	small, capitals, last := false, 0, 0 // last is where in out the last capital is
 	for _, r := range norm.NFD.String(name) {
-		if small && unicode.IsUpper(r) {
-			b.WriteByte(' ')
+		switch {
+		case unicode.IsMark(r) || isDefaultIgnorable(r):
+		case unicode.IsUpper(r):
+			if small {
+				out = append(out, ' ')
+			}
+			small, last = false, len(out)
+			capitals++
+		case unicode.IsLower(r):
+			if capitals > 1 && lastStarts {
+				out = slices.Insert(out, last, ' ')
+			} else if capitals > 1 {
+				out = append(out, ' ')
+			}
+			small, capitals = true, 0
+		case unicode.IsDigit(r) || strings.ContainsRune("!|+", r):
+			small = false
+		default:
+			small, capitals = false, 0
 		}
-		if !unicode.IsMark(r) && !isDefaultIgnorable(r) {
-			small = unicode.IsLower(r)
-		}
-		b.WriteRune(r)
+		out = append(out, r)
 	}
-	return b.String()
+	return string(out)
 }
 
 // authorityReading spells name in small ASCII letters as far as it looks like

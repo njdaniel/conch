@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -664,18 +666,17 @@ func TestProfileBadgesWithAuthOff(t *testing.T) {
 func TestProfileBadgesDecideNothing(t *testing.T) {
 	type use struct{ file, fn, name string }
 	allowed := map[use]bool{
-		{"store/store.go", "<package>", `"profile_badges"`}:                      false,
-		{"store/store.go", "<package>", "profileBadgesMigration"}:                false,
-		{"store/directory.go", "listDirectoryTx", "profileBadgesSQL"}:            false,
-		{"store/directory.go", "listDirectoryTx", "profileBadgesOf"}:             false,
-		{"store/directory.go", "listDirectoryTx", "Badges"}:                      false,
-		{"store/members.go", "Store.ListChannelMembersBare", "profileBadgesSQL"}: false,
-		{"store/members.go", "channelMemberTx", "profileBadgesSQL"}:              false,
-		{"store/members.go", "scanChannelMember", "profileBadgesOf"}:             false,
-		{"store/members.go", "scanChannelMember", "Badges"}:                      false,
-		{"store/members.go", "<package>", "Badges"}:                              false,
-		{"store/hide.go", "Store.HidePrincipal", "deleteProfileBadgesTx"}:        false,
-		{"members.go", "memberDoc", "Badges"}:                                    false,
+		{"store/store.go", "<package>", `"profile_badges"`}:                  false,
+		{"store/store.go", "<package>", "profileBadgesMigration"}:            false,
+		{"store/directory.go", "listDirectoryTx", "profileBadgesSQL"}:        false,
+		{"store/directory.go", "listDirectoryTx", "profileBadgesOf"}:         false,
+		{"store/directory.go", "listDirectoryTx", "Badges"}:                  false,
+		{"store/members.go", "Store.ListChannelMembers", "profileBadgesSQL"}: false,
+		{"store/members.go", "Store.listChannelMembers", "profileBadgesOf"}:  false,
+		{"store/members.go", "Store.listChannelMembers", "Badges"}:           false,
+		{"store/members.go", "<package>", "Badges"}:                          false,
+		{"store/hide.go", "Store.HidePrincipal", "deleteProfileBadgesTx"}:    false,
+		{"members.go", "memberDoc", "Badges"}:                                false,
 	}
 	names := []string{"profileBadgesMigration", "profileBadgesSQL", "profileBadgesOf", "profileBadgeTx", "deleteProfileBadgesTx", "badgeWatchTx", "wearsInListsSQL", "ListProfileBadges", "Badges"}
 	authoritySources(t, func(_ *token.FileSet, rel string, file *ast.File) {
@@ -715,5 +716,152 @@ func TestProfileBadgesDecideNothing(t *testing.T) {
 		if !seen {
 			t.Errorf("%+v is allowed and not in the code", u)
 		}
+	}
+}
+
+// badgeReaders is every function that reads somebody's badges, itself or
+// through a function it calls, with what it shows them for. A handler is the
+// end of a chain, and so is the events socket's sendRoster.
+var badgeReaders = map[[2]string]string{
+	{"store/directory.go", "listDirectoryTx"}:                      "the directory",
+	{"store/directory.go", "Store.ListDirectory"}:                  "the directory",
+	{"store/directory.go", "Store.ListDirectoryForAgent"}:          "the directory, as an agent sees it",
+	{"store/members.go", "Store.ListChannelMembers"}:               "a channel's member list",
+	{"store/joined_reads.go", "Store.JoinedListChannelMembers"}:    "a channel's member list, read once for several sockets",
+	{"store/profile_badges.go", "Store.WornBadges"}:                "one row of a member list",
+	{"profile_badges.go", "Server.shownMember"}:                    "one row of a member list, after the write",
+	{"directory.go", "Server.handleListDirectoryMembers"}:          "the directory",
+	{"members.go", "Server.handleListChannelMembers"}:              "a channel's member list",
+	{"members.go", "Server.handleAddChannelMemberByName"}:          "the row of who was added",
+	{"events_ws.go", "eventsStream.membersFrame"}:                  "the member list on the events socket",
+	{"events_ws.go", "eventsStream.sendMembers"}:                   "the member list on the events socket",
+	{"events_ws.go", "eventsStream.sendRoster"}:                    "the member list on the events socket: the end of this chain",
+	{"channel_join.go", "Server.handleJoinChannel"}:                "the joiner's own row",
+	{"temporary_room_access.go", "Server.handleJoinTemporaryRoom"}: "the joiner's own row",
+}
+
+// TestNothingDecidesByReadingABadge follows the reads of badges through the
+// functions that call them, which TestProfileBadgesDecideNothing does not: a
+// check that reads a member's row with its badges fails when one of them can't
+// be read, and could come to ask for one. Every function on the way is in
+// badgeReaders or fails here. A check reads channelMemberTx or
+// ListChannelMembersBare, which carry none.
+func TestNothingDecidesByReadingABadge(t *testing.T) {
+	type fn struct{ file, name string }
+	uses := map[fn]map[string]bool{}
+	collect := func(rel string, file *ast.File) {
+		for _, decl := range file.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			k := fn{rel, funcName(fd)}
+			uses[k] = map[string]bool{}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					uses[k][id.Name] = true
+				}
+				return true
+			})
+		}
+	}
+	authoritySources(t, func(_ *token.FileSet, rel string, file *ast.File) { collect(rel, file) })
+	commands, err := filepath.Glob("../../cmd/conchd/*.go")
+	if err != nil || len(commands) == 0 {
+		t.Fatalf("the sources of conchd: %v, %v", commands, err)
+	}
+	for _, path := range commands {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collect(strings.TrimPrefix(filepath.ToSlash(path), "../../"), file)
+	}
+	// A reader that is not listed is followed one step more, so that the
+	// failure says who came to read badges through it.
+	type step struct {
+		name     string
+		unlisted bool
+	}
+	seen, queue := map[fn]bool{}, []step{{name: "profileBadgesSQL"}}
+	for len(queue) > 0 {
+		at := queue[0]
+		queue = queue[1:]
+		for k, names := range uses {
+			if !names[at.name] || seen[k] {
+				continue
+			}
+			_, name, method := strings.Cut(k.name, ".")
+			if !method {
+				name = k.name
+			}
+			if name == at.name {
+				continue
+			}
+			listed := badgeReaders[[2]string{k.file, k.name}] != ""
+			if !listed && k.name == "Server.routeTable" {
+				continue
+			}
+			seen[k] = true
+			if !listed {
+				t.Errorf("%s: %s reads badges through %s: read the row without them, or list it in badgeReaders with what it shows", k.file, k.name, at.name)
+			}
+			if k.name != "eventsStream.sendRoster" && (listed || !at.unlisted) {
+				queue = append(queue, step{name, !listed})
+			}
+		}
+	}
+	for k := range badgeReaders {
+		if !seen[fn{k[0], k[1]}] {
+			t.Errorf("badgeReaders lists %s %s, which reads no badge", k[0], k[1])
+		}
+	}
+}
+
+// A badge that can't be read costs its wearer nothing but the badge: posting
+// where only managers may, adding them and their joining work as if they wore
+// none. So does the list that a rename and the AI administrator's set-up read.
+func TestDamagedProfileBadgeStopsNoWrite(t *testing.T) {
+	f := newHideFixture(t)
+	ctx := context.Background()
+	a := f.makeBadge(t, "Artist")
+	for _, p := range []store.Principal{f.zed, f.carol, f.bob} {
+		f.give(t, p.ID, a.ID)
+	}
+	// What an add and a join answer is the row of the list, badge and all.
+	shown := func(body []byte, want int) {
+		t.Helper()
+		if n := strings.Count(string(body), `"Artist"`); n != want {
+			t.Errorf("the answer shows the badge %d times, want %d: %s", n, want, body)
+		}
+	}
+	join := func(tok string, status, want int) {
+		t.Helper()
+		shown(f.want(t, http.MethodPost, "/v1/channels/hide-c/join", tok, "", status, "").Body.Bytes(), want)
+	}
+	add := func(channel, name string, status, want int) {
+		t.Helper()
+		shown(f.want(t, http.MethodPost, "/v1/channels/"+channel+"/members", f.rootTok, fmt.Sprintf(`{"name":%q}`, name), status, "").Body.Bytes(), want)
+	}
+	join(f.zedTok, http.StatusCreated, 1)
+	add("hide-c", "carol", http.StatusCreated, 1)
+
+	legacyExec(t, f.srv, "UPDATE profile_badges SET icon = x'00ff' WHERE id = ?", a.ID)
+	if _, err := f.srv.store.WornBadges(ctx, f.zed.ID); err == nil {
+		t.Fatal("the damaged badge can still be read: the test shows nothing")
+	}
+	legacyExec(t, f.srv, "UPDATE channels SET posting = 'managers' WHERE id = ?", f.chA.ID)
+	f.want(t, http.MethodPost, "/v1/channels/hide-a/messages", f.zedTok, fmt.Sprintf(`{"author_id":%d,"body":"hello"}`, f.zed.ID), http.StatusCreated, "")
+	f.want(t, http.MethodPost, "/v1/channels/hide-a/messages", f.daveTok, fmt.Sprintf(`{"author_id":%d,"body":"hello"}`, f.dave.ID), http.StatusForbidden, schema.ErrorCodeChannelAnnouncementOnly)
+	join(f.zedTok, http.StatusOK, 0)
+	join(f.bobTok, http.StatusCreated, 0)
+	add("hide-c", "carol", http.StatusOK, 0)
+	add("hide-a", "carol", http.StatusCreated, 0)
+	members, err := f.srv.store.ListChannelMembersBare(ctx, f.chA.ID)
+	if err != nil || len(members) != 5 {
+		t.Errorf("the bare list of A = %d members, %v", len(members), err)
 	}
 }

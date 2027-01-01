@@ -100,7 +100,7 @@ func (s *Server) handleJoinTemporaryRoom(w http.ResponseWriter, r *http.Request)
 		s.events.notifyChannelsChanged(caller.ID)
 		s.directoryMembershipChanged(ctx, id, caller.ID)
 	}
-	writeJSON(w, status, schema.JoinChannelResponseV1{Channel: channelDoc(res.Channel), Member: memberDoc(res.Member, &caller, false)})
+	writeJSON(w, status, schema.JoinChannelResponseV1{Channel: channelDoc(res.Channel), Member: memberDoc(s.shownMember(ctx, res.Member), &caller, false)})
 }
 
 // writeRoomFull is the 409 of a join of, or an add to, a full room.

@@ -165,6 +165,19 @@ func (s *Server) handleDeleteProfileBadge(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// shownMember is m with the badges a member list shows it wearing, for the
+// answer of an add or a join that has been written. When they can't be read the
+// answer goes without: the write is done, and a 500 would say that it is not.
+func (s *Server) shownMember(ctx context.Context, m store.ChannelMember) store.ChannelMember {
+	worn, err := s.store.WornBadges(ctx, m.PrincipalID)
+	if err != nil {
+		slog.WarnContext(ctx, "badges: answering a member without them", "principal", m.PrincipalID, "error", err)
+		return m
+	}
+	m.Badges = worn
+	return m
+}
+
 // badgePath reads the two ids of /v1/principals/{id}/badges/{badge_id}.
 func badgePath(w http.ResponseWriter, r *http.Request) (principalID, badgeID int64, ok bool) {
 	if principalID, ok = pathID(w, r, "id", "principal"); !ok {
