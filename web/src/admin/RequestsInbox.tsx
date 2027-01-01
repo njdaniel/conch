@@ -67,7 +67,7 @@ const voidSentences: Readonly<Record<KnownAgentScopeVoidReason, string>> = {
   stale: 'The agent’s access changed after the request was made. Write the access again.',
   sponsor_changed: 'The agent was moved to another sponsor after the request was made. Write the access again.',
   paused: 'The agent was paused or disabled. When it is enabled again, write the access again.',
-  over_ceiling: 'It asked for more than the agent may be given. Write the access again with less. Only an owner can give voice.',
+  over_ceiling: 'It asked for more than the agent may be given. Write the access again with less.',
 };
 
 const isKnownVoidReason = (reason: string): reason is KnownAgentScopeVoidReason => Object.hasOwn(voidSentences, reason);

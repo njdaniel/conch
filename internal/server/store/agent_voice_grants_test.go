@@ -13,59 +13,64 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// The voice grants are owner-only in B4 (issues #3240 and #3241; 03-design.md
-// §5.2, Q7): anybody but an owner, by their own act, or the host is refused
-// voice.join, voice_listen and voice_talk at write, and a held scope request
-// carrying one is voided at apply, writing nothing. One already stored is not
-// asked again, and anybody who may narrow the manifest removes it.
+// Who adds the voice grants (issues #3241 and #3247; 03-design.md §5.2, §5.3
+// item 5): an owner, by their own act, or the host directly; the sponsor within
+// the ceiling, held for approval; nobody else. A held request whose voice is
+// above the ceiling is voided at apply, writing nothing. A grant already stored
+// is not asked again, and anybody who may narrow the manifest removes it. The
+// ceiling's own table is TestVoiceCeilingTable.
 
 func voiceReq(channelID int64, perms ...schema.ChannelPermission) schema.PutAgentManifestRequestV1 {
 	req := grantReq(schema.ChannelGrant{ChannelID: channelID, Permissions: append([]schema.ChannelPermission{schema.ChannelPermissionRead}, perms...)})
 	return req
 }
 
-// voiceWriters are the writers of a manifest and whether each may add a voice
-// grant. ctx is the request's; actor its audit actor.
+// voiceWriters are the writers of a manifest and what each is answered when
+// they add a voice grant: nil is stored. ctx is the request's; actor its audit
+// actor.
 var voiceWriters = []struct {
 	name  string
 	actor func(t *testing.T, f *scopeFixture) (context.Context, string)
-	adds  bool
-	// other is the refusal of one who may write no manifest at all.
-	other error
+	want  error
+	// raises: the held write's request can be raised.
+	raises bool
 }{
-	{name: "an owner", adds: true, actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "an owner", actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
 		return context.Background(), f.ownerA
 	}},
-	{name: "an owner on a credential another owner made", adds: true, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "an owner on a credential another owner made", actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
 		return WithActingCredential(context.Background(), f.credOf(t, f.owner.ID, f.owner2.ID)), f.ownerA
 	}},
-	{name: "the host", adds: true, actor: func(*testing.T, *scopeFixture) (context.Context, string) {
+	{name: "the host", actor: func(*testing.T, *scopeFixture) (context.Context, string) {
 		return context.Background(), "system"
 	}},
-	{name: "the sponsor, an operator", actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "the sponsor, an operator", want: ErrAgentScopeRequestNeeded, raises: true, actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
 		return context.Background(), principalActor(f.op.ID)
 	}},
-	{name: "a manage_members holder who is not the sponsor", actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "a manage_members holder who is not the sponsor", want: ErrManifestWidenNotPermitted, actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
 		return context.Background(), principalActor(f.op2.ID)
 	}},
-	// Any other widening of theirs is held for approval.
-	{name: "an owner on a credential an operator made", actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
+	// Not their own act, so not direct (the security review of issue #3241).
+	{name: "an owner on a credential an operator made", want: ErrAgentScopeRequestNeeded, raises: true, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
 		return WithActingCredential(context.Background(), f.credOf(t, f.owner.ID, f.op.ID)), f.ownerA
 	}},
-	{name: "an owner on a credential that is not theirs", actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "an owner on a credential that is not theirs", want: ErrAgentScopeRequestNeeded, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
 		return WithActingCredential(context.Background(), f.credOf(t, f.op2.ID, 0)), f.ownerA
 	}},
 	// The route let them through as an owner; the write reads the mark again.
-	{name: "an owner who has just lost the mark", actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "an owner who has just lost the mark", want: ErrManifestWidenNotPermitted, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
 		no := false
 		_, err := f.s.SetRole(context.Background(), f.ownerA, f.owner.ID, f.owner2.ID, RoleOperator, &no)
 		mustDo(t, err)
 		return context.Background(), principalActor(f.owner2.ID)
 	}},
-	{name: "the agent itself", other: ErrManifestActorNotHuman, actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "the agent itself", want: ErrManifestActorNotHuman, actor: func(_ *testing.T, f *scopeFixture) (context.Context, string) {
 		return context.Background(), principalActor(f.agent.ID)
 	}},
-	{name: "an AI administrator", other: ErrManifestActorNotHuman, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
+	{name: "another agent, of the same sponsor", want: ErrManifestActorNotHuman, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
+		return context.Background(), principalActor(f.agentOf(t, "other", f.op.ID).ID)
+	}},
+	{name: "an AI administrator", want: ErrManifestActorNotHuman, actor: func(t *testing.T, f *scopeFixture) (context.Context, string) {
 		f.put(t, f.ownerA, schema.PermManageMembers)
 		return WithAdminDispatch(context.Background()), principalActor(f.aiAdminFixture.agent.ID)
 	}},
@@ -75,6 +80,13 @@ var voiceWriters = []struct {
 func withVoiceJoin(req schema.PutAgentManifestRequestV1) schema.PutAgentManifestRequestV1 {
 	req.Capabilities = append(req.Capabilities, schema.CapabilityVoiceJoin)
 	return req
+}
+
+// ownerSponsors moves the agent to an owner, who has no ceiling.
+func (f *scopeFixture) ownerSponsors(t *testing.T) {
+	t.Helper()
+	_, err := f.s.SetAgentSponsor(context.Background(), f.ownerA, f.owner.ID, f.agent.ID, f.owner.ID)
+	mustDo(t, err)
 }
 
 // noScopeRequest fails when any approval or scope request exists.
@@ -89,57 +101,39 @@ func (f *scopeFixture) noScopeRequest(t *testing.T) {
 	}
 }
 
-// TestVoiceGrantsAddedByOwnersOnly: adding any voice grant is an owner's own
-// act or the host's (issue #3241). Everyone else is refused with
-// *DelegationExceedsSponsorError naming the grant, whatever else the write
-// adds or removes, nothing is written, and no scope request can be raised.
-func TestVoiceGrantsAddedByOwnersOnly(t *testing.T) {
+// TestWhoAddsAVoiceGrant: an owner's own act and the host's add a voice grant
+// directly. The sponsor's write, and an owner's on a credential an operator
+// made, is held, whatever else it adds or removes, and its request can be
+// raised. Everyone else is refused, an agent for another agent included, and
+// no request is raised for them. Nothing is written by a held or refused one.
+func TestWhoAddsAVoiceGrant(t *testing.T) {
 	listen, talk := schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk
 	for _, change := range []struct {
 		name string
 		// was is the manifest the host stored before, nil for none; req the
-		// write under test; want the grant a refusal names.
-		was  func(f *scopeFixture) *schema.PutAgentManifestRequestV1
-		req  func(f *scopeFixture) schema.PutAgentManifestRequestV1
-		want func(f *scopeFixture) schema.SuspendedGrantV1
+		// write under test.
+		was func(f *scopeFixture) *schema.PutAgentManifestRequestV1
+		req func(f *scopeFixture) schema.PutAgentManifestRequestV1
 	}{
 		{name: "first manifest, listen",
-			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, listen) },
-			want: func(f *scopeFixture) schema.SuspendedGrantV1 {
-				return schema.SuspendedGrantV1{ChannelID: f.c.ID, ChannelPermission: listen}
-			}},
+			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, listen) }},
 		{name: "add talk beside a stored listen",
 			was: func(f *scopeFixture) *schema.PutAgentManifestRequestV1 { r := voiceReq(f.c.ID, listen); return &r },
-			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, talk, listen) },
-			want: func(f *scopeFixture) schema.SuspendedGrantV1 {
-				return schema.SuspendedGrantV1{ChannelID: f.c.ID, ChannelPermission: talk}
-			}},
+			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, talk, listen) }},
 		{name: "add voice.join",
 			was: func(f *scopeFixture) *schema.PutAgentManifestRequestV1 { r := voiceReq(f.c.ID, listen); return &r },
-			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(voiceReq(f.c.ID, listen)) },
-			want: func(*scopeFixture) schema.SuspendedGrantV1 {
-				return schema.SuspendedGrantV1{Capability: schema.CapabilityVoiceJoin}
-			}},
+			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(voiceReq(f.c.ID, listen)) }},
 		{name: "swap listen for talk in one write",
 			was: func(f *scopeFixture) *schema.PutAgentManifestRequestV1 { r := voiceReq(f.c.ID, listen); return &r },
-			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, talk) },
-			want: func(f *scopeFixture) schema.SuspendedGrantV1 {
-				return schema.SuspendedGrantV1{ChannelID: f.c.ID, ChannelPermission: talk}
-			}},
+			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, talk) }},
 		{name: "move listen to another channel in one write",
 			was: func(f *scopeFixture) *schema.PutAgentManifestRequestV1 { r := voiceReq(f.c.ID, listen); return &r },
-			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.d.ID, listen) },
-			want: func(f *scopeFixture) schema.SuspendedGrantV1 {
-				return schema.SuspendedGrantV1{ChannelID: f.d.ID, ChannelPermission: listen}
-			}},
+			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.d.ID, listen) }},
 		{name: "add listen among grants a sponsor may ask for",
 			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
 				r := grantReq(rw(f.c.ID), schema.ChannelGrant{ChannelID: f.d.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionPost, listen}})
 				r.Capabilities = append(r.Capabilities, schema.CapabilityRunsManage)
 				return r
-			},
-			want: func(f *scopeFixture) schema.SuspendedGrantV1 {
-				return schema.SuspendedGrantV1{ChannelID: f.d.ID, ChannelPermission: listen}
 			}},
 	} {
 		for _, w := range voiceWriters {
@@ -153,31 +147,27 @@ func TestVoiceGrantsAddedByOwnersOnly(t *testing.T) {
 				req := change.req(f)
 				_, _, err := f.s.PutAgentManifest(ctx, actor, f.agent.ID, req)
 				after, has := f.manifestOf(t)
-				if w.adds {
+				if w.want == nil {
 					if err != nil || !has || len(addedVoiceGrants(&after, req)) != 0 {
 						t.Fatalf("write = %v, manifest %+v; want it stored", err, after)
 					}
+					f.noScopeRequest(t)
 					return
 				}
-				var exceeds *DelegationExceedsSponsorError
-				switch {
-				case w.other != nil:
-					if !errors.Is(err, w.other) {
-						t.Fatalf("write = %v, want %v", err, w.other)
-					}
-				case !errors.As(err, &exceeds):
-					t.Fatalf("write = %v, want *DelegationExceedsSponsorError", err)
-				case !exceeds.OwnerOnly || exceeds.Grant != change.want(f):
-					t.Errorf("refusal = %+v, want owner-only, naming %+v", exceeds, change.want(f))
+				if !errors.Is(err, w.want) {
+					t.Fatalf("write = %v, want %v", err, w.want)
 				}
 				if has != had || after.UpdatedAt != before.UpdatedAt {
-					t.Errorf("a refused write changed the manifest: %+v -> %+v", before, after)
+					t.Errorf("a write that was not stored changed the manifest: %+v -> %+v", before, after)
 				}
-				// Nor is a request raised when one is asked for outright.
-				if id, ok := principalOfActor(actor); ok {
-					if _, err := f.s.CreateApproval(ctx, f.scopeParams(id, req)); err == nil {
-						t.Error("a scope request for a voice grant was raised")
-					}
+				id, _ := principalOfActor(actor)
+				_, err = f.s.CreateApproval(ctx, f.scopeParams(id, req))
+				if w.raises {
+					mustDo(t, err)
+					return
+				}
+				if err == nil {
+					t.Error("a scope request was raised")
 				}
 				f.noScopeRequest(t)
 			})
@@ -185,17 +175,21 @@ func TestVoiceGrantsAddedByOwnersOnly(t *testing.T) {
 	}
 }
 
-// TestVoiceGrantsRefusedWithRequestsOff: with no agent-scope channel named
-// the answer is the same, not that requests are off: a voice grant is never
-// one to ask for.
-func TestVoiceGrantsRefusedWithRequestsOff(t *testing.T) {
+// TestVoiceGrantsWithRequestsOff: with no agent-scope channel named, the
+// sponsor's write is refused as any other widening is, and an owner's applies.
+func TestVoiceGrantsWithRequestsOff(t *testing.T) {
+	ctx := context.Background()
 	f := newScopeFixture(t)
 	f.nameScope(t, 0)
-	_, _, err := f.s.PutAgentManifest(context.Background(), principalActor(f.op.ID), f.agent.ID, voiceReq(f.c.ID, schema.ChannelPermissionVoiceTalk))
-	var exceeds *DelegationExceedsSponsorError
-	if !errors.As(err, &exceeds) {
-		t.Fatalf("write = %v, want *DelegationExceedsSponsorError", err)
+	req := voiceReq(f.c.ID, schema.ChannelPermissionVoiceTalk)
+	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), f.agent.ID, req); !errors.Is(err, ErrAgentScopeRequestsOff) {
+		t.Fatalf("the sponsor's write = %v, want ErrAgentScopeRequestsOff", err)
 	}
+	if _, has := f.manifestOf(t); has {
+		t.Fatal("a refused write was stored")
+	}
+	_, _, err := f.s.PutAgentManifest(ctx, f.ownerA, f.agent.ID, req)
+	mustDo(t, err)
 }
 
 // TestVoiceGrantsRemovedAtOnce: an owner, the sponsor, any other
@@ -292,7 +286,10 @@ func TestVoiceGrantRevokesForeignAccess(t *testing.T) {
 		}},
 		{name: "made by somebody who could hold it", live: true, by: byXena},
 		{name: "voice.join alone asks only use_voice", live: true,
-			by:  func(_ *testing.T, f *scopeFixture, _ int64) (int64, int64) { return f.op2.ID, 0 },
+			by: func(t *testing.T, f *scopeFixture, _ int64) (int64, int64) {
+				f.ownerSponsors(t) // a sponsor with a ceiling adds it only beside a voice grant
+				return f.op2.ID, 0
+			},
 			req: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(grantReq(rw(f.c.ID))) }},
 		{name: "made by somebody outside the channel",
 			by: func(_ *testing.T, f *scopeFixture, _ int64) (int64, int64) { return f.op2.ID, 0 }},
@@ -306,7 +303,10 @@ func TestVoiceGrantRevokesForeignAccess(t *testing.T) {
 			_, err := f.s.SetVoiceAllowed(ctx, "system", 0, xena, false)
 			mustDo(t, err)
 		}},
-		{name: "made by somebody whose role has no use_voice", by: byXena, after: func(t *testing.T, f *scopeFixture, _, _, _ int64) {
+		{name: "made by somebody whose role has no use_voice", by: func(t *testing.T, f *scopeFixture, xena int64) (int64, int64) {
+			f.ownerSponsors(t) // or the operator who sponsors could not give voice either
+			return byXena(t, f, xena)
+		}, after: func(t *testing.T, f *scopeFixture, _, _, _ int64) {
 			f.mustExec(t, `INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES ('operator', ?, 0, 0)
 				ON CONFLICT (role, permission) DO UPDATE SET granted = 0`, string(schema.PermUseVoice))
 		}},
@@ -518,11 +518,10 @@ func TestVoiceGrantRaces(t *testing.T) {
 			mustDo(t, f.s.db.QueryRow("SELECT MAX(id) FROM audit_events WHERE subject = ? AND action LIKE '%role%'", writer).Scan(&lost))
 			wrote := first(t, f, "manifest_created", writer)
 			m, _ := f.manifestOf(t)
-			var exceeds *DelegationExceedsSponsorError
 			switch {
 			case put == nil && (wrote == 0 || wrote > lost || !m.AllowsChannel(f.c.ID, listen)):
 				t.Errorf("the write (row %d) went through after the mark was lost (row %d)", wrote, lost)
-			case put != nil && (!errors.As(put, &exceeds) || m.AllowsChannel(f.c.ID, listen)):
+			case put != nil && (!errors.Is(put, ErrManifestWidenNotPermitted) || m.AllowsChannel(f.c.ID, listen)):
 				t.Errorf("write = %v, manifest %+v; want refused and not stored", put, m)
 			}
 		})
@@ -540,9 +539,8 @@ func TestVoiceGrantRaces(t *testing.T) {
 					return err
 				})
 			mustDo(t, ownerErr)
-			var exceeds *DelegationExceedsSponsorError
 			byOwner, byOp := first(t, f, "manifest_replaced", f.ownerA), first(t, f, "manifest_replaced", writer)
-			if opErr == nil && byOp < byOwner || opErr != nil && !errors.As(opErr, &exceeds) {
+			if opErr == nil && byOp < byOwner || opErr != nil && !errors.Is(opErr, ErrManifestWidenNotPermitted) {
 				t.Errorf("the operator's write = %v (row %d), the owner's row %d; want it refused unless the owner's came first", opErr, byOp, byOwner)
 			}
 		})
@@ -550,11 +548,12 @@ func TestVoiceGrantRaces(t *testing.T) {
 }
 
 // heldVoiceRequest is a scope request adding voice as v0.1.0-alpha.34 could
-// store it (issue #3543): that version had the voice grants (#3240) and not
-// the rule that refuses their write (#3241), so an owner's write on a
-// credential an operator, f.op, made was held. This version still holds that
-// write with an ordinary grant in it; the row's manifest is then set to
-// voice, encoded as every version encodes it. It returns the approval.
+// store it (issue #3543): that version had the voice grants (#3240) and asked
+// of the sponsor only what it asks for a post, so an owner's write on a
+// credential an operator, f.op, made was held whatever voice it added. This
+// version refuses it above the ceiling, so an ordinary write is held and the
+// row's manifest is then set to voice, encoded as every version encodes it.
+// It returns the approval.
 func (f *scopeFixture) heldVoiceRequest(t *testing.T, voice schema.PutAgentManifestRequestV1) int64 {
 	t.Helper()
 	acting := WithActingCredential(context.Background(), f.credOf(t, f.owner.ID, f.op.ID))
@@ -566,66 +565,78 @@ func (f *scopeFixture) heldVoiceRequest(t *testing.T, voice schema.PutAgentManif
 	return approval
 }
 
-// TestVoiceGrantsRefusedAtApply: applying an approved request that adds any
-// voice grant writes nothing, whoever sponsors the agent and whoever approved
-// it (issue #3543). The request is voided over_ceiling once, whole: an
-// ordinary grant beside the voice is not given either.
-func TestVoiceGrantsRefusedAtApply(t *testing.T) {
+// TestVoiceGrantsAboveTheCeilingAtApply: applying an approved request whose
+// voice the sponsor could not give now writes nothing, whoever approved it
+// (issues #3543 and #3247). The request is voided over_ceiling once, whole: an
+// ordinary grant beside the voice is not given either. With an owner as the
+// sponsor there is no ceiling, and the same request is applied, once.
+func TestVoiceGrantsAboveTheCeilingAtApply(t *testing.T) {
 	ctx := context.Background()
 	was := func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
 		return grantReq(schema.ChannelGrant{ChannelID: f.c.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead}})
 	}
-	for _, sponsor := range []struct {
+	listen, talk := schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk
+	for _, above := range []struct {
 		name string
-		id   func(f *scopeFixture) int64
+		// of is what the request asks; lose what the sponsor loses once it
+		// is approved.
+		of   func(f *scopeFixture) schema.PutAgentManifestRequestV1
+		lose func(t *testing.T, f *scopeFixture)
 	}{
-		{"an owner sponsors", func(f *scopeFixture) int64 { return f.owner.ID }},
-		{"an operator sponsors", func(f *scopeFixture) int64 { return f.op.ID }},
+		{name: "voice.join and no voice grant", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(was(f)) }},
+		{name: "listen where the sponsor is not", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.outside.ID, listen) }},
+		{name: "talk where the sponsor is by standing", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.standing.ID, talk) }},
+		{name: "beside an ordinary grant and one in the ceiling", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
+			r := withVoiceJoin(voiceReq(f.c.ID, listen, talk))
+			r.Channels = append(r.Channels, rw(f.d.ID), voiceReq(f.outside.ID, talk).Channels[0])
+			return r
+		}},
+		{name: "the sponsor's voice switched off since", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.c.ID, listen) },
+			lose: func(t *testing.T, f *scopeFixture) {
+				_, err := f.s.SetVoiceAllowed(ctx, f.ownerA, f.owner.ID, f.op.ID, false)
+				mustDo(t, err)
+			}},
+		{name: "the sponsor removed from the channel since", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return voiceReq(f.d.ID, talk) },
+			lose: func(t *testing.T, f *scopeFixture) {
+				_, err := f.s.RemoveChannelMember(ctx, f.ownerA, f.d.ID, f.op.ID, f.owner.ID)
+				mustDo(t, err)
+			}},
 	} {
-		for _, approver := range []struct {
-			name string
-			id   func(f *scopeFixture) int64
-		}{
-			{"an operator approves", func(f *scopeFixture) int64 { return f.op2.ID }},
-			{"an owner approves", func(f *scopeFixture) int64 { return f.owner.ID }},
-		} {
-			for _, req := range []struct {
+		for _, owned := range []bool{false, true} {
+			for _, approver := range []struct {
 				name string
-				// first: the agent has no manifest yet.
-				first bool
-				of    func(f *scopeFixture) schema.PutAgentManifestRequestV1
+				id   func(f *scopeFixture) int64
 			}{
-				{name: "voice.join", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 { return withVoiceJoin(was(f)) }},
-				{name: "voice_listen", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
-					return voiceReq(f.c.ID, schema.ChannelPermissionVoiceListen)
-				}},
-				{name: "voice_talk", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
-					return voiceReq(f.c.ID, schema.ChannelPermissionVoiceTalk)
-				}},
-				{name: "a first manifest", first: true, of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
-					return voiceReq(f.c.ID, schema.ChannelPermissionVoiceListen)
-				}},
-				{name: "voice and an ordinary grant", of: func(f *scopeFixture) schema.PutAgentManifestRequestV1 {
-					r := voiceReq(f.c.ID, schema.ChannelPermissionVoiceTalk)
-					r.Channels = append(r.Channels, rw(f.d.ID))
-					return r
-				}},
+				{"an operator approves", func(f *scopeFixture) int64 { return f.op2.ID }},
+				{"an owner approves", func(f *scopeFixture) int64 { return f.owner.ID }},
 			} {
-				t.Run(sponsor.name+"/"+approver.name+"/"+req.name, func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s/owner sponsors %v/%s", above.name, owned, approver.name), func(t *testing.T) {
 					f := newScopeFixture(t)
-					if id := sponsor.id(f); id != f.op.ID {
-						_, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, f.agent.ID, id)
-						mustDo(t, err)
+					if owned {
+						f.ownerSponsors(t)
 					}
-					if !req.first {
-						f.hostWrites(t, was(f))
-					}
-					before, had := f.manifestOf(t)
-					approval := f.heldVoiceRequest(t, req.of(f))
+					f.hostWrites(t, was(f))
+					before, _ := f.manifestOf(t)
+					req := above.of(f)
+					approval := f.heldVoiceRequest(t, req)
 					if err := f.decide(t, approval, approver.id(f), AgentScopeApproveOption); err != nil {
 						t.Fatalf("decide: %v", err)
 					}
+					if above.lose != nil {
+						above.lose(t, f)
+					}
 					id := f.requestOf(t, approval).ID
+					if owned {
+						_, err := f.s.ApplyAgentScopeRequest(ctx, principalActor(f.op2.ID), f.op2.ID, id)
+						mustDo(t, err)
+						if after, _ := f.manifestOf(t); len(addedVoiceGrants(&after, req)) != 0 {
+							t.Errorf("manifest = %+v, want the request's voice", after)
+						}
+						if _, err := f.s.ApplyAgentScopeRequest(ctx, principalActor(f.op2.ID), f.op2.ID, id); !errors.Is(err, ErrApprovalAlreadyRun) {
+							t.Errorf("a second apply = %v, want ErrApprovalAlreadyRun", err)
+						}
+						return
+					}
 					// Final: whoever applies it, and however often, the
 					// answer is the same.
 					for _, caller := range []int64{f.op2.ID, f.owner.ID, 0} {
@@ -639,7 +650,7 @@ func TestVoiceGrantsRefusedAtApply(t *testing.T) {
 							t.Fatalf("apply by %s = %v, want voided over_ceiling", actor, err)
 						}
 					}
-					if after, has := f.manifestOf(t); has != had || !reflect.DeepEqual(after, before) {
+					if after, _ := f.manifestOf(t); !reflect.DeepEqual(after, before) {
 						t.Errorf("a voided apply wrote the manifest: %+v -> %+v", before, after)
 					}
 					if got := f.requestOf(t, approval); got.State != schema.AgentScopeRequestVoided || got.VoidReason != schema.AgentScopeVoidOverCeiling {
@@ -669,8 +680,7 @@ func TestScopeRequestKeepingVoiceApplied(t *testing.T) {
 			t.Run(fmt.Sprintf("voice stored %v/owner sponsors %v", voice, owned), func(t *testing.T) {
 				f := newScopeFixture(t)
 				if owned {
-					_, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, f.agent.ID, f.owner.ID)
-					mustDo(t, err)
+					f.ownerSponsors(t)
 				}
 				req := grantReq(schema.ChannelGrant{ChannelID: f.c.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead}})
 				if voice {

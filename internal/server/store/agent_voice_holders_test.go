@@ -47,7 +47,8 @@ func TestAgentHolders(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name string
-		// made: the sponsor made the credential, not the host.
+		// made: xena, an operator in the channel, made the credential, not
+		// the host.
 		made bool
 		end  func(t *testing.T, f *scopeFixture, cred int64)
 		// given is what the agent was given, both halves when nil; never
@@ -117,7 +118,14 @@ func TestAgentHolders(t *testing.T) {
 			f.setCell(t, schema.PermissionRoleMember, schema.PermUseVoice, false)
 		}},
 		{name: "the maker's switch off", made: true, want: VoiceRotateAgentIssuer, end: func(t *testing.T, f *scopeFixture, _ int64) {
-			f.mustExec(t, "UPDATE principals SET voice_allowed = 0 WHERE id = ?", f.op.ID)
+			f.mustExec(t, "UPDATE principals SET voice_allowed = 0 WHERE name = 'xena'")
+		}},
+		{name: "the sponsor's switch off", want: VoiceRotateAgentManifest, end: func(t *testing.T, f *scopeFixture, _ int64) {
+			_, err := f.s.SetVoiceAllowed(ctx, "system", 0, f.op.ID, false)
+			mustDo(t, err)
+		}},
+		{name: "the sponsor without use_voice", want: VoiceRotateAgentManifest, end: func(t *testing.T, f *scopeFixture, _ int64) {
+			f.setCell(t, schema.PermissionRoleOperator, schema.PermUseVoice, false)
 		}},
 		{name: "somebody unknown behind it", want: VoiceRotateAgentIssuer, end: func(t *testing.T, f *scopeFixture, cred int64) {
 			f.mustExec(t, "UPDATE credentials SET made_with = NULL WHERE id = ?", cred)
@@ -131,7 +139,9 @@ func TestAgentHolders(t *testing.T) {
 			f := newScopeFixture(t)
 			maker := int64(0)
 			if tt.made {
-				maker = f.op.ID
+				maker = f.operator(t, "xena").ID
+				_, err := f.s.AddChannelMember(ctx, "system", f.c.ID, maker, 0)
+				mustDo(t, err)
 			}
 			room, cred := f.holds(t, maker)
 			hold := VoiceHold{RoomID: room.ID, PrincipalID: f.agent.ID}
@@ -189,8 +199,11 @@ func TestAgentHoldersAmongPeople(t *testing.T) {
 	ctx := context.Background()
 	f := newScopeFixture(t)
 	room, _ := f.holds(t, 0)
-	person := f.hostCred(t, f.op.ID)
-	mustDo(t, f.s.RecordVoiceHolder(ctx, room.ID, f.op.ID, person))
+	xena := f.operator(t, "xena")
+	_, err := f.s.AddChannelMember(ctx, "system", f.c.ID, xena.ID, 0)
+	mustDo(t, err)
+	person := f.hostCred(t, xena.ID)
+	mustDo(t, f.s.RecordVoiceHolder(ctx, room.ID, xena.ID, person))
 	other, err := f.s.ChannelVoiceRoom(ctx, f.d.ID)
 	mustDo(t, err)
 	_, err = f.s.AddChannelMember(ctx, "system", f.d.ID, f.agent.ID, 0)
@@ -213,17 +226,17 @@ func TestAgentHoldersAmongPeople(t *testing.T) {
 	}
 	// The agent has no grant in the second channel.
 	reasons(VoiceRotateAgentManifest)
-	f.mustExec(t, "UPDATE principals SET voice_allowed = 0 WHERE id = ?", f.op.ID)
+	f.mustExec(t, "UPDATE principals SET voice_allowed = 0 WHERE id = ?", xena.ID)
 	reasons(VoiceRotateAgentManifest)
 	f.mustExec(t, "UPDATE principals SET voice_allowed = 0 WHERE id = ?", f.agent.ID)
 	reasons(VoiceRotateAgentBrake, VoiceRotateAgentManifest)
 	mustDo(t, f.s.RevokeCredential(ctx, "system", person))
 	reasons(VoiceRotateRevoked, VoiceRotateAgentManifest)
-	agents, err := f.s.AgentsAmong(ctx, []int64{f.op.ID, f.agent.ID, 1 << 40, f.agent.ID})
+	agents, err := f.s.AgentsAmong(ctx, []int64{xena.ID, f.agent.ID, 1 << 40, f.agent.ID})
 	if err != nil || !slices.Equal(agents, []int64{f.agent.ID}) {
 		t.Errorf("agents = %v, %v", agents, err)
 	}
-	if _, found, err := f.s.AgentVoiceHeld(ctx, f.op.ID, f.d.ID); err != nil || found {
+	if _, found, err := f.s.AgentVoiceHeld(ctx, xena.ID, f.d.ID); err != nil || found {
 		t.Errorf("a session was found where there is none: %v, %v", found, err)
 	}
 	if _, err := f.s.VoiceRoomHasInvalidHolder(ctx, 0, time.Now()); err == nil {

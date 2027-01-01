@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -25,6 +26,12 @@ import (
 //     an ordinary path (schema.ChannelMembershipVia.Ordinary), unbanned, and,
 //     for any permission but read, could make the same write in C as a person
 //     (C's posting rule, checkPostingStanding). channelGrantWithinCeilingTx;
+//   - a voice grant (voice_listen or voice_talk in C, issue #3247): is in C as
+//     above and holds use_voice (voiceGrantWithinCeilingTx). The posting rule
+//     is not asked: voice is no post, for a person either. The camera and the
+//     screen share of a voice_talk have rows of their own: the sponsor holds
+//     use_camera, or share_screen (mediaWithinCeilingTx). Without it that use
+//     alone is suspended and the microphone keeps working;
 //   - a catalog permission (the manifest's Permissions): holds it now, by
 //     permittedTx, so a turned-off cell counts. permissionWithinCeilingTx;
 //   - a capability: holds a channel grant it applies to within the ceiling.
@@ -32,8 +39,11 @@ import (
 //     never suspended on its own, and nor are admin.act and the Admin block:
 //     an AI administrator's door does only what its in-ceiling Permissions
 //     let it. At write, a sponsor who is not an owner delegates only the
-//     channel-scoped capabilities and the member-like ones
+//     channel-scoped capabilities, the member-like ones and voice.join
 //     (capabilityDelegable).
+//   - voice.join (issue #3247): holds use_voice. Like a channel-scoped
+//     capability it does nothing without a channel's voice grant, and it is
+//     added only beside one within the ceiling (checkManifestCeilingTx).
 //   - a member-like capability (issue #3152, agent_member_grants.go): it
 //     acts without a channel grant, so it has a row of its own and is
 //     suspended on its own (capabilityWithinCeilingTx):
@@ -61,7 +71,8 @@ import (
 //     (agentMayActInChannelTx), so a sponsor removed between the gate and
 //     the write is seen.
 //   - On change (reconcileAgentCeilingTx and its callers): a change to a
-//     sponsor's role, channel memberships or the permission cells records
+//     sponsor's role, channel memberships, voice switch or the permission
+//     cells records
 //     the agent's newly suspended and restored grants in
 //     agent_grant_suspensions, audited agent_grant_suspended and
 //     agent_grant_restored, and tells every enabled owner and the sponsor
@@ -92,19 +103,11 @@ var (
 // 409). Grant names the element as the writer gave it; its Reason is always
 // empty, so the answer never says why (the schema's rule: not whether the
 // sponsor is outside the channel, in it on standing, or lacks a permission).
-//
-// OwnerOnly says the element is one only an owner may add, whoever the
-// sponsor is: a voice grant (checkVoiceGrantTx, issue #3241). It goes to any
-// writer who may not add it, and says nothing of the sponsor.
 type DelegationExceedsSponsorError struct {
-	Grant     schema.SuspendedGrantV1
-	OwnerOnly bool
+	Grant schema.SuspendedGrantV1
 }
 
 func (e *DelegationExceedsSponsorError) Error() string {
-	if e.OwnerOnly {
-		return "store: only an owner may give an agent " + e.Element()
-	}
 	return "store: the agent's sponsor may not delegate " + e.Element()
 }
 
@@ -123,9 +126,10 @@ func (e *DelegationExceedsSponsorError) Element() string {
 }
 
 // sponsorDelegableCapabilities is what a sponsor who is not an owner may
-// delegate (ADR-010 amendment item 3): the channel-scoped capabilities and
-// the three member-like capabilities of item 7 (issue #3152), each of which
-// is also held to its own ceiling row (capabilityWithinCeilingTx). A
+// delegate (ADR-010 amendment item 3): the channel-scoped capabilities, the
+// three member-like capabilities of item 7 (issue #3152) and voice.join (issue
+// #3247), each of which but the first kind is also held to its own ceiling row
+// (capabilityWithinCeilingTx). A
 // capability added later is not delegable until this list names it, and
 // admin.act never is.
 var sponsorDelegableCapabilities = []schema.Capability{
@@ -133,6 +137,7 @@ var sponsorDelegableCapabilities = []schema.Capability{
 	schema.CapabilityApprovalsRequest, schema.CapabilityApprovalsAwait, schema.CapabilityApprovalsCheck,
 	schema.CapabilitySessionsManage, schema.CapabilityRunsManage, schema.CapabilityFilesUpload,
 	schema.CapabilityChannelsCreateOwned, schema.CapabilityChannelsJoinPublic, schema.CapabilityDirectoryRead,
+	schema.CapabilityVoiceJoin,
 }
 
 // ceilingSponsor is the sponsor an agent's grants are held to, read inside
@@ -175,25 +180,17 @@ func agentCeilingSponsorTx(ctx context.Context, tx execer, agentID int64) (ceili
 // channelGrantWithinCeilingTx reports whether permission perm in channelID
 // is within sp's ceiling now, and the reason when it is not. A sponsor that
 // is missing or not eligible holds nothing (fail closed). A channel id that
-// names no channel answers as one the sponsor is not in.
+// names no channel answers as one the sponsor is not in. A voice grant is
+// answered by its own row, voiceGrantWithinCeilingTx.
 func channelGrantWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, channelID int64, perm schema.ChannelPermission) (bool, schema.SuspendedGrantReason, error) {
+	if isVoiceChannelPermission(perm) {
+		return voiceGrantWithinCeilingTx(ctx, tx, sp, channelID)
+	}
 	if sp.unbounded() {
 		return true, "", nil
 	}
-	if !sp.found || !sp.eligible {
-		return false, schema.SuspendedGrantSponsorLacksPermission, nil
-	}
-	var via schema.ChannelMembershipVia
-	switch err := tx.QueryRowContext(ctx,
-		`SELECT m.via FROM `+liveMembers+` m WHERE m.channel_id = ? AND m.principal_id = ?`,
-		channelID, sp.id).Scan(&via); {
-	case errors.Is(err, sql.ErrNoRows):
-		return false, schema.SuspendedGrantSponsorNotMember, nil
-	case err != nil:
-		return false, "", fmt.Errorf("store: read sponsor %d's membership of channel %d: %w", sp.id, channelID, err)
-	}
-	if !via.Ordinary() {
-		return false, schema.SuspendedGrantSponsorMembershipByOperatorStanding, nil
+	if in, reason, err := sponsorInChannelTx(ctx, tx, sp, channelID); err != nil || !in {
+		return false, reason, err
 	}
 	if perm == schema.ChannelPermissionRead {
 		return true, "", nil
@@ -217,6 +214,105 @@ func channelGrantWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSpons
 	default:
 		return false, "", err
 	}
+}
+
+// voiceGrantWithinCeilingTx is the row of a voice grant, voice_listen or
+// voice_talk in channelID (issue #3247): sp is in the channel by an ordinary
+// path and holds use_voice now, the same for both halves. An owner has no
+// ceiling; a missing or ineligible sponsor holds nothing (fail closed).
+func voiceGrantWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, channelID int64) (bool, schema.SuspendedGrantReason, error) {
+	if sp.unbounded() {
+		return true, "", nil
+	}
+	if in, reason, err := sponsorInChannelTx(ctx, tx, sp, channelID); err != nil || !in {
+		return false, reason, err
+	}
+	return mediaWithinCeilingTx(ctx, tx, sp, schema.PermUseVoice)
+}
+
+// roomWithinCeilingTx is the ceiling's part about temporary room roomID (issue
+// #3247), beside the voice grants on its lobby, which have rows of their own: sp
+// is not banned from the room, and could be in it by the room's own rules now.
+// That is anybody of the lobby's while the room is member-visible by its own
+// rules. In any other room, an invite-only one or one made member-visible on
+// manage_channels standing, sp must be in it, by an ordinary path. Otherwise an
+// operator could put an agent of theirs where they may not listen themselves:
+// manage_channels adds an agent to an invite-only room, and opens it for one
+// to join. An owner has no ceiling.
+func roomWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, roomID int64) (bool, error) {
+	if sp.unbounded() {
+		return true, nil
+	}
+	if ok, err := agentJoinCeilingTx(ctx, tx, sp, roomID); err != nil || !ok {
+		return false, err
+	}
+	if open, err := publicByOwnRulesTx(ctx, tx, roomID); err != nil || open {
+		return open, err
+	}
+	in, _, err := sponsorInChannelTx(ctx, tx, sp, roomID)
+	return in, err
+}
+
+// mediaWithinCeilingTx is the row of one media permission (issue #3247): sp
+// holds perm, which must be use_voice, use_camera or share_screen, now, by
+// permittedTx, so its cell, its voice switch and what perm requires count.
+// The reason names what is missing. An owner has no ceiling; a missing or
+// ineligible sponsor, and any other permission, answer false.
+func mediaWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, perm schema.Permission) (bool, schema.SuspendedGrantReason, error) {
+	var lacks schema.SuspendedGrantReason
+	switch perm {
+	case schema.PermUseVoice:
+		lacks = schema.SuspendedGrantSponsorLacksUseVoice
+	case schema.PermUseCamera:
+		lacks = schema.SuspendedGrantSponsorLacksUseCamera
+	case schema.PermShareScreen:
+		lacks = schema.SuspendedGrantSponsorLacksShareScreen
+	default:
+		return false, schema.SuspendedGrantSponsorLacksPermission, nil
+	}
+	if sp.unbounded() {
+		return true, "", nil
+	}
+	if !sp.found || !sp.eligible {
+		return false, schema.SuspendedGrantSponsorLacksPermission, nil
+	}
+	ok, err := permittedTx(ctx, tx, sp.id, perm)
+	if err != nil {
+		return false, "", err
+	}
+	if !ok {
+		return false, lacks, nil
+	}
+	return true, "", nil
+}
+
+// suspendsOneUse reports whether r suspends one use of a voice_talk, its
+// camera or its screen share, and not the grant: the agent keeps the
+// microphone (docs/design/agent-manifest.md §12).
+func suspendsOneUse(r schema.SuspendedGrantReason) bool {
+	return r == schema.SuspendedGrantSponsorLacksUseCamera || r == schema.SuspendedGrantSponsorLacksShareScreen
+}
+
+// sponsorInChannelTx is the part of a channel grant's row that every channel
+// permission shares: sp may sponsor now and is a member of channelID by an
+// ordinary path. It is not for an owner, who has no ceiling.
+func sponsorInChannelTx(ctx context.Context, tx execer, sp ceilingSponsor, channelID int64) (bool, schema.SuspendedGrantReason, error) {
+	if !sp.found || !sp.eligible {
+		return false, schema.SuspendedGrantSponsorLacksPermission, nil
+	}
+	var via schema.ChannelMembershipVia
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT m.via FROM `+liveMembers+` m WHERE m.channel_id = ? AND m.principal_id = ?`,
+		channelID, sp.id).Scan(&via); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, schema.SuspendedGrantSponsorNotMember, nil
+	case err != nil:
+		return false, "", fmt.Errorf("store: read sponsor %d's membership of channel %d: %w", sp.id, channelID, err)
+	}
+	if !via.Ordinary() {
+		return false, schema.SuspendedGrantSponsorMembershipByOperatorStanding, nil
+	}
+	return true, "", nil
 }
 
 // permissionWithinCeilingTx reports whether catalog permission perm, listed
@@ -246,14 +342,16 @@ func permissionWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor
 // within the ceiling while it has an in-ceiling channel grant to apply to,
 // and one with none does nothing, so the channel grant's suspension is what
 // refuses it. The member-like capabilities of #3152 act without a channel
-// grant and have their own rows (capabilityWithinCeilingTx).
+// grant and have their own rows (capabilityWithinCeilingTx), and so has
+// voice.join, for the reason it gives.
 func capabilityDelegable(c schema.Capability) bool {
 	return slices.Contains(sponsorDelegableCapabilities, c)
 }
 
 // capabilityWithinCeilingTx is the row of a member-like capability (issue
 // #3152, agent_member_grants.go): whether capability c is within sp's
-// ceiling now, and the reason when it is not. Any other capability answers
+// ceiling now, and the reason when it is not. voice.join has one too (issue
+// #3247). Any other capability answers
 // true: it is never suspended on its own (capabilityDelegable). A sponsor
 // that is missing or not eligible holds nothing (fail closed); an owner has
 // no ceiling.
@@ -267,7 +365,13 @@ func capabilityDelegable(c schema.Capability) bool {
 //     (agentJoinCeilingTx).
 //   - directory.read: the sponsor holds see_member_directory now. The view
 //     itself is the sponsor's (ListDirectoryForAgent).
+//   - voice.join: the sponsor holds use_voice now. Without it no channel's
+//     voice grant is within the ceiling either. A sponsor who holds it and is
+//     in none of the agent's voice channels suspends those grants, not this.
 func capabilityWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, c schema.Capability) (bool, schema.SuspendedGrantReason, error) {
+	if c == schema.CapabilityVoiceJoin {
+		return mediaWithinCeilingTx(ctx, tx, sp, schema.PermUseVoice)
+	}
 	if !isMemberLike(c) || sp.unbounded() {
 		return true, "", nil
 	}
@@ -314,8 +418,10 @@ func ownedChannelWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSpons
 
 // suspendedGrantsTx lists the elements of manifest m, agentID's, that its
 // sponsor's ceiling suspends now, read inside tx: one entry per channel
-// permission, per catalog permission and per member-like capability, in the
-// manifest's order. An agent
+// permission, per catalog permission and per member-like capability or
+// voice.join, in the manifest's order. A voice_talk has up to two more, for
+// the camera and the screen share, each asked whatever suspends the grant
+// itself, so that each is recorded and lifted for its own reason. An agent
 // whose sponsor is an owner, or is missing or not eligible, lists none: the
 // first has no ceiling, and the others are refused everything at use
 // (agentSponsorEligibleTx), which is reported as the pause, not as
@@ -337,6 +443,18 @@ func suspendedGrantsTx(ctx context.Context, tx execer, agentID int64, m schema.A
 			}
 			if !ok {
 				out = append(out, schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: perm, Reason: reason})
+			}
+			if perm != schema.ChannelPermissionVoiceTalk {
+				continue
+			}
+			for _, use := range []schema.Permission{schema.PermUseCamera, schema.PermShareScreen} {
+				ok, reason, err := mediaWithinCeilingTx(ctx, tx, sp, use)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					out = append(out, schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: perm, Reason: reason})
+				}
 			}
 		}
 	}
@@ -364,7 +482,9 @@ func suspendedGrantsTx(ctx context.Context, tx execer, agentID int64, m schema.A
 // withoutSuspended returns m with every suspended element removed: what the
 // agent may use now. A channel entry left with no permission is dropped.
 // Admin is kept: it does nothing without a Permissions entry, and the door
-// asks the permission (permittedTx) as well.
+// asks the permission (permittedTx) as well. So is a voice_talk of which only
+// the camera or the screen share is suspended: the manifest cannot say that,
+// and the voice rule asks it (agentMediaTx).
 func withoutSuspended(m schema.AgentManifestV1, suspended []schema.SuspendedGrantV1) schema.AgentManifestV1 {
 	if len(suspended) == 0 {
 		return m
@@ -380,7 +500,7 @@ func withoutSuspended(m schema.AgentManifestV1, suspended []schema.SuspendedGran
 	for _, g := range m.Channels {
 		perms := slices.DeleteFunc(slices.Clone(g.Permissions), func(p schema.ChannelPermission) bool {
 			return slices.ContainsFunc(suspended, func(s schema.SuspendedGrantV1) bool {
-				return s.ChannelID == g.ChannelID && s.ChannelPermission == p
+				return s.ChannelID == g.ChannelID && s.ChannelPermission == p && !suspendsOneUse(s.Reason)
 			})
 		})
 		if len(perms) > 0 {
@@ -598,9 +718,11 @@ func adminEqual(a, b schema.AgentAdminV1) bool {
 //  2. What may be added: each element the write adds (one not in prev) must
 //     be within the sponsor's ceiling now, or the write is refused with a
 //     *DelegationExceedsSponsorError naming it, whoever writes: a channel
-//     grant, a catalog permission and a member-like capability by their
-//     rows. A sponsor who is not an owner may add only
-//     sponsorDelegableCapabilities. Elements
+//     grant, a catalog permission, a member-like capability and voice.join by
+//     their rows, and voice.join only beside a voice grant that is within
+//     the ceiling too. A sponsor who is not an owner may add only
+//     sponsorDelegableCapabilities. A camera or a screen share the sponsor
+//     may not publish refuses no voice_talk: that use is suspended. Elements
 //     prev already holds are not asked again: a suspended one stays
 //     suspended until the sponsor regains it or a narrowing write drops it.
 //
@@ -654,17 +776,6 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 			if was.AllowsChannel(g.ChannelID, p) {
 				continue
 			}
-			// The voice grants (issue #3240) are owner-only in B4, as
-			// voice.join is (not in sponsorDelegableCapabilities): a
-			// sponsor who is not an owner may not add them, directly or
-			// by a held scope request, which is applied through this
-			// function as the sponsor. Their delegation is #3247. Both
-			// were refused already, whoever the sponsor is: a write by
-			// checkVoiceGrantTx (issue #3241), and a request stored
-			// before that rule by ApplyAgentScopeRequest (issue #3543).
-			if !host && !owner && isVoiceChannelPermission(p) {
-				return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: p}, OwnerOnly: true}
-			}
 			ok, _, err := channelGrantWithinCeilingTx(ctx, tx, sp, g.ChannelID, p)
 			if err != nil {
 				return err
@@ -672,6 +783,17 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 			if !ok {
 				return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: p}}
 			}
+		}
+	}
+	// After the channels, so that a refusal names the channel when there is
+	// one to name.
+	if !sp.unbounded() && slices.Contains(req.Capabilities, schema.CapabilityVoiceJoin) && !was.Allows(schema.CapabilityVoiceJoin) {
+		ok, err := anyVoiceGrantWithinCeilingTx(ctx, tx, sp, req)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{Capability: schema.CapabilityVoiceJoin}}
 		}
 	}
 	for _, p := range req.Permissions {
@@ -687,6 +809,17 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 		}
 	}
 	return nil
+}
+
+// anyVoiceGrantWithinCeilingTx reports whether req gives voice in a channel
+// where sp's ceiling allows it now.
+func anyVoiceGrantWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, req schema.PutAgentManifestRequestV1) (bool, error) {
+	for _, id := range voiceGrantChannels(req) {
+		if ok, _, err := voiceGrantWithinCeilingTx(ctx, tx, sp, id); ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
 }
 
 // agentGrantSuspensionsMigrationNumber is the schema version
@@ -711,11 +844,20 @@ var agentGrantSuspensionsMigration = []string{
 
 // suspensionKey spells one suspended grant for agent_grant_suspensions and
 // the audit details: "channel:<id>/<permission>", "permission:<name>" or
-// "capability:<name>".
+// "capability:<name>". The camera and the screen share of a voice_talk are
+// spelled "channel:<id>/voice_talk/camera" and ".../screen_share", so that each
+// has a record of its own, beside the grant's and each other's.
 func suspensionKey(g schema.SuspendedGrantV1) string {
 	switch {
 	case g.ChannelID != 0:
-		return "channel:" + strconv.FormatInt(g.ChannelID, 10) + "/" + string(g.ChannelPermission)
+		key := "channel:" + strconv.FormatInt(g.ChannelID, 10) + "/" + string(g.ChannelPermission)
+		switch g.Reason {
+		case schema.SuspendedGrantSponsorLacksUseCamera:
+			key += "/camera"
+		case schema.SuspendedGrantSponsorLacksShareScreen:
+			key += "/screen_share"
+		}
+		return key
 	case g.Permission != "":
 		return "permission:" + string(g.Permission)
 	default:
@@ -800,7 +942,9 @@ func reconcileAgentCeilingTx(ctx context.Context, tx execer, actor string, agent
 	for k := range stored {
 		restored = append(restored, k)
 	}
-	slices.SortFunc(restored, func(a, b string) int { return manifestKeyOrder(m, a) - manifestKeyOrder(m, b) })
+	slices.SortFunc(restored, func(a, b string) int {
+		return cmp.Or(manifestKeyOrder(m, a)-manifestKeyOrder(m, b), strings.Compare(a, b))
+	})
 	for _, k := range restored {
 		if _, err := tx.ExecContext(ctx,
 			"DELETE FROM agent_grant_suspensions WHERE agent_id = ? AND grant_key = ?", agentID, k); err != nil {
@@ -834,8 +978,9 @@ func reconcileAgentCeilingTx(ctx context.Context, tx execer, actor string, agent
 // manifestKeyOrder is the position of grant key k in m's order (channel
 // grants, then permissions, then capabilities), or past the end when m no
 // longer lists it, so restored grants are audited in the order suspended
-// ones are.
+// ones are. The uses of one voice_talk have its position.
 func manifestKeyOrder(m schema.AgentManifestV1, k string) int {
+	k = grantOfKey(k)
 	i := 0
 	for _, g := range m.Channels {
 		for _, p := range g.Permissions {
@@ -860,8 +1005,18 @@ func manifestKeyOrder(m schema.AgentManifestV1, k string) int {
 	return i
 }
 
+// grantOfKey is key k without the use of a voice_talk it may name: the key of
+// the grant itself (suspensionKey).
+func grantOfKey(k string) string {
+	if parts := strings.SplitN(k, "/", 3); len(parts) == 3 && strings.HasPrefix(k, "channel:") {
+		return parts[0] + "/" + parts[1]
+	}
+	return k
+}
+
 // manifestListsKey reports whether m still lists the grant key k names.
 func manifestListsKey(m schema.AgentManifestV1, k string) bool {
+	k = grantOfKey(k)
 	switch {
 	case strings.HasPrefix(k, "channel:"):
 		rest := strings.TrimPrefix(k, "channel:")
@@ -878,7 +1033,7 @@ func manifestListsKey(m schema.AgentManifestV1, k string) bool {
 
 // reconcileSponsorCeilingTx is reconcileAgentCeilingTx for every agent
 // principalID sponsors, after a change to principalID (its role, a channel
-// membership). Anyone who sponsors nothing costs one query.
+// membership, its voice switch). Anyone who sponsors nothing costs one query.
 func reconcileSponsorCeilingTx(ctx context.Context, tx execer, actor string, principalID int64, now time.Time) error {
 	return reconcileAgentsWhereTx(ctx, tx, actor, "sponsor_id = ?", now, principalID)
 }

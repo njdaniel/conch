@@ -381,6 +381,117 @@ func TestAgentLosesARoom(t *testing.T) {
 	}
 }
 
+// operJoins has oper join room, which is member-visible, as a member does.
+func (f *agentRoomFixture) operJoins(t *testing.T, room store.Channel) {
+	t.Helper()
+	if res := f.callREST(t, http.MethodPost, joinRoomPath(room.ID), f.tokens["oper"], ""); res.status/100 != 2 {
+		t.Fatalf("oper's join = %d %s", res.status, res.body)
+	}
+}
+
+// inviteOnlyWithSponsor is a room of ann's that oper, robo's sponsor from here
+// on, joined before it became invite-only, with robo added by oper.
+func (f *agentRoomFixture) inviteOnlyWithSponsor(t *testing.T) store.Channel {
+	t.Helper()
+	f.sponsoredBy(t, "oper")
+	f.madeBy(t, f.root.ID, 0) // so that oper counts as the sponsor alone
+	den := f.start(t, "ann", "den")
+	f.operJoins(t, den)
+	f.invite(t, den)
+	f.addRobo(t, den, "oper", http.StatusNoContent)
+	return den
+}
+
+// TestSponsorOutOfARoomEndsItsAgentsVoice (issue #3247): an operator's agent is
+// in an invite-only room's voice while the operator is in the room. When they
+// leave it, or are taken out, the room is rotated once before the answer, with
+// the agent talking and its camera claimed; the pass finds what no route did.
+func TestSponsorOutOfARoomEndsItsAgentsVoice(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		unseen bool
+		out    func(t *testing.T, f *agentRoomFixture, den store.Channel)
+	}{
+		{"leaves", false, func(t *testing.T, f *agentRoomFixture, den store.Channel) {
+			if res := f.callREST(t, http.MethodPost, "/v1/channels/"+den.Name+"/leave", f.tokens["oper"], ""); res.status/100 != 2 {
+				t.Fatalf("leave = %d %s", res.status, res.body)
+			}
+		}},
+		// By the community's owner: a room's owner removes no operator.
+		{"removed", false, func(t *testing.T, f *agentRoomFixture, den store.Channel) {
+			f.must(t, http.MethodDelete, fmt.Sprintf("/v1/channels/%s/members/%d", den.Name, f.ids["oper"]), nil)
+		}},
+		{"banned from the room", false, func(t *testing.T, f *agentRoomFixture, den store.Channel) {
+			f.must(t, http.MethodPut, fmt.Sprintf("/v1/channels/%s/bans/%d", den.Name, f.ids["oper"]), nil)
+		}},
+		{"unseen", true, func(t *testing.T, f *agentRoomFixture, den store.Channel) {
+			legacyExec(t, f.srv, "DELETE FROM channel_members WHERE channel_id = ? AND principal_id = ?", den.ID, f.ids["oper"])
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			den := f.inviteOnlyWithSponsor(t)
+			room := f.connect(t, "robo", den)
+			f.look(t)
+			accepted(t, "camera", f.camera(t, http.MethodPost, "robo", den.Name, ""))
+			f.requireRotations(t, "with the sponsor in the room")
+			tt.out(t, f, den)
+			if tt.unseen {
+				f.look(t)
+			}
+			if f.lk.has(room) || f.lk.in(room, f.identity("robo")) {
+				t.Error("robo is still in the old room")
+			}
+			f.requireRotations(t, "after it", store.VoiceRotateAgentManifest)
+			if _, code := f.session(t, "robo", den); code != http.StatusForbidden {
+				t.Errorf("robo's next session = %d, want 403", code)
+			}
+		})
+	}
+}
+
+// TestSponsorBringsNoAgentIntoARoomOnStanding (issue #3247): an operator who is
+// in the lobby and not in ann's invite-only room gets no voice there for their
+// own agent, neither by adding it nor by making the room member-visible. Once
+// ann opened the room and the operator joined it, the agent has it.
+func TestSponsorBringsNoAgentIntoARoomOnStanding(t *testing.T) {
+	setup := func(t *testing.T) (*agentRoomFixture, store.Channel) {
+		f := newAgentRoomFixture(t)
+		f.sponsoredBy(t, "oper")
+		f.listing(t, f.ops2.ID, vListen, vTalk)
+		den := f.start(t, "ann", "den")
+		f.invite(t, den)
+		return f, den
+	}
+	t.Run("adds it", func(t *testing.T) {
+		f, den := setup(t)
+		f.addRobo(t, den, "oper", http.StatusNoContent)
+		if _, code := f.session(t, "robo", den); code != http.StatusForbidden {
+			t.Errorf("robo's session = %d, want 403", code)
+		}
+		if res := f.callREST(t, http.MethodPut, putRoomPath(den.ID), f.tokens["ann"], `{"access":"member_visible"}`); res.status != http.StatusOK {
+			t.Fatalf("ann opens the room = %d %s", res.status, res.body)
+		}
+		f.operJoins(t, den)
+		f.invite(t, den)
+		if _, code := f.session(t, "robo", den); code != http.StatusOK {
+			t.Errorf("robo's session with oper in the room = %d", code)
+		}
+	})
+	t.Run("opens the room", func(t *testing.T) {
+		f, den := setup(t)
+		if res := f.callREST(t, http.MethodPut, putRoomPath(den.ID), f.tokens["oper"], `{"access":"member_visible"}`); res.status != http.StatusOK {
+			t.Fatalf("switch = %d %s", res.status, res.body)
+		}
+		if res := f.callREST(t, http.MethodGet, "/v1/directory/channels", f.tokens["robo"], ""); res.status != http.StatusOK || strings.Contains(res.body, `"name":"den"`) {
+			t.Errorf("robo's directory = %d %s, want it without the room", res.status, res.body)
+		}
+		if res := f.join(t, den.ID); res.status != http.StatusNotFound || f.inside(t, den) {
+			t.Errorf("robo's join = %d %s, want 404", res.status, res.body)
+		}
+	})
+}
+
 // TestOnlyAgentsLeftInARoom: agents keep no room open, however often one asks
 // for a session or joins (03 §6.4). A person who is on the way still does.
 func TestOnlyAgentsLeftInARoom(t *testing.T) {

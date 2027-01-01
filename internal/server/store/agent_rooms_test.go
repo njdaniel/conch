@@ -214,6 +214,104 @@ func TestAgentVoiceInARoom(t *testing.T) {
 	}
 }
 
+// TestSponsorCeilingInARoom (issue #3247): an agent of a sponsor who is not an
+// owner has voice in a room only while the sponsor could be there by the room's
+// own rules: anybody of the lobby's in a member-visible room, and in any other
+// one who is in it by an ordinary path. manage_channels standing, which lets
+// that sponsor add their agent and open the room, brings it no voice, and
+// neither the join nor the directory offers it the room.
+func TestSponsorCeilingInARoom(t *testing.T) {
+	visibleOnStanding := func(f *agentRoomFixture) {
+		f.mustAccess(f.den, invitedRoom)
+		_, err := f.access(f.opr, f.den, visibleRoom)
+		f.must(nil, err)
+	}
+	joins := func(f *agentRoomFixture, who Principal) {
+		_, err := f.s.JoinTemporaryRoom(f.ctx, f.den.ID, who.ID, true, f.now)
+		f.must(nil, err)
+	}
+	for _, tt := range []struct {
+		name  string
+		owned bool // an owner sponsors, who is not in the room
+		// set makes the room and the sponsor's place in it, opr's.
+		set func(f *agentRoomFixture)
+		// joins: the agent joins by itself; else opr adds it.
+		joins, voice bool
+	}{
+		{name: "invite-only, the sponsor not in it", set: func(f *agentRoomFixture) { f.mustAccess(f.den, invitedRoom) }},
+		{name: "invite-only, an owner's agent", owned: true, voice: true, set: func(f *agentRoomFixture) { f.mustAccess(f.den, invitedRoom) }},
+		{name: "invite-only, the sponsor's own", voice: true, set: func(f *agentRoomFixture) {
+			f.den = f.room(f.opr, "nook")
+			_, err := f.access(f.opr, f.den, invitedRoom)
+			f.must(nil, err)
+		}},
+		{name: "invite-only, the sponsor in it on standing", set: func(f *agentRoomFixture) {
+			f.mustAccess(f.den, invitedRoom)
+			no := false
+			_, err := f.s.PutChannelMemberConfirmed(f.ctx, principalActor(f.opr.ID), f.den.ID, f.opr.ID, f.opr.ID, &no, nil, true)
+			f.must(nil, err)
+		}},
+		{name: "invite-only, the sponsor joined it before", voice: true, set: func(f *agentRoomFixture) {
+			joins(f, f.opr)
+			f.mustAccess(f.den, invitedRoom)
+		}},
+		{name: "invite-only, the sponsor has left it", set: func(f *agentRoomFixture) {
+			joins(f, f.opr)
+			f.mustAccess(f.den, invitedRoom)
+			f.must(nil, f.s.LeaveChannel(f.ctx, f.den.ID, f.opr.ID, f.now))
+		}},
+		{name: "member-visible, the sponsor not in it", joins: true, voice: true, set: func(*agentRoomFixture) {}},
+		{name: "member-visible on standing, the sponsor not in it", joins: true, set: visibleOnStanding},
+		{name: "member-visible on standing, an owner's agent", owned: true, joins: true, voice: true, set: visibleOnStanding},
+		{name: "member-visible on standing, the sponsor joined it since", joins: true, set: func(f *agentRoomFixture) {
+			visibleOnStanding(f)
+			joins(f, f.opr)
+		}},
+		{name: "member-visible on standing, the sponsor joined it before", joins: true, voice: true, set: func(f *agentRoomFixture) {
+			joins(f, f.opr)
+			visibleOnStanding(f)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentRoomFixture(t)
+			f.caps = []schema.Capability{schema.CapabilityChannelsJoinPublic}
+			f.grant(f.lobby.ID, bothVoice...)
+			f.cred = f.credBy(f.bot) // so that the sponsor alone is asked about
+			if !tt.owned {
+				f.sponsoredBy(f.opr)
+			}
+			tt.set(f)
+			if tt.joins {
+				list, err := f.s.ChannelDirectoryForAgent(f.ctx, f.bot.ID, f.cred)
+				f.must(list, err)
+				if listed := slices.ContainsFunc(list, func(l ChannelListing) bool { return l.ID == f.den.ID }); listed != tt.voice {
+					t.Errorf("the room is listed to the agent: %v, want %v", listed, tt.voice)
+				}
+				if _, err := f.join(); tt.voice && err != nil || !tt.voice && !errors.Is(err, ErrNotFound) {
+					t.Fatalf("join = %v, want in: %v", err, tt.voice)
+				}
+				if !tt.voice { // in it all the same, as from before
+					f.exec("INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, via) VALUES (?, ?, ?, 1, 'self_join')", f.den.ID, f.bot.ID, f.bot.ID)
+				}
+			} else if err := f.add(f.opr); err != nil {
+				t.Fatal(err)
+			}
+			v := f.voice()
+			wantLoss := VoiceRotateAgentManifest
+			if tt.voice {
+				wantLoss = ""
+			}
+			if v.Listen != tt.voice || v.Talk != tt.voice || v.Loss != wantLoss {
+				t.Errorf("voice in the room = %+v, want %v", v, tt.voice)
+			}
+			ids, _, err := f.s.AgentVoiceChannels(f.ctx, f.bot.ID, f.cred)
+			if err != nil || slices.Contains(ids, f.den.ID) != tt.voice {
+				t.Errorf("channels with voice = %v, %v; the room among them: want %v", ids, err, tt.voice)
+			}
+		})
+	}
+}
+
 // TestJoinTemporaryRoomAsAgent: each check of an agent's join. Without voice
 // by the lobby there is no room for it, whatever is missing; with it, it is
 // told what a person is. A refused join writes nothing.

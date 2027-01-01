@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -134,14 +136,92 @@ func (f *scopeChain) apply(t *testing.T, tok string, request int64) *httptest.Re
 // #3415), the agent deciding, an apply before the approval, and a second
 // apply. The trail reads request,
 // the scope request, decision, resolution, and the apply.
+//
+// The voice arms (issue #3247) are the same chain for voice.join with
+// voice_listen or voice_talk on c, where the sponsor is an ordinary member who
+// holds use_voice, added to a manifest that has none. In a channel the sponsor
+// is in by operator standing the write is refused and raises nothing.
 func TestAgentScopeRequestFullChain(t *testing.T) {
+	for _, arm := range []struct {
+		name   string
+		voice  schema.ChannelPermission
+		card   []string
+		stores string
+	}{
+		{"a first manifest", "", []string{"post in #c", "capability messages.post"}, "manifest_created"},
+		{"voice_listen", schema.ChannelPermissionVoiceListen, []string{"voice_listen in #c", "capability voice.join"}, "manifest_replaced"},
+		{"voice_talk", schema.ChannelPermissionVoiceTalk, []string{"voice_talk in #c", "capability voice.join"}, "manifest_replaced"},
+	} {
+		t.Run(arm.name, func(t *testing.T) { scopeRequestChain(t, arm.voice, arm.card, arm.stores) })
+	}
+}
+
+// withVoice is req with voice.join, and perms on its first channel.
+func withVoice(req schema.PutAgentManifestRequestV1, perms ...schema.ChannelPermission) schema.PutAgentManifestRequestV1 {
+	req.Capabilities = append(req.Capabilities, schema.CapabilityVoiceJoin)
+	req.Channels[0].Permissions = append(req.Channels[0].Permissions, perms...)
+	return req
+}
+
+// TestScopeCardSaysWhatVoiceMeans: each voice grant alone brings the line, and
+// nothing else does, a channel named like one included.
+func TestScopeCardSaysWhatVoiceMeans(t *testing.T) {
+	if strings.Contains(agentScopeVoiceNote, "\n") {
+		t.Error("the line is more than one")
+	}
+	for _, say := range []string{"hears and sees", "may keep it", "camera and a screen share", "On a lobby", "temporary rooms"} {
+		if !strings.Contains(agentScopeVoiceNote, say) {
+			t.Errorf("the line does not say %q", say)
+		}
+	}
+	for key, want := range map[string]bool{
+		"capability:voice.join": true, "channel:3/voice_listen": true, "channel:3/voice_talk": true,
+		"capability:messages.post": false, "channel:3/post": false, "tier:C": false, "admin": false,
+		"rate_limit:voice.join/removed": false, "permission:manage_channels": false,
+	} {
+		_, body := composeAgentScopeApproval(time.Now())(store.AgentScopeRequestFacts{Added: []store.ScopeElement{{Text: "read in #voice_talk", Key: key}}})
+		if got := strings.Contains(body, agentScopeVoiceNote); got != want {
+			t.Errorf("%s: the line is there %v, want %v", key, got, want)
+		}
+	}
+}
+
+func scopeRequestChain(t *testing.T, voice schema.ChannelPermission, card []string, stores string) {
 	ctx := context.Background()
 	f := newScopeChain(t)
 
-	// Request: the sponsor's first manifest is a widening (D-B5-3 (b)).
-	req := f.held(t, f.manifest(f.c))
-	if _, err := f.srv.store.AgentManifestByPrincipal(ctx, f.scout.ID); err == nil {
-		t.Fatal("the held first manifest was stored")
+	// Request: the sponsor's first manifest is a widening (D-B5-3 (b)), and
+	// so is voice.
+	asks := schema.ChannelPermissionPost
+	var req schema.AgentScopeRequestV1
+	if voice == "" {
+		req = f.held(t, f.manifest(f.c))
+		if _, err := f.srv.store.AgentManifestByPrincipal(ctx, f.scout.ID); err == nil {
+			t.Fatal("the held first manifest was stored")
+		}
+	} else {
+		asks = voice
+		if _, _, err := f.srv.store.PutAgentManifest(ctx, "system", f.scout.ID, f.manifest(f.c)); err != nil {
+			t.Fatal(err)
+		}
+		standing, err := f.srv.store.CreateChannel(ctx, "standing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.srv.store.AddChannelMember(ctx, "system", standing.ID, f.sponsor.ID, 0); err != nil {
+			t.Fatal(err)
+		}
+		over := withVoice(f.manifest(schema.ChannelV0{ID: standing.ID}, f.c), voice)
+		over.Channels[0].Permissions = []schema.ChannelPermission{voice}
+		rec := f.put(t, f.sponsorTok, over)
+		assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor)
+		if msg := decodeBody[schema.Error](t, rec).Message; !strings.Contains(msg, fmt.Sprintf("channel %d permission %s", standing.ID, voice)) {
+			t.Errorf("refusal %q does not name the grant", msg)
+		}
+		if n := countAction(f.audit(t), store.AuditApprovalCreated); n != 0 {
+			t.Fatalf("a refused write raised %d approvals", n)
+		}
+		req = f.held(t, withVoice(f.manifest(f.c), voice))
 	}
 	// Notify.
 	f.waitNtfy(t, 1, "scope request")
@@ -149,10 +229,20 @@ func TestAgentScopeRequestFullChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"scout"`, `"sponsor-op"`, "post in #c", "capability messages.post", "Neither the requester nor the sponsor"} {
+	for _, want := range append([]string{`"scout"`, `"sponsor-op"`, "Neither the requester nor the sponsor"}, card...) {
 		if !strings.Contains(a.Title+"\n"+a.Body, want) {
 			t.Errorf("the approval card does not say %q:\n%s\n%s", want, a.Title, a.Body)
 		}
+	}
+
+	// What voice means is said once, on one line, above the list, and only
+	// when voice is among what is added.
+	notes := 0
+	if voice != "" {
+		notes = 1
+	}
+	if n := strings.Count(a.Body, "\n"+agentScopeVoiceNote+"\nIt would gain:\n"); n != notes || strings.Count(a.Body, "Voice:") != notes {
+		t.Errorf("the card says what voice means %d times, want %d:\n%s", n, notes, a.Body)
 	}
 
 	// Refused: the sponsor (who is the requester) decides, though a
@@ -205,7 +295,7 @@ func TestAgentScopeRequestFullChain(t *testing.T) {
 		t.Errorf("applied = %+v", got)
 	}
 	m, err := f.srv.store.AgentManifestByPrincipal(ctx, f.scout.ID)
-	if err != nil || !m.AllowsChannel(f.c.ID, schema.ChannelPermissionPost) {
+	if err != nil || !m.AllowsChannel(f.c.ID, asks) || m.Allows(schema.CapabilityVoiceJoin) != (voice != "") {
 		t.Fatalf("manifest after the apply = %+v, %v", m, err)
 	}
 	assertErrorBody(t, f.apply(t, f.sponsorTok, req.ID), http.StatusConflict, schema.ErrorCodeApprovalAlreadyRun)
@@ -220,13 +310,17 @@ func TestAgentScopeRequestFullChain(t *testing.T) {
 
 	// Audit: the chain on the approval, then the apply on the agent.
 	var chain []string
-	for _, e := range f.audit(t) {
+	events := f.audit(t)
+	if raised := slices.IndexFunc(events, func(e store.AuditEvent) bool { return e.Action == store.AuditApprovalCreated }); raised > 0 {
+		events = events[raised:] // the host's manifest is no part of the chain
+	}
+	for _, e := range events {
 		switch {
 		case e.Subject == fmt.Sprintf("approval:%d", req.ApprovalID) &&
 			(e.Action == store.AuditApprovalCreated || e.Action == schema.AuditActionAgentScopeRequested ||
 				e.Action == store.AuditDecisionCast || e.Action == store.AuditApprovalResolved):
 			chain = append(chain, e.Action+" "+e.Actor)
-		case e.Subject == auditPrincipal(f.scout.ID) && (e.Action == schema.AuditActionAgentScopeApplied || e.Action == "manifest_created"):
+		case e.Subject == auditPrincipal(f.scout.ID) && (e.Action == schema.AuditActionAgentScopeApplied || e.Action == stores):
 			chain = append(chain, e.Action+" "+e.Actor+" "+e.Subject)
 		}
 	}
@@ -236,7 +330,7 @@ func TestAgentScopeRequestFullChain(t *testing.T) {
 		schema.AuditActionAgentScopeRequested + " " + sponsorA,
 		store.AuditDecisionCast + " " + auditPrincipal(f.rita.ID),
 		store.AuditApprovalResolved + " system",
-		"manifest_created " + sponsorA + " " + scoutA,
+		stores + " " + sponsorA + " " + scoutA,
 		schema.AuditActionAgentScopeApplied + " " + sponsorA + " " + scoutA,
 	}
 	if strings.Join(chain, "|") != strings.Join(want, "|") {
@@ -244,127 +338,139 @@ func TestAgentScopeRequestFullChain(t *testing.T) {
 	}
 }
 
-// TestAgentScopeRequestVoiceChain is the CLAUDE.md rule 3 chain for a stored
-// request that would give an agent voice (issue #3543), then for one that
-// would not, for an agent an owner sponsors. Each goes from request to
-// notification to rita's approval to the apply. The first is refused and
-// voided over_ceiling, once, however often it is applied; the second is
-// applied. v0.1.0-alpha.34 could hold the first: an owner's write on a
-// credential an operator made, before voice was refused there (#3241). Here
-// the write is held with ordinary grants, and the stored row is given voice.
+// TestAgentScopeRequestVoiceChain is the CLAUDE.md rule 3 chain for voice an
+// owner asks on a credential the sponsor made, which is not the owner's own act
+// and so is never direct (issues #3241 and #3247), for an agent that operator
+// sponsors. Each goes from request to notification to rita's approval to the
+// apply. The writer, no longer an owner by then, and the sponsor decide
+// nothing. A sponsor who can no longer give voice when the request is applied
+// has it voided over_ceiling, once, however often it is applied (issue #3543).
 func TestAgentScopeRequestVoiceChain(t *testing.T) {
 	ctx := context.Background()
-	f := newScopeChain(t)
-	if _, err := f.srv.store.SetAgentSponsor(ctx, auditPrincipal(f.root.ID), f.root.ID, f.scout.ID, f.root.ID); err != nil {
-		t.Fatal(err)
-	}
-	cred, rootTok := mustCredential(t, f.authFixture, f.root.ID, nil)
-	if _, err := f.db.ExecContext(ctx, "UPDATE credentials SET issued_by = ? WHERE id = ?", f.sponsor.ID, cred.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.srv.store.PutAgentManifest(ctx, "system", f.scout.ID, f.manifest(f.c)); err != nil {
-		t.Fatal(err)
-	}
-	stored := func() schema.AgentManifestV1 {
-		t.Helper()
-		m, err := f.srv.store.AgentManifestByPrincipal(ctx, f.scout.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-	before := stored()
-	withVoice := f.manifest(f.c, f.d)
-	withVoice.Capabilities = append(withVoice.Capabilities, schema.CapabilityVoiceJoin)
-	withVoice.Channels[0].Permissions = append(withVoice.Channels[0].Permissions, schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk)
-
-	rootA, ritaA, scoutA := auditPrincipal(f.root.ID), auditPrincipal(f.rita.ID), auditPrincipal(f.scout.ID)
-	for i, tt := range []struct {
+	for _, tt := range []struct {
 		name  string
-		plant *schema.PutAgentManifestRequestV1
-		// ends are the audit rows of the apply, after the approval's.
-		ends []string
+		loses bool
 	}{
-		{"with voice: voided", &withVoice, []string{schema.AuditActionAgentScopeVoided + " " + ritaA + " " + scoutA}},
-		{"without voice: applied", nil, []string{
-			"manifest_replaced " + rootA + " " + scoutA,
-			schema.AuditActionAgentScopeApplied + " " + ritaA + " " + scoutA,
-		}},
+		{"within the ceiling: applied", false},
+		{"the sponsor's voice switched off since: voided", true},
 	} {
-		since := len(f.audit(t))
-		// Request.
-		rec := f.put(t, rootTok, f.manifest(f.c, f.d))
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("%s: write = %d %s, want 202", tt.name, rec.Code, rec.Body)
-		}
-		req := decodeBody[schema.PutAgentManifestResponseV1](t, rec).ScopeRequest
-		if tt.plant != nil {
-			raw, err := json.Marshal(tt.plant)
-			if err != nil {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newScopeChain(t)
+			olga, no, yes := f.operator(t, "olga"), false, true
+			rootA := auditPrincipal(f.root.ID)
+			if _, err := f.srv.store.SetRole(ctx, rootA, f.root.ID, olga.ID, store.RoleOperator, &yes); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.db.ExecContext(ctx, "UPDATE agent_scope_requests SET manifest = ? WHERE id = ?", string(raw), req.ID); err != nil {
+			_, olgaOwn := mustCredential(t, f.authFixture, olga.ID, nil)
+			cred, olgaTok := mustCredential(t, f.authFixture, olga.ID, nil)
+			if _, err := f.db.ExecContext(ctx, "UPDATE credentials SET issued_by = ? WHERE id = ?", f.sponsor.ID, cred.ID); err != nil {
 				t.Fatal(err)
 			}
-		}
-		// Notify, resolve.
-		f.waitNtfy(t, 2*i+1, tt.name+": request")
-		if rec := f.decideAs(t, f.ritaTok, req.ApprovalID, store.AgentScopeApproveOption); rec.Code != http.StatusOK {
-			t.Fatalf("%s: rita's decision = %d %s", tt.name, rec.Code, rec.Body)
-		}
-		f.waitNtfy(t, 2*i+2, tt.name+": resolution")
+			if _, _, err := f.srv.store.PutAgentManifest(ctx, "system", f.scout.ID, f.manifest(f.c)); err != nil {
+				t.Fatal(err)
+			}
+			stored := func() schema.AgentManifestV1 {
+				t.Helper()
+				m, err := f.srv.store.AgentManifestByPrincipal(ctx, f.scout.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			before := stored()
+			olgaA, ritaA, scoutA := auditPrincipal(olga.ID), auditPrincipal(f.rita.ID), auditPrincipal(f.scout.ID)
+			since := len(f.audit(t))
 
-		// Apply, more than once: the answer is final.
-		first := f.apply(t, f.ritaTok, req.ID)
-		want := schema.AgentScopeRequestApplied
-		if tt.plant != nil {
-			want = schema.AgentScopeRequestVoided
-			for _, rec := range []*httptest.ResponseRecorder{first, f.apply(t, f.ritaTok, req.ID), f.apply(t, f.rootTok, req.ID)} {
-				assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodeAgentScopeRequestStale)
-				if msg := decodeBody[schema.Error](t, rec).Message; !strings.Contains(msg, "voided (over_ceiling): nothing was applied") {
-					t.Errorf("%s: message %q does not say why", tt.name, msg)
+			// Request.
+			rec := f.put(t, olgaTok, withVoice(f.manifest(f.c), schema.ChannelPermissionVoiceListen, schema.ChannelPermissionVoiceTalk))
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("write = %d %s, want 202", rec.Code, rec.Body)
+			}
+			req := decodeBody[schema.PutAgentManifestResponseV1](t, rec).ScopeRequest
+			if after := stored(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the held write changed the manifest: %+v -> %+v", before, after)
+			}
+			// Notify, resolve.
+			f.waitNtfy(t, 1, "request")
+			if _, err := f.srv.store.SetRole(ctx, rootA, f.root.ID, olga.ID, store.RoleOperator, &no); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []struct {
+				id  int64
+				tok string
+			}{{olga.ID, olgaOwn}, {f.sponsor.ID, f.sponsorTok}} {
+				if _, err := f.srv.store.PutChannelMember(ctx, "system", f.approvalCh.ID, p.id, 0, &yes); err != nil {
+					t.Fatal(err)
+				}
+				assertErrorBody(t, f.decideAs(t, p.tok, req.ApprovalID, store.AgentScopeApproveOption), http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+			}
+			if rec := f.decideAs(t, f.ritaTok, req.ApprovalID, store.AgentScopeApproveOption); rec.Code != http.StatusOK {
+				t.Fatalf("rita's decision = %d %s", rec.Code, rec.Body)
+			}
+			f.waitNtfy(t, 2, "resolution")
+			if tt.loses {
+				if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/voice-permission", f.sponsor.ID), f.rootTok, `{"voice_allowed":false}`); rec.Code != http.StatusOK {
+					t.Fatalf("switch the sponsor's voice off = %d %s", rec.Code, rec.Body)
 				}
 			}
-			if after := stored(); !reflect.DeepEqual(after, before) {
-				t.Errorf("%s: manifest %+v -> %+v, want unchanged", tt.name, before, after)
-			}
-		} else {
-			if first.Code != http.StatusOK {
-				t.Fatalf("%s: apply = %d %s", tt.name, first.Code, first.Body)
-			}
-			if after := stored(); !after.AllowsChannel(f.d.ID, schema.ChannelPermissionPost) {
-				t.Errorf("%s: manifest = %+v, want the approved channel", tt.name, after)
-			}
-		}
 
-		// The approver's list says what became of it.
-		rec = f.do(t, "GET", "/v1/agents/scope-requests", f.ritaTok, "")
-		if list := decodeBody[schema.AgentScopeRequestListV1](t, rec).Requests; len(list) != i+1 || list[0].ID != req.ID || list[0].State != want ||
-			(list[0].VoidReason == schema.AgentScopeVoidOverCeiling) != (tt.plant != nil) {
-			t.Errorf("%s: list = %+v, want the newest %s", tt.name, list, want)
-		}
-
-		// Audit: the approval's chain, then what the apply did, once.
-		var chain []string
-		for _, e := range f.audit(t)[since:] {
-			switch {
-			case e.Subject == fmt.Sprintf("approval:%d", req.ApprovalID) &&
-				(e.Action == store.AuditApprovalCreated || e.Action == schema.AuditActionAgentScopeRequested ||
-					e.Action == store.AuditDecisionCast || e.Action == store.AuditApprovalResolved):
-				chain = append(chain, e.Action+" "+e.Actor)
-			case e.Subject == scoutA && (strings.HasPrefix(e.Action, "agent_scope_") || strings.HasPrefix(e.Action, "manifest_")):
-				chain = append(chain, e.Action+" "+e.Actor+" "+e.Subject)
+			// Apply, more than once: the answer is final.
+			first := f.apply(t, f.ritaTok, req.ID)
+			state, ends := schema.AgentScopeRequestApplied, []string{
+				"manifest_replaced " + olgaA + " " + scoutA,
+				schema.AuditActionAgentScopeApplied + " " + ritaA + " " + scoutA,
 			}
-		}
-		wantChain := append([]string{
-			store.AuditApprovalCreated + " " + rootA,
-			schema.AuditActionAgentScopeRequested + " " + rootA,
-			store.AuditDecisionCast + " " + ritaA,
-			store.AuditApprovalResolved + " system",
-		}, tt.ends...)
-		if !reflect.DeepEqual(chain, wantChain) {
-			t.Errorf("%s: audit chain:\n got %q\nwant %q", tt.name, chain, wantChain)
-		}
+			if tt.loses {
+				state, ends = schema.AgentScopeRequestVoided, []string{schema.AuditActionAgentScopeVoided + " " + ritaA + " " + scoutA}
+				for _, rec := range []*httptest.ResponseRecorder{first, f.apply(t, f.ritaTok, req.ID), f.apply(t, f.rootTok, req.ID)} {
+					assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodeAgentScopeRequestStale)
+					if msg := decodeBody[schema.Error](t, rec).Message; !strings.Contains(msg, "voided (over_ceiling): nothing was applied") {
+						t.Errorf("message %q does not say why", msg)
+					}
+				}
+				if after := stored(); !reflect.DeepEqual(after, before) {
+					t.Errorf("manifest %+v -> %+v, want unchanged", before, after)
+				}
+			} else {
+				if first.Code != http.StatusOK {
+					t.Fatalf("apply = %d %s", first.Code, first.Body)
+				}
+				assertErrorBody(t, f.apply(t, f.ritaTok, req.ID), http.StatusConflict, schema.ErrorCodeApprovalAlreadyRun)
+				if after := stored(); !after.Allows(schema.CapabilityVoiceJoin) || !after.AllowsChannel(f.c.ID, schema.ChannelPermissionVoiceListen) ||
+					!after.AllowsChannel(f.c.ID, schema.ChannelPermissionVoiceTalk) {
+					t.Errorf("manifest = %+v, want the approved voice", after)
+				}
+			}
+
+			// The approver's list says what became of it.
+			rec = f.do(t, "GET", "/v1/agents/scope-requests", f.ritaTok, "")
+			if list := decodeBody[schema.AgentScopeRequestListV1](t, rec).Requests; len(list) != 1 || list[0].ID != req.ID || list[0].State != state ||
+				(list[0].VoidReason == schema.AgentScopeVoidOverCeiling) != tt.loses {
+				t.Errorf("list = %+v, want the request %s", list, state)
+			}
+
+			// Audit: the approval's chain, then what the apply did, once.
+			var chain []string
+			for _, e := range f.audit(t)[since:] {
+				switch {
+				case e.Subject == fmt.Sprintf("approval:%d", req.ApprovalID) &&
+					(e.Action == store.AuditApprovalCreated || e.Action == schema.AuditActionAgentScopeRequested ||
+						e.Action == store.AuditDecisionCast || e.Action == store.AuditApprovalResolved):
+					chain = append(chain, e.Action+" "+e.Actor)
+				case e.Subject == scoutA && (strings.HasPrefix(e.Action, "agent_scope_") || strings.HasPrefix(e.Action, "manifest_")):
+					chain = append(chain, e.Action+" "+e.Actor+" "+e.Subject)
+				}
+			}
+			want := append([]string{
+				store.AuditApprovalCreated + " " + olgaA,
+				schema.AuditActionAgentScopeRequested + " " + olgaA,
+				store.AuditDecisionCast + " " + ritaA,
+				store.AuditApprovalResolved + " system",
+			}, ends...)
+			if !reflect.DeepEqual(chain, want) {
+				t.Errorf("audit chain:\n got %q\nwant %q", chain, want)
+			}
+		})
 	}
 }
 

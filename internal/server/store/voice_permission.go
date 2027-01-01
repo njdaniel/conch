@@ -29,7 +29,9 @@ var ErrNotAPerson = errors.New("store: not a person")
 // A caller who is not an owner gets ErrOwnerProtected for an owner target
 // (ADR-010); whether the caller is an owner is read here, under the write
 // lock, from callerID, never from the request's snapshot of them. Losing voice
-// revokes the person's private call. The caller runs the media hook after commit.
+// revokes the person's private call. The voice grants of the agents they
+// sponsor are suspended or restored with it (issue #3247). The caller runs the
+// media hook after commit.
 func (s *Store) SetVoiceAllowed(ctx context.Context, actor string, callerID, principalID int64, allowed bool) (changed bool, err error) {
 	changed, _, err = s.setVoiceAllowed(ctx, actor, callerID, principalID, allowed, false)
 	return changed, err
@@ -113,6 +115,9 @@ func setVoiceAllowedTx(ctx context.Context, tx execer, actor string, callerID, p
 		}
 	}
 	*changed = true
-	return appendAuditEventTx(ctx, tx, actor, AuditVoicePermissionChanged, principalActor(principalID),
-		fmt.Sprintf("voice_allowed=%t", allowed), now)
+	if err := appendAuditEventTx(ctx, tx, actor, AuditVoicePermissionChanged, principalActor(principalID),
+		fmt.Sprintf("voice_allowed=%t", allowed), now); err != nil {
+		return err
+	}
+	return reconcileSponsorCeilingTx(ctx, tx, actor, principalID, now)
 }

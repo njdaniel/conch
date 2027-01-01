@@ -369,14 +369,16 @@ func diffDryRun(before, after dryRunSnapshot) DryRunConsequences {
 	c.MemberLinks, c.MemberLinkMakers = stopped(before.memberLinks, after.memberLinks)
 	c.SignInLinks, c.SignInLinkMakers = stopped(before.signInLinks, after.signInLinks)
 	for agent, keys := range after.suspensions {
-		newly := 0
+		// Grants, not reasons: a voice_talk that loses the microphone, the
+		// camera and the screen share at once is one (suspensionKey).
+		newly := map[string]bool{}
 		for k := range keys {
 			if !before.suspensions[agent][k] {
-				newly++
+				newly[grantOfKey(k)] = true
 			}
 		}
-		if newly > 0 {
-			c.AgentGrants += newly
+		if len(newly) > 0 {
+			c.AgentGrants += len(newly)
 			c.GrantAgents = append(c.GrantAgents, agent)
 		}
 	}

@@ -188,6 +188,18 @@ func TestEveryRevokingRouteRotatesAtOnce(t *testing.T) {
 		}, route: func(t *testing.T, f *presenceFixture) {
 			f.must(t, "DELETE", fmt.Sprintf("/v1/channels/ops/members/%d", f.ids["oper"]), nil)
 		}},
+		{name: "the sponsor's switch", reason: "agent_manifest", before: func(t *testing.T, f *presenceFixture) {
+			f.madeBy(t, f.root.ID, 0)
+			f.sponsoredBy(t, "oper")
+		}, route: func(t *testing.T, f *presenceFixture) { f.putVoice(t, f.ids["oper"], false) }},
+		{name: "the sponsor leaves the channel", reason: "agent_manifest", before: func(t *testing.T, f *presenceFixture) {
+			f.madeBy(t, f.root.ID, 0)
+			f.sponsoredBy(t, "oper")
+		}, route: func(t *testing.T, f *presenceFixture) {
+			if res := f.callREST(t, "POST", "/v1/channels/ops/leave", f.tokens["oper"], ""); res.status/100 != 2 {
+				t.Fatalf("leave: %d %s", res.status, res.body)
+			}
+		}},
 		{name: "the sponsor no operator any more", reason: "principal_disabled", before: func(t *testing.T, f *presenceFixture) {
 			f.sponsoredBy(t, "oper")
 		}, route: func(t *testing.T, f *presenceFixture) {

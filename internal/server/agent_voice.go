@@ -24,8 +24,8 @@ import (
 //     itself, the host, an enabled owner, or somebody who holds use_voice now and is
 //     a member of the channel. Otherwise somebody without voice could make
 //     an agent's credential and be heard through it;
-//  3. what every member holds, and the agent's own voice switch
-//     (store.AgentMediaHeld);
+//  3. what every member holds, the agent's own voice switch, and what its
+//     sponsor holds (store.AgentMediaHeld, issue #3247);
 //  4. its manifest's rate limit on voice.join, and for a token a fixed one
 //     (agentVoiceSessionLimit) that no manifest loosens.
 //
