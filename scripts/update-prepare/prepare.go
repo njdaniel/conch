@@ -267,7 +267,7 @@ func checkEvidence(data []byte, tag, checksumsSum string, listing map[string]str
 	case doc.Base.CI.RunAttempt != 1:
 		return doc, fmt.Errorf("%s comes from run attempt %d; a re-run release is refused", evidenceFile, doc.Base.CI.RunAttempt)
 	}
-	for _, gate := range updateschema.ReleaseEvidenceGateNames() {
+	for _, gate := range doc.GateNames() {
 		if job, ok := doc.Base.CI.Results[gate]; !ok || job.Conclusion != "success" {
 			return doc, fmt.Errorf("%s: required CI result %q did not pass", evidenceFile, gate)
 		}
