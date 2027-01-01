@@ -5,6 +5,7 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelList } from '../ChannelList';
+import * as api from '../api';
 import { BlocksProvider, type Blocks } from '../blocks';
 import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
@@ -1003,6 +1004,61 @@ describe('the strip in voice', () => {
       expect(screen.queryByRole('group')).toBeNull();
       rerender(roster());
       expect(screen.queryByRole('group')).toBeNull();
+    });
+
+    describe('voice removal keeps its channel id (issue #3780)', () => {
+      const identified = (channel = 'c', channelId = 42) => (
+        <Roster channel={channel} channelId={channelId} mayModerate roster={[occupant(7)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set()} volumes={new Map()} />
+      );
+      const askToRemove = () => {
+        fireEvent.click(nameOfPerson('Bartholomew'));
+        fireEvent.click(screen.getByRole('button', { name: 'Remove Bartholomew from voice' }));
+        return within(screen.getByRole('group', { name: 'Confirm moderation' }));
+      };
+
+      it('sends the channel id with its name from the phone roster', async () => {
+        const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+        try {
+          render(identified());
+          const confirm = askToRemove();
+          fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+          await act(() => Promise.resolve());
+          expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'c', id: 42 }, 'kickVoice', 7);
+        } finally {
+          moderate.mockRestore();
+        }
+      });
+
+      it.each([
+        { what: 'is renamed', channel: 'renamed', channelId: 42 },
+        { what: 'gives way to another channel with its name', channel: 'c', channelId: 99 },
+      ])('takes the question back when the channel $what', async ({ channel, channelId }) => {
+        const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+        try {
+          const { rerender } = render(identified());
+          askToRemove();
+          rerender(identified(channel, channelId));
+          await act(() => Promise.resolve());
+          expect(screen.queryByRole('group', { name: 'Confirm moderation' })).toBeNull();
+          expect(moderate).not.toHaveBeenCalled();
+        } finally {
+          moderate.mockRestore();
+        }
+      });
+
+      it('says a channel_mismatch removed nobody and keeps the person listed', async () => {
+        const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: false, failure: 'invalid', code: 'channel_mismatch', message: 'the channel name now resolves to another channel' });
+        try {
+          render(identified());
+          const confirm = askToRemove();
+          fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+          expect(await screen.findByText("This channel's name changed. Nothing was removed or changed.")).toBeTruthy();
+          expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'c', id: 42 }, 'kickVoice', 7);
+          expect(within(screen.getByRole('list', { name: '1 in voice' })).getByRole('button', { name: 'Bartholomew' })).toBeTruthy();
+        } finally {
+          moderate.mockRestore();
+        }
+      });
     });
   });
 
