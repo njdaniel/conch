@@ -20,7 +20,7 @@ import type { KnownPermissionPreset, Permission, PermissionPreset, PermissionsRe
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { JoiningPanel } from './JoiningPanel';
 import { RecoveryInstructions } from './RecoveryInstructions';
-import { canDo, permissionName, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
+import { canDo, lostAnswer, permissionName, reasonFor, shownPermissionsWarnings, writeRefusalLine } from './permissions';
 
 type Line = { readonly text: string; readonly refused: boolean };
 
@@ -115,8 +115,9 @@ function SetupCard({
         return;
       }
       setAsked(null);
-      const said = refusalLine(result, 'Nothing was changed.');
-      if (result.code === 'permissions_stale') onStale(said);
+      const said = writeRefusalLine(result, 'Nothing was changed.', 'the preset was applied');
+      // Both read the document again and say the line by the section.
+      if (lostAnswer(result) || result.code === 'permissions_stale') onStale(said);
       else setLine({ text: said, refused: true });
     });
   }

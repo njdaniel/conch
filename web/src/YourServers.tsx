@@ -29,6 +29,8 @@ export function YourServers({ self, unread }: { readonly self: string; readonly 
   const [servers, setServers] = useState<readonly string[]>(() => readServers(store, self));
   const [moving, setMoving] = useState(false);
   const [line, setLine] = useState<Line | null>(null);
+  // Why what was typed in a field was refused, shown beside that field.
+  const [wrong, setWrong] = useState<{ readonly field: 'add' | 'paste'; readonly text: string } | null>(null);
   const addField = useRef<HTMLInputElement>(null);
   const pasteField = useRef<HTMLTextAreaElement>(null);
 
@@ -46,10 +48,14 @@ export function YourServers({ self, unread }: { readonly self: string; readonly 
     setServers(next);
   }
 
-  function add(text: string): boolean {
+  function add(field: 'add' | 'paste', text: string): boolean {
     const result = addServers(servers, text, self);
     keep(result.servers);
-    setLine(addedLine(result));
+    const said = addedLine(result);
+    // A refusal of everything is said beside the field it was typed in.
+    const beside = result.added === 0 && result.refused.length > 0;
+    setWrong(beside ? { field, text: said.text } : null);
+    setLine(beside ? null : said);
     return result.added > 0;
   }
 
@@ -57,14 +63,14 @@ export function YourServers({ self, unread }: { readonly self: string; readonly 
     event.preventDefault();
     const field = addField.current;
     if (field === null || field.value.trim() === '') return;
-    if (add(field.value)) field.value = '';
+    if (add('add', field.value)) field.value = '';
   }
 
   function onPaste(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     const field = pasteField.current;
     if (field === null || field.value.trim() === '') return;
-    if (add(field.value)) field.value = '';
+    if (add('paste', field.value)) field.value = '';
   }
 
   function remove(origin: string) {
@@ -126,9 +132,14 @@ export function YourServers({ self, unread }: { readonly self: string; readonly 
           The list stays in this browser, for this server only. Add only servers you are happy for this one to know about.
         </p>
         <div className="server-add-row">
-          <input id={`${id}-add`} ref={addField} type="text" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="chat.example.org" aria-describedby={`${id}-privacy`} />
+          <input id={`${id}-add`} ref={addField} type="text" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="chat.example.org" aria-describedby={wrong?.field === 'add' ? `${id}-wrong ${id}-privacy` : `${id}-privacy`} aria-invalid={wrong?.field === 'add'} onInput={() => { setWrong(null); }} />
           <button type="submit">Add</button>
         </div>
+        {wrong?.field === 'add' ? (
+          <p id={`${id}-wrong`} role="alert" className="notice">
+            {wrong.text}
+          </p>
+        ) : null}
       </form>
       <button
         type="button"
@@ -147,7 +158,12 @@ export function YourServers({ self, unread }: { readonly self: string; readonly 
           </button>
           <form className="server-paste" onSubmit={onPaste}>
             <label htmlFor={`${id}-paste`}>Paste a list from another server</label>
-            <textarea id={`${id}-paste`} ref={pasteField} rows={4} spellCheck={false} autoCapitalize="none" />
+            <textarea id={`${id}-paste`} ref={pasteField} rows={4} spellCheck={false} autoCapitalize="none" aria-describedby={wrong?.field === 'paste' ? `${id}-wrong` : undefined} aria-invalid={wrong?.field === 'paste'} onInput={() => { setWrong(null); }} />
+            {wrong?.field === 'paste' ? (
+              <p id={`${id}-wrong`} role="alert" className="notice">
+                {wrong.text}
+              </p>
+            ) : null}
             <button type="submit">Add these</button>
           </form>
           {servers.length > 0 ? (

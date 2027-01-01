@@ -28,13 +28,13 @@ import * as api from '../api';
 import { busyButton } from '../busyButton';
 import { guestName } from '../guestName';
 import { InviteSettings } from '../InviteSettings';
-import { JoiningSettings } from '../joiningSettings';
+import { JoiningSettings, SettingsOpen } from '../joiningSettings';
 import type { ChannelV0 } from '../schema/channel';
 import type { EndGuestsResponseV1, GuestAdminV1, JoinSettingsResponseV1, JoinWarning, OpenJoiningMode, PutJoinSettingsRequestV1 } from '../schema/guest';
 import type { Permission, PermissionRowV1, SetupChoice } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { InvitesList } from './InvitesList';
-import { canDo, reasonFor, refusalLine } from './permissions';
+import { canDo, lostAnswer, readRefusalLine, reasonFor, writeRefusalLine } from './permissions';
 import { dateTimeOf } from '../time';
 
 type Line = { readonly text: string; readonly refused: boolean };
@@ -132,6 +132,20 @@ type EndAll =
 
 const hoursOf = (seconds: number): string => String(seconds / 3600);
 
+const expiryOf = (settings: JoinSettingsResponseV1['settings']): string => (settings.member_link_default_expiry_seconds === undefined ? '' : hoursOf(settings.member_link_default_expiry_seconds));
+
+// A server that still reads a guest mode (an older one) shows as off.
+const modeOf = (settings: JoinSettingsResponseV1['settings']): OpenJoiningMode => (settings.open_joining === 'account' ? 'account' : 'off');
+
+// retick puts what this person ticked or unticked, against the list they saw,
+// onto the list the server has now (issue #3934).
+function retick(chosen: ReadonlySet<string>, saw: readonly string[], now: readonly string[]): ReadonlySet<string> {
+  const next = new Set(now);
+  for (const name of chosen) if (!saw.includes(name)) next.add(name);
+  for (const name of saw) if (!chosen.has(name)) next.delete(name);
+  return next;
+}
+
 export function JoiningPanel({
   who,
   channels,
@@ -152,6 +166,8 @@ export function JoiningPanel({
   const canMembers = canDo(who, 'manage_members');
   const id = useId();
   const [open, setOpen] = useState(false);
+  // Settings stays mounted while it is shut.
+  const shown = useContext(SettingsOpen);
   // Expanded when the invite panel sends an operator here (issue #909).
   // It takes focus, which scrolls it into view with the switch below it.
   const sentHere = useContext(JoiningSettings)?.count ?? 0;
@@ -178,14 +194,20 @@ export function JoiningPanel({
   const [endAll, setEndAll] = useState<EndAll>({ phase: 'idle' });
   const [endLine, setEndLine] = useState<Line | null>(null);
 
-  const take = useCallback((doc: JoinSettingsResponseV1) => {
+  // The document the choices above were made against.
+  const seen = useRef<JoinSettingsResponseV1 | null>(null);
+  // take shows a document. With keep, what was chosen or typed and not saved
+  // stays, whatever the server now holds; the rest follows the server.
+  const take = useCallback((doc: JoinSettingsResponseV1, keep = false) => {
+    const was = keep ? seen.current?.settings : undefined;
+    const now = doc.settings;
+    seen.current = doc;
     setLoaded(doc);
-    // A server that still reads a guest mode (an older one) shows as off.
-    setMode(doc.settings.open_joining === 'account' ? 'account' : 'off');
-    setPaused(doc.settings.joining_paused);
-    setSignup(doc.settings.open_signup === true);
-    setExpiry(doc.settings.member_link_default_expiry_seconds === undefined ? '' : hoursOf(doc.settings.member_link_default_expiry_seconds));
-    setOpenChannels(new Set(doc.settings.open_channels));
+    setMode((chosen) => (was !== undefined && chosen !== modeOf(was) ? chosen : modeOf(now)));
+    setPaused((chosen) => (was !== undefined && chosen !== was.joining_paused ? chosen : now.joining_paused));
+    setSignup((chosen) => (was !== undefined && chosen !== (was.open_signup === true) ? chosen : now.open_signup === true));
+    setExpiry((typed) => (was !== undefined && typed !== expiryOf(was) ? typed : expiryOf(now)));
+    setOpenChannels((chosen) => (was === undefined ? new Set(now.open_channels) : retick(chosen, was.open_channels, now.open_channels)));
   }, []);
 
   const readGuests = useCallback(() => {
@@ -195,26 +217,34 @@ export function JoiningPanel({
     });
   }, [onUnauthorized]);
 
-  // Read afresh each time the section opens.
-  useEffect(() => {
-    if (!open) return;
-    let live = true;
+  // Counts the reads and answers, so an older answer is dropped.
+  const reads = useRef(0);
+  const read = useCallback(() => {
+    const mine = ++reads.current;
     setLoadLine(null);
     void api.joinSettings().then((result) => {
-      if (!live) return;
-      if (result.ok) take(result.value);
+      if (mine !== reads.current) return;
+      if (result.ok) take(result.value, true);
       else if (result.failure === 'unauthorized') onUnauthorized();
       else setLoadLine(result.failure === 'network' ? 'Cannot reach the server.' : 'Could not read the joining settings.');
     });
+  }, [take, onUnauthorized]);
+
+  // Read afresh each time the section opens, and each time Settings does
+  // with the section open.
+  const visible = open && shown;
+  useEffect(() => {
+    if (!visible) return;
+    read();
     readGuests();
     return () => {
-      live = false;
+      reads.current++;
     };
-  }, [open, take, readGuests, onUnauthorized]);
+  }, [visible, read, readGuests]);
 
   // Read the role cells when the panel opens and when permissions change.
   useEffect(() => {
-    if (!open || setupChoice === undefined) return;
+    if (!visible || setupChoice === undefined) return;
     let live = true;
     setMemberLinks(undefined);
     void api.permissions().then((result) => {
@@ -225,13 +255,15 @@ export function JoiningPanel({
     return () => {
       live = false;
     };
-  }, [open, setupChoice, who.permissions_revision, onUnauthorized]);
+  }, [visible, setupChoice, who.permissions_revision, onUnauthorized]);
 
   function save(event: SyntheticEvent) {
     event.preventDefault();
     if (busy || loaded === null) return;
     const was = loaded.settings;
-    const chosen = [...openChannels].sort();
+    const before = was.open_channels;
+    const chosen = openChannels;
+    const ticked = [...chosen].some((name) => !before.includes(name)) || before.some((name) => !chosen.has(name));
     // Only an edited expiry is checked and sent. One the server holds that is
     // not a whole number of hours (5400 s shows as 1.5) goes back untouched,
     // by not being sent at all.
@@ -251,17 +283,36 @@ export function JoiningPanel({
           : { open_signup: signup }),
       ...(edited && hours * 3600 !== was.member_link_default_expiry_seconds ? { member_link_default_expiry_seconds: hours * 3600 } : {}),
       ...(paused === was.joining_paused ? {} : { joining_paused: paused }),
-      ...(chosen.join('\n') === [...was.open_channels].sort().join('\n') ? {} : { open_channels: chosen }),
     };
-    if (Object.keys(request).length === 0) {
+    if (Object.keys(request).length === 0 && !ticked) {
       setLine({ text: 'Nothing has changed.', refused: false });
       return;
     }
     setBusy(true);
     setLine(null);
-    void api.putJoinSettings(request).then((result) => {
+    void put(request, ticked ? { chosen, before } : null);
+  }
+
+  // put sends one change, once. The channel list is read just before, and
+  // only what this person ticked or unticked is changed on it: another
+  // operator's channels stay. A change of theirs between that read and this
+  // write is still lost; the route takes the whole list.
+  async function put(request: PutJoinSettingsRequestV1, channelChange: { readonly chosen: ReadonlySet<string>; readonly before: readonly string[] } | null) {
+    let body = request;
+    if (channelChange !== null) {
+      const fresh = await api.joinSettings();
+      if (!fresh.ok) {
+        setBusy(false);
+        if (fresh.failure === 'unauthorized') onUnauthorized();
+        else setLine({ text: readRefusalLine(fresh, 'Nothing was changed.'), refused: true });
+        return;
+      }
+      body = { ...request, open_channels: [...retick(channelChange.chosen, channelChange.before, fresh.value.settings.open_channels)].sort() };
+    }
+    await api.putJoinSettings(body).then((result) => {
       setBusy(false);
       if (result.ok) {
+        reads.current++;
         take(result.value);
         setLine({ text: 'Saved.', refused: false });
         readGuests();
@@ -272,7 +323,11 @@ export function JoiningPanel({
         return;
       }
       // What was chosen stays chosen, to change and save again.
-      setLine({ text: refusalLine(result, 'Nothing was changed.'), refused: true });
+      setLine({ text: writeRefusalLine(result, 'Nothing was changed.', 'the joining settings were saved'), refused: true });
+      if (lostAnswer(result)) {
+        read();
+        readGuests();
+      }
     });
   }
 
@@ -290,7 +345,7 @@ export function JoiningPanel({
       }
       setEndAll({ phase: 'idle' });
       if (result.failure === 'unauthorized') onUnauthorized();
-      else setEndLine({ text: refusalLine(result, 'No visit was ended.'), refused: true });
+      else setEndLine({ text: readRefusalLine(result, 'No visit was ended.'), refused: true });
     });
   }
 
@@ -303,13 +358,17 @@ export function JoiningPanel({
         const n = result.value.count;
         setEndLine({ text: n === 1 ? 'Ended 1 guest visit.' : `Ended ${String(n)} guest visits.`, refused: false });
         readGuests();
-        void api.joinSettings().then((again) => {
-          if (again.ok) setLoaded(again.value);
-        });
+        read();
         return;
       }
       if (result.failure === 'unauthorized') onUnauthorized();
-      else setEndLine({ text: refusalLine(result, 'No visit was ended.'), refused: true });
+      else {
+        setEndLine({ text: writeRefusalLine(result, 'No visit was ended.', 'the guest visits were ended'), refused: true });
+        if (lostAnswer(result)) {
+          readGuests();
+          read();
+        }
+      }
     });
   }
 
@@ -341,8 +400,8 @@ export function JoiningPanel({
             {loadLine}
           </p>
         )}
-        <InviteSettings open={open} asked={sentHere} onUnauthorized={onUnauthorized} {...(canMembers ? {} : { disabledReason: reasonFor('manage_members') })} />
-        <InvitesList who={who} open={open} onUnauthorized={onUnauthorized} />
+        <InviteSettings open={visible} asked={sentHere} onUnauthorized={onUnauthorized} {...(canMembers ? {} : { disabledReason: reasonFor('manage_members') })} />
+        <InvitesList who={who} open={visible} onUnauthorized={onUnauthorized} />
         {loaded === null ? (
           loadLine === null ? (
             <p className="hint">Loading…</p>

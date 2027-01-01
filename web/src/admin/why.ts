@@ -8,7 +8,7 @@
 // has no words for is shown by its name, and a link's own sentence (detail)
 // is shown under it as text.
 import type { KnownPermissionWhyAction, KnownPermissionWhyLinkKind, PermissionWhyAction, PermissionWhyLinkV1 } from '../schema/generated';
-import { refusalLine, type Refusal } from './permissions';
+import { readRefusalLine, type Refusal } from './permissions';
 
 // The actions, in the server's order, with the words that finish "Can X …?".
 // There is no DM or call action, by construction (ADR-017 D3, D10).
@@ -147,7 +147,7 @@ export function whyRefusal(result: Refusal): string {
         break;
     }
   }
-  return refusalLine(result, '').trim();
+  return readRefusalLine(result, '').trim();
 }
 
 // hiddenChannel is how a channel the caller can't see is named.

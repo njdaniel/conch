@@ -30,16 +30,25 @@ export function serverOrigin(text: string): string | null {
   // (hygiene.test.ts: the page loads nothing from anywhere but its own
   // origin); this only reads what the person typed.
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) address = `${secureScheme}//${address}`;
+  // A browser may take a space in the host and write it %20: refuse it here.
+  if (/\s/.test(address.replace(/^[^/]*\/\//, '').split(/[/?#]/)[0] ?? '')) return null;
   let url: URL;
   try {
     url = new URL(address);
   } catch {
     return null;
   }
-  if (url.hostname === '') return null;
+  if (!isHost(url.hostname)) return null;
   if (url.protocol === secureScheme) return url.origin;
   if (url.protocol === 'http:' && loopback.has(url.hostname)) return url.origin;
   return null;
+}
+
+// isHost reports whether a parsed host name is one: a name or an address of
+// dotted labels, or a bracketed IPv6 address. The parser has lower-cased it
+// and written other alphabets as punycode.
+function isHost(host: string): boolean {
+  return /^\[[0-9a-f:.]+\]$/.test(host) || /^[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?$/.test(host);
 }
 
 // serverName is how a kept origin is shown: without the https scheme, which

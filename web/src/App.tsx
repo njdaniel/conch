@@ -2491,6 +2491,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 dispatchChannels({ type: 'settings', id: now.id, visibility: now.visibility, default: now.default, archivedAt: now.archived_at, posting: now.posting });
               }}
               onUnauthorized={onUnauthorized}
+              onLost={refreshChannels}
               onClose={close}
             />
           )}
@@ -2556,6 +2557,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                       enterChannel(channel);
                     }}
                     onUnauthorized={onUnauthorized}
+                    onLost={refreshChannels}
                   />
                 ) : null}
               </>

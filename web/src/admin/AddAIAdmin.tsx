@@ -19,8 +19,8 @@ import { isOwner } from '../memberActions';
 import type { PutAgentManifestRequestV1 } from '../schema/admin';
 import type { Permission } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { permissionName } from './permissions';
-import { personRefusal } from './PersonActions';
+import { lostAnswer, permissionName } from './permissions';
+import { personReadRefusal, personWriteRefusal } from './PersonActions';
 import { SecretOnce } from './SecretOnce';
 
 const defaultChannel = 'admin';
@@ -158,7 +158,12 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
         return;
       }
       if (!live.current) return;
-      setLine(personRefusal(made, 'Nothing was made.'));
+      const why = personWriteRefusal(made, 'Nothing was made.', 'the AI administrator was made');
+      if (lostAnswer(made)) {
+        // It may exist, with no access yet: the list is read again.
+        onChanged();
+        setLine(`${why} An agent named ${agentName} may exist now, with no access. Look for it in the list; to disable it, use “Disable sign-in…” in its ⋯ menu. What you filled in is still here.`);
+      } else setLine(why);
       setStage('form');
       return;
     }
@@ -167,9 +172,8 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
 
     // Whatever fails from here on disables the agent, so nothing half-made
     // holds access.
-    // own, when given, is the page's own line for a cause the server did
-    // not refuse (a write held for approval).
-    const fail = async (what: string, cause: api.InviteRefusal, own?: string): Promise<void> => {
+    // why is the line for the cause.
+    const fail = async (what: string, cause: api.InviteRefusal, why: string): Promise<void> => {
       const undone = await api.disablePrincipal(agent.id);
       if (cause.failure === 'unauthorized') {
         onUnauthorized();
@@ -177,11 +181,15 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       }
       onChanged();
       if (!live.current) return;
-      const why = own ?? personRefusal(cause, '');
+      // A step with no answer is not said to have failed.
+      const said = `${what}${lostAnswer(cause) && why.startsWith('No answer') ? '' : ' failed'}: ${why.trim()}`;
+      const agentAt = `${agentName} (#${String(agent.id)})`;
       setLine(
         undone.ok
-          ? `${what} failed: ${why.trim()} The new agent ${agentName} was disabled, so nothing is left holding access.`
-          : `${what} failed: ${why.trim()} Disabling the new agent ${agentName} (#${String(agent.id)}) failed too: disable it from its menu.`,
+          ? `${said} The new agent ${agentName} was disabled, so nothing is left holding access.`
+          : lostAnswer(undone)
+            ? `${said} The page cannot tell whether the new agent ${agentAt} was disabled: it may exist now and hold access. Look for it in the list, and use “Disable sign-in…” in its ⋯ menu.`
+            : `${said} Disabling the new agent ${agentAt} failed too: disable it from its menu.`,
       );
       setStep('');
       setStage('form');
@@ -191,7 +199,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       setStep('Finding the approval channel…');
       const listed = await api.channelDirectoryAll();
       if (!listed.ok) {
-        await fail('Reading the channels', listed);
+        await fail('Reading the channels', listed, personReadRefusal(listed, ''));
         return;
       }
       const existing = listed.value.find((c) => c.name === channelName);
@@ -200,7 +208,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       if (channelId === undefined) {
         const created = await api.createChannel(channelName, 'private');
         if (!created.ok) {
-        await fail('Making the approval channel', created);
+        await fail('Making the approval channel', created, personWriteRefusal(created, '', 'the approval channel was made'));
         return;
       }
         channelId = created.value.id;
@@ -209,19 +217,19 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       setStep('Seating you and the agent…');
       const decider = await api.putChannelMember(channelName, who.id, { can_decide: true });
       if (!decider.ok) {
-        await fail('Seating you as a decider', decider);
+        await fail('Seating you as a decider', decider, personWriteRefusal(decider, '', 'you were seated as a decider'));
         return;
       }
       const watcher = await api.putChannelMember(channelName, agent.id, { can_decide: false });
       if (!watcher.ok) {
-        await fail('Adding the agent to the approval channel', watcher);
+        await fail('Adding the agent to the approval channel', watcher, personWriteRefusal(watcher, '', 'the agent was added to the approval channel'));
         return;
       }
       // Step 4: the manifest; a non-owner is refused here, by the server.
       setStep('Writing the grant…');
       const written = await api.putAgentManifest(agent.id, manifestFor(agentName, channelId, granted));
       if (!written.ok) {
-        await fail('Writing the grant', written);
+        await fail('Writing the grant', written, personWriteRefusal(written, '', 'the grant was written'));
         return;
       }
       // A write held for approval (issue #3151) granted nothing yet. Only an
@@ -230,7 +238,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       if (written.value.scope_request !== undefined) {
         await fail(
           'Writing the grant',
-          { ok: false, failure: 'invalid' },
+          { ok: false, failure: 'invalid', code: 'held_for_approval' },
           'The server held the grant for approval instead of writing it, so the agent was given nothing.',
         );
         return;
@@ -239,7 +247,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       setStep('Making the credential…');
       const credential = await api.issueCredentialFor(agent.id, 'ai-admin', dayCount * secondsPerDay);
       if (!credential.ok) {
-        await fail('Making the credential', credential);
+        await fail('Making the credential', credential, personWriteRefusal(credential, '', 'the credential was made'));
         return;
       }
       // Step 6: the entry, from the server's name.
@@ -261,7 +269,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       setStage('shown');
     } catch {
       // Nothing here throws what the server said; a surprise is still undone.
-      await fail('Adding the AI administrator', { ok: false, failure: 'network' });
+      await fail('Adding the AI administrator', { ok: false, failure: 'network' }, personWriteRefusal({ failure: 'network' }, '', 'the last step was done'));
     }
   }
 

@@ -42,7 +42,7 @@ import { usePhone } from '../phone';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import type { ChannelListingV1, ChannelMemberV1, ChannelV0 } from '../schema/channel';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, refusalLine, type Refusal } from './permissions';
+import { canDo, lostAnswer, readRefusalLine, writeRefusalLine, type Refusal } from './permissions';
 
 type Line = { readonly text: string; readonly refused: boolean } | null;
 
@@ -64,7 +64,7 @@ export const phoneNote = 'Row actions open from the ⋯ button, or a long press.
 // not make: the codes of the member and rename routes first, then the shared
 // lines by code and permission (permissions.ts). `nothing` says what was left
 // as it was.
-export function channelRefusal(result: Refusal, nothing: string): string {
+export function channelRefusal(result: Refusal, nothing: string, unsure: string): string {
   if (result.failure !== 'network') {
     switch (result.code) {
       case 'channel_not_found':
@@ -87,7 +87,7 @@ export function channelRefusal(result: Refusal, nothing: string): string {
         break;
     }
   }
-  return refusalLine(result, nothing);
+  return writeRefusalLine(result, nothing, unsure);
 }
 
 const peopleLine = (n: number) => (n === 1 ? '1 person' : `${String(n)} people`);
@@ -209,7 +209,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
 
   // run sends one write, once, and says how it went. `done` is the line for
   // success; `then` runs after the server has said yes.
-  function run(write: () => Promise<api.InviteResult<unknown>>, nothing: string, done: string, then: () => void) {
+  function run(write: () => Promise<api.InviteResult<unknown>>, nothing: string, unsure: string, done: string, then: () => void) {
     if (sending.current) return;
     sending.current = true;
     setBusy(true);
@@ -232,7 +232,13 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
         then();
         return;
       }
-      setLine({ text: channelRefusal(result, nothing), refused: true });
+      setLine({ text: channelRefusal(result, nothing, unsure), refused: true });
+      // No answer: the list is read again, and the people shown with it.
+      if (lostAnswer(result)) {
+        reload();
+        if (people !== undefined) void loadPeople(channel);
+        return;
+      }
       // A channel that is gone, or no longer called what this page says, is
       // read again.
       if (channelMoved(result.code) || result.code === 'channel_name_stale') reload();
@@ -360,6 +366,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
               run(
                 () => api.addChannelMember({ name: channel.name, id: channel.id }, name.trim()),
                 'Nobody was added.',
+                `${name.trim()} was added to ${channel.name}`,
                 `Added ${name.trim()} to ${channel.name}.`,
                 () => {
                   reread();
@@ -388,6 +395,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
               run(
                 () => api.renameChannel(channel.id, channel.name, name),
                 'The name was not changed.',
+                'the channel was renamed',
                 `Renamed to ${name}.`,
                 () => {
                   reload();
@@ -423,6 +431,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                           run(
                             () => api.putChannelMember({ name: channel.name, id: channel.id }, m.principal_id, { manages: true }),
                             'Nothing was changed.',
+                            `${name} now manages ${channel.name}`,
                             `${name} now manages ${channel.name}.`,
                             () => {
                               setAsking(null);
@@ -455,6 +464,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                           run(
                             () => api.putChannelMember({ name: channel.name, id: channel.id }, m.principal_id, { manages: false }),
                             'Nothing was changed.',
+                            `${name} stopped managing ${channel.name}`,
                             `${name} no longer manages ${channel.name}.`,
                             () => {
                               void loadPeople(channel);
@@ -479,6 +489,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
                           run(
                             () => api.removeChannelMember({ name: channel.name, id: channel.id }, m.principal_id),
                             'Nobody was removed.',
+                            `${name} was removed from ${channel.name}`,
                             `Removed ${name} from ${channel.name}.`,
                             () => {
                               setRemoving(null);
@@ -530,6 +541,9 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
             applied(channel.id, next);
           }}
           onUnauthorized={onUnauthorized}
+          onLost={() => {
+            reload();
+          }}
           onClose={close}
         />
       ) : null}
@@ -615,7 +629,7 @@ export function ChannelsSection({ who, refresh, directoryTick, focus, onChannels
         if (mine !== reads.current || !stillOpen()) return;
         if (!result.ok) {
           if (result.failure === 'unauthorized') onUnauthorized();
-          else if (result.code === 'permission_denied' || result.code === 'forbidden') setReadLine(refusalLine({ failure: result.failure, code: result.code }, 'No channel is shown.'));
+          else if (result.code === 'permission_denied' || result.code === 'forbidden') setReadLine(readRefusalLine({ failure: result.failure, code: result.code }, 'No channel is shown.'));
           else setReadLine(result.failure === 'network' ? 'Cannot reach the server. The list may be out of date.' : 'The server could not list the channels.');
           return;
         }
@@ -679,6 +693,9 @@ export function ChannelsSection({ who, refresh, directoryTick, focus, onChannels
       )}
       <CreateChannel
         onCreated={() => {
+          changed();
+        }}
+        onLost={() => {
           changed();
         }}
         onUnauthorized={onUnauthorized}

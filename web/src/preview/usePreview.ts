@@ -10,7 +10,7 @@
 // nothing.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
-import { personRefusal } from '../admin/PersonActions';
+import { personReadRefusal } from '../admin/PersonActions';
 import { loadPreview, type PreviewLoad, type PreviewStore } from './store';
 
 export interface PreviewTarget {
@@ -105,8 +105,8 @@ export function usePreview({
         latest.current();
       } else if (result.failure === 'refused') {
         const reason = { failure: 'invalid' as const, ...(result.code === undefined ? {} : { code: result.code }), ...(result.permission === undefined ? {} : { permission: result.permission }) };
-        if (starting) end(refusedStartLine(name, personRefusal(reason, 'Nothing was changed.')));
-        else end(`${endedLine(name)} ${personRefusal(reason, '').trim()}`);
+        if (starting) end(refusedStartLine(name, personReadRefusal(reason, 'Nothing was changed.')));
+        else end(`${endedLine(name)} ${personReadRefusal(reason, '').trim()}`);
       } else if (shown.phase === 'on') {
         set({ ...shown, problem: cannotReach });
       } else {
