@@ -808,7 +808,8 @@ export class ScreenShare {
   // The reason counts only for the share of the last claim (by its
   // started_at). It may come before the room's withdrawal is seen, or after
   // the share already ended without it: then the end is said again, with
-  // the reason.
+  // the reason. A renewal may turn into an operator's stop of the share that was
+  // to come back (issue #3876).
   //
   // startedAt is the start of this person's own share, when it shows one. The
   // claim of a deleted room still shown so was not retired: it is ours again,
@@ -831,7 +832,7 @@ export class ScreenShare {
     } else if (available && holder !== 'me' && this.socketLost && this.told === null && this.judged()) {
       this.told = 'server_interrupted';
     }
-    if (this.told !== null && this.state.kind === 'idle' && this.state.ended === 'server') this.set({ kind: 'idle', ended: this.told });
+    if (this.told !== null && this.state.kind === 'idle' && (this.state.ended === 'server' || (this.state.ended === 'rotated' && this.told !== 'rotated'))) this.set({ kind: 'idle', ended: this.told });
     if (available) {
       this.unexplained = false;
       if (holder === 'me' || this.told !== null) this.socketLost = false;

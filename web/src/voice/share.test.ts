@@ -1282,6 +1282,54 @@ describe('a claim names the share it goes on with', () => {
     expect(t.share.current).toEqual(state);
   });
 
+  // An operator stopped it while it waited for the next room: conchd turns the
+  // renewal's record into the operator's, and refuses the claim (issue #3876).
+  it.each(['before the next connection', 'before conchd answers', 'after conchd refused'] as const)('a room renewed, and an operator stops the share %s: it says so', async (when) => {
+    const t = await live([staleClaim]);
+    t.share.presence('none', rotated);
+    await t.share.lost(true);
+    const byOperator = async () => {
+      t.share.presence('none', { ...operator, ended_at: '2026-10-16T00:01:05.000Z' });
+      await settle();
+    };
+    if (when === 'before the next connection') await byOperator();
+    const answer = deferred<ShareClaimResult>();
+    if (when === 'before conchd answers') t.room.claim = answer;
+    t.share.connected('general', t.stub);
+    await settle();
+    if (when === 'after conchd refused') expect(t.share.current).toEqual({ kind: 'idle', ended: 'rotated' });
+    if (when !== 'before the next connection') await byOperator();
+    answer.resolve(staleClaim);
+    await settle();
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'operator' });
+    expect(t.calls).toContain('stop kept');
+    expect(t.calls).not.toContain('adopt');
+  });
+
+  // The browser ends a kept capture (its own "Stop sharing", the window shared
+  // closed) while conchd is asked: a dead picture is not published.
+  it.each(['a room renewed', 'a full reconnect'] as const)('%s, where the capture ends while conchd answers: nothing is published, and the claim is let go', async (what) => {
+    const t = await live();
+    const answer = (t.room.claim = deferred<ShareClaimResult>());
+    if (what === 'a room renewed') {
+      t.share.presence('none', rotated);
+      await t.share.lost(true);
+      t.share.connected('general', t.stub);
+    } else {
+      t.share.reconnecting();
+      void t.share.reconnected();
+    }
+    await settle();
+    expect(t.named).toEqual([at]);
+    t.room.live = false;
+    answer.resolve(what === 'a room renewed' ? again : granted);
+    await settle();
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'browser' });
+    expect(t.calls).not.toContain('adopt');
+    expect(t.calls).not.toContain('publish');
+    expect(t.released).toEqual([what === 'a room renewed' ? '2026-10-16T00:01:00.000Z' : at]);
+  });
+
   describe('in a full reconnect', () => {
     const waiting = { kind: 'resuming', reconnecting: true };
 

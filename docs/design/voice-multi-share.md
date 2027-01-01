@@ -231,7 +231,7 @@ Presence `sharing_audio` is per participant, as today: the person's own audio tr
 
 ### 5.6 Audit
 
-No new action. `voice_share_started` (`channel=<id> audio=<bool>`, actor the sharer) gains `quality=<resolution>/<fps>` when declared; `voice_share_stopped` (`channel=<id> principal=<sharer> reason=<reason>`, actor the sharer or the moderator), `voice_share_unclaimed`, `voice_share_audio_started` and `voice_share_audio_stopped` are written per stream exactly as today; the `principal=` in the detail already tells one sharer's rows from another's. A refused claim (`voice_share_full`, like `voice_share_busy` before it) writes nothing; a quality change writes nothing (§3.2). Every stream that started gets exactly one stopped row.
+No new action. `voice_share_started` (`channel=<id> audio=<bool>`, actor the sharer) gains `quality=<resolution>/<fps>` when declared; `voice_share_stopped` (`channel=<id> principal=<sharer> reason=<reason>`, actor the sharer or the moderator), `voice_share_unclaimed`, `voice_share_audio_started` and `voice_share_audio_stopped` are written per stream exactly as today; the `principal=` in the detail already tells one sharer's rows from another's. A refused claim (`voice_share_full`, like `voice_share_busy` before it) writes nothing; a quality change writes nothing (§3.2). Every stream that started gets exactly one stopped row, and a second one, `reason=operator after=rotated`, only if a moderator stops it after the rotation and before it is taken on (#3876).
 
 ## 6. Where it travels
 

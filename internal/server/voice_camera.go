@@ -391,6 +391,11 @@ func (s *Server) handleVoiceCameraStop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, schema.ErrorCodeVoiceNotConfigured, "voice is not configured on this server")
 		return
 	}
+	if other {
+		s.voice.stopCameraOf(ctx, channel.ID, caller.ID, target)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	room, ok, err := s.voiceChannelRoom(ctx, channel.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "voice: find the room of a camera failed", "channel", channel.ID, "error", err)
@@ -407,7 +412,7 @@ func (s *Server) handleVoiceCameraStop(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	switch err := s.voice.stopCamera(ctx, room, caller.ID, target, claim); {
+	switch err := s.voice.stopCamera(ctx, room, caller.ID, claim); {
 	case errors.Is(err, errVoiceCameraStale):
 		writeVoiceCameraStale(w)
 		return
@@ -792,17 +797,12 @@ func (p *voicePoller) undoCamera(r *voiceRoomState, mine *voiceCamera, owe bool)
 // ---------------------------------------------------------------------------
 // Ending a claim
 
-// stopCamera ends target's claim in room for callerID: their own (target is
-// the caller, reason=self), or, the handler having checked the caller's
-// standing, someone else's (reason=operator, the caller the row's actor). A
-// room or a person with no claim is left as it is. The claim leaves presence
-// and its row is written before LiveKit is asked to withdraw the source; a
-// withdrawal that fails is retried by the passes, and the stop is never
-// refused for it.
+// stopCamera ends callerID's own claim in room (reason=self). A room or a
+// person with no claim is left as it is.
 //
 // claim, when not nil, is the started_at of the caller's own claim: unless it
 // is the current one, nothing is changed and errVoiceCameraStale is returned.
-func (p *voicePoller) stopCamera(ctx context.Context, room store.VoiceRoom, callerID, target int64, claim *schema.Timestamp) error {
+func (p *voicePoller) stopCamera(ctx context.Context, room store.VoiceRoom, callerID int64, claim *schema.Timestamp) error {
 	r := p.roomNamed(room.RoomName)
 	if r == nil {
 		if claim != nil {
@@ -810,6 +810,56 @@ func (p *voicePoller) stopCamera(ctx context.Context, room store.VoiceRoom, call
 		}
 		return nil
 	}
+	_, err := p.stopCameraIn(ctx, r, callerID, callerID, claim)
+	return err
+}
+
+// stopCameraOf is a moderator's stop of target's claim in the channel, the
+// handler having checked the caller's standing (reason=operator, the caller the
+// row's actor). It stops one that the room's rotation ended and that may still
+// be adopted too, as the share's does (stopShareOf).
+func (p *voicePoller) stopCameraOf(ctx context.Context, channelID, callerID, target int64) {
+	for {
+		p.mu.Lock()
+		r := p.newestRoomLocked(channelID, func(r *voiceRoomState) bool { return r.cameras[target] != nil })
+		if r == nil {
+			events := p.stopRotatedCameraLocked(channelID, callerID, target)
+			p.mu.Unlock()
+			if len(events) > 0 {
+				p.writeEvents(ctx, events...)
+				p.notify(channelID)
+			}
+			return
+		}
+		p.mu.Unlock()
+		if stopped, _ := p.stopCameraIn(ctx, r, callerID, target, nil); stopped {
+			return
+		}
+	}
+}
+
+// stopRotatedCameraLocked is stopRotatedShareLocked for a camera claim. The
+// caller holds p.mu.
+func (p *voicePoller) stopRotatedCameraLocked(channelID, callerID, target int64) []voiceEvent {
+	key := voiceShareEndKey{channelID: channelID, principalID: target}
+	end, ok := p.cameraEnded[key]
+	now := p.now()
+	if !ok || end.Reason != voiceCameraStopRotated || now.Sub(end.EndedAt.Time()) >= voiceCameraAdoptWindow {
+		return nil
+	}
+	end.Reason, end.EndedAt = voiceCameraStopOperator, schema.NewTimestamp(now)
+	p.cameraEnded[key] = end
+	return []voiceEvent{{
+		actor: fmt.Sprintf("principal:%d", callerID), action: store.AuditVoiceCameraStopped, channelID: channelID,
+		detail: fmt.Sprintf("channel=%d principal=%d reason=%s after=%s", channelID, target, voiceCameraStopOperator, voiceCameraStopRotated),
+	}}
+}
+
+// stopCameraIn ends target's claim in r for callerID, and reports whether it
+// did. The claim leaves presence and its row is written before LiveKit is asked
+// to withdraw the source; a withdrawal that fails is retried by the passes, and
+// the stop is never refused for it. claim is stopCamera's.
+func (p *voicePoller) stopCameraIn(ctx context.Context, r *voiceRoomState, callerID, target int64, claim *schema.Timestamp) (bool, error) {
 	r.claims.Lock()
 	defer r.claims.Unlock()
 	r.order.Lock()
@@ -818,12 +868,12 @@ func (p *voicePoller) stopCamera(ctx context.Context, room store.VoiceRoom, call
 	if claim != nil && (r.retired || c == nil || !c.startedAt.Equal(claim.Time())) {
 		p.mu.Unlock()
 		r.order.Unlock()
-		return errVoiceCameraStale
+		return false, errVoiceCameraStale
 	}
 	if r.retired || c == nil {
 		p.mu.Unlock()
 		r.order.Unlock()
-		return nil
+		return false, nil
 	}
 	reason, actor := voiceCameraStopSelf, int64(0)
 	if target != callerID {
@@ -835,7 +885,7 @@ func (p *voicePoller) stopCamera(ctx context.Context, room store.VoiceRoom, call
 	r.order.Unlock()
 	p.notify(r.channelID)
 	p.withdrawCamera(ctx, r, target)
-	return nil
+	return true, nil
 }
 
 // endCameraLocked ends principalID's claim in r with reason, if they hold one
