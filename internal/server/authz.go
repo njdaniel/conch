@@ -298,6 +298,46 @@ func (s *Server) agentMemberGrantAllowed(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
+// agentLeaveAllowed is the manifest gate of a leave. An agent in the temporary
+// room it names needs only a manifest to act by: it holds a place there, so
+// neither a grant nor a spent rate limit keeps it in. For every other channel,
+// one that does not exist and a room it is not in included, the gate is
+// channels.join_public's, whose answer does not depend on the channel. The
+// store decides again in the leave's transaction (agentMayLeaveTx). When it
+// reports false it has written the response.
+func (s *Server) agentLeaveAllowed(w http.ResponseWriter, r *http.Request) bool {
+	caller, ok := ownAgentCall(r)
+	if !ok {
+		return true
+	}
+	ctx := r.Context()
+	inRoom := false
+	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
+	if err == nil && channel.Temporary {
+		inRoom, err = s.store.IsChannelMember(ctx, channel.ID, caller.ID)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		logStoreErr(ctx, "channels: find the room an agent leaves failed", err)
+		writeInternalError(w)
+		return false
+	}
+	if !inRoom {
+		return s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic)
+	}
+	_, reason, err := s.agentManifest(ctx, caller.ID)
+	if err != nil {
+		logStoreErr(ctx, "channels: load the manifest of an agent that leaves failed", err)
+		writeInternalError(w)
+		return false
+	}
+	if reason != "" {
+		s.auditAgentDenial(ctx, caller.ID, routeSubject(r), "", channel.ID, reason)
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return false
+	}
+	return true
+}
+
 // ownAgentCall reports the caller when it is an agent calling on its own
 // credential, not through the admin door (issue #3152): a dispatched call
 // (dispatchedHere) is the door's, decided by the agent's admin grant, and a
@@ -498,9 +538,10 @@ type grantedChannel struct {
 	audience *schema.Audience
 }
 
-// insertMessage stores a message in the channel, authored by the agent. With
-// uploads (issue #1798) the message brings its files with it: they are
-// recorded and attached in the same transaction, and payload is nil.
+// insertMessage stores a message in the channel, authored by the agent, and
+// sends it to its readers (message_delivery.go). With uploads (issue #1798) the
+// message brings its files with it: they are recorded and attached in the same
+// transaction, and payload is nil.
 func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload *schema.Payload, uploads *pendingUploads) (store.Message, error) {
 	var msg store.Message
 	var err error
@@ -541,8 +582,6 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	if err == nil {
 		// A grant is only ever an agent's.
 		g.scope.s.metrics.messagePosted(store.PrincipalAgent)
-		g.scope.s.events.notifyReadState(g.channel.ID, g.scope.identity.principalID)
-		g.scope.s.messageCommitted(g.channel.ID, msg.ID, g.scope.identity.principalID)
 	}
 	return msg, err
 }
@@ -591,18 +630,18 @@ func (g *grantedChannel) listMessages(ctx context.Context, after int64, limit in
 }
 
 // insertScopedMessage stores a message for the audience this grant was
-// authorized for, and returns it with the recipients resolved at post time,
-// for fan-out. The author is the agent and the audience is the grant's: a tool
-// body cannot post as another principal or widen the audience after the check.
+// authorized for, sends it to them (message_delivery.go) and returns it. The
+// author is the agent and the audience is the grant's: a tool body cannot post
+// as another principal or widen the audience after the check.
 // The refusals are computed by storeScopedPost, the same function the REST
 // post uses.
 //
 // With uploads (issue #1798) the message brings its files with it, as in
 // insertMessage.
-func (g *grantedChannel) insertScopedMessage(ctx context.Context, body string, payload *schema.Payload, uploads *pendingUploads) (schema.MessageV2, []int64, *schema.Error) {
+func (g *grantedChannel) insertScopedMessage(ctx context.Context, body string, payload *schema.Payload, uploads *pendingUploads) (schema.MessageV2, *schema.Error) {
 	if g.audience == nil {
 		slog.ErrorContext(ctx, "authz: scoped insert on a grant without an audience")
-		return schema.MessageV2{}, nil, errInternal
+		return schema.MessageV2{}, errInternal
 	}
 	return g.scope.s.storeScopedPost(ctx, store.ScopedPost{
 		ChannelID: g.channel.ID, AuthorID: g.scope.identity.principalID, Body: body, Payload: payload, Audience: *g.audience,
@@ -781,14 +820,15 @@ func (g *replyChannel) replyRoot(ctx context.Context, rootID int64) (store.Messa
 	return g.scope.s.store.ReplyRootMessage(ctx, g.channel.ID, g.scope.reader(), rootID)
 }
 
-// insertReply stores the agent's reply to rootID and returns it with the
-// recipients resolved at post time. The author is the agent. With uploads
+// insertReply stores the agent's reply to rootID, sends it to its readers
+// (message_delivery.go) and returns it. The author is the agent. With uploads
 // (issue #1798) the reply brings its files with it, as in insertMessage.
-func (g *replyChannel) insertReply(ctx context.Context, rootID int64, body string, payload *schema.Payload, uploads *pendingUploads) (store.Message, []int64, error) {
-	return g.scope.s.store.InsertReplyMessage(ctx, store.ReplyPost{
+func (g *replyChannel) insertReply(ctx context.Context, rootID int64, body string, payload *schema.Payload, uploads *pendingUploads) (store.Message, error) {
+	msg, _, err := g.scope.s.store.InsertReplyMessage(ctx, store.ReplyPost{
 		ChannelID: g.channel.ID, AuthorID: g.scope.identity.principalID, RootID: rootID, Body: body, Payload: payload,
 		Uploads: uploads.forStore(ctx),
 	}, g.scope.reader())
+	return msg, err
 }
 
 // channelByID is channelByName for a channel id.
@@ -1142,22 +1182,10 @@ func (s *Server) postReplyMCP(ctx context.Context, scope *agentScope, channelNam
 	if serr := s.agentAttachRefusal(ctx, authorID, scope.subject, granted.channel, payload); serr != nil {
 		return schema.PostMessageResponseV2{}, serr
 	}
-	stored, recipients, err := granted.insertReply(ctx, rootID, body, payload, uploads)
+	stored, err := granted.insertReply(ctx, rootID, body, payload, uploads)
 	if serr := s.scopedPostRefusal(ctx, err, granted.channel.ID, authorID, scope.subject); serr != nil {
 		return schema.PostMessageResponseV2{}, serr
 	}
 	s.metrics.messagePosted(store.PrincipalAgent)
-	message := messageV2FromStore(stored)
-	// Persist-then-broadcast, as for the REST reply.
-	if stored.Audience != nil {
-		s.hub.BroadcastMessageV2(ctx, message, recipients)
-	} else {
-		messageV0 := messageV0FromStore(stored)
-		s.hub.BroadcastMessage(ctx, messageV0)
-		s.hub.BroadcastReply(ctx, messageV1FromStore(stored), message)
-		s.broadcaster.BroadcastMessage(ctx, messageV0)
-	}
-	s.events.notifyReadState(granted.channel.ID, authorID)
-	s.messageCommitted(granted.channel.ID, stored.ID, authorID)
-	return schema.PostMessageResponseV2{Message: message}, nil
+	return schema.PostMessageResponseV2{Message: messageV2FromStore(stored)}, nil
 }

@@ -1,5 +1,6 @@
 import { useState, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import type { PrincipalV0 } from './schema/principal';
 
 // What the server's refusal means to the person, by its code. A name is
@@ -84,12 +85,12 @@ export function ChangeName({
           type="text"
           autoComplete="off"
           value={value}
-          disabled={busy}
+          readOnly={busy}
           onChange={(e) => {
             setValue(e.target.value);
           }}
         />
-        <button type="submit" disabled={busy || value.trim() === ''}>
+        <button type="submit" disabled={value.trim() === ''} {...busyButton(busy)}>
           Save name
         </button>
       </form>

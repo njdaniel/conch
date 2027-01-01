@@ -392,6 +392,7 @@ func (s *Store) reactionWrite(ctx context.Context, channelID int64, reader Reade
 		out = ReactionChange{Changed: changed, Summary: ReactionSummary{ChannelID: channelID, MessageID: messageID, Reactions: counts, AsOf: asOf}}
 		return nil
 	})
+	s.noteWriteResult(err, out.Changed)
 	if err != nil {
 		return ReactionChange{}, err
 	}

@@ -13,6 +13,7 @@ import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditS
 import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
 import { PreviewEntry } from './preview/entry';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -773,6 +774,25 @@ describe('saving', () => {
     expect(await within(region).findByText('You need the permission to change server settings for that. Nothing was saved.')).toBeDefined();
     expect(region.textContent).not.toContain('evil.example');
   });
+
+  it('keeps Save changes focusable and saves once for two presses, then focuses the line that says how it went', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const calls = serve(owner, { 'GET /v1/permissions': () => json(permissionsDoc(2)), 'PUT /v1/permissions': () => new Promise<Response>((resolve) => { answer = resolve; }) });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    const button = within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+    pressTwice(button);
+    await waitFor(() => {
+      expect(puts(calls)).toHaveLength(1);
+    });
+    answer(refusal(409, 'permissions_stale'));
+    await waitFor(() => {
+      expect(document.activeElement?.getAttribute('role')).toBe('status');
+    });
+  });
 });
 
 describe('turning Act as members on for operators', () => {
@@ -891,6 +911,14 @@ describe('what operators issued to others', () => {
     expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
     // The known ones beside it still work as before.
     expect(within(list).getByRole<HTMLButtonElement>('button', { name: 'Revoke hook #9' }).disabled).toBe(false);
+  });
+
+  it('keeps Revoke focusable and sends one request for two presses', async () => {
+    const { calls, list } = await turnedOff({ 'DELETE /v1/credentials/41': () => held() });
+    pressTwice(within(list).getByRole('button', { name: 'Revoke credential #41' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    });
   });
 
   it('revokes a credential and a hook by their routes, and the item goes', async () => {
@@ -1498,6 +1526,18 @@ describe('the permissions page', () => {
     it('is not drawn without manage_members and manage_channels', () => {
       matrix({ ...operator, permissions: ['manage_members'] }, () => undefined);
       expect(screen.queryByRole('button', { name: /Preview as this agent/ })).toBeNull();
+    });
+  });
+
+  it('keeps the setup choice focusable and chooses once for two presses', async () => {
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2, { setup_choice: 'pending' })),
+      'PUT /v1/permissions/setup': () => new Promise<Response>(() => undefined),
+    });
+    await open(ownerToken);
+    pressTwice(await screen.findByRole('button', { name: 'Choose open' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method !== 'GET' && c.path === '/v1/permissions/setup')).toHaveLength(1);
     });
   });
 

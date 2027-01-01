@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 
 export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () => void }) {
   const lifecycle = useRef<AbortController | null>(null);
@@ -81,11 +82,11 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
       ) : confirm ? (
         <div className="actions">
           <p>Generating new codes will invalidate your current set.</p>
-          <button type="button" onClick={generate} disabled={busy}>Replace recovery codes</button>
+          <button type="button" onClick={generate} {...busyButton(busy)}>Replace recovery codes</button>
           <button type="button" onClick={() => { setConfirm(false); }} disabled={busy}>Cancel</button>
         </div>
       ) : (
-        <button type="button" disabled={busy} onClick={remaining > 0 ? () => { setConfirm(true); } : generate}>
+        <button type="button" {...busyButton(busy)} onClick={remaining > 0 ? () => { setConfirm(true); } : generate}>
           {remaining > 0 ? 'Generate new recovery codes' : 'Generate recovery codes'}
         </button>
       )}

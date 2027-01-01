@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
-import { launch, type Launched } from './launch.ts';
+import { launch, windows, type Launched } from './launch.ts';
 
 // The pid of a process in each pid namespace it is in, outermost first.
 function nspid(pid: number): string[] {
@@ -185,6 +185,7 @@ test.describe('the packaged shell', () => {
   });
 
   test('runs the renderer in the Chromium sandbox', async () => {
+    test.skip(windows, 'Linux paths: the proof is the pid namespaces in /proc; the sandbox of Windows has no such thing to read');
     const session = await browser.newBrowserCDPSession();
     const info = await session.send('SystemInfo.getProcessInfo');
     const renderers = info.processInfo.filter((p) => p.type === 'renderer');

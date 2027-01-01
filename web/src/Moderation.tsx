@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { canDo } from './admin/permissions';
@@ -15,7 +15,10 @@ export function ModerationScope({ who, members, guest, children }: { readonly wh
   const human = !guest && who.kind === 'human';
   const operator = human && canDo(who, 'manage_channels');
   const here = human && members.some((m) => m.principal_id === who.id && (m.manages === true || operator));
-  return <Standing.Provider value={{ here, human, operator, author: who.kind === 'human' }}>{children}</Standing.Provider>;
+  const author = who.kind === 'human';
+  // The same value while nothing of it changed: every message row reads it.
+  const standing = useMemo(() => ({ here, human, operator, author }), [here, human, operator, author]);
+  return <Standing.Provider value={standing}>{children}</Standing.Provider>;
 }
 export const useMayRemoveOwn = () => useContext(Standing).author;
 export const useMayModerate = () => useContext(Standing).here;

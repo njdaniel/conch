@@ -462,12 +462,7 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 		slog.ErrorContext(ctx, "mcp: insert failed", "error", err)
 		return schema.PostMessageResponseV2{}, &schema.Error{Code: "internal_error", Message: "internal server error"}
 	}
-	messageV1 := messageV1FromStore(stored)
-	s.hub.BroadcastMessageV1(ctx, messageV1)
-	messageV0 := messageV0FromStore(stored)
-	s.hub.BroadcastMessage(ctx, messageV0)
-	s.broadcaster.BroadcastMessage(ctx, messageV0)
-	return schema.PostMessageResponseV2{Message: schema.MessageV2FromV1(messageV1)}, nil
+	return schema.PostMessageResponseV2{Message: schema.MessageV2FromV1(messageV1FromStore(stored))}, nil
 }
 
 // postScopedMessageMCP posts a message with an audience. The scope decides
@@ -489,11 +484,10 @@ func (s *Server) postScopedMessageMCP(ctx context.Context, scope *agentScope, ch
 	if serr := channel.attachRefusal(ctx, payload); serr != nil {
 		return schema.PostMessageResponseV2{}, serr
 	}
-	message, recipients, serr := channel.insertScopedMessage(ctx, body, payload, uploads)
+	message, serr := channel.insertScopedMessage(ctx, body, payload, uploads)
 	if serr != nil {
 		return schema.PostMessageResponseV2{}, serr
 	}
-	s.hub.BroadcastMessageV2(ctx, message, recipients)
 	return schema.PostMessageResponseV2{Message: message}, nil
 }
 

@@ -38,7 +38,9 @@ export type AuthNotice =
   | 'convertUnkept';
 
 export type AuthState =
-  | { readonly phase: 'restoring' }
+  // unreachable: the server gave no answer, or failed, and is asked again by
+  // itself (issue #3810). Nothing says that the credential is no longer good.
+  | { readonly phase: 'restoring'; readonly unreachable?: true }
   // line is the page's own words for a refused password sign-in, shown in
   // place of a notice.
   | { readonly phase: 'signedOut'; readonly notice: AuthNotice | null; readonly line?: string; readonly rateLimited?: true }
@@ -59,6 +61,8 @@ export type AuthAction =
   // storage and held back for the warning (issue #439).
   | { readonly type: 'held'; readonly principal: WhoAmIResponseV1 }
   | { readonly type: 'failed'; readonly failure: ApiFailure | 'held' }
+  // A stored credential could not be checked now (issue #3810).
+  | { readonly type: 'unreachable' }
   // A password sign-in refused, with the words to show (issue #713).
   | { readonly type: 'refused'; readonly line: string; readonly rateLimited?: boolean }
   // An operator's password was right and a code is asked for (issue #714),
@@ -121,6 +125,8 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
         return signedOut(action.failure === 'unauthorized' ? 'expired' : action.failure);
       }
       return state;
+    case 'unreachable':
+      return state.phase === 'restoring' ? { phase: 'restoring', unreachable: true } : state;
     case 'refused':
       return state.phase === 'checking' || state.phase === 'code'
         ? { phase: 'signedOut', notice: null, line: action.line, ...(action.rateLimited ? { rateLimited: true } : {}) }

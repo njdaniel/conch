@@ -81,7 +81,9 @@
 //   - Temporary rooms (issues #3234 and #3236, temporaryrooms.go): a room's
 //     owner tries a manager's acts on their lobby, another lobby, a permanent
 //     channel and another room, and on the people above them in their own; and
-//     a closed room is gone for the one who owned it.
+//     a closed room is gone for the one who owned it. An agent with the
+//     lobby's voice grants (issue #3249) is told the same of a room as of
+//     none, and is put in one by a holder of manage_channels only.
 //
 // The run says first which commit and conchd it tested.
 //
@@ -431,7 +433,7 @@ func run(h *harness) (summary, error) {
 	if err != nil {
 		return sum, fmt.Errorf("temporary rooms: %w", err)
 	}
-	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; a room its owner ended and one the switch closed were gone for their owners; an invite-only room, made so or switched to it, answered the lobby's manager and a stranger as one that never existed, joining and adding included; a ban on the lobby reached its rooms", tn)
+	h.say("ok   temporary rooms: %d requests; the server starts none yet; a room's owner, who changes their own, was refused every manager's act on both lobbies, a permanent channel and another room, every act on the server's owner in their own, and the community's settings; a room its owner ended and one the switch closed were gone for their owners; an invite-only room, made so or switched to it, answered the lobby's manager and a stranger as one that never existed, joining and adding included; a ban on the lobby reached its rooms; an agent with the lobby's voice grants was told the same of a room and of none and was listed only the room it was in, no manifest named a room, no room's owner added it, and one the server's owner put in an invite-only room had no voice, no run and no chat there, as every agent until voice is opened to them", tn)
 
 	// B's sockets have been open through all of it: a second control, and
 	// every frame since they opened is scanned again.

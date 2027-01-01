@@ -6,6 +6,7 @@
 import type { Browser, BrowserContextOptions, Locator, Page, Request } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
+import { answered } from './livekit-admin';
 import { enter, inbound as inboundStats, joinVoice, leave, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
@@ -133,6 +134,16 @@ test.describe('the persistent call workspace', () => {
 
   test.afterAll(() => {
     stopWorld?.();
+  });
+
+  // Every test starts in an empty room. One whose page closed without its
+  // "leave" reaching LiveKit (people.ts, leave) stays listed until LiveKit
+  // times them out, about 20 s, still sharing: a later test then draws one
+  // tile more than it counts on, and its layout does not fit.
+  test.beforeEach(async ({ }, info) => {
+    const within = 45_000;
+    info.setTimeout(info.timeout + within);
+    await expect.poll(() => answered(vw.participants()), { timeout: within, message: 'the voice room is empty before the test' }).toEqual([]);
   });
 
   // The member cell of use_camera, restored after every revocation check.

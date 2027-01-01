@@ -344,7 +344,7 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
-    rerender({ ...props(), frames: [arrived(message(9))] });
+    rerender({ ...props(), frames: [arrived(message(9, 'hello', 4))] });
     rerender({ ...props(), frames: [arrived(message(9))], eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4)] });
     rerender({ ...props(), frames: [arrived(message(9))], eventsLive: true });
@@ -363,7 +363,7 @@ describe('browser permission and cleanup', () => {
       finish = resolve;
     }));
     rerender({ ...props(), eventsLive: true });
-    rerender({ ...props(), frames: [arrived(message(9))] });
+    rerender({ ...props(), frames: [arrived(message(9, 'hello', 4))] });
     await act(async () => {
       finish({ ok: true, complete: false, value: [message(2), message(3)] });
       await Promise.resolve();
@@ -1025,6 +1025,68 @@ describe('direct message notifications', () => {
       'dm:12:1', 'dm:12:1', 'dm:12:2', 'dm:12:3', 'dm:12:2', 'dm:13:1',
     ]);
     expect(first.result.current.alerts).toHaveLength(3);
+  });
+
+  // Reading (issue #3812). The stream says a conversation changed both for a
+  // mark made on this page and for one made on another device; a snapshot, after
+  // a reconnect or a poll, carries the mark too.
+  const marked = (lastRead: number, last = lastRead) => ({ ...row(last), last_read_id: lastRead, unread: last - lastRead });
+
+  it.each(['the changed signal', 'a snapshot'] as const)('clears a DM’s alerts up to the message read, on %s', async (way) => {
+    visibility('hidden');
+    const first = device('https://first.example', 'all');
+    const otherRow = { ...row(), id: 13 };
+    vi.mocked(first.dm.api.get).mockImplementation((id) => Promise.resolve({ ok: true, value: id === 13 ? otherRow : row() }));
+    await act(() => Promise.resolve());
+    await act(() => {
+      first.dm.frames({ type: 'message', message: direct(1) });
+      first.dm.frames({ type: 'message', message: direct(2) });
+      first.dm.frames({ type: 'message', message: direct(3) });
+      first.dm.frames({ type: 'message', message: { ...direct(1), conversation_id: 13 } });
+      return Promise.resolve();
+    });
+    first.rerender({ ...first.initial, frames: [arrived(message(9, 'hello', 4))] });
+    expect(first.result.current.alerts).toHaveLength(5);
+
+    vi.mocked(first.dm.api.get).mockResolvedValue({ ok: true, value: marked(2, 3) });
+    vi.mocked(first.dm.api.history).mockResolvedValue({ ok: true, value: { order: 'asc', messages: [] } });
+    await act(() => {
+      first.dm.frames(way === 'a snapshot' ? { type: 'snapshot', snapshot: { ...snapshot(), conversations: [marked(2, 3)] } } : { type: 'changed', conversation: row().id });
+      return Promise.resolve();
+    });
+    const left = first.result.current.alerts;
+    expect(left.map((a) => ('conversation' in a ? `${String(a.conversation)}:${String(a.messageId)}` : 'channel'))).toEqual(['12:3', '13:1', 'channel']);
+    expect(FakeNotification.all.map((n) => n.closed.mock.calls.length)).toEqual([1, 1, 0, 0, 0]);
+    // The mark is read, never written: only the reader's own device marks.
+    expect(first.dm.api.markRead).not.toHaveBeenCalled();
+  });
+
+  it('counts a message that arrives while the mark is being read, and does not announce one already read', async () => {
+    visibility('hidden');
+    const first = device('https://first.example');
+    const answer = later<DmResult<DMConversationV1>>();
+    await act(() => Promise.resolve());
+    await act(() => {
+      first.dm.frames({ type: 'message', message: direct(1) });
+      return Promise.resolve();
+    });
+    vi.mocked(first.dm.api.get).mockReturnValue(answer.promise);
+    await act(() => {
+      first.dm.frames({ type: 'changed', conversation: row().id });
+      first.dm.frames({ type: 'message', message: direct(3) });
+      return Promise.resolve();
+    });
+    await act(() => {
+      answer.resolve({ ok: true, value: marked(2, 3) });
+      return Promise.resolve();
+    });
+    // Message 2 was read before this page heard of it.
+    await act(() => {
+      first.dm.frames({ type: 'message', message: direct(2) });
+      return Promise.resolve();
+    });
+    expect(first.result.current.alerts.map((a) => ('messageId' in a ? a.messageId : null))).toEqual([3]);
+    expect(FakeNotification.all.map((n) => n.options.tag)).toEqual(['dm:12:1', 'dm:12:3']);
   });
 
   it.each(['allowed', 'revoked', 'revoked during check', 'logout during check', 'logout before click'] as const)(

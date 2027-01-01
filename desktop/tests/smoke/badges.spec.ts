@@ -8,14 +8,10 @@
 // Storage is session-only (--password-store=basic, as launch.ts does), so
 // both sign-ins are held in main's memory for this run: members' sign-ins,
 // which the poll may use.
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
-import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, privateDir, removeDir, type Launched } from './launch.ts';
 
 const bar = (page: Page) => page.getByRole('banner', { name: 'Server' });
 
@@ -36,7 +32,7 @@ test.describe('rail badges for a server not in force', () => {
     test.setTimeout(300_000);
     a = await startConchd();
     b = await startConchd();
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-badges-'));
+    userData = privateDir('conch-desktop-badges-');
     app = launch({ debugPort: true, userData });
     browser = await chromium.connectOverCDP(await app.cdpUrl());
     page = await livePage(browser);
@@ -47,7 +43,7 @@ test.describe('rail badges for a server not in force', () => {
     await app.stop();
     await a.stop();
     await b.stop();
-    rmSync(userData, { recursive: true, force: true });
+    removeDir(userData);
   });
 
   test('a message posted on B while A is in force shows on B’s entry as New messages', async () => {
