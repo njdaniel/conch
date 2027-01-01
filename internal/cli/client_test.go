@@ -1219,3 +1219,125 @@ func TestClientReadState(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageSendsNormalizeLineBreaks(t *testing.T) {
+	for _, route := range []struct {
+		name, path string
+		thread     int64
+		send       func(context.Context, *Client, string) error
+	}{
+		{"channel", "/v2/channels/general/messages", 0, func(ctx context.Context, c *Client, text string) error {
+			_, err := c.PostMessageV2(ctx, "general", 7, text, nil)
+			return err
+		}},
+		{"thread", "/v2/channels/general/messages", 12, func(ctx context.Context, c *Client, text string) error {
+			_, err := c.PostReplyV2(ctx, "general", 7, 12, text)
+			return err
+		}},
+		{"direct message", "/v1/dms/42/messages", 0, func(ctx context.Context, c *Client, text string) error {
+			_, err := c.SendDM(ctx, 42, NewDMText(text))
+			return err
+		}},
+	} {
+		for _, tt := range []struct{ name, text, want string }{
+			{"CR", "  eggs\rmilk\rbread  ", "  eggs\nmilk\nbread  "},
+			{"CRLF and CR", "eggs\r\nmilk\rbread", "eggs\nmilk\nbread"},
+			{"LF and other characters", "  eggs\n\tmilk\u2028bread 😀\n", "  eggs\n\tmilk\u2028bread 😀\n"},
+		} {
+			t.Run(route.name+"/"+tt.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != route.path {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					var text string
+					decoder := json.NewDecoder(r.Body)
+					if route.name == "direct message" {
+						var msg schema.PostDMMessageRequestV1
+						if err := decoder.Decode(&msg); err != nil {
+							t.Error(err)
+						}
+						text = msg.Body
+					} else {
+						var msg schema.PostMessageRequestV2
+						if err := decoder.Decode(&msg); err != nil || msg.ThreadRootID != route.thread {
+							t.Errorf("thread root %d, want %d, decode error %v", msg.ThreadRootID, route.thread, err)
+						}
+						text = msg.Body
+					}
+					if text != tt.want {
+						t.Errorf("sent %q, want %q", text, tt.want)
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_ = json.NewEncoder(w).Encode(schema.Error{Code: "test_refusal", Message: "test complete"})
+				}))
+				defer srv.Close()
+				c, err := NewClient(srv.URL, srv.Client())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := route.send(t.Context(), c, tt.text); !IsServerCode(err, "test_refusal") {
+					t.Fatalf("send did not reach the test endpoint: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A decision that may have counted is told from one that did not (#3936).
+func TestUnanswered(t *testing.T) {
+	cut := func(w http.ResponseWriter, head string) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = buf.WriteString(head)
+		_ = buf.Flush()
+		_ = conn.Close()
+	}
+	refuse := func(status int, code string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(schema.Error{Code: code, Message: "no"})
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		handle http.HandlerFunc
+		want   bool
+	}{
+		{"cut before the answer", func(w http.ResponseWriter, _ *http.Request) { cut(w, "") }, true},
+		{"cut inside the answer", func(w http.ResponseWriter, _ *http.Request) {
+			cut(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"appro")
+		}, true},
+		{"no answer in time", func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+		}, true},
+		{"a proxy's error page", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, true},
+		{"a page in place of the answer", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }, true},
+		{"refused by the server", refuse(http.StatusConflict, "approval_terminal"), false},
+		{"failed in the server", refuse(http.StatusInternalServerError, "internal_error"), true},
+		{"signed out", refuse(http.StatusUnauthorized, "unauthorized"), false},
+		{"refused without a document", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }, false},
+		{"never connected", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handle)
+			defer srv.Close()
+			if tt.handle == nil {
+				srv.Close()
+			}
+			c, err := NewClient(srv.URL, srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			_, err = c.CastDecision(ctx, 1, schema.CastDecisionRequestV1{PrincipalID: 7, OptionID: "yes", Reason: "fine"})
+			if err == nil || Unanswered(err) != tt.want {
+				t.Errorf("Unanswered(%v) = %v, want %v", err, Unanswered(err), tt.want)
+			}
+		})
+	}
+}

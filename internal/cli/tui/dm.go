@@ -278,7 +278,7 @@ func (m Model) dmKey(key tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) dmInboxKey(key tea.KeyMsg) (Model, tea.Cmd) {
 	if m.dm.opening {
 		if key.String() != "enter" {
-			m.dm.draft = editDMDraft(m.dm.draft, key)
+			m.dm.draft = editDraft(m.dm.draft, key)
 			return m, nil
 		}
 		if m.dm.busy {
@@ -352,13 +352,13 @@ func (m Model) dmHistoryKey(key tea.KeyMsg) (Model, tea.Cmd) {
 		m.dm.scroll = 0
 	default:
 		if m.dm.retry.ClientNonce == "" && !m.dmBlocked() {
-			m.dm.draft = editDMDraft(m.dm.draft, key)
+			m.dm.draft = editDraft(m.dm.draft, key)
 		}
 	}
 	return m, nil
 }
 
-func editDMDraft(draft string, key tea.KeyMsg) string {
+func editDraft(draft string, key tea.KeyMsg) string {
 	if key.Type == tea.KeyBackspace && draft != "" {
 		clusters := textClusters(draft)
 		return strings.TrimSuffix(draft, clusters[len(clusters)-1].text)

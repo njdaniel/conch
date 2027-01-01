@@ -417,7 +417,7 @@ func TestHelpOverlay(t *testing.T) {
 	// In the decision prompt ctrl+c cancels the decision, help or no help;
 	// it does not quit and throw the reason away with the program.
 	decide := approvalModel(t, modeDecision, 80, 24, testApproval("body", 2))
-	decide.input = "a reason"
+	decide.decisionReason = "a reason"
 	decide, _ = keys(t, decide, "f1")
 	if got, cmd := keys(t, decide, "ctrl+c"); got.help || got.mode != modeInbox || cmd != nil {
 		t.Errorf("ctrl+c with the help open in the decision prompt: help %v, mode %d, command %v; want the decision cancelled", got.help, got.mode, cmd != nil)
@@ -442,8 +442,8 @@ func TestHelpOverlay(t *testing.T) {
 		}
 	}
 	decision := approvalModel(t, modeDecision, 80, 24, testApproval("body", 2))
-	if got, _ := keys(t, decision, "?"); got.help || got.input != "?" {
-		t.Errorf("? in the decision prompt: help %v, input %q; want it typed", got.help, got.input)
+	if got, _ := keys(t, decision, "?"); got.help || got.decisionReason != "?" {
+		t.Errorf("? in the decision prompt: help %v, input %q; want it typed", got.help, got.decisionReason)
 	}
 
 	// On a small terminal the help scrolls, and says how much is below.
@@ -718,7 +718,7 @@ func TestApprovalsInTheWideLayout(t *testing.T) {
 	if got, _ := updated(t, m, click(x, y)); got.selApproval != 2 {
 		t.Errorf("clicking A02 selected %d", got.selApproval)
 	}
-	m.mode, m.input = modeDecision, "because"
+	m.mode, m.decisionReason = modeDecision, "because"
 	checkScreen(t, m.View(), 160, 48)
 	for i := 3; i >= 0; i-- {
 		x, y := find(t, m, fmt.Sprintf("Option %02d", i+1))
@@ -1069,5 +1069,38 @@ func TestChatTitleRoom(t *testing.T) {
 				t.Errorf("chatTitleRoom = %d, want %d", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStatusGivesRefusalsRoom(t *testing.T) {
+	const refusal = "You do not have permission to post messages in this channel."
+	for _, tt := range []struct {
+		name string
+		mode mode
+		set  func(*Model, string)
+	}{
+		{"chat", modeChannels, func(m *Model, s string) { m.channelStatus = s }},
+		{"inbox", modeInbox, func(m *Model, s string) { m.inboxStatus = s }},
+		{"decision", modeDecision, func(m *Model, s string) { m.inboxStatus = s }},
+		{"agents", modeAgents, func(m *Model, s string) { m.agentsStatus = s }},
+		{"runs", modeRuns, func(m *Model, s string) { m.runs.note = s }},
+		{"run detail", modeRun, func(m *Model, s string) { m.rd.status = s }},
+		{"directory", modeDirectory, func(m *Model, s string) { m.dir.note = s }},
+		{"community", modeCommunity, func(m *Model, s string) { m.community.note = s }},
+		{"direct messages", modeDM, func(m *Model, s string) { m.dm.status = s }},
+	} {
+		for _, width := range []int{40, 80} {
+			t.Run(fmt.Sprintf("%s/%d", tt.name, width), func(t *testing.T) {
+				m := approvalModel(t, tt.mode, width, 24, testApproval("body", 2))
+				m.userName = strings.Repeat("long username ", 12)
+				tt.set(&m, refusal)
+				view := stripANSI(m.View())
+				checkScreen(t, view, width, 24)
+				last := strings.Split(view, "\n")[23]
+				if want := fitCells(m.status(), width); !strings.Contains(last, want) {
+					t.Errorf("status = %q, want %q", last, want)
+				}
+			})
+		}
 	}
 }
