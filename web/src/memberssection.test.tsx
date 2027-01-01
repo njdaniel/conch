@@ -1529,6 +1529,7 @@ describe('what a person issued to others', () => {
     expect(question.textContent).toContain(
       'This also ends what other people made while using a credential operator-1 gave them, including credentials and hooks of agents. Sign-ins of their own stay.',
     );
+    expect(question.textContent).toContain('Open sign-in links and invites that operator-1, or somebody using such a credential, made close too; whoever already joined stays.');
     expect(sent(calls, 'POST', /issued\/revoke-all$/)).toEqual([]);
     fireEvent.click(within(question).getByRole('button', { name: 'Yes, revoke all' }));
     const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' });
