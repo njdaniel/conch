@@ -61,6 +61,8 @@ export function usePageShortcuts(shortcuts: readonly Shortcut[], onKey: (event: 
   useEffect(() => {
     function handleKey(event: globalThis.KeyboardEvent) {
       const now = latest.current;
+      // A browser that fills in a form sends a keydown without a key.
+      if (typeof event.key !== 'string') return;
       if (!now.shortcuts.some((shortcut) => matchesShortcut(event, shortcut))) return;
       if (event.isComposing || (!anyField && isTyping(event.target) && !inComposer(event.target)) || now.modal || dialogOpen()) return;
       now.onKey(event);

@@ -233,6 +233,21 @@ describe('shortcut dialog checks', () => {
   });
 });
 
+describe('a keydown without a key', () => {
+  it('is let go, as browsers send one when they fill in a form', () => {
+    const { onOpen } = setup();
+    const errors = vi.fn((event: ErrorEvent) => { event.preventDefault(); });
+    window.addEventListener('error', errors);
+    try {
+      screen.getByLabelText('Message').dispatchEvent(new Event('keydown', { bubbles: true }));
+    } finally {
+      window.removeEventListener('error', errors);
+    }
+    expect(errors).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
 describe('moving between channels', () => {
   it('Alt+Down and Alt+Up move through the sidebar order', () => {
     const { onOpen } = setup();
