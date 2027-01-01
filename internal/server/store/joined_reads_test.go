@@ -1057,6 +1057,17 @@ func TestJoinedBatchedReadContinuesForRemainingCaller(t *testing.T) {
 				answers[i] = askJoinedBatch(&j, contexts[i], i, read)
 				eventually(t, "the next batched reader", func() bool { return j.waiting(1) == i+1 })
 			}
+			j.mu.Lock()
+			held := j.running[1]
+			j.mu.Unlock()
+			stillWait := func(n int) func() bool {
+				return func() bool {
+					j.mu.Lock()
+					defer j.mu.Unlock()
+					return held.waiters == n
+				}
+			}
+			eventually(t, "all three to be counted", stillWait(3))
 			close(releasePredecessor)
 			if err := <-predecessor; err != nil {
 				t.Fatal(err)
@@ -1071,6 +1082,9 @@ func TestJoinedBatchedReadContinuesForRemainingCaller(t *testing.T) {
 				cancels[0]()
 			}
 			cancels[2]()
+			// Both have left before the statement ends: a read that is wrongly
+			// cancelled for them is caught by the check after it.
+			eventually(t, "two callers to leave", stillWait(1))
 			close(finishFirst)
 
 			for i, out := range answers {
@@ -1107,8 +1121,8 @@ func TestJoinedReadAcceptsACallerAfterEverybodyLeaves(t *testing.T) {
 	}()
 	<-predecessorStarted
 
-	read := func(_ context.Context, asked []int) ([]string, error) {
-		return joinedBatchValues(asked), nil
+	read := func(ctx context.Context, asked []int) ([]string, error) {
+		return joinedBatchValues(asked), ctx.Err()
 	}
 	makerCtx, cancelMaker := context.WithCancel(t.Context())
 	maker := askJoinedBatch(&j, makerCtx, 0, read)
