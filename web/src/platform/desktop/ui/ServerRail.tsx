@@ -202,23 +202,26 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused, inbox
   latest.current = { profiles, switchTo, modal };
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent): void {
+      const primary = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const digit = primary && !event.altKey && !event.shiftKey
+        ? /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : undefined)
+        : undefined;
+      const step = primary && !event.altKey && event.shiftKey
+        ? event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : null
+        : null;
+      if (digit === undefined && step === null) return;
       const now = latest.current;
       // A held key's repeats switch nothing: one press, one switch.
       if (event.repeat || event.defaultPrevented || event.isComposing || isTyping(event.target) || now.modal || dialogOpen()) return;
-      const primary = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!primary || event.altKey) return;
-      if (!event.shiftKey) {
-        const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : undefined);
-        if (digit === undefined) return;
+      if (digit !== undefined) {
         const target = now.profiles[Number(digit) - 1];
         if (target === undefined) return;
         event.preventDefault();
         now.switchTo(target);
         return;
       }
-      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      if (step === null) return;
       event.preventDefault();
-      const step = event.key === 'ArrowDown' ? 1 : -1;
       const at = now.profiles.findIndex((p) => p.active);
       const target = now.profiles[at === -1 ? (step === 1 ? 0 : now.profiles.length - 1) : at + step];
       if (target !== undefined) now.switchTo(target);

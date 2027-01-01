@@ -626,8 +626,11 @@ type VoicePresenceV1 struct {
 	ChannelID int64 `json:"channel_id"`
 	// Configured is whether this conchd has LiveKit configured at all.
 	Configured bool `json:"configured"`
-	// Available is whether LiveKit answered on the last pass. Always false
-	// when Configured is false.
+	// Available is whether the server knows who is in the channel's voice:
+	// LiveKit answers, and the channel's room has been read since it last did
+	// not. False says nothing about who is there. A room that stays unreadable
+	// while LiveKit answers for others counts as empty after a short while.
+	// Always false when Configured is false.
 	Available bool `json:"available"`
 	// Rooms lists the rooms the caller may see with their participants.
 	Rooms []VoicePresenceRoom `json:"rooms"`
@@ -684,8 +687,11 @@ type VoicePresenceV2 struct {
 	ChannelID int64 `json:"channel_id"`
 	// Configured is whether this conchd has LiveKit configured at all.
 	Configured bool `json:"configured"`
-	// Available is whether LiveKit answered on the last pass. Always false
-	// when Configured is false.
+	// Available is whether the server knows who is in the channel's voice:
+	// LiveKit answers, and the channel's room has been read since it last did
+	// not. False says nothing about who is there. A room that stays unreadable
+	// while LiveKit answers for others counts as empty after a short while.
+	// Always false when Configured is false.
 	Available bool `json:"available"`
 	// Rooms lists the rooms the caller may see with their participants.
 	Rooms []VoicePresenceRoomV2 `json:"rooms"`

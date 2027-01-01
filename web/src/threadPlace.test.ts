@@ -1,7 +1,7 @@
 // A thread laid out by hand, since jsdom has no layout: each reply is a name
 // line, its text wrapped at so many characters, and a space under it.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { placeOffset, readThreadPlace, restoreThreadPlace } from './threadPlace';
+import { partsUnder, placeOffset, placeStillThere, readThreadPlace, restoreThreadPlace } from './threadPlace';
 
 const lineHeight = 20;
 const gap = 8;
@@ -153,6 +153,76 @@ describe('a reading place in a thread', () => {
     height = 120;
     restoreThreadPlace(place, scroller);
     expect(scrollTop).toBe(startOf(texts.length) - height);
+  });
+
+  // A block draws the rows of who is blocked anew: same message, new row.
+  function drawAnew(reply: number, length: number) {
+    const old = pane.querySelectorAll('li')[reply];
+    if (old === undefined) throw new Error('no such reply');
+    const row = old.cloneNode(true) as HTMLElement;
+    const text = document.createTextNode('x'.repeat(length));
+    row.querySelector('.body')?.replaceChildren(text);
+    old.replaceWith(row);
+    texts[reply] = text;
+  }
+  function read() {
+    const place = readThreadPlace(pane, scroller);
+    if (place === null) throw new Error('no place in the thread');
+    return { place, seen: partsUnder(place, pane, scroller) };
+  }
+
+  it('is held by the next reply in view when its own was drawn anew', () => {
+    pane.querySelectorAll('li').forEach((row, i) => { row.dataset.messageId = String(i); });
+    // In the last lines of reply 1, with replies 2 and 3 below it.
+    scrollTop = startOf(2) - 60;
+    const { place, seen } = read();
+    expect(seen[0]?.part).toBe(pane.querySelectorAll('li')[1]);
+    const below = startOf(2) - scrollTop;
+    // Rows above the thread may have moved it before the place is put back.
+    scrollTop += 500;
+    drawAnew(1, 10);
+    const held = placeStillThere(place, seen, pane, scroller);
+    expect(held?.part).toBe(pane.querySelectorAll('li')[2]);
+    if (held !== null) restoreThreadPlace(held, scroller);
+    expect(startOf(2) - scrollTop).toBe(below);
+  });
+
+  it('goes to the start of its own reply when nothing else was in view', () => {
+    pane.querySelectorAll('li').forEach((row, i) => { row.dataset.messageId = String(i); });
+    scrollTop = startOf(1) + 300;
+    const { place, seen } = read();
+    expect(seen).toHaveLength(1);
+    drawAnew(1, 10);
+    const held = placeStillThere(place, seen, pane, scroller);
+    if (held === null) throw new Error('the place is lost');
+    restoreThreadPlace(held, scroller);
+    expect(scrollTop).toBe(startOf(1));
+  });
+
+  it('is not held by a day label above replies drawn anew, unless it is all there is', () => {
+    const rows = pane.querySelectorAll('li');
+    rows.forEach((row, i) => { if (i > 0) row.dataset.messageId = String(i); });
+    // Reply 0 stands for the day label.
+    rows[0]?.setAttribute('role', 'presentation');
+    texts[1]?.replaceData(0, 390, '');
+    height = 400;
+    scrollTop = startOf(1) - 20;
+    const { place, seen } = read();
+    expect(place.part).toBe(rows[0]);
+    const below = startOf(2) - scrollTop;
+    drawAnew(1, 400);
+    const held = placeStillThere(place, seen, pane, scroller);
+    expect(held?.part).toBe(rows[2]);
+    if (held !== null) restoreThreadPlace(held, scroller);
+    expect(startOf(2) - scrollTop).toBe(below);
+    expect(placeStillThere(place, seen.slice(0, 2), pane, scroller)).toBe(place);
+  });
+
+  it('stays what it was while its own reply is there', () => {
+    scrollTop = startOf(2) - 60;
+    const { place, seen } = read();
+    drawAnew(3, 10);
+    expect(placeStillThere(place, seen, pane, scroller)).toBe(place);
   });
 
   it('has no place in a thread that ends above the view, and loses one whose text is gone', () => {

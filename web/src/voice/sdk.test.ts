@@ -83,6 +83,8 @@ interface StubPub {
   unmute: () => Promise<void>;
 }
 interface Stub {
+  // The SDK's own engine, for the tests that need one (issue #3858).
+  engine: object | undefined;
   handlers: Map<string, (...args: unknown[]) => void>;
   calls: string[];
   captureOptions: unknown;
@@ -254,6 +256,7 @@ const state = vi.hoisted((): Stub => {
   const stubFactory = () => () => undefined;
   const levelCalls: unknown[][] = [];
   return {
+    engine: undefined,
     handlers: new Map(),
     calls: [],
     captureOptions: undefined,
@@ -584,6 +587,7 @@ vi.mock('livekit-client', () => {
       return Promise.resolve(state.devices.filter((d) => d.kind === kind));
     }
     remoteParticipants = state.remote;
+    engine = state.engine;
     // The room's own name, as the server says it once connected.
     name = 'sfu-room-name-1581';
     localParticipant = {
@@ -730,6 +734,7 @@ vi.mock('livekit-client', () => {
     PublishTrackError,
     DisconnectReason: { ROOM_DELETED: 5, PARTICIPANT_REMOVED: 4, DUPLICATE_IDENTITY: 2, SERVER_SHUTDOWN: 3 },
     ConnectionState: { Disconnected: 'disconnected' },
+    EngineEvent: { SignalConnected: 'signalConnected', SignalResumed: 'signalResumed' },
     LogLevel: { warn: 3 },
     LoggerNames: { Default: 'livekit' },
     Track: {
@@ -784,7 +789,7 @@ vi.mock('livekit-client', () => {
   };
 });
 
-import { callMicrophoneInstead, callMicrophoneLost, cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
+import { callMicrophoneInstead, callMicrophoneLost, cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, unpublishWait, wanted, watchScreenCapture, type ShareLayer } from './sdk';
 import type { Room, RoomEvents } from './connection';
 
 // jsdom's elements have no speakers to choose; a browser's do.
@@ -1233,6 +1238,35 @@ describe('a private call microphone', () => {
 
 // The line of a private call (issue #3823): the SDK's events and the page's own
 // look each second reach the handle, and stop with the call.
+// Issue #3858: a room left while the SDK reconnects must not come back. What
+// that takes is sdkClosedRoom.test.ts's, with the SDK itself; here, that both
+// kinds of room are left so.
+describe('a room left for good', () => {
+  afterEach(() => { state.engine = undefined; });
+  const engine = () => ({ client: { connectOptions: undefined as unknown, sendLeave: () => Promise.resolve(), isDisconnected: true }, isClosed: true, on: vi.fn().mockReturnThis(), close: () => Promise.resolve() });
+
+  it.each([
+    ['channel voice', async () => {
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', true, events);
+      await room.close();
+    }],
+    ['a private call', async () => {
+      const abort = new AbortController();
+      await connectPrivateCall({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1, abort.signal, () => undefined);
+      abort.abort();
+      await settle();
+    }],
+  ] as const)('%s', async (_what, leave) => {
+    const left = engine();
+    state.engine = left;
+    await leave();
+    expect(state.calls).toContain('disconnect');
+    expect(() => { left.client.connectOptions = {}; }).toThrow('this room was left');
+    expect(left.on).toHaveBeenCalledWith('signalConnected', expect.any(Function));
+  });
+});
+
 describe('a private call line', () => {
   const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 3_600_000).toISOString() }) as PrivateCallSessionV1;
   beforeEach(() => { vi.useFakeTimers(); });
@@ -3766,8 +3800,10 @@ describe('sharing a screen', () => {
     await settle();
     // The unpublish has not answered, and the capture is stopped all the same.
     expect(done).toBe(false);
-    expect(state.calls.filter((c) => c.startsWith('unpublish'))).toEqual(['unpublish screen_share']);
+    expect(state.calls.filter((c) => c.startsWith('unpublish'))).toEqual(['unpublish screen_share', 'unpublish screen_share_audio']);
     expect(state.screenTracks.map((t) => t.stopped > 0)).toEqual([true, true]);
+    // Nor does a LiveKit that is away hold up the stop (issue #3857).
+    await vi.waitFor(() => { expect(done).toBe(true); }, { timeout: unpublishWait + 1_000 });
   });
 
   it('a Leave stops a share picked but not published', async () => {
