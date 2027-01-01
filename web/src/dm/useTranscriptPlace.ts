@@ -6,8 +6,9 @@
 // notice, a longer draft, the voice panel, the window) or a row does (a
 // translation, issue #2838): a reader at the newest message stays there, one
 // reading back keeps the message at the top of the view. Older messages are put
-// above: the reader keeps that message too. When a new message goes to the
-// newest is for the transcript to say. Whether a reader is still at the newest
+// above: the reader keeps that message too. A new message is brought into view
+// for one at the newest message, and for one who has sent it, which is for the
+// transcript to say. Whether a reader is still at the newest
 // message, also while the wheel is about to take them away, is wheelAhead.ts's
 // to say, as in a channel (issue #3867).
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
@@ -39,7 +40,7 @@ function putRowBack(log: HTMLElement, { row, offset }: Place) {
 
 const sizesOf = (log: HTMLElement) => [log.offsetWidth, log.clientHeight, log.querySelector<HTMLElement>('ol')?.offsetHeight].join();
 
-export function useTranscriptPlace(log: RefObject<HTMLElement | null>, shown: boolean, oldest: number | undefined): () => void {
+export function useTranscriptPlace(log: RefObject<HTMLElement | null>, shown: boolean, oldest: number | undefined): (own: boolean) => void {
   const place = useRef<Place>({ end: 0, row: null, offset: 0 });
   const wheel = useWheelAhead();
 
@@ -53,6 +54,8 @@ export function useTranscriptPlace(log: RefObject<HTMLElement | null>, shown: bo
     const el = log.current;
     const list = el?.querySelector('ol') ?? null;
     if (!shown || el === null || list === null || typeof ResizeObserver !== 'function') return;
+    // A log drawn anew opens at its end.
+    place.current = { end: 0, row: null, offset: 0 };
     let settled = sizesOf(el);
     // Just drawn, or hidden until now: where the scroll is then is not the
     // reader's doing.
@@ -102,12 +105,17 @@ export function useTranscriptPlace(log: RefObject<HTMLElement | null>, shown: bo
     };
   }, [log, shown, wheel]);
 
-  return useCallback(() => {
+  return useCallback((own: boolean) => {
     const el = log.current;
     if (el === null || typeof el.scrollTo !== 'function') return;
+    const go = () => {
+      el.scrollTo({ top: el.scrollHeight });
+      // Noted here: the scroll event can come after the observer has run.
+      if (el.clientHeight > 0) place.current = placeOf(el);
+    };
+    const { end } = place.current;
+    if (!own && (end === null || !wheel.follows(el, end, go))) return;
     wheel.forget();
-    el.scrollTo({ top: el.scrollHeight });
-    // Noted here: the scroll event can come after the observer has run.
-    if (el.clientHeight > 0) place.current = placeOf(el);
+    go();
   }, [log, wheel]);
 }
