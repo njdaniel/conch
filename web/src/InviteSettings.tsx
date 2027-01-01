@@ -23,6 +23,7 @@
 // sends the same change again; a cancel leaves the switch as it was.
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import { refusalLine as byCode } from './admin/permissions';
 
 type Line = { readonly text: string; readonly refused: boolean };
@@ -169,10 +170,12 @@ export function InviteSettings({
             <input
               type="checkbox"
               checked={paused}
-              disabled={busy || disabledReason !== undefined}
+              disabled={disabledReason !== undefined}
+              {...busyButton(busy)}
               aria-describedby={`${id}-state`}
               ref={box}
               onChange={(event) => {
+                if (busy) return;
                 if (!event.target.checked) {
                   setAsking(false);
                   change(false);

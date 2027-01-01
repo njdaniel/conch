@@ -140,9 +140,11 @@ import {
 import { platform } from '../platform';
 import type { PrivateCallSessionV1 } from '../schema/generated';
 import type { CallMicrophone, PrivateCallMediaHandle } from '../calls/api';
+import { deviceReason, errorName, findDevice, goneErrors, outputMoved, outputRefused, type Output } from './devices';
+import { CallLine } from '../calls/line';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
-import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
+import type { CameraTrack, Microphone, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
 import { onPhoneHide, pageHiddenOnTouchPhone } from './phoneHide';
 import { personOf, principalOf, publisherOf } from './presence';
 import { maxPreviews, offersPreview, previewLayer, type Layer } from './previews';
@@ -199,6 +201,67 @@ export function quietSdk(): void {
 
 quietSdk();
 
+// listOutputs lists the browser's outputs without asking for any device:
+// permission requests off, so reading the list never captures one. An
+// output the browser does not name is left out.
+async function listOutputs(): Promise<readonly Output[]> {
+  if (!supportsAudioOutputSelection()) return [];
+  const outputs = await LiveKitRoom.getLocalDevices('audiooutput', false);
+  return outputs.filter((d) => d.label !== '').map((d) => ({ id: d.deviceId, label: d.label }));
+}
+
+// RoomSpeakers is the output one room plays on, in channel voice and in a
+// private call.
+class RoomSpeakers {
+  // The output chosen: '' is the system default.
+  private output = '';
+
+  constructor(private readonly room: LiveKitRoom) {}
+
+  // switchTo plays every voice of the room on the output given ('' for the
+  // system default): those playing now, and those to come on this connection.
+  // Called before connecting, it is where the first track plays. A browser
+  // that cannot choose is not asked. A refusal puts sound back where it was,
+  // and rejects.
+  async switchTo(id: string): Promise<void> {
+    if (!supportsAudioOutputSelection()) return;
+    const before = this.output;
+    this.output = id;
+    try {
+      await this.room.switchActiveDevice('audiooutput', id);
+    } catch (err) {
+      // Some voices may have moved before the refusal: all go back.
+      if (this.output === id) {
+        this.output = before;
+        await this.room.switchActiveDevice('audiooutput', before).catch(() => undefined);
+      }
+      throw err;
+    }
+  }
+
+  // changed is the room's word that a device in use changed. A switch of our
+  // own names the output chosen. Any other is the SDK's, after the output in
+  // use went (or, on the system default, a change of the devices listed): the
+  // system default is chosen again, and any other output is told (moved).
+  changed(kind: MediaDeviceKind, id: string, moved: (id: string) => void): void {
+    if (kind !== 'audiooutput' || id === this.output) return;
+    if (this.output === '') {
+      void this.room.switchActiveDevice('audiooutput', '').catch(() => undefined);
+      return;
+    }
+    this.output = id;
+    moved(id);
+  }
+
+  // settle puts one element on the output in use. The SDK does so itself for
+  // any but the system default: an element left over from an earlier voice
+  // stays on that voice's speakers then (issue #3824).
+  settle(element: HTMLMediaElement): void {
+    if (!supportsAudioOutputSelection() || element.sinkId === this.output) return;
+    void element.setSinkId(this.output).catch(() => undefined);
+  }
+}
+
 // A call room carries microphone audio only. Stop local tracks immediately
 // on abort or room disconnect, even if the SDK is still negotiating a room
 // or a publication. The person stream decides what happens to the call.
@@ -212,9 +275,56 @@ quietSdk();
 // answer that completes then, or the mode switched to open mic). That lasts
 // until the person mutes or unmutes; showing the page unmutes nothing. The
 // desktop browser never gets here, and the desktop app's calls are its own.
+//
+// The microphone chosen is found as channel voice finds it (issue #3822): by
+// its id, or by its name under a new one. Where it is not there, the call is
+// joined on the system default and says which that is. A microphone that goes
+// away during the call stops there and the call says so: nothing captures
+// again until the person asks (openMicrophone), and what comes back keeps
+// their mute, push to talk and the hidden page's mute.
 export interface PrivateCallStart {
-  readonly microphone: string | null;
+  readonly microphone: Microphone | null;
   readonly transmit: boolean;
+  // The person's choice of speakers (issue #3824); absent, the system default.
+  readonly speakers?: CallSpeakers;
+}
+
+// The speakers the person chose, read now and followed during the call: watch
+// calls back after each new choice, until the function it returns is called.
+export interface CallSpeakers {
+  readonly chosen: () => Output | null;
+  readonly watch: (listener: () => void) => () => void;
+}
+
+export const callMicrophoneLost = "Your microphone was disconnected. The other person can't hear you.";
+
+export function callMicrophoneInstead(label: string): string {
+  return `The microphone you chose is not connected. The call uses ${label === '' ? 'the system default' : label}.`;
+}
+
+// pathOf is the browser's own word on the way to the server, over which every
+// track of the call travels: down once it has had no answer for about 5 s, and
+// null where the browser does not say.
+function pathOf(microphone: LocalAudioTrack | undefined, remote: ReadonlySet<RemoteTrack>): 'up' | 'down' | null {
+  const ends = [microphone?.sender, ...[...remote].map((track) => track.receiver)];
+  // Not every browser has the transport, or its ICE transport.
+  const paths = ends.map((end) => (end?.transport as { readonly iceTransport?: RTCIceTransport } | null | undefined)?.iceTransport?.state);
+  if (paths.some((state) => state === 'disconnected' || state === 'failed')) return 'down';
+  return paths.some((state) => state !== undefined) ? 'up' : null;
+}
+
+// soundReceived counts the sound packets of the other person, or is null while
+// none are due: they are muted, or publish no microphone.
+async function soundReceived(remote: ReadonlySet<RemoteTrack>): Promise<number | null> {
+  let received: number | null = null;
+  for (const track of remote) {
+    if (track.isMuted) continue;
+    const stats = await track.receiver?.getStats().catch(() => undefined);
+    stats?.forEach((report: { readonly type: string; readonly packetsReceived?: number }) => {
+      if (report.type === 'inbound-rtp') received = (received ?? 0) + (report.packetsReceived ?? 0);
+    });
+  }
+  return received;
 }
 
 export async function connectPrivateCall(
@@ -223,6 +333,7 @@ export async function connectPrivateCall(
   signal.throwIfAborted();
   const room = new LiveKitRoom();
   const lifetime = new AbortController();
+  const speakers = new RoomSpeakers(room);
   const remote = new Set<RemoteTrack>();
   let microphone: LocalAudioTrack | undefined;
   redactor.hold(room, grant.room, grant.token);
@@ -233,9 +344,33 @@ export async function connectPrivateCall(
   room.on(RoomEvent.TrackSubscribed, (track) => {
     if (track.kind !== Track.Kind.Audio || track.source !== Track.Source.Microphone || lifetime.signal.aborted) return;
     remote.add(track);
-    track.attach();
+    // livekit-client may hand back the element of an earlier voice, with the
+    // volume channel voice last set on it (issue #3821). A private call has no
+    // volume of its own: the other person is always played in full.
+    const element = track.attach();
+    element.volume = 1;
+    speakers.settle(element);
   });
   room.on(RoomEvent.TrackUnsubscribed, detach);
+  // The line (calls/line.ts): the SDK's word as it comes, and a look of the
+  // page's own every second.
+  const line = new CallLine(() => { if (!lifetime.signal.aborted) tell(); });
+  room.on(RoomEvent.SignalReconnecting, () => { line.reconnect(true, Date.now()); });
+  room.on(RoomEvent.Reconnecting, () => { line.reconnect(true, Date.now()); });
+  room.on(RoomEvent.Reconnected, () => { line.reconnect(false, Date.now()); });
+  room.on(RoomEvent.ParticipantConnected, () => { line.peer(true, Date.now()); });
+  room.on(RoomEvent.ParticipantDisconnected, () => { line.peer(false, Date.now()); });
+  let looking = false;
+  const look = async () => {
+    if (looking) return;
+    looking = true;
+    try {
+      const heard = await soundReceived(remote);
+      if (!lifetime.signal.aborted) line.look({ path: pathOf(microphone, remote), heard }, Date.now());
+    } finally {
+      looking = false;
+    }
+  };
   const close = (roomDisconnected: boolean) => {
     const alreadyClosed = lifetime.signal.aborted;
     lifetime.abort();
@@ -265,15 +400,23 @@ export async function connectPrivateCall(
   // made, until the person mutes or unmutes.
   let hidden = pageHiddenOnTouchPhone();
   let mutedOnHide = false;
-  let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk };
+  // The microphone: why there is none, or what to know of the one in use;
+  // and its device id, if it was captured as the one chosen.
+  let problem: string | null = null;
+  let note: string | null = null;
+  let device: string | null = null;
+  let opening = false;
+  let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk, problem, note };
   const listeners = new Set<() => void>();
   // changed tells every control of a new state, if it is one.
   const changed = () => {
-    if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk) return;
-    shown = { muted, mutedOnHide, pushToTalk };
-    for (const listener of [...listeners]) listener();
+    if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk &&
+      shown.problem === problem && shown.note === note) return;
+    shown = { muted, mutedOnHide, pushToTalk, problem, note };
+    tell();
   };
-  const sends = () => !muted && !mutedOnHide && (!pushToTalk || talking);
+  const tell = () => { for (const listener of [...listeners]) listener(); };
+  const sends = () => problem === null && !muted && !mutedOnHide && (!pushToTalk || talking);
   const apply = () => {
     const track = microphone;
     if (track === undefined || lifetime.signal.aborted) return;
@@ -297,11 +440,143 @@ export async function connectPrivateCall(
     if (participant !== room.localParticipant || pub.source !== Track.Source.Microphone || sends() || lifetime.signal.aborted) return;
     void (pub as LocalTrackPublication).mute().catch(() => undefined);
   });
+  const isOver = () => lifetime.signal.aborted;
+  // lost stops a capture that ended or whose device went, once, and says so.
+  const lost = () => {
+    if (lifetime.signal.aborted || problem !== null) return;
+    problem = callMicrophoneLost;
+    note = null;
+    device = null;
+    microphone?.stop();
+    apply();
+    changed();
+  };
+  // capture captures one device (null: the system default), into the call's
+  // one track. One that arrives after the call ended is stopped, and none is
+  // opened after it: not the default either, for a chosen one that failed.
+  const capture = async (id: string | null): Promise<void> => {
+    lifetime.signal.throwIfAborted();
+    let track = microphone;
+    if (track === undefined) {
+      track = await captureMicrophone(id);
+      track.on(TrackEvent.Ended, lost);
+    } else {
+      await track.restartTrack(microphoneOptions(id));
+    }
+    if (lifetime.signal.aborted) {
+      track.stop();
+      lifetime.signal.throwIfAborted();
+    }
+    microphone = track;
+    device = id;
+  };
+  // captureChosen captures the microphone chosen, or the system default where
+  // it is not there, and returns what the person should know of it. A browser
+  // that names its devices only once a microphone is allowed is asked for the
+  // name again then.
+  const captureChosen = async (chosen: Microphone | null): Promise<string | null> => {
+    if (chosen === null) {
+      await capture(null);
+      return null;
+    }
+    const find = async () => findDevice(await testMicrophones().catch(() => null) ?? [], chosen);
+    const captured = async (id: string): Promise<boolean> => {
+      try {
+        await capture(id);
+        return true;
+      } catch (error) {
+        if (!goneErrors.has(errorName(error))) throw error;
+        return false;
+      }
+    };
+    const first = (await find())?.id ?? chosen.id;
+    lifetime.signal.throwIfAborted();
+    if (await captured(first)) return null;
+    await capture(null);
+    const named = await find();
+    if (named !== null && named.id !== first) {
+      if (await captured(named.id)) return null;
+      await capture(null);
+    }
+    return callMicrophoneInstead(microphone?.mediaStreamTrack.label ?? '');
+  };
+  // A device chosen that is no longer listed is lost, whether or not its
+  // capture has ended, as in channel voice (devicesChanged).
+  room.on(RoomEvent.MediaDevicesChanged, () => {
+    void findOutput();
+    const used = device;
+    if (used === null) return;
+    void testMicrophones().then((list) => {
+      if (list !== null && used === device && !list.some((d) => d.id === used)) lost();
+    }, () => undefined);
+  });
+  // The speakers, chosen and let go as channel voice does (issue #3824): one
+  // the browser refuses, or no longer lists, is let go for the system default,
+  // and the call says so in the same words. output is the one in use, null
+  // the system default.
+  let output: Output | null = null;
+  let speakersNote: string | null = null;
+  let turn = 0;
+  const speakersAre = (now: Output | null, said: string | null) => {
+    output = now;
+    if (said === speakersNote) return;
+    speakersNote = said;
+    tell();
+  };
+  const playOn = async (chosen: Output | null): Promise<void> => {
+    if (!supportsAudioOutputSelection()) return;
+    const mine = ++turn;
+    const list = chosen === null ? [] : await listOutputs().catch(() => []);
+    if (mine !== turn || isOver()) return;
+    // While the browser names no output, one chosen is taken as it is.
+    const found = chosen === null || list.length === 0 ? chosen : findDevice(list, chosen);
+    try {
+      await speakers.switchTo(found?.id ?? '');
+      if (mine === turn && !isOver()) speakersAre(found, chosen !== null && found === null ? outputRefused(chosen, null) : null);
+    } catch {
+      if (mine === turn && !isOver()) speakersAre(output, outputRefused(found, output));
+    }
+  };
+  // findOutput looks for the output in use again after a change of devices.
+  const findOutput = async (): Promise<void> => {
+    const used = output;
+    if (used === null) return;
+    const list = await listOutputs().catch(() => []);
+    if (used !== output || isOver() || list.length === 0 || findDevice(list, used)?.id === used.id) return;
+    await playOn(used);
+  };
+  room.on(RoomEvent.ActiveDeviceChanged, (kind: MediaDeviceKind, id: string) => {
+    if (isOver()) return;
+    speakers.changed(kind, id, (moved) => {
+      turn++;
+      const said = (now: Output | null) => { speakersAre(now, outputMoved(now)); };
+      if (moved === '') {
+        said(null);
+        return;
+      }
+      const mine = turn;
+      void listOutputs().catch(() => []).then((list) => {
+        if (mine === turn && !isOver()) said(list.find((o) => o.id === moved) ?? { id: moved, label: 'another output' });
+      });
+    });
+  });
+  const chosenSpeakers = start.speakers;
+  if (chosenSpeakers !== undefined) {
+    const unfollow = chosenSpeakers.watch(() => { void playOn(chosenSpeakers.chosen()); });
+    lifetime.signal.addEventListener('abort', unfollow, { once: true });
+  }
   try {
+    // Before connecting, so that no voice plays elsewhere first.
+    const chosen = chosenSpeakers?.chosen() ?? null;
+    if (chosen !== null) await playOn(chosen);
+    lifetime.signal.throwIfAborted();
     await room.connect(grant.livekit_url, grant.token);
     lifetime.signal.throwIfAborted();
-    microphone = await captureMicrophone(start.microphone);
+    note = await captureChosen(start.microphone);
     lifetime.signal.throwIfAborted();
+    if (microphone === undefined) throw new Error('no microphone was captured');
+    // The browser may name its outputs only now, and under new ids.
+    void findOutput();
     // Read again: a hide whose event this page missed still counts.
     hidden ||= pageHiddenOnTouchPhone();
     muteIfHidden();
@@ -313,6 +588,8 @@ export async function connectPrivateCall(
     stop();
     throw error;
   }
+  const timer = window.setInterval(() => { void look(); }, 1_000);
+  lifetime.signal.addEventListener('abort', () => { window.clearInterval(timer); }, { once: true });
   return {
     setMuted: (value) => {
       // An unmute is the person's click, which proves the page is in sight:
@@ -337,8 +614,32 @@ export async function connectPrivateCall(
       apply();
       changed();
     },
+    openMicrophone: async (chosen) => {
+      if (problem === null || opening || lifetime.signal.aborted) return;
+      opening = true;
+      try {
+        // Silent until it is known what may be sent on the new capture.
+        await microphone?.mute();
+        note = await captureChosen(chosen);
+        problem = null;
+      } catch (error) {
+        microphone?.stop();
+        problem = deviceReason(errorName(error), true, 'try again') ?? 'The microphone could not be used. Try again.';
+      } finally {
+        opening = false;
+      }
+      if (isOver()) return;
+      hidden ||= pageHiddenOnTouchPhone();
+      muteIfHidden();
+      apply();
+      changed();
+      // Gone again while it was being opened.
+      if (microphone?.mediaStreamTrack.readyState === 'ended') lost();
+    },
     close: () => { stop(); return Promise.resolve(); },
     microphone: () => shown,
+    line: line.state,
+    speakers: () => speakersNote,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -1625,6 +1926,8 @@ export const levelWindow = 512;
 
 class LiveKitAdapter implements Room {
   private readonly room = new LiveKitRoom(roomOptions);
+  // The output every voice plays on (issue #660).
+  private readonly speakers = new RoomSpeakers(this.room);
 
   participantSid(): string | undefined {
     return this.room.localParticipant.sid || undefined;
@@ -1692,9 +1995,6 @@ class LiveKitAdapter implements Room {
   private publishingTurn = 0;
   private withdrawals = new Set<() => void>();
   private deafened = false;
-  // The output every voice plays on, by id: the empty id is the system
-  // default (issue #660).
-  private output = '';
   // The elements playing each microphone, by track sid, and whose it is; and
   // the volume of each person not at full volume, by principal (issue #661).
   // held is the element's volumechange listener, which keeps the mute on (the
@@ -1972,17 +2272,7 @@ class LiveKitAdapter implements Room {
         void this.devicesChanged();
       })
       .on(RoomEvent.ActiveDeviceChanged, (kind: MediaDeviceKind, id: string) => {
-        // A switch of our own names the output chosen. Any other is the
-        // SDK's, after the output in use went (or, on the system default, a
-        // change of the devices listed): the system default is chosen again,
-        // and any other output the client is told of.
-        if (kind !== 'audiooutput' || this.closed || id === this.output) return;
-        if (this.output === '') {
-          void room.switchActiveDevice('audiooutput', '').catch(() => undefined);
-          return;
-        }
-        this.output = id;
-        events.onOutputMoved(id);
+        if (!this.closed) this.speakers.changed(kind, id, events.onOutputMoved);
       })
       .on(RoomEvent.SignalConnected, () => {
         // The SDK sets the room's name from the join response just before this
@@ -2492,33 +2782,13 @@ class LiveKitAdapter implements Room {
   // ---- the speakers
 
   // switchOutput plays every voice, and a watched share's sound, on the
-  // output given ('' for the system default): those playing now, and those
-  // to come on this connection. Called before connecting, it is where the
-  // first track plays. A browser that cannot choose is not asked. A refusal
-  // puts sound back where it was, and rejects.
-  async switchOutput(id: string): Promise<void> {
-    if (!supportsAudioOutputSelection()) return;
-    const before = this.output;
-    this.output = id;
-    try {
-      await this.room.switchActiveDevice('audiooutput', id);
-    } catch (err) {
-      // Some voices may have moved before the refusal: all go back.
-      if (this.output === id) {
-        this.output = before;
-        await this.room.switchActiveDevice('audiooutput', before).catch(() => undefined);
-      }
-      throw err;
-    }
+  // output given (RoomSpeakers).
+  switchOutput(id: string): Promise<void> {
+    return this.speakers.switchTo(id);
   }
 
-  // outputs lists the browser's outputs without asking for any device:
-  // permission requests off, so reading the list never captures one. An
-  // output the browser does not name is left out.
-  async outputs(): Promise<readonly Output[]> {
-    if (!supportsAudioOutputSelection()) return [];
-    const outputs = await LiveKitRoom.getLocalDevices('audiooutput', false);
-    return outputs.filter((d) => d.label !== '').map((d) => ({ id: d.deviceId, label: d.label }));
+  outputs(): Promise<readonly Output[]> {
+    return listOutputs();
   }
 
   // ---- sharing

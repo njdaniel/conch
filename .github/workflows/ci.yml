@@ -853,9 +853,13 @@ jobs:
   # (desktop/build/electron-builder.config.json, desktop/build/installer.nsh).
   # It is uploaded as the artifact Conch-<version>-unsigned-preview-setup, then
   # installed silently on this runner, its files and the conch:// key checked,
-  # and uninstalled, with a seeded profile left as it was. It does not start
-  # the app: that is #903 on a real machine. The helper's release build is most
-  # of the time, as voice-windows' build is of its own, hence its 60 minutes.
+  # and uninstalled, with a seeded profile left as it was. Before that the
+  # installed app runs the smoke tests of desktop-smoke, against a conchd of the
+  # tests' own (#2863, #3784): all but those that need a Linux service, each of
+  # which says so where it is skipped. Real sound devices, talk keys in games
+  # and screen sharing are #903 on a real machine. The helper's release build is
+  # most of the time, as voice-windows' build is of its own, hence its 60
+  # minutes.
   desktop-windows:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -1078,6 +1082,33 @@ jobs:
           $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Conch.lnk'
           if (-not (Test-Path -LiteralPath $link)) { throw "no per-user Start menu shortcut at $link" }
           Write-Output "installed per-user at $dir, conch:// -> $command"
+
+      # The smoke tests of desktop-smoke, with the installed app (#2863, #3784).
+      # conchd is built first, so that a cold Go cache does not count against a
+      # test's own time limit; the tests build it again from the cache. The feeds
+      # spec needs the browser build that conchd serves, and a Chromium for the
+      # person in the browser. Each app gets a data directory of its own, and is
+      # gone before the uninstaller runs.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: conchd, the browser build and a browser for the smoke tests
+        run: |
+          go build -o "$RUNNER_TEMP/conchd-warm.exe" ./cmd/conchd
+          (cd web && npm run build)
+          cd desktop
+          npx playwright install --only-shell chromium
+
+      - name: smoke tests with the installed app
+        timeout-minutes: 12
+        env:
+          DESKTOP_REQUIRE_VOICE: "1"
+        run: |
+          CONCH_SMOKE_APP="$(cygpath -m "$LOCALAPPDATA")/Programs/Conch/Conch.exe"
+          export CONCH_SMOKE_APP
+          cd desktop
+          npx playwright test
 
       # A user's data, seeded where the app keeps it: Electron's userData,
       # %APPDATA%\<package name> (conch-desktop, from desktop/package.json, as

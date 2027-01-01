@@ -6,16 +6,15 @@
 // app is started with --allow-unlisted-server, which a packaged build must
 // ignore. A separate run keeps a real sign-in in a private test keyring, then
 // sees the same server address report an upgraded version.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { listedVersion, startConchd, UNLISTED_VERSION, type Disposable } from './conchd.ts';
-import { startSecretBus } from './keyring.ts';
-import { fillSecret, launch, livePage, type Launched } from './launch.ts';
+import { sealed as isSealed, startSecretBus } from './keyring.ts';
+import { fillSecret, launch, livePage, privateDir, removeDir, type Launched } from './launch.ts';
 
 // The version a development build stamps: 0.0.0-dev+ and a short commit, or
 // "nogit" outside a checkout (scripts/desktop-build.sh).
@@ -46,9 +45,9 @@ test.describe('server compatibility', () => {
     cleanup.push(() => listed.stop());
     unlisted = await startConchd({ version: UNLISTED_VERSION });
     cleanup.push(() => unlisted.stop());
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-compat-'));
+    userData = privateDir('conch-desktop-compat-');
     cleanup.push(() => {
-      rmSync(userData, { recursive: true, force: true });
+      removeDir(userData);
     });
     app = launch({ debugPort: true, userData, args: ['--password-store=basic', '--allow-unlisted-server'] });
     cleanup.push(() => app.stop());
@@ -114,7 +113,7 @@ test.describe('server compatibility', () => {
 test('a kept sign-in stays sealed and its row says it is waiting for a compatible version', async () => {
   test.setTimeout(180_000);
   const bus = await startSecretBus({ keyring: 'unlocked' });
-  const userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-compat-kept-'));
+  const userData = privateDir('conch-desktop-compat-kept-');
   let listed: Disposable | undefined;
   let app: Launched | undefined;
   let browser: Browser | undefined;
@@ -147,7 +146,7 @@ test('a kept sign-in stays sealed and its row says it is waiting for a compatibl
     const file = join(userData, 'vault', 'profiles', profile, 'credential.bin');
     await expect.poll(() => existsSync(file)).toBe(true);
     const sealed = readFileSync(file);
-    expect(sealed.subarray(0, 3).toString()).toBe('v11');
+    expect(isSealed(sealed), 'the saved sign-in is sealed').toBe(true);
     await browser.close();
     await app.stop();
     await listed.stop();
@@ -181,6 +180,6 @@ test('a kept sign-in stays sealed and its row says it is waiting for a compatibl
       });
     }
     await bus.stop();
-    rmSync(userData, { recursive: true, force: true });
+    removeDir(userData);
   }
 });

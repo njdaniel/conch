@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import { Glyph } from './Icons';
 import { maxImageHeaderBytes, validateImage } from './image';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_SOURCE_AXIS, MAX_AVATAR_SOURCE_PIXELS, MAX_AVATAR_UPLOAD_BYTES } from './schema/principal';
@@ -236,14 +237,14 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
       </div>
       <p id={formatsId} className="hint">PNG or JPEG</p>
       {bitmap === null ? null : (
-        <fieldset className="avatar-crop" disabled={busy || confirming}>
+        <fieldset className="avatar-crop" disabled={confirming}>
           <legend>Crop picture</legend>
           <canvas ref={canvas} width={cropPixels} height={cropPixels} role="img" aria-label="Picture crop preview" />
-          <label>Zoom<input type="range" min={1} max={4} step={0.01} value={crop.zoom} onChange={(event) => { setCrop({ ...crop, zoom: event.currentTarget.valueAsNumber }); }} /></label>
-          <label>Horizontal position<input type="range" min={0} max={100} value={crop.x} onChange={(event) => { setCrop({ ...crop, x: event.currentTarget.valueAsNumber }); }} /></label>
-          <label>Vertical position<input type="range" min={0} max={100} value={crop.y} onChange={(event) => { setCrop({ ...crop, y: event.currentTarget.valueAsNumber }); }} /></label>
+          <label>Zoom<input type="range" disabled={busy} min={1} max={4} step={0.01} value={crop.zoom} onChange={(event) => { setCrop({ ...crop, zoom: event.currentTarget.valueAsNumber }); }} /></label>
+          <label>Horizontal position<input type="range" disabled={busy} min={0} max={100} value={crop.x} onChange={(event) => { setCrop({ ...crop, x: event.currentTarget.valueAsNumber }); }} /></label>
+          <label>Vertical position<input type="range" disabled={busy} min={0} max={100} value={crop.y} onChange={(event) => { setCrop({ ...crop, y: event.currentTarget.valueAsNumber }); }} /></label>
           {!canSave ? <p className="notice">Picture preview is unavailable in this browser.</p> : null}
-          <button type="button" disabled={!canSave} onClick={() => { void write(false); }}>Save picture</button>
+          <button type="button" disabled={!canSave} {...busyButton(busy)} onClick={() => { void write(false); }}>Save picture</button>
         </fieldset>
       )}
       {confirming ? (

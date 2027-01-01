@@ -130,7 +130,16 @@ function writeMicrophone(choice: Microphone | null): void {
 const outputStore = 'conch.web.voice.speakers';
 const outputNameStore = 'conch.web.voice.speakers.name';
 
-function readOutput(): Output | null {
+// Who is told of a new choice of speakers: a private call plays on them too
+// (issue #3824), and has no voice client of its own.
+const outputListeners = new Set<() => void>();
+
+export function watchOutput(listener: () => void): () => void {
+  outputListeners.add(listener);
+  return () => { outputListeners.delete(listener); };
+}
+
+export function readOutput(): Output | null {
   try {
     const id = window.sessionStorage.getItem(outputStore);
     if (id === null) return null;
@@ -141,6 +150,7 @@ function readOutput(): Output | null {
 }
 
 function writeOutput(choice: Output | null): void {
+  const before = readOutput();
   try {
     if (choice === null) {
       window.sessionStorage.removeItem(outputStore);
@@ -152,6 +162,7 @@ function writeOutput(choice: Output | null): void {
   } catch {
     // The choice lasts until the page is reloaded.
   }
+  if (readOutput()?.id !== before?.id) for (const listener of [...outputListeners]) listener();
 }
 
 // The camera chosen (ADR-015), by device id and by name, for as long as the
