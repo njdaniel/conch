@@ -667,20 +667,17 @@ func newJoinedUnreadFixture(t *testing.T) (*audienceFixture, *unreadDriver) {
 // holdUnread leaves a joined read running until the returned function is called.
 func holdUnread(t *testing.T, s *Store, key unreadKey) func() {
 	t.Helper()
+	begun := make(chan struct{})
 	release := make(chan struct{})
 	var held sync.WaitGroup
 	held.Go(func() {
 		_, _, _ = s.joinedUnread.do(t.Context(), key, unreadAsk{}, func(context.Context, []unreadAsk) ([]UnreadCount, error) {
+			close(begun)
 			<-release
 			return nil, nil
 		})
 	})
-	eventually(t, "the held unread read", func() bool {
-		s.joinedUnread.mu.Lock()
-		defer s.joinedUnread.mu.Unlock()
-		_, busy := s.joinedUnread.running[key]
-		return busy
-	})
+	<-begun
 	return func() {
 		close(release)
 		held.Wait()
@@ -911,4 +908,234 @@ func TestJoinedUnreadKeepsAnswersBeforeAFailedStatement(t *testing.T) {
 			t.Errorf("%s: got %+v, error %v; want count %d and mark %+v", a.name, a.got, a.err, want, marks[f.ch.ID])
 		}
 	}
+}
+
+type joinedBatchAnswer struct {
+	values []string
+	at     int
+	err    error
+}
+
+func askJoinedBatch(j *joinedReads[int, int, []string], ctx context.Context, who int, read func(context.Context, []int) ([]string, error)) chan joinedBatchAnswer {
+	out := make(chan joinedBatchAnswer, 1)
+	go func() {
+		values, at, err := j.doBatched(ctx, 1, who, read)
+		out <- joinedBatchAnswer{values: values, at: at, err: err}
+	}()
+	return out
+}
+
+func awaitJoinedBatch(t *testing.T, out chan joinedBatchAnswer) joinedBatchAnswer {
+	t.Helper()
+	select {
+	case got := <-out:
+		return got
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a joined batch caller")
+		return joinedBatchAnswer{}
+	}
+}
+
+func joinedBatchValues(asked []int) []string {
+	out := make([]string, len(asked))
+	for i, who := range asked {
+		out[i] = fmt.Sprintf("answer-%d", who)
+	}
+	return out
+}
+
+// TestJoinedBatchedReadStopsWhenAllCallersLeave holds the first of three
+// statements until its read is cancelled. Nobody may start another statement,
+// and the next question for the key must still be answered.
+func TestJoinedBatchedReadStopsWhenAllCallersLeave(t *testing.T) {
+	var j joinedReads[int, int, []string]
+	predecessorStarted := make(chan struct{})
+	releasePredecessor := make(chan struct{})
+	predecessor := make(chan error, 1)
+	go func() {
+		_, _, err := j.doBatched(t.Context(), 1, -1, func(context.Context, []int) ([]string, error) {
+			close(predecessorStarted)
+			<-releasePredecessor
+			return nil, nil
+		})
+		predecessor <- err
+	}()
+	<-predecessorStarted
+
+	var statements atomic.Int32
+	began := make(chan struct{})
+	read := func(ctx context.Context, asked []int) ([]string, error) {
+		for range 3 {
+			if statements.Add(1) == 1 {
+				close(began)
+				<-ctx.Done()
+				// SQLite's own word for it, which wraps no context error.
+				return nil, errors.New("interrupted (9)")
+			}
+		}
+		return joinedBatchValues(asked), nil
+	}
+	makerCtx, cancelMaker := context.WithCancel(t.Context())
+	maker := askJoinedBatch(&j, makerCtx, 0, read)
+	eventually(t, "the maker of the batched read", func() bool { return j.waiting(1) == 1 })
+	otherCtx, cancelOther := context.WithCancel(t.Context())
+	other := askJoinedBatch(&j, otherCtx, 1, read)
+	eventually(t, "both batched readers", func() bool { return j.waiting(1) == 2 })
+	close(releasePredecessor)
+	if err := <-predecessor; err != nil {
+		t.Fatal(err)
+	}
+	<-began
+	cancelMaker()
+	cancelOther()
+	if got := awaitJoinedBatch(t, other); !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the waiting caller got %+v, want its context error", got)
+	}
+	if got := awaitJoinedBatch(t, maker); !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the maker got %+v, want its context error", got)
+	}
+	if got := statements.Load(); got != 1 {
+		t.Errorf("%d statements began after every caller left, want 1", got)
+	}
+
+	values, at, err := j.doBatched(t.Context(), 1, 2, func(_ context.Context, asked []int) ([]string, error) {
+		return joinedBatchValues(asked), nil
+	})
+	if err != nil || at != 0 || !reflect.DeepEqual(values, []string{"answer-2"}) {
+		t.Errorf("the question after cancellation got values %v, place %d, error %v", values, at, err)
+	}
+}
+
+// TestJoinedBatchedReadContinuesForRemainingCaller tries both possibilities:
+// the caller making the read stays, or one who only waits for it stays.
+func TestJoinedBatchedReadContinuesForRemainingCaller(t *testing.T) {
+	for _, makerStays := range []bool{true, false} {
+		name := "another caller stays"
+		if makerStays {
+			name = "the maker stays"
+		}
+		t.Run(name, func(t *testing.T) {
+			var j joinedReads[int, int, []string]
+			predecessorStarted := make(chan struct{})
+			releasePredecessor := make(chan struct{})
+			predecessor := make(chan error, 1)
+			go func() {
+				_, _, err := j.doBatched(t.Context(), 1, -1, func(context.Context, []int) ([]string, error) {
+					close(predecessorStarted)
+					<-releasePredecessor
+					return nil, nil
+				})
+				predecessor <- err
+			}()
+			<-predecessorStarted
+
+			var statements atomic.Int32
+			began := make(chan struct{})
+			finishFirst := make(chan struct{})
+			read := func(ctx context.Context, asked []int) ([]string, error) {
+				for range 3 {
+					if statements.Add(1) == 1 {
+						close(began)
+						<-finishFirst
+					}
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
+				return joinedBatchValues(asked), nil
+			}
+			makerCtx, cancelMaker := context.WithCancel(t.Context())
+			defer cancelMaker()
+			otherCtx, cancelOther := context.WithCancel(t.Context())
+			defer cancelOther()
+			thirdCtx, cancelThird := context.WithCancel(t.Context())
+			defer cancelThird()
+			contexts := []context.Context{makerCtx, otherCtx, thirdCtx}
+			cancels := []context.CancelFunc{cancelMaker, cancelOther, cancelThird}
+			answers := make([]chan joinedBatchAnswer, 3)
+			for i := range 3 {
+				answers[i] = askJoinedBatch(&j, contexts[i], i, read)
+				eventually(t, "the next batched reader", func() bool { return j.waiting(1) == i+1 })
+			}
+			close(releasePredecessor)
+			if err := <-predecessor; err != nil {
+				t.Fatal(err)
+			}
+			<-began
+
+			stays := 1
+			if makerStays {
+				stays = 0
+				cancels[1]()
+			} else {
+				cancels[0]()
+			}
+			cancels[2]()
+			close(finishFirst)
+
+			for i, out := range answers {
+				got := awaitJoinedBatch(t, out)
+				if i == stays {
+					if got.err != nil || got.at != i || !reflect.DeepEqual(got.values, []string{"answer-0", "answer-1", "answer-2"}) {
+						t.Errorf("the caller that stayed got %+v, want its own answer at %d", got, i)
+					}
+				} else if i != 0 && !errors.Is(got.err, context.Canceled) {
+					t.Errorf("caller %d got %+v, want its context error", i, got)
+				}
+			}
+			if got := statements.Load(); got != 3 {
+				t.Errorf("%d statements ran with one caller left, want 3", got)
+			}
+		})
+	}
+}
+
+// TestJoinedReadAcceptsACallerAfterEverybodyLeaves: zero waiters before a read
+// begins does not abandon it. A later caller can still join that waiting read.
+func TestJoinedReadAcceptsACallerAfterEverybodyLeaves(t *testing.T) {
+	var j joinedReads[int, int, []string]
+	predecessorStarted := make(chan struct{})
+	releasePredecessor := make(chan struct{})
+	predecessor := make(chan error, 1)
+	go func() {
+		_, _, err := j.doBatched(t.Context(), 1, -1, func(context.Context, []int) ([]string, error) {
+			close(predecessorStarted)
+			<-releasePredecessor
+			return nil, nil
+		})
+		predecessor <- err
+	}()
+	<-predecessorStarted
+
+	read := func(_ context.Context, asked []int) ([]string, error) {
+		return joinedBatchValues(asked), nil
+	}
+	makerCtx, cancelMaker := context.WithCancel(t.Context())
+	maker := askJoinedBatch(&j, makerCtx, 0, read)
+	eventually(t, "the maker of the waiting read", func() bool { return j.waiting(1) == 1 })
+	otherCtx, cancelOther := context.WithCancel(t.Context())
+	other := askJoinedBatch(&j, otherCtx, 1, read)
+	eventually(t, "both callers waiting", func() bool { return j.waiting(1) == 2 })
+	cancelMaker()
+	cancelOther()
+	if got := awaitJoinedBatch(t, other); !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the waiting caller got %+v, want its context error", got)
+	}
+	eventually(t, "both callers to leave their waiting read", func() bool {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		next := j.running[1]
+		return next != nil && next.waiters == 0
+	})
+
+	newcomer := askJoinedBatch(&j, t.Context(), 2, read)
+	eventually(t, "the newcomer to join the same read", func() bool { return j.waiting(1) == 3 })
+	close(releasePredecessor)
+	if err := <-predecessor; err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitJoinedBatch(t, newcomer); got.err != nil || got.at != 2 || !reflect.DeepEqual(got.values, []string{"answer-0", "answer-1", "answer-2"}) {
+		t.Errorf("the newcomer got %+v, want its own answer from the waiting read", got)
+	}
+	<-maker
 }
