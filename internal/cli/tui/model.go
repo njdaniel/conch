@@ -155,12 +155,23 @@ type messageSent struct {
 	err       error
 }
 type approvalsLoaded struct {
+	ctx       context.Context
 	approvals []schema.ApprovalV1
 	// readOnly are the ids, among approvals, this person may see but not
 	// decide (issue #450).
 	readOnly []int64
 	err      error
 }
+
+const approvalRefreshInterval = 5 * time.Second
+
+type approvalRefreshDue struct{ ctx context.Context }
+
+const (
+	approvalNoLongerOpen = "This approval is no longer open."
+	approvalTerminal     = "Someone else decided this approval, or it ran out."
+)
+
 type whoAmILoaded struct {
 	// refresh marks a re-read after a permissions change: success updates
 	// what the caller holds and nothing else, and a failure changes nothing.
@@ -169,6 +180,8 @@ type whoAmILoaded struct {
 	err     error
 }
 type decisionCast struct {
+	id  int64
+	raw string
 	err error
 }
 
@@ -231,13 +244,26 @@ type Model struct {
 	// cannot replace what the user is looking at in another mode. The decision
 	// prompt shares inboxStatus: it is entered from the inbox, esc returns to
 	// it, and a refresh of the approvals it decides on reports there.
-	channelStatus string
-	inboxStatus   string
-	width         int
-	height        int
-	events        chan tea.Msg
-	mode          mode
-	approvals     []schema.ApprovalV1
+	channelStatus  string
+	inboxStatus    string
+	width          int
+	height         int
+	events         chan tea.Msg
+	mode           mode
+	approvals      []schema.ApprovalV1
+	inboxCtx       context.Context
+	inboxCancel    context.CancelFunc
+	inboxReading   bool
+	inboxReadAgain bool
+	inboxReadError string
+	// keptApproval stays in the details pane when it leaves the open list.
+	// While it is shown, selApproval is -1 and no open row is selected.
+	keptApproval    *schema.ApprovalV1
+	decisionSending bool
+	decisionReason  string
+	// decidedID is the approval this person decided last. It leaves the open
+	// list because of them, so the list moves on rather than keep it.
+	decidedID int64
 	// readOnly holds the approvals shown that this person may not decide
 	// (issue #450): they are marked in the list and cannot be opened for a
 	// decision.
@@ -622,18 +648,18 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+c", "esc":
 			if m.mode == modeDecision {
 				m.mode = modeInbox
-				m.input = ""
+				m.decisionReason = ""
 				m.setStatus(modeInbox, "canceled decision")
 				return m, nil
 			}
+			m.stopApprovalRefresh()
 			return m, tea.Quit
 		case "tab":
 			switch m.mode {
 			case modeChannels:
-				m.mode = modeInbox
-				m.setStatus(modeInbox, "loading approvals…")
-				return m, m.loadApprovals()
+				return m.openInbox()
 			case modeInbox:
+				m.stopApprovalRefresh()
 				m.mode = modeAgents
 				return m, nil
 			case modeAgents, modeRuns:
@@ -650,13 +676,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.mode = modeAgents
 				return m, nil
 			case modeAgents:
-				m.mode = modeInbox
-				m.setStatus(modeInbox, "loading approvals…")
-				return m, m.loadApprovals()
+				return m.openInbox()
 			case modeRuns:
 				m.mode = modeAgents
 				return m, nil
 			case modeInbox:
+				m.stopApprovalRefresh()
 				m.mode = modeChannels
 				return m, m.markReading()
 			}
@@ -686,8 +711,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m.selectChannel(-1)
 			case modeInbox:
-				m.selApproval = max(0, m.selApproval-1)
-				m.bodyOffset = 0
+				m.selectApproval(m.selApproval - 1)
 				return m, nil
 			case modeDecision:
 				m.selOption = max(0, m.selOption-1)
@@ -703,10 +727,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m.selectChannel(1)
 			case modeInbox:
-				if len(m.approvals) > 0 {
-					m.selApproval = min(len(m.approvals)-1, m.selApproval+1)
-				}
-				m.bodyOffset = 0
+				m.selectApproval(m.selApproval + 1)
 				return m, nil
 			case modeDecision:
 				if len(m.approvals) == 0 || m.selApproval >= len(m.approvals) {
@@ -739,19 +760,34 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case modeAgents:
 				return m.activateAgent()
 			case modeInbox:
-				if len(m.approvals) > 0 && m.selApproval < len(m.approvals) && m.readOnly[m.approvals[m.selApproval].ID] {
+				if m.keptApproval != nil {
+					m.setStatus(modeInbox, approvalNoLongerOpen)
+					return m, nil
+				}
+				if m.decisionSending {
+					return m, nil
+				}
+				app := m.selectedApproval()
+				if app != nil && m.readOnly[app.ID] {
 					m.setStatus(modeInbox, "view only: you may not decide this")
 					return m, nil
 				}
-				if len(m.approvals) > 0 {
+				if app != nil {
 					m.mode = modeDecision
 					m.selOption = 0
-					m.input = ""
+					m.decisionReason = ""
 					m.setStatus(modeInbox, "type reason to decide")
 					return m, nil
 				}
 			case modeDecision:
-				reason := strings.TrimSpace(m.input)
+				if m.keptApproval != nil {
+					m.setStatus(modeInbox, approvalNoLongerOpen)
+					return m, nil
+				}
+				if m.decisionSending {
+					return m, nil
+				}
+				reason := strings.TrimSpace(m.decisionReason)
 				if reason == "" {
 					m.setStatus(modeInbox, "reason is required")
 					return m, nil
@@ -766,6 +802,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				app := m.approvals[m.selApproval]
+				if m.readOnly[app.ID] {
+					m.setStatus(modeInbox, "view only: you may not decide this")
+					return m, nil
+				}
 				if len(app.Options) == 0 || m.selOption < 0 || m.selOption >= len(app.Options) {
 					m.setStatus(modeInbox, "select a decision option")
 					return m, nil
@@ -777,22 +817,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				opt := app.Options[m.selOption]
-				m.input = ""
+				m.decisionSending = true
 				m.setStatus(modeInbox, "casting decision…")
 				return m, m.castDecision(app.ID, opt.ID, reason)
 			}
-		case "backspace":
-			// The Agents and Runs views have no input: the draft is the channel's.
-			if m.input != "" && m.mode != modeAgents && m.mode != modeRuns && (m.mode != modeChannels || !m.channelArchived(m.current())) {
-				clusters := textClusters(m.input)
-				m.input = strings.TrimSuffix(m.input, clusters[len(clusters)-1].text)
-			}
 		default:
-			// A lone space arrives as KeySpace, not KeyRunes; both carry Runes.
-			if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
-				if m.mode == modeDecision || (m.mode == modeChannels && !m.channelArchived(m.current())) {
-					m.input += string(msg.Runes)
-				}
+			if m.mode == modeDecision {
+				m.decisionReason = editDraft(m.decisionReason, msg)
+			} else if m.mode == modeChannels && !m.channelArchived(m.current()) {
+				m.input = editDraft(m.input, msg)
 			}
 		}
 	case dmPollDue:
@@ -953,37 +986,39 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatus(modeChannels, "signed in as "+sanitize(msg.who.Name))
 		// A helper started for another account would speak as them.
 		return m.voiceIdentity(msg.who.ID)
+	case approvalRefreshDue:
+		if m.inboxCtx == msg.ctx && msg.ctx != nil {
+			read := m.refreshApprovals()
+			return m, tea.Batch(read, m.nextApprovalRefresh())
+		}
 	case approvalsLoaded:
-		if msg.err != nil {
-			m.setStatus(modeInbox, msg.err.Error())
-		} else {
-			m.approvals = msg.approvals
-			m.readOnly = make(map[int64]bool, len(msg.readOnly))
-			for _, id := range msg.readOnly {
-				m.readOnly[id] = true
+		return m.approvalsLoadDone(msg)
+	case decisionCast:
+		m.decisionSending = false
+		switch {
+		case cli.IsServerCode(msg.err, "approval_terminal"):
+			if app := m.selectedApproval(); app != nil && app.ID == msg.id {
+				m.keptApproval = app
+				m.approvals = slices.Concat(m.approvals[:m.selApproval], m.approvals[m.selApproval+1:])
+				m.selApproval = -1
 			}
-			m.selApproval = 0
-			m.bodyOffset = 0
-			// A slower load can land after the user has already moved into
-			// modeDecision on a stale (now-refreshed) list. If the refresh
-			// came back empty there is nothing left to decide on; otherwise
-			// the prompt they are answering stays on screen, since the
-			// decision prompt shares the inbox's status.
-			switch {
-			case m.mode == modeDecision && len(m.approvals) == 0:
+			m.setStatus(modeInbox, approvalTerminal)
+		case msg.err != nil:
+			m.setStatus(modeInbox, msg.err.Error())
+		default:
+			m.setStatus(modeInbox, "decision cast")
+			m.decidedID = msg.id
+			if m.mode == modeDecision && m.decisionReason == msg.raw {
 				m.mode = modeInbox
-				m.setStatus(modeInbox, "no open approvals")
-			case m.mode != modeDecision:
-				m.setStatus(modeInbox, "inbox loaded")
+				m.decisionReason = ""
 			}
 		}
-	case decisionCast:
-		if msg.err != nil {
-			m.setStatus(modeInbox, msg.err.Error())
-		} else {
-			m.setStatus(modeInbox, "decision cast")
-			m.mode = modeInbox
-			return m, m.loadApprovals()
+		if (msg.err == nil || cli.IsServerCode(msg.err, "approval_terminal")) && m.inboxCtx != nil {
+			if m.inboxReading {
+				// A list started before the decision may still show the approval.
+				m.inboxReadAgain = true
+			}
+			return m, m.refreshApprovals()
 		}
 	case channelsLoaded:
 		return m.channelsLoadDone(msg)
@@ -1685,17 +1720,121 @@ func (m Model) send(channel, raw, body string, audience *schema.Audience, whispe
 	}
 }
 
-func (m Model) loadApprovals() tea.Cmd {
-	return func() tea.Msg {
-		resp, err := m.api.ListApprovals(m.ctx)
-		return approvalsLoaded{approvals: resp.Approvals, readOnly: resp.ReadOnly, err: err}
+func (m Model) openInbox() (Model, tea.Cmd) {
+	m.mode = modeInbox
+	if m.keptApproval != nil {
+		m.keptApproval, m.selApproval = nil, 0
 	}
+	m.inboxCtx, m.inboxCancel = context.WithCancel(m.ctx)
+	m.setStatus(modeInbox, "loading approvals…")
+	read := m.refreshApprovals()
+	return m, tea.Batch(read, m.nextApprovalRefresh())
+}
+
+func (m *Model) stopApprovalRefresh() {
+	if m.inboxCancel != nil {
+		m.inboxCancel()
+	}
+	m.inboxCtx, m.inboxCancel = nil, nil
+	m.inboxReadError = ""
+}
+
+func (m Model) nextApprovalRefresh() tea.Cmd {
+	return m.after(approvalRefreshInterval, approvalRefreshDue{ctx: m.inboxCtx})
+}
+
+func (m *Model) refreshApprovals() tea.Cmd {
+	if m.inboxReading {
+		return nil
+	}
+	m.inboxReading = true
+	api, ctx := m.api, m.inboxCtx
+	return func() tea.Msg {
+		resp, err := api.ListApprovals(ctx)
+		return approvalsLoaded{ctx: ctx, approvals: resp.Approvals, readOnly: resp.ReadOnly, err: err}
+	}
+}
+
+func (m Model) approvalsLoadDone(msg approvalsLoaded) (Model, tea.Cmd) {
+	m.inboxReading = false
+	again := m.inboxReadAgain
+	m.inboxReadAgain = false
+	if msg.ctx != m.inboxCtx || again {
+		if m.inboxCtx != nil {
+			cmd := m.refreshApprovals()
+			return m, cmd
+		}
+		return m, nil
+	}
+	if m.mode != modeInbox && m.mode != modeDecision {
+		return m, nil
+	}
+	if msg.err != nil {
+		if m.inboxReadError == "" {
+			m.inboxReadError = sanitize(msg.err.Error())
+			m.setStatus(modeInbox, m.inboxReadError)
+		}
+		return m, nil
+	}
+	if m.inboxStatus == "loading approvals…" || m.inboxStatus == m.inboxReadError {
+		status := "inbox loaded"
+		switch {
+		case m.keptApproval != nil:
+			status = approvalNoLongerOpen
+		case m.mode == modeDecision:
+			status = "type reason to decide"
+		}
+		m.setStatus(modeInbox, status)
+	}
+	m.inboxReadError = ""
+
+	selected, row := m.selectedApproval(), m.selApproval
+	m.approvals = msg.approvals
+	m.readOnly = make(map[int64]bool, len(msg.readOnly))
+	for _, id := range msg.readOnly {
+		m.readOnly[id] = true
+	}
+	if selected != nil {
+		m.selApproval = slices.IndexFunc(m.approvals, func(app schema.ApprovalV1) bool {
+			return app.ID == selected.ID
+		})
+		switch {
+		case m.selApproval >= 0:
+		case selected.ID == m.decidedID:
+			// The approval that took its row is next.
+			m.selApproval = max(0, min(row, len(m.approvals)-1))
+			m.bodyOffset = 0
+		default:
+			m.keptApproval = selected
+			m.setStatus(modeInbox, approvalNoLongerOpen)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) selectedApproval() *schema.ApprovalV1 {
+	if m.selApproval < 0 || m.selApproval >= len(m.approvals) {
+		return nil
+	}
+	return &m.approvals[m.selApproval]
+}
+
+func (m *Model) selectApproval(row int) {
+	if len(m.approvals) == 0 {
+		return
+	}
+	if m.keptApproval != nil {
+		m.keptApproval = nil
+		m.setStatus(modeInbox, "")
+	}
+	m.selApproval = min(max(row, 0), len(m.approvals)-1)
+	m.bodyOffset = 0
 }
 
 func (m Model) castDecision(approvalID int64, optionID string, reason string) tea.Cmd {
 	return func() tea.Msg {
 		_, err := m.api.CastDecision(m.ctx, approvalID, schema.CastDecisionRequestV1{PrincipalID: m.authorID, OptionID: optionID, Reason: reason})
-		return decisionCast{err: err}
+		return decisionCast{id: approvalID, raw: m.decisionReason, err: err}
 	}
 }
 
@@ -1875,12 +2014,15 @@ const bodyGutter = "┊ "
 // screen. ok is false when nothing is selected or the terminal is too small.
 func (m Model) selectedDetails() (details, bool) {
 	width, height := m.size()
-	if len(m.approvals) == 0 || m.selApproval < 0 || m.selApproval >= len(m.approvals) ||
-		width < minApprovalWidth || height < minApprovalHeight {
+	app := m.selectedApproval()
+	if m.keptApproval != nil {
+		app = m.keptApproval
+	}
+	if app == nil || width < minApprovalWidth || height < minApprovalHeight {
 		return details{}, false
 	}
 	l := m.layout()
-	return m.approvalDetails(m.approvals[m.selApproval], l.rightW-2, l.contentH)
+	return m.approvalDetails(*app, l.rightW-2, l.contentH)
 }
 
 // approvalDetails lays out app in rows lines of at most cols cells. The
@@ -1892,7 +2034,7 @@ func (m Model) selectedDetails() (details, bool) {
 func (m Model) approvalDetails(app schema.ApprovalV1, cols, rows int) (details, bool) {
 	header := []string{activeStyle.Render(fitCells(sanitize(app.Title), cols))}
 	requester := fmt.Sprintf("Requester: %d", app.RequesterID)
-	deadline := "Deadline: " + app.Deadline.Time().Format("Jan 02 15:04")
+	deadline := "Deadline: " + m.clockTime(app.Deadline)
 	if both := requester + "  " + deadline; cellWidth(both) <= cols {
 		header = append(header, both)
 	} else {
@@ -1902,7 +2044,10 @@ func (m Model) approvalDetails(app schema.ApprovalV1, cols, rows int) (details, 
 		header = append(header, badgeStyle.Render("["+fitCells(sanitize(app.Payload.Schema), cols-2)+"]"))
 	}
 
-	decision := m.mode == modeDecision
+	if m.keptApproval != nil {
+		header = append(header, fitCells("No longer open", cols))
+	}
+	decision := m.mode == modeDecision && m.keptApproval == nil
 	optHead := 0
 	if decision {
 		optHead = 1

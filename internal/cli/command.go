@@ -288,6 +288,7 @@ Scope:
   never a query language. No match prints nothing and exits 0. --limit caps
   the count (1 to 100); when more remain, standard error names the --before
   value that continues.
+  'conch approvals' lists open approvals, just like 'conch approvals list'.
   approve and reject decide an approval with --reason. An option's id and
   label are the requesting agent's words, so they choose by the option's
   kind: approve casts the one approve option and reject the one reject
@@ -1073,7 +1074,7 @@ func explainUnreachable(server string, err error) error {
 
 func runApprovals(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cli: approvals requires a subcommand (e.g. list)")
+		return runApprovalsList(ctx, nil, stdout, stderr)
 	}
 	switch args[0] {
 	case "list":

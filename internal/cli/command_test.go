@@ -79,15 +79,23 @@ func TestApprovalsList(t *testing.T) {
 	}))
 	defer server.Close()
 
-	var stdout, stderr bytes.Buffer
-	err := Run(context.Background(), []string{"approvals", "list", "--server", server.URL}, &stdout, &stderr, "vtest")
-	if err != nil {
-		t.Fatalf("run failed: %v", err)
-	}
-
-	out := stdout.String()
-	if !strings.Contains(out, "Test") || !strings.Contains(out, "1") {
-		t.Errorf("output missing approval data: %q", out)
+	t.Setenv("CONCH_SERVER", server.URL)
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"explicit list", []string{"approvals", "list", "--server", server.URL}},
+		{"bare command", []string{"approvals"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := Run(t.Context(), tt.args, &stdout, &stderr, "vtest"); err != nil {
+				t.Fatalf("run failed: %v", err)
+			}
+			if out := stdout.String(); !strings.Contains(out, "Test") || !strings.Contains(out, "1") {
+				t.Errorf("output missing approval data: %q", out)
+			}
+		})
 	}
 }
 

@@ -446,15 +446,15 @@ func TestMouseDecisionOptions(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {50, 24}, {80, 14}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			m := approvalModel(t, modeDecision, size[0], size[1], testApproval("body", 3))
-			m.input = "because"
+			m.decisionReason = "because"
 			for i := 2; i >= 0; i-- {
 				x, y := find(t, m, fmt.Sprintf("Option %02d", i+1))
 				got, cmd := updated(t, m, click(x, y))
 				if got.selOption != i {
 					t.Errorf("click on option %d selected %d", i+1, got.selOption)
 				}
-				if cmd != nil || got.mode != modeDecision || got.input != "because" || got.inboxStatus != m.inboxStatus {
-					t.Errorf("click on option %d: command %v, mode %d, input %q, status %q: a click must only select", i+1, cmd != nil, got.mode, got.input, got.inboxStatus)
+				if cmd != nil || got.mode != modeDecision || got.decisionReason != "because" || got.inboxStatus != m.inboxStatus {
+					t.Errorf("click on option %d: command %v, mode %d, input %q, status %q: a click must only select", i+1, cmd != nil, got.mode, got.decisionReason, got.inboxStatus)
 				}
 			}
 			x, y := find(t, m, "Decision Options:")

@@ -177,14 +177,13 @@ func TestModelUpdate(t *testing.T) {
 		// re-entering the inbox re-triggers a load, the user presses enter
 		// on the old list before it resolves, and the fresh response comes
 		// back empty because the approval was resolved elsewhere meanwhile.
-		// Regression test for a panic previously reachable this way.
-		{name: "empty refresh while deciding falls back to inbox", msg: approvalsLoaded{approvals: nil}, prep: func(m *Model) {
+		{name: "empty refresh keeps the decision prompt", msg: approvalsLoaded{}, prep: func(m *Model) {
 			m.mode = modeDecision
 			m.approvals = []schema.ApprovalV1{{ID: 1, Options: []schema.Option{{ID: "opt1"}}}}
 			m.selApproval = 0
 		}, want: func(t *testing.T, got Model) {
-			if got.mode != modeInbox {
-				t.Errorf("expected modeInbox after empty refresh, got %d", got.mode)
+			if got.mode != modeDecision || got.status() != approvalNoLongerOpen {
+				t.Errorf("after empty refresh: mode %d, status %q", got.mode, got.status())
 			}
 		}},
 		{name: "down in decision mode with no approvals does not panic", msg: tea.KeyMsg{Type: tea.KeyDown}, prep: func(m *Model) {
@@ -199,7 +198,7 @@ func TestModelUpdate(t *testing.T) {
 			m.mode = modeDecision
 			m.approvals = nil
 			m.authorID = 7
-			m.input = "reason"
+			m.decisionReason = "reason"
 		}, want: func(t *testing.T, got Model) {
 			if got.mode != modeInbox {
 				t.Errorf("expected fallback to modeInbox, got %d", got.mode)
@@ -845,7 +844,7 @@ func TestModelWhoAmI(t *testing.T) {
 	// Deciding uses it too.
 	got.mode = modeDecision
 	got.approvals = []schema.ApprovalV1{{ID: 3, Options: []schema.Option{{ID: "approve", Label: "Approve"}}}}
-	got.input = "because"
+	got.decisionReason = "because"
 	_, cmd = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	runCmd(cmd)
 	if api.decidedAs != 42 {
@@ -960,7 +959,7 @@ func TestModelIdentityStatusStates(t *testing.T) {
 				}
 				m := cur.(Model)
 				m.mode = md
-				m.input = "x"
+				m.input, m.decisionReason = "x", "x"
 				m.approvals = []schema.ApprovalV1{{ID: 1, Options: []schema.Option{{ID: "approve", Label: "A"}}}}
 				updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 				if cmd != nil {
@@ -1342,6 +1341,10 @@ func TestStatusBelongsToMode(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := tt.setup(t)
 			for _, msg := range tt.enter {
+				if load, ok := msg.(approvalsLoaded); ok {
+					load.ctx = m.inboxCtx
+					msg = load
+				}
 				m, _ = update(m, msg)
 			}
 			// In case 3 the user is already back in channels when the result lands.
@@ -1364,7 +1367,7 @@ func TestStatusBelongsToMode(t *testing.T) {
 func TestInboxStatusSurvivesChannelResults(t *testing.T) {
 	m, _, _ := resubModel(t)
 	m, _ = update(m, tea.KeyMsg{Type: tea.KeyTab})
-	m, _ = update(m, approvalsLoaded{approvals: []schema.ApprovalV1{{ID: 1}}})
+	m, _ = update(m, approvalsLoaded{ctx: m.inboxCtx, approvals: []schema.ApprovalV1{{ID: 1}}})
 	if got := m.status(); got != "inbox loaded" {
 		t.Fatalf("inbox status = %q", got)
 	}
@@ -1376,8 +1379,8 @@ func TestInboxStatusSurvivesChannelResults(t *testing.T) {
 }
 
 // The decision prompt shares the inbox's status, so a slow approvals refresh
-// must not replace the prompt the user is answering. An empty refresh still
-// ends the decision, and a failed one is still shown.
+// must not replace the prompt the user is answering. An empty refresh says
+// the approval has closed, and a failed one is shown.
 func TestApprovalsRefreshKeepsTheDecisionPrompt(t *testing.T) {
 	open := []schema.ApprovalV1{{ID: 1, Title: "deploy", Options: []schema.Option{{ID: "approve", Label: "Approve"}}}}
 	tests := []struct {
@@ -1387,18 +1390,19 @@ func TestApprovalsRefreshKeepsTheDecisionPrompt(t *testing.T) {
 		want     string
 	}{
 		{"refresh with approvals", approvalsLoaded{approvals: open}, modeDecision, "type reason to decide"},
-		{"refresh came back empty", approvalsLoaded{}, modeInbox, "no open approvals"},
+		{"refresh came back empty", approvalsLoaded{}, modeDecision, approvalNoLongerOpen},
 		{"refresh failed", approvalsLoaded{err: errors.New("boom")}, modeDecision, "boom"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, _, _ := resubModel(t)
 			m, _ = update(m, tea.KeyMsg{Type: tea.KeyTab})
-			m, _ = update(m, approvalsLoaded{approvals: open})
+			m, _ = update(m, approvalsLoaded{ctx: m.inboxCtx, approvals: open})
 			m, _ = update(m, tea.KeyMsg{Type: tea.KeyEnter})
 			if m.mode != modeDecision || m.status() != "type reason to decide" {
 				t.Fatalf("setup: mode %v status %q", m.mode, m.status())
 			}
+			tt.msg.ctx = m.inboxCtx
 			m, _ = update(m, tt.msg)
 			if m.mode != tt.wantMode || m.status() != tt.want {
 				t.Errorf("mode %v status %q, want mode %v status %q", m.mode, m.status(), tt.wantMode, tt.want)
@@ -2531,6 +2535,8 @@ func TestApprovalViewFitsTheTerminal(t *testing.T) {
 							if last {
 								m.selOption = options - 1
 							}
+							m.loc = time.UTC
+							m.now = func() time.Time { return time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC) }
 							lines := viewLines(t, m)
 							view := strings.Join(lines, "\n")
 							if len(lines) != size.height {
@@ -2541,7 +2547,7 @@ func TestApprovalViewFitsTheTerminal(t *testing.T) {
 									t.Errorf("line %d is %d cells wide, want at most %d: %q", i, w, size.width, line)
 								}
 							}
-							for _, want := range []string{"Restart the", "Requester: 3", "Deadline: Oct 12 09:30"} {
+							for _, want := range []string{"Restart the", "Requester: 3", "Deadline: 10-12 09:30"} {
 								if !strings.Contains(view, want) {
 									t.Errorf("view is missing %q:\n%s", want, view)
 								}
@@ -2594,7 +2600,7 @@ func TestApprovalViewTooSmall(t *testing.T) {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
 			api := &identityAPI{}
 			m := approvalModel(t, modeDecision, size.width, size.height, testApproval("body", 2))
-			m.api, m.authorID, m.input = api, 7, "looks fine"
+			m.api, m.authorID, m.decisionReason = api, 7, "looks fine"
 			lines := viewLines(t, m)
 			if len(lines) != size.height {
 				t.Fatalf("view has %d lines, want %d", len(lines), size.height)
@@ -2609,8 +2615,8 @@ func TestApprovalViewTooSmall(t *testing.T) {
 			if cmd != nil {
 				t.Fatal("enter on a too-small terminal returned a command; no decision may be cast")
 			}
-			if got.input != "looks fine" || !strings.Contains(got.inboxStatus, "too small") {
-				t.Errorf("input = %q, status = %q; want the reason kept and a too-small status", got.input, got.inboxStatus)
+			if got.decisionReason != "looks fine" || !strings.Contains(got.inboxStatus, "too small") {
+				t.Errorf("input = %q, status = %q; want the reason kept and a too-small status", got.decisionReason, got.inboxStatus)
 			}
 		})
 	}
@@ -3420,6 +3426,29 @@ func TestOptionTextShowsKind(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := optionText(tt.opt); got != tt.want {
 				t.Errorf("optionText = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestChannelDraftKeepsPastedLines(t *testing.T) {
+	for _, tt := range []struct{ name, draft, want string }{
+		{"plain paste", "  eggs\r\nmilk\rbread\r", "eggs\r\nmilk\rbread"},
+		{"escaped slash", "  //first\rsecond  ", "/first\rsecond"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &scopeAPI{}
+			m := NewModel(t.Context(), api, 7, []string{"general"})
+			m, _ = updated(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tt.draft)})
+			before := m.inputRow(80)
+			m, cmd := updated(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			if cmd == nil || m.input != tt.draft || m.inputRow(80) != before {
+				t.Fatal("sending changed how the pending draft is held or displayed")
+			}
+			_ = cmd()
+			posts := api.postCalls()
+			if len(posts) != 1 || posts[0].body != tt.want {
+				t.Fatalf("message at the client boundary = %+v, want %q", posts, tt.want)
 			}
 		})
 	}

@@ -1219,3 +1219,66 @@ func TestClientReadState(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageSendsNormalizeLineBreaks(t *testing.T) {
+	for _, route := range []struct {
+		name, path string
+		thread     int64
+		send       func(context.Context, *Client, string) error
+	}{
+		{"channel", "/v2/channels/general/messages", 0, func(ctx context.Context, c *Client, text string) error {
+			_, err := c.PostMessageV2(ctx, "general", 7, text, nil)
+			return err
+		}},
+		{"thread", "/v2/channels/general/messages", 12, func(ctx context.Context, c *Client, text string) error {
+			_, err := c.PostReplyV2(ctx, "general", 7, 12, text)
+			return err
+		}},
+		{"direct message", "/v1/dms/42/messages", 0, func(ctx context.Context, c *Client, text string) error {
+			_, err := c.SendDM(ctx, 42, NewDMText(text))
+			return err
+		}},
+	} {
+		for _, tt := range []struct{ name, text, want string }{
+			{"CR", "  eggs\rmilk\rbread  ", "  eggs\nmilk\nbread  "},
+			{"CRLF and CR", "eggs\r\nmilk\rbread", "eggs\nmilk\nbread"},
+			{"LF and other characters", "  eggs\n\tmilk\u2028bread 😀\n", "  eggs\n\tmilk\u2028bread 😀\n"},
+		} {
+			t.Run(route.name+"/"+tt.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != route.path {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					var text string
+					decoder := json.NewDecoder(r.Body)
+					if route.name == "direct message" {
+						var msg schema.PostDMMessageRequestV1
+						if err := decoder.Decode(&msg); err != nil {
+							t.Error(err)
+						}
+						text = msg.Body
+					} else {
+						var msg schema.PostMessageRequestV2
+						if err := decoder.Decode(&msg); err != nil || msg.ThreadRootID != route.thread {
+							t.Errorf("thread root %d, want %d, decode error %v", msg.ThreadRootID, route.thread, err)
+						}
+						text = msg.Body
+					}
+					if text != tt.want {
+						t.Errorf("sent %q, want %q", text, tt.want)
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_ = json.NewEncoder(w).Encode(schema.Error{Code: "test_refusal", Message: "test complete"})
+				}))
+				defer srv.Close()
+				c, err := NewClient(srv.URL, srv.Client())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := route.send(t.Context(), c, tt.text); !IsServerCode(err, "test_refusal") {
+					t.Fatalf("send did not reach the test endpoint: %v", err)
+				}
+			})
+		}
+	}
+}

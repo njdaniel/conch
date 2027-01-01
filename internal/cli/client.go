@@ -631,6 +631,16 @@ func (c *Client) roundTripPreview(ctx context.Context, what string, endpoint *ur
 func (c *Client) roundTripWithHeaders(ctx context.Context, what, method string, endpoint *url.URL, in, out any, headers http.Header, responseHeaders *http.Header) error {
 	var encoded []byte
 	if in != nil {
+		// Terminals can paste line breaks as CR or CRLF. Normalize the
+		// outgoing message without changing the draft or other requests.
+		switch request := in.(type) {
+		case schema.PostMessageRequestV2:
+			request.Body = messageLineBreaks.Replace(request.Body)
+			in = request
+		case schema.PostDMMessageRequestV1:
+			request.Body = messageLineBreaks.Replace(request.Body)
+			in = request
+		}
 		var err error
 		if encoded, err = json.Marshal(in); err != nil {
 			return fmt.Errorf("cli: encode %s request: %w", what, err)
@@ -645,6 +655,8 @@ func (c *Client) roundTripWithHeaders(ctx context.Context, what, method string, 
 	}
 	return c.roundTripOnce(ctx, what, method, endpoint, encoded, in != nil, out, headers, responseHeaders)
 }
+
+var messageLineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // roundTripOnce is one send of roundTrip's request.
 func (c *Client) roundTripOnce(ctx context.Context, what, method string, endpoint *url.URL, encoded []byte, hasBody bool, out any, headers http.Header, responseHeaders *http.Header) error {

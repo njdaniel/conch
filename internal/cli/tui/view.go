@@ -311,7 +311,7 @@ func (m Model) inputRow(width int) string {
 		return row.Render(prompt + " " + clipTail(sanitize(m.input), width-cellWidth(prompt)-3) + cursor)
 	case modeDecision:
 		prompt := ">"
-		return row.Render(prompt + " " + clipTail(sanitize(m.input), width-cellWidth(prompt)-3) + cursor)
+		return row.Render(prompt + " " + clipTail(sanitize(m.decisionReason), width-cellWidth(prompt)-3) + cursor)
 	case modeRun:
 		return row.Render(fitCells(m.runPrompt(width), width))
 	case modeDirectory:
@@ -332,7 +332,11 @@ func (m Model) statusHints() []hint {
 	var hints []hint
 	switch m.mode {
 	case modeDecision:
-		hints = []hint{{"↑/↓", "options", 3}, {"enter", "confirm", 1}, {"esc", "cancel", 0}}
+		if m.keptApproval != nil {
+			hints = []hint{{"esc", "back", 0}}
+		} else {
+			hints = []hint{{"↑/↓", "options", 3}, {"enter", "confirm", 1}, {"esc", "cancel", 0}}
+		}
 	case modeRun:
 		hints = []hint{{"↑/↓", "timeline", 3}, {"enter", "data", 4}, {"g", "message", 5}, {"esc", "back", 0}}
 	case modeAgents:
@@ -396,46 +400,22 @@ func (m Model) statusHints() []hint {
 }
 
 // statusRow is the status line: who is signed in, the status of the view, and
-// its key hints. It is one row whatever the message holds: on a narrow
-// terminal the message is what is cut, then the hints that matter least,
-// never the way out.
+// its key hints. A refusal gets the width it needs before the hints.
 func (m Model) statusRow(width int) string {
-	statusKeys := hintLine(m.statusHints(), width-max(16, width/5))
-	status := m.status()
-	if m.mode == modeDM && status != "" {
-		// A refusal takes precedence over keyboard hints in a small window.
-		statusKeys = hintLine(m.statusHints(), max(0, width-cellWidth(status)))
-		return statusStyle.Width(width).Render(fitCells(status+statusKeys, width))
-	}
+	status := sanitize(m.status())
 	if m.mode == modeChannels && status == archivedChannelNotice && m.channelArchived(m.current()) {
 		status = ""
 	}
-	if m.mode == modeChannels {
-		status = fitCells(status, width-cellWidth(statusKeys)) + statusKeys
-		if name := sanitize(m.userName); name != "" {
-			// The name gets the room the status and key hints leave; when they
-			// already fill the line the name goes, never the hints. lipgloss's
-			// Width only pads, so without this clip a long name wraps and breaks
-			// the layout.
-			room := width - cellWidth(status) - 3
-			// The permissions take only the room the status and the hints
-			// leave: a message the user has to read is never cut for them.
-			name += m.permissionsFit(room - cellWidth(name))
-			if room > 0 {
-				status = clip(name, room) + " | " + status
-			}
-		}
-	} else {
-		if name := sanitize(m.userName); name != "" {
-			name += m.permissionsFit(width - cellWidth(statusKeys) - cellWidth(name) - 3 - cellWidth(status))
-			status = name + " | " + status
-		}
-		// One line whatever it holds, so the panes are never pushed up off
-		// the screen: the message is what is cut, never the key hints.
-		status = fitCells(sanitize(status), width-cellWidth(statusKeys)) + statusKeys
+	budget := width - max(cellWidth(status), max(16, width/5))
+	statusKeys := hintLine(m.statusHints(), budget)
+	if cellWidth(statusKeys) > width-cellWidth(status) {
+		statusKeys = ""
 	}
-	// One row at the smallest terminal too, where the key hints alone are
-	// wider than the screen.
+	status += statusKeys
+	if name, room := sanitize(m.userName), width-cellWidth(status)-3; name != "" && room > 0 && m.mode != modeDM {
+		name += m.permissionsFit(room - cellWidth(name))
+		status = clip(name, room) + " | " + status
+	}
 	return statusStyle.Width(width).Render(fitCells(status, width))
 }
 

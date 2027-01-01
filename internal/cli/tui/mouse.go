@@ -49,8 +49,7 @@ func (m Model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 		case modeInbox:
 			if l.inLeft(msg.X, msg.Y) {
-				m.selApproval = min(max(0, m.selApproval-step), max(0, len(m.approvals)-1))
-				m.bodyOffset = 0
+				m.selectApproval(m.selApproval - step)
 			}
 		}
 	}
@@ -80,8 +79,7 @@ func (m Model) click(l layout, x, y int) (tea.Model, tea.Cmd) {
 	case modeInbox:
 		if row, ok := l.leftContent(x, y); ok {
 			if i, ok := m.approvalAt(row, l.contentH); ok {
-				m.selApproval = i
-				m.bodyOffset = 0
+				m.selectApproval(i)
 			}
 		}
 	case modeDecision:
