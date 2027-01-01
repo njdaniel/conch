@@ -242,6 +242,9 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "rooms access", ownWords: true, args: func(u, _ string) []string {
 			return []string{"rooms", "access", "--server", u, "general", "invite-only"}
 		}},
+		{key: "rooms owner", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"rooms", "owner", "--server", u, "general", "9"}
+		}},
 		{key: "rooms end", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string {
 			return []string{"rooms", "end", "--server", u, "general"}
 		}},
@@ -803,7 +806,7 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 		case "POST /v1/temporary-rooms/1/join":
 			write(w, http.StatusCreated, schema.JoinChannelResponseV1{Channel: schema.ChannelV0{ID: 1, Name: hostile, CreatedAt: ts.Time(), Visibility: schema.ChannelVisibility(hostile)},
 				Member: schema.ChannelMemberV1{PrincipalID: 42, Name: hostile, CreatedAt: ts}})
-		case "DELETE /v1/temporary-rooms/1":
+		case "DELETE /v1/temporary-rooms/1", "PUT /v1/temporary-rooms/1/owner":
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /v1/temporary-rooms/1/messages":
 			write(w, http.StatusOK, schema.ListMessagesResponseV2{Messages: []schema.MessageV2{{ID: 1, ChannelID: 1, AuthorID: 1, Body: hostile, CreatedAt: ts}}})

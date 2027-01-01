@@ -5740,6 +5740,29 @@
       "message": "channel not found"
     }
   },
+  "PUT /v1/temporary-rooms/{id}/owner": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id}/owner capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/temporary-rooms/{id}/owner capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
   "PUT /v1/translation/preferences": {
     "agent_no_manifest": {
       "status": 404,

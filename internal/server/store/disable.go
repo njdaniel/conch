@@ -187,8 +187,9 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 	var runs []EndedRun
 	var guests []EndedGuest
 	var paused []int64
+	var moved []RoomOwnerChange
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
-		runs, guests, paused = nil, nil, nil
+		runs, guests, paused, moved = nil, nil, nil, nil
 		// The route guard asked manage_members; ask again under the write
 		// lock, so a permission removed since is seen (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
@@ -206,6 +207,10 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 			if err := pauseAgentsOfLostSponsorTx(ctx, tx, actor, principalID, SponsorLostDisabled, now, &runs, &paused); err != nil {
 				return err
 			}
+			// A disabled person owns no temporary room (issue #3237).
+			if err := s.settleRoomOwnersTx(ctx, tx, &moved, now, principalID); err != nil {
+				return err
+			}
 		}
 		// Disabling a guest ends its visit for good (issue #705): enabling
 		// it later revives nothing.
@@ -217,6 +222,7 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 	s.announceRunsEnded(runs)
 	s.announceGuestsEnded(guests)
 	s.announceAgentsPaused(paused)
+	s.announceRoomOwners(moved)
 	return changed, nil
 }
 

@@ -12,11 +12,11 @@ import (
 // Channel entry bans (docs/design/moderation.md §6, issue #851). The three
 // routes are in the accessChannelManager class: the guard admits an owner,
 // an operator holding manage_channels, or a manager of the channel who is a
-// member, and answers the uniform 404 to anyone else before the target is
-// read. The store re-reads the actor's standing and applies the target rules
-// under its write lock (BanChannelMember, UnbanChannelMember). A ban,
-// like a membership removal, is reduce-only, and it is allowed in an archived
-// channel.
+// member, or of the lobby of a temporary room without an owner, and answers
+// the uniform 404 to anyone else before the target is read. The store re-reads
+// the actor's standing and applies the target rules under its write lock
+// (BanChannelMember, UnbanChannelMember). A ban, like a membership removal, is
+// reduce-only, and it is allowed in an archived channel.
 
 // handlePutChannelBan serves PUT /v1/channels/{channel}/bans/{principal_id}:
 // the ban and the removal of membership and net seats are one transaction;
@@ -109,6 +109,12 @@ func (s *Server) handleListChannelBans(w http.ResponseWriter, r *http.Request) {
 	var room *store.TemporaryRoomError
 	if errors.As(err, &room) {
 		s.refuseRoom(w, r, room)
+		return
+	}
+	// The standing went between the route's look and the store's: a room
+	// without an owner got one, say.
+	if errors.Is(err, store.ErrManagerRefused) {
+		s.writeMemberError(w, r, err)
 		return
 	}
 	if err != nil {

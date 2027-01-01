@@ -220,6 +220,14 @@ func channelRenameStandingTx(ctx context.Context, tx execer, channelID, callerID
 	case ok:
 		return standingOperator, nil
 	}
+	// A manager of the lobby of a temporary room that has no owner
+	// (roomManagerStandingTx), who need not be in it.
+	switch standing, byLobby, err := roomManagerStandingTx(ctx, tx, channelID, callerID); {
+	case err != nil && !errors.Is(err, ErrManagerRefused):
+		return 0, err
+	case byLobby:
+		return standing, nil
+	}
 	var manages int
 	switch err := tx.QueryRowContext(ctx, "SELECT "+managesSQL("m")+" FROM "+liveMembers+" m WHERE m.channel_id = ? AND m.principal_id = ?", channelID, callerID).Scan(&manages); {
 	case errors.Is(err, sql.ErrNoRows):

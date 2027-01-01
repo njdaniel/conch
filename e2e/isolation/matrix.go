@@ -396,6 +396,9 @@ func coreMatrixRows() []row {
 		byChannel("POST /v1/temporary-rooms/{id}/join", "joins A's channel as if it were a room", func(_ *world, s subject) probe {
 			return post("/v1/temporary-rooms/"+id(s.id)+"/join", nil)
 		}),
+		byChannel("PUT /v1/temporary-rooms/{id}/owner", "makes themselves the owner of A's channel as if it were a room", func(_ *world, s subject) probe {
+			return put("/v1/temporary-rooms/"+id(s.id)+"/owner", schema.PutTemporaryRoomOwnerRequestV1{PrincipalID: 1})
+		}),
 		// Ending a room (issue #3236) is by its id too, and A's channel is none.
 		byChannel("DELETE /v1/temporary-rooms/{id}", "ends A's channel as if it were a room", func(_ *world, s subject) probe {
 			return del("/v1/temporary-rooms/" + id(s.id))

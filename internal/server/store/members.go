@@ -1391,8 +1391,10 @@ func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID
 		callerID = actorID[0]
 	}
 	now := time.Now().Truncate(time.Millisecond)
+	var moved []RoomOwnerChange
 	err = s.withImmediateTx(ctx, func(tx execer) error {
-		standing, err := memberActorStandingTx(ctx, tx, channelID, callerID)
+		moved = nil
+		standing, _, err := roomManagerStandingTx(ctx, tx, channelID, callerID)
 		if err != nil {
 			return err
 		}
@@ -1425,8 +1427,10 @@ func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID
 			if err := roomProtectedTargetTx(ctx, tx, channelID, principalID); err != nil {
 				return err
 			}
-			removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now)
-			return err
+			if removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now); err != nil {
+				return err
+			}
+			return s.settleRoomOwnersTx(ctx, tx, &moved, now, principalID)
 		}
 		if err := checkChannelExistsTx(ctx, tx, channelID); err != nil {
 			return err
@@ -1441,12 +1445,15 @@ func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID
 		if standing == standingOperator && target.IsOwner() {
 			return ErrOwnerProtected
 		}
-		removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now)
-		return err
+		if removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now); err != nil {
+			return err
+		}
+		return s.settleRoomOwnersTx(ctx, tx, &moved, now, principalID)
 	})
 	if err != nil {
 		return false, err
 	}
+	s.announceRoomOwners(moved)
 	return removed, nil
 }
 

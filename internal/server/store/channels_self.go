@@ -246,7 +246,9 @@ func selfJoinTx(ctx context.Context, tx execer, ch Channel, principalID int64, c
 // refused (agentMayLeaveTx). A room it is not in is answered as no channel is.
 func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, now time.Time) error {
 	now = now.Truncate(time.Millisecond)
-	return s.withImmediateTx(ctx, func(tx execer) error {
+	var moved []RoomOwnerChange
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		moved = nil
 		agent, err := principalIsAgentTx(ctx, tx, principalID)
 		if err != nil {
 			return err
@@ -294,9 +296,16 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 				return ErrChannelLastMember
 			}
 		}
-		_, err = removeChannelMemberTx(ctx, tx, principalActor(principalID), channelID, principalID, now)
-		return err
+		if _, err = removeChannelMemberTx(ctx, tx, principalActor(principalID), channelID, principalID, now); err != nil {
+			return err
+		}
+		return s.settleRoomOwnersTx(ctx, tx, &moved, now, principalID)
 	})
+	if err != nil {
+		return err
+	}
+	s.announceRoomOwners(moved)
+	return nil
 }
 
 // agentMayLeaveTx is whether agentID may leave a channel now. A temporary room

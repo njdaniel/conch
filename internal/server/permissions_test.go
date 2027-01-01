@@ -812,6 +812,7 @@ var permissionGates = map[schema.Permission][][2]string{
 		// that writes the membership.
 		{"store/temporary_room_access.go", "Store.JoinTemporaryRoom"},
 		{"store/temporary_room_access.go", "admitToRoomTx"},
+		{"store/temporary_room_owner.go", "roomOwners.lostTx"},
 	},
 	schema.PermShareScreen: {
 		{"voice_share.go", "Server.handleVoiceShareStart"},
@@ -828,9 +829,12 @@ var permissionGates = map[schema.Permission][][2]string{
 		{"permissions.go", "Server.endWithheldCameras"},
 		{"permissions.go", "Server.endCameraIfWithheld"},
 	},
-	// B3e (#3234): asked in the room's creating transaction.
+	// B3e (#3234): asked in the room's creating transaction, and for whoever
+	// owns a room after that.
 	schema.PermCreateTemporaryRooms: {
 		{"store/temporary_rooms.go", "Store.CreateTemporaryRoom"},
+		// B3h (#3237): an owner without it is no owner.
+		{"store/temporary_room_owner.go", "roomOwners.lostTx"},
 	},
 }
 

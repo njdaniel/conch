@@ -83,7 +83,8 @@ func TestTemporaryRoomSettingsRoute(t *testing.T) {
 // TestTemporaryRoomsOpenCount: how many rooms are open is told to a holder of
 // change_server_settings with the settings, and to a holder of read_audit_log
 // with the permission audit view, and to nobody else (issue #3258). It counts
-// the live rooms only, invite-only ones included, and a server that makes no
+// the live rooms only, invite-only ones included. A server whose LiveKit is gone
+// answers the same: its switch still closes what is left. A server that makes no
 // room says neither that nor that rooms are available.
 func TestTemporaryRoomsOpenCount(t *testing.T) {
 	f := newRoomRouteFixture(t)
@@ -132,6 +133,13 @@ func TestTemporaryRoomsOpenCount(t *testing.T) {
 		t.Errorf("switching off = %d %+v, want off with no room open", rec.Code, got)
 	}
 	want("switched off", 0)
+
+	if rec := f.do(t, http.MethodPut, temporaryRoomSettingsPath, f.rootTok, `{"enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("switch on = %d %s", rec.Code, rec.Body)
+	}
+	startRoom(t, f.authFixture, f.memberTok, "town-square", `{"name":"three"}`)
+	f.srv.lk = nil
+	want("without LiveKit", 1)
 
 	f.srv.makesRooms = temporaryRoomCreationReady
 	if temporaryRoomCreationReady {

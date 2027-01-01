@@ -163,7 +163,9 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 	now = now.Truncate(time.Millisecond)
 	revision := req.Revision
 	var out SetupChoiceWrite
+	var moved []RoomOwnerChange
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
+		moved = nil
 		var err error
 		out, err = chooseSetupTx(ctx, tx, s, actorID, req.Choice, &revision, now)
 		if err != nil {
@@ -173,6 +175,11 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 		// #3150).
 		if len(out.Changes) > 0 {
 			if err := reconcileAllCeilingsTx(ctx, tx, principalActor(actorID), now); err != nil {
+				return err
+			}
+			// Nor does anyone keep a temporary room they may no longer own
+			// (issue #3237).
+			if err := s.settleRoomOwnersTx(ctx, tx, &moved, now); err != nil {
 				return err
 			}
 		}
@@ -186,6 +193,7 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 	if err != nil {
 		return SetupChoiceWrite{}, err
 	}
+	s.announceRoomOwners(moved)
 	return out, nil
 }
 

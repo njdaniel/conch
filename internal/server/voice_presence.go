@@ -241,6 +241,9 @@ type voiceRoomState struct {
 	// (unreadLocked, issue #3857). Only hideLocked sets it, and always with
 	// marked, so a stale room is on every pass until one has read it.
 	stale bool
+	// polled means a pass has read the room: before, participants is empty
+	// because nobody looked.
+	polled bool
 	// staleSince is when stale was set, or when LiveKit answered again if that
 	// was later.
 	staleSince time.Time
@@ -584,6 +587,12 @@ type voicePoller struct {
 	// roomCloseSeam runs inside the transaction that closes an empty room,
 	// once the poller agreed to it. Tests set it; nothing else may.
 	roomCloseSeam func()
+	// roomOwners is Store.RoomOwners, a test seam like the reads above, and
+	// passOnSeam runs inside the transaction that passes a room on, before
+	// the poller is asked whether its owner is still away and others are
+	// still there (issue #3237). Tests set it; nothing else may.
+	roomOwners func(ctx context.Context, ids []int64) (map[int64]int64, error)
+	passOnSeam func()
 }
 
 func newVoicePoller(s *Server) *voicePoller {
@@ -620,6 +629,7 @@ func newVoicePoller(s *Server) *voicePoller {
 		watches:         make(map[int64]*roomWatch),
 		liveRooms:       s.store.LiveTemporaryRooms,
 		heldOpen:        s.store.HoldsTemporaryRoomOpen,
+		roomOwners:      s.store.RoomOwners,
 	}
 }
 
@@ -814,7 +824,8 @@ func (p *voicePoller) loop(ctx context.Context) {
 }
 
 // tick is one turn of the loop: a sweep when one is due, then a pass, then the
-// temporary rooms that have been empty for long enough are closed.
+// temporary rooms that have been empty for long enough are closed, and those
+// whose owner is gone are passed on.
 func (p *voicePoller) tick(ctx context.Context) {
 	p.mu.Lock()
 	sweepDue := !p.now().Before(p.nextSweep)
@@ -827,6 +838,10 @@ func (p *voicePoller) tick(ctx context.Context) {
 	}
 	if ctx.Err() == nil {
 		p.closeEmptyRooms(ctx)
+	}
+	// After the close: a room that is over needs no other owner.
+	if ctx.Err() == nil {
+		p.passOnRooms(ctx)
 	}
 }
 
@@ -1747,6 +1762,7 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	}
 	r.participants = next
 	r.stale = false
+	r.polled = true
 	r.marked = again
 	p.mu.Unlock()
 

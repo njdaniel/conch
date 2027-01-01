@@ -484,7 +484,7 @@ func TestLobbyBanReachesItsRooms(t *testing.T) {
 		yes := true
 		den, loft = f.room(f.alice, "den", f.bob), f.room(f.bob, "loft", f.alice)
 		f.must(f.s.ChannelSettings(f.ctx, principalActor(f.op.ID), f.op.ID, f.general.ID, ChannelSettingsChange{TemporaryRoomLobby: &yes}, f.now))
-		attic, err := f.s.CreateTemporaryRoom(f.ctx, f.alice.ID, "general", schema.CreateTemporaryRoomRequestV1{Name: "attic"}, f.now)
+		attic, err := f.s.CreateTemporaryRoom(f.ctx, f.alice.ID, "general", true, schema.CreateTemporaryRoomRequestV1{Name: "attic"}, f.now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -509,7 +509,8 @@ func TestLobbyBanReachesItsRooms(t *testing.T) {
 		if want := []string{fmt.Sprintf("%s member_removed principal=%d", principalActor(f.mgr.ID), f.bob.ID)}; !slices.Equal(f.auditOf(den.ID, from), want) {
 			t.Errorf("den's audit = %q, want %q", f.auditOf(den.ID, from), want)
 		}
-		// bob owns loft on paper until issue #3237, and manages it no more.
+		// bob owns loft no more (issue #3237): nobody is in its voice to have it.
+		f.wantOwner(loft, Principal{})
 		if manages, err := f.s.ManagesChannel(f.ctx, loft.ID, f.bob.ID); err != nil || manages {
 			t.Errorf("a banned owner manages the room = %v, %v", manages, err)
 		}

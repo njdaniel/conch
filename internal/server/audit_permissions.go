@@ -160,13 +160,11 @@ var permissionAuditCategories = map[schema.PermissionAuditCategory]permissionAud
 		schema.AuditActionChannelJoinedByOperatorStanding,
 		schema.AuditActionChannelManagesGrantedByOperatorStanding,
 	}},
-	// Temporary rooms (B3): the settings, and each room's life. The settings
-	// (issue #3233), a room's creation (issue #3234), its access (issue
-	// #3235) and its end, reads and purge (issue #3236) have a writer; the
-	// owner's change gets one with issue #3237. A new temporary_room_ action
-	// belongs here: TestPermissionAuditCategoryTable refuses one that is
-	// not, and the browser's words for each are in web/src/admin/auditWords.ts.
-	// A lobby mark is a channel setting, in channel_settings_changed.
+	// Temporary rooms (B3): the settings, and each room's life. A new
+	// temporary_room_ action belongs here: TestPermissionAuditCategoryTable
+	// refuses one that is not, and the browser's words for each are in
+	// web/src/admin/auditWords.ts. A lobby mark is a channel setting, in
+	// channel_settings_changed.
 	schema.PermissionAuditTemporaryRooms: {actions: []string{
 		schema.AuditActionTemporaryRoomSettingsChanged,
 		schema.AuditActionTemporaryRoomCreated,

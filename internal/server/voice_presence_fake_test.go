@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/internal/fairshare"
+	"github.com/njdaniel/conch/internal/server/approvals"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -752,13 +753,15 @@ type presenceOpts struct {
 	// host, when set, is the server's Config.Host, as a cell host's
 	// ForCell gives it (issue #3288); nil is single mode.
 	host *HostServices
+	// ntfy is where approvals are announced; nowhere when it has no server.
+	ntfy approvals.NtfyConfig
 }
 
 func newPresenceFixture(t *testing.T, o presenceOpts) *presenceFixture {
 	t.Helper()
 	logs := captureLogs(t)
 	lk := newScriptedLiveKit(t)
-	cfg := Config{AuthMode: o.auth}
+	cfg := Config{AuthMode: o.auth, Ntfy: o.ntfy}
 	if !o.unconfigured {
 		cfg.LiveKit = voiceConfig(t, lk.URL)
 	}

@@ -647,6 +647,83 @@ func TestAddASelfJoinedAgent(t *testing.T) {
 	})
 }
 
+// TestNewRoomOwnerAndAgents: whoever owns a room now, by the rules or by hand,
+// has no more to say about its agents than who started it: they add none and
+// take out none that was added (issues #3237 and #3662). The same holds for a
+// manager of the lobby while the room has no owner.
+func TestNewRoomOwnerAndAgents(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// take has the den change hands, with bob and the agent in its voice,
+		// the agent first, and says who manages it then.
+		take func(f *agentRoomFixture) Principal
+	}{
+		{"by the grace period", func(f *agentRoomFixture) Principal {
+			_, _, err := f.s.PassOnTemporaryRoom(f.ctx, f.den.ID, f.alice.ID, f.now, away)
+			f.must(nil, err)
+			return f.bob
+		}},
+		{"by a downgrade", func(f *agentRoomFixture) Principal {
+			f.must(f.s.SetVoiceAllowed(f.ctx, "system", 0, f.alice.ID, false))
+			return f.bob
+		}},
+		{"by hand", func(f *agentRoomFixture) Principal {
+			_, _, err := f.s.ReassignTemporaryRoom(f.ctx, principalActor(f.mgr.ID), f.mgr.ID, f.den.ID, f.bob.ID, f.now)
+			f.must(nil, err)
+			return f.bob
+		}},
+		{"a manager of the lobby, with no owner", func(f *agentRoomFixture) Principal {
+			f.must(f.s.SetVoiceAllowed(f.ctx, "system", 0, f.bob.ID, false))
+			f.must(f.s.SetVoiceAllowed(f.ctx, "system", 0, f.alice.ID, false))
+			return f.mgr
+		}},
+	} {
+		for _, access := range []schema.TemporaryRoomAccess{visibleRoom, invitedRoom} {
+			t.Run(tt.name+", "+string(access), func(t *testing.T) {
+				f := newAgentRoomFixture(t)
+				f.must(f.join())
+				f.must(f.s.JoinTemporaryRoom(f.ctx, f.den.ID, f.bob.ID, false, f.now))
+				voicesOf(f.s).joined(f.den, f.bot, f.bob)
+				now := tt.take(f)
+				if want := map[bool]Principal{true: f.bob}[now.ID == f.bob.ID]; f.mustChannel(f.den.ID).RoomOwnerID != want.ID {
+					t.Fatalf("the den is %d's, want %d's", f.mustChannel(f.den.ID).RoomOwnerID, want.ID)
+				}
+				add := func() error {
+					_, err := f.s.PutChannelMember(f.ctx, principalActor(now.ID), f.den.ID, f.bot.ID, now.ID, nil)
+					return err
+				}
+				// One that joined is theirs to take out, as before.
+				if removed, err := f.s.RemoveChannelMember(f.ctx, principalActor(now.ID), f.den.ID, f.bot.ID, now.ID); err != nil || !removed {
+					t.Fatalf("taking out an agent that joined = %t, %v", removed, err)
+				}
+				if err := add(); err == nil || f.in(f.den.ID, f.bot) {
+					t.Errorf("adding an agent = %v, in the room: %t", err, f.in(f.den.ID, f.bot))
+				}
+				// Added by a holder of manage_channels, it is not.
+				if access == visibleRoom {
+					f.exec("INSERT INTO channel_members (channel_id, principal_id, created_at, can_decide, added_by) VALUES (?, ?, 0, 0, ?)", f.den.ID, f.bot.ID, f.opr.ID)
+				} else {
+					_, err := f.access(now, f.den, access)
+					f.must(nil, err)
+					f.must(nil, f.add(f.opr))
+				}
+				if _, err := f.s.RemoveChannelMember(f.ctx, principalActor(now.ID), f.den.ID, f.bot.ID, now.ID); !errors.Is(err, ErrManagerRefused) {
+					t.Errorf("taking out an agent that was added = %v", err)
+				}
+				if _, err := f.s.BanChannelMember(f.ctx, principalActor(now.ID), f.den.ID, f.bot.ID, now.ID); !errors.Is(err, ErrManagerRefused) {
+					t.Errorf("banning an agent that was added = %v", err)
+				}
+				if err := add(); err == nil {
+					t.Error("adding an agent that is in the room was not refused")
+				}
+				if !f.in(f.den.ID, f.bot) || !f.voice().Any() {
+					t.Error("the agent lost its place or its voice")
+				}
+			})
+		}
+	}
+}
+
 // membership is p's row in channel channelID, or "none".
 func (f *agentRoomFixture) membership(channelID int64, p Principal) string {
 	f.t.Helper()

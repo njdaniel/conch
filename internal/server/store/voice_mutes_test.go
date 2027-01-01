@@ -412,8 +412,13 @@ func TestVoiceMuteInTemporaryRooms(t *testing.T) {
 	f.must(nil, mute(f.alice, f.bob))
 	// The room passes from alice to bob: he may lift what she made, but not his
 	// own mute, and she has no standing left.
-	f.exec("UPDATE channels SET room_owner_id = ? WHERE id = ?", f.bob.ID, room.ID)
-	f.exec("UPDATE channel_members SET manages = (principal_id = ?) WHERE channel_id = ?", f.bob.ID, room.ID)
+	voicesOf(f.s).joined(room, f.bob)
+	if change, ok, err := f.s.PassOnTemporaryRoom(f.ctx, room.ID, f.alice.ID, f.now, away); err != nil || !ok || change.To != f.bob.ID {
+		t.Fatalf("pass on = %+v, %t, %v", change, ok, err)
+	}
+	if !voiceMuted(t, f.s, room.ID, f.bob.ID) {
+		t.Error("the new owner's mute ended with the change of owner")
+	}
 	if err := lift(f.alice, f.alice); !errors.Is(err, ErrManagerRefused) {
 		t.Errorf("the former owner's lift = %v, want ErrManagerRefused", err)
 	}

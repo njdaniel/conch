@@ -51,6 +51,7 @@ var communityRoutes = map[string]parityVerb{
 	"PUT /v1/temporary-rooms/settings":          {"admin temporary-rooms settings", []string{"admin", "temporary-rooms", "settings", "--enable"}},
 	"POST /v1/channels/{lobby}/temporary-rooms": {"rooms create", []string{"rooms", "create", "general"}},
 	"PUT /v1/temporary-rooms/{id}":              {"rooms set", []string{"rooms", "set", "general", "--capacity", "4"}},
+	"PUT /v1/temporary-rooms/{id}/owner":        {"rooms owner", []string{"rooms", "owner", "general", "9"}},
 	"POST /v1/temporary-rooms/{id}/join":        {"rooms join", []string{"rooms", "join", "general"}},
 	"DELETE /v1/temporary-rooms/{id}":           {"rooms end", []string{"rooms", "end", "general"}},
 	"GET /v1/temporary-rooms/{id}/messages":     {"rooms messages", []string{"rooms", "messages", "9"}},
@@ -69,7 +70,7 @@ var communityRouteFamilies = regexp.MustCompile(`^(POST /v1/channels|(GET|POST|P
 	`|/v1/principals/\{[a-z_]+\}/voice-permission` +
 	`|/v2/invites.*` +
 	`|/v1/join/settings` +
-	`|/v1/temporary-rooms/(settings|\{[a-z_]+\}(/join|/messages)?)` +
+	`|/v1/temporary-rooms/(settings|\{[a-z_]+\}(/join|/messages|/owner)?)` +
 	`|/v1/channels/\{[a-z_]+\}/temporary-rooms` +
 	`|/v1/hooks(/\{[a-z_]+\})?` +
 	`))$`)

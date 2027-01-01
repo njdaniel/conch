@@ -45,18 +45,28 @@ func (s *Store) SetVoiceAllowedDry(ctx context.Context, actor string, callerID, 
 
 func (s *Store) setVoiceAllowed(ctx context.Context, actor string, callerID, principalID int64, allowed, dry bool) (changed bool, c DryRunConsequences, err error) {
 	now := time.Now().Truncate(time.Millisecond)
+	var moved []RoomOwnerChange
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
+		moved = nil
+		write := func() error {
+			if err := setVoiceAllowedTx(ctx, tx, actor, callerID, principalID, allowed, now, &changed); err != nil || !changed {
+				return err
+			}
+			// Whoever may not use voice owns no temporary room (issue #3237).
+			return s.settleRoomOwnersTx(ctx, tx, &moved, now, principalID)
+		}
 		if !dry {
-			return setVoiceAllowedTx(ctx, tx, actor, callerID, principalID, allowed, now, &changed)
+			return write()
 		}
 		var err error
-		c, err = s.dryRunTx(ctx, tx, callerID, now, func() error {
-			return setVoiceAllowedTx(ctx, tx, actor, callerID, principalID, allowed, now, &changed)
-		})
+		c, err = s.dryRunTx(ctx, tx, callerID, now, write)
 		return err
 	})
 	if err = finishDryRun(err); err != nil {
 		return false, DryRunConsequences{}, err
+	}
+	if !dry {
+		s.announceRoomOwners(moved)
 	}
 	return changed, c, nil
 }

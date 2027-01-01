@@ -497,6 +497,7 @@ var channelIDIgnored = map[string]string{
 	"PUT /v1/temporary-rooms/{id}":                   ignoresIDByID,
 	"POST /v1/temporary-rooms/{id}/join":             ignoresIDByID,
 	"DELETE /v1/temporary-rooms/{id}":                ignoresIDByID,
+	"PUT /v1/temporary-rooms/{id}/owner":             ignoresIDByID,
 	"GET /v1/temporary-rooms/{id}/messages":          ignoresIDByID,
 	"GET /v1/notifications/channels/{channel_id}":    ignoresIDByID,
 	"PATCH /v1/notifications/channels/{channel_id}":  ignoresIDByID,

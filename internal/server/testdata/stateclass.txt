@@ -114,6 +114,7 @@ server.roomsAllowed immutable a temporary-room policy of the route table, built 
 server.roomsByOversight immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsByPath immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsByPathOrLobby immutable a temporary-room policy of the route table, built once at init; read-only
+server.roomsByPathOrOwnerlessLobby immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsInRequest immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsRefused immutable a temporary-room policy of the route table, built once at init; read-only
 server.roomsRefusedJoin immutable a temporary-room policy of the route table, built once at init; read-only

@@ -68,6 +68,8 @@ var agentVoiceHooks = map[string]string{ // #nosec G101 -- names of functions, n
 	// has no voice in it once it is invite-only (issue #3249).
 	"switchRoomAccessTx": "+roomAccessSwitched",
 	// Its row then names somebody else as who added it, never the agent.
+	// Matched by its WHERE. Whose a room is says nothing of an agent's voice.
+	"setRoomOwnerTx":       "- it changes who owns a room and who manages it, by neither of which an agent has voice (issue #3237)",
 	"addSelfJoinedAgentTx": "- it makes an agent that joined a room itself an added one, which only gives voice (issue #3662)",
 	"ChannelSettings":      "- it refuses a room, and an ordinary channel's visibility says nothing of voice",
 	"setDefaultChannelTx":  "- it refuses a room, and only makes a channel public",

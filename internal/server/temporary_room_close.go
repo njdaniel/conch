@@ -54,6 +54,8 @@ type roomWatch struct {
 	// closing is open while a close is being committed. A voice session waits
 	// for it, and then finds the room closed or not.
 	closing chan struct{}
+	// tenure is about the room's owner (temporary_room_owner.go).
+	tenure roomTenure
 }
 
 // disturbed forgets that the room was empty.

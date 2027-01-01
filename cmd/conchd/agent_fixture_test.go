@@ -426,7 +426,7 @@ func temporaryRoom(t *testing.T, w *aiWorld, lobby store.Channel, name string) s
 	if _, err := w.st.ChannelSettings(ctx, owner, w.root.ID, lobby.ID, store.ChannelSettingsChange{TemporaryRoomLobby: &yes}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.st.CreateTemporaryRoom(ctx, w.root.ID, lobby.Name, schema.CreateTemporaryRoomRequestV1{Name: name}, now); err != nil {
+	if _, err := w.st.CreateTemporaryRoom(ctx, w.root.ID, lobby.Name, true, schema.CreateTemporaryRoomRequestV1{Name: name}, now); err != nil {
 		t.Fatal(err)
 	}
 	room, err := w.st.ChannelByName(ctx, name)

@@ -426,7 +426,7 @@ func TestAgentAsksWhileRoomsAreReconciled(t *testing.T) {
 		t.Run(who, func(t *testing.T) {
 			f := newAgentRoomFixture(t)
 			// From before the start: the poller never heard of it.
-			den, err := f.srv.store.CreateTemporaryRoom(context.Background(), f.ids["ann"], "ops2", schema.CreateTemporaryRoomRequestV1{Name: "den"}, time.Now())
+			den, err := f.srv.store.CreateTemporaryRoom(context.Background(), f.ids["ann"], "ops2", true, schema.CreateTemporaryRoomRequestV1{Name: "den"}, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}

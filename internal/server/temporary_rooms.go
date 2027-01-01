@@ -14,21 +14,33 @@ import (
 // The temporary-room routes (Permissions V2 B3;
 // docs/design/permissions-v2/03-design.md §6): the feature switch and the
 // grace period (issue #3233), and making a room and changing its name,
-// capacity (issue #3234) and access (issue #3235, temporary_room_access.go). The four quotas are limits of the permissions
-// document (limits.go), and a lobby is marked through the channel settings
-// route.
+// capacity (issue #3234) and access (issue #3235, temporary_room_access.go).
+// Closing one is temporary_room_close.go's (issue #3236), and who owns it
+// temporary_room_owner.go's (issue #3237). The four quotas are limits of the
+// permissions document (limits.go), and a lobby is marked through the channel
+// settings route.
 
-// temporaryRoomCreationReady says whether this server makes rooms at all.
-// It is false until a room can be closed (issue #3236) and passed on (issue
-// #3237); it is joined by its own checks already (issue #3235). A room made
-// before the first would never end and would keep its owner at their quota.
-// Before the second, an
-// owner who loses use_voice or create_temporary_rooms, or is banned from the
-// lobby, would keep the room. While it is false, POST
-// /v1/channels/{lobby}/temporary-rooms answers 409 temporary_rooms_off,
-// whatever the settings say, and writes nothing. It is a constant and not a
-// flag, so no configuration opens it. The issue of the two that lands last
-// removes it, with Server.makesRooms.
+// temporaryRoomCreationReady says whether this server makes rooms at all. A
+// room can be joined (issue #3235), closed (issue #3236) and passed on (issue
+// #3237), each by its own checks. It stays false until the rest is in:
+//
+//   - a closed room frees its name (issue #3720);
+//   - a voice session's answer says which channel it is for (issue #3721), and
+//     no client connects to another channel that took the name of the one it
+//     was in (issue #3722) or shows a new room the state of an old one of the
+//     same name (issue #3723);
+//   - everybody has an Android app that accepts a field it does not know (issue
+//     #3798);
+//   - Nick decided whether a lobby's manager may find out, by muting, who is in
+//     an invite-only room (issue #3649).
+//
+// Lifting it is Nick's own decision, in a pull request of its own that removes
+// this constant, with Server.makesRooms, and makes the texts true that say
+// rooms are not available yet. Nothing else removes it on the way.
+//
+// While it is false, POST /v1/channels/{lobby}/temporary-rooms answers 409
+// temporary_rooms_off, whatever the settings say, and writes nothing. It is a
+// constant and not a flag, so no configuration opens it.
 const temporaryRoomCreationReady = false
 
 // handleGetTemporaryRoomSettings serves GET /v1/temporary-rooms/settings,
@@ -138,7 +150,7 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, schema.ErrorCodeVoiceRequiresAuth, "a temporary room needs an authenticated person to own it")
 		return
 	}
-	req, ok := decodeRoomBody[schema.CreateTemporaryRoomRequestV1](w, r)
+	req, ok := decodeRoomBody[schema.CreateTemporaryRoomRequestV1](w, r, "name, access and capacity")
 	if !ok {
 		return
 	}
@@ -155,7 +167,7 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, schema.ErrorCodeTemporaryRoomsOff, "this version of the server cannot make temporary rooms yet")
 		return
 	}
-	room, err := s.store.CreateTemporaryRoom(ctx, caller.ID, r.PathValue("lobby"), req, s.now())
+	room, err := s.store.CreateTemporaryRoom(ctx, caller.ID, r.PathValue("lobby"), s.lk != nil, req, s.now())
 	var refused *store.TemporaryRoomError
 	var denied *store.PermissionError
 	var badName *store.TemporaryRoomNameError
@@ -172,6 +184,9 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 		return
 	case errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied):
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, "you may not start a temporary room", denied.Permission)
+		return
+	case errors.Is(err, store.ErrRoomWithoutVoice):
+		writeError(w, http.StatusServiceUnavailable, schema.ErrorCodeVoiceNotConfigured, "voice is not configured on this server")
 		return
 	case errors.As(err, &refused):
 		writeTemporaryRoomError(w, refused)
@@ -192,6 +207,7 @@ func (s *Server) handleCreateTemporaryRoom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.voice.watchRoom(room.ID)
+	s.voice.roomSession(room.ID, caller.ID)
 	s.events.notifyChannelsChanged(caller.ID)
 	s.directoryMembershipChanged(ctx, room.ID, caller.ID)
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: channelDoc(room)})
@@ -211,7 +227,7 @@ func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	req, ok := decodeRoomBody[schema.PutTemporaryRoomRequestV1](w, r)
+	req, ok := decodeRoomBody[schema.PutTemporaryRoomRequestV1](w, r, "name, access and capacity")
 	if !ok {
 		return
 	}
@@ -292,10 +308,10 @@ func (s *Server) roomAccessSwitched(ctx context.Context) {
 	s.agentVoiceMoved(ctx)
 }
 
-// decodeRoomBody reads a room request's body, one JSON object of T's fields;
-// for anything else (null included, which names nothing) it writes the refusal
-// and ok is false.
-func decodeRoomBody[T any](w http.ResponseWriter, r *http.Request) (req T, ok bool) {
+// decodeRoomBody reads a room request's body, one JSON object of T's fields,
+// which fields names for the refusal; for anything else (null included, which
+// names nothing) it writes the refusal and ok is false.
+func decodeRoomBody[T any](w http.ResponseWriter, r *http.Request, fields string) (req T, ok bool) {
 	var body *T
 	err := decodeJSONBody(w, r, &body)
 	if err == nil && body != nil {
@@ -306,7 +322,7 @@ func decodeRoomBody[T any](w http.ResponseWriter, r *http.Request) (req T, ok bo
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
 		return req, false
 	}
-	writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only name, access and capacity")
+	writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only "+fields)
 	return req, false
 }
 
@@ -325,7 +341,8 @@ func writeTemporaryRoomError(w http.ResponseWriter, refused *store.TemporaryRoom
 }
 
 // managesRoomLobby reports whether caller manages the lobby room was made
-// from, for a route that admits a lobby's managers (roomsByPathOrLobby). It is
+// from, for a route that admits a lobby's managers
+// (roomPolicy.admitsLobbyManagers). It is
 // false for a channel that is no temporary room. When the read fails it writes
 // the 500 and ok is false.
 func (s *Server) managesRoomLobby(w http.ResponseWriter, r *http.Request, room store.Channel, caller store.Principal) (manages, ok bool) {

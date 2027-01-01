@@ -591,6 +591,7 @@ func New(cfg Config, st *store.Store) *Server {
 	st.SetLimitCeilings(s.limitCeilings())
 	s.removeStaleUploads()
 	s.voice = newVoicePoller(s)
+	st.OnRoomPresence(s.voice.roomPresence)
 	s.events = newEventsHub()
 	s.person = newPersonHub()
 	st.OnPrivateCallUpdate(s.privateCallCommitted)
@@ -614,6 +615,11 @@ func New(cfg Config, st *store.Store) *Server {
 	// transaction (issue #3148); the store reports them after the commit,
 	// and each is dropped as a disabled principal is.
 	st.OnAgentsPaused(s.agentsPaused)
+	// A write that takes something from the owner of a temporary room passes
+	// the room on in its own transaction (issue #3237). The store asks the
+	// voice poller who is in the room, and reports the changes after its
+	// commit.
+	st.OnRoomOwnersChanged(s.roomOwnersChanged)
 	// Decision-time authority (issue #2287): a decision on an approval that
 	// gates a catalog action needs that action's permission. The store's
 	// admin_actions gate resolves through it (issue #2672).
