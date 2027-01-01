@@ -171,7 +171,8 @@ export type ChatAction =
   // The channel held under this name was lost (issue #1027): nothing of it is
   // kept, so a later channel given the same name starts empty.
   | { readonly type: 'forget'; readonly channel: string }
-  // Pending sends kept across an expired session return for the same principal.
+  // Pending sends kept across an expired session or a reload return for the
+  // same principal (issue #3813).
   | { readonly type: 'restored'; readonly pending: Readonly<Record<string, readonly PendingSend[]>> }
   | { readonly type: 'reset' };
 
