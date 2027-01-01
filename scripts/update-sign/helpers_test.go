@@ -270,7 +270,7 @@ func (f *fixture) writeRelease(manifest []byte, edit func(sums map[string]string
 
 func (f *fixture) evidenceFor(assets map[string]string, checksums []byte) []byte {
 	results := map[string]updateschema.ReleaseEvidenceJobV1{}
-	for i, name := range updateschema.ReleaseEvidenceGateNames() {
+	for i, name := range (updateschema.ReleaseEvidenceV1{Tag: f.tag}).GateNames() {
 		results[name] = updateschema.ReleaseEvidenceJobV1{JobID: int64(200 + i), Conclusion: "success"}
 	}
 	doc := updateschema.ReleaseEvidenceV1{

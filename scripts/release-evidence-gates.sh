@@ -47,7 +47,7 @@ fi
 # identity as well. Use the server's total_count and every page, for runs
 # and jobs; a truncated response must never make duplicates invisible.
 runs_endpoint="$repo_api/actions/workflows/ci.yml/runs?event=$event&branch=$branch&head_sha=$TAG_COMMIT&per_page=100"
-jobs='["check","dogfood-check","p2-hardening-check","p3-local-check","web-e2e (1/3)","web-e2e (2/3)","web-e2e (3/3)","desktop-smoke"]'
+jobs='["check","dogfood-check","p2-hardening-check","p3-local-check","web-e2e (1/5)","web-e2e (2/5)","web-e2e (3/5)","web-e2e (4/5)","web-e2e (5/5)","desktop-smoke"]'
 
 pages() {
     local field=$1 endpoint=$2 response
