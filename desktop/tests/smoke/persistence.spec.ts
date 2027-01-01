@@ -19,6 +19,10 @@
 // which Chromium maps to libsecret as it does COSMIC (the #2077 diagnosis,
 // summarised in docs/design/linux-desktop.md §4.1).
 //
+// On Windows (issue #3784) the same tests run on DPAPI, the protected storage it
+// always has: no bus, no keyring, and the tests that need one missing or locked
+// are skipped.
+//
 // It needs dbus-daemon, gnome-keyring-daemon and busctl. Without them it is
 // skipped and says so on a developer's machine. With CI set it fails instead:
 // CI's desktop-smoke job installs gnome-keyring and dbus, and a job that lost
@@ -26,7 +30,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 
@@ -36,10 +40,11 @@ import { listOwnCredentialsResponseV1, type ListOwnCredentialsResponseV1 } from 
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { startConchd, type Disposable } from './conchd.ts';
 import { listFiles, readEveryFile } from './files.ts';
-import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { fillSecret, launch, livePage, openOperatorSection, type Launched } from './launch.ts';
+import { sealed as isSealed, secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
+import { fillSecret, launch, livePage, openOperatorSection, privateDir, removeDir, windows, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
+const keptIn = windows ? 'Your sign-in will be kept on this computer, sealed by Windows for your account.' : 'Your sign-in will be kept in the system keyring.';
 
 const bar = (page: Page) => page.getByRole('banner', { name: 'Server' });
 const keep = (page: Page) => page.getByRole('checkbox', { name: 'Keep me signed in on this computer' });
@@ -80,7 +85,7 @@ function vaultFiles(userData: string): string[] {
   return existsSync(vault) ? listFiles(vault) : [];
 }
 
-// No file under the data root holds the password. The test checks the v11
+// No file under the data root holds the password. The test checks the
 // seal on the credential file without inspecting the bearer.
 function nothingReadable(userData: string, secrets: readonly string[]): void {
   readEveryFile(userData, (file, bytes) => {
@@ -106,6 +111,15 @@ async function quit(run: Run): Promise<void> {
   } finally {
     await run.app.stop();
   }
+}
+
+// The quit before a relaunch, with nothing readable left by it. It looks before
+// the quit too, except on Windows, where Chromium lets nobody else read the
+// files it has open.
+async function quitLeavingNothing(run: Run, userData: string, secrets: readonly string[]): Promise<void> {
+  if (!windows) nothingReadable(userData, secrets);
+  await quit(run);
+  nothingReadable(userData, secrets);
 }
 
 async function addServer(run: Run, origin: string): Promise<Page> {
@@ -242,7 +256,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   });
 
   test.beforeEach(() => {
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : '.', 'conch-desktop-persist-'));
+    userData = privateDir('conch-desktop-persist-');
   });
 
   test.afterEach(async () => {
@@ -252,7 +266,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
       run = null;
       await bus?.stop();
       bus = null;
-      rmSync(userData, { recursive: true, force: true });
+      removeDir(userData);
     }
   });
 
@@ -263,7 +277,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     let page = await addServer(run, server.origin);
     await expect(keep(page)).toBeChecked();
     await expect(keep(page)).toBeEnabled();
-    await expect(staying(page)).toContainText('Your sign-in will be kept in the system keyring.');
+    await expect(staying(page)).toContainText(keptIn);
     await signIn(page, server.member.name, server.member.password);
     await expect(bar(page)).toContainText(server.member.name);
     await expect(bar(page)).not.toContainText('until the app closes');
@@ -271,10 +285,13 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     // One credential, sealed with the keyring's key; the password nowhere.
     const sealed = vaultFiles(userData);
     expect(sealed).toHaveLength(1);
-    expect(readFileSync(sealed[0] ?? '').subarray(0, 3).toString('latin1')).toBe('v11');
-    nothingReadable(userData, [server.member.password]);
-
-    await quit(run);
+    expect(isSealed(readFileSync(sealed[0] ?? '')), 'the saved sign-in is sealed').toBe(true);
+    await quitLeavingNothing(run, userData, [server.member.password]);
+    if (windows) {
+      // The key of that seal is itself sealed, by DPAPI for this Windows account.
+      const state = JSON.parse(readFileSync(join(userData, 'Local State'), 'utf8')) as { os_crypt?: { encrypted_key?: string } };
+      expect(Buffer.from(state.os_crypt?.encrypted_key ?? '', 'base64').subarray(0, 5).toString('latin1')).toBe('DPAPI');
+    }
     run = await start(userData, bus);
     page = run.page;
     // Straight into the client: no sign-in form, no password.
@@ -301,9 +318,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(keep(page)).not.toBeChecked();
     await signIn(page, server.member.name, server.member.password);
     expect(vaultFiles(userData)).toEqual([]);
-    nothingReadable(userData, [server.member.password]);
-
-    await quit(run);
+    await quitLeavingNothing(run, userData, [server.member.password]);
     run = await start(userData, bus);
     await expect(signInForm(run.page)).toBeVisible();
     // A new window: the choice is on again by default.
@@ -348,10 +363,8 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     const sealed = vaultFiles(userData);
     expect(sealed).toHaveLength(1);
-    expect(readFileSync(sealed[0] ?? '').subarray(0, 3).toString('latin1')).toBe('v11');
-    nothingReadable(userData, [password]);
-
-    await quit(run);
+    expect(isSealed(readFileSync(sealed[0] ?? '')), 'the saved sign-in is sealed').toBe(true);
+    await quitLeavingNothing(run, userData, [password]);
     run = await start(userData, bus);
     page = run.page;
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
@@ -377,6 +390,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   });
 
   test('with no Secret Service: the reason appears after opt-in, nothing is written, and the relaunch asks again', async () => {
+    test.skip(windows, 'a Linux keyring: the protected storage of Windows is never missing');
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'none' });
     run = await start(userData, bus);
@@ -390,15 +404,14 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     // Not even a ciphertext sealed with Chromium's built-in key (v10), which
     // the build before #2077 wrote here.
     expect(vaultFiles(userData)).toEqual([]);
-    nothingReadable(userData, [server.member.password]);
-
-    await quit(run);
+    await quitLeavingNothing(run, userData, [server.member.password]);
     run = await start(userData, bus);
     await expect(signInForm(run.page)).toBeVisible();
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
   });
 
   test('a keyring locked at launch can be unlocked and opening Conch again restores the saved sign-in', async () => {
+    test.skip(windows, 'a Linux keyring: the protected storage of Windows is open while the person is signed in to Windows');
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'unlocked' });
     run = await start(userData, bus);
@@ -446,6 +459,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   });
 
   test('a save that fails while closed to the tray appears in the menu and on the next show', async () => {
+    test.skip(windows, 'D-Bus: the tray’s menu is read there, and the window is closed over X11');
     // The window is closed with an X11 close request (./close-window.py), which
     // Chromium's headless platform has no equivalent of.
     test.skip(process.env['CONCH_SMOKE_HEADLESS'] === '1' || process.env['DISPLAY'] === undefined, 'needs an X display: run under xvfb-run, not CONCH_SMOKE_HEADLESS');
@@ -521,7 +535,7 @@ test.describe('operators sign in like members (issue #3128)', () => {
   });
 
   test.beforeEach(() => {
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : '.', 'conch-desktop-persist-'));
+    userData = privateDir('conch-desktop-persist-');
   });
 
   test.afterEach(async () => {
@@ -531,7 +545,7 @@ test.describe('operators sign in like members (issue #3128)', () => {
       run = null;
       await bus?.stop();
       bus = null;
-      rmSync(userData, { recursive: true, force: true });
+      removeDir(userData);
     }
   });
 
@@ -558,7 +572,7 @@ test.describe('operators sign in like members (issue #3128)', () => {
 
     // The member's choice, on by default, with no operator rule beside it.
     await expect(keep(page)).toBeChecked();
-    await expect(staying(page)).toContainText('Your sign-in will be kept in the system keyring.');
+    await expect(staying(page)).toContainText(keptIn);
     await expect(staying(page)).not.toContainText('authenticator');
     await signIn(page, 'smoke-operator', password);
     await expect(page.getByLabel('Code from your authenticator app')).toHaveCount(0);
@@ -566,10 +580,8 @@ test.describe('operators sign in like members (issue #3128)', () => {
     await expect(bar(page)).not.toContainText('this window only');
     const sealed = vaultFiles(userData);
     expect(sealed).toHaveLength(1);
-    expect(readFileSync(sealed[0] ?? '').subarray(0, 3).toString('latin1')).toBe('v11');
-    nothingReadable(userData, [password]);
-
-    await quit(run);
+    expect(isSealed(readFileSync(sealed[0] ?? '')), 'the saved sign-in is sealed').toBe(true);
+    await quitLeavingNothing(run, userData, [password]);
     run = await start(userData, bus);
     page = run.page;
     // Straight into the client: no sign-in form, no password, no code.
@@ -604,7 +616,7 @@ test.describe('operators on a server that requires the authenticator (issue #312
   });
 
   test.beforeEach(() => {
-    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : '.', 'conch-desktop-persist-'));
+    userData = privateDir('conch-desktop-persist-');
   });
 
   test.afterEach(async () => {
@@ -614,7 +626,7 @@ test.describe('operators on a server that requires the authenticator (issue #312
       run = null;
       await bus?.stop();
       bus = null;
-      rmSync(userData, { recursive: true, force: true });
+      removeDir(userData);
     }
   });
 
@@ -656,9 +668,7 @@ test.describe('operators on a server that requires the authenticator (issue #312
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     await expect(bar(page)).toContainText('This operator sign-in lasts only in this window.');
     expect(vaultFiles(userData)).toEqual([]);
-    nothingReadable(userData, [password]);
-
-    await quit(run);
+    await quitLeavingNothing(run, userData, [password]);
     run = await start(userData, bus);
     await expect(signInForm(run.page)).toBeVisible();
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);

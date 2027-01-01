@@ -84,6 +84,7 @@ import type { CompanionEndReason, CompanionGrantError, CompanionGrantResult, Com
 import { voicePresenceV3Schema, type VoicePresence, type VoiceTransmitState } from '../schema/voice';
 import type { Clock } from '../state/feed';
 import { CameraClient, cameraOff, cameraOn, findCamera, type Camera, type CameraLoss, type CameraProfile, type CameraRoom, type CameraState } from './camera';
+import { deviceReason, errorName, findDevice, goneErrors, outputMoved, outputRefused, type Microphone, type Output } from './devices';
 import { afterDisconnect, afterRefusal, afterViewerRefusal, cameraAfter, retryDelay, type DisconnectCause, type Next } from './disconnect';
 import { clampTail, defaultTail, TransmitGate, type GateMode, type GateOptions } from './gate';
 import type { DiagnosticsSource } from './stats';
@@ -93,37 +94,11 @@ import { ReportQueue, type ReportEvent } from './reports';
 import { autoFrameRate, companionShareQuality, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
 import { record } from '../diagnostics';
 
+export { outputMoved, outputRefused, type Microphone, type Output } from './devices';
+
 // The names a browser gives the failures of a microphone it was asked for
 // (DOMException names). Any other error of a connection is not a device's.
 const deviceErrors: ReadonlySet<string> = new Set(['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError', 'SecurityError', 'AbortError']);
-
-// deviceReason says what a device error means for the person, by its name
-// alone, or null for an error that is worth trying again (an AbortError, or
-// one that is not a device's). Retrying a microphone the browser refused, or
-// one that is not there, cannot succeed until the person does something, so
-// those stop instead (issue #586). The words name no device, room or token.
-function deviceReason(name: unknown, watchOnly = false): string | null {
-  // Someone already watching only is not told to watch only.
-  const or = watchOnly ? '.' : ', or use Watch only.';
-  switch (name) {
-    case 'NotAllowedError':
-    case 'SecurityError':
-      return `Your browser blocked the microphone. Allow it for this site in the address bar, then join again${or}`;
-    case 'NotFoundError':
-    case 'OverconstrainedError':
-      return `No microphone was found. Connect one and join again${or}`;
-    case 'NotReadableError':
-      return `The microphone is in use by another program, or could not be opened. Close it and join again${or}`;
-    default:
-      return null;
-  }
-}
-
-// errorName is the name of a thrown error. A DOMException is not an Error
-// everywhere, so its name is read as a property.
-function errorName(err: unknown): unknown {
-  return typeof err === 'object' && err !== null && 'name' in err ? err.name : undefined;
-}
 
 // What a join says when the microphone chosen is not there (issue #658). The
 // choice is let go, so joining again uses the system default.
@@ -132,35 +107,6 @@ export const chosenGone = 'The microphone you chose is not connected. Connect it
 // What a join says when the device its connection was capturing is gone but
 // a newer choice was made meanwhile: the choice is kept (issue #677).
 export const earlierGone = 'The microphone this connection was using is not connected. Your newer choice is kept; join again to use it.';
-
-// The names of a capture that failed because the device asked for is not there.
-const goneErrors: ReadonlySet<string> = new Set(['NotFoundError', 'OverconstrainedError']);
-
-// A microphone the browser lists, or the one chosen: its device id and its
-// name.
-export interface Microphone {
-  readonly id: string;
-  readonly label: string;
-}
-
-// An output the browser lists, or the one chosen (issue #660): its device id
-// and its name.
-export type Output = Microphone;
-
-// outputName names an output: null is the system default.
-function outputName(output: Output | null): string {
-  return output === null ? 'System default' : output.label;
-}
-
-// What the page says when the browser refuses an output, or no longer lists
-// it; and when the output in use went and the SDK moved sound to another.
-export function outputRefused(choice: Output | null, inUse: Output | null): string {
-  return `Could not play sound on ${outputName(choice)}; it stays on ${outputName(inUse)}.`;
-}
-
-export function outputMoved(now: Output | null): string {
-  return `Your speakers were disconnected; sound now plays on ${outputName(now)}.`;
-}
 
 // What a capture says of the browser's voice processing (issue #659): each
 // filter on, off, or null where the browser does not say.
@@ -970,6 +916,8 @@ export class VoiceClient {
   private micAway = false;
   private withdrawals = 0;
   private returningOn: Room | null = null;
+  // Whether a moderator muted the person for everyone here (setServerMuted).
+  private serverMuted = false;
   // Whether a report conchd does not take may be let go of: the press it is
   // about ended with the permission, and nothing was pressed since.
   private reportsExcused = false;
@@ -1293,7 +1241,7 @@ export class VoiceClient {
       // The connection stays: the person keeps watching, told why. A chosen
       // device that is not there is let go, as at a join.
       const name = errorName(err);
-      if (this.state.microphone !== null && typeof name === 'string' && goneErrors.has(name)) {
+      if (this.state.microphone !== null && goneErrors.has(name)) {
         room.setMicrophone(null);
         this.set({ watchOnly: true, ...this.chosen(null), why: chosenGone });
         return;
@@ -1453,10 +1401,9 @@ export class VoiceClient {
     const chosen = this.state.microphone;
     if (chosen === null) return;
     const list = await room.microphones().catch(() => null);
-    if (list === null || list.some((m) => m.id === chosen.id) || this.state.microphone !== chosen) return;
-    const named = list.filter((m) => m.label === chosen.label);
-    const found = named.length === 1 ? named[0] : undefined;
-    if (found === undefined) return;
+    if (list === null || this.state.microphone !== chosen) return;
+    const found = findDevice(list, chosen);
+    if (found === null || found.id === chosen.id) return;
     // Its voice processing goes with it to the new id.
     this.processing.set(found.id, this.processing.get(chosen.id));
     this.set(this.chosen(found));
@@ -1497,11 +1444,7 @@ export class VoiceClient {
   // null if neither is listed. While the browser names no output it cannot
   // be told, and is taken as it is.
   private findOutput(list: readonly Output[] | null, chosen: Output): Output | null {
-    if (list === null || list.length === 0) return chosen;
-    const listed = list.find((o) => o.id === chosen.id);
-    if (listed !== undefined) return listed;
-    const named = list.filter((o) => o.label === chosen.label);
-    return named.length === 1 ? (named[0] ?? null) : null;
+    return list === null || list.length === 0 ? chosen : findDevice(list, chosen);
   }
 
   // applyOutput hands the output chosen to a new room before it connects,
@@ -1663,7 +1606,7 @@ export class VoiceClient {
     const channel = this.channel;
     const room = this.room;
     const s = this.state;
-    if (s.phase !== 'connected' || s.watchOnly || s.listenOnly || channel === null || room === null) return;
+    if (s.phase !== 'connected' || s.watchOnly || (s.listenOnly && !this.serverMuted) || channel === null || room === null) return;
     if (s.camera.kind !== 'off' && s.camera.kind !== 'failed') return;
     const mine = this.attempt;
     const hides = this.hides;
@@ -2237,6 +2180,19 @@ export class VoiceClient {
     this.applyBlock();
   }
 
+  // setServerMuted is a moderator's mute of the person for everyone (issue
+  // #3609), as the page learnt it from presence. LiveKit has shut the
+  // microphone by itself (withdrawMicrophone); the gate stays shut here too, so
+  // that nothing says it sends before both agree. The mute is of the microphone
+  // alone, so a camera may still be turned on (startCamera). Its end opens
+  // nothing: that takes a new press, or a pause and new speech.
+  setServerMuted(muted: boolean): void {
+    if (muted === this.serverMuted) return;
+    this.serverMuted = muted;
+    if (!muted) this.gate.awaitPause();
+    this.applyBlock();
+  }
+
   // startAudio is the tap on "Tap to hear the channel": the room is asked
   // synchronously, inside the click, which is the gesture the browser wants.
   // Success is told by the room's playback event (which clears the state);
@@ -2317,7 +2273,7 @@ export class VoiceClient {
 
   private applyBlock(): void {
     const s = this.state;
-    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || s.listenOnly || s.watchOnly || s.missing || this.switching);
+    this.gate.setBlocked(s.phase !== 'connected' || s.muted || s.deafened || this.serverMuted || s.listenOnly || s.watchOnly || s.missing || this.switching);
   }
 
   private clearReconnectTimer(): void {
@@ -2832,7 +2788,7 @@ export class VoiceClient {
       // go, so the next Join voice uses the system default. It is the device
       // the room was given that is gone: a newer choice made while
       // connecting is a different device, and is kept (issue #677).
-      if (publish && this.state.microphone !== null && typeof name === 'string' && goneErrors.has(name)) {
+      if (publish && this.state.microphone !== null && goneErrors.has(name)) {
         if (this.state.microphone.id !== microphone) {
           this.act({ kind: 'stop', why: earlierGone }, next);
           return;

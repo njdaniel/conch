@@ -198,7 +198,7 @@ The client remembers the epoch from the settings answer and updates it when it h
 - **Before the first translation** with a given provider (the first Translate, or turning auto-translate on), a sheet: "Messages you translate are sent to *endpoint* (run by this server's operator / a hosted service the operator chose). The translation is machine-made and may be wrong." It names the endpoint, locality and the operator's retention statement. Accepting is stored server-side, so one acknowledgement covers every device until the provider changes (UX-08).
 - **Retention outside Conch.** Conch's cache (§4.3) is all Conch controls. The provider may keep what it receives: a self-hosted LibreTranslate keeps what its operator configures, a hosted vendor what its terms allow. The operator records this in `provider_retention` (free text, required before a `hosted` provider is enabled); the disclosure shows it verbatim and says Conch cannot enforce it.
 - **The hosted opt-in** toggle is drawn only when the provider is `hosted`, names that endpoint, says that private conversations and DMs would be sent to it, and is off by default.
-- **Always visible:** Settings → Language and translation shows the endpoint, locality and the limits; a translated message's indicator offers "About translation" with the same line.
+- **Always visible:** Settings → Language and translation shows the endpoint, locality and the limits; a translated message's indicator offers "About translation" (a sign with that name), which opens that section with its heading focused, so the explanation is written once.
 - **Authors:** the server's about page lists the translation provider and locality, so a member knows their messages may be translated by readers. Whether an author may veto hosted translation of their own private messages is Nick's choice (Q2).
 
 ## 6. UX per client
@@ -254,7 +254,7 @@ Per-channel: the conversation header menu gains "Auto-translate in this channel:
 
 ### 6.5 Phone layout (UX-22)
 
-The indicator is one line under the body, ellipsized, with Show original as its own 44 px target. The message menu is the bounded sheet of §6.3. The language sheet is a full-height list with search. The "Translation unavailable" banner sits under the conversation header and does not cover the composer.
+The indicator is one row under the body, with Show original as its own 44 px target; in that height the words may take two short lines, so the language is not cut off, and the sign for About translation follows them. The message menu is the bounded sheet of §6.3. The language sheet is a full-height list with search. The "Translation unavailable" banner sits under the conversation header and does not cover the composer.
 
 ## 7. Limits and back-pressure
 

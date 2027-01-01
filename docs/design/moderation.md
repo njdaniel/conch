@@ -544,7 +544,7 @@ CI=1 make web-e2e
 
 ## 12. Mute a person in voice for everyone (#2631)
 
-**Status:** Accepted by Nick, 2026-12-29 (§12.7). The browser's part of §12.5 is #3565; nothing else is built yet. The code was read at `2cf7303c`, with the unmerged branches of #3391, #3234 and #3242.
+**Status:** Accepted by Nick, 2026-12-29 (§12.7). The server's part is built (#3607, §12.8); the browser's part of §12.5 is #3565, and the buttons, marks and words are built in the browser and the desktop app (#3609, §12.9). The code was read at `2cf7303c`, with the unmerged branches of #3391, #3234 and #3242.
 
 A moderator presses **Mute for everyone** on a person in a voice channel. LiveKit then refuses that person's microphone, so nobody hears it, whatever their app does. They stay in the room and still hear everyone. The mute is for one channel. It lasts until somebody lifts it, across leaving, reconnecting and new tokens.
 
@@ -589,7 +589,7 @@ The mute route saves the row, then calls that function under the room's lock, so
 | --- | --- |
 | Muted while speaking | 33 to 60 ms. Measured in #3391 with the desktop helper on one machine, not with a browser |
 | Reconnecting or joining again with a normal app | Not at all. LiveKit sends a new token with every permission change. Measured for a share (voice-control-plane §12, S4), not for the microphone |
-| Joining on a token from just before the mute, valid for about 75 s | Until the next pass: half a second on average, 1.5 s at most (`voicePassGap`). Not measured end to end |
+| Joining on a token from just before the mute, valid for about 75 s | Until the next pass (one starts at most 1.5 s after the last, `voicePassGapMax`). Measured on LiveKit 1.14.1 with LiveKit's own token from before the mute, 40 joins in two runs (`e2e/isolation/voicemute.go`): the microphone was open every time, for 0.33 s and 0.55 s at the median of a run and 1.52 s at most |
 | A **modified** app that keeps an old LiveKit token | The same, on each reconnect, again and again: each connection gets a fresh ten-minute token |
 
 **Accepted: this stays so, and the room isn't rotated.** Rotation would end the last case, but it would cut everybody in the call off at every mute. For somebody that determined there is the ban (§6), which does rotate the room.
@@ -599,7 +599,7 @@ The mute route saves the row, then calls that function under the room's lock, so
 The mute holds without any help from an app. **Coming back** needs help. This was read in the code, not run.
 
 - **Browser, on a computer or a phone: not ready.** After the mute the page still says it is sending. After the lift **the person stays silent until they rejoin**: the page (`web/src/voice/sdk.ts`) keeps the removed track, and `setSending` only unmutes that one. This is the largest open piece, and it must ship with the button.
-- **Android preview app** (`spikes/mobile/android`): the same gap. Until it is fixed, the person rejoins.
+- **Android preview app** (`spikes/mobile/android`): had the same gap; built in #3610, without buttons for moderators. `logic/microphone.ts` follows LiveKit's permission: it lets go of the microphone and captures it anew. `logic/serverMute.ts` has the words. The app asks for version 3 of the presence. A server that refuses that version is asked for version 1 instead, and only for that from then on. A permission withheld while presence names no mute reads "Your microphone is closed. Others can't hear you." When LiveKit gives the microphone back before presence knows of the lift, LiveKit counts.
 - **Desktop and terminal:** #3391 fixes it in the shared helper.
 
 All follow the rule of #3391: after a lift nothing is sent until a fresh press, or a pause and new speech with an open microphone.
@@ -632,3 +632,28 @@ Nick said yes to all four on 2026-12-29.
 2. **Whoever can remove a person from voice can mute them**, managers among themselves and the owner included. Only an owner or a holder of `manage_channels` can lift their own mute.
 3. **A mute never interrupts the call for the others.** The price: a modified app can be heard in bursts of up to about 1.5 s until the person is banned.
 4. **The additive wire changes of §12.6**, without a version bump.
+
+### 12.8 As built in the server (#3607)
+
+`internal/server/voice_moderation.go` has the routes and the repair, `internal/server/store/voice_mutes.go` the rows and who may, and `setPublishPermission` in `voice_permission_fn.go` is still the only place that writes a person's permission. What §12 leaves open:
+
+- **What a pass repairs.** A pass reads the room's mutes in one query and writes the permission again for whoever LiveKit lists with a microphone against their mute, or without one and not muted. The write reads the mute itself, so an old answer of the pass's costs one write and decides nothing.
+- **Only where everybody may publish.** The microphone is given back, by a pass or a lift, in the channel's own room alone. A net's room, once the poller holds one, has monitors who only listen.
+- **When a saved mute isn't in LiveKit yet.** Every write of a permission holds the room's lock, and the route's own write comes after its commit, so a claim that read "not muted" just before is written over before the 204. Left are a call to LiveKit that failed, or that LiveKit carried out after conchd stopped waiting, and a token signed just before the mute. The next pass closes the microphone after each. While LiveKit doesn't answer the passes back off, so after an outage that can be up to about 30 s after LiveKit is back (`voiceBackoffMax`).
+- **The list** has the channel's present members, the people `DELETE` can name. The mute of somebody who left stands, and is in the list again when they come back.
+- **A mute that ends without a moderator.** Closing a temporary room, by whatever way, lifts the mutes in it, and hiding an account lifts that person's. Each writes its `voice_server_unmuted` row in the same transaction, so no row outlives what it names. An ordinary channel is archived and never deleted, and keeps its mutes. A guest's account ends with the visit, and its mute is never read again.
+- **Moderation elsewhere.** A ban and a removal leave the mute as it is, and so does a change of a temporary room's owner. A new owner may lift it, except their own.
+- **Your own mute.** Lifting it is 403 without the standing of §12.2, whether or not you are muted.
+- **After a lift** the route gives the microphone to nobody who has no right to be in the room. The passes decide about them.
+- **Agents.** Muted like people: `can_listen` is untouched and `voice_talk` gives no microphone while the mute stands. The room isn't rotated for them either, unlike after a lost right (#3243, #3573): a mute takes no right away. So an agent that keeps an old token can be heard in the same bursts as a person's modified app.
+- **Presence.** Version 3 shows `server_muted`; versions 1 and 2 show such a person as not transmitting.
+
+### 12.9 As built in the apps (#3609)
+
+`web/src/voice/serverMute.ts` has the words and the states, for the browser and the desktop app alike. What §12.5 leaves open:
+
+- **Where the state comes from.** Version 3 of the presence says who in voice is muted. Only `GET …/voice/mutes` knows somebody who isn't in voice. The app reads it, for whoever is offered the button, when the channel opens and when a person's menu opens. It never polls. A change made here and each presence frame keep it current between.
+- **An older server** answers that read with a 404 without a code. The app then offers no button and doesn't ask again. Presence without `server_muted` shows no mark.
+- **Two sources for the muted person.** LiveKit takes the microphone and presence says why, in either order. The line stays until both say it is over. "You can talk again." stands for a few seconds, or until they talk.
+- **Someone who may not be muted in a temporary room.** The app can't tell that a member is an owner or holds `manage_channels`. It offers the button and shows the server's refusal.
+- **The mark** is a filled shield. In the member list only those who may mute see it, since only they get the list.

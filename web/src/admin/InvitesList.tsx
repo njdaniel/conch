@@ -15,6 +15,7 @@
 // refusal is shown by its code and permission.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import type { InviteJoinerV1, InviteV2 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { canDo, reasonFor, refusalLine } from './permissions';
@@ -193,8 +194,8 @@ export function InvitesList({ who, open, onUnauthorized }: { readonly who: WhoAm
                   {invite.closed_at !== undefined ? null : (
                     <button
                       type="button"
-                      disabled={!closeable || closing !== null}
-                      aria-busy={closing === invite.id}
+                      disabled={!closeable || (closing !== null && closing !== invite.id)}
+                      {...busyButton(closing === invite.id)}
                       aria-describedby={closeable ? undefined : `invite-${String(invite.id)}-why`}
                       onClick={() => {
                         close(invite);

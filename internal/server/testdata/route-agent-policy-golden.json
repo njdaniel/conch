@@ -224,6 +224,32 @@
       ]
     }
   },
+  "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute forbidden"
+      ]
+    }
+  },
   "DELETE /v1/channels/{channel}/voice/share": {
     "agent_no_manifest": {
       "status": 403,
@@ -1211,6 +1237,32 @@
     },
     "human": {
       "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/voice/mutes": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/mutes capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/mutes capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "GET /v1/channels/{channel}/voice/mutes forbidden"
+      ]
     }
   },
   "GET /v1/credentials/mine": {
@@ -4982,6 +5034,32 @@
       "status": 503,
       "code": "voice_not_configured",
       "message": "voice is not configured on this server"
+    }
+  },
+  "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute forbidden"
+      ]
     }
   },
   "PUT /v1/channels/{channel}/voice/presence-state": {

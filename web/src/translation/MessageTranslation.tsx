@@ -10,6 +10,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { MenuItem } from '../MessageMenu';
 import type { MessageTranslationV1 } from '../schema/generated';
+import { AboutTranslation, TranslationSettingsLink } from './About';
 import { keyOf, placeKey, type Entry, type LocalFailure, type TranslationClient, type TranslationPlace } from './client';
 import { useTranslationRow } from './context';
 import { languageName } from './languages';
@@ -228,15 +229,15 @@ function indicatorFor({ answer, translated, showing, pending, explicit, sourceNa
   if (pending) return <p className="translation-line pending">Translating…</p>;
   if (translated !== null) {
     return showing ? (
-      <p className="translation-line">
+      <p className="translation-line translated">
         <span className="translation-what">{sourceName === null ? 'Translated' : `Translated from ${sourceName}`}</span>
-        <span aria-hidden="true"> · </span>
+        <AboutTranslation />
         <button type="button" className="link-button" aria-label={`Show original of ${who}`} onClick={() => { client.showOriginal(entryKey, true); }}>Show original</button>
       </p>
     ) : (
-      <p className="translation-line">
+      <p className="translation-line translated">
         <span className="translation-what">{sourceName ?? 'Original'}</span>
-        <span aria-hidden="true"> · </span>
+        <AboutTranslation />
         <button type="button" className="link-button" aria-label={`Show translation of ${who}`} onClick={() => { client.showOriginal(entryKey, false); }}>Show translation</button>
       </p>
     );
@@ -272,7 +273,12 @@ function indicatorFor({ answer, translated, showing, pending, explicit, sourceNa
     case 'limit_reached':
       return <p className="translation-line">Translation limit reached, resets at {clockAt(client.now() + (answer.retry_after_ms ?? 0))}</p>;
     case 'remote_not_allowed':
-      return <p className="translation-line">Translation for private conversations isn&apos;t enabled here</p>;
+      return (
+        <p className="translation-line refused">
+          <span>Translation for private conversations isn&apos;t enabled here</span>
+          <TranslationSettingsLink />
+        </p>
+      );
     default:
       // uncertain (explicit bypasses it), not_found (the view is cleared),
       // translation_off (said once in the conversation), pending.

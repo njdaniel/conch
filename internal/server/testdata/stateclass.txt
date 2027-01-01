@@ -106,7 +106,6 @@ server.recoveryPerServer immutable constant lookup table or value built at init;
 server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
 server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
 server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
-server.refuseAgentsRoomJoin immutable error value or refusal built once at init; read-only
 server.refuseAgentsTemporaryRooms immutable error value or refusal built once at init; read-only
 server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
 server.refuseAgentsScope immutable error value or refusal built once at init; read-only
@@ -258,6 +257,7 @@ store.ErrAgentSponsorIneligible immutable error value or refusal built once at i
 store.ErrBotReadSuspended immutable error value or refusal built once at init; read-only
 store.ErrGuestNameReserved immutable error value or refusal built once at init; read-only
 store.ErrNotAddable immutable error value or refusal built once at init; read-only
+store.ErrOwnVoiceMute immutable error value or refusal built once at init; read-only
 store.ErrOwnerProtected immutable error value or refusal built once at init; read-only
 store.ErrServerNameReserved immutable error value or refusal built once at init; read-only
 store.fileHead immutable constant lookup table or value built at init; never written

@@ -1,4 +1,4 @@
-import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
@@ -902,31 +902,45 @@ export interface Restored {
 // operators_as_members: the shape alone is not enough, because a script's
 // credential with an expiry has it too (issue #3161). A /healthz that cannot
 // be reached, or that lacks the field, leaves the warning.
-export async function restore(): Promise<ApiResult<Restored>> {
+//
+// signal ends a check the page no longer waits for (issue #3810: it asked
+// again, or shows the sign-in form): a late answer then changes nothing, and
+// the credential stays one that could not be checked, which signing in does
+// not overwrite.
+export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>> {
   pending = null;
   pin(null);
-  unchecked = null;
   let held = platform.credentials.read();
+  unchecked = held;
   if (held === null) return { ok: false, failure: 'unauthorized' };
-  const result = await get(call('whoami'), held.token, whoAmIResponseV1);
+  // The status tells a server that failed from an answer that makes no sense.
+  const result = await get(call('whoami'), held.token, whoAmIResponseV1, true, signal);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
   if (!result.ok) {
-    if (result.failure === 'unauthorized') platform.credentials.drop(held);
-    else unchecked = held;
+    if (result.failure === 'unauthorized') {
+      platform.credentials.drop(held);
+      unchecked = null;
+    }
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value))) {
+  const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
+  const visit = held.place === 'lasting' && visitOf(result.value) !== null;
+  // A member made an operator keeps the sign-in, and its registration: but it
+  // is no longer a lasting one, which is the only kind push is offered. Nor is
+  // a visit's. It may take a while, so it comes before the last look at
+  // signal: from there on nothing waits until the credential has its place.
+  if (warn || visit) await forgetPush();
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  unchecked = null;
+  if (warn) {
     platform.credentials.drop(held);
-    // A member made an operator keeps the sign-in, and its registration: but
-    // it is no longer a lasting one, which is the only kind push is offered.
-    await forgetPush();
     pending = held.token;
     return { ok: true, value: { principal: result.value, warn: true } };
   }
-  if (held.place === 'lasting' && visitOf(result.value) !== null) {
+  if (visit) {
     // A visit is never kept to last: found there, it is moved to this tab,
     // and the other tabs of the origin no longer have it.
     platform.credentials.drop(held);
-    await forgetPush();
     const moved: Held = { token: held.token, place: 'tab' };
     const kept = platform.credentials.write(moved.token, moved.place);
     if (kept === null) {
@@ -4142,6 +4156,27 @@ export async function unblockPrincipal(id: number): Promise<InviteResult<null>> 
 }
 export async function moderate(channel: ChannelTarget, op: 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage', id: number): Promise<InviteResult<null>> {
   return readDone(await authedSend(channelCall(op, channel, { principal: id, id })));
+}
+// muteForEveryone closes the microphone of one person or agent in one
+// channel's voice for everybody, or opens it again (issue #3609;
+// docs/design/moderation.md §12). Both are safe to repeat.
+export async function muteForEveryone(channel: ChannelTarget, principal: number, muted: boolean): Promise<InviteResult<null>> {
+  return readDone(await authedSend(channelCall(muted ? 'muteVoice' : 'unmuteVoice', channel, { principal })));
+}
+// listVoiceMutes is who is muted for everyone in a channel's voice, in the call
+// or not, for whoever may mute there. It follows next_after to the last page. A
+// server from before the mutes has no such route: a 404 without an error code.
+export async function listVoiceMutes(channel: ChannelTarget): Promise<ApiResult<number[]>> {
+  const muted: number[] = [];
+  let after = 0;
+  for (;;) {
+    const result = await authed(channelCall('listVoiceMutes', channel, {}, after === 0 ? undefined : queryOf({ after: String(after) })), listChannelVoiceMutesResponseV1, true);
+    if (!result.ok) return result;
+    muted.push(...result.value.mutes.map((m) => m.principal_id));
+    const next = result.value.next_after;
+    if (next === undefined || next <= after || result.value.mutes.length === 0) return { ok: true, value: muted };
+    after = next;
+  }
 }
 const removalWatchers = new Set<(message: MessageV2) => void>();
 export function watchRemovals(receive: (message: MessageV2) => void): () => void {

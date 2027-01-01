@@ -14,6 +14,7 @@
 // can reset an operator's password and authenticator together.
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import { ariaShortcut, navigationShortcuts } from './KeyboardShortcuts';
 import { RecoveryCodes } from './RecoveryCodes';
 import { grouped, revealLimits, sharingLine, useTabSharing } from './Reveal';
@@ -551,7 +552,7 @@ export function AuthenticatorSettings({
           No authenticator is set up. With one, you sign in with your password and a code from an app on a device you keep
           with you.
         </p>
-        <button type="button" aria-busy={busy} disabled={busy || held !== null} onClick={start}>
+        <button type="button" disabled={held !== null} {...busyButton(busy)} onClick={start}>
           {busy ? 'Starting…' : 'Set up authenticator'}
         </button>
       </>

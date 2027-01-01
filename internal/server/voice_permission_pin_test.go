@@ -112,6 +112,9 @@ func TestVoiceSharePermissionRequestsArePinned(t *testing.T) {
 			[]string{"ann2 pub=true sub=true " + mic}},
 		{"pass withdrawal from a listen-only non-holder", plain,
 			func(t *testing.T, f *presenceFixture, room string) {
+				// Stands in for a net's monitor, whom no pass gives a
+				// microphone (issue #3607).
+				f.listenersIn(room)
 				f.lk.update(room, f.identity("ann2"), func(p *fakeParticipant) { p.listenOnly, p.shareGranted, p.screen = true, true, true })
 				f.at(500)
 				f.pass(t)

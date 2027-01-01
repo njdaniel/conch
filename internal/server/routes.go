@@ -165,6 +165,12 @@ func (s *Server) routeTable() []route {
 		// operator or this channel's manager removes a person from the
 		// channel's rooms; membership and chat access are unchanged.
 		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}", accessChannelManager, hf(s.handleVoiceParticipantRemove)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
+		// The moderator's mute (issue #3607, moderation design §12): the same
+		// people mute a person's microphone for everyone, lift it and list
+		// who is muted. The store applies the standing under its write lock.
+		rt("PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", accessChannelManager, hf(s.handleVoiceMute)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
+		rt("DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", accessChannelManager, hf(s.handleVoiceUnmute)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
+		rt("GET /v1/channels/{channel}/voice/mutes", accessChannelManager, hf(s.handleListVoiceMutes)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPathOrLobby),
 		rt("POST /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanion)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		rt("DELETE /v1/channels/{channel}/voice/companion", accessAuthenticated, hf(s.handleVoiceCompanionDelete)).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// The companion's share audio (issue #898): the share's holder
@@ -484,7 +490,7 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/temporary-rooms/{id}", accessChannelManager, hf(s.handlePutTemporaryRoom)).policy(refuseAgentsChannelAdmin, breakGlassRefused).room(roomsByPath),
 		// Joining a member-visible room, the only way into one but being
 		// added (issue #3235).
-		rt("POST /v1/temporary-rooms/{id}/join", accessAuthenticated, s.membersOnly(hf(s.handleJoinTemporaryRoom))).policy(refuseAgentsRoomJoin, breakGlassRefused).room(roomsByPath),
+		rt("POST /v1/temporary-rooms/{id}/join", accessAuthenticated, s.membersOnly(hf(s.handleJoinTemporaryRoom))).policy(agentsManifest, breakGlassRefused).room(roomsByPath),
 		// Ending a room, which a manager of its lobby may do too, and reading
 		// a closed one's messages, for a holder of manage_channels or of
 		// read_audit_log: the store asks for either (issue #3236).

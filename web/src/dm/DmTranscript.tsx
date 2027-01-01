@@ -10,22 +10,24 @@
 // access the viewer has now. No reactions, threads, mentions or typed
 // payloads: a DM has none. Where the server translates, the other person's
 // messages have a menu with the translation items and Copy (issue #2838).
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
 import { MessageLine } from '../Conversation';
-import { Avatar, Glyph } from '../Icons';
+import { Glyph } from '../Icons';
+import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import { dateTimeOf, timeOf } from '../time';
 import { useTranslationClient, useTranslationOffered } from '../translation/context';
 import { TranslationNotes } from '../translation/ConversationNotes';
-import { useMessageTranslation, useTranslationSwap } from '../translation/MessageTranslation';
+import { useMessageTranslation } from '../translation/MessageTranslation';
 import { useCopy } from '../useCopy';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { canRetrySend, cannotMessage, noAccess, peerName, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
+import { useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
@@ -54,7 +56,7 @@ export interface DmConversationViewProps {
 
 export function DmPeerHeading({ conversation }: { readonly conversation: DMConversationV1 }) {
   const peer = peerName(conversation);
-  return <><Avatar id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
+  return <><Face id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
 }
 
 const failureLine = (failure: DmFailure): string => (failure === 'unavailable' ? cannotMessage : failure === 'rate_limited' ? 'You are sending too fast. Wait a moment.' : 'The server refused that. Try again.');
@@ -107,7 +109,7 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, translates, log, onKeepView, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, translates, log, onEdit, onRemove }: {
   readonly message: DMMessageV1;
   readonly viewer: number;
   readonly author: string;
@@ -119,7 +121,6 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly translates: boolean;
   readonly log: RefObject<HTMLDivElement | null>;
   // A translation changed the row's height.
-  readonly onKeepView: () => void;
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
@@ -141,7 +142,6 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   const shownMode = removed || (mode === 'edit' && !canWrite) ? 'view' : mode;
   const who = mine ? `your message from ${when}` : `${author}'s message from ${when}`;
   const translation = useMessageTranslation({ message, place: { kind: 'dm', conversationId: conversation }, viewer, who, row, offered: !mine && translates });
-  useTranslationSwap(translation, onKeepView);
   const copied = useCopy(removed, more);
   const chatMenu = useTranslationOffered();
   const translatable = translation.items.length > 0;
@@ -352,7 +352,9 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
       {found === null ? null : found.messages.length === 0 ? (
         <p className="empty">{`Nothing found for “${found.query}”.`}</p>
       ) : (
-        <ul aria-label="Search results">
+        // A stop of its own: the results scroll, and nothing in them takes the
+        // focus. Another search starts at its newest match.
+        <ul key={found.query} aria-label="Search results" tabIndex={0}>
           {found.messages.map((m) => (
             <li key={m.id}>
               <strong>{m.author_id === viewer ? viewerName : name}</strong> <time dateTime={m.created_at}>{dateTimeOf(m.created_at)}</time>
@@ -379,13 +381,6 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   // across a switch), so typing re-renders.
   const [text, setText] = useState(draft);
   const log = useRef<HTMLDivElement>(null);
-  // Whether the reader is at the newest message: a translation that makes a
-  // row taller then keeps them there. One reading older messages is kept in
-  // place by the browser's own scroll anchoring.
-  const atEnd = useRef(true);
-  const keepEnd = useCallback(() => {
-    if (atEnd.current && log.current !== null) log.current.scrollTop = log.current.scrollHeight;
-  }, []);
   // Direct messages on: while they are off, history is all there is.
   const translates = enabled && state.access !== 'off';
   const translation = useTranslationClient();
@@ -396,6 +391,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   const searchButton = useRef<HTMLButtonElement>(null);
   const conversation: DMConversationV1 | null = state.conversation;
   const peer = conversation === null ? '' : peerName(conversation);
+  const peerPicture = usePicture(conversation?.peer_id ?? 0);
   const newest = t.messages.at(-1)?.id;
   const newestPending = t.pending.at(-1)?.nonce;
 
@@ -404,6 +400,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     const el = log.current;
     if (el !== null && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
   }, [newest, newestPending, state.status]);
+  useTranscriptPlace(log, state.status === 'ready', t.messages[0]?.id);
 
   useLayoutEffect(() => {
     if (state.loadingOlder) return;
@@ -411,7 +408,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     pageOpener.current = null;
     if (opener === null || opener.isConnected || document.activeElement !== document.body) return;
     const target = log.current?.querySelector<HTMLElement>('ol > .dm-message') ?? log.current;
-    target?.focus();
+    // The reader's place is kept: the messages just loaded are above it.
+    target?.focus({ preventScroll: true });
   }, [state.loadingOlder, state.older]);
 
   if (state.status === 'gone' || state.status === 'own_sign_in_required') {
@@ -461,10 +459,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
         searchButton.current?.focus();
       }} /> : null}
       {historyAvailable ? (
-      <div ref={log} role="log" aria-label="Messages" aria-live="polite" tabIndex={0} className="dm-log" onScroll={(event) => {
-        const el = event.currentTarget;
-        atEnd.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 40;
-      }}>
+      <div ref={log} role="log" aria-label="Messages" aria-live="polite" tabIndex={0} className="dm-log">
         {state.older === null ? null : (
           <button type="button" className="dm-older" aria-disabled={state.loadingOlder} onClick={(event) => {
             if (state.loadingOlder) return;
@@ -483,13 +478,12 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               message={m}
               viewer={viewer}
               author={m.author_id === viewer ? viewerName : peer}
-              avatar={m.author_id === viewer ? viewerAvatar : undefined}
+              avatar={m.author_id === viewer ? viewerAvatar : peerPicture}
               api={api}
               conversation={conversationId}
               canWrite={canWrite}
               translates={translates}
               log={log}
-              onKeepView={keepEnd}
               onEdit={t.edit}
               onRemove={t.remove}
             />

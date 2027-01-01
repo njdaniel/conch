@@ -12,6 +12,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react';
 import type { MessageKey, TranslationClient } from './client';
 import { languageName, targets } from './languages';
+import { busyButton } from '../busyButton';
 
 export function TranslationSheets({ client }: { readonly client: TranslationClient }) {
   const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
@@ -179,9 +180,9 @@ function Disclosure({ client, returnTo }: { readonly client: TranslationClient; 
           <button
             type="button"
             className="primary"
-            aria-busy={busy}
-            disabled={busy}
+            {...busyButton(busy)}
             onClick={() => {
+              if (busy) return;
               setBusy(true);
               setLine('');
               void client.acceptDisclosure().then((outcome) => {

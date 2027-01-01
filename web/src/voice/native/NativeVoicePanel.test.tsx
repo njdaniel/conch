@@ -18,7 +18,7 @@ import { confirmWithin, duplicateWarning, NativeVoicePanel } from './NativeVoice
 import { initialVoice, type VoiceState } from '../connection';
 import type { Companion, CompanionClient } from './useCompanion';
 import { usePresence } from './usePresence';
-import { shareDisabledWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyRefused, talkKeyUnreadable, words } from './words';
+import { shareDisabledWords, shareUnavailableWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyRefused, talkKeyUnreadable, words } from './words';
 
 const idle: NativeVoiceView = { status: 'idle', generation: 0, channel: null, retryable: false };
 const helper = (over: Partial<NativeVoiceHelper> = {}): NativeVoiceHelper => ({ version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready', ...over });
@@ -1029,7 +1029,7 @@ describe('NativeVoicePanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
       const quality = within(screen.getByRole('region', { name: 'Call quality' }));
-      await waitFor(() => { expect(quality.getByRole('listitem').textContent).toContain(' · Packet loss 1.2% · Jitter 3 ms · Server RTT 20 ms'); });
+      await waitFor(() => { expect(quality.getByRole('listitem').textContent).toContain(' · Packet loss — · Jitter 3 ms · Server RTT 20 ms'); });
       expect(await screen.findByText(/Your share .* Resolution 1280×720 · Limit cpu/)).toBeTruthy();
       expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
       expect(fake.callQuality).toHaveBeenCalledTimes(1);
@@ -1039,10 +1039,13 @@ describe('NativeVoicePanel', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
         expect(fake.callQuality).toHaveBeenCalledTimes(1);
+        expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
         fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
         expect(fake.callQuality).toHaveBeenCalledTimes(2);
         await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
         expect(fake.callQuality).toHaveBeenCalledTimes(4);
+        expect(getRTCStatsReport).toHaveBeenCalledTimes(4);
+        expect(quality.getByRole('listitem').textContent).toContain('Packet loss 1.2%');
       } finally {
         vi.useRealTimers();
       }
@@ -1103,6 +1106,41 @@ describe('NativeVoicePanel', () => {
       withCompanion(new Fake(running()), companionOf().companion, 'random');
       await frame(presence([1, '2026-01-01T00:00:00Z']));
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(true);
+    });
+
+    it('is disabled before a press when main reports capture-unsupported, with its reason and no quality choices, but watching stays on', async () => {
+      const captureUnsupported = vi.fn(() => Promise.resolve(true));
+      const c = companionOf();
+      const f = new Fake(running());
+      Object.assign(f.nv, { captureUnsupported });
+      withCompanion(f, c.companion);
+      await frame(sharingPresence());
+      const share = screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' });
+      await waitFor(() => { expect(share.disabled).toBe(true); });
+      expect(captureUnsupported).toHaveBeenCalledOnce();
+      expect(screen.getByText(shareUnavailableWords['capture-unsupported'])).toBeTruthy();
+      expect(share.getAttribute('aria-describedby')).toBe('native-share-why');
+      expect(screen.queryByLabelText('Resolution')).toBeNull();
+      expect(screen.queryByLabelText('Frame rate')).toBeNull();
+      fireEvent.click(share);
+      expect(c.calls).toEqual([]);
+      fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch stream' }));
+      expect(c.calls).toEqual(['watch general 2']);
+    });
+
+    it('keeps Share as it was when main reports no-portal on Linux', async () => {
+      const captureUnsupported = vi.fn(() => Promise.resolve(false));
+      const c = companionOf();
+      const f = new Fake(running());
+      Object.assign(f.nv, { captureUnsupported });
+      withCompanion(f, c.companion);
+      await frame(presence([1, '2026-01-01T00:00:00Z']));
+      await waitFor(() => { expect(captureUnsupported).toHaveBeenCalledOnce(); });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(false);
+      expect(screen.getByLabelText('Resolution')).toBeTruthy();
+      expect(screen.getByLabelText('Frame rate')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Share screen' }));
+      expect(c.calls).toEqual(['share general']);
     });
 
     it('gives the companion the joined channel’s presence, and tiles for the others’ streams with Watch stream', async () => {

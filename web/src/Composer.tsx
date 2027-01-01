@@ -19,6 +19,39 @@ export const whisperNotice = 'note: whispers are recorded in the audit log';
 // What the composer says while the connection is being made again.
 export const pausedText = 'Sending is paused until the server is back. Your draft is kept.';
 const pausedId = 'composer-paused';
+// What a box says once Send was asked for in the break (issue #3811): the text
+// is still in it, and it doesn't go by itself later.
+export const heldText = 'Not sent yet.';
+export const heldOverText = 'The server is back. Your message is not sent yet: send it again.';
+
+export interface HeldSend {
+  // How often Send was asked for and held back with this text; 0 is never.
+  readonly count: number;
+  readonly hold: () => void;
+  // It goes now: a text with files stays in the box until they are uploaded.
+  readonly forget: () => void;
+}
+
+// useHeldSend remembers that Send was asked for in a break, for as long as the
+// text is the one it was asked for. `scope` names what the text is written to.
+export function useHeldSend(draft: string, scope: string): HeldSend {
+  const [held, setHeld] = useState<{ readonly count: number; readonly draft: string; readonly scope: string } | null>(null);
+  const current = held !== null && held.draft === draft && held.scope === scope;
+  // Forgotten, not hidden: the same text typed again later was not held.
+  useEffect(() => {
+    if (held !== null && !current) setHeld(null);
+  }, [held, current]);
+  const count = current ? held.count : 0;
+  return { count, hold: () => { setHeld({ count: count + 1, draft, scope }); }, forget: () => { setHeld(null); } };
+}
+
+// PausedLine is the line under a box while sending waits. A held send makes it
+// an alert, new each time, so that a screen reader says it after every Enter;
+// it stays after the break until the text is sent or changed.
+export function PausedLine({ id, paused, text, held }: { readonly id: string; readonly paused: boolean; readonly text: string; readonly held: number }) {
+  if (held > 0) return <p key={held} id={id} role="alert" className="hint">{paused ? `${heldText} ${text}` : heldOverText}</p>;
+  return paused ? <p id={id} className="hint">{text}</p> : null;
+}
 
 const channelValue = 'channel';
 const whisperValue = 'whisper';
@@ -208,10 +241,11 @@ export function Composer({
   readonly people: ReadonlyMap<number, Person>;
   readonly viewer: number;
   readonly draft: string;
-  // Whether the connection is open; the composer is read-only otherwise.
+  // Whether the box may be written in; the composer is off otherwise.
   readonly enabled: boolean;
-  // Whether the connection was open and is being made again: the composer
-  // says why it is read-only (UX-05, UX-07). Not at the first load.
+  // Whether the connection was open and is being made again: writing goes on,
+  // sending waits, and the composer says so (UX-05, UX-07, issue #3811). Not
+  // at the first load.
   readonly paused: boolean;
   readonly onDraft: (text: string) => void;
   readonly onTarget: (action: TargetAction) => void;
@@ -287,6 +321,9 @@ export function Composer({
   useEffect(() => () => {
     validationGeneration.current++;
   }, []);
+
+  // The files are part of what is held: a file added or taken away is a change.
+  const held = useHeldSend(draft, `${scope}/${attachments.map((a) => String(a.clientId)).join(',')}`);
 
   const uploading = attachments.some((a) => a.status === 'uploading');
   const busy = sending || uploading;
@@ -385,10 +422,13 @@ export function Composer({
     emojiButton.current?.focus();
   }
 
-  const canSend = enabled && !busy && (draft.trim() !== '' || attachments.length > 0) && (!whispering || chosen.length > 0);
+  const complete = enabled && !busy && (draft.trim() !== '' || attachments.length > 0) && (!whispering || chosen.length > 0);
+  const canSend = complete && !paused;
 
   function submit() {
+    if (complete && paused) held.hold();
     if (!canSend) return;
+    held.forget();
     atBottom();
     const body = draft.trim() === '' && attachments.length > 0 ? attachments.map(storedName).join(', ') : draft;
     if (attachments.length > 0) setSending(true);
@@ -409,6 +449,8 @@ export function Composer({
     // method choosing a character) is not a send.
     if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
+    // A key held down asks once, also when the break ends under it.
+    if (event.repeat && (paused || held.count > 0)) return;
     submit();
   }
 
@@ -732,11 +774,7 @@ export function Composer({
         <span className="label">Send</span>
       </button>
       </div>
-      {paused ? (
-        <p id={pausedId} className="hint">
-          {pausedText}
-        </p>
-      ) : null}
+      <PausedLine id={pausedId} paused={paused} text={pausedText} held={held.count} />
       {target.refusal === null ? null : <p role="alert" className="notice">{target.refusal}</p>}
       {target.note === null ? null : <p role="status" className="hint">{target.note}</p>}
     </form>

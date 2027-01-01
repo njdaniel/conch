@@ -122,8 +122,7 @@ test('C1 explicit in a DM: the disclosure first, then the translation with Show 
 test('C1 auto in a DM: ada’s messages are translated as they arrive, the reader’s own never, and the end stays in view', async ({ meet, secrets }) => {
   const who = await reader(secrets, { target: 'en', auto: true, never_translate: ['en'] });
   for (let i = 0; i < 12; i++) await who.say(spanish(100 + i));
-  // On a phone, where a long conversation scrolls in its log. In a wide
-  // window it makes the page taller instead.
+  // On a phone, where twelve messages are more than the log shows.
   const { page } = await meet({ viewport: { width: 390, height: 844 } });
   await signIn(page, server, who.token, who.name);
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Channels' }).click();

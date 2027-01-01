@@ -114,6 +114,13 @@ type Participant struct {
 	// as LiveKit reports it. It is false when LiveKit reported no permission,
 	// so a caller that restores a grant from it never widens one.
 	CanPublish bool
+	// PermissionKnown is whether LiveKit reported a permission at all.
+	PermissionKnown bool
+	// MicrophoneGranted is true when the participant's current permission lets
+	// it publish a microphone (docs/design/moderation.md §12.3): it may
+	// publish, and its list of sources names the microphone or is empty, as
+	// for ShareSourcesGranted. False when LiveKit reported no permission.
+	MicrophoneGranted bool
 	// CanSubscribe is the participant's current permission to receive, as
 	// LiveKit reports it; false when LiveKit reported no permission, so a
 	// caller that restores a grant from it never widens one.
@@ -294,6 +301,8 @@ func (p wireParticipant) participant() Participant {
 	part.MicrophoneMuted = mics > 0 && muted == mics
 	part.ShareSourcesGranted = p.Permission.grantsShare()
 	part.CameraGranted = p.Permission.grantsCamera()
+	part.PermissionKnown = p.Permission != nil
+	part.MicrophoneGranted = p.Permission.grantsMicrophone()
 	part.CanPublish = p.Permission != nil && (p.Permission.CanPublish || p.Permission.SnakeCanPublish)
 	part.CanSubscribe = p.Permission != nil && (p.Permission.CanSubscribe || p.Permission.SnakeSubscribe)
 	return part
@@ -444,6 +453,12 @@ type Permission struct {
 	// without CanPublish, and independent of ScreenShare: each term only adds
 	// its own sources.
 	Camera bool
+	// NoMicrophone leaves the microphone out: the person is muted for
+	// everyone by a moderator (docs/design/moderation.md §12.3), and publishes
+	// exactly the screen share and the camera the other two terms add. With
+	// neither there is no source left to name, which LiveKit reads as every
+	// source, so CanPublish must then be false (check).
+	NoMicrophone bool
 
 	// explicit, with sources, is the per-source form (SourcePermission): the
 	// list of sources is exactly sources, and CanPublish, ScreenShare and
@@ -497,6 +512,9 @@ func SourcePermission(canSubscribe, canPublish bool, sources ...Source) Permissi
 // check refuses a per-source permission that would mean more than it says.
 func (p Permission) check() error {
 	if !p.explicit {
+		if p.CanPublish && len(p.sources()) == 0 {
+			return errors.New("livekit: a permission without the microphone that may publish must name another source: none means every source")
+		}
 		return nil
 	}
 	if p.CanPublish && len(p.listed) == 0 {
@@ -520,7 +538,10 @@ func (p Permission) sources() []string {
 		}
 		return out
 	}
-	out := []string{sourceMicrophone}
+	out := []string{}
+	if !p.NoMicrophone {
+		out = append(out, sourceMicrophone)
+	}
 	if p.ScreenShare {
 		out = append(out, sourceScreenShare, sourceScreenShareAudio)
 	}
@@ -586,6 +607,24 @@ func (pp *participantPermission) grantsCamera() bool {
 	}
 	for _, s := range sources {
 		if s.is(sourceCamera, 1) {
+			return true
+		}
+	}
+	return false
+}
+
+// grantsMicrophone reports whether the permission lets its holder publish a
+// microphone, read as grantsCamera reads it.
+func (pp *participantPermission) grantsMicrophone() bool {
+	if pp == nil || (!pp.CanPublish && !pp.SnakeCanPublish) {
+		return false
+	}
+	sources := append(append([]flexEnum(nil), pp.Sources...), pp.SnakeSources...)
+	if len(sources) == 0 {
+		return true
+	}
+	for _, s := range sources {
+		if s.is(sourceMicrophone, 2) {
 			return true
 		}
 	}

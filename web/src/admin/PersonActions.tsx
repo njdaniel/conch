@@ -21,6 +21,7 @@
 // answer is on the page.
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { memberActions, voiceOffLine, voiceRoleOff, type MemberAction, type MemberActionId } from '../memberActions';
 import { OperatorJoinConfirm } from '../OperatorJoinConfirm';
 import { ActionsMenu, type MenuItem } from '../MessageMenu';
@@ -585,7 +586,7 @@ function BrakeAsk({ words, preview, busy, onYes, onCancel }: { readonly words: R
         )}
       </section>
       <div className="actions">
-        <button type="button" className={words.yes.includes('off') || words.yes.includes('stop') ? 'danger' : undefined} disabled={busy || answered === null} onClick={onYes}>
+        <button type="button" className={words.yes.includes('off') || words.yes.includes('stop') ? 'danger' : undefined} disabled={answered === null} {...busyButton(busy)} onClick={onYes}>
           {words.yes}
         </button>
         <button type="button" className="cancel" onClick={onCancel}>
@@ -609,7 +610,7 @@ function Ask({ id, name, busy, onYes, onCancel }: { readonly id: 'signout' | 'di
     <div role="group" aria-labelledby={question} className="member-confirm">
       <p id={question}>{words.text}</p>
       <div className="actions">
-        <button type="button" disabled={busy} onClick={onYes}>
+        <button type="button" {...busyButton(busy)} onClick={onYes}>
           {words.yes}
         </button>
         <button type="button" className="cancel" onClick={onCancel}>
@@ -652,7 +653,7 @@ function RoleForm({ name, current, busy, onCancel, onSubmit }: { readonly name: 
       {to === 'owner' ? <p className="notice">An owner holds every permission, is never braked, and only another owner can change or remove them.</p> : null}
       <p className="hint">A new role ends their sign-ins and hooks, and closes the links they made. They sign in again.</p>
       <div className="actions">
-        <button type="submit" disabled={busy || to === current}>
+        <button type="submit" disabled={to === current} {...busyButton(busy)}>
           {to === 'owner' ? 'Make an owner, who holds every permission' : `Make ${roleWords[to]}`}
         </button>
         <button type="button" className="cancel" onClick={onCancel}>
@@ -697,7 +698,7 @@ export function LinkForm({ name, busy, resetOnly = false, onCancel, onSubmit }: 
         </>
       )}
       <div className="actions">
-        <button type="submit" disabled={busy}>
+        <button type="submit" {...busyButton(busy)}>
           Make link
         </button>
         <button type="button" className="cancel" disabled={resetOnly && busy} onClick={onCancel}>
@@ -758,7 +759,7 @@ function LabelForm({
         }}
       />
       <div className="actions">
-        <button type="submit" disabled={busy || !ready}>
+        <button type="submit" disabled={!ready} {...busyButton(busy)}>
           {submit}
         </button>
         <button type="button" className="cancel" onClick={onCancel}>
@@ -783,7 +784,7 @@ function ChannelForm({ name, channels, busy, onCancel, onSubmit }: { readonly na
     >
       <ChannelSelect id={`${id}-channel`} label={`Add ${name} to`} channels={channels} value={channel} onChange={setChannel} />
       <div className="actions">
-        <button type="submit" disabled={busy || channel === ''}>
+        <button type="submit" disabled={channel === ''} {...busyButton(busy)}>
           Add to channel
         </button>
         <button type="button" className="cancel" onClick={onCancel}>
