@@ -223,7 +223,7 @@ sizes.forEach(([size, options], n) => {
     await page.getByRole('navigation', { name: 'Channels' }).getByRole('button', { name: 'Browse channels' }).click();
 
     // A full load.
-    await page.reload();
+    await traffic.reload();
     await expect(statusLine(page)).toContainText('Connected');
     await showView(page, 'Channels');
     await expect(channelButtons(page)).toHaveCount(1);
@@ -452,7 +452,7 @@ test.describe('with LiveKit', () => {
     await expectNothingOf(b.page, traffic, markersOfA, 'in voice');
     expectOnlyOwn(occupancy, bIds, aIds, 'in voice', idsInRoomOfA);
 
-    await b.page.reload();
+    await traffic.reload();
     await expect(statusLine(b.page)).toContainText('Connected');
     await showView(b.page, 'Channels');
     await expect(channelButtons(b.page)).toHaveCount(1);
