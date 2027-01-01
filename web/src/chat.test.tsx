@@ -2775,34 +2775,99 @@ describe('scrolling', () => {
 
   // Firefox tells of the wheel a frame or two before the log moves, and never
   // says when that scroll has ended. A row that grows in between must not take
-  // the scroll away (issue #3863). A nudge that stays near the end, or a wheel
-  // that does not move the log, keeps the reader at the end.
+  // the scroll away (issue #3863). A nudge that stays near the end, or a turn
+  // that has not moved the log some frames later (over the picture viewer, or
+  // an open menu), keeps the reader at the end.
   it.each([
     { what: 'the wheel turned up', turns: [-120], to: 700 },
+    { what: 'the wheel turned up, two frames later', turns: [-120], wait: 2, to: 700 },
     { what: 'small turns that add up', turns: [-10, -10, -10], to: 700 },
-    { what: 'the first step of a smooth scroll', turns: [-120], tops: [695], to: 695 },
+    { what: 'the first step of a smooth scroll', turns: [-120], top: 695, to: 695 },
     { what: 'a nudge not yet drawn', turns: [-3], to: 1260 },
-    { what: 'a nudge', turns: [-3], tops: [697], to: 1260 },
-    { what: 'the wheel turned up, and back at the end by other means', turns: [-120], tops: [650, 700], to: 1260 },
+    { what: 'a nudge', turns: [-3], top: 697, to: 1260 },
+    { what: 'a turn that moves nothing', turns: [-120], wait: 20, to: 1260 },
+    { what: 'turns that move nothing', turns: [-120, -120, -120], wait: 20, to: 1260 },
     { what: 'the wheel turned up and down again', turns: [-120, 120], to: 1260 },
     { what: 'the wheel turned down', turns: [120], to: 1260 },
     { what: 'a zoom', turns: [-120], keys: { ctrlKey: true }, to: 1260 },
-    { what: 'the wheel over a box that scrolls by itself', turns: [-120], inside: true, to: 1260 },
-  ])('after $what, a row that grows leaves the log at $to', async ({ turns, tops, keys, inside, to }) => {
+  ])('after $what, a row that grows leaves the log at $to', async ({ turns, top, wait, keys, to }) => {
     const { log, rows, geo, tall } = await oneMessage();
-    const box = document.createElement('textarea');
-    box.style.overflowY = 'auto';
-    Object.defineProperty(box, 'scrollHeight', { value: 90 });
-    rows.append(box);
-    for (const deltaY of turns) fireEvent.wheel(inside === true ? box : rows, { deltaY, ...keys });
-    for (const top of tops ?? []) {
+    for (const deltaY of turns) fireEvent.wheel(rows, { deltaY, ...keys });
+    if (top !== undefined) {
       geo.top = top;
       fireEvent.scroll(log);
     }
+    await frames(wait ?? 0);
     tall(1260);
     resized(log);
     expect(geo.top).toBe(to);
     expect(latest() === null).toBe(to === 1260);
+  });
+  const frames = async (count: number) => {
+    for (let n = 0; n < count; n++) await new Promise((done) => { requestAnimationFrame(done); });
+  };
+
+  // A row that gets shorter for a moment moves the log up too, by more than
+  // the wheel would. That is not the turn arriving.
+  it('does not take the browser moving the log for the turn of the wheel', async () => {
+    const { log, rows, geo, tall } = await oneMessage();
+    fireEvent.wheel(rows, { deltaY: -120 });
+    tall(700);
+    await act(async () => {
+      rows.append(document.createComment('a change'));
+      await Promise.resolve();
+    });
+    geo.top = 400;
+    fireEvent.scroll(log);
+    await frames(2);
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(400);
+    expect(latest()).not.toBeNull();
+  });
+
+  // The row can grow, or a message come, while the page still waits for the
+  // log to move. It makes up for it once the turn has come to nothing.
+  it.each([
+    { what: 'nothing moved', to: 1260 },
+    { what: 'the reader moved', top: 580, to: 580 },
+  ])('goes to the end after all when a row grew right after the wheel and $what', async ({ top, to }) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    fireEvent.wheel(rows, { deltaY: -120 });
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(700);
+    if (top !== undefined) {
+      geo.top = top;
+      fireEvent.scroll(log);
+    }
+    await frames(20);
+    expect(geo.top).toBe(to);
+    fireEvent.scroll(log);
+    if (to === 1260) expect(latest()).toBeNull();
+    else expect(latest()).not.toBeNull();
+  });
+
+  // The page's own way to the end counts more than a turn just before it.
+  it.each(['sending', 'Jump to latest'])('follows again after %s, right after the wheel', async (way) => {
+    const { log, rows, geo, tall } = await oneMessage();
+    if (way === 'Jump to latest') {
+      geo.top = 300;
+      fireEvent.scroll(log);
+    }
+    fireEvent.wheel(rows, { deltaY: -120 });
+    if (way === 'sending') {
+      const box = screen.getByRole('textbox', { name: /^Message / });
+      fireEvent.change(box, { target: { value: 'mine' } });
+      fireEvent.keyDown(box, { key: 'Enter' });
+    } else fireEvent.click(screen.getByRole('button', { name: /^Jump to latest/ }));
+    // As the browser does: no further than the end, and it says so.
+    geo.top = Math.min(geo.top, geo.height - geo.client);
+    fireEvent.scroll(log);
+    tall(1260);
+    resized(log);
+    expect(geo.top).toBe(1260);
+    expect(latest()).toBeNull();
   });
 
   // Nobody is moved while they write in the log. A box out of view, or one
