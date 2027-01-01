@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -186,6 +187,49 @@ describe('the transcript', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
     await screen.findByText('Earlier');
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  // Only what is sent from this box takes a reader who is further up to it. An
+  // older send that failed is the newest pending one again each time a later
+  // one is confirmed or discarded: that is no send.
+  it.each(['confirmed', 'discarded'])('leaves a reader further up in place when a send is %s', async (how) => {
+    let observed = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { observed = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const late = later<Awaited<ReturnType<DmApi['send']>>>();
+    mount(fake({ send: vi.fn<DmApi['send']>().mockResolvedValueOnce({ ok: false, failure: 'rate_limited' }).mockReturnValueOnce(late.promise).mockResolvedValue({ ok: false, failure: 'rate_limited' }) }));
+    const log = await ready();
+    const scrollTo = vi.fn();
+    Object.defineProperty(log, 'scrollTo', { value: scrollTo });
+    Object.defineProperty(log, 'scrollHeight', { value: 1000 });
+    Object.defineProperty(log, 'clientHeight', { value: 300 });
+    const send = async (body: string) => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: body } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await act(async () => {});
+    };
+    await send('first');
+    await send('second');
+    const waiting = () => log.querySelectorAll('.pending');
+    expect(waiting()).toHaveLength(2);
+    const answer = (result: Awaited<ReturnType<DmApi['send']>>) => act(async () => {
+      late.resolve(result);
+      await Promise.resolve();
+    });
+    if (how === 'discarded') await answer({ ok: false, failure: 'rate_limited' });
+    act(observed);
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    scrollTo.mockClear();
+    if (how === 'confirmed') await answer({ ok: true, message: { ...ownMessage(), id: 5000, revision: 90, body: 'second' } });
+    else fireEvent.click(screen.getAllByRole('button', { name: 'Discard' })[1] as HTMLElement);
+    expect(waiting()).toHaveLength(1);
+    expect(scrollTo).not.toHaveBeenCalled();
+    await send('third');
+    expect(scrollTo).toHaveBeenCalled();
   });
 
   it('moves focus into the last page of history when the focused paging button disappears', async () => {
@@ -868,6 +912,86 @@ describe('the transcript', () => {
       expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
       await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull(); });
     }
+  });
+
+  // Sending works without the person stream, and the polls bring what changed.
+  // So an edit can be saved too, as long as what the page holds is that new.
+  it.each(['lost', 'never there'])('saves an edit by the polls alone while the stream is %s', async (stream) => {
+    const changes = vi.fn<DmApi['changes']>().mockResolvedValue({ ok: true, value: { messages: [] } });
+    const f = fake({ changes });
+    mount(stream === 'lost' ? f : { ...f, api: { ...f.api, live: (listener) => f.api.live(listener) } });
+    await ready();
+    beginEdit('my draft');
+    const save = screen.getByRole('button', { name: 'Save' });
+    const held = () => save.getAttribute('aria-disabled') === 'true';
+    const poll = (answer: Awaited<ReturnType<DmApi['changes']>>) => act(async () => {
+      changes.mockResolvedValueOnce(answer);
+      f.frames({ type: 'poll' });
+      await Promise.resolve();
+    });
+    if (stream === 'lost') act(() => { f.connection(false); });
+    expect(held()).toBe(true);
+    await poll({ ok: true, value: { messages: [] } });
+    expect(held()).toBe(false);
+
+    // A poll that fails, and a page that was hidden and so not polled.
+    await poll({ ok: false, failure: 'network' });
+    expect(held()).toBe(true);
+    await poll({ ok: true, value: { messages: [] } });
+    expect(held()).toBe(false);
+    const back = later<Awaited<ReturnType<DmApi['changes']>>>();
+    for (const state of ['hidden', 'visible']) {
+      if (state === 'visible') changes.mockReturnValueOnce(back.promise);
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      fireEvent(document, new Event('visibilitychange'));
+      expect(held()).toBe(true);
+    }
+    await act(async () => {
+      back.resolve({ ok: true, value: { messages: [] } });
+      await back.promise;
+    });
+    expect(held()).toBe(false);
+    saveEdit();
+    expect(f.api.edit).toHaveBeenCalledExactlyOnceWith(12, ownMessage().id, 'my draft');
+  });
+
+  it('holds Save when the stream is back, until what the polls missed has been read', async () => {
+    const poll = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const back = later<Awaited<ReturnType<DmApi['changes']>>>();
+    const changes = vi.fn<DmApi['changes']>()
+      .mockResolvedValueOnce({ ok: true, value: { messages: [] } })
+      .mockReturnValueOnce(poll.promise)
+      .mockReturnValueOnce(back.promise);
+    const f = fake({ changes });
+    mount(f);
+    await ready();
+    beginEdit('my draft');
+    const save = screen.getByRole('button', { name: 'Save' });
+    act(() => { f.connection(false); });
+    await act(async () => {
+      f.frames({ type: 'poll' });
+      await Promise.resolve();
+    });
+    expect(save.getAttribute('aria-disabled')).toBeNull();
+
+    // This poll was sent before the stream came back, and answers after.
+    act(() => { f.frames({ type: 'poll' }); });
+    act(() => { f.connection(true); });
+    await act(async () => {
+      poll.resolve({ ok: true, value: { messages: [] } });
+      await poll.promise;
+    });
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    await act(async () => {
+      back.resolve({ ok: true, value: { messages: [{ ...ownMessage(), revision: 8, body: 'from my other window' }] } });
+      await back.promise;
+    });
+    expect(save.getAttribute('aria-disabled')).toBeNull();
+    saveEdit();
+    expect(f.api.edit).not.toHaveBeenCalled();
+    expect(screen.getByText(editWarning)).toBeDefined();
   });
 
   it('rebases on its own edit after the DM save answer is lost', async () => {

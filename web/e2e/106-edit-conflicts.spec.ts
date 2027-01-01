@@ -191,3 +191,23 @@ for (const kind of ['channel', 'dm'] as const) {
     expect(writes).toBe(0);
   });
 }
+
+test('#3873 a direct message can be edited without the person stream', async ({ meet, secrets, world }) => {
+  const fx = await setup(world, secrets, 'dm');
+  const id = await fx.send('Before the edit');
+  const { page } = await meet();
+  await page.routeWebSocket('**/v1/events/person/ws**', (ws) => ws.close());
+  await page.clock.install();
+  const log = await fx.open(page);
+  const row = log.locator(`li[data-message$=":${String(id)}"]`);
+  await row.hover();
+  await row.getByRole('button', { name: /^More actions/ }).click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  await row.getByRole('textbox', { name: 'Edit message' }).fill('My draft');
+  const save = row.getByRole('button', { name: 'Save' });
+  // The changes are polled for every 15 s, and that lets Save through.
+  await page.clock.fastForward(16_000);
+  await expect(save).not.toHaveAttribute('aria-disabled');
+  await save.click();
+  await expect(row.locator('.dm-body')).toHaveText('My draft');
+});
