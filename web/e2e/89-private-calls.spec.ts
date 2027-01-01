@@ -17,7 +17,7 @@ import { answered, mustAnswer } from './livekit-admin';
 import { expectClean, joinVoice, leaveVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 import {
-  credentialV1, listPrivateCallsResponseV1, openDMResponseV1, redeemInviteResponseV1,
+  credentialV1, listPrivateCallsResponseV1, notificationPreferencesV1, openDMResponseV1, redeemInviteResponseV1,
   type CredentialV1, type PrivateCallV1, type RedeemInviteRequestV2,
 } from '../src/schema/generated';
 import { array, fromServer } from '../src/schema/validate';
@@ -441,13 +441,18 @@ test.describe('private calls over real LiveKit', () => {
     }
   });
 
-  test('a ring nobody answers is missed, and the callee finds it after reconnecting', { tag: '@heavy' }, async ({ browser }) => {
+  test('a ring nobody answers is missed, and the callee sees its alert after a slow first block list', { tag: '@heavy' }, async ({ browser }) => {
     test.setTimeout(150_000);
     const [alice, bob] = await people('mis', 2);
     if (alice === undefined || bob === undefined) throw new Error('no people');
     const a = await device(browser, alice);
     const b = await device(browser, bob);
     try {
+      await button(b.page, 'Settings').click();
+      await b.page.getByLabel('Message notifications').selectOption('all');
+      await button(b.page, 'Close').click();
+      await ok(local, b.credential, 'PUT', '/v1/notifications/preferences', notificationPreferencesV1,
+        { policy: 'all', muted: [], preview: false, quiet_when_unreachable: false });
       await ring(a, bob, [b]);
       const t0 = Date.now();
       // The callee's browser goes away while it rings and comes back after
@@ -457,8 +462,24 @@ test.describe('private calls over real LiveKit', () => {
       const missed = await within(t0, 'the caller sees the ring go unanswered', (ringSeconds + 30) * 1000, async () => (await ctl(a.page).getByText('Call went unanswered').count()) > 0);
       record('invite to missed (ring deadline is 40 s)', missed);
       const page = await gone.newPage();
+      let first = true;
+      await page.route('**/v1/blocks', async (route) => {
+        if (!first) return route.continue();
+        first = false;
+        const response = await route.fetch();
+        await new Promise((resolve) => { setTimeout(resolve, 1_000); });
+        await route.fulfill({ response });
+      });
+      const feed = page.waitForResponse((response) => new URL(response.url()).pathname === '/v2/notifications/pending' && response.ok());
+      const blocks = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/blocks' && response.ok());
       await page.goto(vw.appUrl);
+      expect(await Promise.race([feed.then(() => 'feed'), blocks.then(() => 'blocks')])).toBe('feed');
+      await blocks;
       await expect(statusLine(page)).toContainText('Connected');
+      const notifications = page.getByRole('button', { name: /^Notifications(?: \(\d+\))?$/ });
+      await expect(notifications).toHaveText('Notifications (1)');
+      await notifications.click();
+      await expect(page.getByRole('list', { name: 'Recent notifications' }).getByRole('button', { name: `Missed call from ${alice.name}` })).toHaveCount(1);
       await openMessage(page, alice.name);
       await expect(page.getByRole('list', { name: 'Missed calls' }).getByText(/^Missed call/)).toBeVisible({ timeout: 30_000 });
       await expect(button(page, 'Answer')).toHaveCount(0);

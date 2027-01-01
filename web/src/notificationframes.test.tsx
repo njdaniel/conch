@@ -91,6 +91,7 @@ function install() {
       // conversation's (issue #585): every socket counted here is its.
       if (path === '/v1/whoami') return Promise.resolve(json({ id: 2, kind: 'human', name: 'ada', role: 'member', voice_allowed: false }));
       if (path === '/v1/channels') return Promise.resolve(json({ channels }));
+      if (path === '/v1/blocks') return Promise.resolve(json({ blocks: [], limit: 1000 }));
       if (path === '/v1/ws-tickets') return Promise.resolve(json({ ticket: ticketValue, expires_at: at }, 201));
       if (server.events && path === '/v1/sessions' && init?.method === 'POST') {
         return Promise.resolve(json({ schema: 'conch.session.v1', id: 100, principal_id: 2, kind: 'human', name: 'ada', client: 'browser', state: 'online', status: 'online', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false }, 201));
@@ -154,6 +155,9 @@ describe('message frames and notifications', () => {
     server.events = true;
     window.localStorage.setItem(`conch.web.notifications.v1.${origin}.2`, JSON.stringify({ policy: 'all', muted: [], native: false }));
     await openChat();
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/ }));
+    await screen.findByRole('heading', { name: 'Blocked people' });
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Settings' })).getByRole('button', { name: 'Close' }));
     await waitFor(() => {
       expect(FakeSocket.all.some((socket) => socket.url.includes('/v1/events/ws?'))).toBe(true);
     });

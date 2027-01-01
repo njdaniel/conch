@@ -145,7 +145,13 @@ export interface DisplayCaptureDeps {
   readonly log: MainLog;
 }
 
-export const CAPTURE_SOURCES: SourcesOptions = { types: ['screen', 'window'] };
+// No thumbnail is asked for, because none is shown: the portal has its own
+// picker. It is not only a saving. With a thumbnail, Electron answers a portal
+// pick only once the picked stream gave a first picture, and sets no time
+// limit for it, so a stream that never gives one kept the share at "Starting
+// your screen share…", and every later one refused, until the app was
+// restarted (issue #3915). Without it, the pick itself is the answer.
+export const CAPTURE_SOURCES: SourcesOptions = { types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } };
 
 type Refusal =
   | 'not the window'

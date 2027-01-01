@@ -114,15 +114,15 @@ export function useMissedCalls({ enabled, scope, receive, clear, read = readPend
   readonly read?: PendingRead;
   readonly hub?: PersonHub;
 }) {
-  const latest = useRef({ receive, clear });
-  latest.current = { receive, clear };
+  const latest = useRef({ enabled, scope, receive, clear });
+  latest.current = { enabled, scope, receive, clear };
   useEffect(() => {
     if (!enabled) return;
     const feed = new MissedCallFeed(read);
     // Changed by the callbacks and the clean-up while a read is awaited, so
     // read through functions the compiler does not narrow across the await.
     const state = { active: true, running: false, again: false };
-    const ended = () => !state.active;
+    const ended = () => !state.active || !latest.current.enabled || latest.current.scope !== scope;
     const askedAgain = () => state.again;
     const refresh = async () => {
       if (state.running) {
@@ -145,6 +145,7 @@ export function useMissedCalls({ enabled, scope, receive, clear, read = readPend
     const leave = hub.subscribe({
       scope,
       receive: (event) => {
+        if (ended()) return;
         if ('accessLost' in event) {
           latest.current.clear();
           return;

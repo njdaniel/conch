@@ -407,6 +407,7 @@ describe('a change while the next channel’s events socket is opening', () => {
     await settled();
     // At sign-in, and when the first socket opened.
     expect(server.listGets).toBe(2);
+    await waitFor(() => { expect(server.blockGets).toBe(1); });
     const blocks = server.blockGets;
     (await goTo('ops')).open();
     await settled();
