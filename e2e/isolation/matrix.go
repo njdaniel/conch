@@ -667,6 +667,9 @@ func coreMatrixRows() []row {
 
 		// Voice and the share.
 		byChannel("POST /v1/channels/{channel}/voice/session", "asks for a voice session in A's channel", func(_ *world, s subject) probe { return post(ch(s)+"/voice/session", nil) }),
+		byChannel("GET /v1/channels/{channel}/voice/session", "asks about a join in A's channel", func(_ *world, s subject) probe {
+			return get(ch(s) + "/voice/session?join=fixture-join-0001")
+		}),
 		byChannel("POST /v1/channels/{channel}/voice/transmit", "reports transmitting in A's channel", func(_ *world, s subject) probe { return post(ch(s)+"/voice/transmit", transmit) }),
 		byChannel("PUT /v1/channels/{channel}/voice/presence-state", "reports mute state in A's channel", func(_ *world, s subject) probe {
 			return put(ch(s)+"/voice/presence-state", presenceState)

@@ -1806,6 +1806,10 @@ mod tests {
             "the share claim's body is the sharer's; conch-voice never shares a screen",
         ),
         (
+            "voice-share-request-v1-named.json",
+            "the share claim's body is the sharer's; conch-voice never shares a screen",
+        ),
+        (
             "voice-share-v2.json",
             "the share claim's answer is the sharer's; conch-voice never shares a screen",
         ),
@@ -1814,8 +1818,24 @@ mod tests {
             "the share claim's body is the sharer's; conch-voice never shares a screen",
         ),
         (
+            "voice-share-request-v2-named.json",
+            "the share claim's body is the sharer's; conch-voice never shares a screen",
+        ),
+        (
             "voice-share-v3.json",
             "the share claim's answer is the sharer's; conch-voice never shares a screen",
+        ),
+        (
+            "voice-session-request-v1.json",
+            "the session request's body names a join; conch-voice sends none yet (issue #3879)",
+        ),
+        (
+            "voice-session-request-v1-rejoin.json",
+            "the session request's body names a join; conch-voice sends none yet (issue #3879)",
+        ),
+        (
+            "voice-session-request-v1-empty.json",
+            "the session request's body names a join; conch-voice sends none yet (issue #3879)",
         ),
         // Voice occupancy (issue #596): how many are in each channel's voice, who
         // (issue #1103) and who is sharing (issue #2555), for a channel list. The voice client joins one channel it is

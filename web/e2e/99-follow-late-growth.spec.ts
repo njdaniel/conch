@@ -530,10 +530,12 @@ test('P3809 a tall blocked message is read from its start when it is shown at th
   const { page } = await meet(desktop);
   await signIn(page, world, at.reader.token, at.reader.name);
   await openChannel(page, at.channel);
-  await atEnd(page, 'at the end to begin with');
   const row = rowOf(messages(page), tall.id);
+  const show = row.getByRole('button', { name: 'Show', exact: true });
+  await expect(show).toBeVisible();
+  await atEnd(page, 'at the end to begin with');
   const from = await row.boundingBox();
-  await row.getByRole('button', { name: 'Show', exact: true }).click();
+  await show.click();
   await expect(row).toContainText('Tall line 60');
   await expect(cue(page)).toBeVisible();
   expect(Math.abs(((await row.boundingBox())?.y ?? NaN) - (from?.y ?? NaN)), 'its start has not moved').toBeLessThanOrEqual(1);

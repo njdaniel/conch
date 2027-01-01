@@ -411,6 +411,7 @@ func TestBannedResidualMembershipGrantsNothing(t *testing.T) {
 		{"revisions", "GET", fmt.Sprintf("/v2/channels/%%s/messages/%d/revisions", msg.ID), "", false},
 		{"voice presence", "GET", "/v1/channels/%s/voice", "", false},
 		{"voice session", "POST", "/v1/channels/%s/voice/session", "", false},
+		{"voice session question", "GET", "/v1/channels/%s/voice/session?join=fixture-join-0001", "", false},
 		{"voice transmit", "POST", "/v1/channels/%s/voice/transmit", `{"state":"started"}`, false},
 		{"voice presence state", "PUT", "/v1/channels/%s/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`, false},
 		{"voice share", "POST", "/v1/channels/%s/voice/share", "", false},

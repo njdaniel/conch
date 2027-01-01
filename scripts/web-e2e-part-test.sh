@@ -30,6 +30,12 @@ of=$(grep -o 'web-e2e-part.sh ${{ matrix.shard }} [0-9]*' <<<"$job" | awk '{ pri
 shards=$(sed -n 's/^ *shard: \[\(.*\)\]$/\1/p' <<<"$job" | tr -d ' ')
 [[ $of =~ ^[0-9]+$ ]] || fail "ci.yml doesn't run web-e2e-part.sh as this test expects"
 [ "$shards" = "$(seq -s, 1 "${of:-0}")" ] || fail "ci.yml divides the files in \"$of\" and runs the parts \"$shards\""
+# A release needs every one of them: its CI gate and the record's checker name the same parts.
+want=$(for ((i = 1; i <= ${of:-0}; i++)); do echo "web-e2e ($i/$of)"; done)
+gate=$(grep '^jobs=' scripts/release-evidence-gates.sh | grep -o 'web-e2e ([0-9]*/[0-9]*)' || true)
+[ "$gate" = "$want" ] || fail "scripts/release-evidence-gates.sh doesn't name the parts that ci.yml runs: $gate"
+record=$(sed -n '/^func ReleaseEvidenceGateNames/,/^}/p' pkg/updateschema/release_evidence.go | grep -o 'web-e2e ([0-9]*/[0-9]*)' || true)
+[ "$record" = "$want" ] || fail "pkg/updateschema's ReleaseEvidenceGateNames doesn't name the parts that ci.yml runs: $record"
 
 while read -r seconds name rest; do
     [[ $seconds == \#* || -z $seconds ]] && continue

@@ -363,7 +363,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const lastSignedIn = useRef<number | null>(null);
   const endedNotice = auth.phase === 'signedOut' ? auth.notice : null;
   const kept = useRef<DmDraftHandoff['kept']['current']>({ dms: null });
-  const blocks = useBlocks(signedIn && principal !== null && principal.kind === 'human' && visit === null);
+  // The person's block list (issue #1832): a guest keeps none.
+  const blocks = useBlocks(principal?.kind === 'human' && visit === null ? `${origin}/${String(principal.id)}` : null,
+    { expectsStream: principal?.capabilities?.dm === true });
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0, undefined, {
     kept, keepEnded: auth.phase === 'signedOut' ? keptAcross(endedNotice) : undefined,
   }, blocks.blocked);
@@ -849,7 +851,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readWho();
     previewSignal();
   }, [readWho, previewSignal]);
-  // The person's block list (issue #1832): a guest keeps none.
   const directory = useDirectoryChanged();
   const directorySignal = directory.signal;
   const directoryChanged = useCallback(() => {
@@ -1017,6 +1018,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     frames,
     onOpen,
     blocked: blocks.blocked,
+    waitingForBlocks: blocks.waitingForBlocks,
     channelSettingsAllowed: principal !== null && principal.kind === 'human' && visit === null,
     dmApi: dm?.api ?? null,
     openDm: previewing ? null : dm?.inbox.state.selected ?? null,

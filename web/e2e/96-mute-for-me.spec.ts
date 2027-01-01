@@ -232,6 +232,8 @@ test.describe('Mute for me', () => {
         });
       },
     };
+    let releaseLastAnswer: () => void = () => undefined;
+    const savedBoth = new Promise<void>((resolve) => { releaseLastAnswer = resolve; });
     try {
       add(await come(browser, alice, { mode: 'unchosen' }));
       add(await come(browser, carol, { mode: 'unchosen' }));
@@ -242,16 +244,24 @@ test.describe('Mute for me', () => {
 
       const writes: Page[] = [];
       const answers: number[] = [];
+      let putCount = 0;
       let release: () => void = () => undefined;
       const both = new Promise<void>((resolve) => { release = resolve; });
       for (const { page } of [first, second]) {
         await page.route('**/v1/voice/preferences', async (route) => {
-          if (route.request().method() === 'PUT' && !writes.includes(page)) {
+          if (route.request().method() !== 'PUT') return route.continue();
+          const write = ++putCount;
+          if (!writes.includes(page)) {
             writes.push(page);
             if (writes.length === 2) release();
             await both;
           }
-          await route.continue();
+          if (write !== 3) return route.continue();
+          // Let the server save both mutes before releasing the last answer.
+          const response = await route.fetch();
+          await savedBoth;
+          await new Promise<void>((resolve) => setTimeout(resolve, 300));
+          await route.fulfill({ response });
         });
         page.on('response', (r) => {
           if (r.request().method() === 'PUT' && r.url().endsWith('/v1/voice/preferences')) answers.push(r.status());
@@ -270,7 +280,9 @@ test.describe('Mute for me', () => {
         { principal_id: alice.id, volume_percent: 0 },
         { principal_id: carol.id, volume_percent: 0 },
       ]);
-      expect(answers.sort(), 'one page was refused, read again and wrote again').toEqual([200, 200, 412]);
+      releaseLastAnswer();
+      const statuses = () => [...answers].sort();
+      await expect.poll(statuses, { message: 'one page was refused, read again and wrote again' }).toEqual([200, 200, 412]);
 
       // Each page, shown again a minute later, has the other's mute as well.
       for (const p of [first, second]) {
@@ -282,7 +294,9 @@ test.describe('Mute for me', () => {
         await expect(p.page.getByText(/^Not saved/)).toHaveCount(0);
         await expectClean(vw, p);
       }
+      expect(statuses(), 'no extra write answered while the pages caught up').toEqual([200, 200, 412]);
     } finally {
+      releaseLastAnswer();
       for (const p of open) await leave(p);
     }
   });

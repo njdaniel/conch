@@ -54,6 +54,20 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Which join of the person's this is for (issue #3879, voice_join.go). No
+	// body names none.
+	r.Body = http.MaxBytesReader(w, r.Body, voiceReportMaxBytes)
+	req, err := schema.DecodeVoiceSessionRequestV1(r.Body)
+	if err != nil {
+		writeVoiceBodyError(w, err, "request body must be empty or a voice session request with an optional join_id and rejoin")
+		return
+	}
+	// A device the person has left behind: nothing is asked of LiveKit for it.
+	if req.Rejoin && s.voice.joinReplaced(channel.ID, caller.ID, req.JoinID) {
+		writeVoiceSessionReplaced(w)
+		return
+	}
+
 	if !s.agentVoiceIssue(w, r, caller) {
 		return
 	}
@@ -101,11 +115,21 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The join becomes the current one here, in the order the sessions are
+	// issued: before the caller has a token to connect with. A rejoin that
+	// another join has overtaken since gets none, and no row.
+	undoJoin, ok := s.voice.admitJoin(channel.ID, caller.ID, req)
+	if !ok {
+		writeVoiceSessionReplaced(w)
+		return
+	}
+
 	// The audit row is written before the response, and a failure to write it
 	// withholds the tokens: a session conchd cannot account for is not issued.
 	detail := fmt.Sprintf("channel=%d identity=%s grants=%s", channel.ID, resp.Identity, strings.Join(issue.labels, ",")) + issue.issuedBy()
 	if _, err := s.store.AppendAuditEvent(context.WithoutCancel(ctx), auditActor(ctx),
 		store.AuditVoiceSessionIssued, fmt.Sprintf("channel:%d", channel.ID), detail); err != nil {
+		undoJoin()
 		slog.ErrorContext(ctx, "voice: audit voice_session_issued failed", "channel", channel.ID, "error", err)
 		writeInternalError(w)
 		return

@@ -8,13 +8,15 @@ import * as api from './api';
 import { mentions, useNotifications, type NotificationAlert } from './useNotifications';
 import { noFrames, type Frame } from './useFrames';
 import { platform } from './platform';
-import { conversation as dmConversation, fake as fakeDm, later, peerMessage as dmMessage, snapshot as dmSnapshot } from './dm/testkit';
+import { conversation as dmConversation, fake as fakeDm, fixture, later, peerMessage as dmMessage, snapshot as dmSnapshot } from './dm/testkit';
 import type { DmResult } from './dm/api';
-import type { DMConversationV1, DMSnapshotV1 } from './schema/generated';
+import type { DMConversationV1, DMSnapshotV1, ListPendingNotificationsResponseV2 } from './schema/generated';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { MessageV2 } from './schema/message';
 import type { ReadStateV1 } from './schema/readstate';
+import { useBlocks } from './blocks';
+import { personHub } from './state/personHub';
 
 const at = '2026-10-26T00:00:00Z';
 const channels = [{ id: 7, name: 'general', created_at: at }];
@@ -101,6 +103,19 @@ describe('mentions', () => {
 });
 
 describe('notification policies and preferences', () => {
+  it('holds ordinary startup alerts, allows decisions, and resumes alerts when the wait ends', () => {
+    const initial = { ...props(), waitingForBlocks: true };
+    const { result, rerender } = renderHook((p: Props) => useNotifications(p), { initialProps: initial });
+    act(() => { result.current.setPolicy('all'); });
+    const decision = { ...message(2), payload: { schema: 'conch.approval.v1', data: {} } };
+    rerender({ ...initial, frames: [arrived(message(1)), arrived(decision)] });
+    expect(channelAlerts(result.current.alerts).map((alert) => alert.message.id)).toEqual([2]);
+    rerender({ ...initial, waitingForBlocks: false, frames: [arrived(message(3))] });
+    expect(channelAlerts(result.current.alerts).map((alert) => alert.message.id)).toEqual([2, 1, 3]);
+    rerender({ ...initial, waitingForBlocks: false, blocked: new Set([3]) });
+    expect(channelAlerts(result.current.alerts).map((alert) => alert.message.id)).toEqual([2]);
+  });
+
   it('is off by default, honors all/mentions/mute, and caps history', () => {
     const { result, rerender } = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
     const emit = (m: MessageV2) => {
@@ -194,7 +209,7 @@ describe('notification policies and preferences', () => {
   });
 
   it('keeps working in memory when browser storage is blocked', () => {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('Blocked', 'SecurityError');
     });
     const { result } = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
@@ -202,6 +217,7 @@ describe('notification policies and preferences', () => {
       result.current.setPolicy('all');
     });
     expect(result.current.policy).toBe('all');
+    storage.mockRestore();
   });
 
   it('does not alert for your own post and applies each event once', () => {
@@ -216,6 +232,139 @@ describe('notification policies and preferences', () => {
     expect(result.current.alerts).toHaveLength(1);
     rerender({ ...props(), frames });
     expect(result.current.alerts).toHaveLength(1);
+  });
+});
+
+describe('alerts while the first block list is pending', () => {
+  const pending = fixture<ListPendingNotificationsResponseV2>('list-pending-notifications-response-v2-missed-call');
+  const callId = `call:${pending.missed_calls?.[0]?.call_id ?? ''}:${String(pending.missed_calls?.[0]?.revision)}`;
+  const channelId = (id: number) => `https://one.example:3:${String(id)}`;
+  const dm = { ...dmMessage(), id: 4312 };
+  const ids = [callId, 'dm:12:4312', channelId(2), channelId(3)];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  async function waiting() {
+    const list = later<Awaited<ReturnType<typeof api.listBlocks>>>();
+    vi.spyOn(api, 'listBlocks').mockReturnValue(list.promise);
+    vi.spyOn(api, 'guardSignIn').mockReturnValue(() => true);
+    vi.spyOn(personHub, 'subscribe').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'pendingNotificationsV2').mockResolvedValueOnce({ ok: true, value: pending })
+      .mockResolvedValue({ ok: true, value: { summaries: [], more: false } });
+    vi.spyOn(api, 'serverNotificationPreferences').mockResolvedValue({
+      ok: true, value: { policy: 'all', muted: [], preview: true, quiet_when_unreachable: false },
+    });
+    const history = vi.spyOn(api, 'loadMessagesAscending').mockResolvedValue({ ok: true, complete: true, value: [message(1)] });
+    const play = vi.spyOn(sounds, 'play').mockImplementation(() => undefined);
+    const row = { ...dmConversation(), last_message_id: 4311, last_read_id: 4311 };
+    const direct = fakeDm({ snapshot: () => Promise.resolve({ ok: true, value: { ...dmSnapshot(), conversations: [row] } }) });
+    const base: Props = { ...props(), principal: { id: 3, name: 'ada' }, dmApi: direct.api, channelSettingsAllowed: false };
+    api.writeNotificationPreferences(base.origin, 3, { policy: 'all', muted: [], native: false });
+    const view = renderHook((p: Props) => {
+      const { blocked, waitingForBlocks } = useBlocks(p.signedIn ? String(p.principal?.id) : null, { expectsStream: false });
+      return useNotifications({ ...p, blocked: p.blocked ?? blocked, waitingForBlocks });
+    }, { initialProps: base });
+    await act(() => Promise.resolve());
+    expect(view.result.current.missedCalls.get(12)).toBe(callId);
+    act(() => { direct.frames({ type: 'message', message: dm }); });
+    view.rerender({ ...base, eventsLive: false });
+    history.mockResolvedValue({ ok: true, complete: true, value: [message(3, 'hi @ada', 5)] });
+    view.rerender({ ...base, frames: [arrived(message(2, 'live', 5))] });
+    await act(() => Promise.resolve());
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(view.result.current.alerts).toEqual([]);
+    expect(play).not.toHaveBeenCalled();
+    const finish = (blocked: boolean) => act(() => {
+      const blocks = blocked ? [{ principal_id: 5, name: 'Grace', kind: 'human' as const, created_at: at }] : [];
+      list.resolve({ ok: true, value: { blocks, limit: 1000 } });
+      return Promise.resolve();
+    });
+    return { ...view, base, direct, row, play, finish };
+  }
+
+  it('releases a startup missed call, a DM, a channel message and a backfilled mention in order, once', async () => {
+    const { base, result, rerender, finish, play, direct } = await waiting();
+    await finish(false);
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual(ids);
+    expect(channelAlerts(result.current.alerts).at(-1)?.mention).toBe(true);
+    // Two live ones, one moment, one sound.
+    expect(play.mock.calls).toEqual([['message']]);
+    act(() => { direct.frames({ type: 'message', message: dm }); });
+    rerender({ ...base, frames: [arrived(message(2, 'live', 5)), arrived(message(3, 'hi @ada', 5))] });
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual(ids);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases none of those alerts when the first list blocks their author', async () => {
+    const { base, result, rerender, finish, play } = await waiting();
+    rerender({ ...base, frames: [arrived(message(4, 'allowed', 6))] });
+    await finish(true);
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual([channelId(4)]);
+    rerender({ ...base, blocked: new Set(), frames: [arrived(message(2, 'live', 5))] });
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual([channelId(4)]);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks reads and removals before releasing', async () => {
+    const { base, result, rerender, direct, row, finish, play } = await waiting();
+    act(() => { result.current.missedCallRead(12, callId); });
+    vi.mocked(direct.api.get).mockResolvedValue({ ok: true, value: { ...row, last_read_id: dm.id } });
+    await act(() => {
+      direct.frames({ type: 'changed', conversation: 12 });
+      return Promise.resolve();
+    });
+    rerender({ ...base, frames: [
+      marked({ schema: 'conch.read_state.v1', channel_id: 7, last_read_id: 2, unread: 1 }),
+      changed({ ...message(3, '', 5), removed: true }),
+    ] });
+    rerender({ ...base, frames: [arrived(message(4, 'still unread', 5))] });
+    await finish(false);
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual([channelId(4)]);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases at two seconds even when the first read never answers', async () => {
+    vi.useFakeTimers();
+    const { result, play } = await waiting();
+    act(() => { vi.advanceTimersByTime(1_999); });
+    expect(result.current.alerts).toEqual([]);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual(ids);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the open DM and mute settings at release', async () => {
+    const { base, result, rerender, finish, play } = await waiting();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    act(() => { result.current.toggleMute(7); });
+    rerender({ ...base, openDm: 12 });
+    await finish(false);
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual([callId]);
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest 100 candidates when the queue fills', async () => {
+    const { base, result, rerender, finish, play } = await waiting();
+    const burst = Array.from({ length: 101 }, (_, i) => arrived(message(i + 4, 'live', 5)));
+    rerender({ ...base, frames: burst });
+    await finish(false);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual(Array.from({ length: 10 }, (_, i) => channelId(i + 95)));
+  });
+
+  it.each(['sign-out', 'account change'] as const)('drops the queue on %s', async (change) => {
+    const { base, result, rerender, finish, play } = await waiting();
+    const principal = change === 'sign-out' ? { id: 3, name: 'ada' } : { id: 4, name: 'Bea' };
+    if (change === 'sign-out') rerender({ ...base, signedIn: false, principal: null });
+    api.writeNotificationPreferences(base.origin, principal.id, { policy: 'all', muted: [], native: false });
+    rerender({ ...base, principal });
+    rerender({ ...base, principal, frames: [arrived(message(4, 'new sign-in', 5))] });
+    await finish(false);
+    expect(channelAlerts(result.current.alerts).map((alert) => alert.message.id)).toEqual([4]);
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });
 

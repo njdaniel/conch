@@ -723,7 +723,7 @@ describe('in the lobby', () => {
     expect(screen.getByRole('region', { name: 'Voice call' })).toBe(voice);
     expect(within(voice).getByText('Connecting')).toBeDefined();
     expect(events).toEqual(['mount conversation', 'mount voice']);
-    expect(createSession.mock.calls).toEqual([['general']]);
+    expect(createSession.mock.calls).toEqual([['general', { join_id: expect.any(String) as string }]]);
     expect(container.querySelectorAll('[inert]:not(.reserved)')).toHaveLength(0);
   });
 

@@ -1,4 +1,4 @@
-import { isCollapsedFor } from './blocks';
+import { isBlockExempt, isCollapsedFor } from './blocks';
 import { sounds, setSoundAudience } from './sounds';
 import { messagePreview } from './spoilerFiles';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -54,6 +54,11 @@ interface MissedCallAlert extends DirectAlert {
 
 export type NotificationAlert = ChannelAlert | DirectAlert | MissedCallAlert;
 
+type HeldAlert = { readonly message: MessageV2; readonly live: boolean }
+  | { alert: DirectAlert | MissedCallAlert; readonly live: boolean };
+
+const maxHeldAlerts = 100;
+
 type Preferences = api.NotificationPreferences;
 
 interface Account {
@@ -104,6 +109,7 @@ export function useNotifications({
   openChannel = null,
   onOpen,
   blocked = noBlocks,
+  waitingForBlocks = false,
   channelSettingsAllowed = true,
   dmApi = null,
   openDm = null,
@@ -127,12 +133,19 @@ export function useNotifications({
   // The people this person blocks (issue #1832): their messages and mentions
   // raise no alert, unless they carry a decision (isBlockExempt).
   readonly blocked?: ReadonlySet<number>;
+  // Briefly hold ordinary alerts while the first block list is being read.
+  readonly waitingForBlocks?: boolean;
   // Whether this sign-in may hold channel settings (issue #1831): a person
   // with a full credential; the server refuses a guest and an agent.
   readonly channelSettingsAllowed?: boolean;
 }) {
   const account = signedIn ? principal?.id ?? 0 : 0;
   const dmScope = JSON.stringify([origin, account]);
+  const held = useRef(new Map<string, HeldAlert>());
+  useLayoutEffect(() => {
+    const queue = held.current;
+    return () => { queue.clear(); };
+  }, [signedIn, dmScope]);
   const dmSession = useRef<DmSession | null>(null);
   const openDmRequest = useRef(0);
   const activeDmApi = signedIn ? dmApi : null;
@@ -167,6 +180,7 @@ export function useNotifications({
   // not: the server holds it either way.
   const [missedCalls, setMissedCalls] = useState(noMissedCalls);
   const missedCallRead = useCallback((conversation: number, entry: string) => {
+    held.current.delete(entry);
     setMissedCalls((previous) => {
       if (previous.get(conversation) !== entry) return previous;
       const next = new Map(previous);
@@ -185,6 +199,7 @@ export function useNotifications({
   const consumed = useRef(noFrames);
   const removed = useRef(new Set<number>());
   const delivered = useRef(new Set<string>());
+  const readThrough = useRef(new Map<number, number>());
   const lastSeen = useRef(new Map<number, number>());
   const initialized = useRef(new Set<number>());
   // Channels whose last reconciliation read ran to the end: only for these may
@@ -234,12 +249,19 @@ export function useNotifications({
     dismissWhere((alert) => 'conversation' in alert && !('call' in alert));
   }, [dismissWhere]);
 
+  const discardHeldDirect = useCallback((matches: (alert: DirectAlert | MissedCallAlert) => boolean) => {
+    for (const [id, candidate] of held.current) {
+      if ('alert' in candidate && matches(candidate.alert)) held.current.delete(id);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeDmApi === null) {
       setMissedCalls(noMissedCalls);
       clearDms();
+      discardHeldDirect(() => true);
     }
-  }, [activeDmApi, clearDms]);
+  }, [activeDmApi, clearDms, discardHeldDirect]);
 
   useEffect(() => () => {
     for (const notification of natives.current.values()) notification.close();
@@ -251,6 +273,7 @@ export function useNotifications({
   useEffect(() => {
     removed.current.clear();
     delivered.current.clear();
+    readThrough.current.clear();
     lastSeen.current.clear();
     initialized.current.clear();
     caughtUp.current.clear();
@@ -350,27 +373,67 @@ export function useNotifications({
     }
   }, [browserPermission, close, dismiss, navigate, preferences.native, updateAlerts]);
 
+  // Keep receiving reads and removals while the first block list is in flight.
+  // Keep the newest candidates if a burst fills the queue.
+  const hold = useCallback((id: string, candidate: HeldAlert) => {
+    const queue = held.current;
+    if (!waitingForBlocks && queue.size === 0) return false;
+    if (!signedIn || delivered.current.has(id) || queue.has(id)) return true;
+    queue.set(id, candidate);
+    if (queue.size > maxHeldAlerts) {
+      const oldest = queue.entries().next().value;
+      if (oldest !== undefined) {
+        const [key, evicted] = oldest;
+        queue.delete(key);
+        if ('message' in evicted) delivered.current.add(key);
+      }
+    }
+    return true;
+  }, [signedIn, waitingForBlocks]);
+
+  const canDeliverDirect = useCallback((alert: DirectAlert | MissedCallAlert) => {
+    if (dmSession.current !== alert.session || preferences.policy === 'off' ||
+        blocked.has(alert.author) || mutedDms.includes(alert.conversation)) return false;
+    return 'call' in alert || openDm !== alert.conversation || document.visibilityState !== 'visible' || !document.hasFocus();
+  }, [blocked, mutedDms, openDm, preferences.policy]);
+
+  // Like deliver below, says whether it asked for a sound.
+  const deliverDirect = useCallback((alert: DirectAlert | MissedCallAlert, sound: boolean) => {
+    if (!canDeliverDirect(alert)) return false;
+    if (sound) sounds.play('message');
+    showAlert(alert, alert.title.slice(0, 128), alert.body, 'direct-messages');
+    return sound;
+  }, [canDeliverDirect, showAlert]);
+  const latestDeliverDirect = useRef(deliverDirect);
+  latestDeliverDirect.current = deliverDirect;
+
   // The inbox keeps its normal lifecycle when message alerts are off.
   useDmNotificationEvents(preferences.policy === 'off' ? null : activeDmApi, dmScope, {
-    clear: clearDmMessages,
-    remove: (conversation, message) => { dismiss(dmAlertId(conversation, message)); },
+    clear: (accessLost) => {
+      clearDmMessages();
+      if (accessLost) discardHeldDirect((alert) => !('call' in alert));
+    },
+    remove: (conversation, message) => {
+      const id = dmAlertId(conversation, message);
+      held.current.delete(id);
+      dismiss(id);
+    },
     // As readTo does for a channel: what has been read is announced no more.
     read: (conversation, lastRead) => {
-      dismissWhere((alert) => 'conversation' in alert && alert.conversation === conversation && alert.messageId !== undefined && alert.messageId <= lastRead);
+      const read = (alert: DirectAlert) => alert.conversation === conversation && alert.messageId !== undefined && alert.messageId <= lastRead;
+      discardHeldDirect(read);
+      dismissWhere((alert) => 'conversation' in alert && read(alert));
     },
     receive: (message, conversation, preview, live) => {
       const session = dmSession.current;
-      if (session === null || preferences.policy === 'off' || message.author_id !== conversation.peer_id ||
-          blocked.has(message.author_id) || mutedDms.includes(conversation.id)) return;
-      if (openDm === conversation.id && document.visibilityState === 'visible' && document.hasFocus()) return;
+      if (session === null || message.author_id !== conversation.peer_id) return;
       const id = dmAlertId(conversation.id, message.id);
       const title = `New direct message from ${peerName(conversation)}`;
       // Keep native and in-app previews generic unless the credential opted
       // in. Attachment text can contain a spoiler, so leave it in the DM.
       const body = preview && (message.file_ids?.length ?? 0) === 0 && !message.body.includes('||') ? snippet(message.body) : '';
-      if (live) sounds.play('message');
-      showAlert({ id, session, conversation: conversation.id, messageId: message.id, author: message.author_id, title, body },
-        title.slice(0, 128), body, 'direct-messages');
+      const alert = { id, session, conversation: conversation.id, messageId: message.id, author: message.author_id, title, body };
+      if (!hold(id, { alert, live })) deliverDirect(alert, live);
     },
   });
 
@@ -382,6 +445,7 @@ export function useNotifications({
     scope: `${origin}/${String(account)}`,
     clear: () => {
       setMissedCalls(noMissedCalls);
+      discardHeldDirect((alert) => 'call' in alert);
       dismissWhere((alert) => 'call' in alert);
     },
     // A ring missed live comes from the call frame, whatever the server's
@@ -396,28 +460,36 @@ export function useNotifications({
         return next;
       });
       for (const entry of entries) {
-        if (blocked.has(entry.caller_id) || mutedDms.includes(entry.conversation_id)) continue;
-        const show = (named: typeof entry) => {
-          if (dmSession.current !== session) return;
-          const title = missedCallTitle(named);
-          showAlert({ id: missedCallAlertId(named), session, conversation: named.conversation_id, author: named.caller_id, call: named.call_id, title, body: '' },
-            title.slice(0, 128), '', 'direct-messages');
+        const alert: MissedCallAlert = {
+          id: missedCallAlertId(entry), session, conversation: entry.conversation_id,
+          author: entry.caller_id, call: entry.call_id, title: missedCallTitle(entry), body: '',
         };
+        const candidate = { alert, live: false };
+        const queued = hold(alert.id, candidate);
         if (!live || entry.caller_name !== undefined) {
-          show(entry);
+          if (!queued) deliverDirect(alert, false);
           continue;
         }
+        if (!queued && !canDeliverDirect(alert)) continue;
+        // If the list comes first, release a generic title in arrival order.
         void session.api.get(entry.conversation_id).then((result) => {
-          show(result.ok && result.value.id === entry.conversation_id && result.value.peer_id === entry.caller_id
-            ? { ...entry, caller_name: peerName(result.value) } : entry);
+          if (result.ok && result.value.id === entry.conversation_id && result.value.peer_id === entry.caller_id) {
+            candidate.alert = { ...alert, title: missedCallTitle({ caller_name: peerName(result.value) }) };
+          }
+          if (!queued) latestDeliverDirect.current(candidate.alert, false);
         });
       }
     },
   });
 
   useEffect(() => {
-    dismissWhere((alert) => 'conversation' in alert && (blocked.has(alert.author) || mutedDms.includes(alert.conversation)));
+    dismissWhere((alert) => 'message' in alert ? isCollapsedFor(blocked, alert.message)
+      : blocked.has(alert.author) || mutedDms.includes(alert.conversation));
   }, [blocked, mutedDms, dismissWhere]);
+
+  const channelAlertId = useCallback((id: number) => `${origin}:${String(account)}:${String(id)}`, [origin, account]);
+  const holdChannel = useCallback((message: MessageV2, live: boolean) =>
+    !isBlockExempt(message) && hold(channelAlertId(message.id), { message, live }), [channelAlertId, hold]);
 
   // Whether a message would be announced now, and as what. Separate from the
   // announcing so a backfill can pick the newest few of those that qualify.
@@ -434,25 +506,35 @@ export function useNotifications({
     const posted = Date.parse(message.created_at);
     if (!channelAlerts(preferences.policy, preferences.muted.includes(message.channel_id), settingsOf(message.channel_id),
       Number.isNaN(posted) ? Date.now() : posted, mention ? 'mention' : 'message')) return null;
-    const id = `${origin}:${String(account)}:${String(message.id)}`;
+    const id = channelAlertId(message.id);
     if (delivered.current.has(id)) return null;
     return { channel, mention, id };
-  }, [signedIn, eventsLive, principal, preferences, channels, origin, account, blocked, settingsOf]);
+  }, [signedIn, eventsLive, principal, preferences, channels, channelAlertId, blocked, settingsOf]);
 
   const deliver = useCallback((message: MessageV2, live: boolean) => {
     const found = eligible(message);
-    if (found === null) return;
+    if (found === null) return false;
     const { channel, mention, id } = found;
     delivered.current.add(id);
     // Reconciliation keeps alerts, but missed history never starts audio.
-    if (live && (openChannel !== channel.id || document.visibilityState !== 'visible' || !document.hasFocus())) sounds.play('message');
+    const sound = live && (openChannel !== channel.id || document.visibilityState !== 'visible' || !document.hasFocus());
+    if (sound) sounds.play('message');
     const alert = { id, message, channel: channel.name, mention };
     const title = mention ? `Mention in #${channel.name}` : `New message in #${channel.name}`;
     showAlert(alert, title, snippet(messagePreview(message)), channel.name);
+    return sound;
   }, [eligible, openChannel, showAlert]);
   // A read mark: with nothing left unread, the channel's alerts go, and a
   // reconciliation read asked for before it announces nothing.
   const readTo = useCallback((state: ReadStateV1) => {
+    readThrough.current.set(state.channel_id, Math.max(readThrough.current.get(state.channel_id) ?? 0, state.last_read_id));
+    for (const [id, candidate] of held.current) {
+      if ('message' in candidate && candidate.message.channel_id === state.channel_id &&
+          (state.unread === 0 || candidate.message.id <= state.last_read_id)) {
+        held.current.delete(id);
+        delivered.current.add(id);
+      }
+    }
     if (state.unread !== 0) return;
     accessEpoch.current.set(state.channel_id, (accessEpoch.current.get(state.channel_id) ?? 0) + 1);
     dismissWhere((alert) => 'message' in alert && alert.message.channel_id === state.channel_id);
@@ -487,10 +569,39 @@ export function useNotifications({
         if (eventsLive && previousLive.current && caughtUp.current.has(message.channel_id) && !requests.current.has(message.channel_id)) {
           lastSeen.current.set(message.channel_id, Math.max(lastSeen.current.get(message.channel_id) ?? 0, message.id));
         }
-        deliver(message, true);
+        if (!holdChannel(message, true)) deliver(message, true);
       }
     }
-  }, [frames, readTo, edit, deliver, eventsLive]);
+  }, [frames, readTo, edit, deliver, eventsLive, holdChannel]);
+
+  useEffect(() => {
+    if (waitingForBlocks || !signedIn || held.current.size === 0) return;
+    const queue = [...held.current];
+    held.current.clear();
+    // Apply the same history limit after checking the current block list and
+    // settings, then deliver the surviving alerts in arrival order.
+    const history = new Map<number, number>();
+    for (const [id, candidate] of [...queue].reverse()) {
+      if (!('message' in candidate)) continue;
+      const { message, live } = candidate;
+      const count = history.get(message.channel_id) ?? 0;
+      if (message.id <= (readThrough.current.get(message.channel_id) ?? 0) || eligible(message) === null || (!live && count >= 10)) {
+        delivered.current.add(id);
+      } else if (!live) history.set(message.channel_id, count + 1);
+    }
+    // All of them are shown at this one moment, so one sound speaks for them:
+    // the same sound many times over at once would only be louder.
+    let sounded = false;
+    for (const [id, candidate] of queue) {
+      const sound: boolean = candidate.live && !sounded;
+      if ('alert' in candidate) sounded = deliverDirect(candidate.alert, sound) || sounded;
+      else {
+        sounded = deliver(candidate.message, sound) || sounded;
+        // A rejected candidate is finished too, even if replayed later.
+        delivered.current.add(id);
+      }
+    }
+  }, [waitingForBlocks, signedIn, deliver, deliverDirect, eligible]);
 
   useEffect(() => api.watchRemovals((message) => {
     removed.current.add(message.id);
@@ -505,6 +616,8 @@ export function useNotifications({
   latestDeliver.current = deliver;
   const latestEligible = useRef(eligible);
   latestEligible.current = eligible;
+  const latestHoldChannel = useRef(holdChannel);
+  latestHoldChannel.current = holdChannel;
 
   useEffect(() => {
     const liveChanged = previousLive.current !== eventsLive;
@@ -544,7 +657,7 @@ export function useNotifications({
         const announce: MessageV2[] = [];
         for (const message of result.value) {
           lastSeen.current.set(channel.id, Math.max(lastSeen.current.get(channel.id) ?? 0, message.id));
-          if (!first && latestEligible.current(message) !== null) announce.push(message);
+          if (!first && !latestHoldChannel.current(message, false) && latestEligible.current(message) !== null) announce.push(message);
         }
         for (const message of announce.slice(-10)) latestDeliver.current(message, false);
       } finally {
