@@ -118,6 +118,9 @@ func coreAgentRows() []row {
 		byChannel("POST /v2/channels/{channel}/messages", "posts to A's channel", func(_ *world, s subject) probe {
 			return post("/v2/channels/"+s.name+"/messages", schema.PostMessageRequestV2{Body: "hello"})
 		}),
+		byChannel("POST /v2/channels/{channel}/typing", "types in A's channel", func(_ *world, s subject) probe {
+			return post("/v2/channels/"+s.name+"/typing", schema.TypingRequestV1{})
+		}),
 		byChannel("GET /v1/sessions", "reads A's channel's roster", func(_ *world, s subject) probe { return get("/v1/sessions?channel=" + url.QueryEscape(s.name)) }),
 		byChannel("GET /v1/runs", "lists A's channel's runs", func(_ *world, s subject) probe { return get("/v1/runs?channel=" + url.QueryEscape(s.name)) }),
 		byChannel("GET /v1/events/ws", "opens the events socket of A's channel", func(_ *world, s subject) probe { return sock("/v1/events/ws", s.name, nil, true) }),

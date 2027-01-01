@@ -53,6 +53,13 @@ async function onSignal(signal: AuthSignal, steps: readonly AuthStep[]): Promise
   }
 }
 
+export const clock = {
+  setTimeout: (run: () => void, ms: number): unknown => setTimeout(run, ms),
+  clearTimeout: (handle: unknown): void => {
+    clearTimeout(handle as ReturnType<typeof setTimeout>);
+  },
+};
+
 export const client = new ApiClient({
   fetch: (url, init) => fetch(url, init),
   onSignal: (signal, steps) => {
@@ -61,14 +68,8 @@ export const client = new ApiClient({
   note: (message) => {
     diagnostics.add('http', message);
   },
+  clock,
 });
-
-export const clock = {
-  setTimeout: (run: () => void, ms: number): unknown => setTimeout(run, ms),
-  clearTimeout: (handle: unknown): void => {
-    clearTimeout(handle as ReturnType<typeof setTimeout>);
-  },
-};
 
 export const controller = new VoiceController({
   api: client,

@@ -30,7 +30,10 @@ json_result() {
     if [[ -n $query ]]; then "${JQ:-jq}" -r "$query" <<<"$data"; else printf '%s\n' "$data"; fi
 }
 case "$1 $2" in
-    'repo view') printf 'njdaniel/conch\n' ;;
+    'repo view')
+        if [[ " $* " == *' --json defaultBranchRef '* ]]; then
+            json_result '{"defaultBranchRef":{"name":"main"}}' "$@"
+        else printf 'njdaniel/conch\n'; fi ;;
     'label create') exit 0 ;;
     'issue view')
         if [[ " $* " == *' --comments '* ]]; then cat "$MOCK/issue.json";
@@ -72,6 +75,11 @@ case "$1 $2" in
         [[ ! -f "$MOCK/prs-$state.json" ]] || data=$(cat "$MOCK/prs-$state.json")
         data=$("${JQ:-jq}" --arg head "$head" 'map(select(.headRefName == $head))' <<<"$data")
         json_result "$data" "$@" ;;
+    'pr view')
+        number=$3
+        [[ $(value --repo "$@") == njdaniel/conch ]] || { printf 'PR repository scope missing\n' >&2; exit 1; }
+        [[ -f $MOCK/pr-view-$number.json ]] || { printf 'PR not found\n' >&2; exit 1; }
+        json_result "$(cat "$MOCK/pr-view-$number.json")" "$@" ;;
     *) printf 'unexpected gh call: %s\n' "$*" >&2; exit 90 ;;
 esac
 STUB
@@ -133,6 +141,10 @@ ref_sha() { "$real_git" --git-dir="$case_dir/origin.git" rev-parse --verify refs
 reject() { if "$@" > "$MOCK/rejected" 2>&1; then echo "FAIL: unexpectedly succeeded: $*" >&2; exit 1; fi; }
 assert_option() { [[ $("${JQ:-jq}" -r .option "$MOCK/board.json") == "$1" ]]; }
 edit_fixture() { "${JQ:-jq}" "$1" "$MOCK/issue.json" > "$MOCK/next"; mv "$MOCK/next" "$MOCK/issue.json"; }
+group_pr() {
+    printf '%s\n' '{"state":"MERGED","baseRefName":"main","closingIssuesReferences":[{"number":42,"repository":{"name":"conch","owner":{"login":"njdaniel"}}}],"url":"https://github.com/njdaniel/conch/pull/99"}' > "$MOCK/pr-view-99.json"
+}
+edit_pr() { "${JQ:-jq}" "$1" "$MOCK/pr-view-99.json" > "$MOCK/next"; mv "$MOCK/next" "$MOCK/pr-view-99.json"; }
 
 setup_case
 claim a session-a > "$MOCK/claim"
@@ -221,6 +233,53 @@ assert_option opt-test
 [[ ! -e "$case_dir/a work tree" ]] || { cat "$MOCK/complete" >&2; exit 1; }
 grep -q '^Removed 1 worktree(s)' "$MOCK/complete"
 printf 'ok: PR handoff and merged completion retain acceptance gate; --remove-worktree removes it\n'
+
+setup_case
+claim a group > "$MOCK/claim"
+group_pr
+edit_fixture '.state = "CLOSED"'
+"$real_git" -C "$case_dir/a" worktree add -q -b issue-42/a "$case_dir/a group work tree" origin/main 2>/dev/null
+: > "$MOCK/calls"
+transition a complete 42 --agent group --pr 99 --remove-worktree > "$MOCK/complete"
+assert_option opt-test
+[[ -z $(ref_sha) ]]
+[[ ! -e "$case_dir/a group work tree" ]]
+"${JQ:-jq}" -e 'all(.labels[]; .name != "agent/in-progress")
+    and any(.comments[]; .body | contains("https://github.com/njdaniel/conch/pull/99"))' \
+    "$MOCK/issue.json" >/dev/null
+grep -Fq 'pr view 99 --repo njdaniel/conch --json state\,baseRefName\,closingIssuesReferences\,url' "$MOCK/calls"
+if grep -F -- '--state merged' "$MOCK/calls"; then
+    echo 'FAIL: group PR completion searched for a merged PR on the recorded branch' >&2
+    exit 1
+fi
+grep -q '^Removed 1 worktree(s)' "$MOCK/complete"
+printf 'ok: merged group PR completes its closing issue, names the PR and removes the worktree\n'
+
+for refusal in unmerged other-issue foreign-issue other-base open-issue other-session bad-number release-option missing-pr; do
+    setup_case
+    claim a group > "$MOCK/claim"
+    group_pr
+    edit_fixture '.state = "CLOSED"'
+    args=(complete 42 --agent group --pr 99)
+    case "$refusal" in
+        unmerged) edit_pr '.state = "CLOSED"'; expected='not merged' ;;
+        other-issue) edit_pr '.closingIssuesReferences[0].number = 41'; expected='does not close issue #42' ;;
+        foreign-issue) edit_pr '.closingIssuesReferences[0].repository.owner.login = "other"'
+            expected='does not close issue #42 in njdaniel/conch' ;;
+        other-base) edit_pr '.baseRefName = "release"'; expected='not default branch main' ;;
+        open-issue) edit_fixture '.state = "OPEN"'; expected='issue #42 is not closed' ;;
+        other-session) args=(complete 42 --agent wrong-session --pr 99); expected='claim belongs to another session' ;;
+        bad-number) args=(complete 42 --agent group --pr 0); expected='--pr must be a positive integer' ;;
+        release-option) args=(release 42 --agent group --reason abandoned --pr 99); expected='--pr is for complete only' ;;
+        missing-pr) args=(complete 42 --agent group --pr 100); expected='PR #100 must belong to njdaniel/conch' ;;
+    esac
+    reject transition a "${args[@]}"
+    grep -Fq -- "$expected" "$MOCK/rejected"
+    [[ -n $(ref_sha) ]]
+    assert_option opt-busy
+    "${JQ:-jq}" -e 'any(.labels[]; .name == "agent/in-progress")' "$MOCK/issue.json" >/dev/null
+done
+printf 'ok: group PR completion refuses invalid PRs, issues, sessions, options and numbers\n'
 
 # A worktree already deleted by hand (prunable) is not an error.
 setup_case

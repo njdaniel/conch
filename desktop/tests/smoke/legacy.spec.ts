@@ -25,7 +25,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 import { startConchd, type Disposable } from './conchd.ts';
 import { listFiles } from './files.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { launch, livePage, privateDir, removeDir, windows, type Launched } from './launch.ts';
+import { launch, livePage, privateDir, removeDir, stopThenClose, windows, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
 
@@ -113,8 +113,7 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
   test.afterEach(async () => {
     try {
       if (run !== null) {
-        await run.browser.close().catch(() => undefined);
-        await run.app.stop();
+        await stopThenClose(run.app, run.browser);
       }
     } finally {
       run = null;

@@ -12,7 +12,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { makePki, sendJson, startHttps, type Fake, type Pki } from '../unit/support.ts';
 import { listedVersion, startConchd, type Disposable } from './conchd.ts';
-import { APP, credentialField, fillSecret, launch, livePage, windows, type Launched } from './launch.ts';
+import { APP, credentialField, fillSecret, launch, livePage, stopThenClose, windows, type Launched } from './launch.ts';
 
 // The helper electron-builder's step in scripts/desktop-voice-helper.sh puts
 // beside the app (issue #1377).
@@ -410,8 +410,7 @@ test.describe('TLS in the packaged app', () => {
       await expect(page.getByRole('alert')).toContainText('does not trust that server’s certificate');
       expect(https.seen).toHaveLength(0);
     } finally {
-      await browser.close();
-      await app.stop();
+      await stopThenClose(app, browser);
     }
   });
 
@@ -430,8 +429,7 @@ test.describe('TLS in the packaged app', () => {
       await expect.poll(() => https.seen.some((s) => s.url === '/healthz')).toBe(true);
     } finally {
       if (windows) execFileSync('certutil', ['-delstore', 'Root', new X509Certificate(pki.caPem).fingerprint.replaceAll(':', '')], { stdio: 'ignore', windowsHide: true });
-      await browser.close();
-      await app.stop();
+      await stopThenClose(app, browser);
     }
   });
 });

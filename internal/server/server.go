@@ -460,6 +460,12 @@ type Server struct {
 	// in memory only; its clock is now. Tests replace it with
 	// setMessageEditLimit before serving.
 	messageEditLimits *messageEditLimiter
+	// typingLimits holds each credential to one typing signal per draft every
+	// few seconds (typing.go, issue #1829).
+	typingLimits *typingLimiter
+	// typingBeforeRead, when set, runs in a socket's goroutine before it asks
+	// whether a typing signal still reaches its reader. Tests only.
+	typingBeforeRead func()
 	// guestAddrs is which address each guest visit came from, for the
 	// per-address cap (join.go), in memory only.
 	guestAddrs guestAddressBook
@@ -564,7 +570,7 @@ func New(cfg Config, st *store.Store) *Server {
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
-		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
+		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()), typingLimits: newTypingLimiter(),
 		gzWorkers: cfg.Host.gzipWorkers(), isTemporaryRoom: channelIsTemporaryRoom, makesRooms: temporaryRoomCreationReady}
 	s.agentVoice = agentVoiceReady
 	s.recoveryLimits.useHost(cfg.Host, cfg.ShareKey)

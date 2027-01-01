@@ -183,6 +183,7 @@ export class FakeLiveKit implements RoomPort {
     );
     this.microphone = microphone;
     this.state = 'connected';
+    events.onConnected();
     this.duringConnect?.();
     await microphone.start();
   }

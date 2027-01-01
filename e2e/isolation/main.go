@@ -371,6 +371,11 @@ func run(h *harness) (summary, error) {
 	}
 	h.say("ok   directory: a membership change sent no events socket a conch.directory_changed.v1, and ann's rename (and rename back) sent exactly one, exactly %s, to each human one (ann's, the operator's, ola's and bob's) and to neither agent's, of %d events sockets (D1-D3)", directoryChangedWire, n)
 
+	if n, err = w.typingRows(bsock); err != nil {
+		return sum, fmt.Errorf("typing: %w", err)
+	}
+	h.say("ok   typing: ann's whisper, net and thread drafts reached the events sockets of the people they were for, and nothing went to ola of B in the same channel, to A's agent there, or to any of bob's; what ann wrote to the whole channel reached them all (T1-T5, %d events sockets)", n)
+
 	if v != nil {
 		if err := w.mediaB(v); err != nil {
 			return sum, fmt.Errorf("media: %w", err)

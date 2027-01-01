@@ -213,6 +213,16 @@ export function FormatBar({ editable, onFormat, onClosed, label = 'Formatting' }
   );
 }
 
+// audienceOf is who a target's message goes to: undefined is the whole channel,
+// and a whisper with nobody chosen yet is a whisper to nobody, never the
+// channel. The send and the typing signal (issue #1829) both read it, so the
+// signal goes to the message's audience.
+export function audienceOf(target: Target): Audience | undefined {
+  if (target.whisper !== null) return { kind: 'principals', principal_ids: [...target.whisper] };
+  if (target.net !== null) return { kind: 'net', net_id: target.net };
+  return undefined;
+}
+
 // The composer: who the message goes to, the box to write in, and Send. The
 // audience is the server's to allow; this offers what the viewer can see.
 // When an inline thread is open, the label distinguishes the two boxes.
@@ -302,11 +312,7 @@ export function Composer({
 
   const value = whispering ? whisperValue : target.net !== null ? netValue(target.net) : channelValue;
 
-  function audience(): Audience | undefined {
-    if (whispering) return { kind: 'principals', principal_ids: [...chosen] };
-    if (target.net !== null) return { kind: 'net', net_id: target.net };
-    return undefined;
-  }
+  const audience = () => audienceOf(target);
 
   const scope = `${channel}/${audienceScope(audience())}`;
   const scopeNow = useRef(scope);
