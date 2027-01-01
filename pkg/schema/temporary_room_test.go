@@ -17,6 +17,8 @@ func TestTemporaryRoomGoldenFixtures(t *testing.T) {
 	}{
 		{"temporary-room-settings-v1.json", func() any { return new(TemporaryRoomSettingsV1) }},
 		{"temporary-room-settings-v1-enabled.json", func() any { return new(TemporaryRoomSettingsV1) }},
+		{"temporary-room-settings-v1-open.json", func() any { return new(TemporaryRoomSettingsV1) }},
+		{"temporary-room-settings-v1-none-open.json", func() any { return new(TemporaryRoomSettingsV1) }},
 		{"put-temporary-room-settings-request-v1.json", func() any { return new(PutTemporaryRoomSettingsRequestV1) }},
 		{"put-temporary-room-settings-request-v1-enabled.json", func() any { return new(PutTemporaryRoomSettingsRequestV1) }},
 		{"put-temporary-room-settings-request-v1-grace.json", func() any { return new(PutTemporaryRoomSettingsRequestV1) }},
@@ -72,6 +74,8 @@ func TestTemporaryRoomFixturesValidate(t *testing.T) {
 	validators := map[string]interface{ Validate() error }{
 		"temporary-room-settings-v1.json":                        new(TemporaryRoomSettingsV1),
 		"temporary-room-settings-v1-enabled.json":                new(TemporaryRoomSettingsV1),
+		"temporary-room-settings-v1-open.json":                   new(TemporaryRoomSettingsV1),
+		"temporary-room-settings-v1-none-open.json":              new(TemporaryRoomSettingsV1),
 		"put-temporary-room-settings-request-v1.json":            new(PutTemporaryRoomSettingsRequestV1),
 		"put-temporary-room-settings-request-v1-enabled.json":    new(PutTemporaryRoomSettingsRequestV1),
 		"put-temporary-room-settings-request-v1-grace.json":      new(PutTemporaryRoomSettingsRequestV1),
@@ -231,6 +235,8 @@ func TestTemporaryRoomSettingsValidate(t *testing.T) {
 		{"settings, the default", TemporaryRoomSettingsV1{GraceSeconds: 60}, ""},
 		{"settings, lowest grace", TemporaryRoomSettingsV1{GraceSeconds: 1}, ""},
 		{"settings, highest grace", TemporaryRoomSettingsV1{Enabled: true, GraceSeconds: 600}, ""},
+		{"settings, rooms open", TemporaryRoomSettingsV1{GraceSeconds: 60, Available: true, RoomsOpen: new(int64(0))}, ""},
+		{"settings, fewer than no rooms open", TemporaryRoomSettingsV1{GraceSeconds: 60, Available: true, RoomsOpen: new(int64(-1))}, "rooms_open must not be negative"},
 		{"settings, no grace", TemporaryRoomSettingsV1{}, "grace_seconds must be from 1 to 600"},
 		{"settings, grace past the most", TemporaryRoomSettingsV1{GraceSeconds: 601}, "grace_seconds must be from 1 to 600"},
 		{"put, enabled", PutTemporaryRoomSettingsRequestV1{Enabled: &yes}, ""},

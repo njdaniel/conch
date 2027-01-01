@@ -26,14 +26,14 @@ var poolUsers = map[string]string{
 // taking a turn, which must be deferred back, and the transaction that needs
 // one. Everybody else uses withImmediateTx, writeInTurn or execWrite.
 var turnUsers = map[string][]string{
-	"takeWriteTurn":     {"withImmediateTx", "writeInTurn", "reactionWrite"},
-	"immediateTxInTurn": {"withImmediateTx", "reactionWrite"},
+	"takeWriteTurn":     {"withImmediateTx", "messageInTurn", "writeInTurn", "reactionWrite"},
+	"immediateTxInTurn": {"withImmediateTx", "messageInTurn", "reactionWrite"},
 }
 
 // txHelpers run the function literal they are given inside a transaction or
 // a turn, where a method that takes a turn would wait for itself, or hold a
 // read's connection while it waits.
-var txHelpers = []string{"withImmediateTx", "immediateTxInTurn", "writeInTurn", "readTx", "withReadTx"}
+var txHelpers = []string{"withImmediateTx", "withMessageTx", "immediateTxInTurn", "writeInTurn", "readTx", "withReadTx"}
 
 // writeSQL matches a string that holds a statement which writes. The words
 // are looked for as SQL spells them here, in capitals.

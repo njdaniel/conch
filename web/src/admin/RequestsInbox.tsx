@@ -17,6 +17,7 @@
 // nothing to change for recovery requests (04-multi-community.md §2.3).
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { OpenApproval, SettingsOpen } from '../joiningSettings';
 import { limitsOf } from '../MemberLinkRequests';
 import type { AgentScopeRequestV1, KnownAgentScopeVoidReason, MemberLinkRequestV1, RecoveryRequestV1 } from '../schema/generated';
@@ -258,7 +259,8 @@ export function RequestsInbox({
                         <button
                           type="button"
                           aria-label={`Apply the approved access for ${r.agent_name}`}
-                          disabled={applying !== null}
+                          disabled={applying !== null && applying !== r.id}
+                          {...busyButton(applying === r.id)}
                           onClick={() => {
                             apply(r);
                           }}

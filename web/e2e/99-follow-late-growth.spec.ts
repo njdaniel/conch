@@ -249,6 +249,36 @@ test('P3809 a reaction on the last message and a longer edit keep a reader at th
   await nextIsSeen(world, page, at, at.reader.token);
 });
 
+test('P3848 following survives a brief clamp before a row grows again', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const at = await room(world, secrets);
+  const long = Array.from({ length: 12 }, (_, i) => `Long line ${String(i + 1)}`).join('\n');
+  const last = await post(world, at.author.token, at.channel, long);
+  const { page } = await meet(desktop);
+  await signIn(page, world, at.reader.token, at.reader.name);
+  await openChannel(page, at.channel);
+  await atEnd(page, 'at the end before the row changes');
+
+  // Set the timing by hand, but let the browser clamp the scroll on its own.
+  // The row grows again before the resize observer can see it shorter.
+  const change = await rowOf(messages(page), last.id).locator(':scope > .body').evaluate(async (body) => {
+    const log = body.closest('.log');
+    if (log === null) throw new Error('no log for the message');
+    const nodes = Array.from(body.childNodes);
+    const before = log.scrollTop;
+    body.replaceChildren();
+    const clamped = log.scrollTop;
+    const shortEnd = log.scrollHeight - log.clientHeight;
+    await Promise.resolve();
+    body.append(...nodes, '\nOne more line');
+    return { before, clamped, shortEnd, end: log.scrollHeight - log.clientHeight };
+  });
+  expect(change.clamped, 'the browser moved the scroll up').toBeLessThan(change.before - 24);
+  expect(change.clamped, 'the scroll was at the short end').toBeCloseTo(change.shortEnd, 0);
+  expect(change.end, 'the row grew again').toBeGreaterThan(change.before + 1);
+  await atEnd(page, 'at the end after the row grew again');
+  await nextIsSeen(world, page, at, at.reader.token);
+});
+
 test('P3809 a reader further up keeps their place as pictures above and below load', { tag: '@cross' }, async ({ meet, secrets, world }) => {
   const at = await room(world, secrets, 4);
   const { page } = await meet(desktop);

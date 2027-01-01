@@ -6236,6 +6236,88 @@ dd > .identity-agent {
   padding-top: var(--s2);
 }
 
+/* On a phone the call view is a few rows high, and a head of two rows left
+   another stream's watch button below its fold (#3856). A lone Compact, or
+   Back to grid and Compact, sit beside the heading, which gives way with an
+   ellipsis; its words all stay in the page. Both, so that the head keeps its
+   height when a stream is watched and the watched title is not scrolled
+   under it. The head and the gap under it are tight, which the watch button
+   needs to fit. Large text keeps the rows. */
+@media (max-width: 699px) {
+  @container not style(--large-text: 1px) {
+    .call-view:not(.compact):has(> .call-head > .call-controls > .call-layout:nth-child(-n + 2)) {
+      row-gap: var(--s1);
+
+      & > .call-head {
+        flex-wrap: nowrap;
+        column-gap: var(--s1);
+        padding-top: var(--s1);
+      }
+
+      & > .call-head > .call-heading {
+        flex: 1 1 auto;
+      }
+
+      & > .call-head > .call-controls {
+        flex: none;
+        gap: var(--s1);
+      }
+
+      & > .call-head > .call-controls > button {
+        padding-inline: var(--s2);
+      }
+
+      /* Watching, two buttons leave little room, and the channel's name
+         shows whole (#2198, #2710): the camera icon goes, the gap tightens,
+         and "Sharing:" is left to screen readers, as the player and the
+         strip name who shares. */
+      &:has(> .call-grid.focus > .main.call-share) {
+        & .call-heading {
+          column-gap: var(--s1);
+        }
+
+        & .call-title > svg {
+          display: none;
+        }
+
+        & .call-sharing {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+          white-space: nowrap;
+        }
+      }
+
+      /* A channel button stays whole enough to press, with the icon's room,
+         and its focus ring inside it. */
+      & .call-heading:has(.call-channel > button) {
+        column-gap: var(--s1);
+
+        & .call-title > svg {
+          display: none;
+        }
+
+        & .call-context {
+          min-width: 2.75rem;
+        }
+
+        & .call-channel > button {
+          max-width: 100%;
+          outline-offset: -2px;
+        }
+
+        & .call-channel > button > span {
+          display: block;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+      }
+    }
+  }
+}
+
 /* The share inside the call view: the view has the border. */
 .call-share .share-view {
   padding: 0;
@@ -10191,9 +10273,43 @@ button.link {
   gap: var(--s1);
 }
 
+/* Temporary voice rooms (Permissions V2 B7b, issue #3258): the settings form
+   and the lobbies. The limits are the permissions page's. */
+.rooms-form,
+.rooms-lobbies,
+.rooms-lobbies ul {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.rooms-lobbies ul {
+  list-style: none;
+  padding: 0;
+}
+
+.rooms-lobbies li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.rooms-lobbies li strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rooms-form .signout-confirm .actions {
+  margin-top: var(--s2);
+}
+
 @media (max-width: 699px) {
   .admin-console button,
-  .admin-console input[type='text'] {
+  .admin-console input[type='text'],
+  .admin-console input[type='number'] {
     min-height: 2.75rem;
   }
 

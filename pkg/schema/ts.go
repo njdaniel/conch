@@ -68,6 +68,10 @@ var TSConstants = []TSConstant{
 	{Name: "MAX_PERMISSION_AUDIT_LIMIT", Value: MaxPermissionAuditLimit},
 	{Name: "PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS", Value: PermissionAuditActivityWindowSeconds},
 	{Name: "PERMISSION_AUDIT_AGENTS_HELP", Value: PermissionAuditAgentsHelp},
+	// The temporary-room settings (issue #3258): the bounds of the grace
+	// period the settings form asks for.
+	{Name: "MIN_TEMPORARY_ROOM_GRACE_SECONDS", Value: MinTemporaryRoomGraceSeconds},
+	{Name: "MAX_TEMPORARY_ROOM_GRACE_SECONDS", Value: MaxTemporaryRoomGraceSeconds},
 	// Kept operator sign-ins (ADR-012 and its phone amendment): the
 	// declarations a client sends with keep, and the bounds each gets, so a
 	// form can say how long the sign-in lasts.

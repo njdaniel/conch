@@ -880,6 +880,17 @@ func TestSetRoleDemotionClosesInvitesAndSignInLinks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A colleague's personal invite, made with a credential of the
+			// deputy's (issue #3556): it goes whatever may_invite says, and
+			// isn't counted.
+			acting, xena := colleagueOf(t, s, root.ID, deputy.ID, "xena")
+			others, err := s.CreateInvite(acting, principalActor(xena.ID), xena.ID, schema.CreateInviteRequestV1{
+				Kind:     schema.InviteKindPersonal,
+				Channels: []string{ch.Name},
+			}, InviteOptions{}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			res, err := s.SetRole(ctx, principalActor(root.ID), root.ID, deputy.ID, RoleMember, nil)
 			if err != nil {
@@ -910,6 +921,9 @@ func TestSetRoleDemotionClosesInvitesAndSignInLinks(t *testing.T) {
 			}
 			if !mayInvite && !errors.Is(err, ErrInviteInvalid) {
 				t.Errorf("personal invite with may_invite=false still usable: %v", err)
+			}
+			if _, err := s.PreviewInvite(ctx, HashInviteCode(others.Code), now); !errors.Is(err, ErrInviteInvalid) {
+				t.Errorf("a colleague's invite made with the deputy's credential still usable: %v", err)
 			}
 		})
 	}

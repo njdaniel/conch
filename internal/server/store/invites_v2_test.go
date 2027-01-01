@@ -495,7 +495,8 @@ func TestMayInviteBrakeClosesMemberLinks(t *testing.T) {
 }
 
 // Demoting an operator closes the legacy open links that stood on the role
-// and leaves their member links standing.
+// and leaves their member links standing. A member link somebody else made
+// with their credential closes (issue #3556), and isn't in the count.
 func TestDemotionLeavesMemberLinks(t *testing.T) {
 	f := newInviteFixture(t)
 	op2 := f.operator2()
@@ -504,6 +505,11 @@ func TestDemotionLeavesMemberLinks(t *testing.T) {
 	}
 	legacyOpen := f.mustCreate(op2, open("general"))
 	link := f.mustLink(op2, memberLink())
+	acting, xena := colleagueOf(t, f.s, f.op.ID, op2.ID, "xena")
+	others, err := f.s.CreateMemberLink(acting, principalActor(xena.ID), xena.ID, memberLink(), InviteOptions{}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := f.s.SetRole(f.ctx, "system", f.op.ID, op2.ID, RoleMember, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -513,6 +519,9 @@ func TestDemotionLeavesMemberLinks(t *testing.T) {
 	}
 	if !f.closedAt(legacyOpen.Invite.ID) || f.closedAt(link.Invite.ID) {
 		t.Errorf("legacy open closed %t, member link closed %t, want true and false", f.closedAt(legacyOpen.Invite.ID), f.closedAt(link.Invite.ID))
+	}
+	if !f.closedAt(others.Invite.ID) {
+		t.Error("the link xena made with their credential stayed open")
 	}
 	// Still usable: the demoted maker is a member with the brake on.
 	if _, err := f.s.PreviewMemberLink(f.ctx, HashInviteCode(link.Code), f.now); err != nil {
