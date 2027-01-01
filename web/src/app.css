@@ -7254,6 +7254,17 @@ button.link {
     line-clamp: 2;
   }
 
+  /* Shorten long names on screen and let the words around them wrap (#3862). */
+  .reply-audience,
+  .dm-empty-peer {
+    display: inline-block;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+
   .search-form {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -438,7 +438,9 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
           </button>
         )}
         {state.olderFailed ? <p role="alert" className="hint">Could not load earlier messages.</p> : null}
-        {t.messages.length === 0 && t.pending.length === 0 ? <p className="empty">{`No messages yet. Say hello to ${peer}.`}</p> : null}
+        {t.messages.length === 0 && t.pending.length === 0 ? (
+          <p className="empty">No messages yet. Say hello to <span className="dm-empty-peer">{peer}.</span></p>
+        ) : null}
         <ol aria-label="Messages in order, oldest first">
           {t.messages.map((m) => (
             <Row
