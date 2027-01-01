@@ -866,8 +866,7 @@ func TestVoiceMultiSharePasses(t *testing.T) {
 	t.Run("one leaves", func(t *testing.T) {
 		f, room := setup(t)
 		f.lk.setRoom(room, mustParticipant(t, f, room, "ann2"))
-		f.at(2_000)
-		f.pass(t)
+		f.passGone(t, 2_000)
 		if got, want := f.shareRows(t)[2:], []string{"ann stopped principal=ann reason=left"}; !slices.Equal(got, want) {
 			t.Errorf("rows %q, want %q", got, want)
 		}

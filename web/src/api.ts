@@ -1,4 +1,4 @@
-import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, type ListBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
@@ -239,6 +239,7 @@ import {
   type VoiceCompanionResponseV1,
   type VoiceOccupancyV1,
   type VoicePresenceV2,
+  type VoiceSessionRequestV1,
   type VoiceSessionResponseV1,
   type VoiceShareRequestV2,
   type VoiceShareV1,
@@ -301,6 +302,7 @@ let pending: string | null = null;
 // and a call never falls through to whatever else is stored, which could be
 // another person's credential under this page's name.
 let pinned: Held | null = null;
+let signInVersion = 0;
 
 // A write that replaces the credential it is sent with (a password write
 // rotates it; a guest's conversion makes it a member's) races every other
@@ -380,6 +382,7 @@ async function holdSockets(): Promise<void> {
 // pin sets the credential this page signs in with, as a new sign-in (or none).
 function pin(held: Held | null): void {
   pinned = held;
+  signInVersion++;
   replaced.clear();
   // A sign-in that is over lets go of what waited on a change of its credential.
   for (const release of [...pinWatchers]) release();
@@ -511,6 +514,13 @@ function current(): Held | null {
   if (stillStored(held)) return held;
   pin(null);
   return null;
+}
+
+// guardSignIn lets delayed work check that the same sign-in is still in
+// force, including after another tab changes storage. A rotation keeps it.
+export function guardSignIn(): () => boolean {
+  const version = signInVersion;
+  return () => version === signInVersion && pinned !== null && stillStored(pinned);
 }
 
 // forget drops the credential held, from memory and from its storage. The
@@ -3843,9 +3853,12 @@ export type VoiceSessionResult =
   | { readonly ok: false; readonly failure: ApiFailure; readonly status?: number; readonly code?: string };
 
 // createVoiceSession asks for the session that admits the caller to a
-// channel's voice room. It is asked for before every connection attempt.
-export async function createVoiceSession(channel: string): Promise<VoiceSessionResult> {
-  const reply = await authedPost(call('voiceSession', { channel }));
+// channel's voice room. It is asked for before every connection attempt. join
+// names the press of Join it is for, and says whether this is a rejoin (issue
+// #3879): conchd refuses one with 409 voice_session_replaced once the person
+// has joined on another device. An older conchd doesn't read it.
+export async function createVoiceSession(channel: string, join?: VoiceSessionRequestV1): Promise<VoiceSessionResult> {
+  const reply = await authedPost(call('voiceSession', { channel }), join);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
@@ -3860,6 +3873,21 @@ export async function createVoiceSession(channel: string): Promise<VoiceSessionR
     // Fall through.
   }
   return { ok: false, failure: 'invalid' };
+}
+
+// What conchd says of a join (issue #3879): it is still the person's current
+// one in the channel, they have joined again since, conchd can't tell (it has
+// restarted, the last session went to a client that names no join, or it is
+// older than the question), or there was no answer.
+export type VoiceJoinStanding = 'current' | 'replaced' | 'unknown' | 'none';
+
+export async function voiceJoinStanding(channel: string, join: string, signal?: AbortSignal): Promise<VoiceJoinStanding> {
+  const reply = await authedSend(call('voiceSessionCurrent', { channel }, queryOf({ join })), undefined, false, signal);
+  if (reply.kind !== 'reply') return 'none';
+  const { res } = reply;
+  if (res.status === 204) return 'current';
+  if (res.status === 409 && (await refusalCode(res)) === 'voice_session_replaced') return 'replaced';
+  return res.status === 429 || res.status >= 500 ? 'none' : 'unknown';
 }
 
 // The viewer (issue #936, voice-control-plane.md §13). A person whose own
@@ -4060,10 +4088,24 @@ export type ShareClaimResult =
 // claim (voice-multi-share.md §3.1, §5.1, issue #1509). It is always a
 // concrete resolution: Auto (issue #1659) is a local choice, and the type says
 // so.
-export async function claimVoiceShare(channel: string, quality?: SettledQuality): Promise<ShareClaimResult> {
+//
+// With startedAt the request names the claim it continues (issue #3876):
+// conchd answers with that one, or with its adoption into a renewed room, and
+// otherwise 409 voice_share_stale with nothing started. A conchd from before
+// the name doesn't take the body (400) and starts nothing either.
+//
+// join is the person's join on this page (issue #3879): from one they have left
+// behind, no share is started or continued (409 voice_share_stale).
+export async function claimVoiceShare(channel: string, quality?: SettledQuality, startedAt?: string, join?: string): Promise<ShareClaimResult> {
   const v3 = quality?.resolution === '480p' || quality?.resolution === '1440p';
-  const request: VoiceShareRequestV2 | undefined = quality === undefined ? undefined : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } };
-  const query = v3 ? queryOf({ schema: voicePresenceV3Schema }) : undefined;
+  const request: VoiceShareRequestV2 | undefined =
+    quality === undefined && startedAt === undefined
+      ? undefined
+      : {
+          ...(quality === undefined ? {} : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } }),
+          ...(startedAt === undefined ? {} : { started_at: startedAt }),
+        };
+  const query = queryOf({ ...(v3 ? { schema: voicePresenceV3Schema } : {}), ...(join === undefined ? {} : { join }) });
   const reply = await authedPost(call('claimShare', { channel }, query), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
@@ -4107,9 +4149,10 @@ export type CameraClaimResult =
 // the claim it continues (schema.VoiceCameraClaimParam): the server answers
 // with that claim while it holds it, accepts the adoption of a claim the
 // room's rotation ended moments ago, and otherwise answers 409
-// voice_camera_stale and changes nothing (S2).
-export async function claimVoiceCamera(channel: string, startedAt?: string): Promise<CameraClaimResult> {
-  const query = startedAt === undefined ? '' : queryOf({ started_at: startedAt });
+// voice_camera_stale and changes nothing (S2). join is the person's join on
+// this page, as for a share.
+export async function claimVoiceCamera(channel: string, startedAt?: string, join?: string): Promise<CameraClaimResult> {
+  const query = queryOf({ ...(startedAt === undefined ? {} : { started_at: startedAt }), ...(join === undefined ? {} : { join }) });
   const reply = await authedPost(call('claimCamera', { channel }, query));
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
@@ -4161,8 +4204,11 @@ export async function listChannelBans(channel: ChannelTarget) {
 // Personal blocks (issue #1832, docs/design/blocks.md): the caller's own list.
 // A block is a preference of the caller's, stored on the server so it reaches
 // every device and quiets push; it is never shown to the person blocked.
-export async function listBlocks() {
-  return readSent(await authedSend(call('listBlocks')), listBlocksResponseV1);
+export async function listBlocks(signal?: AbortSignal): Promise<ApiResult<ListBlocksResponseV1>> {
+  const reply = await authedSend(call('listBlocks'), undefined, false, signal);
+  const result = await readSent(reply, listBlocksResponseV1);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  return !result.ok && reply.kind === 'reply' && !reply.res.ok ? { ...result, status: reply.res.status } : result;
 }
 // How loud each other person in voice plays for the signed-in person, 0 being a
 // mute (issue #3575; voice-control-plane.md §14): their own document, replaced

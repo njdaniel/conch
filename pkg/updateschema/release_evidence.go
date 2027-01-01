@@ -115,8 +115,26 @@ func ValidReleaseEvidenceTag(tag string) bool {
 	return releaseEvidenceTag.MatchString(tag)
 }
 
-// ReleaseEvidenceGateNames returns the fixed CI jobs for promotion.
+// Tags up to v0.1.0-alpha.34, with their hotfixes, ran the browser tests in
+// three CI jobs: those releases, and the release lines that still build them,
+// keep their own three names (issue #3907). Every other tag needs five. A tag
+// has one set, never a choice of two.
+var releaseEvidenceThreeShardTag = regexp.MustCompile(`^v0\.1\.0-alpha\.([1-9]|[12][0-9]|3[0-4])(\.[A-Za-z0-9]+)*$`)
+
+// ReleaseEvidenceGateNames returns the CI jobs a tag cut from main needs for
+// promotion. To check a record, use its GateNames method, which goes by its tag.
 func ReleaseEvidenceGateNames() []string {
+	return []string{
+		"check", "dogfood-check", "p2-hardening-check", "p3-local-check", "desktop-smoke",
+		"web-e2e (1/5)", "web-e2e (2/5)", "web-e2e (3/5)", "web-e2e (4/5)", "web-e2e (5/5)",
+	}
+}
+
+// GateNames returns the CI jobs the base record of doc's tag must hold.
+func (doc ReleaseEvidenceV1) GateNames() []string {
+	if !releaseEvidenceThreeShardTag.MatchString(doc.Tag) {
+		return ReleaseEvidenceGateNames()
+	}
 	return []string{
 		"check", "dogfood-check", "p2-hardening-check", "p3-local-check", "desktop-smoke",
 		"web-e2e (1/3)", "web-e2e (2/3)", "web-e2e (3/3)",
@@ -241,7 +259,7 @@ func (doc ReleaseEvidenceV1) validate() error {
 		if doc.Prev != "" {
 			return errors.New("release evidence base cannot have prev")
 		}
-		return doc.Base.validate()
+		return doc.Base.validate(doc.Tag, doc.GateNames())
 	}
 	if (doc.Kind != "baseline" || doc.Prev != "") && !releaseEvidenceSHA.MatchString(doc.Prev) {
 		return errors.New("invalid release evidence prev SHA-256")
@@ -283,7 +301,7 @@ func (doc ReleaseEvidenceV1) validate() error {
 	return nil
 }
 
-func (base ReleaseEvidenceBaseV1) validate() error {
+func (base ReleaseEvidenceBaseV1) validate(tag string, names []string) error {
 	if !releaseEvidenceCommit.MatchString(base.Commit) || len(base.Assets) == 0 {
 		return errors.New("invalid release evidence commit or assets")
 	}
@@ -293,12 +311,11 @@ func (base ReleaseEvidenceBaseV1) validate() error {
 			return errors.New("invalid release evidence asset")
 		}
 	}
-	if base.CI.RunID <= 0 || base.CI.RunAttempt <= 0 ||
-		len(base.CI.Results) != len(ReleaseEvidenceGateNames()) {
-		return errors.New("invalid CI run or missing required CI results")
+	if base.CI.RunID <= 0 || base.CI.RunAttempt <= 0 || len(base.CI.Results) != len(names) {
+		return fmt.Errorf("invalid CI run or missing required CI results: %s needs %d, has %d", tag, len(names), len(base.CI.Results))
 	}
 	jobIDs := make(map[int64]bool)
-	for _, name := range ReleaseEvidenceGateNames() {
+	for _, name := range names {
 		job := base.CI.Results[name]
 		if job.JobID <= 0 || jobIDs[job.JobID] || job.Conclusion != "success" {
 			return fmt.Errorf("CI job %q requires one successful result", name)

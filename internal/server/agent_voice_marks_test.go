@@ -416,7 +416,8 @@ func TestMismatchDoesNotLoop(t *testing.T) {
 }
 
 // TestMismatchIsNoLoss: an agent put out for its marks has left, and nothing
-// more: its share ends as left. One that has lost voice as well has lost
+// more: its share ends as left, at the second look (voiceShareHandoffGrace), as
+// for anyone who is not in the room. One that has lost voice as well has lost
 // voice, and its room is rotated.
 func TestMismatchIsNoLoss(t *testing.T) {
 	for _, tt := range []struct {
@@ -444,6 +445,13 @@ func TestMismatchIsNoLoss(t *testing.T) {
 			f.pass(t)
 			if got := f.removedRows(t); len(got) != 1 || !strings.Contains(got[0], "reason="+tt.removed+" ") {
 				t.Errorf("removal rows %q, want one with %s", got, tt.removed)
+			}
+			if !tt.lose {
+				if rows := f.audits(t, store.AuditVoiceShareStopped); len(rows) != 0 {
+					t.Errorf("the share ended at the first look: %+v", rows)
+				}
+				f.at(700 + int(voiceShareHandoffGrace.Milliseconds()))
+				f.pass(t)
 			}
 			rows := f.audits(t, store.AuditVoiceShareStopped)
 			if len(rows) != 1 || !strings.Contains(rows[0].Detail, "reason="+tt.ended) {

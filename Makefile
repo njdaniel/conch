@@ -191,7 +191,7 @@ web-check: web-node
 # which needs root; do not here). The suite starts and removes its own server
 # and root, and leaves nothing running.
 # E2E_ARGS goes to Playwright as is: CI runs a part of the spec files in each
-# of three jobs (#1290, #1305), which scripts/web-e2e-part.sh names. Empty
+# of five jobs (#1290, #1305, #3907), which scripts/web-e2e-part.sh names. Empty
 # locally.
 E2E_ARGS ?=
 

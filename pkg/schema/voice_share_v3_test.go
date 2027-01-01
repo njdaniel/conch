@@ -152,6 +152,7 @@ func TestDecodeVoiceShareRequestV2(t *testing.T) {
 		name    string
 		body    string
 		quality *VoiceShareQualityV3
+		named   string
 		wantErr string
 	}{
 		{name: "no body"},
@@ -160,6 +161,10 @@ func TestDecodeVoiceShareRequestV2(t *testing.T) {
 		{name: "null quality", body: `{"quality":null}`},
 		{name: "480p", body: `{"quality":{"resolution":"480p","frame_rate":15}}`, quality: &VoiceShareQualityV3{VoiceShareV3Resolution480p, 15}},
 		{name: "1440p", body: `{"quality":{"resolution":"1440p","frame_rate":60}}`, quality: &VoiceShareQualityV3{VoiceShareV3Resolution1440p, 60}},
+		{name: "a named claim", body: `{"started_at":"2026-11-07T12:00:04.125Z"}`, named: "2026-11-07T12:00:04.125Z"},
+		{name: "a named claim in another offset", body: `{"started_at":"2026-11-07T14:00:04.125+02:00"}`, named: "2026-11-07T12:00:04.125Z"},
+		{name: "a name that is no time", body: `{"started_at":"soon"}`, wantErr: "timestamp"},
+		{name: "the zero time", body: `{"started_at":"0001-01-01T00:00:00Z"}`, wantErr: "started_at must not be zero"},
 		{name: "null body", body: "null", wantErr: "JSON object"},
 		{name: "unknown top-level field", body: `{"principal_id":3}`, wantErr: "unknown field"},
 		{name: "unknown quality field", body: `{"quality":{"resolution":"480p","frame_rate":30,"bitrate":2}}`, wantErr: "unknown field"},
@@ -182,6 +187,13 @@ func TestDecodeVoiceShareRequestV2(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.Quality, tt.quality) {
 				t.Errorf("DecodeVoiceShareRequestV2() = %+v, want quality %+v", got, tt.quality)
+			}
+			var named *Timestamp
+			if tt.named != "" {
+				named = voiceShareName(t, tt.named)
+			}
+			if !reflect.DeepEqual(got.StartedAt, named) {
+				t.Errorf("DecodeVoiceShareRequestV2() names %+v, want %+v", got.StartedAt, named)
 			}
 		})
 	}

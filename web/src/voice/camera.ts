@@ -527,12 +527,16 @@ export class CameraClient {
   // presence is why this person's last claim ended, from their own presence
   // document, matched to the claim by its started_at. Only the room's
   // renewal is resumed; any other reason stops the capture, and nothing is
-  // claimed again.
+  // claimed again. After a renewal it may still change: an operator's stop of a
+  // camera that was to come back (issue #3876). conchd's refusal to continue it
+  // may come first, which doesn't say why.
   presence(ended: VoiceCameraEnded | undefined): void {
     if (ended === undefined || this.claimed === null || !sameInstant(ended.started_at, this.claimed)) return;
-    if (this.told !== null) return;
-    this.told = toldEnd(ended.reason);
-    if (this.state.kind === 'off' && this.state.ended === 'server') {
+    const end = toldEnd(ended.reason);
+    const renewed = this.told === 'rotated' && end !== 'rotated';
+    if (this.told !== null && !renewed) return;
+    this.told = end;
+    if ((this.state.kind === 'off' && this.state.ended === 'server') || (renewed && this.state.kind === 'failed' && this.state.reason === 'stale')) {
       this.set({ kind: 'off', ended: this.told });
       return;
     }

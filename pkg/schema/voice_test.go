@@ -25,6 +25,10 @@ func TestVoiceGoldenFixtures(t *testing.T) {
 	}{
 		{name: "session, one channel-wide grant", file: "voice-session-response-v1.json", new: func() any { return new(VoiceSessionResponseV1) }},
 		{name: "session, channel grant and listen-only net grant", file: "voice-session-response-v1-net.json", new: func() any { return new(VoiceSessionResponseV1) }},
+		// The join a session is for (issue #3879).
+		{name: "session request, a press of Join", file: "voice-session-request-v1.json", new: func() any { return new(VoiceSessionRequestV1) }},
+		{name: "session request, a rejoin", file: "voice-session-request-v1-rejoin.json", new: func() any { return new(VoiceSessionRequestV1) }},
+		{name: "session request, no join named", file: "voice-session-request-v1-empty.json", new: func() any { return new(VoiceSessionRequestV1) }},
 		{name: "presence, not configured", file: "voice-presence-v1-not-configured.json", new: func() any { return new(VoicePresenceV1) }},
 		{name: "presence, configured but unavailable", file: "voice-presence-v1-unavailable.json", new: func() any { return new(VoicePresenceV1) }},
 		{name: "presence, two participants, one transmitting", file: "voice-presence-v1.json", new: func() any { return new(VoicePresenceV1) }},
@@ -47,6 +51,7 @@ func TestVoiceGoldenFixtures(t *testing.T) {
 		{name: "presence v1, degraded from two sharers to the earliest-started, v1's fields only", file: "voice-presence-v1-degraded.json", new: func() any { return new(VoicePresenceV1) }},
 		{name: "share request, a declared quality", file: "voice-share-request-v1.json", new: func() any { return new(VoiceShareRequestV1) }},
 		{name: "share request, nothing declared", file: "voice-share-request-v1-empty.json", new: func() any { return new(VoiceShareRequestV1) }},
+		{name: "share request, continuing a named claim", file: "voice-share-request-v1-named.json", new: func() any { return new(VoiceShareRequestV1) }},
 		{name: "share claim v2, echoing the declared quality", file: "voice-share-v2.json", new: func() any { return new(VoiceShareV2) }},
 		{name: "presence v3, 480p and 1440p shares", file: "voice-presence-v3.json", new: func() any { return new(VoicePresenceV3) }},
 		{name: "presence v3, mute and deafen", file: "voice-presence-v3-silence.json", new: func() any { return new(VoicePresenceV3) }},
@@ -58,6 +63,7 @@ func TestVoiceGoldenFixtures(t *testing.T) {
 		{name: "presence state update, both controls on", file: "voice-presence-state-v1.json", new: func() any { return new(VoicePresenceStateV1) }},
 		{name: "presence state update, both controls cleared", file: "voice-presence-state-v1-clear.json", new: func() any { return new(VoicePresenceStateV1) }},
 		{name: "share request v2, 480p quality", file: "voice-share-request-v2.json", new: func() any { return new(VoiceShareRequestV2) }},
+		{name: "share request v2, continuing a named claim", file: "voice-share-request-v2-named.json", new: func() any { return new(VoiceShareRequestV2) }},
 		{name: "share claim v3, 1440p quality", file: "voice-share-v3.json", new: func() any { return new(VoiceShareV3) }},
 	}
 	for _, tt := range tests {
@@ -96,6 +102,8 @@ func TestVoiceErrorCodes(t *testing.T) {
 		{ErrorCodeVoiceCameraStale, "voice_camera_stale"},
 		{ErrorCodeVoiceCameraRateLimited, "voice_camera_rate_limited"},
 		{ErrorCodeVoiceShareFull, "voice_share_full"},
+		{ErrorCodeVoiceSessionReplaced, "voice_session_replaced"},
+		{ErrorCodeVoiceSessionUnknown, "voice_session_unknown"},
 	}
 	for _, tt := range tests {
 		if tt.got != tt.want {
@@ -1716,6 +1724,55 @@ func TestVoiceShareRequestV1Validate(t *testing.T) {
 // is recorded with the claim and repeated to every viewer. Unlike every other
 // strict body, its empty form is valid: a claim from a client that predates
 // the quality sends no body at all, and is unchanged.
+func TestDecodeVoiceSessionRequestV1(t *testing.T) {
+	const join = "fixture-join-0001"
+	long := strings.Repeat("a", 64)
+	tests := []struct {
+		name    string
+		body    string
+		want    VoiceSessionRequestV1
+		wantErr string
+	}{
+		{name: "no body at all", body: ``},
+		{name: "whitespace only", body: " \n\t "},
+		{name: "empty object", body: `{}`},
+		{name: "a press", body: `{"join_id":"` + join + `"}`, want: VoiceSessionRequestV1{JoinID: join}},
+		{name: "a rejoin", body: `{"join_id":"` + join + `","rejoin":true}`, want: VoiceSessionRequestV1{JoinID: join, Rejoin: true}},
+		{name: "every kind of character", body: `{"join_id":"abyzABYZ0189-_xx"}`, want: VoiceSessionRequestV1{JoinID: "abyzABYZ0189-_xx"}},
+		{name: "the longest", body: `{"join_id":"` + long + `"}`, want: VoiceSessionRequestV1{JoinID: long}},
+
+		{name: "a rejoin of nothing", body: `{"rejoin":true}`, wantErr: "rejoin needs a join_id"},
+		{name: "too short", body: `{"join_id":"fixture-join-01"}`, wantErr: "16 to 64 characters"},
+		{name: "too long", body: `{"join_id":"` + long + `a"}`, wantErr: "16 to 64 characters"},
+		{name: "a space", body: `{"join_id":"fixture join 0001"}`, wantErr: "letters, digits"},
+		{name: "a line break", body: `{"join_id":"fixture-join\n0001"}`, wantErr: "letters, digits"},
+		{name: "not ASCII", body: `{"join_id":"fixture-joïn-0001"}`, wantErr: "letters, digits"},
+		{name: "a number", body: `{"join_id":1234567890123456}`, wantErr: "decode voice session request"},
+		{name: "rejoin as a string", body: `{"join_id":"` + join + `","rejoin":"true"}`, wantErr: "decode voice session request"},
+		{name: "unknown field", body: `{"join_id":"` + join + `","device":"x"}`, wantErr: `unknown field "device"`},
+		{name: "null", body: `null`, wantErr: "voice session request body must be a JSON object, not null"},
+		{name: "two objects", body: `{}{}`, wantErr: "voice session request body must contain one JSON object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := DecodeVoiceSessionRequestV1(strings.NewReader(tt.body))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("DecodeVoiceSessionRequestV1 = %v, want an error with %q", err, tt.wantErr)
+				}
+				// The join is never repeated, in an error least of all.
+				if strings.Contains(err.Error(), "fixture") || strings.Contains(err.Error(), long) {
+					t.Errorf("the error repeats the join_id: %v", err)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("DecodeVoiceSessionRequestV1 = %+v, %v, want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestDecodeVoiceShareRequestV1Accepts(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1753,7 +1810,7 @@ func TestDecodeVoiceShareRequestV1Rejects(t *testing.T) {
 		// Unknown fields, at any depth: a body that named the sharer, the
 		// room, a token or a time would otherwise be dropped in silence.
 		{name: "principal_id", body: `{"principal_id":3}`, wantErr: `unknown field "principal_id"`},
-		{name: "started_at", body: `{"started_at":"2026-11-07T12:00:04.125Z"}`, wantErr: `unknown field "started_at"`},
+		{name: "ended_at", body: `{"ended_at":"2026-11-07T12:00:04.125Z"}`, wantErr: `unknown field "ended_at"`},
 		{name: "audio", body: `{"audio":true}`, wantErr: `unknown field "audio"`},
 		{name: "token", body: `{"token":"x"}`, wantErr: `unknown field "token"`},
 		{name: "room", body: `{"room":"x"}`, wantErr: `unknown field "room"`},
@@ -1780,6 +1837,12 @@ func TestDecodeVoiceShareRequestV1Rejects(t *testing.T) {
 		{name: "frame rate only", body: `{"quality":{"frame_rate":30}}`, wantErr: `voice share resolution "" is not one of 720p, 1080p, source`},
 		{name: "unknown resolution", body: `{"quality":{"resolution":"1440p","frame_rate":30}}`, wantErr: `voice share resolution "1440p" is not one of 720p, 1080p, source`},
 		{name: "unknown frame rate", body: `{"quality":{"resolution":"1080p","frame_rate":24}}`, wantErr: "voice share frame_rate 24 is not one of 15, 30, 60"},
+
+		// A name that is no time: refused, never taken for no name.
+		{name: "an empty name", body: `{"started_at":""}`, wantErr: "timestamp"},
+		{name: "a name that is no time", body: `{"started_at":"soon"}`, wantErr: "timestamp"},
+		{name: "a name that is a number", body: `{"started_at":1}`, wantErr: "timestamp"},
+		{name: "the zero time", body: `{"started_at":"0001-01-01T00:00:00Z"}`, wantErr: "started_at must not be zero"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1849,6 +1912,10 @@ func TestVoiceShareRequestFixturesDecodeStrictly(t *testing.T) {
 	}{
 		{file: "voice-share-request-v1.json", want: VoiceShareRequestV1{Quality: &VoiceShareQuality{Resolution: VoiceShareResolution1080p, FrameRate: 60}}},
 		{file: "voice-share-request-v1-empty.json", want: VoiceShareRequestV1{}},
+		{file: "voice-share-request-v1-named.json", want: VoiceShareRequestV1{
+			Quality:   &VoiceShareQuality{Resolution: VoiceShareResolution1080p, FrameRate: 30},
+			StartedAt: voiceShareName(t, "2026-11-07T12:00:04.125Z"),
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -1868,8 +1935,19 @@ func TestVoiceShareRequestFixturesDecodeStrictly(t *testing.T) {
 	}
 }
 
-// The request's fields are an exact list: a quality and its two fields, and
-// nothing that names the sharer, the room or a time.
+// voiceShareName is a claim's name as a request carries it.
+func voiceShareName(t *testing.T, s string) *Timestamp {
+	t.Helper()
+	at, err := ParseVoiceShareClaim(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &at
+}
+
+// The request's fields are an exact list: a quality and its two fields, the
+// name of the caller's own claim (issue #3876), and nothing that names the
+// sharer or the room.
 func TestVoiceShareRequestEncoding(t *testing.T) {
 	raw, err := json.Marshal(VoiceShareRequestV1{})
 	if err != nil {
@@ -1884,7 +1962,7 @@ func TestVoiceShareRequestEncoding(t *testing.T) {
 			got[tag] = true
 		}
 	})
-	want := map[string]bool{"quality": true, "resolution": true, "frame_rate": true}
+	want := map[string]bool{"quality": true, "resolution": true, "frame_rate": true, "started_at": true}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("a share request carries %v, want exactly %v", got, want)
 	}
