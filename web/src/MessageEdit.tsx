@@ -54,18 +54,22 @@ export function EditedMarker({
   message,
   channel,
   viewer,
+  today,
   onUnauthorized,
 }: {
   readonly message: MessageV2;
   readonly channel: string;
   readonly viewer: number;
+  // When the reader's day began (ms), from a list that draws its rows only
+  // when something of theirs changes: the day is part of the marker's words.
+  readonly today?: number | undefined;
   readonly onUnauthorized?: (() => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const at = message.edited_at;
   if (at === undefined) return null;
-  const name = `Edited at ${when(at)}`;
+  const name = `Edited at ${when(at, today === undefined ? undefined : new Date(today))}`;
   if (message.removed === true) return null;
   if (message.author_id !== viewer) {
     return (

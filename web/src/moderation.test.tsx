@@ -128,7 +128,7 @@ describe('safe tombstones', () => {
     expect(parseEventFrame(JSON.stringify({ schema: 'conch.message_removed.v1', message: null }))).toBeNull();
   });
   it('a removed message never renders an editor, attachment, reaction or removal action', async () => {
-    render(<ModerationScope who={who} members={[member]} guest={false}><Message message={tombstone} viewer={1} channel="ops" people={new Map()} nets={new Map()} sent={false} cont={false} editor={<textarea defaultValue="secret" />} actions={[{ key: 'edit', label: 'Edit', onSelect: vi.fn() }]} /></ModerationScope>);
+    render(<ModerationScope who={who} members={[member]} guest={false}><Message message={tombstone} viewer={1} channel="ops" people={new Map()} nets={new Map()} sent={false} cont={false} editor={<textarea defaultValue="secret" />} onEdit={vi.fn()} /></ModerationScope>);
     await act(() => Promise.resolve());
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
