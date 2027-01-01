@@ -7,6 +7,7 @@ import { App } from './App';
 import { Invite, goneHeading, heldLine, noLongerWorks } from './Invite';
 import { addressWithoutFragment, inviteFromHash, inviteLink, takeLinkFromAddress } from './route';
 import { insecureLine } from './transport';
+import { held, pressTwice } from './pressTwice.testing';
 
 const origin = 'http://127.0.0.1:8080';
 const inviteCode = `conch_inv_${'Q'.repeat(40)}x-_`;
@@ -746,6 +747,18 @@ describe('member links', () => {
     expect(sent.max_uses).toBe(3);
     expect(sent.never_expires).toBeUndefined();
     expect(Math.abs(Date.parse(sent.expires_at) - (before + 24 * 60 * 60 * 1000))).toBeLessThan(60_000);
+  });
+
+  it('keeps Make link focusable while it makes the link, and sends one request for two presses (#3785)', async () => {
+    const calls = forMember({ 'POST /v2/invites': () => held() });
+    render(<App origin={origin} />);
+    const panel = await openPanel();
+    await within(panel).findByText('5 links left');
+    const button = within(panel).getByRole('button', { name: 'Make link' });
+    pressTwice(button);
+    // Enter in a field submits the form again.
+    fireEvent.submit(button.closest('form') as HTMLFormElement);
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/v2/invites')).toHaveLength(1);
   });
 
   it('disables Make link for a use limit that is no whole number of people', async () => {

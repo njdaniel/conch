@@ -213,10 +213,10 @@ func TestWSReplayAfterBeyondNewestStillStreams(t *testing.T) {
 	}
 }
 
-// Two posts can reach the hub out of id order, because each handler broadcasts
-// after its own commit. A replay must not turn that into a lost message: only
-// the ids the replay itself sent are dropped, so a live frame with a lower id
-// than the one before it is still delivered.
+// New messages reach the hub in the order of their ids (deliverPosted, issue
+// #3831), but the socket does not lose a message if they ever do not: only the
+// ids the replay sent, and those the client had, are dropped, so a live frame
+// with a lower id than the one before it is still delivered.
 func TestWSReplayKeepsALiveMessageThatArrivesOutOfOrder(t *testing.T) {
 	f := newReplayFixture(t, 0, wsReplayHooks{})
 	old := f.mustPost(t, "ann", `{"body":"old"}`)

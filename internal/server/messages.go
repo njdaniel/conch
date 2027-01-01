@@ -155,6 +155,8 @@ func (s *Server) storeAndBroadcastMessage(
 	}
 	// By the id checked above, never by the name again: a rename that commits
 	// here leaves the message in the channel its author meant (issue #3736).
+	// The store also has the message sent to its readers, once it is
+	// committed (message_delivery.go), as in every insert below.
 	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload, origin)
 	if s.writeAgentActRefusal(w, r, err, authorID, schema.CapabilityMessagesPost, channel.ID) {
 		// An agent that lost its sponsor, or was disabled, after the gate:
@@ -199,22 +201,6 @@ func (s *Server) storeAndBroadcastMessage(
 		return store.Message{}, false
 	}
 	s.metrics.messagePosted(author.Kind)
-	messageV1 := messageV1FromStore(stored)
-	messageV2 := messageV2FromStore(stored)
-	// Persist-then-broadcast: the message is durable before anyone hears
-	// about it, so a crash here loses delivery, never data. A guest's post
-	// carries its attribution (issue #705), which v1 cannot: v2 sockets get
-	// the v2 envelope itself, as for a reply.
-	if stored.GuestAuthor != nil {
-		s.hub.BroadcastReply(ctx, messageV1, messageV2)
-	} else {
-		s.hub.BroadcastMessageV1(ctx, messageV1)
-	}
-	messageV0 := messageV0FromStore(stored)
-	s.hub.BroadcastMessage(ctx, messageV0)
-	s.broadcaster.BroadcastMessage(ctx, messageV0)
-	s.events.notifyReadState(channel.ID, authorID)
-	s.messageCommitted(channel.ID, stored.ID, authorID)
 	return stored, true
 }
 
@@ -654,7 +640,7 @@ func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req s
 	// Only an agent's refusals are audited as access_denied; for a human
 	// the subject is empty and nothing is written.
 	agentSubject := agentSubjectFor(r, caller)
-	message, recipients, serr := s.storeScopedPost(ctx, store.ScopedPost{
+	message, serr := s.storeScopedPost(ctx, store.ScopedPost{
 		ChannelID: channel.ID, AuthorID: req.AuthorID, Body: req.Body, Payload: req.Payload, Audience: audience,
 		Origin: requestPostingOrigin(r),
 	}, agentSubject)
@@ -662,8 +648,6 @@ func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req s
 		writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
 		return
 	}
-	// Persist-then-broadcast, to the recipients' v2 sockets only.
-	s.hub.BroadcastMessageV2(ctx, message, recipients)
 	writeJSON(w, http.StatusCreated, schema.PostMessageResponseV2{Message: message})
 }
 
@@ -677,15 +661,13 @@ func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req s
 // the author is an agent, and empty otherwise. An agent's refusal by the net's
 // roster is then recorded as access_denied, once, here, so the two front ends
 // record it alike (issue #149). The answer to the caller does not change.
-func (s *Server) storeScopedPost(ctx context.Context, post store.ScopedPost, agentSubject string) (schema.MessageV2, []int64, *schema.Error) {
-	stored, recipients, err := s.store.InsertScopedMessage(ctx, post)
+func (s *Server) storeScopedPost(ctx context.Context, post store.ScopedPost, agentSubject string) (schema.MessageV2, *schema.Error) {
+	stored, _, err := s.store.InsertScopedMessage(ctx, post)
 	if serr := s.scopedPostRefusal(ctx, err, post.ChannelID, post.AuthorID, agentSubject); serr != nil {
-		return schema.MessageV2{}, nil, serr
+		return schema.MessageV2{}, serr
 	}
 	s.countScopedPost(agentSubject)
-	s.events.notifyReadState(post.ChannelID, post.AuthorID)
-	s.messageCommitted(post.ChannelID, stored.ID, post.AuthorID)
-	return messageV2FromStore(stored), recipients, nil
+	return messageV2FromStore(stored), nil
 }
 
 // countScopedPost counts a stored scoped message for the metrics by its
@@ -866,7 +848,7 @@ func (s *Server) postReply(w http.ResponseWriter, r *http.Request, req schema.Po
 		return
 	}
 
-	stored, recipients, err := s.store.InsertReplyMessage(ctx, store.ReplyPost{
+	stored, _, err := s.store.InsertReplyMessage(ctx, store.ReplyPost{
 		ChannelID: channel.ID, AuthorID: req.AuthorID, RootID: req.ThreadRootID, Body: req.Body, Payload: req.Payload,
 	}, readerFor(r, apiV2))
 	if serr := s.scopedPostRefusal(ctx, err, channel.ID, req.AuthorID, agentSubjectFor(r, caller)); serr != nil {
@@ -874,22 +856,7 @@ func (s *Server) postReply(w http.ResponseWriter, r *http.Request, req schema.Po
 		return
 	}
 	s.metrics.messagePosted(author.Kind)
-	message := messageV2FromStore(stored)
-	// Persist-then-broadcast. A scoped reply goes to its recipients' v2 sockets
-	// only. A reply to a channel-wide root is an ordinary message to a v0 or v1
-	// socket and carries thread_root_id on v2 (BroadcastReply, not
-	// BroadcastMessageV1, which would hand v2 sockets an envelope without it).
-	if stored.Audience != nil {
-		s.hub.BroadcastMessageV2(ctx, message, recipients)
-	} else {
-		messageV0 := messageV0FromStore(stored)
-		s.hub.BroadcastMessage(ctx, messageV0)
-		s.hub.BroadcastReply(ctx, messageV1FromStore(stored), message)
-		s.broadcaster.BroadcastMessage(ctx, messageV0)
-	}
-	s.events.notifyReadState(channel.ID, req.AuthorID)
-	s.messageCommitted(channel.ID, stored.ID, req.AuthorID)
-	writeJSON(w, http.StatusCreated, schema.PostMessageResponseV2{Message: message})
+	writeJSON(w, http.StatusCreated, schema.PostMessageResponseV2{Message: messageV2FromStore(stored)})
 }
 
 // scopedPostStatus is the HTTP status for a storeScopedPost refusal.

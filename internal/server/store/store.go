@@ -1689,6 +1689,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 )`,
 		},
 	},
+	// 97: invite_credentials (issue #3556): the credential an invite was made
+	// with, where several people stand behind it and
+	// invites.credential_issuer says 0. Nothing is backfilled: it was not
+	// recorded. The statements are in invite_credentials.go.
+	{name: "invite_credentials", stmts: inviteCredentialsMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1769,6 +1774,9 @@ type Store struct {
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).
 	adminActionPermission func(action string) (schema.Permission, bool)
+	// messagePosted, when set, is told of each channel message in the order of
+	// their ids (OnMessagePosted, issue #3831).
+	messagePosted func(msg Message, recipients []int64) (deliver func())
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)

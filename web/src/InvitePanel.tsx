@@ -24,6 +24,7 @@
 // is shown the step to add the person after they join, as before.
 import { useCallback, useContext, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from './appLimit';
 import { canDo } from './admin/permissions';
 import { clock } from './Conversation';
@@ -645,7 +646,7 @@ export function InvitePanel({
               </div>
               {remaining === undefined ? null : <p className="hint">{remaining === 1 ? '1 link left' : `${String(remaining)} links left`}</p>}
               {operator && !limited ? <p className="hint">{landing === undefined ? asksPasswordLine : landingAsksPasswordLine}</p> : null}
-              <button ref={makeButton} type="submit" disabled={!canCreate} aria-busy={busy} aria-describedby={scopeDescription}>
+              <button ref={makeButton} type="submit" disabled={capped && !capValid} {...busyButton(busy)} aria-describedby={scopeDescription}>
                 {busy ? 'Making the link…' : 'Make link'}
               </button>
               <p role="alert" className="notice">
