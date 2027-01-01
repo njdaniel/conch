@@ -1,0 +1,22 @@
+{
+  "id": 7,
+  "kind": "human",
+  "name": "mira",
+  "role": "member",
+  "created_at": "2026-10-30T12:00:00.000Z",
+  "badges": [
+    {
+      "id": 4,
+      "name": "Game night",
+      "icon": "dice",
+      "colour": "green",
+      "beside": true
+    },
+    {
+      "id": 2,
+      "name": "Early bird",
+      "icon": "sun",
+      "colour": "orange"
+    }
+  ]
+}
