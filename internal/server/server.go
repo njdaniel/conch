@@ -233,6 +233,14 @@ type Server struct {
 	// after a guess at how long that takes. Nil in production, where it does
 	// nothing.
 	awaitPolled func()
+	// stopping is closed when Serve is asked to stop, so that an
+	// await_decision answers then, with the last state it read, instead of
+	// holding the stop up (issue #3802). Under Run it stays open: a cell host
+	// ends its cells' requests itself.
+	stopping chan struct{}
+	// drain is how long Serve waits for the requests in flight on a stop:
+	// shutdownTimeout, and shorter in tests.
+	drain       time.Duration
 	cfg         Config
 	store       *store.Store
 	hub         *hub.Hub
@@ -553,7 +561,7 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), voicePreferencesTagKey: newVoicePreferencesTagKey(), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
+	s := &Server{cfg: cfg, store: st, stopping: make(chan struct{}), drain: shutdownTimeout, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), voicePreferencesTagKey: newVoicePreferencesTagKey(), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
@@ -791,11 +799,15 @@ func (s *Server) Addr() string {
 const (
 	lifecycleServed uint32 = 1 << iota
 	lifecycleRan
+	lifecycleStopping
 )
 
 // Serve accepts connections until ctx is cancelled, then gracefully shuts down,
-// draining in-flight requests up to shutdownTimeout. It returns nil on a clean
-// shutdown. The store is left open for the caller to close.
+// draining in-flight requests up to shutdownTimeout. Agents waiting in
+// await_decision are answered at once. A request that is still not done then,
+// such as a stuck upload, loses its connection: that is logged and is no
+// error, since the stop was asked for (issue #3802). The store is left open
+// for the caller to close.
 //
 // Serve is Run's jobs with two things of its own around them: the listener
 // (Listen) and the metrics listener. Like Run, it rehydrates the approvals
@@ -832,9 +844,17 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		return fmt.Errorf("server: serve: %w", err)
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		if s.lifecycle.Or(lifecycleStopping)&lifecycleStopping == 0 {
+			close(s.stopping)
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.drain)
 		defer cancel()
-		if err := s.http.Shutdown(shutdownCtx); err != nil {
+		err := s.http.Shutdown(shutdownCtx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			slog.Warn("server: requests were still running at the end of the shutdown wait; closing their connections", "waited", s.drain)
+			err = s.http.Close()
+		}
+		if err != nil {
 			return fmt.Errorf("server: shutdown: %w", err)
 		}
 		// Drain the serve goroutine; ErrServerClosed is the expected result.

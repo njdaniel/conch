@@ -6565,6 +6565,15 @@ for (const [size, options, phone] of [
 // Issue #3698: the phone drawers fit at large text, including the download
 // link in Settings and a long name with several badges in Members.
 test.describe('P3698 phone panels at 200% text', () => {
+  // The agent a test made has no manifest. Left in the community, it gives every
+  // later page of an operator a 404 in the console, which other files refuse.
+  let made: number | null = null;
+  test.afterEach(async ({ world }) => {
+    const id = made;
+    made = null;
+    if (id !== null) await must(world, world.tokens.operator, 'POST', `/v1/principals/${String(id)}/disable`);
+  });
+
   async function expectNoSidewaysScroll(panel: Locator): Promise<void> {
     const widths = await panel.evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }));
     expect(widths.scroll, 'the panel contents fit its width').toBe(widths.client);
@@ -6624,6 +6633,7 @@ test.describe('P3698 phone panels at 200% text', () => {
       const { principal: agent } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
         kind: 'agent', name: `${tag}-agent`,
       });
+      made = agent.id;
       await memberOf(world, tag, agent.id, true);
 
       const { page } = await meet(options);

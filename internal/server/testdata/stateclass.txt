@@ -134,7 +134,9 @@ server.Server.gzWorkers per_cell the Server's own static-file compression pool o
 server.Server.isTemporaryRoom per_cell injectable seam on the Server; per cell
 server.Server.agentVoice per_cell whether agents are let into voice; set once in New from the constant agentVoiceReady (#3242), tests set it before serving
 server.Server.makesRooms immutable a compiled constant (temporaryRoomCreationReady) that only this package's tests turn on; holds no community data
-server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
+server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused, and whether Serve has closed stopping
+server.Server.drain per_cell how long Serve waits for the requests in flight on a stop; set once in New, tests shorten it before serving
+server.Server.stopping per_cell closed once, when Serve is asked to stop, so that waiting await_decision calls answer; never under Run
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeDelivery per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
