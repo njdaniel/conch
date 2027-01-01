@@ -135,6 +135,9 @@ function stateOf(invite: InviteV2, now: number, paused: boolean): string {
 // A link no one has closed, used up or let expire: Close still applies.
 const closable = (state: string) => state === 'Unused' || state === 'Open' || state === 'Paused';
 
+// The one-time copy box also goes away at the first use of a link.
+const canCopyLink = (invite: InviteV2, now: number) => invite.uses === 0 && closable(stateOf(invite, now, false));
+
 function usesOf(invite: InviteV2): string {
   return invite.max_uses === undefined ? `${String(invite.uses)} joined` : `${String(invite.uses)} of ${String(invite.max_uses)} joined`;
 }
@@ -146,6 +149,8 @@ type Joiners =
 
 // A question before disabling joiners: how many, from the dry run.
 type Asking = { readonly id: number; readonly count: number };
+
+type NewLink = { readonly url: string; readonly id: number; readonly expiresAt?: number | undefined };
 
 // Whether "Also add them to #<channel>" starts on: for a private channel, the
 // one a newcomer could not find for themselves.
@@ -206,10 +211,23 @@ export function InvitePanel({
   const [problem, setProblem] = useState<string | null>(null);
   const joining = useContext(JoiningSettings);
   // The link just made: shown until Done, and never again.
-  const [link, setLink] = useState<{ readonly url: string; readonly id: number } | null>(null);
+  const [link, setLink] = useState<NewLink | null>(null);
+  useEffect(() => {
+    const expiresAt = link?.expiresAt;
+    if (expiresAt === undefined) return;
+    let timer: number | undefined;
+    function expire(at: number) {
+      const left = at - Date.now();
+      if (left <= 0) setLink((shown) => shown === link ? null : shown);
+      else timer = window.setTimeout(() => { expire(at); }, Math.min(left, 2 ** 31 - 1));
+    }
+    expire(expiresAt);
+    return () => { window.clearTimeout(timer); };
+  }, [link]);
   // Whether invites are paused: read by an operator, and for a member the
   // sign is a refusal as paused, since they have no route to read it.
   const [paused, setPaused] = useState(false);
+  const [pauseReadFailed, setPauseReadFailed] = useState(false);
   // A member learns of a pause only from a refusal, so what was learnt is
   // forgotten when the panel closes: the next opening asks again.
   useEffect(() => {
@@ -218,6 +236,7 @@ export function InvitePanel({
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   const [invites, setInvites] = useState<readonly InviteV2[] | null>(null);
   const [listProblem, setListProblem] = useState<string | null>(null);
+  const listRead = useRef(0);
   // When the list was last read, so a list left open says how old it is.
   const [readAt, setReadAt] = useState<number | null>(null);
   const [joiners, setJoiners] = useState<ReadonlyMap<number, Joiners>>(new Map());
@@ -258,15 +277,23 @@ export function InvitePanel({
 
   const meId = me.id;
   const refresh = useCallback(() => {
+    const read = ++listRead.current;
     void api.memberLinks().then((result) => {
+      if (read !== listRead.current) return;
       if (result.ok) {
         // A holder of manage_members is answered everyone's links (issue
         // #438); this panel is for the person's own.
         const mine = result.value.filter((invite) => invite.created_by === meId);
         setInvites(mine);
-        // The link shown only once is gone as soon as it is seen used.
-        setLink((shown) => (shown !== null && mine.some((invite) => invite.id === shown.id && invite.uses > 0) ? null : shown));
-        setReadAt(Date.now());
+        const now = Date.now();
+        // An older list may not have the new link yet. Only its own row
+        // can tell us it is finished.
+        setLink((shown) => {
+          if (shown === null) return null;
+          const row = mine.find((invite) => invite.id === shown.id);
+          return row !== undefined && !canCopyLink(row, now) ? null : shown;
+        });
+        setReadAt(now);
         setListProblem(null);
       } else if (result.failure === 'unauthorized') onUnauthorized();
       else {
@@ -276,11 +303,17 @@ export function InvitePanel({
     });
     if (operator) {
       void api.inviteSettings().then((result) => {
-        if (result.ok) setPaused(result.value.paused);
+        if (read !== listRead.current) return;
+        if (result.ok) {
+          setPaused(result.value.paused);
+          setPauseReadFailed(false);
+        } else if (result.failure === 'unauthorized') onUnauthorized();
+        else setPauseReadFailed(true);
       });
     }
     // Without an answer the count shown is the last one the server gave.
     void api.whoAmI().then((result) => {
+      if (read !== listRead.current) return;
       if (result.ok) setLatest(result.value);
       else if (result.failure === 'unauthorized') onUnauthorized();
     });
@@ -335,11 +368,6 @@ export function InvitePanel({
     if (focusAsk > 0) body.current?.querySelector<HTMLElement>('input, button')?.focus();
   }, [focusAsk]);
 
-  // Closing the panel forgets the link it showed.
-  useEffect(() => {
-    if (!open) setLink(null);
-  }, [open]);
-
   const who = latest ?? me;
   const mayManageChannels = canDo(me, 'manage_channels') && canDo(who, 'manage_channels');
   // "Also add them to #<channel>": offered only to a holder of
@@ -382,13 +410,17 @@ export function InvitePanel({
     setLink(null);
     const mine = ++generation.current;
     void api.createMemberLink(made).then((result) => {
-      // Asked again (or Done) meanwhile: this answer is for what was asked
+      // Asked again or closed meanwhile: this answer is for what was asked
       // then, and shows nothing.
-      making.current = false;
       if (mine !== generation.current) return;
+      making.current = false;
       setBusy(false);
       if (result.ok) {
-        setLink({ url: inviteLink(origin, result.value.code), id: result.value.invite.id });
+        const { invite } = result.value;
+        if (canCopyLink(invite, Date.now())) {
+          const expiresAt = Date.parse(invite.expires_at ?? '');
+          setLink({ url: inviteLink(origin, result.value.code), id: invite.id, expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined });
+        }
         setCopied('no');
         if (!operator) setPaused(false);
         refresh();
@@ -405,6 +437,10 @@ export function InvitePanel({
 
   function copy() {
     if (link === null) return;
+    if (link.expiresAt !== undefined && link.expiresAt <= Date.now()) {
+      setLink(null);
+      return;
+    }
     try {
       void platform.services.copyText(link.url).then(
         () => {
@@ -425,8 +461,10 @@ export function InvitePanel({
     // the panel's own Refresh.
     refreshButton.current?.focus();
     void api.closeInvite(id).then((result) => {
-      if (result.ok) refresh();
-      else if (result.failure === 'unauthorized') onUnauthorized();
+      if (result.ok) {
+        setLink((shown) => shown?.id === id ? null : shown);
+        refresh();
+      } else if (result.failure === 'unauthorized') onUnauthorized();
       else setListProblem(otherLine(result, 'close that link'));
     });
   }
@@ -462,6 +500,7 @@ export function InvitePanel({
     if (!holdsMembers) return;
     void api.disableJoiners(id, false).then((result) => {
       if (result.ok) {
+        setLink((shown) => shown?.id === id ? null : shown);
         setDisabled(result.value.count === 1 ? 'Disabled 1 person.' : `Disabled ${String(result.value.count)} people.`);
         setJoiners(new Map());
         refresh();
@@ -473,6 +512,10 @@ export function InvitePanel({
   const now = Date.now();
   // Focus goes into the panel when the toggle opens it (a count, as `asked`).
   const closePanel = () => {
+    generation.current++;
+    making.current = false;
+    setBusy(false);
+    setLink(null);
     setOpen(false);
     setClosedAsk(asked);
     toggle.current?.focus();
@@ -534,6 +577,7 @@ export function InvitePanel({
                 ) : null}
               </div>
             ) : null}
+            {pauseReadFailed ? <p className="notice" role="alert">Could not check if invites are paused.</p> : null}
             {channel === undefined ? null : (
               <div id={scopeId}>
                 {landing === undefined ? (
@@ -654,7 +698,7 @@ export function InvitePanel({
               </p>
             </form>
             <h3>Your links</h3>
-            {listProblem === null ? null : <p className="notice">{listProblem}</p>}
+            {listProblem === null ? null : <p className="notice" role="alert">{listProblem}</p>}
             {disabled === null ? null : (
               <p role="status" className="hint">
                 {disabled}

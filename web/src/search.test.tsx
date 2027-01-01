@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
+import { later } from './dm/testkit';
 import { clock } from './Conversation';
 import { SearchPanel } from './SearchPanel';
-import type { MessageV2 } from './schema/message';
+import type { MessageV2, SearchMessagesResponseV2 } from './schema/message';
 
 const at = '2026-10-26T00:00:00Z';
 const message = (id: number, body = `match ${String(id)}`): MessageV2 => ({ schema: 'conch.message.v2', id, channel_id: 7, author_id: 3, created_at: at, body });
@@ -95,6 +96,39 @@ describe('channel search', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByText('No messages match “match”.');
     expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'match', undefined);
+  });
+
+  it('retries the failed older page with its cursor and drops the answer if a newer search wins', async () => {
+    const retry = later<api.ApiResult<SearchMessagesResponseV2>>();
+    const search = vi.spyOn(api, 'searchMessages')
+      .mockResolvedValueOnce({ ok: true, value: { messages: [message(5), message(4)], next_before: 4 } })
+      .mockResolvedValueOnce({ ok: true, value: { messages: [message(3)], next_before: 3 } })
+      .mockResolvedValueOnce({ ok: false, failure: 'network' })
+      .mockResolvedValueOnce({ ok: true, value: { messages: [message(2)], next_before: 2 } })
+      .mockResolvedValueOnce({ ok: false, failure: 'network' })
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce({ ok: true, value: { messages: [message(6, 'new query')] } });
+    render(<SearchPanel {...props} />);
+    submit();
+    const older = await screen.findByRole('button', { name: 'Load older results' });
+    fireEvent.click(older);
+    await screen.findByText('match 3');
+    fireEvent.click(older);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'match', 3);
+    await screen.findByText('match 2');
+    expect(ids()).toEqual([5, 4, 3, 2]);
+
+    fireEvent.click(older);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'match', 2);
+    expect(ids()).toEqual([5, 4, 3, 2]);
+    submit('new query');
+    await screen.findByText('new query');
+    await act(async () => { retry.resolve({ ok: true, value: { messages: [message(1)] } }); await retry.promise; });
+    expect(ids()).toEqual([6]);
+    expect(search).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 'new query', undefined);
   });
 
   it('ignores an older query response that finishes after a newer one', async () => {

@@ -2,6 +2,7 @@
 // its answers, and "Invite someone". conchd is a stand-in fetch.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { later } from './dm/testkit';
 import { dateTimeOf } from './time';
 import { App } from './App';
 import { Invite, goneHeading, heldLine, noLongerWorks } from './Invite';
@@ -725,11 +726,72 @@ describe('member links', () => {
     });
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/v1/invites/7')).toBe(true);
 
-    // Done: the link is gone, and is not shown again.
-    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+    // Closing the matching row removes the one-time copy box.
     expect(within(panel).queryByRole('textbox', { name: 'Invite link' })).toBeNull();
     expect(document.body.innerHTML).not.toContain(newCode);
     Reflect.deleteProperty(window.navigator, 'clipboard');
+  });
+
+  it('keeps a new link through a stale list read and forgets it when its row says Expired', async () => {
+    const stale = later<Response>();
+    let reads = 0;
+    let listed = linkOf(7, 2);
+    forMember({
+      'POST /v2/invites': () => json({ invite: linkOf(7, 2), code: newCode }, 201),
+      'GET /v2/invites': () => ++reads === 1 ? stale.promise : json({ invites: [listed, linkOf(8, 2, { closed_at: created_at })] }),
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    await waitFor(() => { expect(reads).toBe(1); });
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByText('Unused');
+    await act(async () => { stale.resolve(json({ invites: [] })); await stale.promise; });
+    expect(panel.getByText('Unused')).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Copy link' })).not.toBeNull();
+    listed = linkOf(7, 2, { expires_at: created_at });
+    fireEvent.click(panel.getByRole('button', { name: 'Refresh' }));
+    await panel.findByText('Expired');
+    expect(panel.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.body.innerHTML).not.toContain(newCode);
+  });
+
+  it('forgets the shown link when it expires with the panel still open', async () => {
+    const expiresIn = 60_000;
+    const invite = linkOf(7, 2, { expires_at: new Date(Date.now() + expiresIn).toISOString() });
+    forMember({
+      'POST /v2/invites': () => json({ invite, code: newCode }, 201),
+      'GET /v2/invites': () => json({ invites: [invite] }),
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    await panel.findByText('Unused');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Make link' })); await Promise.resolve(); });
+      expect(panel.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(expiresIn); });
+      expect(panel.queryByRole('button', { name: 'Copy link' })).toBeNull();
+      expect(panel.getByText('Expired')).toBeTruthy();
+      expect(document.body.innerHTML).not.toContain(newCode);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forgets a link whose creation answers after the panel closes', async () => {
+    const made = later<Response>();
+    const create = vi.fn(() => made.promise);
+    forMember({ 'POST /v2/invites': create });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    const toggle = panel.getByRole('button', { name: 'Invite someone' });
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    expect(create).toHaveBeenCalledTimes(1);
+    fireEvent.click(toggle);
+    await act(async () => { made.resolve(json({ invite: linkOf(7, 2), code: newCode }, 201)); await made.promise; });
+    fireEvent.click(toggle);
+    expect(panel.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.body.innerHTML).not.toContain(newCode);
   });
 
   it('sends the expiry and the use limit a member chose', async () => {
@@ -1077,6 +1139,20 @@ describe('member links', () => {
     expect(unused?.textContent).toContain('Unused');
     expect(used?.textContent).toContain('Open');
     expect(used?.textContent).not.toContain('Unused');
+  });
+
+  it('announces a failed read of the pause setting and checks it again on Refresh', async () => {
+    let refused = true;
+    forOperator({
+      'GET /v1/invites/settings': () => refused ? refusal(500, 'internal_error') : json({ paused: true }),
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    expect((await panel.findByText('Could not check if invites are paused.')).getAttribute('role')).toBe('alert');
+    refused = false;
+    fireEvent.click(panel.getByRole('button', { name: 'Refresh' }));
+    await panel.findByText('Invites are paused on this server. Resume them in Settings → Joining.');
+    expect(panel.queryByText('Could not check if invites are paused.')).toBeNull();
   });
 
   it('shows an operator the paused banner while invites are paused, before any refusal', async () => {

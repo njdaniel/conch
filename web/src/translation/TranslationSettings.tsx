@@ -3,58 +3,83 @@
 // preference, stored on the server so every client follows it. Hidden
 // entirely while the server has no provider or its switch is off: no control
 // for a feature that does not exist (UX-07).
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { translationSettingsHeading } from './About';
 import { useTranslation } from './context';
 import { defaultTarget, languageName, sources, targets, uiLocales } from './languages';
 import { localityLine } from './Sheets';
 import { busyButton } from '../busyButton';
 
+interface Preferences {
+  readonly target: string | null;
+  readonly auto: boolean;
+  readonly never: readonly string[];
+}
+
+type SaveNotice = { readonly kind: 'saved'; readonly values: string } | { readonly kind: 'failed'; readonly line: string };
+
+function preferenceKey({ target, auto, never }: Preferences): string {
+  return JSON.stringify([target, auto, never]);
+}
+
 export function TranslationSettings({ guest = false }: { readonly guest?: boolean }) {
   const { client, snapshot } = useTranslation();
   const id = useId();
   const { settings, prefs } = snapshot;
   const saved = prefs?.target ?? (settings === null ? null : defaultTarget(settings, uiLocales()));
-  const [target, setTarget] = useState<string | null>(saved);
-  const [auto, setAuto] = useState(prefs?.auto ?? false);
-  const [never, setNever] = useState<readonly string[]>(prefs?.never_translate ?? (saved === null ? [] : [saved]));
-  const [busy, setBusy] = useState(false);
-  const [line, setLine] = useState('');
+  const unsaved = prefs?.target === undefined;
+  const stored: Preferences = {
+    target: saved,
+    auto: prefs?.auto ?? false,
+    never: prefs?.never_translate ?? (unsaved && saved !== null ? [saved] : []),
+  };
   // What the server holds replaces the form when it changes, unless the
   // person has edits not yet saved: a background read (a reconnect, the
   // language list arriving) never throws away what they chose.
-  const edited = useRef(false);
-  const held = JSON.stringify([saved, prefs?.auto ?? false, prefs?.never_translate ?? null]);
-  useEffect(() => {
-    if (edited.current) return;
-    setTarget(saved);
-    setAuto(prefs?.auto ?? false);
-    setNever(prefs?.never_translate ?? (saved === null ? [] : [saved]));
-    // held stands for prefs and saved: the effect runs when what they hold
-    // changes, not when a read hands back the same preference anew.
-  }, [held]);
+  const [draft, setDraft] = useState<Preferences | null>(null);
+  const values = draft ?? stored;
+  const { target, auto, never } = values;
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const [notice, setNotice] = useState<SaveNotice | null>(null);
+
+  function edit(change: Partial<Preferences>) {
+    setDraft((current) => ({ ...(current ?? stored), ...change }));
+    setNotice(null);
+  }
 
   if (client === null || !client.enabled || settings === null) return null;
   const consented = client.consented;
   const into = targets(settings);
   const from = sources(settings);
-  const unsaved = prefs?.target === undefined;
+  let line = '';
+  if (notice?.kind === 'failed') line = notice.line;
+  if (notice?.kind === 'saved') {
+    if (draft !== null) line = 'Not saved yet.';
+    else if (notice.values === preferenceKey(values)) line = 'Saved.';
+  }
 
   function save() {
-    if (client === null || target === null || busy) return;
+    if (client === null || target === null || saving.current) return;
     const change = { target, auto, never_translate: [...never] };
     const go = () => {
+      if (saving.current) return;
+      saving.current = true;
       setBusy(true);
-      setLine('');
+      setNotice(null);
       void client.savePreferences(change).then((result) => {
+        saving.current = false;
         setBusy(false);
         if (result.ok) {
-          edited.current = false;
-          setLine('Saved.');
+          // Only the draft that went out can be cleared by this answer.
+          setDraft((current) => current === draft ? null : current);
+          setNotice({ kind: 'saved', values: preferenceKey(values) });
+          return;
         }
-        else if (result.failure === 'disclosure') setLine('The translation service changed. Review it, then save again.');
-        else if (result.failure === 'network') setLine("Couldn't reach the server. Try again.");
-        else setLine("Couldn't save. Try again.");
+        let failure = "Couldn't save. Try again.";
+        if (result.failure === 'disclosure') failure = 'The translation service changed. Review it, then save again.';
+        if (result.failure === 'network') failure = "Couldn't reach the server. Try again.";
+        setNotice({ kind: 'failed', line: failure });
       });
     };
     // Turning automatic translation on is a first translation: the
@@ -91,12 +116,12 @@ export function TranslationSettings({ guest = false }: { readonly guest?: boolea
           }}
         >
           <label htmlFor={`${id}-target`}>Preferred reading language</label>
-          <select id={`${id}-target`} value={target ?? ''} onChange={(event) => { edited.current = true; setTarget(event.target.value); }}>
+          <select id={`${id}-target`} value={target ?? ''} onChange={(event) => { edit({ target: event.target.value }); }}>
             {into.map((code) => <option key={code} value={code}>{languageName(code)}</option>)}
           </select>
           {unsaved ? <p className="hint">Not saved yet: chosen from this device&apos;s language.</p> : null}
           <label className="check">
-            <input type="checkbox" checked={auto} onChange={(event) => { edited.current = true; setAuto(event.target.checked); }} />
+            <input type="checkbox" checked={auto} onChange={(event) => { edit({ auto: event.target.checked }); }} />
             Translate messages automatically
           </label>
           <fieldset className="translation-never">
@@ -110,8 +135,7 @@ export function TranslationSettings({ guest = false }: { readonly guest?: boolea
                     checked={never.includes(code)}
                     onChange={(event) => {
                       const on = event.target.checked;
-                      edited.current = true;
-                      setNever((list) => (on ? [...list, code] : list.filter((c) => c !== code)));
+                      edit({ never: on ? [...never, code] : never.filter((c) => c !== code) });
                     }}
                   />
                   {languageName(code)}

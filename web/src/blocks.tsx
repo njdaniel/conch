@@ -278,20 +278,44 @@ export function BlockConfirm({ id, name, onClose }: { readonly id: number; reado
   );
 }
 
+const unblockFailure = (name: string) => `Could not unblock ${name}. Try again.`;
+
+function ProfileUnblock({ id, name }: { readonly id: number; readonly name: string }) {
+  const { unblock } = useBlocksContext();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const pending = useRef(false);
+
+  function remove() {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setFailed(false);
+    void unblock(id).then((ok) => {
+      pending.current = false;
+      setBusy(false);
+      setFailed(!ok);
+    });
+  }
+
+  return (
+    <>
+      <button type="button" className="profile-card-block" {...busyButton(busy)} onClick={remove}>
+        Unblock
+      </button>
+      {failed ? <p role="alert">{unblockFailure(name)}</p> : null}
+    </>
+  );
+}
+
 // BlockToggle is the profile card's control: Block… (which asks first) or
 // Unblock. It shows nothing on the viewer's own card, or before the list is
 // read (a guest's page never reads one).
 export function BlockToggle({ id, name, viewer }: { readonly id: number; readonly name: string; readonly viewer?: number }) {
-  const { blocked, unblock, loaded } = useBlocksContext();
+  const { blocked, loaded } = useBlocksContext();
   const [asking, setAsking] = useState(false);
   if (!loaded || id === viewer) return null;
-  if (blocked.has(id)) {
-    return (
-      <button type="button" className="profile-card-block" onClick={() => void unblock(id)}>
-        Unblock
-      </button>
-    );
-  }
+  if (blocked.has(id)) return <ProfileUnblock key={id} id={id} name={name} />;
   if (asking) return <BlockConfirm id={id} name={name} onClose={() => { setAsking(false); }} />;
   return (
     <button type="button" className="profile-card-block" onClick={() => { setAsking(true); }}>
@@ -323,7 +347,7 @@ export function BlockedPeople() {
                 onClick={() => {
                   setFailed(null);
                   void unblock(b.principal_id).then((ok) => {
-                    if (!ok) setFailed(`Could not unblock ${b.name}. Try again.`);
+                    if (!ok) setFailed(unblockFailure(b.name));
                   });
                 }}
               >

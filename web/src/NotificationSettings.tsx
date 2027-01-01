@@ -1,4 +1,4 @@
-import { useContext } from 'react';
+import { useContext, useRef, useState } from 'react';
 import { DesktopOS } from './platform/os';
 import { soundNames, sounds, useSoundPreferences, setSoundPreferences, type Sound } from './sounds';
 import { platform } from './platform';
@@ -9,6 +9,7 @@ import type { BrowserPermission, ChannelSettingsFailure, NotificationPolicy } fr
 import type { ChannelNotificationsV1 } from './schema/generated';
 import { levelWords, muteLine } from './ChannelNotificationMenu';
 import type { PushFailure, PushState } from './usePush';
+import { busyButton } from './busyButton';
 
 // What the chosen policy does, in words (F20).
 const policyLine: Record<NotificationPolicy, string> = {
@@ -78,6 +79,48 @@ export interface ChannelOverrides {
 
 const levelName = new Map(levelWords);
 
+// The same failures as in the channel's Notifications menu.
+const clearFailureLine: Record<ChannelSettingsFailure, string> = {
+  network: 'The server could not be reached. Nothing changed.',
+  unauthorized: 'You are signed out. Nothing changed.',
+  refused: 'The server did not accept that. Nothing changed.',
+  limit: 'You have notification settings on too many channels. Clear some in Settings first.',
+  rate_limited: 'Too many changes at once. Wait a moment and try again.',
+};
+
+function ChannelOverrideRow({ channel, settings, onClear }: {
+  readonly channel: ChannelV0;
+  readonly settings: ChannelNotificationsV1;
+  readonly onClear: ChannelOverrides['onClear'];
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<ChannelSettingsFailure | null>(null);
+  const clearing = useRef(false);
+  const parts = [settings.level === 'default' ? null : levelName.get(settings.level) ?? settings.level, muteLine(settings, false)].filter((x) => x !== null);
+
+  function clear() {
+    if (clearing.current) return;
+    clearing.current = true;
+    setBusy(true);
+    setFailure(null);
+    void onClear(channel.id).then((result) => {
+      clearing.current = false;
+      setBusy(false);
+      setFailure(result);
+    });
+  }
+
+  return (
+    <li>
+      <span>#{channel.name}: {parts.join(', ')}</span>
+      <button type="button" aria-label={`Clear the notification setting of #${channel.name}`} {...busyButton(busy)} onClick={clear}>
+        Clear
+      </button>
+      {failure === null ? null : <p className="hint" role="alert">{clearFailureLine[failure]}</p>}
+    </li>
+  );
+}
+
 function ChannelOverrideList({ channels, overrides }: { readonly channels: readonly ChannelV0[]; readonly overrides: ChannelOverrides }) {
   const listed = channels.filter((channel) => overrides.settings.has(channel.id));
   return (
@@ -89,16 +132,7 @@ function ChannelOverrideList({ channels, overrides }: { readonly channels: reado
         <ul className="channel-overrides" aria-label="Channels with their own notification setting">
           {listed.map((channel) => {
             const settings = overrides.settings.get(channel.id);
-            if (settings === undefined) return null;
-            const parts = [settings.level === 'default' ? null : levelName.get(settings.level) ?? settings.level, muteLine(settings, false)].filter((x) => x !== null);
-            return (
-              <li key={channel.id}>
-                <span>#{channel.name}: {parts.join(', ')}</span>
-                <button type="button" aria-label={`Clear the notification setting of #${channel.name}`} onClick={() => { void overrides.onClear(channel.id); }}>
-                  Clear
-                </button>
-              </li>
-            );
+            return settings === undefined ? null : <ChannelOverrideRow key={channel.id} channel={channel} settings={settings} onClear={overrides.onClear} />;
           })}
         </ul>
       )}

@@ -8,7 +8,8 @@ import * as api from './api';
 import { ChannelList, type ChannelNotificationControls } from './ChannelList';
 import { muteEnd } from './ChannelNotificationMenu';
 import { NotificationSettings } from './NotificationSettings';
-import { useNotifications, type NotificationAlert } from './useNotifications';
+import { useNotifications, type ChannelSettingsFailure, type NotificationAlert } from './useNotifications';
+import { later } from './dm/testkit';
 import { noFrames } from './useFrames';
 import type { ChannelNotificationsV1 } from './schema/generated';
 import type { ChannelV0 } from './schema/channel';
@@ -237,6 +238,30 @@ describe('Settings lists the channels with their own setting', () => {
     ]);
     fireEvent.click(within(list).getByRole('button', { name: 'Clear the notification setting of #random' }));
     expect(onClear).toHaveBeenCalledWith(8);
+  });
+
+  it('announces a failed Clear and lets the same button retry', async () => {
+    const answer = later<ChannelSettingsFailure | null>();
+    const onClear = vi.fn<(channel: number) => Promise<ChannelSettingsFailure | null>>()
+      .mockReturnValueOnce(answer.promise)
+      .mockResolvedValueOnce(null);
+    const settings = new Map<number, ChannelNotificationsV1>([[7, { channel_id: 7, level: 'off', muted: false }]]);
+    render(
+      <NotificationSettings policy="all" native={false} permission="default" supported={false} channels={channels}
+        onPolicy={() => undefined} onEnable={() => undefined} overrides={{ settings, onClear }} />,
+    );
+    fireEvent.click(screen.getByText('Channel notification settings'));
+    const clear = screen.getByRole('button', { name: 'Clear the notification setting of #general' });
+    fireEvent.click(clear);
+    fireEvent.click(clear);
+    await act(async () => { answer.resolve('network'); await answer.promise; });
+    expect(screen.getByRole('alert').textContent).toBe('The server could not be reached. Nothing changed.');
+    expect(screen.getByText('#general: None')).toBeTruthy();
+    expect(onClear).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(clear); await Promise.resolve(); });
+    expect(onClear).toHaveBeenCalledTimes(2);
+    expect(onClear).toHaveBeenLastCalledWith(7);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('says how to set one when none is set', () => {
