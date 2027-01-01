@@ -525,6 +525,8 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await signIn(page, world, author.token, author.name);
   await channelButton(page, channel).click();
   const caption = unique('origin-caption');
+  // The picker takes files once the box is open; until then its button is off.
+  await expect(page.getByLabel(`Message #${channel}`)).toBeEnabled();
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'origin.png' });
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};

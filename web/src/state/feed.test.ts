@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiResult } from '../api';
-import { Feed, isHeartbeat, maxDelay, silenceTimeout, type Clock, type FeedSocket, type FeedStatus, type OpenSocket, type SocketEvents } from './feed';
+import { backoff, Feed, isHeartbeat, maxDelay, silenceTimeout, type Clock, type FeedSocket, type FeedStatus, type OpenSocket, type SocketEvents } from './feed';
 
 // A clock that only moves when the test says so.
 class FakeClock implements Clock {
@@ -37,7 +37,7 @@ interface Attempt {
 }
 
 // harness: each open() is one ticket + socket; the test decides how it ends.
-function harness(after: () => number = () => 0) {
+function harness(after: () => number = () => 0, random?: () => number) {
   const clock = new FakeClock();
   const attempts: Attempt[] = [];
   const resolvers: ((r: ApiResult<FeedSocket>) => void)[] = [];
@@ -49,7 +49,7 @@ function harness(after: () => number = () => 0) {
       attempts.push(attempt);
       resolvers.push(resolve);
     });
-  const feed = new Feed({ channel: 'ops', open, clock, after, onFrame: (d) => frames.push(d), onStatus: (s) => statuses.push(s) });
+  const feed = new Feed({ channel: 'ops', open, clock, after, onFrame: (d) => frames.push(d), onStatus: (s) => statuses.push(s), ...(random === undefined ? {} : { random }) });
   const socketFor = (i: number): FeedSocket => ({
     close: () => {
       const attempt = attempts[i];
@@ -88,6 +88,32 @@ describe('the reconnect machine', () => {
     expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
     expect(delays.every((d) => d <= maxDelay)).toBe(true);
     expect(h.attempts).toHaveLength(9);
+  });
+
+  // Issue #3810: the pages that lost one server do not all come back at once.
+  it('spreads its waits over the second half of each, given a random source', async () => {
+    const draws = [0, 0.5, 1, 0];
+    const h = harness(undefined, () => draws.shift() ?? 0);
+    h.feed.start();
+    const delays: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await h.settle(i);
+      h.attempts[i]?.events.onClose(1006);
+      delays.push(...h.clock.pending);
+      h.clock.advance(h.clock.pending[0] ?? 0);
+    }
+    expect(delays).toEqual([500, 1500, 4000, 4000]);
+  });
+
+  it.each([
+    { tries: 0, least: 500, most: 1000 },
+    { tries: 3, least: 4000, most: 8000 },
+    { tries: 40, least: 15_000, most: 30_000 },
+  ])('spreads a read asked again for the $tries. time the same way', ({ tries, least, most }) => {
+    expect([backoff(tries, () => 0), backoff(tries, () => 1)]).toEqual([least, most]);
+    const drawn = Array.from({ length: 50 }, () => backoff(tries));
+    expect(drawn.every((ms) => ms >= least && ms <= most)).toBe(true);
+    expect(new Set(drawn).size).toBeGreaterThan(10);
   });
 
   it('starts again from one second after a socket has opened', async () => {
