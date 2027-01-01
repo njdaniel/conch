@@ -169,6 +169,19 @@ export function launch(options: LaunchOptions = {}): Launched {
   return { child, output, cdpUrl, exited, stop };
 }
 
+// stopThenClose ends a test's app and then its debugging connection, in that
+// order. A child of the app (conch-voice, gdbus) can inherit the connection,
+// which Chromium accepts without close-on-exec, so while such a child runs,
+// closing the browser first waits 30 s for an end of connection that cannot
+// come (#3203). The browser is closed even if the stop fails.
+export async function stopThenClose(app: Launched, browser: Browser | undefined): Promise<void> {
+  try {
+    await app.stop();
+  } finally {
+    await browser?.close();
+  }
+}
+
 // livePage is the page of the app's current window. A switch, a sign-out and an
 // add each replace the window (a new web contents in a new in-memory session),
 // so a test that did one waits here for the page that took the old one's place.
