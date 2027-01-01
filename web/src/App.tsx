@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import * as api from './api';
 import { privateCallAPI, type PrivateCallMedia } from './calls/api';
 import { platform } from './platform';
-import { uploadRefusalLine } from './fileSize';
+import { uploadRefusalLine, uploadWaitSeconds } from './fileSize';
 import { AvatarSettings } from './AvatarSettings';
 import { ChangeName } from './ChangeName';
 import { ChannelDirectory } from './ChannelDirectory';
@@ -1336,9 +1336,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       refreshChannels();
     }
     if ('code' in result && channelMoved(result.code)) onMissing(send.channelId);
-    const error = 'reason' in result ? uploadRefusalLine(attachment.filename, result.code, result.reason) : 'The server refused the upload';
-    dispatchAttachments({ ...action, type: 'uploadFailed', error });
-    return { ...attachment, status: 'failed', attempt, error };
+    const wait = result.code === 'rate_limited' ? uploadWaitSeconds(result.retryAfter) : undefined;
+    const retryAt = wait === undefined ? undefined : Date.now() + wait * 1000;
+    const error = uploadRefusalLine(attachment.filename, result.code, result.reason, wait);
+    dispatchAttachments({ ...action, type: 'uploadFailed', error, retryAt });
+    return { ...attachment, status: 'failed', attempt, error, retryAt };
   }, [activeSend, nameOf, dispatchAttachments, onMissing, refreshChannels]);
 
   const beginSend = useCallback((send: FrozenSend) => {
@@ -2007,6 +2009,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (selected === null || channelId === null) return;
     const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
     if (attachment === undefined || attachment.status === 'ready' || attachment.status === 'uploading') return;
+    if ((attachment.retryAt ?? 0) > Date.now()) return;
     editedImages();
     const frozen = freezeSend(channelId, selected, draftFor(draftsNow.current, selected), composerAudience, [attachment]);
     if (frozen !== null) void uploadOne(frozen, attachment);

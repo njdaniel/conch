@@ -8,7 +8,7 @@
 // may be told. contact_unavailable is the one refusal of a peer who cannot be
 // reached, and it carries no reason (ADR-017): there is nothing here to tell
 // block from preference from switch, and nothing may be added.
-import { dmRequest, dmTransport, type DmCall } from '../api';
+import { dmRequest, dmTransport, readUploadRefusal, type DmCall } from '../api';
 import { platform } from '../platform';
 import { withRequestDeadline } from '../requestDeadline';
 import { personHub } from '../state/personHub';
@@ -126,12 +126,11 @@ export interface DmApi {
 
 // failureOf maps a refusal's code to what a client does about it.
 export function failureOf(status: number | undefined, code: string | undefined): DmFailure {
-  if (status === 401) return 'unauthorized';
-  if (status === 404 && code === undefined) return 'unsupported';
-  // A contact, send-policy or file-upload refusal leaves retained history available.
-  if (status === 403 && code !== 'contact_unavailable' && code !== 'dms_off' && code !== 'own_sign_in_required' && code !== 'uploads_disabled') return 'forbidden';
-  if (status === 429 || code === 'rate_limited') return 'rate_limited';
   switch (code) {
+    case 'unauthenticated':
+      return 'unauthorized';
+    case 'rate_limited':
+      return 'rate_limited';
     case 'dm_not_found':
     case 'principal_not_found':
       return 'not_found';
@@ -143,9 +142,15 @@ export function failureOf(status: number | undefined, code: string | undefined):
       return 'dms_off';
     case 'own_sign_in_required':
       return 'own_sign_in_required';
-    default:
-      return status === 404 ? 'not_found' : 'refused';
+    case 'uploads_disabled':
+    case 'upload_quota_exceeded':
+      return 'refused';
   }
+  if (status === 401) return 'unauthorized';
+  if (status === 403) return 'forbidden';
+  if (status === 404) return code === undefined ? 'unsupported' : 'not_found';
+  if (status === 429) return 'rate_limited';
+  return 'refused';
 }
 
 async function refusal(res: Response): Promise<{ readonly code?: string; readonly message?: string; readonly retryAfter?: number }> {
@@ -175,11 +180,17 @@ async function readResult<T>(request: DmCall, check: Validator<T>, signal: Abort
   return { ok: false, failure: failureOf(result.status, result.code), ...(result.code === undefined ? {} : { code: result.code }) };
 }
 
-async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, check: Validator<unknown> | null, value: (parsed: unknown) => T): Promise<DmResult<T>> {
+async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, check: Validator<unknown> | null, value: (parsed: unknown) => T, upload = false): Promise<DmResult<T>> {
   if (reply.kind === 'unsent') return { ok: false, failure: 'not_sent' };
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
+  if (!res.ok && upload) {
+    const { reason, ...why } = await readUploadRefusal(res);
+    if (res.status >= 500 && why.code === undefined) return { ok: false, failure: 'network' };
+    // The upload reader already handles a 429 with no code.
+    return { ok: false, failure: failureOf(res.status === 429 ? undefined : res.status, why.code), message: reason, ...why };
+  }
   if (res.status >= 500) return { ok: false, failure: 'network' };
   if (!res.ok) {
     const why = await refusal(res);
@@ -290,7 +301,7 @@ function createDmApi(access?: DmAccess): DmApi {
     fileMeta: (conversation, file) => read(call('dmFileMeta', { conversation, file }), dmFileV1),
     uploadFile: (conversation, name, mediaType, bytes, caller) => request(async (signal) => {
       const reply = await dmTransport.upload(call('uploadDmFile', { conversation }, `filename=${encodeURIComponent(name)}`), mediaType, bytes, signal);
-      return settled(reply, dmFileV1, (parsed) => parsed as DMFileV1);
+      return settled(reply, dmFileV1, (parsed) => parsed as DMFileV1, true);
     }, { caller }),
     fileBytes: (conversation, file) => request(async (signal) => {
       const reply = await dmTransport.download(call('dmFileBytes', { conversation, file }), signal);

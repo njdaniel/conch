@@ -3,7 +3,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { closedShortcodeAt, completeShortcode, completionAt, emojiNow, exactEmoji, insertAt, loadEmoji, type Emoji, type EmojiIndex } from './emoji/emoji';
 import { Glyph } from './Icons';
 import { ariaShortcut, matchesShortcut, messageShortcuts, type ShortcutRow } from './KeyboardShortcuts';
-import { formatSize, isPreviewType } from './fileSize';
+import { formatSize, isPreviewType, uploadRefusalLine } from './fileSize';
 import { formatText, type FormatKind } from './formatting';
 import { completeMention, mentionAt } from './mention';
 import { validateImage } from './image';
@@ -119,9 +119,10 @@ export function ComposerAttachmentProvider({ value, children }: { readonly value
   return <ComposerAttachmentContext.Provider value={value}>{children}</ComposerAttachmentContext.Provider>;
 }
 
-function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry }: {
+function DraftPreview({ attachment, busy, waiting, onSpoiler, onRemove, onCancel, onRetry }: {
   readonly attachment: DraftAttachment;
   readonly busy: boolean;
+  readonly waiting: boolean;
   readonly onSpoiler: (spoiler: boolean) => void;
   readonly onRemove: () => void;
   readonly onCancel: () => void;
@@ -150,6 +151,9 @@ function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry
     };
   }, [attachment.bytes, image]);
 
+  const error = attachment.retryAt !== undefined && !waiting
+    ? uploadRefusalLine(attachment.filename, 'rate_limited', '', 0)
+    : attachment.error ?? 'Upload failed. Try again.';
   return (
     <li className="draft-attachment">
       {!image ? <span className="draft-image-fallback" aria-hidden="true">File</span> : url !== null && !broken ? <img src={url} alt="" onError={() => { setBroken(true); }} /> : <span className="draft-image-fallback" aria-hidden="true">Image</span>}
@@ -164,8 +168,8 @@ function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry
       ) : null}
       {attachment.status === 'failed' || attachment.status === 'cancelled' ? (
         <>
-          {attachment.status === 'failed' ? <span role="alert" className="draft-attachment-error">{attachment.error ?? 'Upload failed. Try again.'}</span> : <span className="hint">Upload cancelled.</span>}
-          <button type="button" onClick={onRetry} aria-label={`Retry upload of ${attachment.filename}`}>Retry</button>
+          {attachment.status === 'failed' ? <span role="alert" className="draft-attachment-error">{error}</span> : <span className="hint">Upload cancelled.</span>}
+          {waiting ? null : <button type="button" onClick={onRetry} aria-label={`Retry upload of ${attachment.filename}`}>Retry</button>}
         </>
       ) : null}
       <button
@@ -319,6 +323,15 @@ export function Composer({
   const [insertions, setInsertions] = useState(0);
   const fileDraft = useContext(ComposerAttachmentContext);
   const attachments = fileDraft.attachments;
+  const [retryClock, setRetryClock] = useState(0);
+  const now = Math.max(Date.now(), retryClock);
+  const nextRetry = attachments.reduce((next, { retryAt }) =>
+    retryAt !== undefined && retryAt > now ? Math.min(next, retryAt) : next, Infinity);
+  useEffect(() => {
+    if (nextRetry === Infinity) return;
+    const timer = window.setTimeout(() => { setRetryClock(nextRetry); }, Math.max(0, nextRetry - Date.now()));
+    return () => { window.clearTimeout(timer); };
+  }, [nextRetry]);
   const [inputError, setInputError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const validationGeneration = useRef(0);
@@ -461,7 +474,7 @@ export function Composer({
   }
 
   const complete = enabled && !busy && (draft.trim() !== '' || attachments.length > 0) && (!whispering || chosen.length > 0);
-  const canSend = complete && !paused;
+  const canSend = complete && !paused && nextRetry === Infinity;
 
   function submit() {
     if (complete && paused) held.hold();
@@ -590,6 +603,7 @@ export function Composer({
               key={attachment.clientId}
               attachment={attachment}
               busy={busy}
+              waiting={(attachment.retryAt ?? 0) > now}
               onSpoiler={(spoiler) => { fileDraft.spoiler(attachment.clientId, spoiler); }}
               onRemove={() => { fileDraft.remove(attachment.clientId); }}
               onCancel={() => { fileDraft.cancel(attachment.clientId); }}

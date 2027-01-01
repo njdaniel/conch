@@ -332,9 +332,9 @@ test('content that fails the image check goes as a file with no preview', async 
   const disabledCaption = unique('disabled-caption');
   await composer.fill(disabledCaption);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(page.getByText('file uploads are disabled on this server')).toBeVisible();
+  await expect(page.getByText(`${disabledName}: File uploads are disabled on this server.`)).toBeVisible();
   await expect(composer).toHaveValue(disabledCaption);
-  await expect(page.getByText(disabledName)).toBeVisible();
+  await expect(page.getByText(disabledName, { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: `Retry upload of ${disabledName}` })).toBeVisible();
 });
 

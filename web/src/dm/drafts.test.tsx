@@ -3,6 +3,7 @@ import { useContext, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dmTransport, type ApiResult, type DmCall } from '../api';
 import { heldOverText, heldText, pausedText } from '../Composer';
+import { uploadRefusalLine } from '../fileSize';
 import { clearStored, loadDmStored } from '../state/draftStore';
 import { createDmSession, failureOf, type DmApi, type DmFailure, type DmResult } from './api';
 import { DmComposer } from './DmComposer';
@@ -761,6 +762,69 @@ describe('DM draft files', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('disabled.txt: File uploads are disabled on this server.');
     expect(session.refusal()).toBeNull();
     expect(box.value).toBe('Keep these words');
+  });
+
+  it('uses the channel upload words for every refusal of the server', async () => {
+    // Both upload routes, including their route guards. Some answers can only
+    // come from one route. Feed both clients the same answer to compare them.
+    const refusals = [
+      [400, 'files_require_auth', 'files require authentication'],
+      [400, 'dm_require_auth', 'direct messages need authentication to be on'],
+      [400, 'invalid_request', 'conversation id must be a positive integer'],
+      [400, 'invalid_filename', 'exactly one filename is required'],
+      [400, 'upload_interrupted', 'the upload was not received in full'],
+      [403, 'contact_unavailable', "this person can't be messaged right now"],
+      [403, 'bot_disabled', 'this bot is disabled'],
+      [403, 'bot_route', 'this route is not open to a server bot'],
+      [403, 'dms_off', 'direct messages are turned off'],
+      [403, 'forbidden', 'agents cannot use files'],
+      [403, 'guest_not_allowed', 'a guest cannot do this'],
+      [403, 'own_sign_in_required', 'direct messages need your own sign-in'],
+      [403, 'preview_read_only', 'this route cannot be read in preview'],
+      [403, 'setup_incomplete', 'this credential is for finishing setup only'],
+      [403, 'channel_announcement_only', 'Posting is restricted in this channel. Ask a channel manager or operator if you need to post.'],
+      [403, 'uploads_disabled', 'file uploads are disabled on this server'],
+      [404, 'channel_not_found', 'channel not found'],
+      [404, 'dm_not_found', 'conversation not found'],
+      [409, 'channel_archived', 'the channel is archived'],
+      [409, 'channel_mismatch', 'the channel name now resolves to another channel'],
+      [409, 'temporary_room_not_allowed', 'this cannot be done in a temporary room'],
+      [413, 'file_too_large', 'a file may be at most 10485760 bytes'],
+      [415, 'unsupported_media_type', 'an agent may upload only image/png, image/jpeg or image/webp, and the bytes must be a file of the declared type'],
+      [429, 'upload_quota_exceeded', 'the account has reached its upload storage limit'],
+      [429, 'rate_limited', 'too many uploads'],
+      [500, 'internal_error', 'internal server error'],
+    ] as const;
+    const name = 'notes.txt';
+    const upload = vi.spyOn(dmTransport, 'upload');
+    for (const [status, code, message] of refusals) {
+      const wait = code === 'rate_limited' ? 17 : undefined;
+      const headers = wait === undefined ? undefined : { 'Retry-After': String(wait) };
+      upload.mockResolvedValueOnce({ kind: 'reply', res: Response.json({ code, message }, { status, headers }) });
+      const draft = dmDraft(createDmSession().api, 12, draftText);
+      try {
+        draft.add([new File(['x'], name)]);
+        await waitFor(() => { expect(draft.get().files[0]?.status).toBe('failed'); });
+        const line = uploadRefusalLine(name, code, message, wait);
+        expect.soft(draft.get().files[0], code).toMatchObject({ error: line, retryable: wait === undefined && code !== 'file_too_large' });
+        const file = draft.get().files[0];
+        if (code === 'upload_quota_exceeded' && file !== undefined) {
+          upload.mockResolvedValueOnce({ kind: 'reply', res: Response.json(uploaded(name).value, { status: 201 }) });
+          draft.retry(file.key);
+          await waitFor(() => { expect(draft.get().files[0]?.status).toBe('ready'); });
+        }
+        if (file !== undefined) draft.remove(file.key);
+        expect(draft.get()).toMatchObject({ text: draftText, files: [] });
+      } finally {
+        draft.stop();
+      }
+    }
+    // The file transport handles a rejected sign-in before either composer.
+    expect(failureOf(401, 'unauthenticated')).toBe('unauthorized');
+    expect(failureOf(429, 'upload_quota_exceeded')).toBe('refused');
+    expect(failureOf(429, undefined)).toBe('rate_limited');
+    expect(failureOf(429, 'rate_limited')).toBe('rate_limited');
+    expect(failureOf(429, 'some_other_dm_budget')).toBe('rate_limited');
   });
 
   it('hands a focused Cancel over to the file that finished uploading', async () => {

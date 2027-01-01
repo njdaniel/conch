@@ -2904,21 +2904,27 @@ export type PostResult =
   // one.
   | { readonly ok: false; readonly outcome: 'refused'; readonly reason: string; readonly code?: string };
 
-// requestRefusal is the line and code of an error document, or a fallback
-// specific to the request when there is no usable document.
-async function requestRefusal(res: Response, fallback: string): Promise<{ readonly reason: string; readonly code?: string }> {
+async function requestError(res: Response): Promise<ErrorV0 | undefined> {
   try {
     const body: unknown = await res.json();
-    if (fromServer(errorV0)(body).length === 0) {
-      const doc = body as ErrorV0;
-      const line = doc.message.replace(/\s+/g, ' ').trim();
-      const reason = line === '' ? fallback : line.length > 300 ? `${line.slice(0, 299)}…` : line;
-      return { reason, code: doc.code };
-    }
+    if (fromServer(errorV0)(body).length === 0) return body as ErrorV0;
   } catch {
     // No document, or not one.
   }
-  return { reason: fallback };
+  return undefined;
+}
+
+function requestRefusalLine(message: string, fallback: string): string {
+  const line = message.replace(/\s+/g, ' ').trim();
+  return line === '' ? fallback : line.length > 300 ? `${line.slice(0, 299)}…` : line;
+}
+
+// requestRefusal is the line and code of an error document, or a fallback
+// specific to the request when there is no usable document.
+async function requestRefusal(res: Response, fallback: string): Promise<{ readonly reason: string; readonly code?: string }> {
+  const doc = await requestError(res);
+  if (doc === undefined) return { reason: fallback };
+  return { reason: requestRefusalLine(doc.message, fallback), code: doc.code };
 }
 
 const postRefusal = (res: Response) => requestRefusal(res, 'The server refused the message');
@@ -2986,8 +2992,26 @@ export function fileAttachmentPayload(fileIds: readonly number[]): Payload {
 // whether or not the client learns their ids.
 export type UploadResult =
   | { readonly ok: true; readonly file: FileV1 }
-  | { readonly ok: false; readonly outcome: 'cancelled' | 'unauthorized' | 'network' }
-  | { readonly ok: false; readonly outcome: 'refused'; readonly reason: string; readonly code?: string };
+  | { readonly ok: false; readonly outcome: 'cancelled' }
+  | { readonly ok: false; readonly outcome: 'unauthorized' }
+  | { readonly ok: false; readonly outcome: 'network' }
+  | ({ readonly ok: false; readonly outcome: 'refused' } & UploadRefusal);
+
+interface UploadRefusal {
+  readonly reason: string;
+  readonly code?: string;
+  readonly retryAfter?: number;
+}
+
+export async function readUploadRefusal(res: Response): Promise<UploadRefusal> {
+  const doc = await requestError(res);
+  const code = doc?.code ?? (res.status === 413 ? 'file_too_large' : res.status === 429 ? 'rate_limited' : undefined);
+  const reason = requestRefusalLine(doc?.message ?? '', 'The server refused the upload');
+  if (code === undefined) return { reason };
+  if (code !== 'rate_limited') return { reason, code };
+  const wait = doc?.retry_after_seconds ?? Number(res.headers.get('Retry-After'));
+  return { reason, code, ...(Number.isSafeInteger(wait) && wait > 0 ? { retryAfter: wait } : {}) };
+}
 
 // uploadFile stores one file in a channel (POST /v2/channels/{channel}/files):
 // the bytes are the request body itself (not JSON, not multipart), and the
@@ -3002,7 +3026,7 @@ export async function uploadFile(channel: ChannelTarget, name: string, mediaType
   if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
   if (reply.kind === 'none') return { ok: false, outcome: signal.aborted ? 'cancelled' : 'network' };
   const { res } = reply;
-  if (!res.ok) return { ok: false, outcome: 'refused', ...(await requestRefusal(res, 'The server refused the upload')) };
+  if (!res.ok) return { ok: false, outcome: 'refused', ...(await readUploadRefusal(res)) };
   try {
     const parsed: unknown = await res.json();
     if (fromServer(fileV1)(parsed).length === 0) return { ok: true, file: parsed as FileV1 };

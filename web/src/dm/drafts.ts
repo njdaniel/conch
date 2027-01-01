@@ -1,5 +1,4 @@
-import { uploadRefusalLine } from '../fileSize';
-import { waitWords } from '../Invite';
+import { uploadRefusalLine, uploadWaitSeconds } from '../fileSize';
 import { maxDraftAttachments } from '../state/attachments';
 import { loadDmStored, saveDmStored, type StoredDmDraft } from '../state/draftStore';
 import type { DMFileV1 } from '../schema/generated';
@@ -160,25 +159,18 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
     if (controller.signal.aborted) return;
     if (result.ok) {
       replaceFile(key, { key, status: 'ready', uploaded: result.value });
-    } else if (result.code === 'file_too_large') {
-      const error = uploadRefusalLine(chosen.name, result.code, result.message ?? '');
-      replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
-    } else if (result.code === 'uploads_disabled') {
-      const error = `${chosen.name}: File uploads are disabled on this server.`;
-      replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
-    } else if (result.failure === 'rate_limited') {
-      // A DM upload budget refills over 40 seconds. Use that wait if the
-      // refusal supplied no delay.
-      const wait = Math.min(Math.max(1, result.retryAfter ?? 40), 2_147_483);
-      const error = `${chosen.name}: Too many uploads. Try again in ${waitWords(wait)}.`;
+    } else if ((result.code ?? result.failure) === 'rate_limited') {
+      const wait = uploadWaitSeconds(result.retryAfter);
+      const error = uploadRefusalLine(chosen.name, 'rate_limited', '', wait);
       replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
       retryTimers.set(key, window.setTimeout(() => {
         retryTimers.delete(key);
-        replaceFile(key, { key, status: 'failed', chosen, error: `${chosen.name}: Too many uploads. You can try again now.`, retryable: true });
+        replaceFile(key, { key, status: 'failed', chosen, error: uploadRefusalLine(chosen.name, 'rate_limited', '', 0), retryable: true });
       }, wait * 1000));
     } else {
-      const error = `${chosen.name}: Upload failed. Try again.`;
-      replaceFile(key, { key, status: 'failed', chosen, error, retryable: true });
+      const error = uploadRefusalLine(chosen.name, result.code, result.message ?? `${chosen.name}: Upload failed. Try again.`);
+      // The same file is too large the next time too.
+      replaceFile(key, { key, status: 'failed', chosen, error, retryable: result.code !== 'file_too_large' });
     }
   }
 
