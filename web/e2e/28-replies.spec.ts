@@ -366,8 +366,35 @@ async function threadToRead(world: World, secrets: string[], readingBack: boolea
   const answer = await reply(world, viewer, channel, root.id, 'The reply being read');
   if (readingBack) await reply(world, viewer, channel, root.id, lines('Later reply line', 24));
   await post(world, viewer, channel, 'A message after the thread');
-  return { channel, before, answer, viewer, blockPath: `/v1/blocks/${String(principal.id)}` };
+  return { channel, before, root, answer, viewer, blockPath: `/v1/blocks/${String(principal.id)}` };
 }
+
+test('a refused block list is read again without reloading', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { channel, root, answer, viewer, blockPath } = await threadToRead(world, secrets, false);
+  expect((await call(world, viewer, 'PUT', blockPath)).status).toBe(200);
+  const { page } = await meet();
+  let limited = true;
+  let refused = 0;
+  let retried = 0;
+  await page.route('**/v1/blocks', async (route) => {
+    if (limited) {
+      refused++;
+      await route.fulfill({ status: 429, headers: { 'Retry-After': '1' }, body: 'Try again later' });
+    } else {
+      retried++;
+      await route.continue();
+    }
+  });
+
+  await signIn(page, world, viewer, 'browser-test');
+  await openChannel(page, channel);
+  await expect(row(page, answer.id)).toBeVisible();
+  await expect.poll(() => refused).toBeGreaterThan(0);
+  limited = false;
+  await expect.poll(() => retried, { message: 'the page asks again' }).toBeGreaterThan(0);
+  await expect(row(page, root.id).getByText('Blocked message', { exact: true })).toBeVisible();
+  await expect(row(page, root.id).locator('.body')).toHaveCount(0);
+});
 
 const afterLayout = (page: Page) => page.evaluate(() => new Promise<void>((done) => {
   requestAnimationFrame(() => { requestAnimationFrame(() => { done(); }); });
