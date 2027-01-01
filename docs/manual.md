@@ -579,7 +579,10 @@ for the person called only. A call ends when either side hangs up, when
 someone has been absent from the room for more than 20 s, when a block, a
 disabled person, a revoked sign-in or a DM switch (a person's or the
 server's) removes either side, and when conchd restarts: every call in
-progress then fails and its room is removed. Calls are voice only. The times
+progress then fails and its room is removed. In the browser both sides see
+within some seconds that a connection was interrupted, and whose; the loss of
+somebody who is muted shows only after about 25 s, when LiveKit drops them.
+Calls are voice only. The times
 observed with a real LiveKit are in
 [docs/testing.md](testing.md#private-call-release-coverage-alpha24).
 
