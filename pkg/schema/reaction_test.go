@@ -342,6 +342,10 @@ func TestReactionConstants(t *testing.T) {
 		"MAX_BOT_CONTEXT_MAX_AGE_SECONDS":     MaxBotContextMaxAgeSeconds,
 		"MAX_CHANNEL_BOT_OPT_INS":             MaxChannelBotOptIns,
 
+		// The temporary-room settings screen (issue #3258).
+		"MIN_TEMPORARY_ROOM_GRACE_SECONDS": MinTemporaryRoomGraceSeconds,
+		"MAX_TEMPORARY_ROOM_GRACE_SECONDS": MaxTemporaryRoomGraceSeconds,
+
 		// Signed desktop updates (ADR-022, issue #2972).
 		"UPDATE_FEED_VERSION":              UpdateFeedVersion,
 		"UPDATE_FEED_MAX_BYTES":            UpdateFeedMaxBytes,

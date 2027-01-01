@@ -309,6 +309,13 @@ func TestPermissionAuditCategoryTable(t *testing.T) {
 		"temporary_room_purged", "temporary_room_read", "temporary_room_settings_changed"}; !slices.Equal(rooms, want) {
 		t.Errorf("temporary_rooms holds %q, want %q", rooms, want)
 	}
+	// Whatever a later issue adds: a temporary_room_ action is in this
+	// category and in no other place.
+	for a, pos := range writtenAuditActions(t) {
+		if strings.HasPrefix(a, "temporary_room_") && !slices.Contains(rooms, a) {
+			t.Errorf("%s (%s) is not in the temporary_rooms category", a, pos)
+		}
+	}
 }
 
 // permissionAuditPage reads one page as token and fails the test unless it
