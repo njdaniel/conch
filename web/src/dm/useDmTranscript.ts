@@ -130,6 +130,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     after: null as number | null,
     editSync: 'offline',
     connection: 0,
+    // Nothing but the poll brings changes until the stream says it is open.
+    polling: true,
     running: false,
     requested: false,
     active: false,
@@ -211,6 +213,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
         const result = await api.changes(conversation, after);
         if (!active()) return;
         if (!result.ok) {
+          // Without the stream, edits are safe only while the polls succeed.
+          if (recovery.polling && recovery.editSync === 'ready') setEditSync('offline');
           // A poll or focus event queued during a timeout can retry this cursor.
           if (result.failure === 'network') {
             retrySoon();
@@ -230,8 +234,9 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
         }
         recovery.after = revisionOf(messages, after);
         if (next === recovery.after && next > after) recovery.requested = true;
-        // Only the last changes page from this connection makes edits safe.
-        if (!recovery.requested && recovery.editSync === 'rereading' && connection === recovery.connection) {
+        // Only the last changes page from this connection makes edits safe. So
+        // does a poll's while the stream is down: sending works then as well.
+        if (!recovery.requested && recovery.editSync !== 'ready' && connection === recovery.connection) {
           setEditSync('ready');
         }
       }
@@ -313,6 +318,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       }
     }, (open) => {
       recovery.connection++;
+      recovery.polling = !open;
       if (!open) setEditSync('offline');
       // A transcript joining an open stream starts with a fresh history read.
       else if (recovery.load === 0) setEditSync('ready');
@@ -324,6 +330,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     void load();
     const onFocus = () => {
       const visibleNow = document.visibilityState !== 'hidden';
+      // A hidden page isn't polled: what it holds can be hours old.
+      if (!visibleNow && recovery.polling && recovery.editSync === 'ready') setEditSync('offline');
       setVisible(visibleNow);
       setFocused(document.hasFocus());
       if (visibleNow) sync();
