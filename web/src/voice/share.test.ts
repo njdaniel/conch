@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ShareClaimResult } from '../api';
 import type { VoiceShareEnded, VoiceShareEndReason } from '../schema/voice';
 import { FakeClock, settle } from './fakes';
-import { browserFeatures, endedNote, othersShareNote, ownPageNote, pickCause, resumeLimit, ScreenShare, settleQuality, sharedNote, shortShareNote, soundNote, type Captured, type KeptScreen, type SettledQuality, type ShareFeatures, type ShareQuality, type ShareRoom, type ShareState } from './share';
+import { browserFeatures, endedNote, othersShareNote, ownPageNote, pickCause, releaseWait, resumeLimit, ScreenShare, settleQuality, sharedNote, shortShareNote, soundNote, type Captured, type KeptScreen, type SettledQuality, type ShareFeatures, type ShareQuality, type ShareRoom, type ShareState } from './share';
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -48,6 +48,8 @@ function setup(claims: ShareClaimResult[] = []) {
     live: true,
     // When set, the next claim waits for the test to answer it.
     claim: null as Deferred<ShareClaimResult> | null,
+    // Issue #3857: when set, the next release waits for the test to answer it.
+    release: null as Deferred<undefined> | null,
     // Issue #535: when set, the next publish waits for the test to settle it
     // (a share waiting for LiveKit's grant).
     publish: null as Deferred<undefined> | null,
@@ -103,7 +105,9 @@ function setup(claims: ShareClaimResult[] = []) {
       release: (channel, startedAt) => {
         calls.push(`release ${channel}`);
         released.push(startedAt);
-        return Promise.resolve();
+        const held = room.release;
+        room.release = null;
+        return held === null ? Promise.resolve() : held.promise;
       },
     },
     (state) => {
@@ -673,7 +677,8 @@ describe('why the server ended it', () => {
       ['operator', 'operator'],
       ['access_lost', 'access_lost'],
       ['idle', 'idle'],
-      ['left', 'left'],
+      // Not in the room, by the server; the page did not leave (issue #3825).
+      ['left', 'lost'],
       ['self', 'self'],
     ] as const) {
       const t = await sharing();
@@ -750,8 +755,153 @@ describe('why the server ended it', () => {
     expect(endedNote('access_lost', false)).toBe('Your share ended: you no longer have voice in this channel.');
     expect(endedNote('access_lost', true)).toBe("Your share ended: you're no longer allowed to share in this channel.");
     expect(endedNote('rotated')).toBe('Your share ended because the voice room was renewed. Share again once you are back in voice.');
-    expect(endedNote('idle')).toBe('Your share ended because nothing was shared for a while.');
+    expect(endedNote('idle')).toBe('Your share ended because no picture of it reached the server for a while.');
     expect(endedNote('self')).toBe('You stopped sharing.');
+    expect(endedNote('lost')).toBe('Your share ended when the voice connection dropped. Share again if you want to.');
+    expect(endedNote('server')).toBe('The server ended your share.');
+    expect(endedNote('server_interrupted')).toBe('Your share ended because the connection to the server was interrupted. Share again if you want to.');
+  });
+});
+
+// Issue #3825: a restart is not said to be an operator's stop, nor a leave.
+// Each step is what conchd and LiveKit did in a real run of that cause.
+describe('a share ended by an interruption', () => {
+  const ended = (reason: VoiceShareEndReason): VoiceShareEnded => ({ reason, started_at: '2026-10-16T00:00:00.000Z', ended_at: '2026-10-16T00:01:00.000Z' });
+  type T = Awaited<ReturnType<typeof sharing>>;
+  const shown = (t: T) => { t.share.presence('me'); };
+  const socketLost = (t: T) => { t.share.presenceLost(); };
+  const withdrawn = (t: T) => { t.share.ended('server'); };
+  const none = (t: T) => { t.share.presence('none'); };
+  const someoneElse = (t: T) => { t.share.presence('other'); };
+  const noVoice = (t: T) => { t.share.presence('none', undefined, undefined, false); };
+  const says = (reason: VoiceShareEndReason) => (t: T) => { t.share.presence('none', ended(reason)); };
+  const saysWithoutVoice = (reason: VoiceShareEndReason) => (t: T) => { t.share.presence('none', ended(reason), undefined, false); };
+  const saysAnother = (reason: VoiceShareEndReason) => (t: T) => { t.share.presence('none', { ...ended(reason), started_at: '2026-10-15T00:00:00.000Z' }, undefined, false); };
+  it.each([
+    ['conchd restarted, the socket closing first', [shown, socketLost, withdrawn, none], 'server_interrupted'],
+    ['conchd restarted, the track withdrawn first', [shown, withdrawn, socketLost, none], 'server_interrupted'],
+    ['conchd restarted, and did not reach LiveKit at first', [shown, socketLost, withdrawn, noVoice, none], 'server_interrupted'],
+    ['conchd restarted, the track left up', [shown, socketLost, none], 'server_interrupted'],
+    ['the socket lost, and nothing heard since', [shown, socketLost, withdrawn], 'server'],
+    ['an operator stopped it while the socket was away', [shown, socketLost, withdrawn, says('operator')], 'operator'],
+    ['the socket lost, no LiveKit at first, and an operator had stopped it', [shown, socketLost, noVoice, says('operator')], 'operator'],
+    ['an operator stopped it', [shown, withdrawn, says('operator')], 'operator'],
+    ['the server gave no reason, and nothing was interrupted', [shown, withdrawn, none], 'server'],
+    ['the socket lost and back before it ended', [shown, socketLost, shown, withdrawn, none], 'server'],
+    ['the socket lost after the server had answered', [shown, withdrawn, none, socketLost, none], 'server'],
+    ['conchd lost LiveKit, and reached it again without the share', [shown, noVoice, none], 'server'],
+    ['conchd lost LiveKit, and the room took the share down', [shown, noVoice, withdrawn], 'server'],
+    ['conchd lost LiveKit, the room took the share down, and then a reason came', [shown, noVoice, withdrawn, says('idle')], 'idle'],
+    ['conchd lost LiveKit, then the socket, and came back without the share', [shown, noVoice, socketLost, none], 'server_interrupted'],
+    ['conchd lost LiveKit, and an operator stopped it then', [shown, noVoice, saysWithoutVoice('operator')], 'operator'],
+    ['conchd lost LiveKit, and somebody else shares after it', [shown, noVoice, someoneElse], 'server'],
+    ['an operator stopped it, said by a conchd without LiveKit', [shown, saysWithoutVoice('operator')], 'operator'],
+    ['the permission was lost, said by a conchd without LiveKit', [shown, saysWithoutVoice('access_lost')], 'access_lost'],
+    ['conchd lost LiveKit, then called the share idle', [shown, noVoice, says('idle')], 'idle'],
+    ['conchd lost LiveKit, then did not find the sharer in the room', [shown, noVoice, says('left')], 'lost'],
+  ] as const)('%s', async (_what, steps, end) => {
+    const t = await sharing();
+    for (const step of steps) {
+      step(t);
+      await settle();
+    }
+    expect(t.share.current).toEqual({ kind: 'idle', ended: end });
+  });
+
+  // Issue #3857: a conchd that cannot reach LiveKit shows nobody, which says
+  // nothing of a share that goes on between the page and LiveKit.
+  it.each([
+    ['once', [shown, noVoice]],
+    ['and then reached it', [shown, noVoice, shown]],
+    ['again and again', [shown, noVoice, noVoice, shown, noVoice, shown]],
+    ['before it ever showed the share', [noVoice, shown]],
+    ['with the reason of an earlier share', [shown, saysAnother('operator')]],
+    ['after the socket was lost', [shown, socketLost, noVoice]],
+    ['after the socket was lost, and then reached it', [shown, socketLost, noVoice, shown]],
+  ] as const)('conchd that lost LiveKit leaves the share as it is: %s', async (_what, steps) => {
+    const t = await sharing();
+    for (const step of steps) {
+      step(t);
+      await settle();
+    }
+    expect(t.share.current).toEqual({ kind: 'sharing', audio: true });
+    expect(t.calls).toEqual([]);
+    // Still this page's own to stop, and conchd is told.
+    await t.share.stop('self');
+    expect(t.calls).toEqual(['stop screen', 'release general']);
+  });
+
+  // Issue #3857: a conchd that cannot reach LiveKit answers a release late.
+  it('a stop is over soon after the capture is, whenever conchd answers, and a new share waits for that answer', async () => {
+    const t = await sharing();
+    shown(t);
+    noVoice(t);
+    const release = deferred<undefined>();
+    t.room.release = release;
+    void t.share.stop('self');
+    await settle();
+    expect(t.calls).toEqual(['stop screen', 'release general']);
+    expect(t.share.current.kind).toBe('stopping');
+    t.clock.advance(releaseWait);
+    await settle();
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'self' });
+    void t.share.start('general', t.stub);
+    await settle();
+    expect(t.calls).toEqual(['stop screen', 'release general']);
+    release.resolve(undefined);
+    await settle();
+    expect(t.calls).toEqual(['stop screen', 'release general', 'claim general', 'pick', 'claim general', 'publish']);
+    expect(t.share.current.kind).toBe('sharing');
+  });
+
+  it('a new share stopped while it waits for the last release claims nothing', async () => {
+    const t = await sharing();
+    const release = deferred<undefined>();
+    t.room.release = release;
+    void t.share.stop('self');
+    await settle();
+    t.clock.advance(releaseWait);
+    await settle();
+    void t.share.start('general', t.stub);
+    void t.share.stop('self');
+    release.resolve(undefined);
+    await settle();
+    expect(t.calls).toEqual(['stop screen', 'release general', 'stop screen']);
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'self' });
+  });
+
+  it('the socket lost leaves a share that goes on alone', async () => {
+    const t = await sharing();
+    shown(t);
+    socketLost(t);
+    shown(t);
+    await settle();
+    expect(t.share.current.kind).toBe('sharing');
+    expect(t.calls).not.toContain('stop screen');
+  });
+
+  it('an interruption of one share does not colour the next', async () => {
+    const later: ShareClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-10-16T00:02:00.000Z', audio: true } };
+    const t = await sharing(setup([granted, granted, later, later]));
+    shown(t);
+    withdrawn(t);
+    await settle();
+    socketLost(t);
+    await t.share.start('general', t.stub);
+    withdrawn(t);
+    none(t);
+    await settle();
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'server' });
+  });
+
+  // The companion's voice is the helper's, which can leave without the page.
+  it('a companion whose person left voice is told so', async () => {
+    const t = await sharing();
+    t.share.setCompanion(true);
+    shown(t);
+    says('left')(t);
+    await settle();
+    expect(t.share.current).toEqual({ kind: 'idle', ended: 'left' });
   });
 });
 
@@ -940,7 +1090,7 @@ describe('resuming a share after the room was renewed', () => {
       t.share.presence('none', { ...rotated, reason });
       await settle();
       expect(t.calls, reason).toEqual(['keep', 'stop kept']);
-      expect(t.share.current, reason).toEqual({ kind: 'idle', ended: reason });
+      expect(t.share.current, reason).toEqual({ kind: 'idle', ended: reason === 'left' ? 'lost' : reason });
     }
   });
 
@@ -1431,7 +1581,7 @@ describe('a room renewed while the share is being published', () => {
         t.share.presence('none', ended(reason, t.claimed));
         await settle();
         expect(t.calls, reason).toEqual(['stop screen']);
-        expect(t.share.current, reason).toEqual({ kind: 'idle', ended: reason });
+        expect(t.share.current, reason).toEqual({ kind: 'idle', ended: reason === 'left' ? 'lost' : reason });
         t.publish.reject(new Error('refused'));
         await t.share.lost(true);
         t.share.connected('general', t.stub);
@@ -1625,8 +1775,8 @@ describe('what the page says', () => {
 
   it('says when the call is full, and says why every other share ended', () => {
     expect(endedNote('full')).toBe('This call already has 6 streams live.');
-    expect(endedNote('server')).toMatch(/server ended your share.*operator/);
-    for (const end of ['self', 'browser', 'left', 'lost', 'cancelled', 'not_connected', 'unavailable', 'failed'] as const) {
+    expect(endedNote('server')).toBe('The server ended your share.');
+    for (const end of ['self', 'browser', 'left', 'lost', 'server_interrupted', 'cancelled', 'not_connected', 'unavailable', 'failed'] as const) {
       expect(endedNote(end).length, end).toBeGreaterThan(10);
     }
   });

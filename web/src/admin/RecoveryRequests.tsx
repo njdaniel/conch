@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from '../api';
+import { busyButton } from '../busyButton';
 import { deviceLink } from '../route';
 import type { RecoveryRequestV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
@@ -149,7 +150,7 @@ export function RecoveryRequests({ origin, state, onUnauthorized }: {
                 >
                   Issue reset link
                 </button>
-                <button type="button" aria-label={`Dismiss request for ${request.name}`} disabled={busy || target !== null || issued !== null} onClick={() => { void act(request, false); }}>
+                <button type="button" aria-label={`Dismiss request for ${request.name}`} disabled={target !== null || issued !== null} {...busyButton(busy)} onClick={() => { void act(request, false); }}>
                   Dismiss
                 </button>
               </div>

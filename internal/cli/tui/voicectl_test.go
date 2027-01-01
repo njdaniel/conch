@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,9 +21,13 @@ import (
 // fakeVoice stands in for voicehelper.Supervisor: it records every call, so a
 // test can tell which ran in Update (none may) and which in a command.
 type fakeVoice struct {
-	mu            sync.Mutex
-	calls         []string
-	errs          map[string]error
+	mu    sync.Mutex
+	calls []string
+	errs  map[string]error
+	// before runs as a join or a retry is asked for.
+	before func()
+	// volumes is every SetVolumes, in order.
+	volumes       []map[int64]int
 	updates       chan voicehelper.Status
 	st            voicehelper.Status
 	path          string
@@ -43,9 +48,24 @@ func (f *fakeVoice) record(call string) error {
 	return f.errs[strings.Fields(call)[0]]
 }
 
-func (f *fakeVoice) Join(_ context.Context, channel string) error { return f.record("join " + channel) }
-func (f *fakeVoice) Leave(context.Context) error                  { return f.record("leave") }
-func (f *fakeVoice) Retry(context.Context) error                  { return f.record("retry") }
+func (f *fakeVoice) Join(_ context.Context, channel string) error {
+	if f.before != nil {
+		f.before()
+	}
+	return f.record("join " + channel)
+}
+func (f *fakeVoice) Leave(context.Context) error { return f.record("leave") }
+func (f *fakeVoice) Retry(context.Context) error {
+	if f.before != nil {
+		f.before()
+	}
+	return f.record("retry")
+}
+func (f *fakeVoice) SetVolumes(volumes map[int64]int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.volumes = append(f.volumes, maps.Clone(volumes))
+}
 func (f *fakeVoice) SetMute(_ context.Context, on bool) error {
 	return f.record(map[bool]string{true: "mute on", false: "mute off"}[on])
 }

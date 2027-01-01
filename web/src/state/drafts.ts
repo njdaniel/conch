@@ -9,8 +9,9 @@ export type Drafts = Readonly<Record<string, string>>;
 
 export type DraftAction =
   | { readonly type: 'edit'; readonly channel: string; readonly text: string }
-  // The channel `from` is now called `to` (issue #728): its draft goes with it.
-  | { readonly type: 'renamed'; readonly from: string; readonly to: string }
+  // Channels renamed (issue #728), from the old name to the new: each one's
+  // draft goes with it.
+  | { readonly type: 'renamed'; readonly names: ReadonlyMap<string, string> }
   // The channel was lost (issue #1027): its draft goes with it.
   | { readonly type: 'forget'; readonly channel: string }
   // The drafts kept from a sign-in that ended by itself, given back to the
@@ -27,7 +28,7 @@ export function draftsReducer(state: Drafts, action: DraftAction): Drafts {
       return { ...state, [action.channel]: action.text };
     }
     case 'renamed':
-      return rekey(state, action.from, action.to);
+      return rekey(state, action.names);
     case 'forget':
       return without(state, action.channel);
     case 'restore':
@@ -94,8 +95,9 @@ export type TargetAction =
   // with the notice if one is due, only if the composer still holds the very
   // draft that was sent (issue #1066). Never matched by recipients.
   | { readonly type: 'whispered'; readonly channel: string; readonly requestId: string; readonly note: string | null }
-  // The channel `from` is now called `to` (issue #728): its choice goes with it.
-  | { readonly type: 'renamed'; readonly from: string; readonly to: string }
+  // Channels renamed (issue #728), from the old name to the new: each one's
+  // choice goes with it.
+  | { readonly type: 'renamed'; readonly names: ReadonlyMap<string, string> }
   // The channel was lost (issue #1027): its choice goes with it.
   | { readonly type: 'forget'; readonly channel: string }
   // A kept audience not yet checked (issue #1039): a whisper to nobody, which
@@ -125,7 +127,7 @@ export function targetFor(state: Targets, channel: string): Target {
 // Every other action here starts a newer draft, or keeps sentAs as it was.
 export function targetsReducer(state: Targets, action: TargetAction): Targets {
   if (action.type === 'reset') return initialTargets;
-  if (action.type === 'renamed') return rekey(state, action.from, action.to);
+  if (action.type === 'renamed') return rekey(state, action.names);
   if (action.type === 'forget') return without(state, action.channel);
   const current = targetFor(state, action.channel);
   const set = (next: Target): Targets => ({ ...state, [action.channel]: next });

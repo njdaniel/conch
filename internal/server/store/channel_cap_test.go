@@ -318,6 +318,8 @@ func TestChannelCapMigration(t *testing.T) {
 		// record table, at its version.
 		for _, stmt := range []string{
 			`DELETE FROM permission_limits`,
+			`DROP TABLE invite_credentials`,                          // migration 97 (issue #3556)
+			`DROP TABLE channel_voice_mutes`,                         // migration 96 (issue #3607)
 			`DROP TRIGGER channels_room_stays_closed`,                // migration 95 (issue #3236)
 			`DROP TRIGGER channels_room_starts_empty`,                // migration 95 (issue #3236)
 			`DROP TRIGGER messages_only_body_changes`,                // migration 95; it and the three below come back with it

@@ -6,7 +6,8 @@
 import type { Browser, BrowserContextOptions, Locator, Page, Request } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
-import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
+import { answered } from './livekit-admin';
+import { enter, inbound as inboundStats, joinVoice, leave, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
 
@@ -135,6 +136,16 @@ test.describe('the persistent call workspace', () => {
     stopWorld?.();
   });
 
+  // Every test starts in an empty room. One whose page closed without its
+  // "leave" reaching LiveKit (people.ts, leave) stays listed until LiveKit
+  // times them out, about 20 s, still sharing: a later test then draws one
+  // tile more than it counts on, and its layout does not fit.
+  test.beforeEach(async ({ }, info) => {
+    const within = 45_000;
+    info.setTimeout(info.timeout + within);
+    await expect.poll(() => answered(vw.participants()), { timeout: within, message: 'the voice room is empty before the test' }).toEqual([]);
+  });
+
   // The member cell of use_camera, restored after every revocation check.
   async function memberCamera(on: boolean): Promise<void> {
     const read = await vw.api(vw.operator, 'GET', '/v1/permissions');
@@ -255,7 +266,7 @@ test.describe('the persistent call workspace', () => {
     const stop = share.getByRole('button', { name: 'Stop watching', exact: true });
     await expect(stop).toHaveText('Stop watching');
     await expect(stop.locator('svg')).toHaveCount(0);
-    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen' })).toBeVisible();
+    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
     const g = await share.evaluate((share) => {
       const stage = share.closest('.stage');
       const frame = share.querySelector('.share-frame');
@@ -331,7 +342,7 @@ test.describe('the persistent call workspace', () => {
     for (const control of [
       view.getByRole('button', { name: /^(Mute|Unmute) share$/ }),
       view.getByRole('slider', { name: 'Share volume' }),
-      view.getByRole('button', { name: 'Full screen' }),
+      view.getByRole('button', { name: 'Full screen', exact: true }),
       view.getByRole('button', { name: 'Stop watching' }),
       view.getByRole('button', { name: 'Pop out' }),
     ]) {
@@ -440,7 +451,7 @@ test.describe('the persistent call workspace', () => {
       // the tab order), back on a pointer move.
       await wakeShown(b.page);
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
-      await expect(shareView(b.page).getByRole('button', { name: 'Full screen' })).toHaveCount(1);
+      await expect(shareView(b.page).getByRole('button', { name: 'Full screen', exact: true })).toHaveCount(1);
       await wakeShown(b.page);
       // Tab into them: the row is shown and stays while focus is in it.
       await expect.poll(() => controlsOpacity(b.page), { timeout: 10_000 }).toBe('0');
@@ -570,7 +581,7 @@ test.describe('the persistent call workspace', () => {
         };
         const mute = view.getByRole('button', { name: /^(Mute|Unmute) share$/ });
         const slider = view.getByRole('slider', { name: 'Share volume' });
-        const full = view.getByRole('button', { name: 'Full screen' });
+        const full = view.getByRole('button', { name: 'Full screen', exact: true });
         const stop = view.getByRole('button', { name: 'Stop watching' });
         // The state each control would change.
         const state = (): Promise<string> => page.evaluate(() => {
@@ -1048,11 +1059,12 @@ test.describe('the persistent call workspace', () => {
       const shown = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks()[0] : undefined;
       return {
         sameTrack: mine !== undefined && shown !== undefined && mine.id === shown.id,
-        playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+        playing: video.readyState >= 2 && video.videoWidth > 0,
         muted: video.muted,
         sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
       };
     }), { message: `${where}: the preview plays the local capture`, timeout: 30_000 }).toEqual({ sameTrack: true, playing: true, muted: true, sound: 0 });
+    expect(await nextPicture(preview(page)), `${where}: the preview's pictures keep coming`).toBe(true);
   };
   const measureOwn = (page: Page) => ownStage(page).evaluate((own) => {
       const stage = own.closest('.stage');
@@ -1263,6 +1275,45 @@ test.describe('the persistent call workspace', () => {
       for (const [w, h] of [[390, 844], [360, 640]] as const) {
         await c.page.setViewportSize({ width: w, height: h });
         await checkOwn(c.page, `phone beside another share ${String(w)}×${String(h)}`, true);
+      }
+
+      // The own share started again, so the other one is drawn first (#3856).
+      // With the quality lines under the voice bar the call view is at its
+      // smallest. As it opens, the other picture and its watch button show
+      // whole; the own buttons are a scroll of the call view away.
+      await c.page.setViewportSize({ width: 390, height: 844 });
+      await ownStage(c.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(ownStage(c.page)).toHaveCount(0, { timeout: 30_000 });
+      await share(c);
+      // Its tile is the later one, and may be below the call view's fold. The
+      // preview draws no picture while it cannot be seen (#2878).
+      await preview(c.page).scrollIntoViewIfNeeded();
+      await expectPlaysCapture(c.page, 'shared again');
+      await expect(c.page.getByText(/Sending: \d/).first()).toBeVisible({ timeout: 30_000 });
+      const bothShow = async (where: string) => {
+        const cut = await call(c.page).evaluate((view) => {
+          view.scrollTop = 0;
+          const top = view.getBoundingClientRect().top + view.clientTop;
+          const other = [...view.querySelectorAll('li')].find((li) => li.querySelector('.share-view.own') === null);
+          return ['.share-frame', '.share-controls button'].map((part) => {
+            const box = other?.querySelector(part)?.getBoundingClientRect();
+            return box === undefined || box.height === 0 || box.top < top - 0.5 || box.bottom > top + view.clientHeight + 0.5
+              ? `${part} ${String(box?.top)}-${String(box?.bottom)} of ${String(top)}+${String(view.clientHeight)}` : '';
+          }).filter((x) => x !== '');
+        });
+        expect.soft(cut, `the other picture and its watch button show whole: ${where}`).toEqual([]);
+        await ownStage(c.page).locator('.share-controls').scrollIntoViewIfNeeded();
+        const g = await measureOwn(c.page);
+        expect.soft(g.buttonsOnScreen, `Stop sharing and the toggle are reached by scrolling: ${where}\n${JSON.stringify(g)}`).toBe(true);
+        expect.soft(g.pageScrolls, `the page does not scroll: ${where}`).toBe(false);
+      };
+      for (const [w, h] of [[390, 844], [360, 640]] as const) {
+        await c.page.setViewportSize({ width: w, height: h });
+        await bothShow(`shown ${String(w)}×${String(h)}`);
+        await ownStage(c.page).getByRole('button', { name: 'Hide preview of your screen' }).click();
+        await bothShow(`hidden ${String(w)}×${String(h)}`);
+        await ownStage(c.page).getByRole('button', { name: 'Show preview of your screen' }).click();
+        await expect(preview(c.page)).toHaveCount(1);
       }
     } finally {
       for (const p of people) await leave(p);

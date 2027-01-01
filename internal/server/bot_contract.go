@@ -89,6 +89,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"DELETE /v1/channels/{channel}/voice/companion":                                        botRefuse,
 	"DELETE /v1/channels/{channel}/voice/companion/audio":                                  botRefuse,
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      botRefuse,
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute":                 botRefuse,
 	"DELETE /v1/channels/{channel}/voice/share":                                            botRefuse,
 	"DELETE /v1/credentials/current":                                                       botRefuse,
 	"DELETE /v1/credentials/mine/{id}":                                                     botRefuse,
@@ -134,6 +135,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"GET /v1/channels/{channel}/messages":                        botRefuse,
 	"GET /v1/channels/{channel}/nets":                            botRefuse,
 	"GET /v1/channels/{channel}/voice":                           botRefuse,
+	"GET /v1/channels/{channel}/voice/mutes":                     botRefuse,
 	"GET /v1/credentials/mine":                                   botRefuse,
 	"GET /v1/directory/channels":                                 botRefuse,
 	"GET /v1/directory/members":                                  botRefuse,
@@ -313,6 +315,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"PUT /v1/channels/{channel}/read-state":                              botRefuse,
 	"PUT /v1/channels/{channel}/voice/companion/audio":                   botRefuse,
 	"PUT /v1/channels/{channel}/voice/presence-state":                    botRefuse,
+	"PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute":  botRefuse,
 	"PUT /v1/channels/{id}/name":                                         botRefuse,
 	"PUT /v1/channels/{id}/settings":                                     botRefuse,
 	"PUT /v1/channels/{id}/topic":                                        botRefuse,
@@ -780,7 +783,7 @@ func (s *Server) postBotReply(ctx context.Context, p botPost) (schema.MessageV2,
 	if h := s.botHooks.beforeReply; h != nil {
 		h(req.InReplyTo)
 	}
-	stored, recipients, err := s.store.InsertBotReply(ctx, store.BotReply{
+	stored, _, err := s.store.InsertBotReply(ctx, store.BotReply{
 		BotID: p.botID, ChannelID: channel.ID, TriggerID: req.InReplyTo, Revision: req.BotRevision,
 		ThreadRootID: req.ThreadRootID, Body: req.Body,
 	})
@@ -794,20 +797,7 @@ func (s *Server) postBotReply(ctx context.Context, p botPost) (schema.MessageV2,
 		return schema.MessageV2{}, callInternal
 	}
 	s.metrics.messagePosted(store.PrincipalAgent)
-	message := messageV2FromStore(stored)
-	// Persist-then-broadcast, as for any reply (postReply): a whisper reply
-	// to its recipients' v2 sockets only, a channel-wide one as a reply.
-	if stored.Audience != nil {
-		s.hub.BroadcastMessageV2(ctx, message, recipients)
-	} else {
-		messageV0 := messageV0FromStore(stored)
-		s.hub.BroadcastMessage(ctx, messageV0)
-		s.hub.BroadcastReply(ctx, messageV1FromStore(stored), message)
-		s.broadcaster.BroadcastMessage(ctx, messageV0)
-	}
-	s.events.notifyReadState(channel.ID, p.botID)
-	s.messageCommitted(channel.ID, stored.ID, p.botID)
-	return message, nil
+	return messageV2FromStore(stored), nil
 }
 
 // handleBotPostV2 is POST /v2/channels/{channel}/messages for a profiled bot

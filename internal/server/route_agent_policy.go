@@ -127,9 +127,6 @@ var (
 	// refuseAgentsTemporaryRooms: an agent never owns a temporary room (03
 	// §6.8, issue #3234).
 	refuseAgentsTemporaryRooms = agentsRefused(denyAgentOnHumanRoute, "agents cannot make temporary rooms")
-	// refuseAgentsRoomJoin: an agent joins a room by the lobby's grants, which
-	// no route reads yet (03 §6.4, issue #3249).
-	refuseAgentsRoomJoin = agentsRefused(denyAgentOnHumanRoute, "agents cannot join temporary rooms")
 	// Channel creation (issue #981), the channel directory, self-join and
 	// leave (issue #982) and the member directory (issue #983) refused every
 	// agent until the member-like grants of issue #3152: those routes are
@@ -143,6 +140,12 @@ var (
 	refuseAgentsAvatar = agentsRefusedWithCode(schema.ErrorCodeAgentsNoAvatar, schema.ErrorCodeAgentsNoAvatar,
 		"agents have no avatar: they cannot set, remove or fetch one")
 )
+
+// agentsNoRoomJoin is the message of the 403 an agent gets from the join of a
+// temporary room while agents are not let into voice, or without voice.join. The
+// handler gives it (agentRoomJoinAdmitted): the route is agentsManifest, an
+// agent joining by the lobby's grants (03 §6.4, issue #3249).
+const agentsNoRoomJoin = "agents cannot join temporary rooms"
 
 // breakGlassPolicy is a route's decision for a break-glass caller
 // (04-multi-community.md §3.2). No break-glass principal class exists yet

@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
+import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { canDo } from './admin/permissions';
 import type { ChannelMemberV1 } from './schema/channel';
 import type { WhoAmIResponseV1 } from './schema/principal';
@@ -14,7 +15,10 @@ export function ModerationScope({ who, members, guest, children }: { readonly wh
   const human = !guest && who.kind === 'human';
   const operator = human && canDo(who, 'manage_channels');
   const here = human && members.some((m) => m.principal_id === who.id && (m.manages === true || operator));
-  return <Standing.Provider value={{ here, human, operator, author: who.kind === 'human' }}>{children}</Standing.Provider>;
+  const author = who.kind === 'human';
+  // The same value while nothing of it changed: every message row reads it.
+  const standing = useMemo(() => ({ here, human, operator, author }), [here, human, operator, author]);
+  return <Standing.Provider value={standing}>{children}</Standing.Provider>;
 }
 export const useMayRemoveOwn = () => useContext(Standing).author;
 export const useMayModerate = () => useContext(Standing).here;
@@ -27,6 +31,10 @@ export function useMayModerateIn(channel: string | null, viewed: string | null, 
   if (channel === viewed) return standing.here;
   return standing.human && (standing.operator || channels.find((c) => c.name === channel)?.manages === true);
 }
+// useLiftsOwnMute is whether the viewer could lift a moderator's mute of
+// themselves (issue #3609): an operator with manage_channels. A manager can't,
+// or a muted manager would free themselves (design §12.2).
+export const useLiftsOwnMute = () => useContext(Standing).operator;
 export type ModerationOperation = 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage';
 const moderationActionLabels: Readonly<Record<ModerationOperation, string>> = {
   kickVoice: 'Remove from voice',
@@ -45,7 +53,7 @@ export function moderationQuestion(op: ModerationOperation, name: string, channe
     case 'removeMessage': return `Remove ${name} in #${channel} for everyone in its audience. Future reads show a tombstone; server backups and copies already received cannot be recalled.`;
   }
 }
-export function ModerationConfirm({ op, id, name, channel, onClose, onDone, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly onClose: () => void; readonly onDone?: () => void; readonly onUnauthorized?: () => void }) {
+export function ModerationConfirm({ op, id, name, channel, channelId, onClose, onDone, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly channelId?: number | undefined; readonly onClose: () => void; readonly onDone?: () => void; readonly onUnauthorized?: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -55,14 +63,14 @@ export function ModerationConfirm({ op, id, name, channel, onClose, onDone, onUn
   async function save() {
     if (lock.current || done) return;
     lock.current = true; setBusy(true); setLine(null);
-    const result = await api.moderate(channel, op, id);
+    const result = await api.moderate(channelRef(channel, channelId), op, id);
     lock.current = false; setBusy(false);
     if (result.ok) {
       setDone(true);
       setLine(op === 'unbanMember' ? 'Ban lifted or already absent. Unban does not re-add them.' : op === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed or already absent/removed.');
       onDone?.();
     } else if (result.failure === 'unauthorized') { setLine('Your sign-in has expired. Sign in again.'); onUnauthorized?.(); }
-    else setLine(result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`));
+    else setLine(result.code === channelMismatch ? `${channelMovedLine} Nothing was removed or changed.` : result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`));
   }
   return <div role="group" aria-label="Confirm moderation" className="member-confirm" onKeyDown={(event) => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); onClose(); }

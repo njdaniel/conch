@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/livekit"
@@ -173,7 +172,7 @@ func (s *Server) handleVoiceCompanion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !voiceCompanionChannelMatches(w, r, channel.ID) {
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 
@@ -370,7 +369,7 @@ func (s *Server) handleVoiceCompanionDelete(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !voiceCompanionChannelMatches(w, r, channel.ID) {
+	if !channelIDMatches(w, r, channel.ID) {
 		return
 	}
 	roles := []voiceRole{voiceRoleScreen, voiceRoleView}
@@ -448,30 +447,6 @@ func (s *Server) removeCompanion(ctx context.Context, w http.ResponseWriter, cha
 		store.AuditVoiceCompanionRemoved, fmt.Sprintf("channel:%d", channel.ID), detail); err != nil {
 		// The participant is gone either way; an unwritten row is logged.
 		slog.ErrorContext(ctx, "voice: audit voice_companion_removed failed", "channel", channel.ID, "error", err)
-	}
-	return true
-}
-
-// voiceCompanionChannelMatches checks the optional precondition after access
-// checks, before any grant, removal, consent or audit effect. All later work
-// uses this resolved id, even if the name is renamed or retaken meanwhile.
-func voiceCompanionChannelMatches(w http.ResponseWriter, r *http.Request, channelID int64) bool {
-	values, present := r.URL.Query()[schema.VoiceCompanionChannelIDParam]
-	if !present {
-		return true
-	}
-	var id int64
-	var err error
-	if len(values) == 1 {
-		id, err = strconv.ParseInt(values[0], 10, 64)
-	}
-	if len(values) != 1 || err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "channel_id must be a positive integer, given once")
-		return false
-	}
-	if id != channelID {
-		writeError(w, http.StatusConflict, schema.ErrorCodeChannelMismatch, "the channel name now resolves to another channel")
-		return false
 	}
 	return true
 }

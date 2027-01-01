@@ -157,6 +157,18 @@ Without `from` the second case would be last-writer-wins with two audit rows, wh
 
 **Audit:** one row in the rename's transaction, `channel_renamed`, actor the caller (`principal:<id>`, or what `auditActor` gives under `--auth off`), subject `channel:<id>` (as `channel_created` and the voice rows name a channel), detail `from=%q to=%q`, both quoted as the principal rename quotes them so a name with spaces or `to=` in it reads as one field. No row for a refusal beyond the route class's `access_denied`: a `channel_exists` or `channel_name_stale` tells an operator nothing the channel list does not, so there is nothing to count, unlike a member's `principal_rename_refused`.
 
+### 3.8 A name that another channel took: `channel_id` (#3736)
+
+§3.4 leaves a gap: until a page hears of the rename, it asks by a name that is another channel's now, and gets an answer. A message could land in the wrong channel. So a request that names a channel may carry the id of the channel it means, in the query parameter `channel_id`; `conchd` answers 409 `channel_mismatch` when the name is not that channel's, before any effect. What it covers is in the manual ("When a name may have moved").
+
+- **In the query, not the body.** Bodies are decoded strictly, so an older `conchd` would answer 400 to a field it does not know. It ignores a query parameter. The page can send the id always and needs no version check, and nothing published changes.
+- **After the access checks.** A 409 says that a channel holds the name. Someone who may not see that channel gets the 404 of any name that is not theirs, so a private channel that took the name stays hidden. Joining does not read the parameter, for the same reason. An agent's manifest decides first too, so that a refusal by it is audited as before.
+- **Once per request.** The handler resolves the name to an id, compares, and works by that id from there on. A rename that commits between the check and the insert moves the name, not the message.
+- **The page** reads its list when it is told, finds the channel by id and goes on under the new name. A refused message keeps its text and waits for the person to press Retry. It never sends by itself.
+- **Names that pass between channels of the page.** The page keeps the open channel, drafts and messages by name. When one of its channels takes the name of another, all the renames of one list move together; a frame that names one channel alone makes the page read the list first. So a swap or a chain leaves each draft with its channel (#3723 uses the same code for temporary rooms).
+- **Every route decides.** `TestChannelIDParamEveryRoute` fails for a route that takes a channel and neither compares the id nor says why not.
+- **MCP, the CLI, the TUI, bots and webhooks** go by the name on purpose (§3.4): there the name is the address that somebody wrote down.
+
 ## 4. The browser (child b)
 
 What moves on a rename, whether learned from the operator's own response, from `conch.channel.v1`, or the slow way:

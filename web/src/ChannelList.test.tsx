@@ -256,6 +256,8 @@ describe('who is in voice', () => {
     onVolume: null,
     onMute: null,
     moderate: null,
+    serverMuted: new Set(),
+    liftsOwn: false,
   }), [channel, speakers]);
 
   it('names the people under the channel, in the order the server lists them, as text outside the channel button', () => {
@@ -397,6 +399,8 @@ describe('an occupant row\'s menu', () => {
     onVolume: null,
     onMute: null,
     moderate: null,
+    serverMuted: new Set(),
+    liftsOwn: false,
     ...over,
   });
   // People null is occupancy with nothing for the channel.
@@ -519,7 +523,7 @@ describe('an occupant row\'s menu', () => {
       expect(moderate).not.toHaveBeenCalled();
       fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
       await act(() => Promise.resolve());
-      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+      expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'game-night', id: 3 }, 'kickVoice', 11);
       expect(confirm.getByRole('status').textContent).toBe('Removed or already absent/removed.');
     } finally {
       moderate.mockRestore();
@@ -561,7 +565,7 @@ describe('an occupant row\'s menu', () => {
       const view = render(<Room value={value} />);
       const confirm = askToRemoveBob();
       fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
-      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+      expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'game-night', id: 3 }, 'kickVoice', 11);
 
       view.rerender(<Room value={room({ channel: 1 })} />);
       expect(screen.queryByRole('group', confirmation)).toBeNull();
@@ -587,7 +591,7 @@ describe('an occupant row\'s menu', () => {
       const view = render(<Room value={value} people={[11]} />);
       const confirm = askToRemoveBob();
       fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
-      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+      expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'game-night', id: 3 }, 'kickVoice', 11);
       view.rerender(<Room value={value} people={null} />);
       expect(people().queryByRole('button', { name: 'bob' })).toBeNull();
       expect(people().getByRole('group', confirmation)).toBeTruthy();

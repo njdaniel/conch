@@ -98,6 +98,7 @@ export const VOICE_FUNCTIONS = [
   'voiceSetDevices',
   'voiceSetTalkMode',
   'voiceSetVolumes',
+  'voiceCallQuality',
   'voiceDevices',
   'voiceSaveDevice',
   'voiceKeyDevices',

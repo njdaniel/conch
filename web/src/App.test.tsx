@@ -36,7 +36,8 @@ function serve(routes: Record<string, Handler>) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input);
     const headers = new Headers(init?.headers);
-    const handler = routes[path];
+    // A route may leave out the id that goes with a channel's name (#3736).
+    const handler = routes[path] ?? routes[path.replace(/[?&]channel_id=\d+$/, '')];
     return Promise.resolve(handler ? handler(headers.get('Authorization'), init) : json({}, 404));
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -1071,6 +1072,8 @@ describe('sign-in', () => {
     window.sessionStorage.setItem('conch.web.token', 'conch_stored_operator');
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('failed'))));
     render(<App origin={origin} />);
+    // The page tries by itself (issue #3810); the form is the person's choice.
+    fireEvent.click(await screen.findByRole('button', { name: 'Use another sign-in' }));
     await screen.findByText('Cannot reach the server');
     let revoked: string | null = null;
     serve({
@@ -1238,8 +1241,8 @@ describe('lobby', () => {
     expect(within(list).queryByRole('list', { name: 'In voice in #dev' })).toBeNull();
     // One read of ops's members for the names, and none of dev's (nobody
     // there); general's is the page's own, for the channel on screen.
-    const membersReads = () => fetchMock.mock.calls.map(([input]) => (typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url)).filter((p) => p.endsWith('/members'));
-    expect(membersReads().filter((p) => p !== '/v1/channels/general/members')).toEqual(['/v1/channels/ops/members']);
+    const membersReads = () => fetchMock.mock.calls.map(([input]) => (typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url)).filter((p) => /^\/v1\/channels\/[^/]+\/members(\?|$)/.test(p));
+    expect(membersReads().filter((p) => !p.startsWith('/v1/channels/general/members'))).toEqual(['/v1/channels/ops/members?channel_id=2']);
     // Still nothing outside the strip offers to join, or names voice.
     expect(controlsOutside(voice, /join|voice/i)).toEqual([]);
     // A name opens the channel, and nothing more.

@@ -80,6 +80,11 @@ const (
 	// while LiveKit cannot be reached; it doubles from the first to the second.
 	voiceBackoffMin = time.Second
 	voiceBackoffMax = 30 * time.Second
+	// voiceUnreadHold is how long a room that cannot be read, while LiveKit
+	// answers, keeps its channel's presence from being available
+	// (unreadLocked): several passes that wait for LiveKit's whole time limit,
+	// and no longer, because a client offers no Join while it is not available.
+	voiceUnreadHold = 15 * time.Second
 	// voicePollConcurrency is how many rooms one pass polls at once.
 	voicePollConcurrency = 8
 	// voiceRemovalDedupe keeps one successful removal from being audited twice
@@ -201,6 +206,10 @@ type voiceRoomState struct {
 	id        int64
 	name      string
 	channelID int64
+	// publishes is voiceRoomPublishes: every participant may publish a
+	// microphone, so one without it is given it unless muted (repairMutes).
+	// False for a net's room, whose monitors only listen.
+	publishes bool
 	// order puts the room's transmit rows into the audit log in the order
 	// the transmit rule produced them. Whoever changes transmit (a pass, a
 	// report, a removal, the room being forgotten) holds order from before
@@ -217,16 +226,24 @@ type voiceRoomState struct {
 	// taken before order, and only by reports, so that however many reports
 	// are waiting, only one of them at a time contends with a pass for order.
 	reports chan struct{}
-	// lastSession is when a session was last issued for the room.
+	// lastSession is when a session was last issued for the room, and
+	// lastPerson when one was issued to a person.
 	lastSession time.Time
+	lastPerson  time.Time
 	// marked means a sweep found the room in LiveKit: it is polled on the next
 	// pass whatever else is true, and the mark is cleared once polled.
 	marked       bool
 	participants map[int64]voiceSeen
 	// stale means participants is what was last seen, not what is known: a
-	// LiveKit call for this room failed and it has not been read since.
-	// Presence shows nobody in a stale room.
+	// LiveKit call for this room failed, or an outage passed, and it has not
+	// been read since. Presence shows nobody in a stale room, and while it may
+	// still be read soon it does not call the channel available either
+	// (unreadLocked, issue #3857). Only hideLocked sets it, and always with
+	// marked, so a stale room is on every pass until one has read it.
 	stale bool
+	// staleSince is when stale was set, or when LiveKit answered again if that
+	// was later.
+	staleSince time.Time
 	// retired means the room was rotated away and its state dropped: a pass
 	// that was already reading it must not report what it finds.
 	retired bool
@@ -326,6 +343,11 @@ type voiceRoomState struct {
 	// (voiceCameraTrackKey): each is audited once, and one still listed
 	// after its withdrawal was confirmed is removed with its publisher.
 	camTracks map[string]*voiceCameraTrack
+	// mutes is who a moderator muted for everyone, as conchd last read it for
+	// this room (docs/design/moderation.md §12): what presence shows. The
+	// database decides; LiveKit's permission is written from there, never from
+	// this. Under voicePoller.mu.
+	mutes map[int64]voiceMuteSeen
 	// claims puts the room's share and camera claims, their stops and the
 	// passes' withdrawals in one order, so that none takes away a grant
 	// another has just made, and a share's grant and a camera's never
@@ -397,6 +419,11 @@ type voicePoller struct {
 	// agentsAmong is Store.AgentsAmong, by which a pass tells the agents it
 	// was listed from the people. A test seam like the two above.
 	agentsAmong func(ctx context.Context, ids []int64) ([]int64, error)
+	// voiceMuted and mutedIn are Store.VoiceMuted, the read before every
+	// permission written and token signed for a person, and
+	// Store.VoiceMutedIn, a pass's. Test seams like the above.
+	voiceMuted func(ctx context.Context, channelID, principalID int64) (bool, error)
+	mutedIn    func(ctx context.Context, channelID int64) ([]int64, error)
 	// memberRooms is Store.VoiceRoomsForMember, the read behind the
 	// immediate removal of a disabled principal, and channelRooms is
 	// Store.VoiceRoomsForChannel, the read behind that of a removed member.
@@ -509,7 +536,8 @@ type voicePoller struct {
 	// removed remembers recent successful removals for audit de-duplication.
 	removed map[string]time.Time
 	// contacted is whether LiveKit has answered at least once; down is the
-	// current outage state. Presence is available only when contacted && !down.
+	// current outage state. Presence is available only when contacted && !down,
+	// and, for one channel, when its room has been read since (unreadLocked).
 	contacted bool
 	down      bool
 	backoff   time.Duration
@@ -565,6 +593,8 @@ func newVoicePoller(s *Server) *voicePoller {
 		entitle:         s.voiceEntitlement,
 		storedRooms:     s.store.ListVoiceRooms,
 		agentsAmong:     s.store.AgentsAmong,
+		voiceMuted:      s.store.VoiceMuted,
+		mutedIn:         s.store.VoiceMutedIn,
 		stays:           make(map[voicePlace]agentStay),
 		openVoiceJoins:  s.store.OpenVoiceJoins,
 		voiceIssuers:    s.store.AgentVoiceIssuers,
@@ -903,8 +933,10 @@ func (p *voicePoller) wakeIfIdle(idle bool) {
 
 // noteSession records that a session was issued for room, so the next pass
 // polls it. It is called before the token is signed: by the time a token
-// exists, the room is already known to be in use.
-func (p *voicePoller) noteSession(room store.VoiceRoom) {
+// exists, the room is already known to be in use. An agent's session is polled
+// for like any other, but is no arrival in a temporary room: an agent does not
+// keep one open (03 §6.4), however often it asks.
+func (p *voicePoller) noteSession(room store.VoiceRoom, agent bool) {
 	if room.NetID != 0 {
 		return // net rooms arrive with V5; see roomLocked
 	}
@@ -914,7 +946,10 @@ func (p *voicePoller) noteSession(room store.VoiceRoom) {
 	idle := !p.roomInUseLocked(now)
 	r := p.roomLocked(room)
 	r.lastSession = now
-	p.roomArrivalLocked(room.ChannelID, now)
+	if !agent {
+		r.lastPerson = now
+		p.roomArrivalLocked(room.ChannelID, now)
+	}
 	p.mu.Unlock()
 	// With any room in use the loop is waiting out a gap, and this room is
 	// polled when it ends. So asking for sessions, in this channel or another,
@@ -931,7 +966,7 @@ func (p *voicePoller) roomLocked(room store.VoiceRoom) *voiceRoomState {
 	r := p.rooms[room.RoomName]
 	if r == nil {
 		r = &voiceRoomState{
-			id: room.ID, name: room.RoomName, channelID: room.ChannelID, participants: map[int64]voiceSeen{}, evicted: map[int64]uint64{},
+			id: room.ID, name: room.RoomName, channelID: room.ChannelID, publishes: voiceRoomPublishes(room), participants: map[int64]voiceSeen{}, evicted: map[int64]uint64{},
 			reports: make(chan struct{}, 1), withdrawing: map[voiceWithdrawKey]uint64{},
 			shares: map[int64]*voiceShare{}, cameras: map[int64]*voiceCamera{}, camWithdrawing: map[voiceWithdrawKey]uint64{}, camTracks: map[string]*voiceCameraTrack{},
 		}
@@ -996,7 +1031,6 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		}
 		return true
 	}
-	p.succeed()
 	inLiveKit := make(map[string]struct{}, len(listed))
 	for _, r := range listed {
 		inLiveKit[r.Name] = struct{}{}
@@ -1007,11 +1041,38 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		// is tried again soon, but not on every tick: without a new due time
 		// the loop would ask LiveKit for its rooms forty times a second for
 		// as long as the store stayed broken.
+		p.succeed()
 		slog.ErrorContext(ctx, "voice: sweep could not read stored rooms", "error", err)
 		p.mu.Lock()
 		p.nextSweep = now.Add(voiceSweepRetry)
 		p.mu.Unlock()
 		return true
+	}
+	// In one step with the end of an outage, or with the first contact: from
+	// then on presence says voice is available, and must not say so of a room
+	// with people in it that no pass has read yet (issue #3857).
+	p.mu.Lock()
+	answered := p.now()
+	back := p.down || !p.contacted
+	for _, sr := range stored {
+		if sr.NetID != 0 {
+			continue
+		}
+		r := p.roomLocked(sr)
+		// A room LiveKit no longer has is polled while the log has an agent
+		// in it: that the agent is gone is for a pass to say.
+		_, has := inLiveKit[sr.RoomName]
+		if has || p.hasStayLocked(sr.ChannelID) {
+			r.marked = true
+		}
+		if has && back {
+			r.hideLocked(answered)
+		}
+	}
+	changed := p.succeedLocked()
+	p.mu.Unlock()
+	if changed {
+		p.notifyAll()
 	}
 	retired, retiredErr := p.retiredRooms(ctx)
 	if retiredErr != nil {
@@ -1032,17 +1093,6 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		next = joinsAt
 	}
 	p.nextSweep = next
-	for _, sr := range stored {
-		if sr.NetID != 0 {
-			continue
-		}
-		r := p.roomLocked(sr)
-		// A room LiveKit no longer has is polled while the log has an agent
-		// in it: that the agent is gone is for a pass to say.
-		if _, ok := inLiveKit[sr.RoomName]; ok || p.hasStayLocked(sr.ChannelID) {
-			r.marked = true
-		}
-	}
 	p.mu.Unlock()
 
 	p.sweepTemporaryRooms(ctx, stored, inLiveKit)
@@ -1180,24 +1230,30 @@ func (p *voicePoller) runPass(ctx context.Context) bool {
 	default:
 		// LiveKit answered for at least one room, so it is reachable. A room
 		// it could not answer for (one bad response must not stop enforcement
-		// everywhere) is hidden from presence and tried again next pass.
-		p.succeed()
+		// everywhere) is hidden from presence and tried again next pass. Its
+		// channel's presence is not available meanwhile (unreadLocked).
+		now = p.now()
+		counted := false
+		p.mu.Lock()
+		for _, r := range failed {
+			// A room hidden with people in it changes its channel's count.
+			counted = counted || !r.stale && len(r.participants) > 0
+			r.hideLocked(now)
+		}
+		changed := p.succeedLocked()
+		p.mu.Unlock()
+		if changed {
+			p.notifyAll()
+		}
 		if len(failed) > 0 {
 			slog.WarnContext(ctx, "voice: some rooms could not be read; they are hidden and retried", "rooms", len(failed), "error", failure)
-			p.mu.Lock()
-			var channels []int64
+			// On every pass that fails, not only the first: that is also how
+			// the channel's readers learn that voiceUnreadHold has passed. A
+			// socket sends nothing when its document is the same.
 			for _, r := range failed {
-				if !r.stale && len(r.participants) > 0 {
-					channels = append(channels, r.channelID)
-				}
-				r.stale, r.marked = true, true
+				p.notify(r.channelID)
 			}
-			p.mu.Unlock()
-			for _, id := range channels {
-				p.notify(id)
-			}
-			// A room hidden with people in it changes its channel's count.
-			if len(channels) > 0 {
+			if counted {
 				p.notifyOccupancy()
 			}
 		}
@@ -1308,7 +1364,23 @@ func (p *voicePoller) pollRoom(ctx context.Context, r *voiceRoomState) error {
 		}
 	}
 	fold.agents = p.agentsInRoom(ctx, r, seen, stuck, agents, agentsUnknown, undecided)
+	if len(parts) != 0 {
+		muted, err := p.mutedIn(ctx, r.channelID)
+		if err != nil {
+			// Nobody's microphone is touched on this pass, and presence
+			// keeps what it showed.
+			slog.ErrorContext(ctx, "voice: could not read who is muted in a room; the next pass retries", "channel", r.channelID, "error", err)
+			again = true
+		} else {
+			fold.mutes, fold.mutesKnown = muted, true
+		}
+	}
 	withdraw, camWithdraw, orphans := p.applyRoom(ctx, r, seen, fold, undecided, lost, again, since)
+	// A microphone LiveKit lets through or refuses against a moderator's mute
+	// is put right first: until then a muted person may be heard.
+	if p.repairMutes(ctx, r, seen, fold, agents, agentsUnknown) {
+		p.markRoom(r)
+	}
 	// Companions whose person has been gone past the grace are removed, like
 	// the withdrawals, after the pass is applied and outside its locks.
 	if p.removeOrphans(ctx, r, orphans) {
@@ -1665,11 +1737,14 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	counted := !sameOccupants(old, next, r.stale)
 	// A stale room shown again shows people it hid, even when they are the
 	// same as before the failure and none of the cases above saw a change
-	// (issue #610). An empty room shows nothing either way.
-	if r.stale && len(next) > 0 {
+	// (issue #610). An empty one makes its channel available again.
+	if r.stale {
 		changed = true
 	}
 	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone, staleScreens)
+	if p.foldMutesLocked(r, fold, next, since) {
+		changed = true
+	}
 	r.participants = next
 	r.stale = false
 	r.marked = again
@@ -1699,11 +1774,16 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 // For the audit of agents (agent_voice_audit.go), listed is everybody LiveKit
 // listed, entitled or not, and agents every agent that is still in the room as
 // far as the pass knows, also one it could not remove.
+//
+// mutes is everybody muted for everyone in the channel, when mutesKnown says
+// it could be read (repairMutes, foldMutesLocked).
 type voiceFold struct {
 	direct, viaViewer map[int64]bool
 	screens, views    map[int64]livekit.Participant
 	listed            []livekit.Participant
 	agents            map[int64]agentListed
+	mutes             []int64
+	mutesKnown        bool
 }
 
 // voiceOrphan is a p<id>.screen to remove: its person has not been in the room
@@ -1811,9 +1891,13 @@ func (p *voicePoller) fail(ctx context.Context, err error) {
 	wait := p.backoff
 	// What was last seen is no longer known. It stays hidden after LiveKit
 	// answers again until each room has been read: a sweep can end the
-	// outage before any room is polled.
+	// outage before any room is polled. A room no pass would poll holds
+	// nobody, as before the outage. It is left alone: nothing would read it,
+	// so its channel would wait for ever.
 	for _, r := range p.rooms {
-		r.stale = true
+		if p.polledLocked(r, now) {
+			r.hideLocked(now)
+		}
 	}
 	p.roomsUnknownLocked()
 	p.mu.Unlock()
@@ -1845,16 +1929,61 @@ func (p *voicePoller) health() schema.HealthVoice {
 // first contact; subscribers are told because availability changed.
 func (p *voicePoller) succeed() {
 	p.mu.Lock()
-	changed := p.down || !p.contacted
-	if p.down {
-		slog.Info("voice: livekit reachable again")
-	}
-	p.down, p.contacted = false, true
-	p.backoff, p.retryAt = 0, time.Time{}
+	changed := p.succeedLocked()
 	p.mu.Unlock()
 	if changed {
 		p.notifyAll()
 	}
+}
+
+// succeedLocked is succeed for a caller that holds p.mu. It reports whether
+// availability changed: the caller then calls notifyAll, with the lock
+// released.
+func (p *voicePoller) succeedLocked() bool {
+	changed := p.down || !p.contacted
+	if p.down {
+		slog.Info("voice: livekit reachable again")
+		// The time a room may keep its channel waiting starts here, not when
+		// the outage did.
+		now := p.now()
+		for _, r := range p.rooms {
+			if r.stale {
+				r.staleSince = now
+			}
+		}
+	}
+	p.down, p.contacted = false, true
+	p.backoff, p.retryAt = 0, time.Time{}
+	return changed
+}
+
+// hideLocked makes r stale: what is known of it is what was last seen. It is
+// marked with it, so the next pass reads it, whatever else would have put it
+// in use, and every pass after that until one succeeds. The caller holds
+// voicePoller.mu.
+func (r *voiceRoomState) hideLocked(now time.Time) {
+	if !r.stale {
+		r.stale, r.staleSince = true, now
+	}
+	r.marked = true
+}
+
+// unreadLocked reports whether a room of channelID is waiting to be read, so
+// that who is in the channel's voice is not known: its presence is then not
+// available, which is not the same as "nobody is there" (issue #3857: a page
+// ends its share when it is told that). It is false again once the room has
+// been read, which the pass right after an outage does, and at the latest
+// after voiceUnreadHold: a room LiveKit cannot answer for, while it answers
+// for others, must not keep people out of the channel's voice. It then shows
+// nobody. The caller holds p.mu.
+func (p *voicePoller) unreadLocked(channelID int64) bool {
+	now := p.now()
+	for _, r := range p.rooms {
+		if r.channelID == channelID && r.stale && now.Sub(r.staleSince) < voiceUnreadHold {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -2147,7 +2276,9 @@ func (p *voicePoller) writeEvent(ctx context.Context, e voiceEvent) error {
 // snapshot is the whole voice state of a channel as a v1 reader sees it. It
 // never contains a room name or a token. Participants last seen are not
 // reported while LiveKit cannot be reached (schema: not available implies no
-// rooms), and nothing is available until LiveKit has answered once.
+// rooms), and nothing is available until LiveKit has answered once. After an
+// outage, a failed read and a start, a channel is available once its room has
+// been read (unreadLocked).
 //
 // viewer is who reads it. Everything in it is the same for every reader but
 // share_ended, which says why the viewer's own last share ended and is in
@@ -2259,7 +2390,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 	if ended, ok := p.cameraEnded[voiceShareEndKey{channelID: channelID, principalID: viewer}]; ok && viewer != 0 {
 		base.CameraEnded = &ended
 	}
-	if !p.contacted || p.down {
+	if !p.contacted || p.down || p.unreadLocked(channelID) {
 		return build(), nil
 	}
 	base.Available = true
@@ -2278,7 +2409,11 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 		}
 		shown := v1Sharer(rows, viewer)
 		for pid, s := range r.participants {
-			transmitting := s.presenceTransmitting()
+			// Whoever a moderator muted is never shown transmitting, in any
+			// version: what a pass last saw of the microphone can be older
+			// than the mute (VoiceParticipantV3.Normalized).
+			muted := r.mutes[pid].muted
+			transmitting := s.presenceTransmitting() && !muted
 			// A camera likewise: from the claim's answer until it ends
 			// (ADR-015, design §5), whichever of their participants sends it.
 			camera := r.cameras[pid] != nil && !r.cameras[pid].pending
@@ -2299,6 +2434,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 					Camera:       camera,
 					Muted:        s.muted,
 					Deafened:     s.deafened,
+					ServerMuted:  muted,
 				}
 				if row != nil {
 					started := schema.NewTimestamp(row.startedAt)
@@ -2309,7 +2445,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 					}
 				}
 				if v3 {
-					roomV3.Participants = append(roomV3.Participants, part)
+					roomV3.Participants = append(roomV3.Participants, part.Normalized())
 				} else {
 					roomV2.Participants = append(roomV2.Participants, part.Legacy())
 				}

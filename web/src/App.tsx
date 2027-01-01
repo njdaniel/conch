@@ -21,6 +21,7 @@ import { Lobby } from './Lobby';
 import { ReportProblem } from './Report';
 import { OperatorWarning } from './OperatorWarning';
 import { archivedLine, channelArchived, isArchived } from './archived';
+import { channelMismatch, channelMoved, channelRef, nameMovedSendLine } from './channelTarget';
 import { announcementLine, channelAnnouncementOnly, postingRestricted } from './announcement';
 import { ChannelSettingsAsk } from './ChannelSettingsAsk';
 import { RenameChannel } from './RenameChannel';
@@ -28,7 +29,7 @@ import { SetTopic } from './SetTopic';
 import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './dm/DmContext';
 import { scopeKey } from './dm/keys';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
-import type { ChannelDocV1 } from './schema/channel';
+import type { ChannelDocV1, ChannelV0 } from './schema/channel';
 import type { ChannelNoticeV1 } from './schema/generated';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
@@ -49,8 +50,9 @@ import { Setup } from './Setup';
 import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
+import { backoff } from './state/feed';
 import { ComposerAttachmentProvider, whisperNotice, type ComposerAttachmentContextValue } from './Composer';
-import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, storedAudience, type StoredTarget } from './state/draftStore';
+import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, savePending, storedAudience, type StoredTarget } from './state/draftStore';
 import { draftFor, draftsReducer, initialDrafts, initialTargets, targetFor, targetsReducer, type Target, type TargetAction } from './state/drafts';
 import type { Audience, MessageV2 } from './schema/message';
 import {
@@ -66,7 +68,9 @@ import {
   type NewDraftAttachment,
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
+import { createSendLanes } from './state/sendLane';
 import { useLiveChannel } from './useLiveChannel';
+import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
 import { useNotifications } from './useNotifications';
 import { usePush } from './usePush';
@@ -216,24 +220,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A channel's name now, by its id.
   const nameOf = useCallback((id: number) => channelsNow.current.channels.find((c) => c.id === id)?.name ?? null, []);
 
-  // A credential left by an earlier load of this tab is checked once.
+  // A credential left by an earlier load of this tab is checked once it can be:
+  // no answer, or a server that fails (a proxy in front answers 502 while
+  // conchd restarts), says nothing about it, and is asked again (issue #3810).
   const restoring = auth.phase === 'restoring';
   usePageReady(!restoring);
+  const [restoreAsked, setRestoreAsked] = useState(0);
   useEffect(() => {
     if (!restoring) return;
-    let live = true;
-    void api.restore().then((result) => {
-      if (!live) return;
-      if (!result.ok) dispatchAuth({ type: 'failed', failure: result.failure });
-      // An operator credential found where only a member's may last is held
-      // back for the warning, as at sign-in.
-      else if (result.value.warn) dispatchAuth({ type: 'held', principal: result.value.principal });
-      else dispatchAuth({ type: 'verified', principal: result.value.principal });
-    });
-    return () => {
-      live = false;
+    const ended = new AbortController();
+    let retry: number | undefined;
+    const check = (tries: number) => {
+      void api.restore(ended.signal).then((result) => {
+        if (ended.signal.aborted) return;
+        if (!result.ok) {
+          if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
+            dispatchAuth({ type: 'unreachable' });
+            retry = window.setTimeout(() => { check(tries + 1); }, backoff(tries));
+          } else dispatchAuth({ type: 'failed', failure: result.failure });
+        }
+        // An operator credential found where only a member's may last is held
+        // back for the warning, as at sign-in.
+        else if (result.value.warn) dispatchAuth({ type: 'held', principal: result.value.principal });
+        else dispatchAuth({ type: 'verified', principal: result.value.principal });
+      });
     };
-  }, [restoring]);
+    check(0);
+    return () => {
+      ended.abort();
+      window.clearTimeout(retry);
+    };
+  }, [restoring, restoreAsked]);
 
   const signedIn = auth.phase === 'signedIn';
   const principal = auth.phase === 'signedIn' ? auth.principal : null;
@@ -255,29 +272,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
-  // sends the page back to sign-in.
+  // sends the page back to sign-in. Anything else is asked again by itself:
+  // no socket is open before there is a channel, so nothing else would find
+  // out that the server is back (issue #3810).
   useEffect(() => {
     if (!signedIn) return;
     let live = true;
+    let retry: number | undefined;
     if (attempt === 0) dispatchConnection({ type: 'started' });
-    void api.listChannels().then((result) => {
-      if (!live) return;
-      if (result.ok) {
-        dispatchConnection({ type: 'reached' });
-        dispatchChannels({
-          type: 'loaded',
-          channels: result.value,
-          preferred: channelFromHash(window.location.hash),
-          remembered: rememberedChannel(),
-        });
-      } else if (result.failure === 'unauthorized') {
-        dispatchAuth({ type: 'unauthorized' });
-      } else {
-        dispatchConnection({ type: 'lost' });
-      }
-    });
+    const load = (tries: number) => {
+      void api.listChannels().then((result) => {
+        if (!live) return;
+        if (result.ok) {
+          dispatchConnection({ type: 'reached' });
+          dispatchChannels({
+            type: 'loaded',
+            channels: result.value,
+            preferred: channelFromHash(window.location.hash),
+            remembered: rememberedChannel(),
+          });
+        } else if (result.failure === 'unauthorized') {
+          dispatchAuth({ type: 'unauthorized' });
+        } else {
+          dispatchConnection({ type: 'lost' });
+          retry = window.setTimeout(() => { load(tries + 1); }, backoff(tries));
+        }
+      });
+    };
+    load(0);
     return () => {
       live = false;
+      window.clearTimeout(retry);
     };
   }, [signedIn, attempt, dispatchChannels]);
 
@@ -300,9 +325,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     // kept without it would come back addressed to the whole channel.
     readonly targets: Readonly<Record<number, StoredTarget>>;
   } | null>(null);
-  // Whether the drafts kept in this tab for a reload (issue #1039) have been
-  // given back; until then nothing is written, so the empty start cannot
-  // overwrite them.
+  // Whether the drafts and pending sends kept in this tab for a reload (issues
+  // #1039 and #3813) have been given back; until then nothing is written, so
+  // the empty start cannot overwrite them.
   const [draftsReady, setDraftsReady] = useState(false);
   // The audiences kept across a reload that are not yet checked against the
   // channel's nets and members, by channel id. Until then the draft cannot
@@ -457,10 +482,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
   }, [channels.selected]);
 
-  // A channel renamed (issue #728), however the page learned it: the
-  // operator's own answer, the events socket, or the list read again. The
-  // list, the open channel and everything kept by its name move to the new
-  // one; nothing is reloaded and no socket is reopened.
   const invalidateChannel = useCallback((id: number) => {
     channelEpochs.current.set(id, (channelEpochs.current.get(id) ?? 0) + 1);
     for (const [key, upload] of uploadControllers.current) {
@@ -469,43 +490,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       uploadControllers.current.delete(key);
     }
   }, []);
-
-  const renamed = useCallback(
-    (id: number, name: string) => {
-      const was = channelsNow.current.channels.find((c) => c.id === id);
-      if (was === undefined || was.name === name) return;
-      const pending = chatFor(chatNow.current, was.name).pending.filter((p) => p.phase === 'posting' || p.phase === 'reconciling');
-      const uploading = Object.entries(attachmentsNow.current.channels[was.name] ?? {}).flatMap(([scope, attachments]) =>
-        attachments.filter((attachment) => attachment.status === 'uploading').map((attachment) => ({ scope, attachment })),
-      );
-      invalidateChannel(id);
-      dispatchChannels({ type: 'renamed', id, name });
-      dispatchChat({ type: 'renamed', from: was.name, to: name });
-      for (const send of pending) {
-        dispatchChat({
-          type: 'sendFailed',
-          channel: name,
-          localId: send.localId,
-          outcome: 'unconfirmed',
-          ...(send.requestId === undefined ? {} : { requestId: send.requestId }),
-        });
-      }
-      dispatchDrafts({ type: 'renamed', from: was.name, to: name });
-      dispatchTargets({ type: 'renamed', from: was.name, to: name });
-      dispatchAttachments({ type: 'renamed', from: was.name, to: name });
-      for (const { scope, attachment } of uploading) {
-        dispatchAttachments({
-          type: 'cancelled',
-          channel: name,
-          audience: audienceForScope(scope),
-          clientId: attachment.clientId,
-          generation: attachmentsNow.current.generation,
-          attempt: attachment.attempt,
-        });
-      }
-    },
-    [invalidateChannel, dispatchChannels, dispatchChat, dispatchAttachments],
-  );
 
   // Everything the page keeps of a channel it can no longer open: its
   // messages, draft and audience go too, so a later channel given the same
@@ -542,11 +526,64 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchChannels({ type: 'lost', name });
   }, [dispatchChannels, dropChannel]);
 
+  // Everything kept by the name of a channel moves to its new one (issue
+  // #728); nothing is reloaded and no socket is reopened. All the renamed
+  // channels at once, by id: one may have the name another had, and two may
+  // have swapped theirs (issue #3723).
+  const moveNames = useCallback(
+    (now: ReadonlyMap<number, string>) => {
+      const names = new Map<string, string>();
+      const unsettled: (() => void)[] = [];
+      for (const { id, name: was } of channelsNow.current.channels) {
+        const name = now.get(id);
+        if (name === undefined || name === was) continue;
+        names.set(was, name);
+        for (const send of chatFor(chatNow.current, was).pending) {
+          if (send.phase !== 'posting' && send.phase !== 'reconciling') continue;
+          unsettled.push(() => {
+            dispatchChat({
+              type: 'sendFailed',
+              channel: name,
+              localId: send.localId,
+              outcome: 'unconfirmed',
+              ...(send.requestId === undefined ? {} : { requestId: send.requestId }),
+            });
+          });
+        }
+        for (const [scope, attachments] of Object.entries(attachmentsNow.current.channels[was] ?? {})) {
+          for (const attachment of attachments) {
+            if (attachment.status !== 'uploading') continue;
+            unsettled.push(() => {
+              dispatchAttachments({
+                type: 'cancelled',
+                channel: name,
+                audience: audienceForScope(scope),
+                clientId: attachment.clientId,
+                generation: attachmentsNow.current.generation,
+                attempt: attachment.attempt,
+              });
+            });
+          }
+        }
+        invalidateChannel(id);
+      }
+      dispatchChat({ type: 'renamed', names });
+      dispatchDrafts({ type: 'renamed', names });
+      dispatchTargets({ type: 'renamed', names });
+      dispatchAttachments({ type: 'renamed', names });
+      for (const settle of unsettled) settle();
+    },
+    [invalidateChannel, dispatchChat, dispatchAttachments],
+  );
+
   // The slow way (issue #728): a call for a channel answered
   // channel_not_found. The list is read again and the channel found by its
   // id: under a new name, the page applies the rename; not there at all, it
   // is lost, as after a 1008. It resolves to the channel's name now, or null.
   // One read at a time for a channel: calls that fail together share it.
+  //
+  // A channel whose new name another one has here takes that one along: it has
+  // a new name too, or is gone (issue #3723).
   const refinding = useRef(new Map<number, Promise<string | null>>());
   const refind = useCallback(
     (id: number): Promise<string | null> => {
@@ -558,20 +595,71 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
           return null;
         }
-        const found = result.value.find((c) => c.id === id);
-        const was = channelsNow.current.channels.find((c) => c.id === id);
-        if (found === undefined) {
-          if (was !== undefined) loseChannel(id, was.name);
-          return null;
+        const held = channelsNow.current.channels;
+        const names = new Map<number, string>();
+        let was = held.find((c) => c.id === id);
+        while (was !== undefined && !names.has(was.id)) {
+          const { id: at, name } = was;
+          const now = result.value.find((c) => c.id === at)?.name;
+          if (now === undefined) loseChannel(at, name);
+          if (now === undefined || now === name) break;
+          names.set(at, now);
+          was = held.find((c) => c.name === now);
         }
-        renamed(id, found.name);
-        return found.name;
+        if (names.size > 0) {
+          moveNames(names);
+          dispatchChannels({ type: 'renamed', names });
+        }
+        return result.value.find((c) => c.id === id)?.name ?? null;
       });
       refinding.current.set(id, reading);
       return reading;
     },
-    [loseChannel, renamed],
+    [loseChannel, moveNames, dispatchChannels],
   );
+  const refreshNow = useRef<() => void>(() => undefined);
+
+  // A channel renamed, as the operator's own answer or the events socket says.
+  // While another one here has that name, the list says what became of that.
+  const renamed = useCallback(
+    (id: number, name: string) => {
+      const held = channelsNow.current.channels;
+      if (!held.some((c) => c.id === id && c.name !== name)) return;
+      if (held.some((c) => c.name === name)) {
+        void refind(id).then(() => {
+          if (nameOf(id) !== name) refreshNow.current();
+        });
+        return;
+      }
+      const names = new Map([[id, name]]);
+      moveNames(names);
+      dispatchChannels({ type: 'renamed', names });
+    },
+    [refind, moveNames, nameOf, dispatchChannels],
+  );
+
+  // A channel the person made or joined, which is opened. Another one here may
+  // still have its name: that one has another name now, which the list tells
+  // (issue #3736). Until it does, nothing kept by the name goes to the new one.
+  const enterChannel = useCallback((channel: ChannelV0) => {
+    const enter = () => {
+      dispatchChannels({ type: 'created', channel });
+    };
+    const holder = () => channelsNow.current.channels.find((c) => c.name === channel.name && c.id !== channel.id);
+    const other = holder();
+    if (other === undefined) {
+      enter();
+      return;
+    }
+    const asked = principalNow.current;
+    void refind(other.id).then(() => {
+      // Signed out meanwhile, or in as somebody else.
+      if (!channelsNow.current.loaded || principalNow.current !== asked) return;
+      if (holder() === undefined) enter();
+      else refreshNow.current();
+    });
+  }, [refind, dispatchChannels]);
+
   const onMissing = useCallback(
     (id: number) => {
       void refind(id);
@@ -679,7 +767,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     channelsNow,
     empty: channels.loaded && channels.channels.length === 0,
     dispatchChannels,
-    renamed,
+    renamed: moveNames,
     forget: dropChannel,
     onUnauthorized,
     reloadReadState: reloadCounts,
@@ -689,6 +777,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     refreshOwnChannels();
     previewSignal();
   }, [refreshOwnChannels, previewSignal]);
+  refreshNow.current = refreshChannels;
   const { frames, push: pushFrame, clear: clearFrames } = useFrames();
   const onMessageFrame = useCallback((message: MessageV2) => { pushFrame({ kind: 'message', message }); }, [pushFrame]);
   const onReadStateFrame = useCallback((state: ReadStateV1) => { pushFrame({ kind: 'readState', state }); }, [pushFrame]);
@@ -772,7 +861,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onDirectoryChanged: directoryChanged,
     onBlocksChanged: blocks.signal,
   });
-  const manifestReads = useManifestReadControl(signedIn, directory.tick);
+  // Each events-socket open reads the permissions again; count it so its
+  // directory answer can lift a 404 stop when the signal was lost (#3843).
+  const manifestReads = useManifestReadControl(signedIn, directory.tick + permissionsTick);
   // The server's word that the directory changed (issue #993): the community
   // panel, the picker and this channel's people are read again and replaced.
   // The open channel's people moved (conch.channel_members.v1): the preview
@@ -968,6 +1059,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // Their names (issue #1103), from the channel's members; the page's own
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
+  // Their pictures, and those of the people in direct messages (issue #3763).
+  // The permissions are counted too: they are read at each open of the events
+  // socket, and a directory signal sent while a channel was opened reached no
+  // one here (issue #3841).
+  const pictures = usePictures({ viewer: principal?.id ?? null, avatar: principal?.avatar_sha256, people: live.people, tick: directory.tick + permissionsTick, reachable: connection === 'connected', onUnauthorized });
 
   // Go to message: run detail closes, and once the conversation is on screen
   // again it shows the message the run answers, with focus on it. A
@@ -1042,11 +1138,21 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [origin, principalId]);
   const principalNow = useRef(principalId);
   principalNow.current = principalId;
+  // Sends come back after a reload with the ids they had (issue #3813), so the
+  // ids of this page must not repeat them: an answer to one would then act on
+  // the other, and could widen a draft's audience (issue #1066).
+  const [pageNonce] = useState(api.newClientNonce);
   const nextRequest = useRef(1);
+  const sendLanes = useRef(createSendLanes());
+  // The generation whose credential the server has refused. The reset that
+  // starts the next one comes only after a render, and until then the lane
+  // would start the next message, lose it to the same 401 and put its text over
+  // the one just given back (issue #3818).
+  const endedGeneration = useRef<number | null>(null);
 
   const activeSend = useCallback((send: FrozenSend): boolean => {
     return mounted.current && originNow.current === send.origin && principalNow.current === send.principal &&
-      attachmentsNow.current.generation === send.generation &&
+      attachmentsNow.current.generation === send.generation && endedGeneration.current !== send.generation &&
       (channelEpochs.current.get(send.channelId) ?? 0) === send.channelEpoch &&
       channelsNow.current.channels.some((channel) => channel.id === send.channelId && channel.name === send.channel);
   }, []);
@@ -1062,14 +1168,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       channel,
       channelEpoch: channelEpochs.current.get(channelId) ?? 0,
       generation: attachmentsNow.current.generation,
-      requestId: `browser-send-${String(nextRequest.current++)}`,
+      requestId: `browser-send-${pageNonce}-${String(nextRequest.current++)}`,
       body,
       ...(normalized === undefined ? {} : { audience: normalized }),
       ...(threadRootId === undefined ? {} : { threadRootId }),
       attachments: frozen,
       ...(frozen.length === 0 ? {} : { payload: attachmentPayload(frozen) }),
     };
-  }, [principalId, origin]);
+  }, [principalId, origin, pageNonce]);
 
   const markSent = useCallback((send: FrozenSend, localId: number, message: MessageV2) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -1085,9 +1191,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [nameOf, dispatchChat]);
 
   // One POST per click. Nothing here sends a message a second time on its own.
-  const post = useCallback((send: FrozenSend, localId: number) => {
-    if (!activeSend(send)) return;
-    void api.postMessage(send.channel, send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
+  const post = useCallback((send: FrozenSend, localId: number): Promise<void> => {
+    if (!activeSend(send)) return Promise.resolve();
+    return api.postMessage(channelRef(send.channel, send.channelId), send.body, send.threadRootId === undefined ? send.audience : undefined, send.payload, send.threadRootId).then((result) => {
       if (!activeSend(send)) return;
       const name = nameOf(send.channelId) ?? send.channel;
       if (result.ok) {
@@ -1105,6 +1211,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         } else {
           dispatchChat({ type: 'sendFailed', channel: name, localId, outcome: 'failed', requestId: send.requestId });
         }
+        endedGeneration.current = send.generation;
         dispatchAuth({ type: 'unauthorized' });
       } else {
         // A refusal stays as a Failed line with Retry and Dismiss, so the text
@@ -1113,9 +1220,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         // the list again so the composer gives way (issue #844).
         const archived = result.outcome === 'refused' && result.code === channelArchived;
         const announcement = result.outcome === 'refused' && result.code === channelAnnouncementOnly;
-        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.reason });
+        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.code === channelMismatch ? nameMovedSendLine : result.reason });
         if (archived || announcement) refreshChannels();
-        if (result.outcome === 'refused' && result.code === api.channelNotFound) onMissing(send.channelId);
+        if (result.outcome === 'refused' && channelMoved(result.code)) onMissing(send.channelId);
         const uncertainAttachment = result.outcome === 'refused' && result.code === 'invalid_file_attachment';
         dispatchChat({
           type: 'sendFailed',
@@ -1128,6 +1235,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     });
   }, [activeSend, nameOf, markSent, dispatchChat, onMissing, refreshChannels]);
 
+  // Only the request waits. post asks activeSend again when the lane starts it,
+  // so a send left behind by a sign-out or a lost channel never goes out.
+  const queuePost = useCallback((send: FrozenSend, localId: number) => {
+    sendLanes.current.enqueue(send.generation, send.channelId, () => post(send, localId));
+  }, [post]);
+
   const uploadOne = useCallback(async (send: FrozenSend, attachment: DraftAttachment): Promise<DraftAttachment> => {
     if (attachment.status === 'ready') return attachment;
     if (!activeSend(send)) return { ...attachment, status: 'cancelled' };
@@ -1137,7 +1250,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const controller = new AbortController();
     const key = `${String(send.generation)}:${String(attachment.clientId)}`;
     uploadControllers.current.set(key, { controller, channelId: send.channelId });
-    const result = await api.uploadFile(send.channel, storedName(attachment), attachment.mediaType, attachment.bytes, controller.signal);
+    const result = await api.uploadFile(channelRef(send.channel, send.channelId), storedName(attachment), attachment.mediaType, attachment.bytes, controller.signal);
     if (uploadControllers.current.get(key)?.controller === controller) uploadControllers.current.delete(key);
     if (!activeSend(send)) return { ...attachment, status: 'cancelled', attempt };
     const currentChannel = nameOf(send.channelId) ?? send.channel;
@@ -1151,6 +1264,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return { ...attachment, status: 'cancelled', attempt, error: undefined };
     }
     if (result.outcome === 'unauthorized') {
+      endedGeneration.current = send.generation;
       dispatchAuth({ type: 'unauthorized' });
       return { ...attachment, status: 'failed', attempt, error: 'Your sign-in ended before the upload finished.' };
     }
@@ -1163,10 +1277,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchTargets({ type: 'refused', channel: currentChannel, line: announcementLine });
       refreshChannels();
     }
+    if ('code' in result && channelMoved(result.code)) onMissing(send.channelId);
     const error = 'reason' in result ? uploadRefusalLine(attachment.filename, result.code, result.reason) : 'The server refused the upload';
     dispatchAttachments({ ...action, type: 'uploadFailed', error });
     return { ...attachment, status: 'failed', attempt, error };
-  }, [activeSend, nameOf, dispatchAttachments, refreshChannels]);
+  }, [activeSend, nameOf, dispatchAttachments, onMissing, refreshChannels]);
 
   const beginSend = useCallback((send: FrozenSend) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -1187,8 +1302,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       ...(send.threadRootId === undefined ? {} : { threadRootId: send.threadRootId }),
     });
     if (send.threadRootId === undefined) dispatchDrafts({ type: 'edit', channel: name, text: '' });
-    post(send, localId);
-  }, [nameOf, dispatchChat, post]);
+    queuePost(send, localId);
+  }, [nameOf, dispatchChat, queuePost]);
 
   const send = useCallback((channelId: number, channel: string, body: string, audience: Audience | undefined, files: readonly DraftAttachment[], threadRootId?: number) => {
     const plain = freezeSend(channelId, channel, body, audience, files, threadRootId);
@@ -1201,6 +1316,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       beginSend(frozen);
       return;
     }
+    // Known limit (issue #3818): files upload outside the lane. This send joins
+    // only when every upload is ready and beginSend runs, in that completion order.
     dispatchAttachments({ type: 'seal', channel: nameOf(channelId) ?? channel, ...(audience === undefined ? {} : { audience }) });
     void (async () => {
       let attachments = [...frozen.attachments];
@@ -1223,13 +1340,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (!activeSend(send)) return;
     const name = nameOf(send.channelId) ?? send.channel;
     dispatchChat({ type: 'reconciling', channel: name, localId, requestId: send.requestId });
-    void api.loadMessagesAscending(send.channel, after).then((result) => {
+    void api.loadMessagesAscending(channelRef(send.channel, send.channelId), after).then((result) => {
       if (!activeSend(send)) return;
       const currentName = nameOf(send.channelId) ?? send.channel;
       const held = chatFor(chatNow.current, currentName);
       const pending = held.pending.find((p) => p.localId === localId && p.requestId === send.requestId);
       if (pending === undefined || pending.channelId !== send.channelId) return;
       if (!result.ok) {
+        if (channelMoved(result.code)) onMissing(send.channelId);
         if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
         else dispatchChat({ type: 'reconciliationFailed', channel: currentName, localId, requestId: send.requestId });
         return;
@@ -1246,9 +1364,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         return;
       }
       dispatchChat({ type: 'retrying', channel: currentName, localId, requestId: send.requestId });
-      post(send, localId);
+      queuePost(send, localId);
     });
-  }, [activeSend, nameOf, dispatchChat, markSent, post]);
+  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, queuePost]);
 
   const retrySend = useCallback((channelId: number, channel: string, localId: number) => {
     const pending = chatFor(chatNow.current, channel).pending.find((p) => p.localId === localId);
@@ -1263,9 +1381,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (pending.phase === 'unconfirmed') reconcile(send, localId, pending.reconcileAfter);
     else {
       dispatchChat({ type: 'retrying', channel: current.name, localId, requestId: send.requestId });
-      post(send, localId);
+      queuePost(send, localId);
     }
-  }, [freezeSend, reconcile, dispatchChat, post]);
+  }, [freezeSend, reconcile, dispatchChat, queuePost]);
 
   // Voice is left first, while the credential still works: the camera's
   // capture stops and its claim is released, naming it, before anything is
@@ -1352,10 +1470,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     };
   }, [visitEnds]);
 
-  // Signed in (issue #714): drafts and pending sends kept from this person's
-  // last sign-in come back; anyone else's are dropped. An interrupted POST is
-  // unconfirmed, so its first retry reconciles before posting again. Pending
-  // sends wait for the channel list and follow their frozen ids across renames.
+  // Signed in (issues #714 and #3813): drafts and pending sends kept from this
+  // person's last sign-in or in this tab's sessionStorage come back; anyone
+  // else's are dropped. An interrupted POST is unconfirmed, so its first retry
+  // reconciles before posting again. Pending sends wait for the channel list
+  // and follow their frozen ids across renames.
   useEffect(() => {
     if (principalId === null || !channels.loaded) return;
     lastSignedIn.current = principalId;
@@ -1394,9 +1513,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (was !== null && was.principal === principalId) {
       for (const [id, target] of Object.entries(was.targets)) hold(Number(id), target);
     }
-    // The drafts this tab kept across a reload (issue #1039), by channel id so
-    // a rename since does not matter. What was typed since wins. What belongs
-    // to a channel the person can no longer open is dropped first.
+    // The drafts and pending sends this tab kept across a reload (issues #1039
+    // and #3813), by channel id so a rename since does not matter. What was
+    // typed since wins. What belongs to a channel the person can no longer open
+    // is dropped first.
     pruneStored(principalId, (id) => channelsNow.current.channels.some((c) => c.id === id));
     const stored = loadStored(principalId);
     const back: Record<string, string> = {};
@@ -1405,6 +1525,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       if (name !== undefined) back[name] = text;
     }
     if (Object.keys(back).length > 0) dispatchDrafts({ type: 'restore', drafts: back });
+    const pending: Record<string, PendingSend[]> = {};
+    for (const [id, sends] of Object.entries(stored.pending)) {
+      const name = channelsNow.current.channels.find((c) => String(c.id) === id)?.name;
+      if (name === undefined) continue;
+      pending[name] = sends.map(({ outcome, ...send }): PendingSend => ({ ...send, status: outcome, phase: outcome, attachments: [] }));
+    }
+    if (Object.keys(pending).length > 0) dispatchChat({ type: 'restored', pending });
     for (const [id, target] of Object.entries(stored.targets)) hold(Number(id), target);
     setDraftsReady(true);
   }, [principalId, channels.loaded, dispatchAttachments, dispatchChat]);
@@ -1423,6 +1550,26 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     saveDrafts(principalId, byId, audiences);
   }, [drafts, targets, channels.channels, draftsReady, principalId]);
+
+  // Keep the pending sends the same way (issue #3813). The chat changes with
+  // every message that arrives, so the tab's storage is written only when the
+  // sends themselves changed.
+  const pendingKept = useRef<{ readonly principal: number; readonly sends: ReadonlyMap<number, readonly PendingSend[]> } | null>(null);
+  useEffect(() => {
+    if (!draftsReady || principalId === null) {
+      pendingKept.current = null;
+      return;
+    }
+    const sends = new Map<number, readonly PendingSend[]>();
+    for (const channel of channels.channels) {
+      const pending = chat.channels[channel.name]?.pending ?? [];
+      if (pending.length > 0) sends.set(channel.id, pending);
+    }
+    const kept = pendingKept.current;
+    if (kept !== null && kept.principal === principalId && kept.sends.size === sends.size && [...sends].every(([id, pending]) => kept.sends.get(id) === pending)) return;
+    pendingKept.current = { principal: principalId, sends };
+    savePending(principalId, Object.fromEntries(sends));
+  }, [chat, channels.channels, draftsReady, principalId]);
 
   // An audience kept across a reload is given back once the open channel's
   // nets and members are here and it still stands: the net is one the person
@@ -1763,53 +1910,58 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [origin, dispatchAttachments]);
 
   const composerTarget: Target | null = selected === null ? null : targetFor(targets, selected);
-  const composerAudience = composerTarget === null ? undefined : audienceForTarget(composerTarget);
+  const composerAudience = useMemo(() => composerTarget === null ? undefined : audienceForTarget(composerTarget), [composerTarget]);
   // Every change to the draft's images makes it a newer draft than any send
   // on its way (issue #1066), from the moment one is chosen, pasted or dropped.
-  const editedImages = () => {
+  const editedImages = useCallback(() => {
     if (selected !== null) dispatchTargets({ type: 'edited', channel: selected });
-  };
-  const composerAttachments: ComposerAttachmentContextValue = {
+  }, [selected]);
+  const addAttachments = useCallback((files: readonly NewDraftAttachment[]) => {
+    if (selected === null || channelId === null) return;
+    editedImages();
+    dispatchAttachments({ type: 'add', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), files });
+  }, [selected, channelId, composerAudience, editedImages, dispatchAttachments]);
+  const removeAttachment = useCallback((clientId: number) => {
+    if (selected === null) return;
+    editedImages();
+    dispatchAttachments({ type: 'remove', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId });
+  }, [selected, composerAudience, editedImages, dispatchAttachments]);
+  const spoilerAttachment = useCallback((clientId: number, spoiler: boolean) => {
+    if (selected === null) return;
+    dispatchAttachments({ type: 'spoiler', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId, spoiler });
+  }, [selected, composerAudience, dispatchAttachments]);
+  const cancelAttachment = useCallback((clientId: number) => {
+    if (selected === null) return;
+    const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
+    if (attachment === undefined) return;
+    editedImages();
+    uploadControllers.current.get(`${String(attachmentsNow.current.generation)}:${String(clientId)}`)?.controller.abort();
+    dispatchAttachments({
+      type: 'cancelled',
+      channel: selected,
+      ...(composerAudience === undefined ? {} : { audience: composerAudience }),
+      clientId,
+      generation: attachmentsNow.current.generation,
+      attempt: attachment.attempt,
+    });
+  }, [selected, composerAudience, editedImages, dispatchAttachments]);
+  const retryAttachment = useCallback((clientId: number) => {
+    if (selected === null || channelId === null) return;
+    const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
+    if (attachment === undefined || attachment.status === 'ready' || attachment.status === 'uploading') return;
+    editedImages();
+    const frozen = freezeSend(channelId, selected, draftFor(draftsNow.current, selected), composerAudience, [attachment]);
+    if (frozen !== null) void uploadOne(frozen, attachment);
+  }, [selected, channelId, composerAudience, editedImages, freezeSend, uploadOne]);
+  const composerAttachments: ComposerAttachmentContextValue = useMemo(() => ({
     attachments: selected === null ? noDraftAttachments : attachmentsFor(attachmentDrafts, selected, composerAudience),
     editing: editedImages,
-    add: (files: readonly NewDraftAttachment[]) => {
-      if (selected === null || channelId === null) return;
-      editedImages();
-      dispatchAttachments({ type: 'add', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), files });
-    },
-    remove: (clientId: number) => {
-      if (selected === null) return;
-      editedImages();
-      dispatchAttachments({ type: 'remove', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId });
-    },
-    spoiler: (clientId: number, spoiler: boolean) => {
-      if (selected === null) return;
-      dispatchAttachments({ type: 'spoiler', channel: selected, ...(composerAudience === undefined ? {} : { audience: composerAudience }), clientId, spoiler });
-    },
-    cancel: (clientId: number) => {
-      if (selected === null) return;
-      const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
-      if (attachment === undefined) return;
-      editedImages();
-      uploadControllers.current.get(`${String(attachmentsNow.current.generation)}:${String(clientId)}`)?.controller.abort();
-      dispatchAttachments({
-        type: 'cancelled',
-        channel: selected,
-        ...(composerAudience === undefined ? {} : { audience: composerAudience }),
-        clientId,
-        generation: attachmentsNow.current.generation,
-        attempt: attachment.attempt,
-      });
-    },
-    retry: (clientId: number) => {
-      if (selected === null || channelId === null) return;
-      const attachment = attachmentsFor(attachmentsNow.current, selected, composerAudience).find((a) => a.clientId === clientId);
-      if (attachment === undefined || attachment.status === 'ready' || attachment.status === 'uploading') return;
-      editedImages();
-      const frozen = freezeSend(channelId, selected, draftFor(draftsNow.current, selected), composerAudience, [attachment]);
-      if (frozen !== null) void uploadOne(frozen, attachment);
-    },
-  };
+    add: addAttachments,
+    remove: removeAttachment,
+    spoiler: spoilerAttachment,
+    cancel: cancelAttachment,
+    retry: retryAttachment,
+  }), [attachmentDrafts, selected, composerAudience, editedImages, addAttachments, removeAttachment, spoilerAttachment, cancelAttachment, retryAttachment]);
 
   const voiceBar = <VoiceKeepAliveBar voice={platform.nativeVoice} />;
   const withVoiceBar = (page: ReactNode) => <>{voiceBar}{page}</>;
@@ -1896,7 +2048,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return withVoiceBar(
         <main className="signin">
           <h1>Conch</h1>
-          <p role="status">Checking your sign-in…</p>
+          {auth.unreachable === true ? (
+            <>
+              <p role="status">Cannot reach the server. Trying again…</p>
+              <div className="actions">
+                <button type="button" onClick={() => { setRestoreAsked((n) => n + 1); }}>Try again</button>
+                <button type="button" onClick={() => { dispatchAuth({ type: 'failed', failure: 'network' }); }}>Use another sign-in</button>
+              </div>
+            </>
+          ) : <p role="status">Checking your sign-in…</p>}
         </main>
       );
     case 'signedOut':
@@ -1967,6 +2127,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
       return (
         <AvatarUnauthorized.Provider value={onUnauthorized}>
+        <Pictures.Provider value={pictures}>
         <ManifestReads.Provider value={manifestReads}>
         <PreviewEntry.Provider value={previewEntry}>
         <ComposerAttachmentProvider value={composerAttachments}>
@@ -2322,7 +2483,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   onJoined={(channel) => {
                     setSearchOpen(false);
                     selectDm(null);
-                    dispatchChannels({ type: 'created', channel });
+                    enterChannel(channel);
                   }}
                   onLeft={leftChannel}
                   onOpen={onOpen}
@@ -2336,7 +2497,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                     canPrivate={canDo(auth.principal, 'create_private_channels')}
                     onCreated={(channel) => {
                       selectDm(null);
-                      dispatchChannels({ type: 'created', channel });
+                      enterChannel(channel);
                     }}
                     onUnauthorized={onUnauthorized}
                   />
@@ -2412,6 +2573,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 announcementOnly={postingRestricted(currentChannel ?? undefined, auth.principal, visit !== null)}
                 chat={chatFor(chat, selected)}
                 live={live.status}
+                rereading={live.rereading}
                 people={live.people}
                 nets={live.nets}
                 monitored={live.monitored}
@@ -2441,6 +2603,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 onEdited={edited}
                 onEditFinal={editFinal}
                 onLoadOlder={live.loadOlder}
+                reading={live.reading}
                 onReload={live.retry}
                 onSearch={() => {
                   setSearchOpen(true);
@@ -2469,6 +2632,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         </ComposerAttachmentProvider>
         </PreviewEntry.Provider>
         </ManifestReads.Provider>
+        </Pictures.Provider>
         </AvatarUnauthorized.Provider>
       );
   }

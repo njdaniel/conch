@@ -165,7 +165,7 @@ The remaining clause, "nor the agent's sponsor", arrives with sponsors in B5. §
 - (a) The decider is an enabled human with `can_decide`, as today.
 - (b) The decider holds now the permission the gate names. Their vote stops counting the moment they lose it.
 - (c) The decider is **not the requester**, and for an agent scope request not the agent's sponsor, unless the decider is an owner. **No member can approve their own request.** An owner is exempt because an owner already holds everything the gate could grant.
-- (d) The decider's credential is self-made, or its issuer could decide.
+- (d) The decider's credential is self-made, or its issuer could decide, by (c) as well as (b): one the requester made decides nothing unless they are an owner (#3162).
 - (e) **Fail closed in every other case.** An approval linked from a gate table not in the registry, an approval linked from more than one gate table, or a gate whose permission can't be resolved is refused with `ErrDecisionNeedsPermission`. It is never treated as ordinary.
 - (f) The consequence runs **once**, from the stored row, after an approved resolution. It never runs from client input (`claimed_at`, as the door's run does).
 

@@ -3,7 +3,7 @@
 //! Input: the command line and the environment. Output: what the library crate
 //! `conch_voice` documents, and an exit code: 0 after `quit`, the end of input or a signal
 //! (for `managed`, after a final state of stopped); 2 for a mistake on the command line, or
-//! a `managed` with no event pipe; 1 when the client stopped for a reason it printed (for
+//! a `managed` with no event pipe; 3 for a `config get` with nothing to print; 1 when the client stopped for a reason it printed (for
 //! `managed`, a final state of failed); 101 for an internal error.
 //! Owns: the order things start in, and the exit. The logger is installed before anything
 //! else runs, so nothing the SDK logs can reach standard error unfiltered. The exit waits
@@ -84,6 +84,9 @@ fn main() {
         }
         Invocation::ConfigSetTalkBinding { device, value } => {
             conch_voice::config_set_talk_binding(&Environment::from_process(), device, value)
+        }
+        Invocation::ConfigGetTalk => {
+            conch_voice::config_get_talk(&Environment::from_process(), &mut std::io::stdout())
         }
         Invocation::ConfigAdoptKeys { from } => {
             conch_voice::config_adopt_keys(&Environment::from_process(), from)

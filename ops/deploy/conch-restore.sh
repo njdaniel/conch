@@ -86,16 +86,36 @@ messages=$(sqlite3 "$data/conch.db" 'SELECT count(*) FROM messages')
 echo "user_version:  $user_version"
 echo "messages:      $messages"
 
-# 4. Every file the database names is on disk with the bytes it was stored with.
+# 4. Every file the database names is on disk with the bytes it was stored with:
+# the files of channels (files) and of direct messages (dm_files). A removed or
+# expired file has no row any more, so it is not asked for. A database from
+# before direct messages has no dm_files. Every bad file is named before the
+# drill fails.
+names='SELECT DISTINCT sha256, size FROM files'
+dm=$(sqlite3 "$data/conch.db" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'dm_files'")
+if [ "$dm" != 0 ]; then
+    names='SELECT sha256, size FROM files UNION SELECT sha256, size FROM dm_files'
+fi
+# Read before the loop, so that a query that fails ends the drill.
+rows=$(sqlite3 -separator ' ' "$data/conch.db" "$names")
 files=0
-while IFS= read -r sum; do
+missing=0
+wrong=0
+while read -r sum size; do
     [ -n "$sum" ] || continue
-    blob=$data/files/${sum:0:2}/$sum
-    [ -f "$blob" ] || fail "file $sum is in the database but not in the archive"
-    [ "$(sha256sum "$blob" | cut -d' ' -f1)" = "$sum" ] || fail "file $sum does not match its SHA-256"
     files=$((files + 1))
-done < <(sqlite3 "$data/conch.db" 'SELECT DISTINCT sha256 FROM files')
-echo "files:         $files, each with its stored SHA-256"
+    blob=$data/files/${sum:0:2}/$sum
+    if [ ! -f "$blob" ]; then
+        echo "conch-restore: file $sum is in the database but not in the archive" >&2
+        missing=$((missing + 1))
+    elif [ "$(stat -c %s "$blob")" != "$size" ] || [ "$(sha256sum "$blob" | cut -d' ' -f1)" != "$sum" ]; then
+        echo "conch-restore: file $sum does not match its stored size and SHA-256" >&2
+        wrong=$((wrong + 1))
+    fi
+done <<<"$rows"
+[ $((missing + wrong)) = 0 ] ||
+    fail "$((missing + wrong)) of $files files are bad: $missing missing, $wrong with the wrong size or SHA-256"
+echo "files:         $files, each with its stored size and SHA-256"
 
 # 5. conchd restore makes it safe to serve: nothing the backup could sign
 # someone in with works afterwards. It says what it did, as counts.

@@ -69,6 +69,10 @@ func TestListReadsRefuseOversizedBody(t *testing.T) {
 			_, err := c.ListChannelBans(ctx, "general")
 			return err
 		}, ""},
+		{"channel voice mutes", "mutes", maxChannelVoiceMutesBody, func(c *Client) error {
+			_, err := c.ListChannelVoiceMutes(ctx, "general", 0)
+			return err
+		}, ""},
 		{"channel authors", "authors", maxChannelAuthorsBody, func(c *Client) error {
 			_, err := c.ChannelAuthors(ctx, "general", []int64{3})
 			return err
@@ -252,6 +256,9 @@ func TestPagedListsStopAtThePageLimit(t *testing.T) {
 		}},
 		{"directory members", []string{"admin", "directory", "members"}, func(n int64) any {
 			return schema.ServerMembersResponseV1{Members: []schema.ServerMemberV1{}, After: n + 1, Scope: schema.DirectoryScopeEveryone}
+		}},
+		{"voice mutes", []string{"voice", "server-mutes", "general"}, func(n int64) any {
+			return schema.ListChannelVoiceMutesResponseV1{Mutes: []schema.ChannelVoiceMuteV1{{PrincipalID: n, Name: "bob", CreatedAt: schema.NewTimestamp(time.Unix(1, 0))}}, NextAfter: n}
 		}},
 		{"thread", []string{"thread", "--server", "{url}", "general", "5"}, func(n int64) any {
 			return schema.ListMessagesResponseV2{Messages: []schema.MessageV2{}, NextAfter: n}

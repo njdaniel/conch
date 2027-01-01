@@ -224,6 +224,22 @@ export interface SupervisorDeps {
 
 export type CommandResult = { readonly ok: true } | { readonly ok: false; readonly error: VoiceControlErrorCode | 'not-running' | 'busy' | 'unsupported' | 'lost' };
 
+// One person's call quality as the helper measured it, in the units of the
+// page (issue #2826). A number the helper does not have is absent.
+export interface PersonCallQuality {
+  readonly principal: number;
+  readonly lossPercent?: number;
+  readonly jitterMs?: number;
+  readonly rttMs?: number;
+}
+
+export type CallQualityResult =
+  | { readonly ok: true; readonly people: readonly PersonCallQuality[] }
+  | Extract<CommandResult, { readonly ok: false }>;
+
+// The most people one answer holds; the helper measures at most 64.
+const CALL_QUALITY_PEOPLE_MAX = 512;
+
 interface Waiter {
   readonly resolve: (r: CommandResult) => void;
   readonly timer: NodeJS.Timeout;
@@ -266,6 +282,11 @@ class Run {
   // for, so that one change never overtakes another.
   readonly volumes = new Map<number, number>();
   volumesBusy = false;
+  // The one get_call_quality being waited for and what it has brought so far
+  // (issue #2826). noCallQuality: this helper does not know the command.
+  asking: Promise<CallQualityResult> | null = null;
+  people: Map<number, PersonCallQuality> | null = null;
+  noCallQuality = false;
   // ready: the start was acknowledged, and in a v6 session every volume; from
   // then on states are shown.
   ready = false;
@@ -292,6 +313,8 @@ class Run {
     readonly generation: number,
     secrets: readonly string[],
     readonly windows = false,
+    // Whose session it is: their own numbers are never passed on.
+    readonly principal = 0,
   ) {
     this.secrets = [...secrets];
     this.stderr = new StderrTail(this.secrets, windows, (line) => {
@@ -573,7 +596,7 @@ export class Supervisor {
     // A new nonce for every spawn, never reused (windows-desktop.md §3.4
     // rule 6).
     let nonce = this.deps.nonce?.() ?? randomBytes(VOICE_CONTROL_PIPE_NONCE_BYTES).toString('base64url');
-    const run = new Run(generation, [req.token, nonce], windows);
+    const run = new Run(generation, [req.token, nonce], windows, req.principalId);
     run.listening = listening;
     this.current = run;
     this.set({ status: 'starting', generation });
@@ -904,6 +927,20 @@ export class Supervisor {
         if (run.outcome === null) this.publish(run);
         break;
       }
+      case 'call_quality': {
+        const { principal_id: principal, loss_basis_points: loss, jitter_us: jitter, rtt_us: rtt } = ev.quality;
+        // The browser shows the others only, so the person's own microphone
+        // goes no further. Nor does a line nobody asked for.
+        if (run.people === null || principal === run.principal || run.people.size >= CALL_QUALITY_PEOPLE_MAX) break;
+        run.people.set(principal, {
+          principal,
+          // To a tenth, as the page shows it: the line has whole basis points.
+          ...(loss === undefined ? {} : { lossPercent: Math.round(loss / 10) / 10 }),
+          ...(jitter === undefined ? {} : { jitterMs: jitter / 1000 }),
+          ...(rtt === undefined ? {} : { rttMs: rtt / 1000 }),
+        });
+        break;
+      }
       case 'ack':
         this.answered(run, ev.ack, acked);
         break;
@@ -921,7 +958,10 @@ export class Supervisor {
     if (w === undefined) return;
     run.waiters.delete(ack.id);
     clearTimeout(w.timer);
-    if (!ack.ok) this.log(`voice: helper ${String(run.generation)} refused ${kind ?? 'a command'}: ${ack.error ?? 'refused'}`);
+    // A poll that found the call ending is refused every time: only a helper
+    // without the command is worth a line, and it is not asked again.
+    const quiet = kind === 'get_call_quality' && ack.error !== 'unknown_kind';
+    if (!ack.ok && !quiet) this.log(`voice: helper ${String(run.generation)} refused ${kind ?? 'a command'}: ${ack.error ?? 'refused'}`);
     w.resolve(ack.ok ? { ok: true } : { ok: false, error: ack.error ?? 'invalid' });
   }
 
@@ -979,6 +1019,34 @@ export class Supervisor {
 
   setTalkMode(talkMode: VoiceControlTalkMode): Promise<CommandResult> {
     return this.send({ kind: 'set_talk_mode', talkMode });
+  }
+
+  // callQuality asks the helper once for each person's call quality (issue
+  // #2826). It has no timer: it is asked only when a page asks. One question at
+  // a time, so whoever asks meanwhile gets the same answer. A helper older than
+  // v4 is told nothing, and one that does not know the command is not asked
+  // again. Nothing of it is logged.
+  callQuality(): Promise<CallQualityResult> {
+    const run = this.current;
+    if (run?.ready !== true) return Promise.resolve({ ok: false, error: 'not-running' });
+    if (run.noCallQuality) return Promise.resolve({ ok: false, error: 'unsupported' });
+    run.asking ??= this.askCallQuality(run);
+    return run.asking;
+  }
+
+  private async askCallQuality(run: Run): Promise<CallQualityResult> {
+    const people = new Map<number, PersonCallQuality>();
+    run.people = people;
+    try {
+      const sent = await this.send({ kind: 'get_call_quality' }, run);
+      if (sent.ok) return { ok: true, people: [...people.values()] };
+      if (sent.error !== 'unknown_kind') return sent;
+      run.noCallQuality = true;
+      return { ok: false, error: 'unsupported' };
+    } finally {
+      run.people = null;
+      run.asking = null;
+    }
   }
 
   // setVolumes is how loud every person is played from now on, all of them at

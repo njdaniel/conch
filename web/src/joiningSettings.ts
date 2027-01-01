@@ -30,3 +30,9 @@ export const AddPerson = createContext<(() => void) | null>(null);
 // there is no lobby: the section then offers no such button.
 export type OpenApprovalCard = (approval: number, channel: number) => void;
 export const OpenApproval = createContext<OpenApprovalCard | null>(null);
+
+// A way to open Settings at Language and translation from a message's
+// translation line (issue #2863): the section's heading takes focus, and on
+// closing it goes back to the control that opened it. Null where there is no
+// lobby: the line then offers no such button.
+export const OpenTranslationSettings = createContext<((opener: HTMLElement) => void) | null>(null);

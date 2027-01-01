@@ -65,6 +65,17 @@ func coreAgentRows() []row {
 			probe: func(w *world, s subject) probe {
 				return del("/v1/channels/" + s.name + "/voice/participants/" + id(w.a.people[0].id))
 			}},
+		// So is the moderator's mute (issue #3607): agents mute nobody.
+		{route: "PUT /v1/channels/{channel}/voice/participants/{principal_id}/mute", what: "mutes an A member for everyone in A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(w *world, s subject) probe {
+				return put("/v1/channels/"+s.name+"/voice/participants/"+id(w.a.people[0].id)+"/mute", nil)
+			}},
+		{route: "DELETE /v1/channels/{channel}/voice/participants/{principal_id}/mute", what: "lifts an A member's mute in A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(w *world, s subject) probe {
+				return del("/v1/channels/" + s.name + "/voice/participants/" + id(w.a.people[0].id) + "/mute")
+			}},
+		{route: "GET /v1/channels/{channel}/voice/mutes", what: "lists the mutes of A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(_ *world, s subject) probe { return get("/v1/channels/" + s.name + "/voice/mutes") }},
 		// Channel entry bans (issue #851) are the same class: an agent is
 		// refused before any channel or target is looked at.
 		{route: "GET /v1/channels/{channel}/bans", what: "lists the bans of A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},
@@ -155,6 +166,11 @@ func coreAgentRows() []row {
 		noVoice("GET /v1/voice/occupancy", "reads voice occupancy", get("/v1/voice/occupancy")),
 		noVoice("GET /v1/voice/occupancy/ws", "opens the voice occupancy socket", occupancySock(false)),
 		noVoice("GET /v1/voice/occupancy/ws", "opens the voice occupancy socket with a ticket", occupancySock(true)),
+		// A room (issue #3249): while no agent is let into voice, an agent's join
+		// is refused before the id is looked up (roomAgentRows has real rooms).
+		byID("POST /v1/temporary-rooms/{id}/join", "joins A's channel as if it were a room", aChannel, answer{http.StatusForbidden, "forbidden"}, func(_ *world, s subject) probe {
+			return post("/v1/temporary-rooms/"+id(s.id)+"/join", nil)
+		}),
 		// Voice preferences (issue #2630) are a voice route like the rest:
 		// an agent hears nobody and has none, whatever the body names.
 		noVoice("GET /v1/voice/preferences", "reads voice preferences", get("/v1/voice/preferences")),

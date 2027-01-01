@@ -60,7 +60,8 @@
 // timeout. The person's own camera is CameraNote's (VoicePanel.tsx), and is not
 // said twice.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KeyEvent, type ReactElement, type RefObject } from 'react';
-import { Avatar, Glyph } from '../Icons';
+import { Glyph } from '../Icons';
+import { Face } from '../pictures';
 import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
@@ -72,7 +73,8 @@ import { LiveBadge, sharingLabel } from './LiveBadge';
 import { mutedByYou, mutedForYou, muteName, muteWords } from './PersonVolume';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
-import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
+import { mutedByModerator, mutedByModeratorTitle, type ServerMute, mutedByModeratorShort } from './serverMute';
+import { ServerMuted, VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import { VoiceStatus } from './VoiceStatus';
 import type { SetMuted } from './volumes';
 
@@ -96,6 +98,8 @@ export interface Tile {
   // shows them (S5).
   readonly camera: boolean;
   readonly silence?: Silence;
+  // Muted for everyone by a moderator (issue #3609).
+  readonly serverMuted?: boolean;
   readonly transmitting?: boolean;
   readonly kind?: 'person' | 'share';
   // What conchd's record says the person is, which marks an agent (#3245).
@@ -119,7 +123,7 @@ export function callTiles(roster: readonly Occupant[], viewer: number, ownCamera
   const all = ordered.map((o) => {
     const me = o.principal === viewer;
     const silence = voiceSilence(o);
-    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera, transmitting: o.transmitting, ...(silence === undefined ? {} : { silence }) };
+    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera, transmitting: o.transmitting, ...(silence === undefined ? {} : { silence }), ...(o.serverMuted === true ? { serverMuted: true } : {}) };
   });
   const eligible = hideNonVideo ? all.filter((t) => t.camera) : all;
   const limit = Math.max(0, maxTiles - streamCount);
@@ -176,9 +180,11 @@ function changed(before: Cameras, now: Cameras): string {
 // main area and strip (design §7.4, §7.7). Its
 // docked compact layout is an in-memory choice, changed only by its button;
 // neither navigation nor a camera or speaker changes it (issue #1498, O8).
-export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, onMute, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
+export function CallView({ client, state, serverMute = null, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, onMute, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
   readonly client: VoiceClient;
   readonly state: VoiceState;
+  // What the viewer is told of a moderator's mute (issue #3609).
+  readonly serverMute?: ServerMute['says'];
   readonly tiles: readonly Tile[];
   // The local principal, even if their tile is filtered out.
   readonly viewer?: number;
@@ -501,7 +507,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   const sharingNames = tiles.filter((t) => t.kind === 'share').map((t) => t.name);
   const ownSilence = state.viewer ? undefined : voiceSilence(state);
   const tileSilence = (t: Tile) => t.me && !state.viewer ? ownSilence : t.silence;
-  const silenced = new Set(tiles.filter((t) => tileSilence(t) !== undefined && !t.transmitting).map((t) => t.principal));
+  const silenced = new Set(tiles.filter((t) => t.serverMuted === true || (tileSilence(t) !== undefined && !t.transmitting)).map((t) => t.principal));
   if (ownSilence !== undefined && viewer !== undefined) silenced.add(viewer);
   const speakerNames = [...state.speaking]
     .filter((principal) => !silenced.has(principal))
@@ -565,10 +571,10 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
                   <button type="button" onClick={() => { onOpen(state.channel as string); }}><span>#{state.channel}</span></button>
                 ) : <>#{state.channel ?? 'voice'}</>}
               </span>
-              {sharingNames.length === 0 ? null : <>{' '}<span>Sharing: {sharingNames.join(', ')}</span></>}
+              {sharingNames.length === 0 ? null : <>{' '}<span className="call-sharing">Sharing: {sharingNames.join(', ')}</span></>}
               {speakerNames.length === 0 ? null : <>{' '}<span>Speaking: {speakerNames.join(', ')}</span></>}
             </p>
-            {compact ? <VoiceStatus state={state} showPhase /> : null}
+            {compact ? <VoiceStatus state={state} showPhase server={serverMute} /> : null}
           </div>
           <div className="call-controls">
             {!compact && main !== null ? <button type="button" onClick={back}>Back to grid</button> : null}
@@ -709,7 +715,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
     if (frameRef !== null) frameRef.current = el;
   };
   const name = main ? enlargedWords(tile) : tile.name;
-  const states = [...(sharing ? [sharingLabel] : []), ...(muted ? [mutedByYou] : [])];
+  const states = [...(sharing ? [sharingLabel] : []), ...(tile.serverMuted === true ? [mutedByModerator] : []), ...(muted ? [mutedByYou] : [])];
   const mute = onMute === undefined || compact ? null : (
     <button type="button" className={main ? undefined : 'call-mute'} aria-label={muteName(tile.name, muted)} title={main ? undefined : muteWords(muted)} onClick={() => { onMute(principal, !muted); }}>
       <Glyph name={muted ? 'speakerOff' : 'speaker'} />
@@ -720,7 +726,7 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
   return (
     <>
       <figure ref={setFrame} className={on ? 'call-frame' : 'call-frame off'} tabIndex={main ? -1 : undefined} aria-label={states.length > 0 ? [name, ...states].join(', ') : main ? name : undefined}>
-        {on ? <video ref={video} className={me ? 'mirrored' : undefined} aria-label={me ? 'Your camera' : `${tile.name}'s camera`} muted playsInline autoPlay /> : <CameraOff principal={me ? 0 : principal} name={tile.name} />}
+        {on ? <video ref={video} className={me ? 'mirrored' : undefined} aria-label={me ? 'Your camera' : `${tile.name}'s camera`} muted playsInline autoPlay /> : <CameraOff principal={principal} name={tile.name} />}
         {on && !arrived ? <p className="hint call-waiting">Waiting for the picture</p> : null}
         <figcaption className={sharing ? 'call-name live-name' : 'call-name'}>
           <span className="call-person-name">{tile.name}</span>
@@ -729,6 +735,11 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
           {muted ? <span className="call-muted" title="Muted by you"><Glyph name="speakerOff" /><span className="words">{mutedByYou}</span></span> : null}
         </figcaption>
         {speaking ? <span className="call-speaking">speaking</span> : null}
+        {/* A moderator's mute has the corner, as a shield with its words, the
+            short ones beside the avatar of a narrower tile, and where a tile
+            has no room for those the shield alone. Their own
+            mute or deafen is then under it. */}
+        {tile.serverMuted === true ? <span className="call-server-muted" title={mutedByModeratorTitle}><ServerMuted decorative /><span className="words" aria-hidden="true">{mutedByModerator}</span><span className="words short" aria-hidden="true">{mutedByModeratorShort}</span></span> : null}
         {silence === undefined ? null : <VoiceSilence silence={silence} />}
         {on && !main ? <button ref={buttonRef} type="button" className="call-enlarge" aria-label={enlargeName(tile)} onClick={onEnlarge} /> : null}
         {/* After the enlarge button, which covers the tile, so it is drawn
@@ -744,5 +755,5 @@ function TileView({ client, tile, sharing, arrived, silence, speaking, muted, on
 }
 
 function CameraOff({ principal, name }: { readonly principal: number; readonly name: string }) {
-  return <div className="call-off"><Avatar id={principal} name={name} /><span>Camera off</span></div>;
+  return <div className="call-off"><Face id={principal} name={name} /><span>Camera off</span></div>;
 }

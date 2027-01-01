@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import * as composerModule from './Composer';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 
 // See openChat: the bound on the app's first boot, under the 5 s test timeout.
@@ -211,6 +212,62 @@ afterEach(() => {
 });
 
 describe('Composer and App attachment sending', () => {
+  it('keeps the attachment context unchanged while typing, and renews it when files change', async () => {
+    const values: composerModule.ComposerAttachmentContextValue[] = [];
+    const original = composerModule.ComposerAttachmentProvider;
+    const provider = vi.spyOn(composerModule, 'ComposerAttachmentProvider').mockImplementation((props) => {
+      values.push(props.value);
+      return original(props);
+    });
+    const current = () => {
+      const value = values.at(-1);
+      if (value === undefined) throw new Error('The attachment provider did not render');
+      return value;
+    };
+    try {
+      await openChat();
+      const before = current();
+      fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: 'a' } });
+      const typed = current();
+      expect(typed).toBe(before);
+
+      act(() => {
+        typed.add([{ filename: 'new.png', mediaType: 'image/png', bytes: new Blob(['new']) }]);
+      });
+      const added = current();
+      expect(added).not.toBe(typed);
+      const attachment = added.attachments[0];
+      if (attachment === undefined) throw new Error('The attachment was not added');
+      act(() => {
+        added.remove(attachment.clientId);
+      });
+      expect(current()).not.toBe(added);
+      expect(current().attachments).toHaveLength(0);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  // Every key handler of the page together, those of the lobby (help, F6)
+  // included: the search goes through all loaded messages.
+  it('searches the page for no dialog when a letter is typed, and does for a shortcut', async () => {
+    await openChat();
+    const composer = screen.getByLabelText('Message #general');
+    const searches = vi.spyOn(document, 'querySelectorAll');
+    const forDialogs = () => searches.mock.calls.filter(([selector]) => selector.includes('dialog')).length;
+    try {
+      fireEvent.keyDown(composer, { key: 'a' });
+      expect(forDialogs()).toBe(0);
+      for (const shortcut of [{ key: 'F6' }, { key: '/', ctrlKey: true }]) {
+        const before = forDialogs();
+        fireEvent.keyDown(composer, shortcut);
+        expect(forDialogs()).toBeGreaterThan(before);
+      }
+    } finally {
+      searches.mockRestore();
+    }
+  });
+
   it('uploads only on Send and posts an image-only filename fallback with its payload', async () => {
     await openChat();
     choose(image('shot.png'));
@@ -359,7 +416,7 @@ describe('Composer and App attachment sending', () => {
     finish();
     await screen.findByText('Sent');
     expect(server.uploads.map((call) => call.filename)).toEqual(['first.png', 'second.png']);
-    expect(server.uploads.map((call) => call.query)).toEqual(['', '']);
+    expect(server.uploads.map((call) => call.query)).toEqual(['?channel_id=7', '?channel_id=7']);
     expect(server.posts[0]?.request.body).toBe('first.png, second.png');
   });
 

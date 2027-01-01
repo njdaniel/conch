@@ -146,6 +146,7 @@ type fakeOptions struct {
 	failOn          string
 	linger          time.Duration
 	talkOpen        bool
+	volumesLog      string
 }
 
 func parseFakeOptions(args []string) (fakeOptions, error) {
@@ -170,6 +171,7 @@ func parseFakeOptions(args []string) (fakeOptions, error) {
 	fs.StringVar(&o.failOn, "fail-on", "", "on a command of kind, fail with reason (kind:reason), unanswered")
 	fs.DurationVar(&o.linger, "linger", 0, "after failing for -fail-on, wait this long before exiting")
 	fs.BoolVar(&o.talkOpen, "talk-open", false, "in v2, report the open talk mode once connected")
+	fs.StringVar(&o.volumesLog, "volumes-log", "", "append each set_volumes line to this file")
 	return o, fs.Parse(args)
 }
 
@@ -177,6 +179,7 @@ func parseFakeOptions(args []string) (fakeOptions, error) {
 type fake struct {
 	o        fakeOptions
 	v2       bool // the session is in v2: the owner's start said so
+	v6       bool // or in v6, which is also v2 to the script below
 	events   *os.File
 	seq      int64
 	muted    bool
@@ -214,7 +217,7 @@ func fakeMain(args []string) int {
 	versions := strings.Split(o.versions, ",")
 	f.emit(&schema.VoiceControlHelloV1{Schema: schema.VoiceControlSchemaV1, Kind: schema.VoiceControlEventHello, Versions: versions, HelperVersion: "fake 1.0"})
 	cmds := f.readCommands()
-	if !slices.Contains(versions, schema.VoiceControlSchemaV1) && !slices.Contains(versions, schema.VoiceControlSchemaV2) {
+	if !slices.Contains(versions, schema.VoiceControlSchemaV1) && !slices.Contains(versions, schema.VoiceControlSchemaV2) && !slices.Contains(versions, schema.VoiceControlSchemaV6) {
 		// Told nothing: the owner must write nothing and close.
 		if line, ok := <-cmds; ok {
 			return fakeFail("the owner wrote %q to a helper it cannot speak to", line)
@@ -228,7 +231,15 @@ func fakeMain(args []string) int {
 	// The version is the schema of the start, as the helper reads it: v1, or
 	// v2 when it was offered. The rest of the session is in it.
 	cmd, err := schema.ParseVoiceControlCommand(first)
-	if err != nil {
+	if _, v6err := schema.ParseVoiceControlCommandV6(first); err != nil && v6err == nil {
+		f.v2, f.v6 = true, true
+		if cmd, err = parseV6AsV1(first); err != nil {
+			return fakeFail("the first command is not a valid v6 start: %v", err)
+		}
+		if !slices.Contains(versions, schema.VoiceControlSchemaV6) {
+			return fakeFail("the start is in v6, which the hello did not offer")
+		}
+	} else if err != nil {
 		var v2err error
 		if cmd, v2err = parseV2AsV1(first); v2err != nil {
 			return fakeFail("the first command is not a valid start: %v", err)
@@ -238,7 +249,9 @@ func fakeMain(args []string) int {
 	if cmd.Start == nil {
 		return fakeFail("the first command is not a start")
 	}
-	if offered := schema.VoiceControlSchemaV1; f.v2 {
+	if offered := schema.VoiceControlSchemaV1; f.v6 {
+		// Checked above.
+	} else if f.v2 {
 		offered = schema.VoiceControlSchemaV2
 		if !slices.Contains(versions, offered) {
 			return fakeFail("the start is in %s, which the hello did not offer", offered)
@@ -295,6 +308,12 @@ func (f *fake) serve(cmds <-chan []byte, term <-chan os.Signal) int {
 			}
 			if f.o.ackDelay > 0 {
 				time.Sleep(f.o.ackDelay)
+			}
+			if f.v6 {
+				if c, err := schema.ParseVoiceControlCommandV6(line); err == nil && c.SetVolumes != nil {
+					f.setVolumes(line, c.SetVolumes.ID)
+					continue
+				}
 			}
 			cmd, err := f.parseCommand(line)
 			if err != nil {
@@ -375,6 +394,9 @@ func (f *fake) serve(cmds <-chan []byte, term <-chan os.Signal) int {
 // command of the same kind (the five kinds the owner writes are the same in
 // both).
 func (f *fake) parseCommand(line []byte) (schema.VoiceControlCommand, error) {
+	if f.v6 {
+		return parseV6AsV1(line)
+	}
 	if f.v2 {
 		return parseV2AsV1(line)
 	}
@@ -409,6 +431,47 @@ func parseV2AsV1(line []byte) (schema.VoiceControlCommand, error) {
 		return schema.VoiceControlCommand{}, fmt.Errorf("the owner sent %s, which the supervisor never does", c.Kind())
 	}
 	return out, nil
+}
+
+// parseV6AsV1 is parseV2AsV1 for a command v6 carries over.
+func parseV6AsV1(line []byte) (schema.VoiceControlCommand, error) {
+	if _, err := schema.ParseVoiceControlCommandV6(line); err != nil {
+		return schema.VoiceControlCommand{}, err
+	}
+	// The body is v2's too: the same fields, under another name.
+	return parseV2AsV1(bytes.Replace(line, []byte(schema.VoiceControlSchemaV6), []byte(schema.VoiceControlSchemaV2), 1))
+}
+
+// setVolumes logs and answers a set_volumes, as -refuse, -ignore and
+// -ack-delay say.
+func (f *fake) setVolumes(line []byte, id int64) {
+	if f.o.volumesLog != "" {
+		log, err := os.OpenFile(f.o.volumesLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			os.Exit(fakeFail("volumes log: %v", err))
+		}
+		_, _ = log.Write(append(slices.Clone(line), '\n'))
+		_ = log.Close()
+	}
+	kind := string(schema.VoiceControlCommandV6SetVolumes)
+	if f.o.ignore == kind {
+		return
+	}
+	if k, code, ok := strings.Cut(f.o.refuse, ":"); ok && k == kind {
+		f.ack(id, schema.VoiceControlErrorCode(code))
+		return
+	}
+	f.ack(id, "")
+}
+
+// v6 writes a v6 event, which has no type of its own: the older one, which
+// validates it, under v6's name.
+func (f *fake) asV6(msg schema.VoiceControlMessage, older string) {
+	line, err := schema.MarshalVoiceControlLine(msg)
+	if err != nil {
+		os.Exit(fakeFail("the fake made a bad event: %v", err))
+	}
+	f.raw(bytes.Replace(line, []byte(older), []byte(schema.VoiceControlSchemaV6), 1))
 }
 
 func reasonIf(cond bool, r schema.VoiceControlReason) schema.VoiceControlReason {
@@ -577,6 +640,11 @@ func (f *fake) ack(id int64, code schema.VoiceControlErrorCode) {
 	// Counted before it is written: once written, the owner may read it and
 	// write the next command before this goroutine runs again.
 	f.answered.Add(1)
+	if f.v6 {
+		f.seq++
+		f.asV6(&schema.VoiceControlAckV4{Schema: schema.VoiceControlSchemaV4, Kind: schema.VoiceControlEventV4Ack, Seq: f.seq, ID: id, OK: code == "", Error: code}, schema.VoiceControlSchemaV4)
+		return
+	}
 	if f.v2 {
 		f.emit(&schema.VoiceControlAckV2{Schema: schema.VoiceControlSchemaV2, Kind: schema.VoiceControlEventAck, ID: id, OK: code == "", Error: code})
 		return
@@ -586,6 +654,19 @@ func (f *fake) ack(id int64, code schema.VoiceControlErrorCode) {
 
 func (f *fake) state(phase schema.VoiceControlPhase, reason schema.VoiceControlReason) {
 	st := f.snapshot(phase, reason)
+	if f.v6 {
+		old := f.snapshotV2(st)
+		f.seq++
+		f.asV6(&schema.VoiceControlStateV5{
+			Schema: schema.VoiceControlSchemaV5, Kind: schema.VoiceControlEventV4State, Seq: f.seq,
+			Phase: old.Phase, Reason: old.Reason, RetryInMS: old.RetryInMS, Capture: old.Capture,
+			Playback: old.Playback, Transmitting: old.Transmitting, Muted: old.Muted, Deafened: old.Deafened,
+			Blocked: old.Blocked, TalkMode: old.TalkMode, PTT: old.PTT, PTTProblem: old.PTTProblem,
+			ShareAudio: schema.VoiceControlShareAudioOff,
+			Processing: schema.VoiceControlProcessingV4{},
+		}, schema.VoiceControlSchemaV5)
+		return
+	}
 	if f.v2 {
 		st2 := f.snapshotV2(st)
 		f.emit(&st2)

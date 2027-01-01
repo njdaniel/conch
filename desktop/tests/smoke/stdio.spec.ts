@@ -1,14 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { chromium, expect, test, type Browser } from '@playwright/test';
 
-import { launch, livePage } from './launch.ts';
+import { askToQuit, launch, livePage, privateDir, removeDir } from './launch.ts';
 
 test('quits within five seconds after logging with closed output pipes', async () => {
-  const userData = mkdtempSync(join(tmpdir(), 'conch-stdio-'));
+  const userData = privateDir('conch-stdio-');
   const app = launch({ userData, debugPort: true });
   let browser: Browser | undefined;
   try {
@@ -24,12 +21,12 @@ test('quits within five seconds after logging with closed output pipes', async (
       await report('sdk-warning');
     });
 
-    expect(app.child.kill('SIGTERM')).toBe(true);
+    expect(askToQuit(app.child)).toBe(true);
     const exited = await Promise.race([app.exited, delay(5_000, null, { ref: false })]);
-    expect(exited, 'the app kept running after SIGTERM').not.toBeNull();
+    expect(exited, 'the app kept running after it was asked to quit').not.toBeNull();
   } finally {
     await app.stop();
     await browser?.close();
-    rmSync(userData, { recursive: true, force: true });
+    removeDir(userData);
   }
 });

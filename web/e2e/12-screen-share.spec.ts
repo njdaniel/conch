@@ -17,12 +17,12 @@
 // What this cannot try: a real system's sound, macOS, Windows, Firefox,
 // Safari, iOS and Android. Those cells of the plan's section 2 are for a
 // person with the devices (#474).
-import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
+import type { Browser, BrowserContextOptions, Locator, Page, WebSocket } from '@playwright/test';
 import type { VoicePresenceV2 } from '../src/schema/voice';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { resumeLimit } from '../src/voice/share';
 import { drawDesktopStrip, expect, expectFits, inVoiceList, openChannel, phones, showView, test } from './fixtures';
-import { enter, expectClean as expectCleanPage, inbound, joinVoice, type Someone } from './people';
+import { enter, expectClean as expectCleanPage, inbound, joinVoice, nextPicture, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
@@ -516,7 +516,7 @@ test.describe('screen share with LiveKit', () => {
       await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
       // From the keyboard: the controls fade 3 s after the pointer last moved,
       // and a click on a faded one waits for ever; a key press shows them.
-      await shareView(b.page).getByRole('button', { name: 'Full screen' }).press('Enter');
+      await shareView(b.page).getByRole('button', { name: 'Full screen', exact: true }).press('Enter');
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       // The default is 1080p (#3127). Bob has the top layer from here on, so
       // 720p below is that layer made smaller and not the held layer under it.
@@ -558,7 +558,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
       // From the keyboard, as the controls fade 3 s after the pointer moved.
-      await view.getByRole('button', { name: 'Full screen' }).press('Enter');
+      await view.getByRole('button', { name: 'Full screen', exact: true }).press('Enter');
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       await expect(view).toContainText(/1920×1080 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1920×1080', { timeout: 30_000 });
@@ -567,7 +567,7 @@ test.describe('screen share with LiveKit', () => {
       await b.page.evaluate(() => document.exitFullscreen());
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement === null)).toBe(true);
       // The browser drops the focus; it is back where it was (#3724).
-      await expect(view.getByRole('button', { name: 'Full screen' })).toBeFocused();
+      await expect(view.getByRole('button', { name: 'Full screen', exact: true })).toBeFocused();
       await expect(view.getByRole('button', { name: "Focus alice's screen" })).toHaveCount(1);
       await expect(view).toContainText(/1280×720 · \d+ fps/, { timeout: 30_000 });
       await expect(voice).toContainText('Sending: 1280×720', { timeout: 30_000 });
@@ -685,13 +685,14 @@ test.describe('screen share with LiveKit', () => {
           sentVideo: sent.length,
           sentIsCapture: sent.every((track) => track?.id === captured?.id),
           receivedVideo: received.length,
-          playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+          playing: video.readyState >= 2 && video.videoWidth > 0,
           muted: video.muted,
           sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
         };
       }), { message: 'the preview plays the capture that is sent, and nothing more is sent or received', timeout: 30_000 }).toEqual({
         shownIsCapture: true, sentVideo: 1, sentIsCapture: true, receivedVideo: 0, playing: true, muted: true, sound: 0,
       });
+      expect(await nextPicture(preview(a.page)), 'the preview\'s pictures keep coming').toBe(true);
       // A small thumbnail, not a stage.
       const box = await preview(a.page).boundingBox();
       expect(box?.width ?? 0, 'the preview is a thumbnail').toBeLessThanOrEqual(200);
@@ -714,6 +715,78 @@ test.describe('screen share with LiveKit', () => {
       await expectClean(b);
     } finally {
       for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // Issue #2878: the preview shows about one picture a second, not each of the
+  // capture's, and what is sent is the same with it and without it.
+  test('P2878 the sharer\'s preview is drawn about once a second, and changes nothing that is sent', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const own = a.page.getByRole('region', { name: 'Your stream' });
+    const preview = a.page.getByLabel('Preview of your screen', { exact: true });
+    // What six seconds bring: the preview's pictures, how often it was played
+    // for one (at most once a second, however slow the machine is; a slow one
+    // may show a frame or two more before it is paused), and what is sent.
+    const sixSeconds = () => a.page.evaluate(async () => {
+      const w = window as unknown as { __screen: MediaStream | null; __pcs?: RTCPeerConnection[] };
+      const read = async () => {
+        let source = 0, sent = 0, streams = 0, size = '';
+        for (const pc of w.__pcs ?? []) {
+          if (pc.signalingState === 'closed') continue;
+          (await pc.getStats()).forEach((r: { type: string; kind?: string; frames?: number; framesSent?: number; width?: number; height?: number }) => {
+            if (r.kind !== 'video') return;
+            if (r.type === 'media-source') {
+              source += r.frames ?? 0;
+              size = `${String(r.width)}x${String(r.height)}`;
+            }
+            if (r.type === 'outbound-rtp') {
+              streams++;
+              sent += r.framesSent ?? 0;
+            }
+          });
+        }
+        const video = document.querySelector<HTMLVideoElement>('video[aria-label="Preview of your screen"]');
+        return { source, sent, streams, size, pictures: video?.getVideoPlaybackQuality().totalVideoFrames ?? 0 };
+      };
+      const before = await read();
+      let plays = 0;
+      const played = () => { plays++; };
+      document.addEventListener('play', played, true);
+      const from = performance.now();
+      await new Promise((done) => { window.setTimeout(done, 6000); });
+      const seconds = Math.ceil((performance.now() - from) / 1000);
+      document.removeEventListener('play', played, true);
+      const after = await read();
+      const track = w.__screen?.getVideoTracks()[0];
+      return {
+        seconds, plays, pictures: after.pictures - before.pictures, source: after.source - before.source, sent: after.sent - before.sent,
+        same: { streams: after.streams, size: after.size, track: track?.id, state: track?.readyState, asked: JSON.stringify(track?.getConstraints()), settings: JSON.stringify(track?.getSettings()) },
+      };
+    });
+    try {
+      await joinVoice(a, 'Join voice');
+      await share(a);
+      await expect(preview).toBeVisible({ timeout: 30_000 });
+      expect(await nextPicture(preview)).toBe(true);
+      const shown = await sixSeconds();
+      await own.getByRole('button', { name: 'Hide preview of your screen' }).click();
+      const hidden = await sixSeconds();
+      const told = JSON.stringify({ shown, hidden });
+      expect(shown.pictures, `the preview is not frozen: ${told}`).toBeGreaterThanOrEqual(2);
+      expect(shown.plays, `it is played again and again: ${told}`).toBeGreaterThanOrEqual(2);
+      expect(shown.plays, `and at most once a second: ${told}`).toBeLessThanOrEqual(shown.seconds);
+      expect(hidden, `hidden, it is not drawn: ${told}`).toMatchObject({ plays: 0, pictures: 0 });
+      expect(Math.min(shown.sent, hidden.sent), `frames are sent all along: ${told}`).toBeGreaterThan(0);
+      expect(shown.same, 'the capture and what is sent of it').toEqual(hidden.same);
+      expect(shown.same.state).toBe('live');
+      await own.getByRole('button', { name: 'Show preview of your screen' }).click();
+      expect(await nextPicture(preview), 'shown again, it lives').toBe(true);
+      test.info().annotations.push({ type: 'preview', description: told });
+      await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(own).toHaveCount(0, { timeout: 30_000 });
+      await expectClean(a);
+    } finally {
+      await a.close();
     }
   });
 
@@ -798,6 +871,152 @@ test.describe('screen share with LiveKit', () => {
       await expectClean(b);
     } finally {
       for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // Issue #3825: a restarted conchd has forgotten the share and why it ended.
+  // Nobody stopped it, and the page says what it knows: its own connection to
+  // the server was interrupted.
+  test('a share ended by a restart of conchd is said to have ended with the connection, not to be an operator\'s stop', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const b = await person(browser, 'bob');
+    try {
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      await share(a);
+      await watching(b);
+      await vw.restartConchd();
+      const alice = voiceRegion(a.page);
+      await expect(alice).toContainText('Your share ended because the connection to the server was interrupted.', { timeout: 15_000 });
+      await expect(alice).not.toContainText(/operator|You left voice/);
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
+      await expect(voiceRegion(b.page)).not.toContainText('Waiting for the picture');
+      // Voice went on, and sharing works again.
+      await share(a);
+      await alice.getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(alice).toContainText('You stopped sharing.');
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // The state of the one screen this page captured, and how often it picked.
+  const capture = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as unknown as { __screen: MediaStream | null; __picks: number };
+      return { picks: w.__picks, state: w.__screen?.getVideoTracks()[0]?.readyState ?? null };
+    });
+
+  // Issue #3857: for a few seconds conchd cannot reach LiveKit, and shows
+  // nobody in voice. The picture goes on by itself afterwards, so the share
+  // does. While it cannot tell, Stop sharing and Leave voice work at once.
+  test('a LiveKit that freezes for 5 s does not end a share, and a stop or a leave meanwhile is at once', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const b = await person(browser, 'bob');
+    const alice = voiceRegion(a.page);
+    // frozen runs while LiveKit is frozen and conchd has told both pages.
+    const frozen = async (then: () => Promise<void>) => {
+      vw.pauseLiveKit();
+      try {
+        for (const p of [a, b]) await expect(voiceRegion(p.page)).toContainText('Voice server unreachable.', { timeout: 10_000 });
+        await then();
+      } finally {
+        vw.unpauseLiveKit();
+      }
+    };
+    try {
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      await share(a);
+      await watching(b);
+      const rows = (await shareRows()).length;
+      const began = Date.now();
+      await frozen(async () => {
+        await expect(alice.getByRole('button', { name: 'Stop sharing' })).toBeVisible();
+        await a.page.waitForTimeout(Math.max(0, began + 5_000 - Date.now()));
+      });
+      const thawed = (await inbound(b.page)).frames;
+      await expect.poll(async () => (await inbound(b.page)).frames, { timeout: 15_000, message: 'new pictures reach the viewer' }).toBeGreaterThan(thawed + 20);
+      await expect(alice).not.toContainText('Voice server unreachable.', { timeout: 15_000 });
+      await expect(alice).toContainText('You are sharing your screen');
+      await expect(shareView(b.page)).toContainText('alice · LIVE');
+      expect(await capture(a.page)).toEqual({ picks: 1, state: 'live' });
+      expect((await shareRows()).length, 'the same claim').toBe(rows);
+
+      // Stopped while LiveKit is away.
+      await frozen(async () => {
+        const at = Date.now();
+        await alice.getByRole('button', { name: 'Stop sharing' }).click();
+        await expect.poll(async () => (await capture(a.page)).state, { intervals: [50] }).toBe('ended');
+        await expect(alice).toContainText('You stopped sharing.');
+        expect(Date.now() - at, 'how long the stop took').toBeLessThan(4_000);
+      });
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
+      await expect(alice).not.toContainText('Voice server unreachable.', { timeout: 15_000 });
+
+      // Left while LiveKit is away.
+      await share(a);
+      await frozen(async () => {
+        const at = Date.now();
+        await alice.getByRole('button', { name: 'Leave voice' }).click();
+        await expect.poll(async () => (await capture(a.page)).state, { intervals: [50] }).toBe('ended');
+        await expect(alice.getByRole('button', { name: 'Leave voice' })).toHaveCount(0);
+        expect(Date.now() - at, 'how long the leave took').toBeLessThan(6_000);
+      });
+      expect((await capture(a.page)).picks).toBe(2);
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
+  // Issue #3858: the page gives up a room whose reconnect takes more than 20 s
+  // and joins again. The old room's own reconnect was still waiting, and came
+  // back with LiveKit: it put the new connection out, and the page said that
+  // another device had taken over. A device that really does still says so.
+  test('somebody who shared is back in voice after LiveKit froze for 40 s, and only a real second device takes over', async ({ browser }) => {
+    test.setTimeout(180_000);
+    const a = await person(browser, 'alice');
+    const alice = voiceRegion(a.page);
+    let second: Someone | undefined;
+    try {
+      // The page's LiveKit sockets that LiveKit has answered.
+      const answered = new Set<WebSocket>();
+      a.page.on('websocket', (ws) => {
+        if (new URL(ws.url()).pathname.startsWith('/rtc')) ws.on('framereceived', () => answered.add(ws));
+      });
+      await joinVoice(a, 'Join voice');
+      await share(a);
+      vw.pauseLiveKit();
+      await a.page.waitForTimeout(1_000);
+      answered.clear();
+      try {
+        // The stop makes the SDK reconnect from scratch, and the page's new
+        // connection is then the one put out.
+        await a.page.waitForTimeout(4_000);
+        await alice.getByRole('button', { name: 'Stop sharing' }).click();
+        await a.page.waitForTimeout(35_000);
+      } finally {
+        vw.unpauseLiveKit();
+      }
+      const tookOver = await observeShareText(a.page, 'Voice', 'Another device took over');
+      await expect(alice).toContainText('Connected · #', { timeout: 20_000 });
+      // The old room came back 1 to 2 s after the new one was up.
+      await a.page.waitForTimeout(5_000);
+      expect(await tookOver()).toBe(false);
+      expect(answered.size, 'connections to LiveKit since the freeze').toBe(1);
+      await expect(alice).toContainText('Connected · #');
+      expect((await capture(a.page)).state).toBe('ended');
+      await expect(alice.getByRole('button', { name: 'Share screen' })).toBeEnabled();
+
+      second = await person(browser, 'alice');
+      await joinVoice(second, 'Join voice');
+      await expect(alice).toContainText('Another device took over', { timeout: 15_000 });
+      await a.page.waitForTimeout(3_000);
+      await expect(alice).toContainText('Another device took over');
+      await expect(voiceRegion(second.page)).toContainText('Connected · #');
+    } finally {
+      await second?.close();
+      await a.close();
     }
   });
 
@@ -1096,7 +1315,7 @@ test.describe('screen share with LiveKit', () => {
       // Both are focused, the phone by its Watch: each may take the top
       // layer, and adaptive stream sizes it to the element.
       await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
-      await shareView(b.page).getByRole('button', { name: 'Full screen' }).click();
+      await shareView(b.page).getByRole('button', { name: 'Full screen', exact: true }).click();
       await expect.poll(() => b.page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       // LiveKit moves each viewer to the layer its view needs as bandwidth
       // allows: the full-screen desktop to a larger one than the phone.

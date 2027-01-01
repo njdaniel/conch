@@ -4,7 +4,7 @@ import type { ShareClaimResult, TransmitAnswer, VoiceSessionResult, VoiceViewerR
 import { voicePresenceV2Schema, voicePresenceV3Schema, type VoicePresenceV2 } from '../schema/voice';
 import type { CameraClaimResult } from '../api';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
-import { VoiceClient, openAudio, chosenGone, companionDefaultQuality, companionInsecure, companionQualities, companionEnds, companionQuality, companionLeftWatching, companionLost, companionRefusals, shareQualityRefusedNote, type CompanionEnv, earlierGone, levelEvery, meterEvery, outputMoved, outputRefused, endingLimit, reconnectLimit, reportWait, type CameraTrack, type Microphone, type ModeStore, type Output, type Phase, type Processing, type ProcessingStore, type Room, type RoomEvents, type ShareSink } from './connection';
+import { VoiceClient, openAudio, chosenGone, companionDefaultQuality, companionInsecure, companionQualities, companionEnds, companionQuality, companionLeftWatching, companionLost, companionRefusals, shareQualityRefusedNote, type CompanionEnv, earlierGone, levelEvery, lineEvery, meterEvery, outputMoved, outputRefused, endingLimit, reconnectLimit, reportWait, type CameraTrack, type Microphone, type ModeStore, type Output, type Phase, type Processing, type ProcessingStore, type Room, type RoomEvents, type ShareSink } from './connection';
 import { shareNote } from './native/words';
 import { qualityLaterNote, resumeLimit, settleQuality, type Captured, type KeptScreen, type SettledQuality, type ShareQuality } from './share';
 import { defaultTail } from './gate';
@@ -35,6 +35,9 @@ class StubRoom implements Room {
   remotes = new Set<string>();
   hasRemoteParticipant = (identity: string): boolean => this.remotes.has(identity);
   levelNow = 0;
+  // The browser's word on the way to LiveKit (issue #3825).
+  pathNow: 'up' | 'down' | null = null;
+  path = (): 'up' | 'down' | null => this.pathNow;
   // What happened, in order, across the room and the reports (issue #495).
   log: string[] | null = null;
   // When set, a mute waits for the test to let it finish; and so, apart, an
@@ -464,10 +467,17 @@ function setup(
   const claimsWaiting: (() => void)[] = [];
   // What the page asked of the viewer route, in order, and the body it sent.
   const viewerLog: string[] = [];
+  const online = new Set<() => void>();
   const client = new VoiceClient(
     {
       clock,
       mode: pushToTalk,
+      whenOnline: (tryNow) => {
+        online.add(tryNow);
+        return () => {
+          online.delete(tryNow);
+        };
+      },
       ...(volumesReady === undefined ? {} : { volumesReady }),
       createViewer: (channel) => {
         viewerLog.push(`POST ${channel} publish=none`);
@@ -536,7 +546,10 @@ function setup(
     },
     () => clock.now,
   );
-  return { client, clock, rooms, asked, reports, reportedIn, shares, shareQualities, shareAnswers, log, answer, trace, camLog, claimsWaiting, viewerLog, order };
+  const emitOnline = () => {
+    for (const listener of [...online]) listener();
+  };
+  return { client, clock, rooms, asked, reports, reportedIn, shares, shareQualities, shareAnswers, log, answer, trace, camLog, claimsWaiting, viewerLog, order, emitOnline, onlineCount: () => online.size };
 }
 
 const cameraGranted: CameraClaimResult = { ok: true, value: { principal_id: 7, started_at: '2026-10-16T00:00:01.000Z' } };
@@ -1381,6 +1394,7 @@ describe('disconnects', () => {
     const t = await joined();
     t.rooms[0]?.events?.onDisconnected('lost');
     expect(t.client.snapshot().phase).toBe('unavailable');
+    expect(t.onlineCount()).toBe(1);
     t.clock.advance(999);
     await settle();
     expect(t.asked).toHaveLength(1);
@@ -1388,6 +1402,83 @@ describe('disconnects', () => {
     await settle();
     expect(t.asked).toHaveLength(2);
     expect(t.client.snapshot().phase).toBe('connected');
+    expect(t.onlineCount()).toBe(0);
+  });
+
+  it('an online event during the retry wait joins at once and once only', async () => {
+    const t = setup([okSession(), okSession()], [], 1);
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot().phase).toBe('unavailable');
+    expect(t.asked).toHaveLength(1);
+    expect(t.onlineCount()).toBe(1);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(2);
+    expect(t.client.snapshot().phase).toBe('connecting');
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(2);
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connected');
+    expect(t.rooms).toHaveLength(2);
+  });
+
+  it('an online event starts the waits over, for a network that carries nothing yet', async () => {
+    const t = setup(Array.from({ length: 7 }, () => okSession()), [], 6);
+    t.client.join('general');
+    await settle();
+    for (const wait of [1000, 2000, 4000]) {
+      t.clock.advance(wait);
+      await settle();
+    }
+    expect(t.asked).toHaveLength(4);
+    t.emitOnline();
+    await settle();
+    expect(t.asked).toHaveLength(5);
+    t.clock.advance(999);
+    await settle();
+    expect(t.asked).toHaveLength(5);
+    t.clock.advance(1);
+    await settle();
+    expect(t.asked).toHaveLength(6);
+  });
+
+  it('an online event after Leave during the retry wait does nothing', async () => {
+    const t = setup([okSession(), okSession()], [], 1);
+    t.client.join('general');
+    await settle();
+    expect(t.onlineCount()).toBe(1);
+    const leaving = t.client.leave();
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    await leaving;
+    expect(t.client.snapshot().phase).toBe('idle');
+    t.clock.advance(60_000);
+    await settle();
+    expect(t.asked).toHaveLength(1);
+  });
+
+  it('an online event while connected, reconnecting, refused or stopped does nothing', async () => {
+    const t = await joined();
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    t.rooms[0]?.events?.onReconnecting();
+    expect(t.onlineCount()).toBe(0);
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    t.rooms[0]?.events?.onReconnected();
+    t.rooms[0]?.events?.onDisconnected('duplicate_identity');
+    expect(t.client.snapshot().phase).toBe('stopped');
+    t.emitOnline();
+    expect(t.asked).toHaveLength(1);
+    const refused = setup([{ ok: false, failure: 'invalid', status: 404 }]);
+    refused.client.join('general');
+    await settle();
+    expect(refused.onlineCount()).toBe(0);
+    refused.emitOnline();
+    expect(refused.asked).toHaveLength(1);
   });
 
   it('an unreachable LiveKit is unavailable, and retried with a fresh session', async () => {
@@ -1915,6 +2006,8 @@ const presenceWith = (sharing: number | null): VoicePresenceV2 => ({
     },
   ],
 });
+// A conchd that cannot reach LiveKit shows nobody.
+const unreachable: VoicePresenceV2 = { ...presenceWith(null), available: false, rooms: [] };
 
 it.each((['browser', 'desktop'] as const).flatMap((platform) => ([
   { platform, resolution: '480p', fallback: '720p' },
@@ -2144,6 +2237,24 @@ describe('sharing through the client', () => {
     expect(t.client.snapshot().share.kind).toBe('sharing');
   });
 
+  // Issue #3825: the stop is said while the SDK reconnects, and the line comes
+  // back after it.
+  it('an operator\'s stop during an SDK reconnect is said as that, and nothing is claimed again', async () => {
+    const t = await joined();
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.rooms[0]?.events?.onReconnecting();
+    t.clock.advance(4_000);
+    t.client.presence({ ...presenceWith(null), share_ended: { reason: 'operator', started_at: '2026-10-16T00:00:00.000Z', ended_at: '2026-10-16T00:01:00.000Z' } }, voicePresenceV2Schema);
+    await settle();
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'operator' });
+    t.rooms[0]?.events?.onReconnected();
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', share: { kind: 'idle', ended: 'operator' } });
+    expect(t.shares).toEqual(['claim general', 'claim general']);
+  });
+
   it('presence that no longer shows this person sharing is the server ending it', async () => {
     const t = await joined();
     t.client.startShare();
@@ -2154,6 +2265,31 @@ describe('sharing through the client', () => {
     expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'server' });
     // Not asked to stop: by now the room's share may be someone else's.
     expect(t.shares).toEqual(['claim general', 'claim general']);
+  });
+
+  // Issue #3857: it shows nobody then, which is no word about the share.
+  it('presence from a conchd that does not reach LiveKit leaves the share, and a Leave still ends it', async () => {
+    const t = await joined();
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.client.presence(unreachable, voicePresenceV2Schema);
+    await settle();
+    expect(t.client.snapshot().share.kind).toBe('sharing');
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', share: { kind: 'idle', ended: 'left' } });
+    expect(t.shares).toEqual(['claim general', 'claim general', 'stop general']);
+  });
+
+  it('a connection that goes while conchd does not reach LiveKit ends the share as lost', async () => {
+    const t = await joined();
+    t.client.startShare();
+    await settle();
+    t.client.presence(presenceWith(7), voicePresenceV2Schema);
+    t.client.presence(unreachable, voicePresenceV2Schema);
+    t.rooms[0]?.events?.onDisconnected('lost');
+    await settle();
+    expect(t.client.snapshot().share).toEqual({ kind: 'idle', ended: 'lost' });
   });
 
   it('the room ending the published share is the browser or the server, by cause', async () => {
@@ -2183,6 +2319,76 @@ describe('sharing through the client', () => {
     t.client.join('general');
     t.client.startShare();
     expect(t.shares).toEqual([]);
+  });
+});
+
+// Issue #3825: what the page says of a line known to be down. The gate is not
+// touched by it.
+describe('a line known to be down', () => {
+  const down = (t: ReturnType<typeof setup>) => t.client.snapshot().lineDown;
+
+  it('is said once the browser has no answer from LiveKit, long before the SDK reconnects, and taken back', async () => {
+    const t = await joined();
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    room.pathNow = 'up';
+    t.clock.advance(lineEvery);
+    expect(down(t)).toBe(false);
+    room.pathNow = 'down';
+    t.clock.advance(lineEvery);
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', lineDown: true });
+    room.pathNow = 'up';
+    t.clock.advance(lineEvery);
+    expect(down(t)).toBe(false);
+  });
+
+  it('is not said of a reconnect that takes a second or two', async () => {
+    const t = await joined();
+    const seen: boolean[] = [];
+    t.client.subscribe(() => { seen.push(down(t)); });
+    t.rooms[0]?.events?.onReconnecting();
+    t.clock.advance(2_000);
+    t.rooms[0]?.events?.onReconnected();
+    t.clock.advance(5_000);
+    expect(seen).not.toContain(true);
+    t.rooms[0]?.events?.onReconnecting();
+    t.clock.advance(3_000);
+    expect(down(t)).toBe(true);
+  });
+
+  it('leaves push-to-talk, mute and deafen as they were', async () => {
+    const t = await joined();
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    room.pathNow = 'down';
+    t.clock.advance(lineEvery);
+    t.client.press();
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ lineDown: true, talking: true, transmitting: true });
+    expect(room.sending.at(-1)).toBe(true);
+    t.client.setMuted(true);
+    await settle();
+    expect(room.sending.at(-1)).toBe(false);
+    expect(t.client.snapshot()).toMatchObject({ muted: true, transmitting: false });
+    t.client.setDeafened(true);
+    expect(room.deafened.at(-1)).toBe(true);
+  });
+
+  it('ends with the connection, and with leaving', async () => {
+    for (const end of ['leave', 'lost'] as const) {
+      const t = await joined(setup([okSession(), okSession()]));
+      const room = t.rooms[0];
+      if (room === undefined) throw new Error('no room');
+      room.pathNow = 'down';
+      t.clock.advance(lineEvery);
+      expect(down(t)).toBe(true);
+      if (end === 'leave') await t.client.leave();
+      else room.events?.onDisconnected('lost');
+      await settle();
+      expect(down(t), end).toBe(false);
+      t.clock.advance(lineEvery * 3);
+      expect(down(t), end).toBe(false);
+    }
   });
 });
 
@@ -2282,6 +2488,117 @@ describe('a share across a renewed room', () => {
     expect(t.client.snapshot().watched.has(8)).toBe(true);
     t.client.presence(presenceWith(null), voicePresenceV2Schema);
     expect(t.client.snapshot().watched.has(8)).toBe(false);
+  });
+
+  // Issue #3825: LiveKit restarted, or conchd could not reach it for a while.
+  // Everyone is gone from presence, no room was deleted, and the share that
+  // ended with it does not come back by itself.
+  it.each([
+    ['this page kept its connection', null],
+    ['this page lost its connection', 'lost'],
+  ] as const)('lets go as soon as this person is listed again without the share, where no room was renewed: %s', async (_what, cause) => {
+    const t = setup([okSession(), okSession()]);
+    await joined(t);
+    t.client.presence(presenceWith(8), voicePresenceV2Schema);
+    t.client.watchStream(8, true);
+    t.client.presence(unreachable, voicePresenceV2Schema);
+    // LiveKit is back, and nobody in it yet: still no renewal.
+    t.client.presence(renewedPresence(), voicePresenceV2Schema);
+    expect(t.client.snapshot().watched.has(8)).toBe(true);
+    if (cause !== null) {
+      t.rooms[0]?.events?.onDisconnected(cause);
+      await settle();
+    }
+    t.client.presence(presenceWith(null), voicePresenceV2Schema);
+    expect(t.client.snapshot().watched.has(8)).toBe(false);
+  });
+
+  // Issue #3857: a watched stream may go on while conchd cannot reach LiveKit.
+  describe('while conchd does not reach LiveKit', () => {
+    async function watched(first: VoicePresenceV2 = presenceWith(8)) {
+      const t = setup([okSession(), okSession()]);
+      await joined(t);
+      t.client.presence(first, voicePresenceV2Schema);
+      t.client.watchStream(8, true);
+      return { ...t, watches: () => t.client.snapshot().watched.has(8) };
+    }
+    const unlisted: VoicePresenceV2 = { ...presenceWith(8), rooms: presenceWith(8).rooms.map((r) => ({ participants: r.participants.filter((p) => p.principal_id === 8) })) };
+
+    it.each([['listed', presenceWith(8)], ['not listed yet', unlisted]] as const)('the watch goes on as long as it takes, this person %s', async (_what, first) => {
+      const t = await watched(first);
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+      t.client.presence(presenceWith(8), voicePresenceV2Schema);
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+    });
+
+    it('the next document that reaches LiveKit ends it, if the stream is gone', async () => {
+      const t = await watched();
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.client.presence(presenceWith(null), voicePresenceV2Schema);
+      expect(t.watches()).toBe(false);
+    });
+
+    it('a wait under way stands still, and starts again with the next document', async () => {
+      const t = await watched();
+      t.client.presence(renewedPresence(), voicePresenceV2Schema);
+      t.clock.advance(resumeLimit - 1);
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+      t.client.presence(renewedPresence(), voicePresenceV2Schema);
+      t.clock.advance(resumeLimit - 1);
+      expect(t.watches()).toBe(true);
+      t.clock.advance(1);
+      expect(t.watches()).toBe(false);
+    });
+
+    it('the wait runs while this page\'s own connection is not up either, and stands still once it is', async () => {
+      const t = await watched();
+      t.client.presence(unreachable, voicePresenceV2Schema);
+      t.rooms[0]?.events?.onReconnecting();
+      t.clock.advance(5_000);
+      t.rooms[0]?.events?.onReconnected();
+      t.clock.advance(3 * resumeLimit);
+      expect(t.watches()).toBe(true);
+      // The line down, before the SDK says so.
+      const dead = await watched();
+      dead.client.presence(unreachable, voicePresenceV2Schema);
+      const room = dead.rooms[0];
+      if (room === undefined) throw new Error('no room');
+      room.pathNow = 'down';
+      dead.clock.advance(lineEvery + resumeLimit);
+      expect(dead.watches()).toBe(false);
+      // Gone for good: the page is connecting, and nothing tells it more.
+      const gone = await watched();
+      gone.client.presence(unreachable, voicePresenceV2Schema);
+      gone.rooms[0]?.events?.onReconnecting();
+      gone.clock.advance(resumeLimit);
+      expect(gone.watches()).toBe(false);
+    });
+  });
+
+  // The renewal seen in presence, this page's own end said otherwise: the
+  // sharer resumes as after any renewal. In the first seconds too, before
+  // presence has listed this person (issue #1930).
+  it.each([
+    ['listed', presenceWith(8)],
+    ['not listed yet', { ...presenceWith(8), rooms: presenceWith(8).rooms.map((r) => ({ participants: r.participants.filter((p) => p.principal_id === 8) })) }],
+  ] as const)('keeps watching through a renewal that ends this page\'s connection as lost: %s', async (_what, first) => {
+    const t = setup([okSession(), okSession()]);
+    await joined(t);
+    t.client.presence(first, voicePresenceV2Schema);
+    t.client.watchStream(8, true);
+    t.client.presence(renewedPresence(), voicePresenceV2Schema);
+    t.rooms[0]?.events?.onDisconnected('lost');
+    await settle();
+    t.client.presence(presenceWith(null), voicePresenceV2Schema);
+    expect(t.client.snapshot().watched.has(8)).toBe(true);
+    t.client.presence(presenceWith(8), voicePresenceV2Schema);
+    t.clock.advance(resumeLimit);
+    expect(t.client.snapshot().watched.has(8)).toBe(true);
   });
 
   it('lets go if the share does not come back in time, but not when someone else starts beside it', async () => {

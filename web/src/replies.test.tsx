@@ -2,9 +2,11 @@ import { cloneElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { BlocksProvider } from './blocks';
+import { BlocksProvider, type Blocks } from './blocks';
+import { heldOverText, heldText } from './Composer';
 import { clock, Conversation } from './Conversation';
 import { ModerationScope } from './Moderation';
+import { replyPausedText, replyWaitsText } from './ReplyBox';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { Audience, MessageV2 } from './schema/message';
 import type { ChannelChat, PendingSend } from './state/messages';
@@ -78,6 +80,10 @@ function phoneViewport(initial = true) {
   };
 }
 
+function blocks(...ids: number[]): Blocks {
+  return { blocked: new Set(ids), list: [], loaded: true, block: vi.fn(() => Promise.resolve(true)), unblock: vi.fn(() => Promise.resolve(true)), signal: vi.fn() };
+}
+
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
@@ -122,7 +128,7 @@ describe('one-level replies', () => {
     const thread = await screen.findByRole('region', { name: threadName });
     expect(within(thread).getByText('root')).toBeTruthy();
     expect(within(thread).getByText('reply 2')).toBeTruthy();
-    expect(within(thread).getByText('Replying to → net blue; the audience cannot be changed.')).toBeTruthy();
+    expect(within(thread).getByText('→ net blue;').closest('p')?.textContent).toBe('Replying to → net blue; the audience cannot be changed.');
     expect(within(thread).queryByRole('menuitem', { name: 'Reply' })).toBeNull();
     expect(within(thread).queryByText('To:')).toBeNull();
     const composer = within(thread).getByRole('textbox', { name: 'Reply to bea' });
@@ -179,8 +185,130 @@ describe('one-level replies', () => {
     openReply();
     const thread = await screen.findByRole('region', { name: threadName });
     expect(within(thread).getByText('pending reply')).toBeTruthy();
-    expect(within(thread).getByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('disabled', true);
+    // Writing goes on (issue #3811); only sending waits.
+    const box = within(thread).getByRole('textbox', { name: 'Reply to bea' });
+    expect(box).toHaveProperty('disabled', false);
+    fireEvent.change(box, { target: { value: 'waiting' } });
     expect(within(thread).getByRole('button', { name: 'Send reply' })).toHaveProperty('disabled', true);
+  });
+
+  it.each([
+    { root: 'in the channel’s window', shown: [root(), reply(2)] },
+    { root: 'older than the channel’s window', shown: [reply(2)] },
+  ])('keeps the box, its focus and its text through a break, and sends once when asked after it, with the root $root (issue #3811)', async ({ shown }) => {
+    const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const send = vi.fn();
+    const { rerender } = view(shown, [], send);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const thread = await screen.findByRole('region', { name: threadName });
+    const box = await within(thread).findByRole<HTMLTextAreaElement>('textbox', { name: 'Reply to bea' });
+    box.focus();
+    fireEvent.change(box, { target: { value: 'half a' } });
+
+    rerender(conversation(shown, [], send, 'reconnecting'));
+    expect(document.activeElement).toBe(box);
+    expect(box.disabled).toBe(false);
+    expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toBe(replyPausedText);
+    fireEvent.change(box, { target: { value: 'half a reply' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    fireEvent.submit(box.closest('form') as HTMLFormElement);
+    expect(send).not.toHaveBeenCalled();
+    expect(within(thread).getByRole('alert').textContent).toBe(`${heldText} ${replyPausedText}`);
+
+    // Back, and the thread is still being read: an old root may be gone.
+    let answer: (value: Awaited<ReturnType<typeof api.loadThread>>) => void = () => undefined;
+    load.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    rerender(conversation(shown, [], send));
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe('half a reply');
+    if (!shown.some((message) => message.id === 1)) {
+      expect(within(thread).getByRole('alert').textContent).toBe(`${heldText} ${replyWaitsText}`);
+      fireEvent.keyDown(box, { key: 'Enter' });
+      fireEvent.submit(box.closest('form') as HTMLFormElement);
+      expect(send).not.toHaveBeenCalled();
+    }
+    await act(async () => { answer({ ok: true, value: { messages: [root(), reply(2)] } }); await Promise.resolve(); });
+    expect(within(thread).getByRole('alert').textContent).toBe(heldOverText);
+    fireEvent.keyDown(box, { key: 'Enter', repeat: true });
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('half a reply', 1, undefined);
+    expect(box.value).toBe('');
+    expect(within(thread).queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    { then: 'sends once the thread itself has been read', found: true },
+    { then: 'closes when the thread is gone', found: false },
+  ])('takes no reply on the old copy of the root while older messages are read again, and $then (issue #3815)', async ({ found }) => {
+    const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const send = vi.fn();
+    const shown = [root(), reply(2)];
+    const { rerender } = view(shown, [], send);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'kept' } });
+    rerender(conversation(shown, [], send, 'reconnecting'));
+    let answer: (value: Awaited<ReturnType<typeof api.loadThread>>) => void = () => undefined;
+    load.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    rerender(cloneElement(conversation(shown, [], send), { rereading: true }));
+    expect(screen.getByText('This conversation may be out of date')).toBeTruthy();
+    expect(screen.getByText(replyWaitsText)).toBeTruthy();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => {
+      answer(found ? { ok: true, value: { messages: shown } } : { ok: false, failure: 'invalid', code: 'thread_not_found' });
+      await Promise.resolve();
+    });
+    expect(screen.getByText('This conversation may be out of date')).toBeTruthy();
+    expect(screen.queryByText(replyWaitsText)).toBeNull();
+    if (found) {
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(send).toHaveBeenCalledExactlyOnceWith('kept', 1, undefined);
+    }
+    expect(box.isConnected).toBe(found);
+  });
+
+  it('reads a long thread from its root again after a break, also by Try again', async () => {
+    const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)], next_after: 2 } });
+    const send = vi.fn();
+    const { rerender } = view([reply(3)], [], send);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'kept' } });
+    rerender(conversation([reply(3)], [], send, 'reconnecting'));
+    load.mockClear();
+    load.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    rerender(conversation([reply(3)], [], send));
+    await screen.findByText('Cannot load this thread.');
+    // The page is connected: it doesn't say that it is reconnecting.
+    expect(screen.queryByText(replyPausedText)).toBeNull();
+    expect(screen.getByText(replyWaitsText)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => { expect(screen.queryByText(replyWaitsText)).toBeNull(); });
+    expect(load.mock.calls.map((call) => call[2])).toEqual([0, 0]);
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('kept', 1, undefined);
+  });
+
+  it('shows the archived line in place of the box when the channel is archived in the break', async () => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const { rerender } = view([root(), reply(2)]);
+    openReply();
+    await screen.findByRole('textbox', { name: 'Reply to bea' });
+    rerender(cloneElement(conversation([root(), reply(2)], [], vi.fn(), 'reconnecting'), { archived: true }));
+    expect(screen.queryByRole('textbox', { name: 'Reply to bea' })).toBeNull();
+  });
+
+  it('takes the box away when the root was removed during the break', async () => {
+    const load = vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const { rerender } = view([reply(2)]);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    await screen.findByRole('textbox', { name: 'Reply to bea' });
+    rerender(conversation([reply(2)], [], vi.fn(), 'reconnecting'));
+    load.mockResolvedValue({ ok: true, value: { messages: [{ ...root(), body: 'removed', removed: true }, reply(2)] } });
+    rerender(conversation([reply(2)]));
+    await waitFor(() => { expect(screen.queryByRole('textbox', { name: 'Reply to bea' })).toBeNull(); });
   });
 
   it('shows an error and retries the initial page', async () => {
@@ -397,19 +525,36 @@ describe('one-level replies', () => {
     expect(screen.getByRole('button', { name: 'Jump to first unread' })).toBeTruthy();
   });
 
+  it('gives the focus to the message in the phone view when a blocked author removes it', async () => {
+    phoneViewport();
+    const mine = { ...reply(2, 'my answer'), author_id: 2 };
+    const after = (first: MessageV2) => <BlocksProvider value={blocks(3)}>{conversation([first, mine])}</BlocksProvider>;
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
+    const { rerender } = render(after(root()));
+    fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
+    const thread = await screen.findByRole('region', { name: 'Thread' });
+    const box = within(thread).getByRole('textbox', { name: 'Reply in thread' });
+    box.focus();
+    expect(document.activeElement).toBe(box);
+
+    rerender(after({ ...root(), body: 'This message was removed by its author.', removed: true }));
+
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(thread.querySelector('.messages > [data-message-id="1"]'));
+  });
+
   it('keeps a thread under a blocked root shown when the window widens', async () => {
     const setPhone = phoneViewport();
     const mine = { ...reply(2, 'my answer'), author_id: 2 };
     vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
-    const blocks = { blocked: new Set([3]), list: [], loaded: true, block: vi.fn(() => Promise.resolve(true)), unblock: vi.fn(() => Promise.resolve(true)), signal: vi.fn() };
-    render(<BlocksProvider value={blocks}>{conversation([root(), mine])}</BlocksProvider>);
+    render(<BlocksProvider value={blocks(3)}>{conversation([root(), mine])}</BlocksProvider>);
     expect(messageRow(1).getByText('Blocked message')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
-    const thread = await screen.findByRole('region', { name: threadName });
+    const thread = await screen.findByRole('region', { name: 'Thread' });
     expect(thread.closest('.log')).toBeNull();
 
     setPhone(false);
-    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(screen.getByRole('region', { name: 'Thread' })).toBe(thread);
     expect(thread.isConnected).toBe(true);
     expect(thread.closest('.log > .messages > li.blocked')).not.toBeNull();
   });
@@ -469,6 +614,84 @@ describe('one-level replies', () => {
   });
 });
 
+describe('blocking a thread author', () => {
+  const privateRoot = { ...root({ kind: 'net', net_id: 4 }), body: 'First message' };
+  const otherReply = reply(2, 'Another message');
+  const myReply = { ...reply(3, 'My reply'), author_id: 2 };
+  const messages = [privateRoot, otherReply, myReply];
+  const withBlocks = (...ids: number[]) => <BlocksProvider value={blocks(...ids)}>{conversation(messages, [], vi.fn(), 'open', 7)}</BlocksProvider>;
+
+  beforeEach(() => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages } });
+  });
+
+  it('keeps the same open thread and collapses both messages by the blocked author', async () => {
+    const { rerender } = render(withBlocks());
+    openReply();
+    const thread = await screen.findByRole('region', { name: threadName });
+    const box = within(thread).getByRole('textbox', { name: 'Reply to bea' });
+    box.focus();
+
+    rerender(withBlocks(3));
+
+    expect(thread.isConnected).toBe(true);
+    expect(screen.getByRole('region', { name: 'Thread' })).toBe(thread);
+    expect(within(thread).getAllByText('Blocked message')).toHaveLength(2);
+    expect(within(thread).queryByText(privateRoot.body)).toBeNull();
+    expect(within(thread).queryByText(otherReply.body)).toBeNull();
+    // Who reads the reply is still said: it names nobody.
+    expect(within(thread).getByText('→ net blue;').closest('p')?.textContent).toBe('Replying to → net blue; the audience cannot be changed.');
+    expect(within(thread).getByText(myReply.body)).toBeTruthy();
+    expect(within(thread).getByRole('textbox', { name: 'Reply in thread' })).toBe(box);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('keeps a half-typed reply through the block and when the thread opens again', async () => {
+    const { rerender, unmount } = render(withBlocks());
+    openReply();
+    const box = await screen.findByRole('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'Half written' } });
+
+    rerender(withBlocks(3));
+
+    expect(screen.getByRole('region', { name: /Thread/ }).contains(box)).toBe(true);
+    expect(box).toHaveProperty('value', 'Half written');
+    unmount();
+    render(withBlocks(3));
+    expect(await screen.findByRole('textbox', { name: 'Reply in thread' })).toHaveProperty('value', 'Half written');
+  });
+
+  it('gives the focus to the message when a blocked author removes it', async () => {
+    const after = (first: MessageV2) => <BlocksProvider value={blocks(3)}>{conversation([first, otherReply, myReply], [], vi.fn(), 'open', 7)}</BlocksProvider>;
+    const { rerender } = render(after(privateRoot));
+    fireEvent.click(messageRow(3).getByRole('button', { name: /^Open thread for ada/ }));
+    const box = await screen.findByRole('textbox', { name: 'Reply in thread' });
+    box.focus();
+    expect(document.activeElement).toBe(box);
+
+    rerender(after({ ...privateRoot, body: 'This message was removed by its author.', removed: true }));
+
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector('.log > .messages > li[data-message-id="1"]'));
+  });
+
+  it('restores the author, root and replies in place when unblocked', async () => {
+    const { rerender } = render(withBlocks(3));
+    fireEvent.click(messageRow(3).getByRole('button', { name: /^Open thread for ada/ }));
+    const heading = await screen.findByRole('heading', { name: 'Thread' });
+    const thread = heading.closest('section');
+
+    rerender(withBlocks());
+
+    const restored = screen.getByRole('region', { name: threadName });
+    expect(restored).toBe(thread);
+    expect(within(restored).getByText(privateRoot.body)).toBeTruthy();
+    expect(within(restored).getByText(otherReply.body)).toBeTruthy();
+    expect(within(restored).getByRole('textbox', { name: 'Reply to bea' })).toBeTruthy();
+    expect(within(restored).queryByText('Blocked message')).toBeNull();
+  });
+});
+
 describe('what a reply answers', () => {
   const line = (id: number) => document.querySelector(`[data-message-id="${String(id)}"]`) as HTMLElement;
 
@@ -498,6 +721,48 @@ describe('what a reply answers', () => {
     const context = within(line(2)).getByText(/^Replying to/);
     expect(line(2).getAttribute('aria-describedby')).toBe(context.id);
     expect(within(line(1)).queryByText(/^Replying to/)).toBeNull();
+  });
+
+  it('hides a collapsed root from the reply text and accessible description until Show', () => {
+    const messages = [{ ...root(), body: 'private words' }, { ...reply(2), author_id: 2 }, { ...root(), id: 3 }];
+    render(<BlocksProvider value={blocks(3)}>{conversation(messages)}</BlocksProvider>);
+
+    expect(within(line(2)).getByText('Replying to a blocked message')).toBeTruthy();
+    expect(screen.getByRole('listitem', { description: 'Replying to a blocked message' })).toBe(line(2));
+    expect(line(2).outerHTML).not.toMatch(/bea|private words/);
+
+    fireEvent.click(within(line(1)).getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('listitem', { description: 'Replying to bea: private words' })).toBe(line(2));
+    expect(within(line(3)).getByText('Blocked message')).toBeTruthy();
+  });
+
+  it('restores a quote on unblock and still describes own and missing roots', () => {
+    const messages = [
+      root(), { ...reply(2), author_id: 2 },
+      { ...root(), id: 3, author_id: 2, body: 'my message' }, { ...reply(4), author_id: 2, thread_root_id: 3 },
+      { ...reply(5), author_id: 2, thread_root_id: 99 },
+    ];
+    const page = (value: Blocks) => <BlocksProvider value={value}>{conversation(messages)}</BlocksProvider>;
+    const { rerender } = render(page(blocks(3)));
+    expect(within(line(4)).getByText('Replying to ada: my message')).toBeTruthy();
+    expect(within(line(5)).getByText('Reply in a thread')).toBeTruthy();
+    expect(within(line(2)).getByText('Replying to a blocked message')).toBeTruthy();
+
+    rerender(page(blocks()));
+    expect(within(line(2)).getByText('Replying to bea: root')).toBeTruthy();
+  });
+
+  it('restores the thread name and reply box label when its root is shown there', async () => {
+    const messages = [root(), { ...reply(2), author_id: 2 }];
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages } });
+    render(<BlocksProvider value={blocks(3)}>{conversation(messages)}</BlocksProvider>);
+    fireEvent.click(within(line(2)).getByRole('button', { name: /^Open thread for ada/ }));
+    const thread = await screen.findByRole('region', { name: 'Thread' });
+    expect(within(thread).getByRole('textbox', { name: 'Reply in thread' })).toBeTruthy();
+    fireEvent.click(within(thread).getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(within(thread).getByRole('textbox', { name: 'Reply to bea' })).toBeTruthy();
+    expect(within(line(1)).getByText('Blocked message')).toBeTruthy();
   });
 
   it('cuts a long first line and renders markup as text', () => {
@@ -687,6 +952,22 @@ describe('an archived channel (issue #844)', () => {
   });
 });
 
+
+it('focuses the message when its removal takes away the focused reply box', async () => {
+  const first = root();
+  vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [first] } });
+  const { rerender } = view([first]);
+  openReply();
+  const box = await screen.findByRole('textbox', { name: 'Reply to bea' });
+  const message = box.closest('.log > .messages > li');
+  box.focus();
+  expect(document.activeElement).toBe(box);
+
+  rerender(conversation([{ ...first, body: 'This message was removed by its author.', removed: true }]));
+
+  expect(box.isConnected).toBe(false);
+  expect(document.activeElement).toBe(message);
+});
 
 it('scrubs fetched thread copies and late pages when live tombstones arrive', async () => {
   let receive: (message: MessageV2) => void = () => undefined;

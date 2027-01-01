@@ -36,7 +36,8 @@ const temporaryRoomCreationReady = false
 // off there is no operator, and it is refused.
 func (s *Server) handleGetTemporaryRoomSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if _, ok := callerFrom(ctx); !ok {
+	caller, ok := callerFrom(ctx)
+	if !ok {
 		writeUnauthenticated(w)
 		return
 	}
@@ -46,7 +47,39 @@ func (s *Server) handleGetTemporaryRoomSettings(w http.ResponseWriter, r *http.R
 		writeInternalError(w)
 		return
 	}
+	s.answerTemporaryRoomSettings(ctx, w, caller, out)
+}
+
+// answerTemporaryRoomSettings writes settings with what they do on this
+// server (issue #3258): available while it makes rooms at all, and then, to a
+// holder of change_server_settings, who may switch the feature off, how many
+// rooms that would close. Any other operator is not told the number. A server
+// that makes no room says neither, as one from before the fields. A number
+// that cannot be read is left out: the settings, or the write just made, are
+// still the answer.
+func (s *Server) answerTemporaryRoomSettings(ctx context.Context, w http.ResponseWriter, caller store.Principal, out schema.TemporaryRoomSettingsV1) {
+	if s.makesRooms {
+		out.Available = true
+		holds, err := s.can(ctx, caller, schema.PermChangeServerSettings)
+		var open int64
+		if err == nil && holds {
+			open, err = s.temporaryRoomsOpen(ctx)
+		}
+		switch {
+		case err != nil:
+			slog.ErrorContext(ctx, "temporary rooms: count the open rooms failed", "error", err)
+		case holds:
+			out.RoomsOpen = &open
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// temporaryRoomsOpen is how many temporary rooms are open now: the rooms that
+// switching the feature off would close. The callers decide who is told.
+func (s *Server) temporaryRoomsOpen(ctx context.Context) (int64, error) {
+	ids, err := s.store.LiveTemporaryRooms(ctx)
+	return int64(len(ids)), err
 }
 
 // handlePutTemporaryRoomSettings serves PUT /v1/temporary-rooms/settings: a
@@ -86,7 +119,7 @@ func (s *Server) handlePutTemporaryRoomSettings(w http.ResponseWriter, r *http.R
 				s.voice.waitRunningClaims()
 			}
 		}
-		writeJSON(w, http.StatusOK, out.Settings)
+		s.answerTemporaryRoomSettings(ctx, w, caller, out.Settings)
 	}
 }
 
@@ -238,6 +271,9 @@ func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) 
 	for _, gone := range res.Removed {
 		s.memberGone(ctx, id, gone, true)
 	}
+	if req.Access != nil && res.Changed {
+		s.roomAccessSwitched(ctx)
+	}
 	if res.Changed {
 		// As a rename: the room's sockets are sent the channel, and its
 		// members' lists are told to re-read.
@@ -245,6 +281,15 @@ func (s *Server) handlePutTemporaryRoom(w http.ResponseWriter, r *http.Request) 
 		s.channelRenamedLists(ctx, id)
 	}
 	writeJSON(w, http.StatusOK, schema.ChannelSettingsResponseV1{Channel: channelFromStore(res.Room)})
+}
+
+// roomAccessSwitched runs after a room's access was switched, before the answer:
+// an agent that joined the room itself has no voice in it once it is
+// invite-only (issue #3249). It is a function of its own for
+// TestEveryWriterOfAnAgentsVoiceHasItsHook, which the route's other hook,
+// memberGone, would satisfy without this one.
+func (s *Server) roomAccessSwitched(ctx context.Context) {
+	s.agentVoiceMoved(ctx)
 }
 
 // decodeRoomBody reads a room request's body, one JSON object of T's fields;

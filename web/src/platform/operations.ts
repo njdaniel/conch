@@ -13,6 +13,7 @@ import {
   editDMMessageResponseV1,
   invitePrivateCallRequestV1,
   listChannelBansResponseV1,
+  listChannelVoiceMutesResponseV1,
   listDMChangesResponseV1,
   listDMConversationsResponseV1,
   listDMMessagesResponseV1,
@@ -120,6 +121,8 @@ import {
   permissionsSetupRequestV1,
   previewResponseV1,
   putPermissionsRequestV1,
+  putTemporaryRoomSettingsRequestV1,
+  temporaryRoomSettingsV1,
   invitePreviewRequestV1,
   invitePreviewV1,
   joinAccountRequestV1,
@@ -447,6 +450,9 @@ export const operations = {
   // The permission audit view (Permissions V2 B7a-4, #3253): one page of
   // the trail and the activity counts.
   permissionAudit: op('GET', '/v1/audit/permissions', 'bearer', { response: reply(permissionAuditPageV1) }),
+  // The temporary-room settings (Permissions V2 B3 and B7b, #3258).
+  temporaryRoomSettings: op('GET', '/v1/temporary-rooms/settings', 'bearer', { response: reply(temporaryRoomSettingsV1) }),
+  putTemporaryRoomSettings: op('PUT', '/v1/temporary-rooms/settings', 'bearer', { request: check(putTemporaryRoomSettingsRequestV1), response: reply(temporaryRoomSettingsV1) }),
   // The owner's one setup choice (Permissions V2 B1): owner only, once.
   putPermissionsSetup: op('PUT', '/v1/permissions/setup', 'bearer', { request: check(permissionsSetupRequestV1), response: reply(permissionsResponseV1) }),
   // Who can, and why (Permissions V2 B7a, issue #3251): yes or no for one
@@ -528,6 +534,11 @@ export const operations = {
   banMember: op('PUT', '/v1/channels/{channel}/bans/{principal}', 'bearer'),
   unbanMember: op('DELETE', '/v1/channels/{channel}/bans/{principal}', 'bearer'),
   kickVoice: op('DELETE', '/v1/channels/{channel}/voice/participants/{principal}', 'bearer'),
+  // A moderator's mute for everyone in one channel's voice (issue #3609), and
+  // who is muted there, paged by after/next_after.
+  muteVoice: op('PUT', '/v1/channels/{channel}/voice/participants/{principal}/mute', 'bearer'),
+  unmuteVoice: op('DELETE', '/v1/channels/{channel}/voice/participants/{principal}/mute', 'bearer'),
+  listVoiceMutes: op('GET', '/v1/channels/{channel}/voice/mutes', 'bearer', { response: reply(listChannelVoiceMutesResponseV1) }),
   removeOwnMessage: op('DELETE', '/v2/channels/{channel}/messages/{id}/own', 'bearer'),
   removeMessage: op('DELETE', '/v2/channels/{channel}/messages/{id}', 'bearer'),
   removeMember: op('DELETE', '/v1/channels/{channel}/members/{principal}', 'bearer'),

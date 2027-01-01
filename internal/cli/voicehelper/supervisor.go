@@ -3,8 +3,8 @@
 //
 // A Supervisor owns at most one helper process at a time, started by Join for
 // one voice session and stopped by Leave or Close. It speaks
-// conch.voice_control.v2 when the helper offers it and conch.voice_control.v1
-// otherwise (chosen at the hello, design note §20.2), over two private pipes:
+// conch.voice_control.v6 when the helper offers it, else v2, else v1 (chosen at
+// the hello, design note §20.2), over two private pipes:
 // commands to the helper's standard input, events from its file descriptor 3.
 // Its standard output is
 // drained unread and its standard error kept as a short, sanitized tail
@@ -165,8 +165,11 @@ type Supervisor struct {
 	// muted and deafened are what the helper last confirmed, kept for the
 	// next start, and forgotten on Close.
 	muted, deafened bool
-	diag            []string
-	last            exitInfo
+	// volumes is who is played at other than full volume, in percent, as
+	// SetVolumes last had it. It is replaced, never changed.
+	volumes map[int64]int64
+	diag    []string
+	last    exitInfo
 	// path is the helper last found and tried, links resolved; "" before
 	// the first.
 	path string
@@ -255,7 +258,7 @@ func (s *Supervisor) Join(ctx context.Context, channel string) error {
 		s.mu.Unlock()
 		return err
 	}
-	// v2 when the helper offers it, else v1: the version is fixed for the
+	// v6, v2 or v1, the best the helper offers: the version is fixed for the
 	// session and every later line is in it. The tracker reads the helper's
 	// events in it from here on; nothing but the hello has come before the
 	// start is written.
@@ -307,7 +310,25 @@ func (s *Supervisor) Join(ctx context.Context, channel string) error {
 	if err := res.error(schema.VoiceControlCommandStart); err != nil {
 		return err
 	}
+	// The helper plays nobody until it has the volumes, so nobody turned
+	// down is heard at another one first.
+	if isV6(version) {
+		s.mu.Unlock()
+		err := s.syncVolumes(ctx, r, true)
+		s.mu.Lock()
+		if e := s.joinErrLocked(r); e != nil {
+			return e
+		}
+		if err != nil {
+			// A helper left waiting would play nobody.
+			r.leaving = true
+			s.stopLocked(r, true)
+			return err
+		}
+	}
 	r.ready = true
+	// Whatever changed since the last line of them.
+	s.startVolumesLocked(r)
 	if r.resyncPending {
 		r.resyncPending = false
 		s.resyncLocked(r)

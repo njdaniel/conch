@@ -2,13 +2,16 @@
 // talk, mute, deafen, the open microphone and listen-only. The minimum the
 // matrix needs (#1109: production UI is M2's).
 import { useSyncExternalStore, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { DeviceEventEmitter, Text, View } from 'react-native';
 import { useTrackVolume } from '@livekit/react-native';
 import type { LocalAudioTrack } from 'livekit-client';
 import { developmentNotice } from '../../logic/development';
+import { noSamplesLine } from '../../logic/openMicrophone';
+import { closedShort, markOf, mutedShort, personWords, sayLine, serverMuted, type MuteSays, type VoicePerson } from '../../logic/serverMute';
 import { client, controller, micStore, principal } from '../services';
 import { useVoiceState } from './useVoiceState';
 import { Button, Note, Screen, colours, styles } from './common';
+import { MuteMark } from './Marks';
 import { CameraControl, CameraGrid } from '../camera/Grid';
 
 const noNames: ReadonlyMap<number, string> = new Map();
@@ -43,22 +46,31 @@ function useMemberNames(channel: string): ReadonlyMap<number, string> {
 }
 
 // Reads the microphone's level for the open microphone. Rendered only in the
-// open mode while connected.
+// open mode while connected. The hook starts the SDK's level meter, the only one
+// in the app, and renders again only when the level changes. The meter's event
+// comes with every sample, so that a silent microphone differs from a dead one.
 function LevelProbe(props: { track: LocalAudioTrack }) {
-  const volume = useTrackVolume(props.track);
+  useTrackVolume(props.track);
   useEffect(() => {
-    controller.level(volume);
-  }, [volume]);
+    const meter = DeviceEventEmitter.addListener('LK_VOLUME_PROCESSED', (e: { volume?: unknown }) => {
+      if (typeof e.volume === 'number') controller.level(e.volume);
+    });
+    return () => {
+      meter.remove();
+    };
+  }, []);
   return null;
 }
 
-function HoldToTalk(props: { enabled: boolean; open: boolean }) {
+// shut is what stands on the control while the microphone is closed: it says so
+// in place of an invitation to talk, and never "Talking".
+function HoldToTalk(props: { enabled: boolean; open: boolean; shut: string | null }) {
   return (
     <View
       accessible
       accessibilityRole="button"
-      accessibilityLabel="Hold to talk"
-      accessibilityHint="Press and hold to talk. Release to stop."
+      accessibilityLabel={props.shut === null ? 'Hold to talk' : 'Hold to talk. ' + props.shut}
+      accessibilityHint={props.shut === null ? 'Press and hold to talk. Release to stop.' : undefined}
       accessibilityState={{ disabled: !props.enabled, busy: props.open }}
       onTouchStart={() => {
         if (props.enabled) controller.press();
@@ -80,7 +92,23 @@ function HoldToTalk(props: { enabled: boolean; open: boolean }) {
         backgroundColor: !props.enabled ? colours.raised : props.open ? colours.danger : colours.accent,
       }}
     >
-      <Text style={{ color: props.enabled ? colours.onAccent : colours.muted, fontSize: 20, fontWeight: '600' }}>{props.open ? 'Talking' : 'Hold to talk'}</Text>
+      <Text style={{ color: props.enabled ? colours.onAccent : props.shut === null ? colours.muted : colours.text, fontSize: 20, fontWeight: '600' }}>{props.shut ?? (props.open ? 'Talking' : 'Hold to talk')}</Text>
+    </View>
+  );
+}
+
+function shutWords(says: MuteSays): string | null {
+  return says === 'muted' ? mutedShort : says === 'closed' ? closedShort : null;
+}
+
+// One person in the room: the name, a mark if they are muted, and the words.
+function Person(props: { label: string; person: VoicePerson }) {
+  const words = personWords(props.person);
+  return (
+    <View accessible accessibilityLabel={props.label + (words === '' ? '' : ', ' + words)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 26 }}>
+      <Text style={{ fontSize: 16, color: colours.text, flexShrink: 1 }}>{props.label}</Text>
+      <MuteMark mark={markOf(props.person)} />
+      {words === '' ? null : <Text style={{ fontSize: 14, color: colours.muted }}>{words}</Text>}
     </View>
   );
 }
@@ -93,6 +121,11 @@ export function Voice(props: { channel: string; onBack: () => void }) {
   const shown = mine || v.phase === 'idle';
   const me = principal();
   const names = useMemberNames(props.channel);
+  // Without a microphone from the start, as a session may say. One that a
+  // moderator closed comes back, so the person's own settings stay theirs.
+  const listener = v.listenOnly && v.server === null;
+  const shut = shutWords(v.server);
+  const line = sayLine(v.server, v);
 
   useEffect(() => {
     controller.watch(props.channel);
@@ -113,7 +146,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
   const status = !mine
     ? 'Not in voice'
     : v.phase === 'connected'
-      ? v.listenOnly
+      ? listener
         ? 'In voice, listening only'
         : 'In voice'
       : v.phase === 'reconnecting'
@@ -145,7 +178,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
         <View>
           <View style={styles.row}>
             <View style={styles.grow}>
-              <Button label={v.muted ? 'Unmute' : 'Mute'} disabled={v.listenOnly} onPress={() => controller.setMuted(!v.muted)} />
+              <Button label={v.muted ? 'Unmute' : 'Mute'} disabled={listener} onPress={() => controller.setMuted(!v.muted)} />
             </View>
             <View style={styles.grow}>
               <Button label={v.deafened ? 'Undeafen' : 'Deafen'} onPress={() => controller.setDeafened(!v.deafened)} />
@@ -153,18 +186,21 @@ export function Voice(props: { channel: string; onBack: () => void }) {
           </View>
           <View style={styles.row}>
             <View style={styles.grow}>
-              <Button label={v.mode === 'ptt' ? 'Use open microphone' : 'Use push to talk'} disabled={v.listenOnly} onPress={() => controller.setMode(v.mode === 'ptt' ? 'open' : 'ptt')} />
+              <Button label={v.mode === 'ptt' ? 'Use open microphone' : 'Use push to talk'} disabled={listener} onPress={() => controller.setMode(v.mode === 'ptt' ? 'open' : 'ptt')} />
             </View>
           </View>
           {v.mode === 'ptt' ? (
-            <HoldToTalk enabled={v.phase === 'connected' && !v.muted && !v.deafened && !v.listenOnly && v.blocked.length === 0} open={v.gateOpen} />
+            <HoldToTalk enabled={v.phase === 'connected' && !v.muted && !v.deafened && !v.listenOnly && shut === null && v.blocked.length === 0} open={v.gateOpen} shut={shut} />
+          ) : shut !== null ? null : v.openDead ? (
+            <Note text={noSamplesLine} kind="warn" />
           ) : (
             <Note text={v.gateOpen ? 'Open microphone: sending' : 'Open microphone: waiting for you to speak'} />
           )}
           {v.mode === 'open' && mic !== null ? <LevelProbe track={mic} /> : null}
-          <Text style={styles.small}>{v.transmitting ? 'Audio is being sent.' : 'Nothing is being sent.'}</Text>
+          {/* Under the control, so that it doesn't move under a finger. */}
+          {line === null ? <Text style={styles.small}>{v.transmitting ? 'Audio is being sent.' : 'Nothing is being sent.'}</Text> : <Note text={line} kind={v.server === 'lifted' ? 'plain' : 'warn'} />}
           <CameraControl />
-          <CameraGrid me={me.id} names={names} />
+          <CameraGrid me={me.id} names={names} muted={new Set(v.participants.filter(serverMuted).map((p) => p.principal_id))} />
           <Button label="Leave voice" kind="danger" onPress={() => void controller.leave()} />
         </View>
       ) : null}
@@ -178,9 +214,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
         const name = names.get(p.principal_id);
         const label = p.principal_id === me.id ? `${name ?? me.name} (you)` : name ?? 'Unknown person';
         return (
-          <Text key={p.principal_id} style={{ fontSize: 16, color: colours.text }}>
-            {label + (p.transmitting ? ' (transmitting)' : '') + (p.can_publish ? '' : ' (listening)')}
-          </Text>
+          <Person key={p.principal_id} label={label} person={p} />
         );
       }) : null}
       {v.route !== '' ? <Text style={styles.small}>{'Audio devices: ' + v.route}</Text> : null}

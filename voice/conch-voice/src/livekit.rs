@@ -57,6 +57,7 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use tokio::sync::mpsc;
 
+use crate::quality::{Stream, TrackStats};
 use crate::sdk::{
     DisconnectReason, Joined, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent, ShareAudioFeed,
     ShareAudioTrack, Transport,
@@ -815,11 +816,96 @@ impl RoomHandle for LiveKitRoom {
         (!sid.is_empty()).then_some(sid)
     }
 
+    fn call_stats(&self) -> impl std::future::Future<Output = Vec<TrackStats>> + Send + 'static {
+        let room = Arc::downgrade(&self.room);
+        let microphone = Arc::clone(&self.publication);
+        async move {
+            // Asking blocks: the SDK's `get_stats` waits in its first poll until WebRTC's
+            // signalling thread has taken the question. So not on a task's thread.
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let Some(room) = room.upgrade() else {
+                    return Vec::new();
+                };
+                let reads = track_stats(&room, &microphone);
+                // Not kept by a slow answer.
+                drop(room);
+                runtime.block_on(reads)
+            })
+            .await
+            .unwrap_or_default()
+        }
+    }
+
     async fn close(self) {
         // Closing a room that is already closed is an error the SDK reports and nobody
         // needs: either way the room is left. It returns once Leave has arrived
         // (`signalling`).
         let _ = self.room.close().await;
+    }
+}
+
+/// A track whose statistics can be asked for.
+enum Counted {
+    Sent(LocalAudioTrack),
+    Received(RemoteAudioTrack),
+}
+
+/// Asks the media engine about the microphone in `publication` and every voice the room has
+/// for this client. All are asked together: libwebrtc answers questions that come close to
+/// one another from one collection of its counters. As many as can be mixed are asked about,
+/// so that the room cannot make it more work than that.
+fn track_stats(
+    room: &Room,
+    publication: &Publication,
+) -> impl std::future::Future<Output = Vec<TrackStats>> + use<> {
+    let sent = publication
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(LocalTrackPublication::track)
+        .and_then(|track| match track {
+            LocalTrack::Audio(track) => Some(Counted::Sent(track)),
+            LocalTrack::Video(_) => None,
+        })
+        .map(|track| (room.local_participant().identity().to_string(), track));
+    // The sound of a screen share is no voice (`voice` in `SdkEvent::TrackSubscribed`).
+    let received = current_publications(room)
+        .into_iter()
+        .filter(|offer| offer.source() != TrackSource::ScreenshareAudio)
+        .filter_map(|offer| match offer.publication.track() {
+            Some(RemoteTrack::Audio(track)) => Some((offer.identity, Counted::Received(track))),
+            _ => None,
+        })
+        .take(crate::session::MAX_TRACKS);
+    let reads: Vec<_> = sent
+        .into_iter()
+        .chain(received)
+        .map(|(identity, track)| async move {
+            // The error is not kept: it says that the track is gone.
+            let (track, stream) = match track {
+                Counted::Sent(track) => {
+                    let stats = track.get_stats().await.ok()?;
+                    (track.sid(), Stream::sent(&stats)?)
+                }
+                Counted::Received(track) => {
+                    let stats = track.get_stats().await.ok()?;
+                    (track.sid(), Stream::received(&stats)?)
+                }
+            };
+            Some(TrackStats {
+                identity,
+                track: track.to_string(),
+                stream,
+            })
+        })
+        .collect();
+    async move {
+        futures_util::future::join_all(reads)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 

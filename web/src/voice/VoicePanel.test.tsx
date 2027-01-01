@@ -5,6 +5,7 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelList } from '../ChannelList';
+import * as api from '../api';
 import { BlocksProvider, type Blocks } from '../blocks';
 import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
@@ -129,9 +130,24 @@ it('reads browser call quality from Voice options only while diagnostics is open
   fireEvent.click(button);
   expect(await screen.findByText(/Ada · Packet loss — · Jitter 17 ms/)).toBeTruthy();
   expect(screen.queryByText(/private-track-id/)).toBeNull();
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  // The options closed around the open diagnostics: they stay, hidden, and
+  // nothing is read (issue #3776).
+  vi.useFakeTimers();
+  try {
+    const options = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+    fireEvent.click(options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
   fireEvent.click(button);
   expect(screen.queryByRole('region', { name: 'Call quality' })).toBeNull();
-  expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
+  expect(getRTCStatsReport).toHaveBeenCalledTimes(2);
   redraw(initialVoice);
   expect(screen.queryByRole('button', { name: 'Voice diagnostics' })).toBeNull();
 });
@@ -382,6 +398,16 @@ describe('the push-to-talk control (#2691)', () => {
     expect(within(talk).getByText('Hold to talk').hasAttribute('hidden')).toBe(true);
     expect(talk.classList.contains('transmitting')).toBe(true);
     expect(voice.querySelector('.voice-tx')?.textContent).toBe('Sending');
+    expect(voice.classList.contains('sending')).toBe(true);
+
+    // The connection known to be interrupted (issue #3825): held as before,
+    // and not said to be heard.
+    redraw({ ...idle, talking: true, transmitting: true, lineDown: true });
+    expect(talk.getAttribute('aria-pressed')).toBe('true');
+    expect(talk.classList.contains('transmitting')).toBe(false);
+    expect(within(talk).getByText('Talking').hasAttribute('hidden')).toBe(true);
+    expect(voice.classList.contains('sending')).toBe(false);
+    expect(voice.querySelector('.voice-tx')?.textContent).toBe('Push to talk: connection interrupted');
 
     redraw(idle);
     expect(talk.getAttribute('aria-pressed')).toBe('false');
@@ -978,6 +1004,61 @@ describe('the strip in voice', () => {
       expect(screen.queryByRole('group')).toBeNull();
       rerender(roster());
       expect(screen.queryByRole('group')).toBeNull();
+    });
+
+    describe('voice removal keeps its channel id (issue #3780)', () => {
+      const identified = (channel = 'c', channelId = 42) => (
+        <Roster channel={channel} channelId={channelId} mayModerate roster={[occupant(7)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set()} volumes={new Map()} />
+      );
+      const askToRemove = () => {
+        fireEvent.click(nameOfPerson('Bartholomew'));
+        fireEvent.click(screen.getByRole('button', { name: 'Remove Bartholomew from voice' }));
+        return within(screen.getByRole('group', { name: 'Confirm moderation' }));
+      };
+
+      it('sends the channel id with its name from the phone roster', async () => {
+        const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+        try {
+          render(identified());
+          const confirm = askToRemove();
+          fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+          await act(() => Promise.resolve());
+          expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'c', id: 42 }, 'kickVoice', 7);
+        } finally {
+          moderate.mockRestore();
+        }
+      });
+
+      it.each([
+        { what: 'is renamed', channel: 'renamed', channelId: 42 },
+        { what: 'gives way to another channel with its name', channel: 'c', channelId: 99 },
+      ])('takes the question back when the channel $what', async ({ channel, channelId }) => {
+        const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+        try {
+          const { rerender } = render(identified());
+          askToRemove();
+          rerender(identified(channel, channelId));
+          await act(() => Promise.resolve());
+          expect(screen.queryByRole('group', { name: 'Confirm moderation' })).toBeNull();
+          expect(moderate).not.toHaveBeenCalled();
+        } finally {
+          moderate.mockRestore();
+        }
+      });
+
+      it('says a channel_mismatch removed nobody and keeps the person listed', async () => {
+        const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: false, failure: 'invalid', code: 'channel_mismatch', message: 'the channel name now resolves to another channel' });
+        try {
+          render(identified());
+          const confirm = askToRemove();
+          fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+          expect(await screen.findByText("This channel's name changed. Nothing was removed or changed.")).toBeTruthy();
+          expect(moderate).toHaveBeenCalledExactlyOnceWith({ name: 'c', id: 42 }, 'kickVoice', 7);
+          expect(within(screen.getByRole('list', { name: '1 in voice' })).getByRole('button', { name: 'Bartholomew' })).toBeTruthy();
+        } finally {
+          moderate.mockRestore();
+        }
+      });
     });
   });
 
@@ -4189,6 +4270,52 @@ describe('the sharer\'s preview', () => {
     fireEvent.click(within(own).getByRole('button', { name: 'Show preview of your screen' }));
     expect(window.localStorage.getItem('conch.web.voice.share-preview-hidden.v1')).toBe('off');
     expect(own.querySelector('video')).not.toBeNull();
+  });
+
+  // The rate itself is selfPreview.test.ts's (#2878).
+  it('is drawn only while the page is shown, and nothing is left when it is hidden or goes (#2878)', () => {
+    vi.useFakeTimers();
+    let page: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => page });
+    const turn = (to: DocumentVisibilityState) => {
+      page = to;
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+    const waiting = new Set<number>();
+    let id = 0;
+    const video = HTMLVideoElement.prototype;
+    video.requestVideoFrameCallback = () => { waiting.add(++id); return id; };
+    video.cancelVideoFrameCallback = (handle) => { waiting.delete(handle); };
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue();
+    try {
+      const { unmount } = render(<SelfShareView client={{ attachShareSelf: () => undefined, stopShare: () => undefined, shareSurface: () => null }} />);
+      expect(waiting.size, 'shown: a picture is awaited').toBe(1);
+      const asked = play.mock.calls.length;
+      turn('hidden');
+      expect(waiting.size, 'the page is hidden').toBe(0);
+      expect(pause).toHaveBeenCalled();
+      vi.advanceTimersByTime(10_000);
+      expect(play).toHaveBeenCalledTimes(asked);
+      turn('visible');
+      expect(waiting.size, 'the page is back').toBe(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+      expect(waiting.size, 'the preview is hidden').toBe(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Show preview of your screen' }));
+      expect(waiting.size, 'and shown again').toBe(1);
+      unmount();
+      const last = play.mock.calls.length;
+      vi.advanceTimersByTime(10_000);
+      expect(waiting.size, 'the tile is gone').toBe(0);
+      expect(play).toHaveBeenCalledTimes(last);
+    } finally {
+      play.mockRestore();
+      pause.mockRestore();
+      Reflect.deleteProperty(video, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(video, 'cancelVideoFrameCallback');
+      Reflect.deleteProperty(document, 'visibilityState');
+      vi.useRealTimers();
+    }
   });
 
   it('goes, and lets the capture go, when the share stops (#2864)', () => {

@@ -13,6 +13,7 @@
 // answer is what the form is held to.
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { busyButton } from './busyButton';
 import { waitWords } from './Invite';
 import { platform } from './platform';
 import { inviteLink } from './route';
@@ -300,7 +301,7 @@ export function MemberLinkRequests({ origin, onUnauthorized }: { readonly origin
               </select>
             </label>
             <div className="actions">
-              <button type="submit" disabled={busy}>
+              <button type="submit" {...busyButton(busy)}>
                 {busy ? 'Asking…' : 'Ask for a link'}
               </button>
             </div>
@@ -340,7 +341,8 @@ export function MemberLinkRequests({ origin, onUnauthorized }: { readonly origin
                 {request.state === 'approved' ? (
                   <button
                     type="button"
-                    disabled={claiming !== null}
+                    disabled={claiming !== null && claiming !== request.id}
+                    {...busyButton(claiming === request.id)}
                     onClick={() => {
                       claim(request.id);
                     }}

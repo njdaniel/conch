@@ -64,18 +64,24 @@ type publishInput struct {
 //     as nothing to publish when canPublish is false);
 //   - a person in voice: the microphone, with the screen share's two sources
 //     while they hold the share, and the camera while they hold a camera claim;
+//   - a person a moderator muted for everyone (docs/design/moderation.md
+//     §12.3): the same without the microphone, and the listen-only permission
+//     when that leaves nothing;
 //   - a companion (p<id>.screen): the screen while the person holds the share,
 //     and the share's sound as well while they have consented to it (issue
 //     #898); nothing otherwise. It never gets the camera until the desktop
 //     phase (§9), so camera is not consulted for it;
 //   - a viewer (p<id>.view): nothing.
-func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Permission {
+//
+// muted is not consulted for the companion and the viewer, which never get a
+// microphone.
+func publishPermission(role voiceRole, in publishInput, camera, muted bool) livekit.Permission {
 	switch role {
 	case voiceRolePerson:
-		if !in.canPublish {
+		if !in.canPublish || muted && !in.share && !camera {
 			return livekit.Permission{}
 		}
-		return livekit.Permission{CanPublish: true, ScreenShare: in.share, Camera: camera}
+		return livekit.Permission{CanPublish: true, ScreenShare: in.share, Camera: camera, NoMicrophone: muted}
 	case voiceRoleScreen:
 		switch {
 		case in.share && in.audio:
@@ -114,16 +120,32 @@ func publishPermission(role voiceRole, in publishInput, camera bool) livekit.Per
 // the right to receive, and taking a share from one that may only listen must
 // not hand it a microphone. A read that fails writes nothing and is an error,
 // which every caller treats as LiveKit not having done it.
+//
+// Whether a moderator muted the person for everyone is read here too, from the
+// database and for the same reason: whoever grants a camera also writes the
+// microphone, and no caller has to know about the mute. A mute saved after
+// this read and before LiveKit has the permission is not lost: whoever saved
+// it calls this function next (applyVoiceMute), and gets the room's claims
+// only when this write is done.
 func (p *voicePoller) setPublishPermission(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, in publishInput) (found bool, err error) {
 	terms, err := p.s.permissionTerms(ctx, r.channelID, principalID)
 	if err != nil {
 		return false, fmt.Errorf("voice: read what the participant may do: %w", err)
 	}
 	in.canPublish, in.canSubscribe, in.share = in.canPublish && terms.talk, in.canSubscribe && terms.listen, in.share && terms.talk
+	muted := false
+	if role == voiceRolePerson {
+		if muted, err = p.voiceMuted(ctx, r.channelID, principalID); err != nil {
+			return false, fmt.Errorf("voice: read whether the participant is muted: %w", err)
+		}
+	}
 	p.mu.Lock()
 	camera := p.cameraHeldLocked(r, principalID)
+	if role == voiceRolePerson {
+		p.noteMuteLocked(r, principalID, muted)
+	}
 	p.mu.Unlock()
-	perm := publishPermission(role, in, camera)
+	perm := publishPermission(role, in, camera, muted)
 	if !terms.listen {
 		perm = perm.WithoutSubscribe()
 	}

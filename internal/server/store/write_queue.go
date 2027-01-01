@@ -45,6 +45,12 @@ func isWriteBusyErr(err error) bool {
 		errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
+// isWriteFullErr reports whether SQLite refused a write for want of space.
+func isWriteFullErr(err error) bool {
+	var sqliteErr *sqlite.Error
+	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_FULL
+}
+
 // newWriteTurn makes the line of a new Store.
 func newWriteTurn() chan struct{} { return make(chan struct{}, 1) }
 
@@ -82,7 +88,26 @@ func (s *Store) withImmediateTx(ctx context.Context, fn func(tx execer) error) e
 		return err
 	}
 	defer done()
-	return s.immediateTxInTurn(ctx, fn)
+	track := s.WritesFull()
+	var before int64
+	wrote := false
+	err = s.immediateTxInTurn(ctx, func(tx execer) error {
+		if track {
+			var err error
+			before, err = totalChanges(ctx, tx)
+			track = err == nil
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if track {
+			after, err := totalChanges(ctx, tx)
+			wrote = err == nil && after > before
+		}
+		return nil
+	})
+	s.noteWriteResult(err, wrote)
+	return err
 }
 
 // writeInTurn runs fn, one plain write outside a transaction, when the
@@ -94,7 +119,26 @@ func (s *Store) writeInTurn(ctx context.Context, fn func(db execer) error) error
 		return err
 	}
 	defer done()
-	return fn(s.db)
+	if !s.WritesFull() {
+		err = fn(s.db)
+		s.noteWriteResult(err, false)
+		return err
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		s.noteWriteResult(err, false)
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	before, beforeErr := totalChanges(ctx, conn)
+	err = fn(conn)
+	wrote := false
+	if err == nil && beforeErr == nil {
+		after, afterErr := totalChanges(ctx, conn)
+		wrote = afterErr == nil && after > before
+	}
+	s.noteWriteResult(err, wrote)
+	return err
 }
 
 // execWrite is writeInTurn for a single statement that returns no row.

@@ -170,6 +170,12 @@ func (s *Server) createRun(ctx context.Context, call sessionCall, sessionID int6
 		}
 		return schema.RunV1{}, callChannelMissing
 	}
+	if channel.Temporary {
+		// A run is not for a temporary room (03 §6.9), and the routes that list
+		// runs refuse one. Here too the refusal is a missing channel's.
+		s.auditAgentDenial(ctx, call.caller.ID, call.subject, schema.CapabilityRunsManage, channel.ID, schema.ErrorCodeTemporaryRoomNotAllowed)
+		return schema.RunV1{}, callChannelMissing
+	}
 	var audience *schema.Audience
 	if req.MessageID > 0 {
 		audience, err = s.store.RunAnchorAudience(ctx, channel.ID, req.MessageID, call.reader)
