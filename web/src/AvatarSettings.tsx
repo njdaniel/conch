@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { busyButton } from './busyButton';
 import { Glyph } from './Icons';
-import { maxImageHeaderBytes, validateImage } from './image';
+import { validateImage } from './image';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_SOURCE_AXIS, MAX_AVATAR_SOURCE_PIXELS, MAX_AVATAR_UPLOAD_BYTES } from './schema/principal';
 import { rejectAvatar, useAvatar } from './useAvatar';
 
@@ -23,43 +23,6 @@ interface Crop {
 }
 
 const center: Crop = { x: 50, y: 50, zoom: 1 };
-
-const exif = [0x45, 0x78, 0x69, 0x66, 0, 0];
-
-// validateImage takes a JPEG whose decoded axes are swapped against its header,
-// because browsers apply EXIF. Remove EXIF from the bounded header of the
-// validation copy, so here the decoder shows the photo as it is stored.
-// Reject a JPEG if that prefix does not contain the whole header before its scan.
-// The original file is still decoded with its orientation for the crop.
-async function unorientedForValidation(file: File): Promise<Blob | null> {
-  const header = new Uint8Array(await file.slice(0, maxImageHeaderBytes).arrayBuffer());
-  if (header[0] !== 0xff || header[1] !== 0xd8) return file;
-  const view = new DataView(header.buffer);
-  const parts: Blob[] = [];
-  let kept = 0;
-  let at = 2;
-  while (header[at] === 0xff) {
-    const start = at;
-    while (header[at] === 0xff) at++;
-    const marker = header[at++];
-    // The image scan starts here. Only look at the header segments.
-    if (marker === 0xda || marker === 0xd9) {
-      return kept === 0 ? file : new Blob([...parts, file.slice(kept)], { type: file.type });
-    }
-    if (marker === undefined || marker === 0) break;
-    if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-    if (at + 2 > header.length) break;
-    const length = view.getUint16(at);
-    const end = at + length;
-    if (length < 2 || end > header.length) break;
-    if (marker === 0xe1 && length >= 2 + exif.length && exif.every((byte, i) => header[at + 2 + i] === byte)) {
-      parts.push(file.slice(kept, start));
-      kept = end;
-    }
-    at = end;
-  }
-  return null;
-}
 
 // Draw the oriented square the person sees. The very same canvas supplies
 // the PNG, so the file contains neither the unselected pixels nor metadata.
@@ -148,13 +111,7 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
         refuse(tooLarge);
         return;
       }
-      const source = await unorientedForValidation(file);
-      if (mine !== pick.current) return;
-      if (source === null) {
-        refuse(invalid);
-        return;
-      }
-      const image = await validateImage(source);
+      const image = await validateImage(file);
       if (mine !== pick.current) return;
       if (!image.ok) {
         refuse(image.failure === 'too-large' ? tooLarge : invalid);
