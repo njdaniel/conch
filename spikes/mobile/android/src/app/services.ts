@@ -15,7 +15,8 @@ import type { LocalAudioTrack } from 'livekit-client';
 import { cameraStore } from './camera/store';
 import type { AuthSignal, AuthStep } from '../logic/auth';
 import { push } from './push';
-import { signOutAll } from './notifications';
+import { signOutAll, Teller } from './notifications';
+import type { Session } from '../logic/push';
 import { picturePort } from './dm/picturePort';
 import { DmSession } from './dm/session';
 import { socketOpener } from './socket';
@@ -99,6 +100,23 @@ export const dms = new DmSession({
   nonce: () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`,
   now: () => new Date(),
   pictures: picturePort,
+});
+
+// session is whose notifications this app may be told of, or open.
+export function session(): Session | null {
+  return client.signedIn && who.id > 0 ? { origin: client.server, principalId: who.id } : null;
+}
+
+// What the push path needs to know with the app not running (#3338).
+export const teller = new Teller({
+  session,
+  secret: () => client.secret,
+  preferences: () => client.notificationPreferences(),
+  status: () => push.status(),
+  tell: push.tell,
+});
+dms.subscribe(() => {
+  teller.blocks(dms.blocks.state);
 });
 
 const peopleSession = new PeopleSession(client, clock);

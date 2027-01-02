@@ -8,15 +8,27 @@ import android.util.Base64
 import com.conchspike.push.core.JArr
 import com.conchspike.push.core.JObj
 import com.conchspike.push.core.Json
+import com.conchspike.push.core.RawJson
+import com.conchspike.push.core.SeenCall
+import com.conchspike.push.core.Shown
+import com.conchspike.push.core.Told
 import com.conchspike.push.core.Tombstone
+import com.conchspike.push.core.arr
 import com.conchspike.push.core.associatedData
 import com.conchspike.push.core.bool
+import com.conchspike.push.core.isFresh
+import com.conchspike.push.core.keptTaps
 import com.conchspike.push.core.long
 import com.conchspike.push.core.mayKeep
+import com.conchspike.push.core.obj
 import com.conchspike.push.core.pruned
+import com.conchspike.push.core.readSeen
+import com.conchspike.push.core.readTold
 import com.conchspike.push.core.refusedRegistrationId
 import com.conchspike.push.core.retired
+import com.conchspike.push.core.seenJson
 import com.conchspike.push.core.str
+import com.conchspike.push.core.toldJson
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -43,7 +55,9 @@ import javax.crypto.spec.GCMParameterSpec
 // Also kept: the registration id the server issued and its fingerprint, the
 // feed cursor, the tombstones of retired registration ids (§5.2) and the tap
 // targets of the notifications shown (a random token each, so a tap names
-// nothing an outside intent could forge).
+// nothing an outside intent could forge). With the profile, and deleted with
+// it: its preview switch, the ids of the people it has blocked and the missed
+// calls already shown (#3338, core/Told.kt). None of them is a secret.
 //
 // The key is not bound to an unlocked device: the wake must be able to fetch
 // with the phone locked in a pocket. Every access is on PushController's one
@@ -68,20 +82,30 @@ data class Profile(
   // or failed (reason says why).
   val state: String,
   val reason: String?,
+  // What the app told the push path about the person, and the missed calls
+  // already shown (#3338, core/Told.kt). In the profile's record, so they go
+  // with it.
+  val told: Told = Told(),
+  val seenCalls: List<SeenCall> = emptyList(),
 ) {
   // Never the bearer, the origin or the registration id, should a profile
   // ever reach a log line.
   override fun toString(): String = "Profile(state=$state, reason=$reason)"
 }
 
+// messageId is null for a missed call. tag is the notification it belongs to, and
+// person who that is from, for a direct message or a missed call: what the
+// notifications of someone since blocked are found by (#3338).
 data class StoredTap(
   val profile: String,
   val origin: String,
   val principalId: Long,
   val kind: String,
   val contextId: Long,
-  val messageId: Long,
+  val messageId: Long?,
   val atMs: Long,
+  val tag: String?,
+  val person: Long?,
 )
 
 class PushStore(context: Context) {
@@ -124,6 +148,8 @@ class PushStore(context: Context) {
       vapid = o.str("vapid") ?: return null,
       state = o.str("state") ?: "pending",
       reason = o.str("reason"),
+      told = readTold(o.obj("told")),
+      seenCalls = readSeen(o.arr("calls")),
     )
   }
 
@@ -154,6 +180,8 @@ class PushStore(context: Context) {
         "vapid" to p.vapid,
         "state" to p.state,
         "reason" to p.reason,
+        "told" to RawJson(toldJson(p.told)),
+        "calls" to RawJson(seenJson(p.seenCalls)),
       )
     prefs.edit().putString(PROFILE, raw).commit()
   }
@@ -184,22 +212,35 @@ class PushStore(context: Context) {
   }
 
   // addTap keeps a tap target under a new random token and answers the token.
+  // showing is the tags of the notifications on the screen (core keptTaps).
   @Synchronized
-  fun addTap(t: StoredTap, nowMs: Long): String {
+  fun addTap(t: StoredTap, showing: Set<String>, nowMs: Long): String {
     val token = randomToken()
-    val kept = taps().filter { nowMs - it.second.atMs in 0 until TAP_MS }.takeLast(MAX_TAPS - 1) + (token to t)
-    writeTaps(kept)
+    // A notification that replaces one takes its place here too.
+    val others = taps().filter { t.tag == null || it.second.tag != t.tag }
+    writeTaps(keptTaps(others, showing, nowMs, { it.second.tag }, { it.second.atMs }) + (token to t))
     return token
   }
 
   // takeTap answers the tap target of a token once, and forgets it. An
-  // unknown, expired or reused token answers null.
+  // unknown, expired or reused token answers null. The others are left alone:
+  // addTap is what clears the old ones.
   @Synchronized
   fun takeTap(token: String, nowMs: Long): StoredTap? {
     val all = taps()
     val hit = all.firstOrNull { it.first == token }?.second
-    writeTaps(all.filter { it.first != token && nowMs - it.second.atMs in 0 until TAP_MS })
-    return if (hit != null && nowMs - hit.atMs in 0 until TAP_MS) hit else null
+    if (hit == null) return null
+    writeTaps(all.filter { it.first != token })
+    return hit.takeIf { isFresh(it.atMs, nowMs) }
+  }
+
+  // shown answers the notifications that are from one person.
+  @Synchronized
+  fun shown(): List<Shown> = taps().mapNotNull { (_, t) -> if (t.tag == null || t.person == null) null else Shown(t.tag, t.person) }
+
+  @Synchronized
+  fun dropTaps(tags: Set<String>) {
+    writeTaps(taps().filter { it.second.tag !in tags })
   }
 
   private fun taps(): List<Pair<String, StoredTap>> {
@@ -215,8 +256,10 @@ class PushStore(context: Context) {
           principalId = o.long("principal_id") ?: return@mapNotNull null,
           kind = o.str("kind") ?: return@mapNotNull null,
           contextId = o.long("context_id") ?: return@mapNotNull null,
-          messageId = o.long("message_id") ?: return@mapNotNull null,
+          messageId = o.long("message_id"),
           atMs = o.long("at") ?: return@mapNotNull null,
+          tag = o.str("tag"),
+          person = o.long("person"),
         )
     }
   }
@@ -233,6 +276,8 @@ class PushStore(context: Context) {
           "context_id" to t.contextId,
           "message_id" to t.messageId,
           "at" to t.atMs,
+          "tag" to t.tag,
+          "person" to t.person,
         )
       }
     prefs.edit().putString(TAPS, raw).commit()
@@ -290,8 +335,6 @@ class PushStore(context: Context) {
     private const val ALIAS = "conch.push.bearer"
     private const val TRANSFORM = "AES/GCM/NoPadding"
     private const val IV_BYTES = 12
-    private const val MAX_TAPS = 64
-    private const val TAP_MS = 7L * 24 * 60 * 60 * 1000
 
     private val random = SecureRandom()
 

@@ -79,8 +79,8 @@ same from a computer.
 
 ## Notifications (ntfy)
 
-Conch can alert you to mentions, whispers and direct messages while the app
-is closed. It does not use Google services: alerts arrive through
+Conch can alert you to mentions, whispers, direct messages and missed calls
+while the app is closed. It does not use Google services: alerts arrive through
 [UnifiedPush](https://unifiedpush.org/), and **ntfy** is the app that
 delivers them. Without ntfy (or another UnifiedPush app) Conch still works,
 but only while it is open.
@@ -106,13 +106,21 @@ screen says that the server can't reach your phone while the app is closed.
 
 What an alert shows: the channel (or "Direct message") and who it was from,
 for example **#ops: ann mentioned you**. Message text is shown only if you
-turned on previews on the server. What the lock screen shows depends on
+turned on previews on the server. A missed call says **Missed call**, once for
+each call; who called is shown only with previews on. What the lock screen shows depends on
 Android's setting for sensitive notifications (Settings → Notifications →
-on the lock screen): with sensitive content hidden it shows only "Conch: New
-activity"; otherwise it shows the same line as above. The push itself carries
+on the lock screen): with sensitive content hidden it shows only "Conch" and
+"New activity", "New message" or "Missed call"; otherwise it shows the same
+line as above. The push itself carries
 no message. On each push Conch asks your
 server what is new, with your own sign-in. Tapping an alert opens that
-channel after Conch checks with the server that you can still see it.
+channel or conversation after Conch checks with the server that you can still
+see it. A missed call opens the conversation with the caller. You can't call
+from this app yet.
+
+You get no alert for direct messages and missed calls from people you blocked.
+If you block or unblock someone in the browser, open Conch on the phone once:
+its alerts follow your block list only since the last time the app was open.
 
 While notifications are on, the phone keeps your sign-in, encrypted with a
 key held by Android's keystore, so it can check for new messages when woken.
@@ -131,6 +139,9 @@ If something is wrong:
   turn them on again in Conch.
 - **"ntfy stopped delivering to Conch"**: ntfy was removed or its
   subscription deleted. Turn notifications on again.
+- **"New activity on …" instead of a message**: Conch could not reach the
+  server, or it was just updated and doesn't know yet whom you have blocked.
+  Open Conch once.
 - **Alerts arrive late or only when you open ntfy**: exempt ntfy from battery
   optimisation (step 2). After **Force stop** on Conch, nothing arrives until
   you open Conch again. This is how Android works.

@@ -19,23 +19,24 @@ import com.conchspike.push.core.Recognition
 import com.conchspike.push.core.Registered
 import com.conchspike.push.core.Rendered
 import com.conchspike.push.core.Reply
+import com.conchspike.push.core.SeenCall
 import com.conchspike.push.core.SweepGate
 import com.conchspike.push.core.SweepPort
+import com.conchspike.push.core.Told
 import com.conchspike.push.core.answerOf
 import com.conchspike.push.core.endpointStep
 import com.conchspike.push.core.enrol
 import com.conchspike.push.core.errorCode
+import com.conchspike.push.core.fetchPending
 import com.conchspike.push.core.mayKeep
 import com.conchspike.push.core.originOk
 import com.conchspike.push.core.parseOwnRegistrations
-import com.conchspike.push.core.parsePage
 import com.conchspike.push.core.parseRegistration
 import com.conchspike.push.core.prime
 import com.conchspike.push.core.recogniseWake
 import com.conchspike.push.core.registrationBody
 import com.conchspike.push.core.retired
 import com.conchspike.push.core.sweep
-import com.conchspike.push.core.validCursor
 import com.conchspike.push.core.validEndpoint
 import com.conchspike.push.core.validKeys
 import com.conchspike.push.core.validRegistrationId
@@ -138,6 +139,7 @@ object PushController {
     role: String?,
     vapid: String,
     quiet: Boolean,
+    told: Told,
     done: (String) -> Unit,
   ) {
     val answered = AtomicBoolean(false)
@@ -180,6 +182,7 @@ object PushController {
           vapid = vapid,
           state = "pending",
           reason = null,
+          told = told,
         )
       // Memory only: nothing is written until enrolPending keeps it.
       pending = fresh
@@ -457,7 +460,7 @@ object PushController {
     sweep(live(p), Port(ctx, store, show = true))
   }
 
-  private fun live(p: Profile) = LiveProfile(p.key, label(p.origin), p.registrationId, p.cursor, p.quiet)
+  private fun live(p: Profile) = LiveProfile(p.key, label(p.origin), p.registrationId, p.cursor, p.quiet, p.told, p.seenCalls)
 
   // The core's port: the feed with the stored credential, the notifier, the
   // store. show=false is prime.
@@ -468,13 +471,7 @@ object PushController {
 
     override fun fetch(profile: LiveProfile, after: String?): FetchResult {
       val p = current(profile) ?: return FetchResult.Failed
-      val query = if (after != null && validCursor(after)) "?after=$after" else ""
-      val reply = ConchHttp.call(p.origin, "GET", "/v2/notifications/pending$query", p.bearer) ?: return FetchResult.Failed
-      return when {
-        reply.status == 401 -> FetchResult.Unauthorized
-        reply.status == 200 -> reply.body?.let(::parsePage)?.let { FetchResult.Ok(it) } ?: FetchResult.Failed
-        else -> FetchResult.Failed
-      }
+      return fetchPending(after) { path -> ConchHttp.call(p.origin, "GET", path, p.bearer)?.let { Reply(it.status, it.body) } }
     }
 
     override fun post(profile: LiveProfile, rendered: Rendered) {
@@ -485,6 +482,11 @@ object PushController {
     override fun saveCursor(profile: LiveProfile, cursor: String) {
       val p = current(profile) ?: return
       store.save(p.copy(cursor = cursor))
+    }
+
+    override fun saveCalls(profile: LiveProfile, seen: List<SeenCall>) {
+      val p = current(profile) ?: return
+      store.save(p.copy(seenCalls = seen))
     }
 
     override fun signedOut(profile: LiveProfile) {
@@ -601,6 +603,21 @@ object PushController {
     val p = store.profile() ?: return@run
     if (p.origin != origin.trimEnd('/') || p.principalId != principalId) return@run
     Notifier(app, store).reconcile(p.key, visible)
+  }
+
+  // tell takes what the app knows about the person (#3338, core/Told.kt), for
+  // the kept profile, or the one being turned on, only when it is the
+  // session's; null leaves what is held. It asks the server nothing. Shown
+  // notifications from people blocked now are withdrawn.
+  fun tell(ctx: Context, origin: String, principalId: Long, preview: Boolean?, blocked: Set<Long>?) = run {
+    val app = ctx.applicationContext
+    val store = PushStore(app)
+    val mine = { p: Profile -> p.origin == origin.trimEnd('/') && p.principalId == principalId }
+    pending?.takeIf(mine)?.let { pending = it.copy(told = it.told.with(preview, blocked)) }
+    val p = store.profile()?.takeIf(mine) ?: return@run
+    val told = p.told.with(preview, blocked)
+    if (told != p.told) store.save(p.copy(told = told))
+    if (blocked != null) Notifier(app, store).withdrawBlocked(blocked)
   }
 
   // refresh runs when the app comes to the front with notifications on: a

@@ -20,13 +20,21 @@ data class LiveProfile(
   val cursor: String?,
   // NotificationPreferencesV1.quiet_when_unreachable, as last read.
   val quietWhenUnreachable: Boolean,
+  // The preview switch and the blocked people, as the app last told them.
+  val told: Told = Told(),
+  // The missed calls already shown, or left out.
+  val seenCalls: List<SeenCall> = emptyList(),
 )
 
 enum class Generic {
   // The fetch failed (offline, server down): "New activity on <label>",
-  // unless quiet_when_unreachable (§6.3). Also for a feed with nothing but
-  // missed calls, which this build cannot name yet (#3338).
+  // unless quiet_when_unreachable (§6.3).
   UNREACHABLE,
+  // Direct messages or missed calls came, and it is not known whom the person
+  // has blocked: the same words. They name nobody, and opening the app makes
+  // it known. Said whatever quiet_when_unreachable is, since the server was
+  // reached and something is there.
+  UNCHECKED,
   // Five pages and more to come: "More new messages on <label>" (§4.3).
   MORE,
 }
@@ -38,6 +46,9 @@ interface SweepPort {
 
   fun saveCursor(profile: LiveProfile, cursor: String)
 
+  // The missed calls that are not to be shown again, in place of those kept.
+  fun saveCalls(profile: LiveProfile, seen: List<SeenCall>)
+
   // A 401: the credential is gone. The profile is retired (tombstone, local
   // sign-out); nothing is shown for it.
   fun signedOut(profile: LiveProfile)
@@ -45,27 +56,64 @@ interface SweepPort {
   fun generic(profile: LiveProfile, line: Generic)
 }
 
-// sweep drains one profile and renders its pages.
+// sweep drains one profile and renders its pages, but for what is from people
+// the person has blocked: that leaves no trace, neither a notification of its
+// own nor a generic line.
 fun sweep(profile: LiveProfile, port: SweepPort): DrainEnd {
+  val (preview, blocked) = profile.told
+  var seen = profile.seenCalls
   var shown = 0
-  var missedCalls = false
+  var leftOut = false
+  var unchecked = false
+  // from posts what a person sent, if it may be shown.
+  val from = { person: Long, rendered: Rendered ->
+    when {
+      blocked == null -> unchecked = true
+      person in blocked -> leftOut = true
+      else -> {
+        port.post(profile, rendered)
+        shown++
+      }
+    }
+  }
   val drained =
     drain(
       profile.cursor,
       fetch = { after -> port.fetch(profile, after) },
       render = { page ->
-        page.summaries.forEach { port.post(profile, render(profile.key, it)) }
-        shown += page.summaries.size
-        missedCalls = missedCalls || page.missedCalls
+        for (s in page.summaries) {
+          val rendered = render(profile.key, s)
+          if (s.context is Context.Direct) {
+            from(s.authorId, rendered)
+          } else {
+            port.post(profile, rendered)
+            shown++
+          }
+        }
+        val calls = page.missedCalls.filter { !isSeen(seen, it) }
+        for (c in calls) from(c.callerId, renderCall(profile.key, c, preview == true))
+        // Shown first, kept after: an end of the process between the two shows
+        // the call again under its key, and never loses it.
+        if (calls.isNotEmpty()) {
+          seen = remembered(seen, calls)
+          port.saveCalls(profile, seen)
+        }
       },
       save = { c -> port.saveCursor(profile, c) },
     )
   when (drained.end) {
-    // Once per missed call: the cursor is past it now.
-    DrainEnd.DONE -> if (missedCalls && shown == 0 && !profile.quietWhenUnreachable) port.generic(profile, Generic.UNREACHABLE)
-    DrainEnd.CAPPED -> port.generic(profile, Generic.MORE)
+    DrainEnd.DONE -> if (unchecked) port.generic(profile, Generic.UNCHECKED)
+    // Five pages of nothing but blocked people: "more new messages" would tell
+    // that something was left out. The cursor is past them, and the next wake
+    // goes on from there.
+    DrainEnd.CAPPED -> if (shown > 0 || unchecked || !leftOut) port.generic(profile, Generic.MORE)
     DrainEnd.UNAUTHORIZED -> port.signedOut(profile)
-    DrainEnd.FAILED -> if (!profile.quietWhenUnreachable) port.generic(profile, Generic.UNREACHABLE)
+    DrainEnd.FAILED ->
+      if (!profile.quietWhenUnreachable) {
+        port.generic(profile, Generic.UNREACHABLE)
+      } else if (unchecked) {
+        port.generic(profile, Generic.UNCHECKED)
+      }
   }
   return drained.end
 }

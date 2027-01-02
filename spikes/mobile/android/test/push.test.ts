@@ -5,10 +5,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiClient, type Fetch, type HttpInit, type Result } from '../src/app/client';
-import { enablePreferences, offerFor, pushWords, readTap, stateLine, tapAudience, tapDestination, type Tap } from '../src/logic/push';
-import { foregroundAction, keptIsOther, openTap, restoreCheck, signOutAll, turnOn, type NotificationsApi, type NotificationsNative } from '../src/app/notifications';
+import { enablePreferences, offerFor, pushWords, readTap, stateLine, tapAudience, tapDestination, type Session, type Tap } from '../src/logic/push';
+import { foregroundAction, keptIsOther, openTap, restoreCheck, signOutAll, Taps, Teller, turnOn, type FreshApi, type NotificationsApi, type NotificationsNative, type TapOutcome, type TellPorts } from '../src/app/notifications';
+import type { DmFailure, DmResult } from '../src/logic/dm';
 import { build } from '../src/logic/requests';
-import type { ChannelV0, ListChannelsResponse, NotificationPreferencesV1, PushConfigV1, WhoAmIResponseV1 } from '../src/logic/schema/generated';
+import type { ChannelV0, DMConversationV1, ListBlocksResponseV1, ListChannelsResponse, NotificationPreferencesV1, PushConfigV1, WhoAmIResponseV1 } from '../src/logic/schema/generated';
 
 const vapid = 'B' + 'A'.repeat(86);
 const config: PushConfigV1 = { transports: ['webpush'], vapid_public_key: vapid };
@@ -48,6 +49,11 @@ test('the no-distributor line names ntfy and says the app works while open', () 
 
 const whoami = (id: number, name = 'sam', role: 'member' | 'operator' = 'member'): Result<WhoAmIResponseV1> => ok({ id, name, role } as WhoAmIResponseV1);
 
+const blocksOf = (...ids: number[]): DmResult<ListBlocksResponseV1> => ({
+  ok: true,
+  value: { blocks: ids.map((principal_id) => ({ principal_id, name: 'x', kind: 'human', created_at: '2026-12-14T10:00:00Z' })), limit: 1000 } as ListBlocksResponseV1,
+});
+
 function fakeApi(over: Partial<NotificationsApi> = {}) {
   const puts: unknown[] = [];
   const api: NotificationsApi = {
@@ -60,6 +66,7 @@ function fakeApi(over: Partial<NotificationsApi> = {}) {
       puts.push(body);
       return Promise.resolve(ok({ ...prefsOff, policy: body.policy }));
     },
+    listBlocks: () => Promise.resolve(blocksOf(5, 9)),
     ...over,
   };
   return { api, puts };
@@ -88,7 +95,21 @@ test('turnOn registers: policy to mentions, then the native registration with th
   assert.deepEqual(r, { state: 'pending', line: pushWords.pending });
   assert.equal(asked, 1);
   assert.deepEqual(puts, [{ policy: 'mentions', muted: [4, 9], preview: false, quiet_when_unreachable: true }]);
-  assert.deepEqual(enabled, [['https://conch.example', 'bearer-1', 7, 'sam', 'member', vapid, true]]);
+  assert.deepEqual(enabled, [['https://conch.example', 'bearer-1', 7, 'sam', 'member', vapid, true, { preview: false, blocked: [5, 9] }]]);
+});
+
+test('turnOn hands over the preview switch as saved, and leaves out blocks it could not read (#3338)', async () => {
+  const on = { ...prefsOff, preview: true };
+  for (const [over, told] of [
+    [{ notificationPreferences: () => Promise.resolve(ok({ ...on, policy: 'all' as const })) }, { preview: true, blocked: [5, 9] }],
+    // What the save answers counts, not what was read before it.
+    [{ putNotificationPreferences: () => Promise.resolve(ok(on)) }, { preview: true, blocked: [5, 9] }],
+    [{ listBlocks: () => Promise.resolve({ ok: false, failure: 'network' } as const) }, { preview: false }],
+  ] as const) {
+    const { native, enabled } = fakeNative();
+    await turnOn(fakeApi(over).api, native, () => Promise.resolve('granted'));
+    assert.deepEqual(enabled[0]?.[7], told);
+  }
 });
 
 test('turnOn refuses an operator, or an unknown role, from a fresh whoami: nothing asked, nothing kept', async () => {
@@ -277,7 +298,10 @@ const channel = (id: number, name: string, archived = false): ChannelV0 => ({ id
 
 test('readTap refuses anything malformed', () => {
   assert.deepEqual(readTap({ ...tap }), tap);
-  for (const bad of [null, 'x', { ...tap, kind: 'call' }, { ...tap, contextId: 0 }, { ...tap, messageId: 1.5 }, { ...tap, principalId: -1 }, { ...tap, origin: '' }, { ...tap, origin: 7 }]) {
+  // A missed call's tap has no message (#3338).
+  const { messageId: _message, ...call } = { ...tap, kind: 'direct' as const };
+  assert.deepEqual(readTap(call), { ...call, messageId: null });
+  for (const bad of [null, 'x', { ...tap, kind: 'call' }, { ...tap, contextId: 0 }, { ...tap, messageId: 1.5 }, { ...tap, messageId: null }, { ...tap, kind: 'direct', messageId: 1.5 }, { ...tap, principalId: -1 }, { ...tap, origin: '' }, { ...tap, origin: 7 }]) {
     assert.equal(readTap(bad), null, JSON.stringify(bad));
   }
 });
@@ -297,26 +321,40 @@ test('tapDestination: by id in the fresh channel list, never by a name from the 
   assert.deepEqual(tapDestination(tap, { ...fresh, channels: [channel(4, 'ops')] }), { kind: 'channel_lost' });
   assert.deepEqual(tapDestination(tap, { ...fresh, channels: [channel(3, 'old', true)] }), { kind: 'channel_lost' });
   assert.deepEqual(tapDestination(tap, { ...fresh, principalId: 8 }), { kind: 'sign_in' });
-  assert.deepEqual(tapDestination({ ...tap, kind: 'direct' }, fresh), { kind: 'direct' });
   assert.deepEqual(tapDestination(tap, { kind: 'unauthorized' }), { kind: 'sign_in' });
   assert.deepEqual(tapDestination(tap, { kind: 'failed' }), { kind: 'unreachable' });
 });
 
-function freshApi(who: Result<WhoAmIResponseV1>, channels: readonly ChannelV0[] | 'unauthorized') {
+const conversation = (id: number, state: DMConversationV1['state'] = 'open'): DMConversationV1 => ({
+  schema: 'conch.dm_conversation.v1',
+  id,
+  participant_ids: [5, 7],
+  peer_id: 5,
+  peer_name: 'Grace',
+  state,
+  revision: 4,
+  last_message_id: 99,
+  last_read_id: 0,
+  unread: 1,
+});
+
+function freshApi(who: Result<WhoAmIResponseV1>, channels: readonly ChannelV0[] | 'unauthorized', dm: DMConversationV1 | DmFailure = 'not_found') {
   const calls: string[] = [];
-  return {
-    calls,
-    api: {
-      whoami: () => {
-        calls.push('whoami');
-        return Promise.resolve(who);
-      },
-      channels: (): Promise<Result<ListChannelsResponse>> => {
-        calls.push('channels');
-        return Promise.resolve(channels === 'unauthorized' ? { ok: false, failure: 'unauthorized', status: 401 } : ok({ channels: [...channels] } as ListChannelsResponse));
-      },
+  const api: FreshApi = {
+    whoami: () => {
+      calls.push('whoami');
+      return Promise.resolve(who);
+    },
+    channels: (): Promise<Result<ListChannelsResponse>> => {
+      calls.push('channels');
+      return Promise.resolve(channels === 'unauthorized' ? { ok: false, failure: 'unauthorized', status: 401 } : ok({ channels: [...channels] } as ListChannelsResponse));
+    },
+    getDm: (id) => {
+      calls.push(`conversation ${id}`);
+      return Promise.resolve(typeof dm === 'string' ? { ok: false, failure: dm } : { ok: true, value: dm });
     },
   };
+  return { calls, api };
 }
 
 test('openTap asks the server afresh before opening, and asks nothing for another account', async () => {
@@ -341,4 +379,253 @@ test('openTap with a revoked credential or lost access opens nothing it should n
   assert.deepEqual(await openTap(tap, { origin: 'https://conch.example', principalId: 7 }, lost.api), { kind: 'channel_lost' });
   const listRevoked = freshApi(whoami(7), 'unauthorized');
   assert.deepEqual(await openTap(tap, { origin: 'https://conch.example', principalId: 7 }, listRevoked.api), { kind: 'sign_in' });
+});
+
+// ---- a direct message's tap, and a missed call's (#3338)
+
+const mine: Session = { origin: 'https://conch.example', principalId: 7 };
+const dmTap: Tap = { ...tap, kind: 'direct', contextId: 12 };
+const callTap: Tap = { ...dmTap, messageId: null };
+
+const answers: [string, Result<WhoAmIResponseV1>, DMConversationV1 | DmFailure, TapOutcome, string[]][] = [
+  ['open', whoami(7), conversation(12), { kind: 'conversation', id: 12 }, ['whoami', 'conversation 12']],
+  ['archived', whoami(7), conversation(12, 'archived'), { kind: 'conversation', id: 12 }, ['whoami', 'conversation 12']],
+  ['hidden', whoami(7), conversation(12, 'hidden'), { kind: 'conversation_hidden' }, ['whoami', 'conversation 12']],
+  ['gone', whoami(7), 'not_found', { kind: 'conversation_lost' }, ['whoami', 'conversation 12']],
+  ['a sign-in someone else made', whoami(7), 'own_sign_in_required', { kind: 'conversation_lost' }, ['whoami', 'conversation 12']],
+  ['another conversation in the answer', whoami(7), conversation(13), { kind: 'conversation_lost' }, ['whoami', 'conversation 12']],
+  ['no answer about it', whoami(7), 'network', { kind: 'unreachable' }, ['whoami', 'conversation 12']],
+  ['too many requests', whoami(7), 'rate_limited', { kind: 'unreachable' }, ['whoami', 'conversation 12']],
+  ['revoked in between', whoami(7), 'unauthorized', { kind: 'sign_in' }, ['whoami', 'conversation 12']],
+  ['no answer at all', { ok: false, failure: 'network' }, conversation(12), { kind: 'unreachable' }, ['whoami']],
+  ['revoked', { ok: false, failure: 'unauthorized', status: 401 }, conversation(12), { kind: 'sign_in' }, ['whoami']],
+  ['the sign-in is another person\'s now', whoami(8), conversation(12), { kind: 'sign_in' }, ['whoami']],
+];
+for (const [name, who, dm, outcome, calls] of answers) {
+  test(`a tap for a conversation: ${name}`, async () => {
+    for (const t of [dmTap, callTap]) {
+      const fresh = freshApi(who, [], dm);
+      assert.deepEqual(await openTap(t, mine, fresh.api), outcome);
+      assert.deepEqual(fresh.calls, calls);
+    }
+  });
+}
+
+test('a tap for a conversation of another account or server asks nothing and opens nothing', async () => {
+  for (const session of [{ ...mine, principalId: 8 }, { ...mine, origin: 'https://other.example' }]) {
+    const fresh = freshApi(whoami(7), [], conversation(12));
+    assert.deepEqual(await openTap(dmTap, session, fresh.api), { kind: 'discarded' });
+    assert.deepEqual(fresh.calls, []);
+  }
+});
+
+// A phone whose taps wait in the native module, and a server that answers when
+// the test says so.
+function tapping() {
+  const waiting: Tap[] = [];
+  const opened: TapOutcome[] = [];
+  const held: (() => void)[] = [];
+  const phone = { session: mine as Session | null, secret: 'one' as string | null };
+  const taps = new Taps({
+    take: () => Promise.resolve(waiting.shift() ?? null),
+    session: () => phone.session,
+    secret: () => phone.secret,
+    api: {
+      ...freshApi(whoami(7), []).api,
+      getDm: (id) =>
+        new Promise((resolve) => {
+          held.push(() => {
+            resolve({ ok: true, value: conversation(id) });
+          });
+        }),
+    },
+    open: (outcome) => opened.push(outcome),
+  });
+  return { taps, waiting, opened, held, phone };
+}
+const quiet = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+test('a tap that started the app waits until the kept sign-in is back', async () => {
+  const { taps, waiting, opened, held, phone } = tapping();
+  phone.session = null;
+  phone.secret = null;
+  waiting.push(dmTap);
+  // The app comes to the front while the sign-in is still being restored.
+  await taps.handle();
+  assert.equal(waiting.length, 1);
+  phone.session = mine;
+  phone.secret = 'one';
+  void taps.start();
+  await quiet();
+  held[0]?.();
+  await quiet();
+  assert.deepEqual(opened, [{ kind: 'conversation', id: 12 }]);
+});
+
+test('of two taps in quick succession the second is opened, whichever is answered first', async () => {
+  for (const order of [
+    [0, 1],
+    [1, 0],
+  ]) {
+    const { taps, waiting, opened, held } = tapping();
+    await taps.start();
+    waiting.push(dmTap);
+    void taps.handle();
+    await quiet();
+    waiting.push({ ...dmTap, contextId: 15 });
+    void taps.handle();
+    await quiet();
+    for (const i of order) {
+      held[i]?.();
+      await quiet();
+    }
+    assert.deepEqual(opened, [{ kind: 'conversation', id: 15 }]);
+  }
+});
+
+test('coming to the front with no tap waiting leaves the one under way alone', async () => {
+  const { taps, waiting, opened, held } = tapping();
+  await taps.start();
+  waiting.push(dmTap);
+  void taps.handle();
+  void taps.handle();
+  await quiet();
+  held[0]?.();
+  await quiet();
+  assert.deepEqual(opened, [{ kind: 'conversation', id: 12 }]);
+});
+
+test('a tap answered after signing out, or in the next sign-in, opens nothing', async () => {
+  for (const next of [null, 'two']) {
+    const { taps, waiting, opened, held, phone } = tapping();
+    await taps.start();
+    waiting.push(dmTap);
+    void taps.handle();
+    await quiet();
+    phone.secret = next;
+    if (next === null) phone.session = null;
+    held[0]?.();
+    await quiet();
+    assert.deepEqual(opened, []);
+  }
+});
+
+test('taps, answers and sign-ins in any order: only the last tap of the sign-in in use is opened', async () => {
+  for (let seed = 1; seed <= 300; seed++) {
+    let n = seed * 7919;
+    const pick = (of: number): number => {
+      n = (n * 1103515245 + 12345) % 2147483648;
+      return Math.floor((n / 2147483648) * of);
+    };
+    const { taps, waiting, opened, held, phone } = tapping();
+    await taps.start();
+    // What may be opened: the last tap, if it was made in this sign-in.
+    let last: number | null = null;
+    let conversationId = 100;
+    for (let i = 0; i < 25; i++) {
+      const before = opened.length;
+      switch (pick(4)) {
+        case 0:
+          last = ++conversationId;
+          waiting.push({ ...dmTap, contextId: last });
+          void taps.handle();
+          break;
+        case 1:
+          // Another account's: it replaces the one before, and opens nothing.
+          last = null;
+          waiting.push({ ...dmTap, principalId: 8 });
+          void taps.handle();
+          break;
+        case 2:
+          held.splice(pick(held.length), 1)[0]?.();
+          break;
+        case 3:
+          if (pick(4) === 0) {
+            phone.secret = `sign-in ${i}`;
+            last = null;
+          }
+          break;
+      }
+      await quiet();
+      for (const o of opened.slice(before)) if (o.kind !== 'discarded') assert.deepEqual(o, { kind: 'conversation', id: last }, `seed ${seed}`);
+    }
+  }
+});
+
+// ---- what the native side is told (#3338)
+
+function telling(over: Partial<TellPorts> = {}) {
+  const told: unknown[] = [];
+  const phone = { secret: 'one' };
+  const teller = new Teller({
+    session: () => mine,
+    secret: () => phone.secret,
+    preferences: () => Promise.resolve(ok({ ...prefsOff, preview: true })),
+    status: () => Promise.resolve({ state: 'on' }),
+    tell: (...args) => {
+      told.push(args);
+      return Promise.resolve();
+    },
+    ...over,
+  });
+  return { teller, told, phone };
+}
+
+test('the blocked people are told once known, and again only when the list is read anew', () => {
+  const { teller, told } = telling();
+  teller.blocks({ loaded: false, blocked: new Set() });
+  const none = { loaded: true, blocked: new Set<number>() };
+  teller.blocks(none);
+  teller.blocks({ ...none });
+  teller.blocks({ loaded: true, blocked: new Set([5]) });
+  assert.deepEqual(told, [
+    ['https://conch.example', 7, { blocked: [] }],
+    ['https://conch.example', 7, { blocked: [5] }],
+  ]);
+  const nobody = telling({ session: () => null });
+  nobody.teller.blocks(none);
+  assert.deepEqual(nobody.told, []);
+});
+
+test('a list the native side did not take is told again', async () => {
+  let broken = true;
+  const told: unknown[] = [];
+  const { teller } = telling({
+    tell: (...args) => {
+      told.push(args);
+      return broken ? Promise.reject(new Error('gone')) : Promise.resolve();
+    },
+  });
+  const state = { loaded: true, blocked: new Set([5]) };
+  teller.blocks(state);
+  await quiet();
+  broken = false;
+  teller.blocks(state);
+  await quiet();
+  teller.blocks(state);
+  assert.equal(told.length, 2);
+});
+
+test('the preview switch is told as the server has it, with notifications on, to the sign-in that asked', async () => {
+  const on = telling();
+  await on.teller.preview();
+  assert.deepEqual(on.told, [['https://conch.example', 7, { preview: true }]]);
+  let asked = 0;
+  const off = telling({
+    status: () => Promise.resolve({ state: 'off' }),
+    preferences: () => {
+      asked++;
+      return Promise.resolve(ok(prefsOff));
+    },
+  });
+  await off.teller.preview();
+  assert.deepEqual([asked, off.told], [0, []]);
+  const failed = telling({ preferences: () => Promise.resolve({ ok: false, failure: 'network' }) });
+  await failed.teller.preview();
+  assert.deepEqual(failed.told, []);
+  const late = telling();
+  const asking = late.teller.preview();
+  late.phone.secret = 'two';
+  await asking;
+  assert.deepEqual(late.told, []);
 });

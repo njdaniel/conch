@@ -6,8 +6,8 @@ import { client, dms, principal } from '../services';
 import { push } from '../push';
 import { Button, Note, Screen, colours, styles } from './common';
 
-// notice is a line from a notification tap (#2866): a channel no longer
-// reachable, or a direct message, which is read under Messages.
+// notice is a line from a notification tap (#2866): a channel or a conversation
+// no longer reachable, or a server that is not.
 export function Channels(props: { onOpen: (channel: string) => void; onMessages: () => void; onDiagnostics: () => void; onNotifications: () => void; onSignOut: () => void; notice?: string | null }) {
   const [channels, setChannels] = useState<readonly ChannelV0[]>([]);
   const [problem, setProblem] = useState<string | null>(null);

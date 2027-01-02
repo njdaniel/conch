@@ -4,13 +4,15 @@
 // wiring. POST_NOTIFICATIONS is asked here, when the person turns
 // notifications on, never at launch or sign-in (§6.4).
 import { NativeEventEmitter, NativeModules, PermissionsAndroid } from 'react-native';
+import type { Told } from './notifications';
 import { readTap, type NotificationPermission, type Tap } from '../logic/push';
 
 interface Raw {
   distributors(): Promise<number>;
   notificationsAllowed(): Promise<boolean>;
   status(): Promise<{ state: string; reason: string | null }>;
-  enable(origin: string, bearer: string, principalId: number, name: string, role: string, vapid: string, quiet: boolean): Promise<string>;
+  enable(origin: string, bearer: string, principalId: number, name: string, role: string, vapid: string, quiet: boolean, told: Told): Promise<string>;
+  tell(origin: string, principalId: number, told: Told): Promise<null>;
   disable(): Promise<null>;
   reconcile(origin: string, principalId: number, channelIds: number[]): Promise<null>;
   forget(): Promise<null>;
@@ -33,8 +35,14 @@ export const push = {
   allowed: (): Promise<boolean> => raw.notificationsAllowed(),
   status: (): Promise<{ state: string; reason: string | null }> => raw.status(),
   // role is from a fresh whoami; the native side keeps only a member's.
-  enable: (origin: string, bearer: string, principalId: number, name: string, role: string, vapid: string, quiet: boolean): Promise<string> =>
-    raw.enable(origin, bearer, principalId, name, role, vapid, quiet),
+  enable: (origin: string, bearer: string, principalId: number, name: string, role: string, vapid: string, quiet: boolean, told: Told): Promise<string> =>
+    raw.enable(origin, bearer, principalId, name, role, vapid, quiet, told),
+  // What the app has learned about the person, for a wake with the app not
+  // running (#3338): kept for the session's own profile only, and nothing
+  // without one.
+  tell: async (origin: string, principalId: number, told: Told): Promise<void> => {
+    await raw.tell(origin, principalId, told);
+  },
   // At open, after a fresh channel list: withdraw the shown notifications of
   // channels no longer in it (the session's own only).
   reconcile: async (origin: string, principalId: number, channelIds: readonly number[]): Promise<void> => {

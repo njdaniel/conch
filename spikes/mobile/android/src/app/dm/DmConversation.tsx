@@ -289,6 +289,39 @@ function Composer(props: { id: number; name: string; composing: Composing; onSen
 // draft and its pictures wait behind it.
 function Editor(props: { conversation: Conversation; change: NonNullable<ConversationState['change']> }) {
   const { conversation, change } = props;
+  // An edit whose message is found again by scrolling up does not bring up the
+  // keyboard.
+  const [waited] = useState(change.away !== null);
+  const problem =
+    change.problem === null ? null : (
+      <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
+        {change.problem}
+      </Text>
+    );
+  if (change.away !== null) {
+    return (
+      <View>
+        <Text accessibilityRole="header" style={styles.label}>
+          Your unsaved edit
+        </Text>
+        <ScrollView style={dmStyles.newer}>
+          <Text selectable style={dmStyles.body}>
+            {change.text}
+          </Text>
+        </ScrollView>
+        <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
+          {change.away === 'removed' ? dmWords.editRemoved : dmWords.editUnloaded}
+        </Text>
+        {problem}
+        <Button
+          label="Discard edit"
+          onPress={() => {
+            conversation.stop();
+          }}
+        />
+      </View>
+    );
+  }
   return (
     <View>
       <Text accessibilityRole="header" style={styles.label}>
@@ -300,17 +333,26 @@ function Editor(props: { conversation: Conversation; change: NonNullable<Convers
           placeholder="Your message"
           text={change.text}
           editable={!change.busy}
-          takesFocus
+          takesFocus={!waited}
           onText={(text) => {
             conversation.type(text);
           }}
         />
       </View>
-      {change.problem === null ? null : (
-        <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
-          {change.problem}
-        </Text>
-      )}
+      {change.changed ? (
+        <>
+          <Text style={dmStyles.failed} accessibilityRole="alert" accessibilityLiveRegion="polite">
+            {dmWords.changed}
+          </Text>
+          <Text style={dmStyles.fileLine}>Newer message text</Text>
+          <ScrollView style={dmStyles.newer}>
+            <Text selectable style={dmStyles.body}>
+              {change.was}
+            </Text>
+          </ScrollView>
+        </>
+      ) : null}
+      {problem}
       <View style={styles.row}>
         <View style={styles.grow}>
           <Button
