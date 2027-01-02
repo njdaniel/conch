@@ -288,7 +288,7 @@ test('#3896 restores uploaded files and the original edit text, and keeps a retr
   expect(response.request().postDataJSON()).toEqual(sent);
   expect(response.status()).toBe(409);
   expect(await response.json()).toMatchObject({ code: 'dm_file_not_attachable' });
-  await expect(pending.getByRole('alert')).toHaveText('The server refused an attachment.');
+  await expect(pending.getByRole('alert')).toHaveText('The server refused an attachment. Check first-upload.txt, second-upload.txt.');
   await expect(pending.getByText(body, { exact: true })).toBeVisible();
   await expect(composer).toHaveValue('A different message in progress.');
 });

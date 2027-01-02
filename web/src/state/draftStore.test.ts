@@ -53,6 +53,18 @@ describe('the pending sends kept across a reload (issue #3813)', () => {
     expect(window.sessionStorage.getItem('conch.web.drafts')).not.toContain('secret-bytes');
   });
 
+  it('keeps which uploads are lost, and only those the send has (issue #3943)', () => {
+    savePending(2, { 7: [pending('caption', { lost: [90, 4], payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [90, 91] } } })] });
+    expect(loadStored(2).pending['7']?.[0]?.lost).toEqual([90]);
+    saveDmStored(2, 'scope', 7, { pending: [{ nonce: 'n', at: new Date(0).toISOString(), body: 'caption', fileIds: [51, 52], outcome: 'failed', failure: 'file_not_attachable', after: 40, lost: [1, 9] }] });
+    expect(loadDmStored(2, 'scope')?.pending['7']?.[0]).toMatchObject({ after: 40, lost: [1] });
+  });
+
+  it('keeps a direct message whose new upload got the id of a file that is gone, which is the later one (issue #3943)', () => {
+    saveDmStored(2, 'scope', 7, { pending: [{ nonce: 'n', at: new Date(0).toISOString(), body: 'caption', fileIds: [42, 42], outcome: 'failed', failure: 'file_not_attachable' }] });
+    expect(loadDmStored(2, 'scope')?.pending['7']?.[0]).toMatchObject({ body: 'caption', fileIds: [42, 42], lost: [1] });
+  });
+
   it('keeps only the newest lines up to the count limit', () => {
     const sends = Array.from({ length: maxStoredPending + 1 }, (_, index) => pending(`line ${String(index)}`, { localId: index + 1, at: index }));
     savePending(2, { 7: sends });

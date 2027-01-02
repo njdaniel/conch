@@ -20,7 +20,8 @@ import { usePhone } from './phone';
 import { partsUnder, placeOffset, placeStillThere, readThreadPlace, restoreThreadPlace, type PartInView, type ThreadPlace } from './threadPlace';
 import type { IdentityKey } from './identityMarks';
 import { Linkified, previewText } from './Linkified';
-import { useDisplayBody } from './spoilerFiles';
+import { lostNames, notSentLine, tabLostLine } from './lostFiles';
+import { useDisplayBody, useKnownFileNames } from './spoilerFiles';
 import { ImageAttachment } from './ImageAttachment';
 import { loadStored, saveEdit, saveReplies } from './state/draftStore';
 import { canEdit, deferEditAction, EditedMarker, editEnds, editsLeft, EditSaveWait, editWindowMs, MessageEditor, useEditPosition, type EditHandoff } from './MessageEdit';
@@ -32,7 +33,7 @@ import { fileAttachmentPayloadSchema, fileAttachmentV1, type FileAttachmentV1 } 
 import { MAX_MESSAGE_EDITS, type Audience, type MessageV2 } from './schema/message';
 import type { Target, TargetAction } from './state/drafts';
 import type { ChannelChat, PendingSend } from './state/messages';
-import { canLoadOlder, editsKnown, isLater, lastId, oldestId, ordered, pageSize } from './state/messages';
+import { canLoadOlder, canUploadAgain, editsKnown, isLater, lastId, oldestId, ordered, pageSize } from './state/messages';
 import { noticesInWindow, timeline, type TimelineItem } from './state/notices';
 import type { ChannelNoticeV1 } from './schema/generated';
 import type { LiveStatus, Person, Reading } from './useLiveChannel';
@@ -479,9 +480,17 @@ function Pending({
   readonly onRetry: ((localId: number) => void) | undefined;
   readonly onDismiss: (localId: number) => void;
 }) {
+  useKnownFileNames();
+  const lost = (send.lost ?? []).length > 0;
+  const again = canUploadAgain(send);
   const tag =
     send.status === 'sending' ? 'Sending'
+    : lost && !again ? tabLostLine(lostNames(send), onRetry !== undefined)
+    : lost ? notSentLine(lostNames(send), onRetry === undefined ? 'none' : 'retry')
     : send.status === 'failed' ? 'Failed'
+    // Retry can't settle this one: the files are refused and the removed
+    // message stays where it is.
+    : send.maybeRemoved === true ? 'Not confirmed: a message of yours was removed here since, and it may have been this one. You can copy the text and use it again.'
     : 'Not confirmed: check the conversation before retrying';
   return (
     <>
@@ -495,14 +504,14 @@ function Pending({
           viewer={viewer}
           badge={send.audience === undefined ? null : audienceLabel(send.audience, viewer, nets)}
           tag={tag}
-          {...(send.status === 'sending' ? {} : { tone: send.status })}
+          {...(send.status === 'sending' ? {} : { tone: lost && !again ? 'unconfirmed' : send.status })}
         >
           <Linkified text={send.body} />
         </MessageLine>
         {send.status === 'sending' ? null : (
           <div className="msg-actions">
             {' '}
-            {onRetry === undefined ? null : (
+            {onRetry === undefined || !again || send.maybeRemoved === true ? null : (
               <button type="button" onClick={() => { onRetry(send.localId); }}>Retry</button>
             )}{' '}
             <button

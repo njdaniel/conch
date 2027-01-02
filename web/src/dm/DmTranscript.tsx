@@ -20,6 +20,7 @@ import { Glyph } from '../Icons';
 import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
+import { notSentLine } from '../lostFiles';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import { dateTimeOf, timeOf, useTimeZone } from '../time';
 import { useTranslationClient, useTranslationOffered } from '../translation/context';
@@ -29,8 +30,8 @@ import { useCopy } from '../useCopy';
 import { useFeedVisibility } from '../useReadState';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
-import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
-import { canRetrySend, cannotMessage, fileNotAttachable, noAccess, peerName, removedBody, withNameOf, type Pending, type PendingSends } from './model';
+import { dmDraft, unnamedFile, type DmDraft, type DmEditDraft } from './drafts';
+import { canRetrySend, canUploadAgain, cannotMessage, fileNotAttachable, filesToUpload, noAccess, peerName, removedBody, withNameOf, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { JumpToLatest } from '../toLatest';
 import { transcriptRows, useTranscriptPlace } from './useTranscriptPlace';
@@ -395,7 +396,7 @@ function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: P
   const { text, files } = useSyncExternalStore(draft.subscribe, draft.get);
   return (
     <button type="button" disabled={text !== '' || files.length !== 0} onClick={() => {
-      if (draft.restoreRefused(pending.draftText, pending.files)) onRestored();
+      if (draft.restoreRefused(pending.draftText, pending.files, pending.lost)) onRestored();
     }}>
       Edit draft
     </button>
@@ -406,9 +407,12 @@ function PendingRow({ pending, draft, viewer, author, avatar, canWrite, sendPaus
   const sending = pending.status === 'queued' || pending.status === 'sending';
   const names = pending.files.flatMap((file) => file.filename === undefined ? [] : [file.filename]);
   const attachmentRefusal = names.length === 0 ? fileNotAttachable : `${fileNotAttachable} Check ${names.join(', ')}.`;
+  const lost = pending.lost?.length ? filesToUpload(pending).map((file) => file.filename === unnamedFile ? undefined : file.filename) : [];
   const line =
     sending ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
+        : canWrite && pending.uploadError !== undefined ? `Not sent: ${pending.uploadError}`
+        : pending.failure === 'file_not_attachable' && lost.length > 0 ? notSentLine(lost, !canWrite ? 'none' : canUploadAgain(pending) ? 'retry' : 'choose')
         : pending.failure === 'file_not_attachable' ? `${pending.restored === true ? 'Failed. ' : ''}${attachmentRefusal}`
           : pending.failure === 'not_sent' ? 'Not sent.'
             : pending.restored === true ? 'Failed.'

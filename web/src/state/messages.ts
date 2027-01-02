@@ -2,6 +2,7 @@
 // and what this tab has sent that the server has not yet confirmed. Pure
 // reducer; src/api.ts and the socket feed it through App.
 import { messageV2, type Audience, type MessageV2, type Payload } from '../schema/message';
+import { fileAttachmentPayloadSchema, type FileAttachmentV1 } from '../schema/file';
 import { attachmentPayload, type DraftAttachment } from './attachments';
 import { fromServer } from '../schema/validate';
 import type { ChannelNoticeV1 } from '../schema/generated';
@@ -42,6 +43,12 @@ export interface PendingSend {
   // failed POST and are reused by Retry; local bytes remain available too.
   readonly attachments: readonly DraftAttachment[];
   readonly payload?: Payload;
+  // The uploaded ids of its files that the server no longer has (issue #3943).
+  // With one, the message was never stored and its payload can never be: only
+  // new uploads send it.
+  readonly lost?: readonly number[];
+  // The server refused its files, and a removed message may be this one.
+  readonly maybeRemoved?: boolean;
   // Only a server message after this id may reconcile the send. In particular,
   // an older identical message must not resolve an unconfirmed retry.
   readonly reconcileAfter: number;
@@ -155,10 +162,13 @@ export type ChatAction =
     }
   // The POST returned: the server's copy replaces the local one, by id.
   | { readonly type: 'sent'; readonly channel: string; readonly localId: number; readonly message: MessageV2; readonly requestId?: string }
-  | { readonly type: 'sendFailed'; readonly channel: string; readonly localId: number; readonly outcome: 'failed' | 'unconfirmed'; readonly requestId?: string }
+  // unreadable: the lost file whose bytes the page can't read any more.
+  | { readonly type: 'sendFailed'; readonly channel: string; readonly localId: number; readonly outcome: 'failed' | 'unconfirmed'; readonly requestId?: string; readonly lost?: readonly number[]; readonly unreadable?: number }
+  // A lost file was uploaded again: its new id takes the old one's place.
+  | { readonly type: 'uploadedAgain'; readonly channel: string; readonly localId: number; readonly requestId?: string; readonly was: number; readonly fileId: number }
   // An unconfirmed send is checked against history/live frames before a retry.
   | { readonly type: 'reconciling'; readonly channel: string; readonly localId: number; readonly requestId?: string }
-  | { readonly type: 'reconciliationFailed'; readonly channel: string; readonly localId: number; readonly requestId?: string }
+  | { readonly type: 'reconciliationFailed'; readonly channel: string; readonly localId: number; readonly requestId?: string; readonly maybeRemoved?: boolean }
   // A click on Retry: the same text, files and target go out again, in the same place.
   | { readonly type: 'retrying'; readonly channel: string; readonly localId: number; readonly requestId?: string }
   | { readonly type: 'discard'; readonly channel: string; readonly localId: number; readonly requestId?: string }
@@ -447,7 +457,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'sendFailed':
       return known(state, action.channel, (c) => ({
         ...c,
-        pending: c.pending.map((p) => (ownsSend(p, action) ? { ...p, status: action.outcome, phase: action.outcome } : p)),
+        pending: c.pending.map((p) => (ownsSend(p, action) ? { ...p, status: action.outcome, phase: action.outcome, ...(action.lost === undefined ? {} : { lost: action.lost }), ...(action.unreadable === undefined ? {} : { attachments: p.attachments.filter((a) => a.fileId !== action.unreadable) }) } : p)),
+      }));
+    case 'uploadedAgain':
+      return known(state, action.channel, (c) => ({
+        ...c,
+        pending: c.pending.map((p) => {
+          if (!ownsSend(p, action)) return p;
+          const attachments = p.attachments.map((a) => (a.fileId === action.was ? { ...a, fileId: action.fileId } : a));
+          return { ...p, attachments, payload: attachmentPayload(attachments), lost: p.lost?.filter((id) => id !== action.was) };
+        }),
       }));
     case 'reconciling':
       return known(state, action.channel, (c) => ({
@@ -460,7 +479,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return known(state, action.channel, (c) => ({
         ...c,
         pending: c.pending.map((p) =>
-          ownsSend(p, action) && p.phase === 'reconciling' ? { ...p, status: 'unconfirmed', phase: 'unconfirmed' } : p,
+          ownsSend(p, action) && p.phase === 'reconciling' ? { ...p, status: 'unconfirmed', phase: 'unconfirmed', ...(action.maybeRemoved === true ? { maybeRemoved: true } : {}) } : p,
         ),
       }));
     case 'retrying':
@@ -579,8 +598,33 @@ export function parseFrame(data: unknown, channelId: number): MessageV2 | null {
 // to the same audience (the whole channel, a net, or the same people in any
 // order). Payload array order is significant, including attachment file_ids.
 export function sameSend(pending: PendingSend, message: MessageV2): boolean {
-  if ((pending.threadRootId ?? 0) !== (message.thread_root_id ?? 0)) return false;
+  // A file is attached to one message only, so the message with these files is
+  // this send, also after its text was edited (issue #3943).
+  if (attachedIds(pending.payload).length > 0) return samePayload(pending.payload, message.payload);
   if (pending.body !== message.body || !samePayload(pending.payload, message.payload)) return false;
+  return sameTarget(pending, message);
+}
+
+// mayBeRemovedSend says whether message could be what pending sent, removed
+// since: a removed message keeps who wrote it and who it went to, and nothing
+// else to know it by.
+export function mayBeRemovedSend(pending: PendingSend, message: MessageV2): boolean {
+  return message.removed === true && message.author_id === pending.authorId && message.channel_id === pending.channelId &&
+    message.id > pending.reconcileAfter && sameTarget(pending, message);
+}
+
+// attachedIds is the uploaded files a payload attaches, none for any other.
+export function attachedIds(payload: Payload | undefined): readonly number[] {
+  return payload?.schema === fileAttachmentPayloadSchema ? (payload.data as FileAttachmentV1).file_ids : [];
+}
+
+// canUploadAgain says whether this page still has every lost file of a send.
+export function canUploadAgain(pending: PendingSend): boolean {
+  return (pending.lost ?? []).every((id) => pending.attachments.some((a) => a.fileId === id));
+}
+
+function sameTarget(pending: PendingSend, message: MessageV2): boolean {
+  if ((pending.threadRootId ?? 0) !== (message.thread_root_id ?? 0)) return false;
   // A reply's audience is the root's, narrowed by the server to whoever is still
   // entitled (a whisper recipient who left, a net member taken off): it may be
   // smaller than what the pending send held, so it is not compared.

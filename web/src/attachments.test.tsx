@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import * as composerModule from './Composer';
@@ -75,6 +75,9 @@ interface Server {
   members: { principal_id: number; created_at: string; name: string; kind: string }[];
   nextFile: number;
   nextMessage: number;
+  // Uploads the server dropped, and how it answers a question about a file.
+  gone: Set<number>;
+  meta: (id: number, answer: () => Response) => Response;
 }
 
 let server: Server;
@@ -91,7 +94,7 @@ function install() {
   server = {
     history: { general: [], ops: [] }, uploads: [], posts: [], channels,
     members: [{ principal_id: 2, created_at: at, name: 'ada', kind: 'human' }],
-    nextFile: 70, nextMessage: 100,
+    nextFile: 70, nextMessage: 100, gone: new Set(), meta: (_id, answer) => answer(),
     upload: (call) => json(fileMetadata(call, server.nextFile++), 201),
     post: (channel, request) => {
       const message = storedMessage(server.nextMessage++, request, channel === 'general' ? 7 : 8);
@@ -118,9 +121,9 @@ function install() {
     const file = /^\/v2\/files\/(\d+)(\/meta)?$/.exec(path);
     if (file !== null) {
       const id = Number(file[1]);
-      const call = server.uploads[id - 70];
-      if (call === undefined) return Promise.resolve(json({ code: 'file_not_found' }, 404));
-      if (file[2] !== undefined) return Promise.resolve(json(fileMetadata(call, id)));
+      const call = server.gone.has(id) ? undefined : server.uploads[id - 70];
+      const found = () => call === undefined ? json({ code: 'file_not_found', message: 'file not found' }, 404) : json(fileMetadata(call, id));
+      if (call === undefined || file[2] !== undefined) return Promise.resolve(server.meta(id, found));
       return Promise.resolve(new Response(call.bytes, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }));
     }
     const route = /^\/v[12]\/channels\/([^/]+)\/(members|nets|messages|files)$/.exec(path);
@@ -938,5 +941,218 @@ describe('images kept across a sign-in that ended (issue #1067)', () => {
     clickSend();
     await screen.findByText('Sent');
     expect(server.posts[0]?.request.audience).toEqual({ kind: 'principals', principal_ids: [3] });
+  });
+});
+
+// Issue #3943: the server drops an upload that no message carries after a day,
+// and refuses the message that names it with the words it has for one whose
+// files a stored message carries already.
+describe('a message whose uploads the server refuses (issue #3943)', () => {
+  const caption = 'These are my notes.';
+  const refused = () => json({ code: 'invalid_file_attachment', message: 'every attached file must be one you uploaded to this channel and have not yet attached' }, 400);
+  const row = () => screen.getByText(caption).closest('li') as HTMLLIElement;
+  const retry = () => within(row()).queryByRole('button', { name: 'Retry' });
+  // As conchd does: a post is stored if it has every file it names.
+  const postAsServer = (channel: string, request: SentMessage) => {
+    const ids = request.payload?.data.file_ids ?? [];
+    const used = (server.history[channel] ?? []).flatMap((message) => message.payload?.data.file_ids ?? []);
+    if (ids.some((id) => server.gone.has(id) || used.includes(id))) return refused();
+    const message = storedMessage(server.nextMessage++, request);
+    server.history[channel]?.push(message);
+    return json({ message }, 201);
+  };
+
+  async function sendFiles(...names: string[]) {
+    await openChat();
+    server.post = (channel, request) => { for (const id of expiring) server.gone.add(id); return postAsServer(channel, request); };
+    choose(...names.map(image));
+    await screen.findByText(names.at(-1) as string);
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await waitFor(() => { expect(server.posts).toHaveLength(1); });
+  }
+  let expiring: number[] = [];
+  beforeEach(() => { expiring = [70]; });
+
+  it('says which file is gone once the channel was read, and Retry uploads it again and sends', async () => {
+    await sendFiles('notes.png');
+    await screen.findByText('Not sent: notes.png is no longer on the server. Retry uploads it again.');
+    expect(screen.queryByText(/every attached file must be/)).toBeNull();
+    expect(server.uploads).toHaveLength(1);
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Sent');
+    expect(server.uploads.map((call) => call.filename)).toEqual(['notes.png', 'notes.png']);
+    expect(server.posts.map((post) => post.request)).toEqual([70, 71].map((id) => (
+      { body: caption, payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [id] } } })));
+    expect(server.history.general?.filter((message) => message.body === caption)).toHaveLength(1);
+  });
+
+  it('uploads only the files that are gone, in their place, and keeps each new one when a later upload fails', async () => {
+    expiring = [70, 72];
+    await sendFiles('one.png', 'two.png', 'three.png');
+    await screen.findByText('Not sent: one.png and three.png are no longer on the server. Retry uploads them again.');
+    const accept = server.upload;
+    server.upload = (call) => call.filename === 'three.png' ? json({ code: 'file_too_large', message: 'the limit is 5 bytes' }, 413) : accept(call);
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Not sent: three.png is no longer on the server. Retry uploads it again.');
+    expect(screen.getByText('three.png is too large: this server takes files up to 5 B.')).toBeDefined();
+    expect(server.posts).toHaveLength(1);
+    server.upload = accept;
+    // The refused upload took no id.
+    server.uploads.pop();
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Sent');
+    expect(server.uploads.map((call) => call.filename)).toEqual(['one.png', 'two.png', 'three.png', 'one.png', 'three.png']);
+    expect(server.posts.at(-1)?.request.payload?.data.file_ids).toEqual([73, 71, 74]);
+  });
+
+  const edited = (message: ReturnType<typeof storedMessage>) => ({ ...message, body: 'The caption, edited elsewhere.', edited_at: at });
+  it.each([['as it was sent', (message: ReturnType<typeof storedMessage>) => message], ['edited since', edited]] as const)(
+    'finds the message that used the files, %s, and sends nothing twice', async (_how, now) => {
+      await openChat();
+      server.post = (_channel, request) => {
+        server.history.general?.push(now(storedMessage(100, request)));
+        return refused();
+      };
+      await netOffered();
+      fireEvent.change(screen.getByLabelText('To:'), { target: { value: 'net:5' } });
+      await screen.findByLabelText('Message net alpha');
+      choose(image('notes.png'));
+      await screen.findByText('notes.png');
+      fireEvent.change(screen.getByLabelText('Message net alpha'), { target: { value: caption } });
+      clickSend();
+      await screen.findByText('Sent');
+      expect(screen.queryByText(/^Not (sent|confirmed)/)).toBeNull();
+      expect(server.posts).toHaveLength(1);
+      expect(server.uploads).toHaveLength(1);
+    });
+
+  const tombstone = { ...storedMessage(100, { body: 'This message was removed by a moderator.' }), removed: true };
+  const unsure: [string, () => void][] = [
+    ['the channel was not read to its end', () => { ascending = () => json({ messages: [], next_after: 0 }); }],
+    ['the channel could not be read', () => { ascending = () => json({}, 500); }],
+    ['the server still has the file, so a message may too', () => { server.meta = () => json(fileMetadata(server.uploads[0] as UploadCall, 70)); }],
+    ['the server does not say whether it has the file', () => { server.meta = () => json({}, 500); }],
+  ];
+  let ascending: (() => Response) | null = null;
+  it.each(unsure)('stays not confirmed when %s', async (_why, given) => {
+    ascending = null;
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new NativeURL(typeof input === 'string' ? input : input instanceof NativeURL ? input.href : input.url, origin);
+      if (ascending !== null && url.pathname === '/v2/channels/general/messages' && url.searchParams.get('order') === 'asc') return Promise.resolve(ascending());
+      return real(input, init);
+    });
+    await openChat();
+    server.post = () => { given(); server.gone.add(70); return refused(); };
+    choose(image('notes.png'));
+    await screen.findByText('notes.png');
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await screen.findByText(/^Not confirmed/);
+    expect(row().textContent).not.toContain('no longer on the server');
+    expect(server.posts).toHaveLength(1);
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it('says why it stays not confirmed when a removed message of theirs may be this one, and how to go on', async () => {
+    await openChat();
+    server.post = () => { server.history.general?.push(tombstone); server.gone.add(70); return refused(); };
+    choose(image('notes.png'));
+    await screen.findByText('notes.png');
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await screen.findByText('Not confirmed: a message of yours was removed here since, and it may have been this one. You can copy the text and use it again.');
+    // Every Retry would end the same way.
+    expect(retry()).toBeNull();
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it('says that a file changed on the disk cannot be read, and asks for it again', async () => {
+    await sendFiles('notes.png');
+    await screen.findByText(/^Not sent: notes\.png/);
+    server.upload = () => Promise.reject(new TypeError('Failed to fetch'));
+    // The server can't be reached, and the file is fine.
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Cannot reach the server. The file is still here; try again.');
+    const read = vi.spyOn(Blob.prototype, 'arrayBuffer').mockRejectedValue(new DOMException('changed', 'NotReadableError'));
+    try {
+      fireEvent.click(retry() as HTMLButtonElement);
+      await screen.findByText('notes.png can’t be read any more. It may have been changed or deleted. Choose it again.');
+    } finally { read.mockRestore(); }
+    expect(screen.queryByText(/Cannot reach the server/)).toBeNull();
+    expect(row().textContent).toContain('This tab no longer has notes.png');
+    expect(retry()).toBeNull();
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it('does not promise a Retry that is not there once only managers may post', async () => {
+    await sendFiles('notes.png');
+    await screen.findByText('Not sent: notes.png is no longer on the server. Retry uploads it again.');
+    server.channels = channels.map((channel) => ({ ...channel, posting: 'managers' }));
+    server.upload = () => json({ code: 'channel_announcement_only', message: 'managers only' }, 403);
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Not sent: notes.png is no longer on the server.');
+    expect(retry()).toBeNull();
+  });
+
+  // A copied tab has the stored message and not its file. The first tab uploads
+  // the file again and sends it, which this one can't know.
+  it.each([
+    ['had been refused already', true],
+    ['is refused here', false],
+  ])('a copy of the tab never says that the message was not sent, when it %s', async (_when, refusedBefore) => {
+    await openChat();
+    if (!refusedBefore) server.post = () => Promise.reject(new TypeError('answer lost'));
+    else server.post = () => { server.gone.add(70); return refused(); };
+    choose(image('notes.png'));
+    await screen.findByText('notes.png');
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await screen.findByText(refusedBefore ? /^Not sent: / : /^Not confirmed/);
+    cleanup();
+    // What the first tab sent, with its new upload.
+    server.gone.add(70);
+    server.history.general?.push(storedMessage(100, { body: caption, payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [71] } } }));
+    server.post = postAsServer;
+    await openChat();
+    if (!refusedBefore) fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    const line = await screen.findByText('This tab no longer has a file of this message, and the server no longer has its upload. If the message is not in the conversation, choose the file again in a new message.');
+    expect(line.className).toContain('unconfirmed');
+    expect(screen.queryByText(/Not sent/)).toBeNull();
+    expect(server.history.general?.filter((message) => message.body === caption)).toHaveLength(1);
+  });
+
+  const goOn = 'and the server no longer has its upload. If the message is not in the conversation, choose the file again in a new message.';
+  it.each([
+    ['named, when the server still had it at the reload', false, 'notes.png'],
+    ['not named, when it was gone before', true, 'a file of this message'],
+  ] as const)('keeps the text after a reload, with the file to choose again %s', async (_how, goneBefore, file) => {
+    await openChat();
+    server.post = () => Promise.reject(new TypeError('answer lost'));
+    choose(image('notes.png'));
+    await screen.findByText('notes.png');
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await screen.findByText(/^Not confirmed/);
+    if (goneBefore) server.gone.add(70);
+    cleanup();
+    await openChat();
+    await screen.findByText(caption);
+    server.gone.add(70);
+    server.post = postAsServer;
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText(`This tab no longer has ${file}, ${goOn}`);
+    expect(retry()).toBeNull();
+    expect(within(row()).getByRole('button', { name: 'Dismiss' })).toBeDefined();
+    expect(server.uploads).toHaveLength(1);
+    expect(window.sessionStorage.getItem('conch.web.drafts')).not.toContain('notes.png');
+
+    // The line is still there after one more reload, without another try.
+    cleanup();
+    await openChat();
+    await screen.findByText(`This tab no longer has a file of this message, ${goOn}`);
+    expect(screen.getByText(caption)).toBeDefined();
+    expect(server.posts).toHaveLength(2);
   });
 });

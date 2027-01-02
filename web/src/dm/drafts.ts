@@ -1,4 +1,5 @@
 import { uploadRefusalLine, uploadWaitSeconds } from '../fileSize';
+import { lostFilesLine } from '../lostFiles';
 import { maxDraftAttachments } from '../state/attachments';
 import { loadDmStored, saveDmStored, type StoredDmDraft } from '../state/draftStore';
 import type { DMFileV1 } from '../schema/generated';
@@ -9,13 +10,17 @@ export const dmFileLimit = maxDraftAttachments;
 
 export const unnamedFile = 'Attachment';
 
-// Uploaded ids can be used before metadata is available again.
-export type DmAttachment = Pick<DMFileV1, 'id'> & Partial<Pick<DMFileV1, 'filename' | 'size'>>;
+// Uploaded ids can be used before metadata is available again. chosen is the
+// file itself while this page has it, to upload it again if the server drops
+// the upload before the message is sent (issue #3943). It is never stored.
+export type DmAttachment = Pick<DMFileV1, 'id'> & Partial<Pick<DMFileV1, 'filename' | 'size'>> & { readonly chosen?: File };
 
 type KeptFile =
   | { readonly status: 'failed'; readonly chosen: File; readonly error: string; readonly retryable: boolean }
   | { readonly status: 'pending' | 'cancelled'; readonly chosen: File }
-  | { readonly status: 'ready' | 'refused'; readonly uploaded: DmAttachment };
+  | { readonly status: 'ready'; readonly uploaded: DmAttachment }
+  // lost: the server no longer has it, and nor does this page.
+  | { readonly status: 'refused'; readonly uploaded: DmAttachment; readonly lost?: boolean };
 
 type DraftFile = { readonly key: number } & (
   | KeptFile
@@ -99,7 +104,8 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
 
   function remember() {
     if (!active || memory === undefined) return;
-    const fileIds = draft.files.flatMap((item) => 'uploaded' in item ? [item.uploaded.id] : []);
+    // A new upload can have the id of a file that is gone: one is stored.
+    const fileIds = [...new Set(draft.files.flatMap((item) => 'uploaded' in item ? [item.uploaded.id] : []))];
     saveDmStored(memory.principal, memory.scope, conversation, {
       draft: { text: draft.text, fileIds, edit: editData() },
     });
@@ -158,7 +164,7 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
     const result = await api.uploadFile(conversation, chosen.name, chosen.type || 'application/octet-stream', chosen, controller.signal);
     if (controller.signal.aborted) return;
     if (result.ok) {
-      replaceFile(key, { key, status: 'ready', uploaded: result.value });
+      replaceFile(key, { key, status: 'ready', uploaded: { ...result.value, chosen } });
     } else if ((result.code ?? result.failure) === 'rate_limited') {
       const wait = uploadWaitSeconds(result.retryAfter);
       const error = uploadRefusalLine(chosen.name, 'rate_limited', '', wait);
@@ -240,9 +246,21 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
     },
     sent: () => { update({ text: '', files: [], skipped: [] }); },
     resolveFiles,
-    restoreRefused: (text: string, files: readonly DmAttachment[]): boolean => {
+    // lost is the places in files of those that are gone; with none, any of them may be at fault.
+    restoreRefused: (text: string, files: readonly DmAttachment[], lost: readonly number[] = []): boolean => {
       if (!active || draft.text !== '' || draft.files.length > 0) return false;
-      update({ ...draft, text, files: files.map((uploaded) => ({ key: ++nextKey, status: 'refused', uploaded })) });
+      update({
+        ...draft,
+        text,
+        files: files.map((uploaded, at): DraftFile => {
+          const key = ++nextKey;
+          if (lost.length === 0) return { key, status: 'refused', uploaded };
+          if (!lost.includes(at)) return { key, status: 'ready', uploaded };
+          const { chosen } = uploaded;
+          if (chosen === undefined) return { key, status: 'refused', uploaded, lost: true };
+          return { key, status: 'failed', chosen, error: lostFilesLine([chosen.name], 'retry'), retryable: true };
+        }),
+      });
       resolveFiles();
       return true;
     },

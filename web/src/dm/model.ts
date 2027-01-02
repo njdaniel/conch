@@ -62,9 +62,28 @@ export interface Pending {
   readonly status: 'queued' | 'sending' | 'failed' | 'unconfirmed';
   readonly failure?: DmFailure | 'unconfirmed';
   readonly restored?: boolean;
+  // The newest message the page had when it was sent: the stored copy is newer.
+  readonly after?: number;
+  // An earlier try ended with no answer, so the message may be stored.
+  readonly uncertain?: boolean;
+  // The files the server no longer has (issue #3943), none when it can't be
+  // told which file was refused. By their place in files, not their id: a new
+  // upload can get the id of one that is gone.
+  readonly lost?: readonly number[];
+  // Why uploading them again failed.
+  readonly uploadError?: string;
 }
 
+// filesToUpload is the files of a refused send that need a new upload.
+export const filesToUpload = (send: Pending): readonly DmAttachment[] =>
+  (send.lost ?? []).length === 0 ? send.files : send.files.filter((_, at) => send.lost?.includes(at));
+
+// canUploadAgain says whether this page still has all of those.
+export const canUploadAgain = (send: Pending): boolean =>
+  send.status === 'failed' && send.failure === 'file_not_attachable' && filesToUpload(send).every((file) => file.chosen !== undefined);
+
 export function canRetrySend(send: Pending): boolean {
+  if (send.status === 'failed' && send.failure === 'file_not_attachable') return canUploadAgain(send) || (send.restored === true && send.lost === undefined);
   // not_sent never went out, so it is as safe to send again as a refused-for-rate one.
   return send.status === 'unconfirmed' || (send.status === 'failed' && (send.restored === true || send.failure === 'rate_limited' || send.failure === 'not_sent'));
 }
@@ -80,6 +99,7 @@ export function pendingFromStored(stored: readonly StoredDmPending[]): Pending[]
   return stored.map((send) => ({
     nonce: send.nonce, at: send.at, body: send.body, draftText: send.draftText ?? send.body,
     files: send.fileIds.map((id) => ({ id })), status: send.outcome, failure: send.failure, restored: true,
+    ...(send.after === undefined ? {} : { after: send.after }), ...(send.lost === undefined ? {} : { lost: send.lost }),
   }));
 }
 
@@ -102,13 +122,16 @@ export function pendingSends(memory?: DmDraftMemory & { readonly conversation: n
       saveDmStored(memory.principal, memory.scope, memory.conversation, {
         pending: pending.map((send) => {
           // A reload keeps the row for Retry but ends the wait in this lane.
-          const failed = send.status === 'failed' || send.status === 'queued';
+          // So does one whose files are being uploaded again: it was refused.
+          const failed = send.status === 'failed' || send.status === 'queued' || (send.status === 'sending' && send.failure === 'file_not_attachable');
           const failure = send.status === 'queued' ? 'not_sent' : send.failure;
           return {
             nonce: send.nonce, at: send.at, body: send.body, fileIds: send.files.map((file) => file.id),
             outcome: failed ? 'failed' : 'unconfirmed',
             ...(send.draftText === send.body ? {} : { draftText: send.draftText }),
             ...(failed && (failure === 'file_not_attachable' || failure === 'not_sent') ? { failure } : {}),
+            ...(send.after === undefined ? {} : { after: send.after }),
+            ...(send.lost === undefined || send.lost.length === 0 ? {} : { lost: send.lost }),
           };
         }),
       });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageV2 } from '../schema/message';
 import type { DraftAttachment } from './attachments';
-import { chatFor, chatReducer, editsKnown, initialChat, isLater, lastId, ordered, maxHeld, pageSize, canLoadOlder, oldestId, parseFrame, type ChatAction, type ChatState } from './messages';
+import { chatFor, chatReducer, editsKnown, initialChat, isLater, lastId, ordered, maxHeld, pageSize, canLoadOlder, oldestId, parseFrame, canUploadAgain, type ChatAction, type ChatState, type PendingSend } from './messages';
 
 const msg = (id: number, body = `m${String(id)}`): MessageV2 => ({
   schema: 'conch.message.v2',
@@ -258,6 +258,31 @@ describe('attachment sends and reconciliation', () => {
     state = chatReducer(state, { type: 'received', channel: 'ops', message: withFiles(msg(11, 'files'), [90, 42]), own: true });
     expect(chatFor(state, 'ops').pending).toEqual([]);
     expect(ids(state)).toEqual([8, 9, 10, 11]);
+  });
+
+  it('knows a send by its files after the text was edited, and a text alone only by the text (issue #3943)', () => {
+    const files = run(
+      { type: 'sending', channelId: 7, authorId: 3, channel: 'ops', body: 'files', at: 1, attachments: [ready(1, 90)] },
+      { type: 'historyLoaded', channel: 'ops', messages: [withFiles({ ...msg(8, 'edited'), edited_at: '2026-10-14T11:00:00Z' }, [90])], more: false },
+    );
+    expect(chatFor(files, 'ops').pending).toEqual([]);
+    const text = run(
+      { type: 'sending', channelId: 7, authorId: 3, channel: 'ops', body: 'text', at: 1 },
+      { type: 'historyLoaded', channel: 'ops', messages: [msg(8, 'edited')], more: false },
+    );
+    expect(chatFor(text, 'ops').pending).toHaveLength(1);
+  });
+
+  it('puts a new upload in the place of a lost one, and can only upload again what it still has (issue #3943)', () => {
+    let state = run(
+      { type: 'sending', channelId: 7, authorId: 3, channel: 'ops', body: 'files', at: 1, attachments: [ready(1, 90), ready(2, 42)] },
+      { type: 'sendFailed', channel: 'ops', localId: 1, outcome: 'failed', lost: [90] },
+    );
+    const send = () => chatFor(state, 'ops').pending[0] as PendingSend;
+    expect(canUploadAgain(send())).toBe(true);
+    expect(canUploadAgain({ ...send(), attachments: [] })).toBe(false);
+    state = chatReducer(state, { type: 'uploadedAgain', channel: 'ops', localId: 1, was: 90, fileId: 95 });
+    expect(send()).toMatchObject({ lost: [], attachments: [{ fileId: 95 }, { fileId: 42 }], payload: { data: { file_ids: [95, 42] } } });
   });
 
   it('does not reconcile against an identical message at or before the send baseline', () => {
