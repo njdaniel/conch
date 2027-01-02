@@ -9,6 +9,7 @@ import { chromium, expect, test as base, type Browser, type Page, type TestInfo 
 
 import type { Disposable } from '../smoke/conchd.ts';
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
+import { recordStates, saveStates } from './page-states.ts';
 import { keepConnections, patternMoved, patternPixels, publisherLayers, recordScreen, saveMedia, screenPublisher, screenStats, watchForProgress, type PublisherLayer, type Samples } from './watcher.ts';
 import { maxReturnedToneFraction, microphoneReady, monitorSpeakers, pairSpeakerSamples, readShareTones, returnTheMicrophone, returnedToneFraction, startMicrophoneInput, startPatternTone } from './echo.ts';
 
@@ -34,6 +35,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
     let pattern: Browser | undefined;
     let app: ReturnType<typeof launchSharer> | undefined;
     let cdp: Browser | undefined;
+    let sharer: Page | undefined;
     let userData: string | undefined;
     let microphone: ReturnType<typeof startMicrophoneInput> | undefined;
     let setupFailed = false;
@@ -46,6 +48,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
       cdp = desktopBrowser;
       const desktop = await voiceStep('Sign in to the packaged desktop', () =>
         desktopSignIn(desktopBrowser, world.server), { timeout: 20_000 });
+      sharer = desktop;
       if (userData !== undefined) {
         const profiles = join(userData, 'profiles');
         const [profile, ...others] = readdirSync(profiles, { withFileTypes: true }).filter((entry) => entry.isDirectory());
@@ -57,6 +60,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
       }
       await voiceStep('Sign in to the browser watcher and open Voice', async () => {
         await page.addInitScript(keepConnections);
+        await page.addInitScript(recordStates);
         await page.goto(`${world.server.origin}/app/`);
         await signIn(page, world.server.other);
         await showVoice(page);
@@ -72,6 +76,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
       }
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
         await desktop.evaluate(keepConnections, true);
+        await desktop.evaluate(recordStates);
         await showVoice(desktop, activateDesktopControl);
         const joinButton = voice(desktop).getByRole('button', { name: 'Join voice' });
         await expect(joinButton, 'the packaged desktop can join voice').toBeEnabled({ timeout: 10_000 });
@@ -100,7 +105,10 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
       throw error;
     } finally {
       try {
-        if (setupFailed || info.status !== info.expectedStatus) await saveMedia(info, page, samples);
+        if (setupFailed || info.status !== info.expectedStatus) {
+          await saveStates(info, { desktop: sharer, watcher: page });
+          await saveMedia(info, page, samples);
+        }
       } finally {
         try {
           if (app !== undefined) await stopSharer(app, info, cdp);

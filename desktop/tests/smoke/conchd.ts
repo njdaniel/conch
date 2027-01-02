@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { whoAmIResponseV1, type WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 
@@ -72,6 +73,8 @@ export async function startConchd(options: {
   readonly operatorTotp?: 'required' | 'optional';
   // A self-hosted translation provider for the server (issue #2863).
   readonly translateUrl?: string;
+  // Each line of the server's log, for a harness that keeps it with a failure.
+  readonly log?: (line: string) => void;
   readonly livekit?: { readonly url: string; readonly apiUrl: string; readonly key: string; readonly secret: string };
 } = {}): Promise<Disposable> {
   if (options.web === true && !existsSync(join(WEB_DIST, 'index.html'))) {
@@ -103,9 +106,12 @@ export async function startConchd(options: {
   // another's prefix (store.IsVoiceRoomName).
   const roomPrefix = `e2e${randomBytes(4).toString('hex')}-`;
   const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits', ...(options.translateUrl === undefined ? [] : ['--translate-url', options.translateUrl, '--translate-locality', 'self_hosted', '--translate-provider-retention', 'The test provider keeps nothing.']), ...(livekit === undefined ? [] : ['--livekit-url', livekit.url, '--livekit-api-url', livekit.apiUrl, '--livekit-room-prefix', roomPrefix])], {
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', options.log === undefined ? 'ignore' : 'pipe'],
     env: { ...env, ...(livekit === undefined ? {} : { CONCHD_LIVEKIT_API_KEY: livekit.key, CONCHD_LIVEKIT_API_SECRET: livekit.secret }) },
   });
+
+  const { log } = options;
+  if (log !== undefined && child.stderr !== null) createInterface({ input: child.stderr }).on('line', log);
 
   const api: Disposable['api'] = async (token, method, path, body) => {
     const response = await fetch(`${origin}${path}`, {

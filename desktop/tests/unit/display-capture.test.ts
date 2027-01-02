@@ -348,6 +348,35 @@ describe('display capture is answered with no stream when', () => {
     expect(w.logs.join('\n')).toMatch(/ended during the pick/);
   });
 
+  // Electron's own rule for a portal pick (electron_api_desktop_capturer.cc):
+  // asked for a thumbnail, it waits for the stream's first picture with no time
+  // limit; asked for none, the pick is enough.
+  it('a pick whose stream gives no picture is answered, and the next one is not refused (issue #3915)', async () => {
+    const w = world();
+    const share = new ShareAllowance({ now: () => w.clock.now, generation: () => 1 });
+    const capture = new DisplayCapture({
+      owned: () => w.win,
+      gate: () => ({ current: () => true }),
+      share,
+      live: () => true,
+      available: () => 'available',
+      getSources: ({ thumbnailSize = { width: 150, height: 150 } }) =>
+        thumbnailSize.width === 0 || thumbnailSize.height === 0 ? Promise.resolve([screen]) : new Promise(() => undefined),
+      log: (l) => w.logs.push(l),
+    });
+    const ask = (): Promise<unknown> =>
+      Promise.race([
+        new Promise((resolve) => {
+          share.arm(w.win);
+          capture.handle({ frame: w.frame(), videoRequested: true, audioRequested: false }, resolve);
+        }),
+        new Promise((resolve) => setTimeout(() => { resolve('still waiting'); }, 100)),
+      ]);
+    expect(await ask()).toEqual({ video: screen });
+    expect(await ask()).toEqual({ video: screen });
+    expect(w.logs).toEqual([]);
+  });
+
   it('a second pick while one is open is refused', async () => {
     const w = world();
     let release: () => void = () => undefined;
