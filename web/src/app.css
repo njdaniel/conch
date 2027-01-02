@@ -2738,18 +2738,34 @@ label {
 
 .attachment-thumbnail {
   display: block;
-  max-width: min(20rem, 100%);
+  /* The picture's own limit too, or the button is wider than the picture. */
+  max-width: min(20rem, 75vw, 100%);
   padding: 0;
   overflow: hidden;
   background: var(--surface);
 }
 
-.attachment-thumbnail img {
+.attachment-frame {
+  position: relative;
+  display: block;
+}
+
+.attachment-frame > svg {
   display: block;
   width: auto;
   height: auto;
-  max-width: min(20rem, 75vw);
+}
+
+.attachment-thumbnail .attachment-frame > svg {
+  max-width: min(20rem, 75vw, 100%);
   max-height: 16rem;
+}
+
+.attachment-frame > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
 
@@ -2806,12 +2822,12 @@ label {
 }
 
 .attachment-enlarged {
-  display: block;
-  width: auto;
-  height: auto;
+  justify-self: start;
+}
+
+.attachment-enlarged > svg {
   max-width: 90vw;
   max-height: 75vh;
-  object-fit: contain;
 }
 
 .state {
