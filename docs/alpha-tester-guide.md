@@ -107,8 +107,9 @@ listed; ask a channel manager or operator to add you.
   retrying**, look whether it arrived before sending it again.
 - If a message with a file waited for more than a day, the server may have deleted
   the file. The message then says **Not sent** and that the file is **no longer on
-  the server**. **Retry** uploads it again. After a reload the page no longer has the
-  file, so choose it again in a new message; your text is still there to copy.
+  the server**. **Retry** uploads it again. After a reload the tab no longer has the
+  file. If the message did not arrive, choose the file again in a new message; your
+  text is still there to copy.
 
 For a private conversation, choose **Message** on someone’s member row or
 profile. Open **Direct messages** to return to it. Choose **Call** in the

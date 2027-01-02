@@ -114,6 +114,7 @@ import { TypingContext, TypingSetting, type Typing } from './TypingLine';
 import { TypingBoard, TypingSender, typingClock, typingOff } from './typing';
 import type { TypingV1 } from './schema/generated';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
+import { canRead, unreadableLine } from './lostFiles';
 import { forgetFileNames, rememberFileName, storedName } from './spoilerFiles';
 import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
 import type { WaitingDecision } from './NotificationCenter';
@@ -1289,8 +1290,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchChat({ type: 'sendFailed', channel: name, localId, outcome: 'unconfirmed', requestId: send.requestId });
     lookFor(send, localId, after, (pending, since) => {
       const ids = attachedIds(pending.payload);
-      const removed = since.some((message) => mayBeRemovedSend(pending, message));
-      void Promise.all(removed ? [] : ids.map((id) => api.getFileMeta(id))).then((answers) => {
+      if (since.some((message) => mayBeRemovedSend(pending, message))) {
+        dispatchChat({ type: 'reconciliationFailed', channel: nameOf(send.channelId) ?? send.channel, localId, requestId: send.requestId, maybeRemoved: true });
+        return;
+      }
+      void Promise.all(ids.map((id) => api.getFileMeta(id))).then((answers) => {
         if (!activeSend(send)) return;
         if (answers.some((answer) => !answer.ok && answer.failure === 'unauthorized')) {
           dispatchAuth({ type: 'unauthorized' });
@@ -1364,7 +1368,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   // Uploads one file and says how it ended. It leaves the composer's own files
   // alone: a file of a waiting message is none of them (issue #3943).
-  const uploadFile = useCallback(async (send: FrozenSend, attachment: DraftAttachment, key: string): Promise<DraftAttachment> => {
+  const uploadFile = useCallback(async (send: FrozenSend, attachment: DraftAttachment, key: string): Promise<DraftAttachment & { readonly unreadable?: boolean }> => {
     const attempt = attachment.attempt + 1;
     const controller = new AbortController();
     uploadControllers.current.set(key, { controller, channelId: send.channelId });
@@ -1379,6 +1383,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       return { ...attachment, status: 'failed', attempt, error: 'Your sign-in ended before the upload finished.' };
     }
     if (result.outcome === 'network') {
+      const readable = await canRead(attachment.bytes);
+      if (!activeSend(send)) return { ...attachment, status: 'cancelled', attempt };
+      if (!readable) return { ...attachment, status: 'failed', attempt, unreadable: true, error: unreadableLine(attachment.filename) };
       return { ...attachment, status: 'failed', attempt, error: 'Cannot reach the server. The file is still here; try again.' };
     }
     if ('code' in result && result.code === channelAnnouncementOnly) {
@@ -1477,7 +1484,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       const channel = nameOf(send.channelId) ?? send.channel;
       if (uploaded.status !== 'ready' || uploaded.fileId === undefined) {
         if (uploaded.error !== undefined) dispatchTargets({ type: 'refused', channel, line: uploaded.error });
-        dispatchChat({ type: 'sendFailed', channel, localId, outcome: 'failed', requestId: send.requestId });
+        // The name is kept for the line, which then asks for the file again.
+        if (uploaded.unreadable === true) rememberFileName(was, storedName(attachment));
+        dispatchChat({ type: 'sendFailed', channel, localId, outcome: 'failed', requestId: send.requestId, ...(uploaded.unreadable === true ? { unreadable: was } : {}) });
         return;
       }
       attachments[index] = uploaded;

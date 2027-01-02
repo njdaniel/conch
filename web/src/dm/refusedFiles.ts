@@ -30,7 +30,7 @@ export async function findByNonce(api: DmApi, conversation: number, nonce: strin
   return undefined;
 }
 
-// goneFiles is the ids of files that the server no longer has. An expired id
+// goneFiles is the places in files of those the server no longer has. An expired id
 // can be given to the next upload, so a file with another name, size or
 // uploader is not the one that was sent, and nor is an id that is there twice.
 // One the server could not be asked about is not counted.
@@ -43,5 +43,5 @@ export async function goneFiles(api: DmApi, conversation: number, peer: number |
     return uploader === peer || (file.size !== undefined && file.size !== size) ||
       (file.filename !== undefined && file.filename !== unnamedFile && file.filename !== filename);
   }));
-  return [...new Set(files.filter((_, index) => gone[index]).map((file) => file.id))];
+  return files.flatMap((_, index) => gone[index] === true ? [index] : []);
 }

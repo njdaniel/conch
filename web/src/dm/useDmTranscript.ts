@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { credentialIsStill, credentialMark, newClientNonce, onCredentialReplacing } from '../api';
 import { uploadRefusalLine } from '../fileSize';
+import { canRead, unreadableLine } from '../lostFiles';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
 import type { DmAttachment, DmDraft } from './drafts';
@@ -540,14 +541,19 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     const { nonce } = send;
     const credential = credentialMark();
     const again = filesToUpload(send);
-    const named = (send.lost ?? []).length > 0;
     let current: Pending = { ...send, status: 'sending', uploadError: undefined };
     change(nonce, current);
     for (const [index, file] of send.files.entries()) {
       const { chosen } = file;
       if (chosen === undefined || !again.includes(file)) continue;
       const result = await api.uploadFile(conversation, chosen.name, chosen.type || 'application/octet-stream', chosen, new AbortController().signal);
+      const unreadable = !result.ok && !await canRead(chosen);
       if (!sends.get().some((p) => p.nonce === nonce)) return;
+      if (unreadable) {
+        const files = current.files.map((was, at) => at === index ? { ...was, chosen: undefined } : was);
+        change(nonce, { ...current, files, status: 'failed', uploadError: unreadableLine(chosen.name) });
+        return;
+      }
       if (!result.ok || (credential !== null && !credentialIsStill(credential))) {
         const uploadError = result.ok ? undefined : uploadRefusalLine(chosen.name, result.code, result.message ?? `${chosen.name}: Upload failed. Try again.`);
         change(nonce, { ...current, status: 'failed', uploadError });
@@ -557,7 +563,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       current = {
         ...current,
         files: current.files.map((was, at) => at === index ? { ...result.value, chosen } : was),
-        ...(named ? { lost: again.slice(again.indexOf(file) + 1).map((left) => left.id) } : {}),
+        lost: current.lost?.filter((at) => at !== index),
       };
       change(nonce, current);
     }
@@ -568,7 +574,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     const send = sends.get().find((p) => p.nonce === nonce);
     if (!canWrite || recovery.revoked || sendingPaused() || send === undefined || !canRetrySend(send)) return;
     if (canUploadAgain(send)) await sendWithNewFiles(send);
-    else await queue({ ...send, uncertain: send.uncertain === true || send.status === 'unconfirmed' || send.restored === true });
+    else await queue({ ...send, failure: undefined, uncertain: send.uncertain === true || send.status === 'unconfirmed' || send.restored === true });
   }, [canWrite, recovery, sendingPaused, sends, queue, sendWithNewFiles]);
 
   // File names are not stored. After a reload the server is asked for them while
@@ -576,15 +582,16 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const named = useRef(new Set<string>());
   useEffect(() => {
     if (state.status !== 'ready') return;
-    for (const { nonce, files, restored } of pending) {
+    for (const { nonce, files, restored, lost } of pending) {
       if (restored !== true || named.current.has(nonce)) continue;
       named.current.add(nonce);
-      for (const { id, filename } of files) {
-        if (filename !== undefined) continue;
+      for (const [index, { id, filename }] of files.entries()) {
+        // The id of a file that is gone may be another file's by now.
+        if (filename !== undefined || lost?.includes(index) === true) continue;
         void api.fileMeta(conversation, id).then((result) => {
           if (!result.ok || result.value.uploader_id === live.current.conversation?.peer_id) return;
           sends.update((held) => held.map((p) => p.nonce !== nonce ? p
-            : { ...p, files: p.files.map((file) => file.id === id && file.filename === undefined ? { ...file, filename: result.value.filename } : file) }));
+            : { ...p, files: p.files.map((file, at) => at === index && file.id === id && file.filename === undefined ? { ...file, filename: result.value.filename } : file) }));
         });
       }
     }

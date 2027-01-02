@@ -996,7 +996,6 @@ describe('a message whose uploads the server refuses (issue #3943)', () => {
   const unsure: [string, () => void][] = [
     ['the channel was not read to its end', () => { ascending = () => json({ messages: [], next_after: 0 }); }],
     ['the channel could not be read', () => { ascending = () => json({}, 500); }],
-    ['a removed message of theirs may be this one', () => { server.history.general?.push(tombstone); }],
     ['the server still has the file, so a message may too', () => { server.meta = () => json(fileMetadata(server.uploads[0] as UploadCall, 70)); }],
     ['the server does not say whether it has the file', () => { server.meta = () => json({}, 500); }],
   ];
@@ -1021,10 +1020,79 @@ describe('a message whose uploads the server refuses (issue #3943)', () => {
     expect(server.uploads).toHaveLength(1);
   });
 
+  it('says why it stays not confirmed when a removed message of theirs may be this one, and how to go on', async () => {
+    await openChat();
+    server.post = () => { server.history.general?.push(tombstone); server.gone.add(70); return refused(); };
+    choose(image('notes.png'));
+    await screen.findByText('notes.png');
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await screen.findByText('Not confirmed: a message of yours was removed here since, and it may have been this one. You can copy the text and use it again.');
+    // Every Retry would end the same way.
+    expect(retry()).toBeNull();
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it('says that a file changed on the disk cannot be read, and asks for it again', async () => {
+    await sendFiles('notes.png');
+    await screen.findByText(/^Not sent: notes\.png/);
+    server.upload = () => Promise.reject(new TypeError('Failed to fetch'));
+    // The server can't be reached, and the file is fine.
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Cannot reach the server. The file is still here; try again.');
+    const read = vi.spyOn(Blob.prototype, 'arrayBuffer').mockRejectedValue(new DOMException('changed', 'NotReadableError'));
+    try {
+      fireEvent.click(retry() as HTMLButtonElement);
+      await screen.findByText('notes.png can’t be read any more. It may have been changed or deleted. Choose it again.');
+    } finally { read.mockRestore(); }
+    expect(screen.queryByText(/Cannot reach the server/)).toBeNull();
+    expect(row().textContent).toContain('This tab no longer has notes.png');
+    expect(retry()).toBeNull();
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it('does not promise a Retry that is not there once only managers may post', async () => {
+    await sendFiles('notes.png');
+    await screen.findByText('Not sent: notes.png is no longer on the server. Retry uploads it again.');
+    server.channels = channels.map((channel) => ({ ...channel, posting: 'managers' }));
+    server.upload = () => json({ code: 'channel_announcement_only', message: 'managers only' }, 403);
+    fireEvent.click(retry() as HTMLButtonElement);
+    await screen.findByText('Not sent: notes.png is no longer on the server.');
+    expect(retry()).toBeNull();
+  });
+
+  // A copied tab has the stored message and not its file. The first tab uploads
+  // the file again and sends it, which this one can't know.
   it.each([
-    ['named, when the server still had it at the reload', false, 'notes.png is no longer on the server. Choose it again.'],
-    ['not named, when it was gone before', true, 'A file of this message is no longer on the server. Choose it again.'],
-  ] as const)('keeps the text after a reload, with the file to choose again %s', async (_how, goneBefore, line) => {
+    ['had been refused already', true],
+    ['is refused here', false],
+  ])('a copy of the tab never says that the message was not sent, when it %s', async (_when, refusedBefore) => {
+    await openChat();
+    if (!refusedBefore) server.post = () => Promise.reject(new TypeError('answer lost'));
+    else server.post = () => { server.gone.add(70); return refused(); };
+    choose(image('notes.png'));
+    await screen.findByText('notes.png');
+    fireEvent.change(screen.getByLabelText('Message #general'), { target: { value: caption } });
+    clickSend();
+    await screen.findByText(refusedBefore ? /^Not sent: / : /^Not confirmed/);
+    cleanup();
+    // What the first tab sent, with its new upload.
+    server.gone.add(70);
+    server.history.general?.push(storedMessage(100, { body: caption, payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [71] } } }));
+    server.post = postAsServer;
+    await openChat();
+    if (!refusedBefore) fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    const line = await screen.findByText('This tab no longer has a file of this message, and the server no longer has its upload. If the message is not in the conversation, choose the file again in a new message.');
+    expect(line.className).toContain('unconfirmed');
+    expect(screen.queryByText(/Not sent/)).toBeNull();
+    expect(server.history.general?.filter((message) => message.body === caption)).toHaveLength(1);
+  });
+
+  const goOn = 'and the server no longer has its upload. If the message is not in the conversation, choose the file again in a new message.';
+  it.each([
+    ['named, when the server still had it at the reload', false, 'notes.png'],
+    ['not named, when it was gone before', true, 'a file of this message'],
+  ] as const)('keeps the text after a reload, with the file to choose again %s', async (_how, goneBefore, file) => {
     await openChat();
     server.post = () => Promise.reject(new TypeError('answer lost'));
     choose(image('notes.png'));
@@ -1039,7 +1107,7 @@ describe('a message whose uploads the server refuses (issue #3943)', () => {
     server.gone.add(70);
     server.post = postAsServer;
     fireEvent.click(retry() as HTMLButtonElement);
-    await screen.findByText(`Not sent: ${line}`);
+    await screen.findByText(`This tab no longer has ${file}, ${goOn}`);
     expect(retry()).toBeNull();
     expect(within(row()).getByRole('button', { name: 'Dismiss' })).toBeDefined();
     expect(server.uploads).toHaveLength(1);
@@ -1048,7 +1116,7 @@ describe('a message whose uploads the server refuses (issue #3943)', () => {
     // The line is still there after one more reload, without another try.
     cleanup();
     await openChat();
-    await screen.findByText('Not sent: A file of this message is no longer on the server. Choose it again.');
+    await screen.findByText(`This tab no longer has a file of this message, ${goOn}`);
     expect(screen.getByText(caption)).toBeDefined();
     expect(server.posts).toHaveLength(2);
   });

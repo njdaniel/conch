@@ -108,7 +108,7 @@ export function DmComposer({ name, draft, inputRef, paused = false, onFiles = dr
                 ) : null}
                 {item.status === 'refused' && (item.uploaded.filename !== undefined || item === firstUnnamedRefusal) ? (
                   <span role="alert" className="draft-attachment-error">
-                    {item.lost === true ? lostFilesLine([item.uploaded.filename === unnamedFile ? undefined : item.uploaded.filename], false)
+                    {item.lost === true ? lostFilesLine([item.uploaded.filename === unnamedFile ? undefined : item.uploaded.filename], 'choose')
                       : item.uploaded.filename === undefined ? fileNotAttachable : `Check ${item.uploaded.filename}. ${fileNotAttachable}`}
                   </span>
                 ) : null}

@@ -82,7 +82,8 @@ export interface StoredDmPending {
   readonly outcome: 'failed' | 'unconfirmed';
   readonly failure?: 'file_not_attachable' | 'not_sent';
   // The newest message id the page had at the send, and the files the server
-  // no longer has (issue #3943).
+  // no longer has (issue #3943), by their place in fileIds: the server can give
+  // the id of an expired upload to a new one, also in the same message.
   readonly after?: number;
   readonly lost?: readonly number[];
 }
@@ -277,15 +278,18 @@ function dmPendingOf(value: unknown, encoder: TextEncoder): StoredDmPending | nu
     !/^[A-Za-z0-9_-]+$/.test(value.nonce) || typeof value.at !== 'string' || !Number.isFinite(Date.parse(value.at))) return null;
   if (typeof value.body !== 'string' || value.body.trim() === '' || jsonBytes(value.body, encoder) > pendingBudgetBytes) return null;
   if (value.outcome !== 'failed' && value.outcome !== 'unconfirmed') return null;
-  const fileIds = fileIdsOf(value.fileIds);
-  if (fileIds === null) return null;
+  const { fileIds, lost } = value;
+  if (!Array.isArray(fileIds) || fileIds.length > maxDraftAttachments || !fileIds.every(positiveId)) return null;
+  // A new upload can have the id of a later file that is gone. The text is kept,
+  // and the later one is the lost one: uploads take the place of files in order.
+  const gone = fileIds.flatMap((id, at) => fileIds.indexOf(id) !== at || (Array.isArray(lost) && lost.includes(at)) ? [at] : []);
   const draftText = typeof value.draftText === 'string' && value.draftText.trim() === '' ? capped(value.draftText) : undefined;
   return {
     nonce: value.nonce, at: value.at, body: value.body, fileIds, outcome: value.outcome,
     ...(draftText === undefined ? {} : { draftText }),
     ...(value.outcome === 'failed' && (value.failure === 'file_not_attachable' || value.failure === 'not_sent') ? { failure: value.failure } : {}),
     ...(positiveId(value.after) ? { after: value.after } : {}),
-    ...lostOf(value.lost, fileIds),
+    ...(gone.length === 0 ? {} : { lost: gone }),
   };
 }
 

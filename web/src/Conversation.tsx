@@ -20,7 +20,7 @@ import { usePhone } from './phone';
 import { partsUnder, placeOffset, placeStillThere, readThreadPlace, restoreThreadPlace, type PartInView, type ThreadPlace } from './threadPlace';
 import type { IdentityKey } from './identityMarks';
 import { Linkified, previewText } from './Linkified';
-import { lostNames, notSentLine } from './lostFiles';
+import { lostNames, notSentLine, tabLostLine } from './lostFiles';
 import { useDisplayBody, useKnownFileNames } from './spoilerFiles';
 import { ImageAttachment } from './ImageAttachment';
 import { loadStored, saveEdit, saveReplies } from './state/draftStore';
@@ -484,8 +484,12 @@ function Pending({
   const again = canUploadAgain(send);
   const tag =
     send.status === 'sending' ? 'Sending'
-    : lost ? notSentLine(lostNames(send), again)
+    : lost && !again ? tabLostLine(lostNames(send), onRetry !== undefined)
+    : lost ? notSentLine(lostNames(send), onRetry === undefined ? 'none' : 'retry')
     : send.status === 'failed' ? 'Failed'
+    // Retry can't settle this one: the files are refused and the removed
+    // message stays where it is.
+    : send.maybeRemoved === true ? 'Not confirmed: a message of yours was removed here since, and it may have been this one. You can copy the text and use it again.'
     : 'Not confirmed: check the conversation before retrying';
   return (
     <>
@@ -499,14 +503,14 @@ function Pending({
           viewer={viewer}
           badge={send.audience === undefined ? null : audienceLabel(send.audience, viewer, nets)}
           tag={tag}
-          {...(send.status === 'sending' ? {} : { tone: lost ? 'failed' : send.status })}
+          {...(send.status === 'sending' ? {} : { tone: lost && !again ? 'unconfirmed' : send.status })}
         >
           <Linkified text={send.body} />
         </MessageLine>
         {send.status === 'sending' ? null : (
           <div className="msg-actions">
             {' '}
-            {onRetry === undefined || !again ? null : (
+            {onRetry === undefined || !again || send.maybeRemoved === true ? null : (
               <button type="button" onClick={() => { onRetry(send.localId); }}>Retry</button>
             )}{' '}
             <button

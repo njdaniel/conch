@@ -409,8 +409,8 @@ function PendingRow({ pending, draft, viewer, author, avatar, canWrite, sendPaus
   const line =
     sending ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
-        : pending.uploadError !== undefined ? `Not sent: ${pending.uploadError}`
-        : pending.failure === 'file_not_attachable' && lost.length > 0 ? notSentLine(lost, canUploadAgain(pending))
+        : canWrite && pending.uploadError !== undefined ? `Not sent: ${pending.uploadError}`
+        : pending.failure === 'file_not_attachable' && lost.length > 0 ? notSentLine(lost, !canWrite ? 'none' : canUploadAgain(pending) ? 'retry' : 'choose')
         : pending.failure === 'file_not_attachable' ? `${pending.restored === true ? 'Failed. ' : ''}${attachmentRefusal}`
           : pending.failure === 'not_sent' ? 'Not sent.'
             : pending.restored === true ? 'Failed.'

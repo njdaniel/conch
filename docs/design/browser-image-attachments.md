@@ -77,12 +77,12 @@ A definitive `refused` post stored no message. Keep the uploaded IDs for the uns
 After that refusal the web client (#3943) reads the channel from the last message it had before the send, and then asks `GET /v2/files/{id}/meta` for each file:
 
 - The message is there: the send is settled.
-- The reading was complete, the message is not in it, and a file is not found: that upload expired. An ID is never used again, so the refused message can never be stored, and uploading the file again can't send it twice. The line says which file is gone. Retry uploads the lost files and posts with the new IDs; without the file's bytes (after a reload) the line asks for the file again.
+- The reading was complete, the message is not in it, and a file is not found: that upload expired. An ID is never used again, so the refused message can never be stored, and uploading the file again can't send it twice. The line says which file is gone. Retry uploads the lost files and posts with the new IDs; without the file's bytes (after a reload, or when the file was changed or deleted on the disk) the line asks for the file again. A copy of the tab may have sent the message with a new upload, so a tab without the file does not say "Not sent".
 - Anything else stays not confirmed: the reading was not complete, a removed message of the same person and audience may be this one, every file is still there (so it may be in a message the page can't see, or belong to another channel), or a file could not be asked about.
 
 Names of files are not kept in the browser's storage. After a reload the client asks for them while the server still has the uploads; if it no longer does, the line says "A file of this message".
 
-Direct messages do the same with their nonce (`web/src/dm/refusedFiles.ts`). The server checks the nonce before the files for a day, so a first try that is refused was not stored; a later Retry reads the conversation for the nonce first.
+Direct messages do the same with their nonce (`web/src/dm/refusedFiles.ts`). Here the lost files are kept by their place in the message, because the server can give the ID of an expired upload to the next one (#3951). The server checks the nonce before the files for a day, so a first try that is refused was not stored; a later Retry reads the conversation for the nonce first.
 
 The API has no idempotency key. Matching and the single-use server constraint reduce duplicate risk; they do not justify blind automatic retries.
 

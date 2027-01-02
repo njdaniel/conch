@@ -105,7 +105,8 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
 
   function remember() {
     if (!active || memory === undefined) return;
-    const fileIds = draft.files.flatMap((item) => 'uploaded' in item ? [item.uploaded.id] : []);
+    // A new upload can have the id of a file that is gone: one is stored.
+    const fileIds = [...new Set(draft.files.flatMap((item) => 'uploaded' in item ? [item.uploaded.id] : []))];
     saveDmStored(memory.principal, memory.scope, conversation, {
       draft: { text: draft.text, fileIds, edit: editData() },
     });
@@ -253,19 +254,19 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
     },
     sent: () => { update({ text: '', files: [], skipped: [] }); },
     resolveFiles,
-    // lost names the files that are gone; with none, any of them may be at fault.
+    // lost is the places in files of those that are gone; with none, any of them may be at fault.
     restoreRefused: (text: string, files: readonly DmAttachment[], lost: readonly number[] = []): boolean => {
       if (!active || draft.text !== '' || draft.files.length > 0) return false;
       update({
         ...draft,
         text,
-        files: files.map((uploaded): DraftFile => {
+        files: files.map((uploaded, at): DraftFile => {
           const key = ++nextKey;
           if (lost.length === 0) return { key, status: 'refused', uploaded };
-          if (!lost.includes(uploaded.id)) return { key, status: 'ready', uploaded };
+          if (!lost.includes(at)) return { key, status: 'ready', uploaded };
           const { chosen } = uploaded;
           if (chosen === undefined) return { key, status: 'refused', uploaded, lost: true };
-          return { key, status: 'failed', chosen, error: lostFilesLine([chosen.name], true), retryable: true };
+          return { key, status: 'failed', chosen, error: lostFilesLine([chosen.name], 'retry'), retryable: true };
         }),
       });
       resolveFiles();

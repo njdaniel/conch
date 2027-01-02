@@ -7,7 +7,7 @@
 // spec has a conchd of its own, which it starts again with a very short
 // lifetime. It is started here and stopped here.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { listDMMessagesResponseV1, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
@@ -130,6 +130,36 @@ test('#3943 a channel message with an expired upload says so, and Retry uploads 
   expect(stored[0]?.payload?.schema).toBe('conch.file_attachment.v1');
 });
 
+for (const how of ['changed', 'deleted'] as const) {
+  test(`#3943 Retry asks for the file again when it was ${how} on the disk`, async ({ meet, secrets }) => {
+    const { world, room, author } = await seed(secrets);
+    const { page } = await meet();
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, author.name);
+    await openChannel(page, room);
+    const path = join(dir, `${how}.txt`);
+    writeFileSync(path, 'These are my notes.');
+    await page.getByLabel('Choose files', { exact: true }).setInputFiles(path);
+    const text = `My file will be ${how}.`;
+    await page.getByLabel(`Message #${room}`).fill(text);
+    const post = new RegExp(`/v2/channels/${room}/messages(\\?|$)`);
+    await page.route(post, (route) => route.request().method() === 'POST' ? route.abort('connectionreset') : route.continue());
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(row(page, text)).toContainText('Not confirmed');
+    await page.unroute(post);
+    await expireUploads();
+    await expect(statusLine(page)).toContainText('Connected');
+    await row(page, text).getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(row(page, text)).toContainText('Retry uploads it again.');
+    if (how === 'changed') writeFileSync(path, 'These are other notes, and longer.');
+    else rmSync(path, { recursive: false, force: false });
+    await row(page, text).getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByText(`${how}.txt can’t be read any more. It may have been changed or deleted. Choose it again.`)).toBeVisible();
+    await expect(row(page, text)).toContainText(`This tab no longer has ${how}.txt`);
+    await expect(row(page, text).getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  });
+}
+
 test('#3943 after a reload, a message that arrived is found and one that did not names the file to choose again', async ({ meet, secrets }) => {
   const { world, room, author } = await seed(secrets);
   const { page } = await meet();
@@ -168,7 +198,7 @@ test('#3943 after a reload, a message that arrived is found and one that did not
   await expect(statusLine(page)).toContainText('Connected');
   await row(page, undelivered).getByRole('button', { name: 'Retry', exact: true }).click();
 
-  await expect(row(page, undelivered)).toContainText('Not sent: notes.txt is no longer on the server. Choose it again.');
+  await expect(row(page, undelivered)).toContainText('This tab no longer has notes.txt, and the server no longer has its upload. If the message is not in the conversation, choose the file again in a new message.');
   await expect(row(page, undelivered).getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
   expect((await history(world, author.token, room)).map((message) => message.body).filter((body) => body === arrived || body === undelivered)).toEqual([arrived]);
   expect(posts).toEqual([arrived, undelivered, undelivered]);

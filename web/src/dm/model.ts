@@ -67,7 +67,8 @@ export interface Pending {
   // An earlier try ended with no answer, so the message may be stored.
   readonly uncertain?: boolean;
   // The files the server no longer has (issue #3943), none when it can't be
-  // told which file was refused.
+  // told which file was refused. By their place in files, not their id: a new
+  // upload can get the id of one that is gone.
   readonly lost?: readonly number[];
   // Why uploading them again failed.
   readonly uploadError?: string;
@@ -75,7 +76,7 @@ export interface Pending {
 
 // filesToUpload is the files of a refused send that need a new upload.
 export const filesToUpload = (send: Pending): readonly DmAttachment[] =>
-  (send.lost ?? []).length === 0 ? send.files : send.files.filter((file) => send.lost?.includes(file.id));
+  (send.lost ?? []).length === 0 ? send.files : send.files.filter((_, at) => send.lost?.includes(at));
 
 // canUploadAgain says whether this page still has all of those.
 export const canUploadAgain = (send: Pending): boolean =>
@@ -121,7 +122,8 @@ export function pendingSends(memory?: DmDraftMemory & { readonly conversation: n
       saveDmStored(memory.principal, memory.scope, memory.conversation, {
         pending: pending.map((send) => {
           // A reload keeps the row for Retry but ends the wait in this lane.
-          const failed = send.status === 'failed' || send.status === 'queued';
+          // So does one whose files are being uploaded again: it was refused.
+          const failed = send.status === 'failed' || send.status === 'queued' || (send.status === 'sending' && send.failure === 'file_not_attachable');
           const failure = send.status === 'queued' ? 'not_sent' : send.failure;
           return {
             nonce: send.nonce, at: send.at, body: send.body, fileIds: send.files.map((file) => file.id),

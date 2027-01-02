@@ -1228,13 +1228,99 @@ describe('a direct message whose uploads the server refuses (issue #3943)', () =
   });
 
   it.each([
-    ['the server has no such file', gone, [41]],
-    ['the id went to another upload of theirs', uploaded('newer.txt'), [41]],
-    ['the id went to an upload of the peer', { ok: true as const, value: { ...uploaded('notes.txt').value, uploader_id: 5 } }, [41]],
+    ['the server has no such file', gone, [0]],
+    ['the id went to another upload of theirs', uploaded('newer.txt'), [0]],
+    ['the id went to an upload of the peer', { ok: true as const, value: { ...uploaded('notes.txt').value, uploader_id: 5 } }, [0]],
     ['the server still has it', uploaded('notes.txt'), []],
     ['the server does not answer', { ok: false as const, failure: 'network' as const }, []],
   ] as const)('tells which file is gone when %s', async (_when, answer, lost) => {
     const { api } = fake({ fileMeta: vi.fn<DmApi['fileMeta']>().mockResolvedValue(answer) });
     expect(await goneFiles(api, 12, 5, [uploaded('notes.txt').value])).toEqual(lost);
+  });
+
+  // Issue #3951: the server gives the id of an expired upload to the next one.
+  const twoGone = (files: readonly { readonly id: number; readonly filename?: string; readonly chosen?: File }[]) => [{
+    nonce: 'two', at, body: text, draftText: text, files, status: 'failed' as const, failure: 'file_not_attachable' as const, lost: [0, 1],
+  }];
+  const chosenFile = (name: string) => new File(['x'], name);
+  const open = async (api: DmApi, sends: ReturnType<typeof pendingSends>) => {
+    const draft = dmDraft(api, 12);
+    const blocked = new Set<number>();
+    const view = renderHook(() => useDmTranscript(api, scope, 12, true, true, blocked, undefined, sends, 0, null, undefined, draft));
+    await waitFor(() => { expect(view.result.current.canWrite).toBe(true); });
+    return view;
+  };
+
+  it('keeps the text through a reload when a new upload got the id of a file that is gone, and never takes one for the other', async () => {
+    const files = [{ id: 41, filename: 'notes.txt', chosen: chosenFile('notes.txt') }, { id: 42, filename: 'plan.txt', chosen: chosenFile('plan.txt') }];
+    const second = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>()
+      .mockResolvedValueOnce(uploaded('notes.txt', 42))
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce(uploaded('plan.txt', 43));
+    const send = vi.fn<DmApi['send']>().mockResolvedValue({ ok: true, message: stored('two') });
+    const fileMeta = vi.fn<DmApi['fileMeta']>().mockResolvedValue(uploaded('notes.txt', 42));
+    const { api } = fake({ uploadFile, send, fileMeta });
+    const sends = pendingSends(memory);
+    sends.update(() => twoGone(files));
+    const view = await open(api, sends);
+    const reloaded = () => pendingSends(memory).get().map(({ body, status, failure, lost }) => ({ body, status, failure, lost }));
+    const kept = [{ body: text, status: 'failed', failure: 'file_not_attachable', lost: [1] }];
+
+    let retried = Promise.resolve();
+    act(() => { retried = view.result.current.retry('two'); });
+    await waitFor(() => { expect(uploadFile).toHaveBeenCalledTimes(2); });
+    // A reload now, while the second file is on its way, and after it failed.
+    expect(reloaded()).toEqual(kept);
+    await act(async () => { second.resolve({ ok: false, failure: 'network' }); await retried; });
+    expect(reloaded()).toEqual(kept);
+    // The name of the new upload is not given to the file that is gone.
+    const back = pendingSends(memory);
+    const after = await open(api, back);
+    await waitFor(() => { expect(back.get()[0]?.files[0]?.filename).toBe('notes.txt'); });
+    expect(back.get()[0]?.files[1]?.filename).toBeUndefined();
+    after.unmount();
+
+    await act(async () => { await view.result.current.retry('two'); });
+    expect(uploadFile.mock.calls.map(([, name]) => name)).toEqual(['notes.txt', 'plan.txt', 'plan.txt']);
+    expect(send.mock.calls.map(([, request]) => request.file_ids)).toEqual([[42, 43]]);
+  });
+
+  it('keeps the new upload of a composer that also shows a file with its id that is gone', async () => {
+    const { api } = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('plan.txt', 42)), fileMeta: vi.fn<DmApi['fileMeta']>().mockResolvedValue(gone) });
+    const draft = dmDraft(api, 12, '', memory);
+    expect(draft.restoreRefused(text, [{ id: 42 }], [0])).toBe(true);
+    draft.add([chosenFile('plan.txt')]);
+    await waitFor(() => { expect(draft.get().files.at(-1)?.status).toBe('ready'); });
+    const back = dmDraft(api, 12, '', memory).get();
+    expect(back.text).toBe(text);
+    expect(back.files.map((item) => 'uploaded' in item ? item.uploaded.id : null)).toEqual([42]);
+  });
+
+  it('asks for the file again when it cannot be read any more', async () => {
+    const chosen = chosenFile('notes.txt');
+    chosen.slice = () => ({ arrayBuffer: () => Promise.reject(new DOMException('changed', 'NotReadableError')) }) as unknown as Blob;
+    const { api } = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue({ ok: false, failure: 'network' }) });
+    const sends = pendingSends();
+    sends.update(() => twoGone([{ id: 41, filename: 'notes.txt', chosen }]));
+    render(<DmTranscript conversationId={12} api={api} scope={scope} viewer={me} draft="" onDraft={vi.fn()} pendingSends={sends} />);
+    await ready();
+    fireEvent.click(pendingRow().getByRole('button', { name: 'Retry' }));
+    await waitFor(() => { expect(pendingRow().getByRole('alert').textContent).toBe('Not sent: notes.txt can’t be read any more. It may have been changed or deleted. Choose it again.'); });
+    expect(pendingRow().queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('does not promise a Retry that is not there when the person cannot write', async () => {
+    const f = fake();
+    const sends = pendingSends();
+    sends.update(() => twoGone([{ id: 41, filename: 'notes.txt', chosen: chosenFile('notes.txt') }]));
+    const view = (enabled: boolean) => <DmTranscript conversationId={12} api={f.api} scope={scope} viewer={me} draft="" onDraft={vi.fn()} pendingSends={sends} enabled={enabled} />;
+    const { rerender } = render(view(true));
+    await ready();
+    expect(pendingRow().getByRole('alert').textContent).toBe('Not sent: notes.txt is no longer on the server. Retry uploads it again.');
+    expect(pendingRow().getByRole('button', { name: 'Retry' })).toBeDefined();
+    rerender(view(false));
+    expect(pendingRow().getByRole('alert').textContent).toBe('Not sent: notes.txt is no longer on the server.');
+    expect(pendingRow().queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 });
