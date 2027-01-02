@@ -26,9 +26,36 @@ export function dockerAvailable(): boolean {
   return r.status === 0;
 }
 
-function docker(args: string[], env?: Record<string, string | undefined>): { ok: boolean; out: string } {
-  const r = spawnSync('docker', args, { encoding: 'utf8', timeout: 120_000, ...(env === undefined ? {} : { env }) });
-  return { ok: r.status === 0, out: `${r.stdout}${r.stderr}`.trim() };
+function docker(args: string[], env?: Record<string, string | undefined>, timeout?: number): { ok: boolean; out: string } {
+  const r = spawnSync('docker', args, {
+    encoding: 'utf8',
+    ...(timeout === undefined ? { timeout: 120_000 } : { timeout, killSignal: 'SIGKILL' }),
+    ...(env === undefined ? {} : { env }),
+  });
+  const out = [r.stdout, r.stderr].join('').trim();
+  return { ok: r.status === 0, out: out || (r.error?.message ?? '') };
+}
+
+async function pullLiveKitImage(): Promise<void> {
+  // Both beforeAll hooks and tests call this within Playwright's 90 s default.
+  const budget = 60_000;
+  const deadline = performance.now() + budget;
+  if (docker(['image', 'inspect', livekitImage], undefined, budget).ok) return;
+  const backoff = [1_000, 2_000, 4_000];
+  for (let attempt = 0; ; attempt++) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new Error('timed out preparing the pinned LiveKit image');
+    const pull = docker(['pull', '--quiet', livekitImage], undefined, remaining);
+    if (pull.ok) return;
+    const out = pull.out.replace(/\s+/g, ' ');
+    const line = out.length > 160 ? `...${out.slice(-160)}` : out;
+    console.warn(`LiveKit pull attempt ${String(attempt + 1)} of ${String(backoff.length + 1)} failed: ${line}`);
+    const pause = backoff[attempt];
+    if (pause === undefined || performance.now() + pause >= deadline) {
+      throw new Error(`cannot pull the pinned LiveKit image ${livekitImage}: ${line}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pause));
+  }
 }
 
 // The room timeouts of the livekit.yaml below, in milliseconds, and the longest
@@ -185,6 +212,7 @@ export interface VoiceWorld {
 }
 
 export async function startVoiceWorld(world: World): Promise<VoiceWorld> {
+  await pullLiveKitImage();
   const dir = mkdtempSync(join(tmpdir(), 'conch-web-voice-'));
   const container = `conch-web-voice-${hex(6)}`;
   const label = `conch-web-voice=${process.env['VOICE_CHECK_RUN'] ?? 'local'}`;
@@ -222,7 +250,7 @@ room:
       writeFileSync(join(dir, 'livekit', 'livekit.yaml'), config);
       docker(['rm', '-f', container]);
       const run = docker(
-        ['run', '-d', '--name', container, '--label', label, '--network', 'host', '-e', 'LIVEKIT_KEYS', '-v', `${join(dir, 'livekit', 'livekit.yaml')}:/etc/livekit.yaml:ro`, livekitImage, '--config', '/etc/livekit.yaml', '--node-ip', '127.0.0.1'],
+        ['run', '--pull=never', '-d', '--name', container, '--label', label, '--network', 'host', '-e', 'LIVEKIT_KEYS', '-v', `${join(dir, 'livekit', 'livekit.yaml')}:/etc/livekit.yaml:ro`, livekitImage, '--config', '/etc/livekit.yaml', '--node-ip', '127.0.0.1'],
         { ...process.env, LIVEKIT_KEYS: `${key}: ${secret}` },
       );
       if (!run.ok) throw new Error(`docker run: ${run.out.replaceAll(secret, '[redacted]')}`);

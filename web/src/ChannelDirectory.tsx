@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { PrivateMark } from './Icons';
 import { leaveLine } from './leaveChannel';
@@ -17,9 +18,9 @@ import type { ChannelListingV1, ChannelV0 } from './schema/channel';
 
 const gone = 'That channel is gone, or you can no longer see it.';
 
-function joinLine(failure: api.ApiFailure, code: string | undefined): string {
-  if (failure === 'network') return 'Cannot reach the server. Nothing was changed; try again.';
-  switch (code) {
+function joinLine(result: api.InviteRefusal, name: string): string {
+  if (lostAnswer(result)) return writeRefusalLine(result, '', `you joined #${name}`);
+  switch (result.code) {
     case 'channel_not_joinable':
       return 'You cannot join this channel.';
     case api.channelNotFound:
@@ -89,7 +90,7 @@ function Row({
 
   const isPrivate = row.visibility === 'private';
 
-  function settle<T>(result: api.InviteResult<T>, words: (failure: api.ApiFailure, code: string | undefined) => string, done: string): void {
+  function settle<T>(result: api.InviteResult<T>, words: (result: api.InviteRefusal, name: string) => string, done: string): void {
     sending.current = false;
     if (!result.ok && result.failure === 'unauthorized') {
       onUnauthorized();
@@ -99,7 +100,8 @@ function Row({
     setBusy(false);
     acted.current = true;
     setSettled((n) => n + 1);
-    setLine(result.ok ? { text: done, refused: false } : { text: words(result.failure, result.code), refused: true });
+    if (result.ok) setLine({ text: done, refused: false });
+    else if (!lostAnswer(result)) setLine({ text: words(result, row.name), refused: true });
   }
 
   function join(confirmed: boolean) {
@@ -260,6 +262,7 @@ export function ChannelDirectory({
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<readonly ChannelListingV1[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [actionProblem, setActionProblem] = useState<string | null>(null);
   const seq = useRef(0);
   const [asked, setAsked] = useState(0);
   if (reveal !== undefined && reveal.n !== asked) {
@@ -267,6 +270,8 @@ export function ChannelDirectory({
     setOpen(true);
   }
   const live = useRef(true);
+  const isOpen = useRef(open);
+  isOpen.current = open;
   const latest = useRef({ onJoined, onLeft, onUnauthorized });
   latest.current = { onJoined, onLeft, onUnauthorized };
   useEffect(() => {
@@ -303,14 +308,19 @@ export function ChannelDirectory({
     seq.current++;
     setRows(null);
     setFailed(false);
+    setActionProblem(null);
   }, [open, channels, load]);
 
   async function join(name: string, confirmed: boolean): Promise<api.InviteResult<ChannelV0>> {
+    setActionProblem(null);
     const result = confirmed ? await api.joinChannel(name, true) : await api.joinChannel(name);
     if (!result.ok) {
       // The directory may be out of date: read it again. A request for the
       // operator-join confirmation is not that: the row asks instead.
-      if (live.current && result.failure === 'invalid' && result.code !== api.operatorJoinNeedsConfirmation) load();
+      if (live.current && isOpen.current) {
+        if (lostAnswer(result)) setActionProblem(joinLine(result, name));
+        if (lostAnswer(result) || (result.failure === 'invalid' && result.code !== api.operatorJoinNeedsConfirmation)) load();
+      }
       return result;
     }
     latest.current.onJoined(result.value.channel);
@@ -319,9 +329,13 @@ export function ChannelDirectory({
   }
 
   async function leave(row: ChannelListingV1): Promise<api.InviteResult<null>> {
+    setActionProblem(null);
     const result = await api.leaveChannel({ name: row.name, id: row.id });
     if (result.ok) latest.current.onLeft(row.name);
-    else if (live.current && result.failure === 'invalid') load();
+    else if (live.current && isOpen.current) {
+      if (lostAnswer(result)) setActionProblem(leaveLine(result, row.name));
+      if (lostAnswer(result) || result.failure === 'invalid') load();
+    }
     return result;
   }
 
@@ -338,6 +352,7 @@ export function ChannelDirectory({
         Browse channels
       </button>
       <section id="channel-directory-body" aria-label="Channel directory" hidden={!open}>
+        {actionProblem === null ? null : <p role="status" className="notice">{actionProblem}</p>}
         {failed ? (
           <div className="problem">
             <p role="status">Cannot load the channels.</p>

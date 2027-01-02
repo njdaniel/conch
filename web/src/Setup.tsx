@@ -16,6 +16,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type SyntheticEven
 import * as api from './api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from './appLimit';
 import { waitWords } from './Invite';
+import { noAnswer } from './noAnswer';
 import { grouped, revealLimits, sharingLine, useTabSharing } from './Reveal';
 import type { TOTPEnrollmentV1 } from './schema/auth';
 import { ServerVersion } from './ServerVersion';
@@ -32,13 +33,17 @@ type Step =
   | { readonly step: 'authenticator'; readonly name: string; readonly skippable: boolean }
   | { readonly step: 'done'; readonly name: string; readonly skipped?: boolean }
   // The setup credential has ended (its fifteen minutes, or the host
-  // recovered the operator again): a new token is needed.
-  | { readonly step: 'ended' };
+  // recovered the operator again): a new token is needed. maybeDone is that an
+  // earlier step got no answer, so the setup may have ended by being
+  // complete, and the operator can sign in (issue #3932).
+  | { readonly step: 'ended'; readonly maybeDone: boolean };
 
 type Refusal = { readonly failure: api.ApiFailure; readonly code?: string; readonly retryAfter?: number };
 
-function refusalLine(result: Refusal): string {
-  if (result.failure === 'network') return 'Cannot reach the server. Try again.';
+// refusalLine is the plain words for a refusal; lost is what the page says
+// when there was no answer to something that may have been done.
+function refusalLine(result: Refusal, lost = 'Cannot reach the server. Try again.'): string {
+  if (result.failure === 'network') return lost;
   switch (result.code) {
     case DESKTOP_UNAVAILABLE:
       return desktopUnavailableLine;
@@ -88,6 +93,8 @@ export function Setup({
   const enrollment = useRef<TOTPEnrollmentV1 | null>(null);
   const [enrolled, setEnrolled] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  // A step that can complete the setup got no answer.
+  const lost = useRef(false);
   // Only that the field came filled from a link, never what is in it.
   const [fromLink, setFromLink] = useState(false);
 
@@ -123,8 +130,15 @@ export function Setup({
   function ended(result: Refusal): boolean {
     if (result.failure !== 'unauthorized') return false;
     enrollment.current = null;
-    setStep({ step: 'ended' });
+    setStep({ step: 'ended', maybeDone: lost.current });
     return true;
+  }
+
+  // answered keeps whether the last answer was lost. A refusal other than
+  // ended shows a setup that goes on, so nothing before it completed it.
+  function answered(result: { readonly ok: true } | ({ readonly ok: false } & Refusal)) {
+    if (result.ok) lost.current = false;
+    else if (result.failure !== 'unauthorized') lost.current = result.failure === 'network';
   }
 
   // next reads what the setup credential says is left to do.
@@ -134,12 +148,17 @@ export function Setup({
       if (!ended(state)) setLine(refusalLine(state));
       return;
     }
-    if (state.value.auth.totp_enrolled === true) setStep({ step: 'done', name: state.value.name });
+    goOn(state.value);
+  }
+
+  // goOn shows the next step of a setup whose password is set.
+  function goOn(state: api.SetupState) {
+    if (state.auth.totp_enrolled === true) setStep({ step: 'done', name: state.name });
     else
       setStep({
         step: 'authenticator',
-        name: state.value.name,
-        skippable: state.value.auth.setup_complete && state.value.auth.scope === 'setup',
+        name: state.name,
+        skippable: state.auth.setup_complete && state.auth.scope === 'setup',
       });
   }
 
@@ -154,8 +173,9 @@ export function Setup({
     setRevealed(false);
     void api.skipAuthenticator().then((result) => {
       setBusy(false);
+      answered(result);
       if (!result.ok && !ended(result)) {
-        setLine(refusalLine(result));
+        setLine(refusalLine(result, noAnswer('setup is complete', 'Choose Skip again to find out.')));
         return;
       }
       if (result.ok) setStep({ step: 'done', name, skipped: true });
@@ -177,10 +197,16 @@ export function Setup({
     void api.redeemSetupToken(token).then((result) => {
       setBusy(false);
       if (!result.ok) {
-        setLine(refusalLine(result));
+        setLine(
+          refusalLine(
+            result,
+            noAnswer('the setup token was used', 'Try it again. If it no longer works, make a new one on the server’s host (conchd operator setup).'),
+          ),
+        );
         tokenField.current?.focus();
         return;
       }
+      lost.current = false;
       setStep({ step: 'password', name: result.value.name, hasPassword: result.value.auth.password_set });
     });
   }
@@ -198,12 +224,33 @@ export function Setup({
     }
     setBusy(true);
     setLine(null);
+    const had = step.step === 'password' && step.hasPassword;
+    const unsure = lost.current;
     void api.setupPassword(typed).then(async (result) => {
       setBusy(false);
+      answered(result);
       if (chosen.current !== null) chosen.current.value = '';
       if (again.current !== null) again.current.value = '';
       if (!result.ok) {
-        if (!ended(result)) setLine(refusalLine(result));
+        if (ended(result)) return;
+        // The server took the password of a try whose answer was lost: it may
+        // then take no second one, so the page asks what it holds.
+        if (result.failure === 'network' || unsure) {
+          const state = await api.setupState();
+          if (!state.ok && ended(state)) return;
+          if (state.ok && state.value.auth.password_set && !had) {
+            lost.current = false;
+            setLine('Your password is set: the one you typed when the server did not answer.');
+            goOn(state.value);
+            return;
+          }
+        }
+        setLine(
+          refusalLine(
+            result,
+            noAnswer('the password was set', had ? 'Set it again. If the server then refuses it, it is set: choose Keep my password.' : 'Set it again.'),
+          ),
+        );
         return;
       }
       await next();
@@ -221,7 +268,7 @@ export function Setup({
     void api.enrollAuthenticator().then((result) => {
       setBusy(false);
       if (!result.ok) {
-        if (!ended(result)) setLine(refusalLine(result));
+        if (!ended(result)) setLine(refusalLine(result, noAnswer('a key was made', 'Show the key again: you get a new one.')));
         return;
       }
       enrollment.current = result.value;
@@ -245,8 +292,9 @@ export function Setup({
     setLine(null);
     void api.confirmAuthenticator(code).then(async (result) => {
       setBusy(false);
+      answered(result);
       if (!result.ok) {
-        if (!ended(result)) setLine(refusalLine(result));
+        if (!ended(result)) setLine(refusalLine(result, noAnswer('setup is complete', 'Type the next code the app shows to find out.')));
         codeField.current?.focus();
         return;
       }
@@ -416,8 +464,9 @@ export function Setup({
         </>
       ) : (
         <p role="alert" className="notice">
-          The setup has ended: it lasts fifteen minutes, and a reload ends it too. Make a new setup token on the server’s host
-          (conchd operator setup), then start again.
+          {step.maybeDone
+            ? 'The setup has ended, and it may be complete: the server’s answer to an earlier step was lost. Go to sign-in and try your name and password, with a code from the app if you added one. If that fails, make a new setup token on the server’s host (conchd operator setup), then start again.'
+            : 'The setup has ended: it lasts fifteen minutes, and a reload ends it too. Make a new setup token on the server’s host (conchd operator setup), then start again.'}
         </p>
       )}
       <p role="alert" className="notice">
@@ -426,7 +475,7 @@ export function Setup({
       {step.step === 'done' ? null : (
         <div className="actions">
           <button type="button" onClick={onBack}>
-            Go back
+            {step.step === 'ended' && step.maybeDone ? 'Go to sign-in' : 'Go back'}
           </button>
         </div>
       )}

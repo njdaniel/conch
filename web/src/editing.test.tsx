@@ -12,7 +12,9 @@ import { editWindowMs, when } from './MessageEdit';
 import { longPressMs } from './MessageMenu';
 import type { MessageV2 } from './schema/message';
 import type { ChannelChat, PendingSend } from './state/messages';
-import type { Person } from './useLiveChannel';
+import { loadStored } from './state/draftStore';
+import type { LiveStatus, Person } from './useLiveChannel';
+import { editPausedText, editWaitsText } from './EditConflict';
 
 const viewer = 2;
 const minute = 60_000;
@@ -30,6 +32,8 @@ function chat(messages: readonly MessageV2[], pending: readonly PendingSend[] = 
 
 interface Options {
   readonly highlightedId?: number;
+  readonly live?: LiveStatus;
+  readonly rereading?: boolean;
   readonly held?: ChannelChat;
   readonly onEdited?: (message: MessageV2) => void;
   readonly kind?: Person['kind'];
@@ -40,14 +44,15 @@ interface Options {
   readonly onLoadOlder?: () => void;
 }
 
-function conversation(messages: readonly MessageV2[], { highlightedId, held, onEdited = vi.fn(), kind = 'human', pending = [], edits = true, channelId, exhausted = true, onLoadOlder = () => undefined }: Options = {}) {
+function conversation(messages: readonly MessageV2[], { highlightedId, live = 'open', rereading = false, held, onEdited = vi.fn(), kind = 'human', pending = [], edits = true, channelId, exhausted = true, onLoadOlder = () => undefined }: Options = {}) {
   return (
     <Conversation
       {...(channelId === undefined ? {} : { channelId })}
       highlightedId={highlightedId}
       channel="general"
       chat={held ?? chat(messages, pending, exhausted)}
-      live="open"
+      live={live}
+      rereading={rereading}
       people={people(kind)}
       nets={new Map()}
       viewer={viewer}
@@ -80,11 +85,15 @@ const box = (id: number) => within1(id).getByRole('textbox', { name: editName })
 const noBox = (id: number) => within1(id).queryByRole('textbox', { name: editName });
 
 function openEditor(id: number): HTMLTextAreaElement {
+  chooseEdit(id);
+  return box(id) as HTMLTextAreaElement;
+}
+
+function chooseEdit(id: number) {
   const button = more(id);
   if (button === null) throw new Error(`no menu on message ${String(id)}`);
   fireEvent.click(button);
   fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Edit' }));
-  return box(id) as HTMLTextAreaElement;
 }
 
 function openReply(id: number) {
@@ -114,6 +123,157 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('a channel edit already sent', () => {
+  function holdSave() {
+    let answer: (result: api.EditResult) => void = () => undefined;
+    const pending = new Promise<api.EditResult>((resolve) => { answer = resolve; });
+    const request = vi.spyOn(api, 'editMessage').mockReturnValue(pending);
+    return { request, answer: (result: api.EditResult) => act(async () => { answer(result); await pending; }) };
+  }
+
+  function saveByKey(editor: HTMLElement) {
+    fireEvent.change(editor, { target: { value: 'My new words' } });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+  }
+
+  it.each([true, false])('waits to open another edit when the save succeeds: %s', async (ok) => {
+    const original = msg(1);
+    const held = holdSave();
+    render(conversation([original, msg(2)]));
+    saveByKey(openEditor(1));
+    chooseEdit(2);
+
+    expect(within1(2).getByRole('status').textContent).toBe('Saving your other edit. This one opens after it.');
+    expect(document.activeElement).toBe(more(2));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(noBox(2)).toBeNull();
+    await held.answer(ok ? { ok: true, message: { ...original, body: 'My new words' } } : { ok: false, failure: 'network' });
+    expect(within1(2).queryByText(/^Saving your other edit\./)).toBeNull();
+    if (ok) {
+      expect(noBox(1)).toBeNull();
+    } else {
+      const question = screen.getByRole('alertdialog', { name: 'Discard your edit?' });
+      expect(box(1)).toHaveProperty('value', 'My new words');
+      const discard = within(question).getByRole('button', { name: 'Discard' });
+      expect(document.activeElement).toBe(discard);
+      fireEvent.click(discard);
+    }
+    expect(document.activeElement).toBe(box(2));
+    expect(held.request).toHaveBeenCalledOnce();
+  });
+
+  it.each(['open', 'close', 'link'] as const)('waits before a phone thread action: %s', async (action) => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    const root = msg(1, { author_id: 3 });
+    const reply = msg(2, { thread_root_id: 1 });
+    const own = msg(3);
+    const messages = [root, own];
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    const held = holdSave();
+    const { rerender } = render(conversation(messages));
+    const threadName = /^Thread around/;
+    const saving = action === 'open' ? own : reply;
+    if (action === 'open') {
+      saveByKey(openEditor(own.id));
+      openReply(root.id);
+    } else {
+      openReply(root.id);
+      const thread = await screen.findByRole('region', { name: threadName });
+      await within(thread).findByText(reply.body);
+      fireEvent.keyDown(within(thread).getByRole('textbox', { name: 'Reply to bea' }), { key: 'ArrowUp' });
+      saveByKey(within(thread).getByRole('textbox', { name: editName }));
+      if (action === 'link') rerender(conversation(messages, { highlightedId: own.id }));
+      else fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
+    }
+    expect(screen.getByText(/^Saving your other edit\./).getAttribute('role')).toBe('status');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('region', { name: threadName }) !== null).toBe(action !== 'open');
+    await held.answer({ ok: true, message: { ...saving, body: 'My new words' } });
+    expect(screen.queryByText(/^Saving your other edit\./)).toBeNull();
+    expect(screen.queryByRole('region', { name: threadName }) !== null).toBe(action === 'open');
+    if (action === 'link') expect(document.activeElement).toBe(item(own.id));
+  });
+
+  it.each(['stayed', 'scrolled', 'clicked', 'focused elsewhere'] as const)('returns focus after Save according to whether the reader %s', async (movement) => {
+    const original = msg(1);
+    const held = holdSave();
+    render(conversation([original, msg(2)]));
+    saveByKey(openEditor(1));
+    const log = item(1)?.closest<HTMLElement>('.log');
+    if (log === null || log === undefined) throw new Error('Missing channel log');
+    const composer = screen.getByRole('textbox', { name: 'Message #general' });
+    if (movement === 'scrolled') {
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+    }
+    if (movement === 'clicked') fireEvent.click(within1(2).getByText('text 2'));
+    if (movement === 'focused elsewhere') composer.focus();
+    await held.answer({ ok: true, message: { ...original, body: 'My new words' } });
+    expect(noBox(1)).toBeNull();
+    expect(document.activeElement).toBe(movement === 'stayed' ? more(1) : movement === 'focused elsewhere' ? composer : document.body);
+  });
+
+  it('keeps the sent text and the waiting action through a reconnect and a newer copy', async () => {
+    const original = msg(1);
+    const next = msg(2);
+    const held = holdSave();
+    const { rerender } = render(conversation([original, next]));
+    saveByKey(openEditor(1));
+    chooseEdit(2);
+    rerender(conversation([original, next], { live: 'reconnecting' }));
+    const newer = { ...original, body: 'Another device changed this', edited_at: new Date().toISOString() };
+    rerender(conversation([newer, next], { rereading: true }));
+    rerender(conversation([newer, next]));
+    expect(box(1)).toHaveProperty('value', 'My new words');
+    expect(within1(2).getByRole('status').textContent).toBe('Saving your other edit. This one opens after it.');
+    await held.answer({ ok: false, failure: 'network' });
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    fireEvent.keyDown(box(1), { key: 'Enter' });
+    expect(screen.getByRole('region', { name: 'Newer message text' }).textContent).toBe(newer.body);
+    expect(held.request).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the draft on a channel switch during a save and returns without the waiting action', async () => {
+    const original = msg(1);
+    const held = holdSave();
+    const first = (message: MessageV2) => <div key="first">{conversation([message, msg(2)], { channelId: 7 })}</div>;
+    const second = <div key="second">{conversation([], { channelId: 8 })}</div>;
+    const { rerender } = render(first(original));
+    saveByKey(openEditor(1));
+    chooseEdit(2);
+    rerender(second);
+    const saved = { ...original, body: 'My new words' };
+    await held.answer({ ok: true, message: saved });
+    rerender(first(saved));
+    expect(box(1)).toHaveProperty('value', saved.body);
+    expect(within1(1).getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+    expect(noBox(2)).toBeNull();
+    expect(screen.queryByText(/^Saving your other edit\./)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('ends a save even when a reply outside channel history is redrawn after a break', async () => {
+    const root = msg(1, { author_id: 3 });
+    const reply = msg(2, { thread_root_id: 1 });
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    const held = holdSave();
+    const { rerender } = render(conversation([root]));
+    openReply(root.id);
+    const thread = screen.getByRole('region', { name: /^Thread around/ });
+    await within(thread).findByText(reply.body);
+    fireEvent.keyDown(within(thread).getByRole('textbox', { name: 'Reply to bea' }), { key: 'ArrowUp' });
+    saveByKey(within(thread).getByRole('textbox', { name: editName }));
+    rerender(conversation([root], { live: 'reconnecting' }));
+    expect(within(thread).queryByRole('textbox', { name: editName })).toBeNull();
+    rerender(conversation([root]));
+    await within(thread).findByRole('textbox', { name: editName });
+    expect(within(thread).getByRole('button', { name: 'Saving…' })).toBeTruthy();
+    await held.answer({ ok: false, failure: 'network' });
+    expect(within(thread).getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+    expect(within(thread).getByRole('textbox', { name: editName })).toHaveProperty('value', 'My new words');
+  });
 });
 
 describe('which messages offer Edit', () => {
@@ -295,12 +455,114 @@ describe('the inline editor', () => {
     expect(document.activeElement).toBe(more(1));
   });
 
-  it('keeps the person’s text while a live edit from another tab changes the message under it', () => {
+  it('keeps the person’s text and asks before overwriting a live edit from another tab', async () => {
+    const edit = vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: true, message: msg(1, { body: 'mine' }) });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
     const view = render(conversation([msg(1, { body: 'first' })]));
     const editor = openEditor(1);
     fireEvent.change(editor, { target: { value: 'mine' } });
     view.rerender(conversation([msg(1, { body: 'from my other tab', edited_at: new Date().toISOString() })]));
     expect(box(1)).toHaveProperty('value', 'mine');
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(edit).not.toHaveBeenCalled();
+    expect(within1(1).getByRole('status').textContent).toMatch(/This message changed while you were editing/);
+    const quote = within1(1).getByRole('region', { name: 'Newer message text' });
+    expect(quote.textContent).toBe('from my other tab');
+    expect(quote.tabIndex).toBe(0);
+    expect(within1(1).getByRole('status').nextElementSibling?.contains(within1(1).getByRole('button', { name: 'Save' }))).toBe(true);
+    expect(document.activeElement).toBe(editor);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(edit).not.toHaveBeenCalled();
+    clock.mockReturnValue(1600);
+    fireEvent.keyDown(editor, { key: 'Enter', repeat: true });
+    expect(edit).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(edit).toHaveBeenCalledExactlyOnceWith({ name: 'general', id: 7 }, 1, 'mine');
+    await waitFor(() => { expect(noBox(1)).toBeNull(); });
+  });
+
+  it('reveals the warning and buttons when the editor is taller than the log', () => {
+    const current = msg(1, { body: 'newer text' });
+    const view = render(conversation([msg(1)]));
+    const draft = openEditor(1);
+    fireEvent.change(draft, { target: { value: 'my draft' } });
+    view.rerender(conversation([current]));
+    const editor = draft.closest('.message-editor');
+    const log = draft.closest('.log');
+    const actions = within1(1).getByRole('button', { name: 'Save' }).parentElement;
+    if (editor === null || log === null || actions === null) throw new Error('Missing editor layout');
+    const reveal = vi.fn();
+    Object.defineProperty(editor, 'offsetHeight', { value: 400 });
+    Object.defineProperty(log, 'clientHeight', { value: 200 });
+    Object.defineProperty(editor, 'scrollIntoView', { value: vi.fn() });
+    Object.defineProperty(actions, 'scrollIntoView', { value: reveal });
+
+    fireEvent.keyDown(draft, { key: 'Enter' });
+    expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'end', behavior: 'instant' });
+  });
+
+  it('holds Save while disconnected and while older channel messages are reread', () => {
+    const edit = vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: false, failure: 'network' });
+    const original = msg(1);
+    const view = render(conversation([original]));
+    const editor = openEditor(1);
+    fireEvent.change(editor, { target: { value: 'my draft' } });
+    const save = within1(1).getByRole('button', { name: 'Save' });
+    const press = () => fireEvent.keyDown(editor, { key: 'Enter' });
+
+    view.rerender(conversation([original], { live: 'reconnecting' }));
+    press();
+    expect(edit).not.toHaveBeenCalled();
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(save.getAttribute('aria-describedby') ?? '')?.textContent).toBe(editPausedText);
+
+    view.rerender(conversation([original], { rereading: true }));
+    fireEvent.click(save);
+    expect(edit).not.toHaveBeenCalled();
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(save.getAttribute('aria-describedby') ?? '')?.textContent).toBe(editWaitsText);
+    expect(editor.value).toBe('my draft');
+
+    view.rerender(conversation([{ ...original, body: 'changed during the break' }]));
+    expect(save.getAttribute('aria-disabled')).toBeNull();
+    press();
+    expect(edit).not.toHaveBeenCalled();
+    expect(within1(1).getByRole('region', { name: 'Newer message text' }).textContent).toBe('changed during the break');
+  });
+
+  it('rebases on its own edit after the save answer is lost', async () => {
+    const original = msg(1);
+    const edit = vi.spyOn(api, 'editMessage')
+      .mockResolvedValueOnce({ ok: false, failure: 'network' })
+      .mockResolvedValueOnce({ ok: true, message: { ...original, body: 'my next edit' } });
+    const options = { channelId: 7 };
+    const view = render(conversation([original], options));
+    const editor = openEditor(1);
+    const save = (value: string) => {
+      fireEvent.change(editor, { target: { value } });
+      fireEvent.keyDown(editor, { key: 'Enter' });
+    };
+    save('my first edit');
+    await screen.findByText("Couldn't save. Your text is kept.");
+    view.rerender(conversation([{ ...original, body: 'my first edit' }], options));
+    expect(loadStored(viewer).edits['7']?.original).toBe('my first edit');
+    save('my next edit');
+    expect(edit).toHaveBeenCalledTimes(2);
+    expect(edit).toHaveBeenLastCalledWith({ name: 'general', id: 7 }, 1, 'my next edit');
+    await waitFor(() => { expect(noBox(1)).toBeNull(); });
+  });
+
+  it('checks a restored edit against the message text it started with', () => {
+    const edit = vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: true, message: msg(1, { body: 'mine' }) });
+    const options = { channelId: 7 };
+    const view = render(conversation([msg(1, { body: 'first' })], options));
+    fireEvent.change(openEditor(1), { target: { value: 'mine' } });
+    view.unmount();
+    render(conversation([msg(1, { body: 'from my other tab' })], options));
+    expect(box(1)).toHaveProperty('value', 'mine');
+    fireEvent.keyDown(box(1), { key: 'Enter' });
+    expect(edit).not.toHaveBeenCalled();
+    expect(within1(1).getByText('from my other tab')).toBeDefined();
   });
 
   it('asks before dropping unsaved text for another message', () => {
@@ -869,10 +1131,12 @@ describe('Up from the composer', () => {
     expect(within(thread).getByText('This message is no longer available to you.')).toBeTruthy();
   });
 
-  it('edits the newest own message in the open thread, including replies outside channel history', async () => {
+  it('edits the newest own reply outside channel history while another page loads', async () => {
     const root = msg(1, { author_id: 3 });
     const reply = msg(2, { thread_root_id: 1 });
-    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    vi.spyOn(api, 'loadThread')
+      .mockResolvedValueOnce({ ok: true, value: { messages: [root, reply], next_after: reply.id } })
+      .mockImplementationOnce(() => new Promise(() => undefined));
     const onEdited = vi.fn();
     vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: true, message: { ...reply, body: 'fixed', edited_at: new Date().toISOString() } });
     render(conversation([root, msg(3)], { onEdited }));
@@ -888,6 +1152,7 @@ describe('Up from the composer', () => {
     expect(document.activeElement).toBe(replyBox);
     fireEvent.keyDown(replyBox, { key: 'ArrowUp' });
     fireEvent.change(within(thread).getByRole('textbox', { name: editName }), { target: { value: 'fixed' } });
+    fireEvent.click(within(thread).getByRole('button', { name: 'Load more replies' }));
     fireEvent.click(within(thread).getByRole('button', { name: 'Save' }));
     await waitFor(() => { expect(onEdited).toHaveBeenCalledWith(expect.objectContaining({ id: 2, body: 'fixed' })); });
     expect(within(thread).getByText('fixed')).toBeTruthy();

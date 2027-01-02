@@ -4,8 +4,8 @@
 // and the clock are the fakes of fakes.ts.
 import { describe, expect, it } from 'vitest';
 import { MAX_TRANSLATE_BATCH, TRANSLATION_AUTO_MAX_ATTEMPTS, type MessageTranslationV1 } from '../schema/generated';
-import { keyOf } from './client';
-import { item, revision, rig, settingsFor, settle, type Rig } from './fakes';
+import { keyOf, placeKey, type TranslationPlace } from './client';
+import { general, item, random, revision, rig, settingsFor, settle, type Rig } from './fakes';
 
 async function started(setup?: Parameters<typeof rig>[0]): Promise<Rig> {
   const r = rig(setup);
@@ -14,7 +14,7 @@ async function started(setup?: Parameters<typeof rig>[0]): Promise<Rig> {
   return r;
 }
 
-const key = keyOf(7, 1);
+const key = keyOf(general, 1);
 
 describe('with no provider (ADR-002)', () => {
   it('reads the settings once and then asks nothing, subscribes to nothing and offers nothing', async () => {
@@ -22,8 +22,8 @@ describe('with no provider (ADR-002)', () => {
     expect(r.client.getSnapshot().status).toBe('unavailable');
     expect(r.client.enabled).toBe(false);
     expect(r.hub.subscribers.size).toBe(0);
-    r.client.translate('general', 7, 1, revision);
-    r.client.observe('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
+    r.client.observe(general, 1, revision);
     r.clock.advance(60_000);
     await settle();
     expect(r.api.sent).toEqual([]);
@@ -33,7 +33,7 @@ describe('with no provider (ADR-002)', () => {
   it('with the server switch off draws nothing either', async () => {
     const r = await started((api) => { api.settingsAnswer = { ok: true, value: settingsFor('p1', 1, { enabled: false }) }; });
     expect(r.client.enabled).toBe(false);
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     expect(r.api.sent).toEqual([]);
   });
@@ -55,7 +55,7 @@ describe("the provider's language list", () => {
 
   it('until it is read, an explicit request goes to the reader\'s own language', async () => {
     const r = await started((api) => { api.settingsAnswer = { ok: true, value: settingsFor('p1', 1, { languages: [] }) }; api.prefsAnswer = { auto: false, disclosure_ack_provider_id: 'p1' }; });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     expect(r.api.last().request.target).toBe('en');
   });
@@ -73,7 +73,7 @@ describe("the provider's language list", () => {
 describe('matching an answer to the outstanding request (design §4.5)', () => {
   async function asked(): Promise<Rig> {
     const r = await started();
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     return r;
   }
@@ -106,7 +106,7 @@ describe('matching an answer to the outstanding request (design §4.5)', () => {
       // The POST's answer arrives after the frame.
       api.answer = () => ({ ok: false, failure: 'network' });
     });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     const sent = r.api.last();
     r.hub.ready(item(sent, 1));
     expect(r.client.getSnapshot().entries.get(key)?.answer?.state).toBe('translated');
@@ -124,11 +124,73 @@ describe('matching an answer to the outstanding request (design §4.5)', () => {
   it('replaces the outstanding request on a new one, so the abandoned answer cannot land', async () => {
     const r = await asked();
     const first = r.api.last();
-    r.client.translate('general', 7, 1, revision, 'fr');
+    r.client.translate(general, 1, revision, 'fr');
     await settle();
     expect(r.client.apply(item(first, 1))).toBe(false);
     expect(r.client.apply(item(r.api.last(), 1))).toBe(true);
     expect(r.client.getSnapshot().entries.get(key)?.answer?.target).toBe('fr');
+  });
+});
+
+// A direct conversation (issue #2838) that has the channel's own id, with a
+// message that has the channel message's.
+describe('direct messages', () => {
+  const dm: TranslationPlace = { kind: 'dm', conversationId: 7 };
+
+  it('are other messages than a channel\'s with the same ids: neither gets the other\'s answer', async () => {
+    const r = await started();
+    r.client.translate(general, 1, revision);
+    const channel = r.api.last();
+    r.client.translate(dm, 1, revision);
+    const direct = r.api.last();
+    await settle();
+    expect([channel.place, direct.place]).toEqual([general, dm]);
+    r.hub.ready(item(direct, 1));
+    const state = (place: TranslationPlace) => r.client.getSnapshot().entries.get(keyOf(place, 1))?.answer?.state;
+    expect([state(general), state(dm)]).toEqual(['pending', 'translated']);
+    r.hub.ready(item(channel, 1));
+    expect([state(general), state(dm)]).toEqual(['translated', 'translated']);
+  });
+
+  it.each<readonly [string, (good: MessageTranslationV1) => MessageTranslationV1]>([
+    ['another conversation', (g) => ({ ...g, conversation_id: 8 })],
+    ['a channel sharing the id', (g) => {
+      const channel: MessageTranslationV1 = { ...g, kind: 'channel', channel_id: 7 };
+      delete channel.conversation_id;
+      return channel;
+    }],
+    ['both a conversation and a channel', (g) => ({ ...g, channel_id: 7 })],
+  ])('drop an answer that names %s', async (_name, spoil) => {
+    const r = await started();
+    r.client.translate(dm, 1, revision);
+    await settle();
+    const good = item(r.api.last(), 1);
+    expect(r.client.apply(spoil(good))).toBe(false);
+    expect(r.client.apply(good)).toBe(true);
+  });
+
+  it.each(['dm', 'channel'] as const)('a %s reset drops that conversation only', async (scope) => {
+    const r = await started();
+    r.client.translate(general, 1, revision);
+    r.client.translate(dm, 1, revision);
+    await settle();
+    r.hub.reset(scope, 'off', scope === 'dm' ? { conversation_id: 7 } : { channel_id: 7 });
+    expect([...r.client.getSnapshot().entries.keys()]).toEqual([keyOf(scope === 'dm' ? general : dm, 1)]);
+  });
+
+  it('auto mode asks for them in a request of their own; translation_off there leaves the channel on', async () => {
+    const r = await started((api) => {
+      api.prefsAnswer = { auto: true, target: 'en', disclosure_ack_provider_id: 'p1' };
+      api.answer = (s) => ({ ok: true, value: { translations: s.request.message_ids.map((id) => item(s, id, { state: s.place.kind === 'dm' ? 'translation_off' : 'pending' })) } });
+    });
+    r.client.observe(general, 1, revision);
+    r.client.observe(dm, 1, revision);
+    r.client.observe(dm, 2, revision);
+    r.clock.advance(100);
+    await settle();
+    expect(r.api.sent.map((s) => [s.place, s.request.message_ids])).toEqual([[general, [1]], [dm, [1, 2]]]);
+    expect(r.client.autoOn(placeKey(dm))).toBe(false);
+    expect(r.client.autoOn(placeKey(general))).toBe(true);
   });
 });
 
@@ -137,14 +199,14 @@ describe('resets (design §4.5, ADR-021)', () => {
     const r = await started();
     r.hub.hello();
     await settle();
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     r.hub.ready(item(r.api.last(), 1));
-    r.client.translate('general', 7, 2, revision);
-    r.client.translate('general', 9, 3, revision);
+    r.client.translate(general, 2, revision);
+    r.client.translate(random, 3, revision);
     await settle();
     const snap = r.client.getSnapshot();
-    expect(snap.entries.get(keyOf(7, 1))?.answer?.state).toBe('translated');
-    expect(snap.entries.get(keyOf(7, 2))?.answer?.state).toBe('pending');
+    expect(snap.entries.get(keyOf(general, 1))?.answer?.state).toBe('translated');
+    expect(snap.entries.get(keyOf(general, 2))?.answer?.state).toBe('pending');
     return r;
   }
 
@@ -161,7 +223,7 @@ describe('resets (design §4.5, ADR-021)', () => {
     const r = await shownAndPending();
     r.hub.reset('channel', 'off', { channel_id: 7 });
     const left = [...r.client.getSnapshot().entries.keys()];
-    expect(left).toEqual([keyOf(9, 3)]);
+    expect(left).toEqual([keyOf(random, 3)]);
   });
 
   it('provider_changed takes the new epoch, reads the settings again and wants the new disclosure', async () => {
@@ -172,7 +234,7 @@ describe('resets (design §4.5, ADR-021)', () => {
     expect(r.client.getSnapshot().entries.size).toBe(0);
     expect(r.client.getSnapshot().settings?.provider_id).toBe('p2');
     expect(r.client.consented).toBe(false);
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     expect(r.client.getSnapshot().sheet?.kind).toBe('disclosure');
     const before = r.api.sent.length;
     await settle();
@@ -182,7 +244,7 @@ describe('resets (design §4.5, ADR-021)', () => {
   it('an answer naming another provider is a reset too', async () => {
     const r = await shownAndPending();
     r.api.settingsAnswer = { ok: true, value: settingsFor('p2', 2) };
-    r.client.translate('general', 7, 4, revision);
+    r.client.translate(general, 4, revision);
     const other = item(r.api.last(), 4, {}, 'p2');
     expect(r.client.apply(other)).toBe(false);
     await settle();
@@ -204,13 +266,13 @@ describe('resets (design §4.5, ADR-021)', () => {
 
   it('a reconnect with the same epoch asks again for what is pending, with a new request id', async () => {
     const r = await shownAndPending();
-    const pending = r.client.getSnapshot().entries.get(keyOf(7, 2))?.outstanding?.requestId;
+    const pending = r.client.getSnapshot().entries.get(keyOf(general, 2))?.outstanding?.requestId;
     r.hub.drop();
     r.hub.hello();
     await settle();
     const again = r.api.sent.filter((s) => s.request.message_ids.includes(2)).at(-1);
     expect(again?.request.request_id).not.toBe(pending);
-    expect(r.client.getSnapshot().entries.get(keyOf(7, 2))?.outstanding?.requestId).toBe(again?.request.request_id);
+    expect(r.client.getSnapshot().entries.get(keyOf(general, 2))?.outstanding?.requestId).toBe(again?.request.request_id);
     // The shown translation is not asked for again.
     expect(r.api.sent.filter((s) => s.request.message_ids.includes(1))).toHaveLength(1);
   });
@@ -221,17 +283,17 @@ describe('auto mode (design §3, §6.2, §7)', () => {
 
   it('asks in batches of at most fifty per channel', async () => {
     const r = await started(auto);
-    for (let id = 1; id <= 60; id++) r.client.observe('general', 7, id, revision);
-    r.client.observe('random', 9, 1, revision);
+    for (let id = 1; id <= 60; id++) r.client.observe(general, id, revision);
+    r.client.observe(random, 1, revision);
     r.clock.advance(100);
     await settle();
-    const sizes = r.api.sent.map((s) => [s.channel, s.request.message_ids.length, s.request.mode]);
-    expect(sizes).toEqual([['general', MAX_TRANSLATE_BATCH, 'auto'], ['general', 10, 'auto'], ['random', 1, 'auto']]);
+    const sizes = r.api.sent.map((s) => [s.place, s.request.message_ids.length, s.request.mode]);
+    expect(sizes).toEqual([[general, MAX_TRANSLATE_BATCH, 'auto'], [general, 10, 'auto'], [random, 1, 'auto']]);
   });
 
   it('does not ask without an accepted disclosure', async () => {
     const r = await started((api) => { api.prefsAnswer = { auto: true, target: 'en' }; });
-    r.client.observe('general', 7, 1, revision);
+    r.client.observe(general, 1, revision);
     r.clock.advance(100);
     await settle();
     expect(r.api.sent).toEqual([]);
@@ -242,8 +304,8 @@ describe('auto mode (design §3, §6.2, §7)', () => {
       auto(api);
       api.answer = (s) => ({ ok: true, value: { translations: s.request.message_ids.map((id) => item(s, id, { state: 'failed' })) } });
     });
-    r.client.observe('general', 7, 1, revision);
-    r.client.observe('general', 7, 2, revision);
+    r.client.observe(general, 1, revision);
+    r.client.observe(general, 2, revision);
     r.clock.advance(100);
     await settle();
     for (let i = 0; i < 4; i++) {
@@ -252,7 +314,7 @@ describe('auto mode (design §3, §6.2, §7)', () => {
     }
     const tries = r.api.sent.filter((s) => s.request.message_ids.includes(1));
     expect(tries).toHaveLength(TRANSLATION_AUTO_MAX_ATTEMPTS);
-    expect(r.client.getSnapshot().banner.has(7)).toBe(true);
+    expect(r.client.getSnapshot().banner.has(placeKey(general))).toBe(true);
   });
 
   it('a translation_off answer turns the channel off: no menu items there, and auto stops', async () => {
@@ -260,18 +322,18 @@ describe('auto mode (design §3, §6.2, §7)', () => {
       auto(api);
       api.answer = (s) => ({ ok: true, value: { translations: s.request.message_ids.map((id) => item(s, id, { state: 'translation_off' })) } });
     });
-    r.client.observe('general', 7, 1, revision);
+    r.client.observe(general, 1, revision);
     r.clock.advance(100);
     await settle();
-    expect(r.client.getSnapshot().off.has(7)).toBe(true);
-    expect(r.client.autoOn(7)).toBe(false);
+    expect(r.client.getSnapshot().off.has(placeKey(general))).toBe(true);
+    expect(r.client.autoOn(placeKey(general))).toBe(false);
   });
 });
 
 describe('the disclosure (design §5.2)', () => {
   it('comes before the first translation, and the request goes once it is accepted', async () => {
     const r = await started((api) => { api.prefsAnswer = { auto: false, target: 'en' }; });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     expect(r.client.getSnapshot().sheet?.kind).toBe('disclosure');
     expect(r.api.sent).toEqual([]);
     await r.client.acceptDisclosure();
@@ -286,7 +348,7 @@ describe('the disclosure (design §5.2)', () => {
     const r = rig((api) => { api.prefsAnswer = { auto: false }; }, true);
     await r.client.start();
     await settle();
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await r.client.acceptDisclosure();
     expect(r.api.puts.at(-1)).toEqual({ auto: false, disclosure_ack_provider_id: 'p1' });
   });
@@ -294,7 +356,7 @@ describe('the disclosure (design §5.2)', () => {
   it('a 409 on accepting reads the settings again and keeps the sheet up', async () => {
     const r = await started((api) => { api.prefsAnswer = { auto: false, target: 'en' }; });
     r.api.putAnswer = () => ({ ok: false, failure: 'disclosure' });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     const reads = r.api.settingsReads;
     expect(await r.client.acceptDisclosure()).toBe('changed');
     expect(r.api.settingsReads).toBe(reads + 1);
@@ -307,18 +369,18 @@ describe('explicit outcomes', () => {
     const r = await started((api) => {
       api.answer = (s) => ({ ok: true, value: { translations: s.request.message_ids.map((id) => item(s, id, { state: 'failed', retry_after_ms: 5_000 })) } });
     });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     expect(r.client.getSnapshot().announcement).toEqual({ key, line: "Couldn't translate" });
     r.client.announced();
-    r.client.translate('general', 7, 1, revision, undefined, true);
+    r.client.translate(general, 1, revision, undefined, true);
     expect(r.api.last().request.retry).toBe(true);
     expect(r.api.last().request.mode).toBe('explicit');
   });
 
   it('an edit drops the entry for the old revision', async () => {
     const r = await started();
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     r.client.forget(key);
     expect(r.client.getSnapshot().entries.has(key)).toBe(false);
@@ -342,7 +404,7 @@ describe('the review of #2837', () => {
     r.clock.advance(15_000);
     await settle();
     expect(r.client.getSnapshot().status).toBe('ready');
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     expect(await r.client.acceptDisclosure()).toBe('ok');
     expect(r.api.puts.at(-1)).toEqual({ auto: true, target: 'fr', never_translate: ['fr', 'en'], disclosure_ack_provider_id: 'p1' });
   });
@@ -361,7 +423,7 @@ describe('the review of #2837', () => {
     // Joined an open connection: told it is open, never its hello.
     r.hub.emit({ connection: 1, connecting: true });
     r.hub.emit({ connection: 1, open: true });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     const before = r.api.sent.length;
     r.hub.drop();
@@ -387,9 +449,9 @@ describe('the review of #2837', () => {
     r.hub.hello();
     await settle();
     r.api.answer = (sent) => ({ ok: true, value: { translations: sent.request.message_ids.map((id) => item(sent, id, { state: 'translation_off' })) } });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
-    expect(r.client.getSnapshot().off.has(7)).toBe(true);
+    expect(r.client.getSnapshot().off.has(placeKey(general))).toBe(true);
     r.api.settingsAnswer = { ok: true, value: settingsFor('p1', 1, { enabled: false }) };
     r.hub.reset('server', 'off');
     await settle();
@@ -398,7 +460,7 @@ describe('the review of #2837', () => {
     r.hub.hello();
     await settle();
     expect(r.client.enabled).toBe(true);
-    expect(r.client.getSnapshot().off.has(7)).toBe(false);
+    expect(r.client.getSnapshot().off.has(placeKey(general))).toBe(false);
   });
 
   it('a channel reset clears that channel being off', async () => {
@@ -406,10 +468,10 @@ describe('the review of #2837', () => {
     r.hub.hello();
     await settle();
     r.api.answer = (sent) => ({ ok: true, value: { translations: sent.request.message_ids.map((id) => item(sent, id, { state: 'translation_off' })) } });
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     r.hub.reset('channel', 'off', { channel_id: 7 });
-    expect(r.client.getSnapshot().off.has(7)).toBe(false);
+    expect(r.client.getSnapshot().off.has(placeKey(general))).toBe(false);
   });
 
   it('the watchdog asks again when the answer never applies (one for another revision)', async () => {
@@ -418,7 +480,7 @@ describe('the review of #2837', () => {
     });
     r.hub.hello();
     await settle();
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     const sent = r.api.sent.length;
     r.clock.advance(61_000);
@@ -435,7 +497,7 @@ describe('the review of #2837', () => {
     const r = await started((api) => { api.answer = () => failure; });
     r.hub.hello();
     await settle();
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     await settle();
     const entry = r.client.getSnapshot().entries.get(key);
     expect(entry?.outstanding).toBeNull();
@@ -450,17 +512,17 @@ describe('the review of #2837', () => {
     });
     r.hub.hello();
     await settle();
-    r.client.observe('general', 7, 1, revision);
+    r.client.observe(general, 1, revision);
     for (let i = 0; i < 6; i++) {
       r.clock.advance(60_000);
       await settle();
     }
     expect(r.api.sent.length).toBe(TRANSLATION_AUTO_MAX_ATTEMPTS);
-    expect(r.client.getSnapshot().banner.has(7)).toBe(true);
+    expect(r.client.getSnapshot().banner.has(placeKey(general))).toBe(true);
     r.hub.drop();
     r.hub.hello();
     await settle();
-    expect(r.client.getSnapshot().banner.has(7)).toBe(false);
+    expect(r.client.getSnapshot().banner.has(placeKey(general))).toBe(false);
   });
 
   it('the banner goes after five minutes with nothing failing', async () => {
@@ -470,15 +532,15 @@ describe('the review of #2837', () => {
     });
     r.hub.hello();
     await settle();
-    r.client.observe('general', 7, 1, revision);
+    r.client.observe(general, 1, revision);
     for (let i = 0; i < 4; i++) {
       r.clock.advance(30_000);
       await settle();
     }
-    expect(r.client.getSnapshot().banner.has(7)).toBe(true);
+    expect(r.client.getSnapshot().banner.has(placeKey(general))).toBe(true);
     r.clock.advance(5 * 60_000);
     await settle();
-    expect(r.client.getSnapshot().banner.has(7)).toBe(false);
+    expect(r.client.getSnapshot().banner.has(placeKey(general))).toBe(false);
   });
 
   it('a batch answered by another provider drops everything and reads the settings once', async () => {
@@ -487,7 +549,7 @@ describe('the review of #2837', () => {
     await settle();
     r.api.answer = (sent) => ({ ok: true, value: { translations: sent.request.message_ids.map((id) => item(sent, id, {}, 'p2')) } });
     const reads = r.api.settingsReads;
-    for (const id of [1, 2, 3]) r.client.observe('general', 7, id, revision);
+    for (const id of [1, 2, 3]) r.client.observe(general, id, revision);
     r.clock.advance(100);
     await settle();
     expect(r.api.settingsReads).toBe(reads + 1);
@@ -511,7 +573,7 @@ describe('the second review of #2837', () => {
     r.hub.hello();
     await settle();
     expect(r.client.enabled).toBe(false);
-    r.client.translate('general', 7, 1, revision);
+    r.client.translate(general, 1, revision);
     expect(await r.client.acceptDisclosure()).toBe('failed');
     expect(r.api.puts).toEqual([]);
   });
@@ -520,7 +582,7 @@ describe('the second review of #2837', () => {
     const r = await started((api) => { api.prefsAnswer = { auto: true, target: 'en', disclosure_ack_provider_id: 'p1' }; });
     r.hub.hello();
     await settle();
-    for (let id = 1; id <= 100; id++) r.client.observe('general', 7, id, revision);
+    for (let id = 1; id <= 100; id++) r.client.observe(general, id, revision);
     r.clock.advance(100);
     await settle();
     expect(r.api.sent.map((sent) => sent.request.message_ids.length)).toEqual([MAX_TRANSLATE_BATCH, MAX_TRANSLATE_BATCH]);

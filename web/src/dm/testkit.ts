@@ -19,6 +19,11 @@ export function fixture<T>(name: string): T {
 
 export const conversation = (): DMConversationV1 => fixture('dm-conversation-v1');
 export const snapshot = (): DMSnapshotV1 => fixture('dm-snapshot-v1');
+// The snapshot of a server on which the peer of conversation is called name.
+export const snapshotNaming = (name: string): DMSnapshotV1 => {
+  const all = snapshot();
+  return { ...all, conversations: all.conversations.map((row) => (row.id === conversation().id ? { ...row, peer_name: name } : row)) };
+};
 export const peerMessage = (): DMMessageV1 => fixture('dm-message-v1');
 export const ownMessage = (): DMMessageV1 => fixture('dm-message-v1-own-files');
 export const removedMessage = (): DMMessageV1 => fixture('dm-message-v1-removed');
@@ -36,6 +41,7 @@ export interface Fake {
   readonly api: DmApi;
   readonly frames: (frame: DmFrame) => void;
   readonly listeners: Set<(frame: DmFrame) => void>;
+  readonly connection: (open: boolean) => void;
 }
 
 // A deferred answer, for the tests of what arrives late or out of order.
@@ -49,6 +55,7 @@ export function later<T>(): { readonly promise: Promise<T>; readonly resolve: (v
 
 export function fake(over: Partial<DmApi> = {}): Fake {
   const listeners = new Set<(frame: DmFrame) => void>();
+  const connections = new Set<(open: boolean) => void>();
   const history = fixture<ListDMMessagesResponseV1>('list-dm-messages-response-v1');
   const api: DmApi = {
     snapshot: vi.fn(() => Promise.resolve({ ok: true as const, value: snapshot() })),
@@ -68,10 +75,15 @@ export function fake(over: Partial<DmApi> = {}): Fake {
     fileBytes: vi.fn(() => Promise.resolve({ ok: true as const, value: new Blob(['x']) })),
     preferences: vi.fn(() => Promise.resolve({ ok: true as const, value: fixture<DMPreferencesV1>('dm-preferences-v1') })),
     setPreferences: vi.fn((accept: DMAcceptPolicy) => Promise.resolve({ ok: true as const, value: { accept } })),
-    live: vi.fn((listener: (frame: DmFrame) => void) => {
+    live: vi.fn<DmApi['live']>((listener, onConnection) => {
       listeners.add(listener);
+      if (onConnection !== undefined) {
+        connections.add(onConnection);
+        onConnection(true);
+      }
       return () => {
         listeners.delete(listener);
+        if (onConnection !== undefined) connections.delete(onConnection);
       };
     }),
     ...over,
@@ -79,6 +91,7 @@ export function fake(over: Partial<DmApi> = {}): Fake {
   return {
     api,
     listeners,
+    connection: (open) => { for (const listener of connections) listener(open); },
     frames: (frame) => {
       for (const listener of [...listeners]) listener(frame);
     },

@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
+import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { OwnCredentialV1 } from './schema/credential';
@@ -20,9 +21,9 @@ type Loaded =
   | { readonly kind: 'ready'; readonly rows: readonly SignInRow[]; readonly mark: api.CredentialMark | null }
   | { readonly kind: 'failed'; readonly line: string };
 
-// endLine says why another sign-in was not ended.
+// endLine is what the page knows after asking to end another sign-in.
 function endLine(result: { readonly failure: api.ApiFailure; readonly code?: string }): string {
-  if (result.failure === 'network') return 'Cannot reach the server. The sign-in was not ended; try again.';
+  if (lostAnswer(result)) return writeRefusalLine(result, '', 'the sign-in was ended');
   if (result.code === 'last_operator') return 'That is the last sign-in of the only operator who can sign in, so it cannot end.';
   return 'The server refused. The sign-in was not ended.';
 }
@@ -184,6 +185,7 @@ export function YourSignIns({
         return;
       }
       setLine({ text: endLine(result), refused: true });
+      if (lostAnswer(result)) setReads((n) => n + 1);
     });
   }
 

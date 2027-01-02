@@ -5,18 +5,18 @@
 // not covered, and the members and settings panels open, fit, take focus and
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
-import type { BrowserContextOptions, Locator, Page, WebSocket, WebSocketRoute } from '@playwright/test';
+import type { BrowserContextOptions, Locator, Page, Request as PageRequest, WebSocket, WebSocketRoute } from '@playwright/test';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { hiddenMuteNote } from '../src/voice/phoneHide';
 import { keepPageOpenNote } from '../src/calls/BrowserCallControls';
-import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
+import { createChannelResponseV1, listChannelsResponse, setChannelTopicResponseV1, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import type { MuteScene } from './server-mute-layout';
 import type { NativeVoiceHelper } from '../src/platform/desktop/bridge';
 import { voiceOccupancyV1, voicePresenceV2, voicePresenceV3, type VoiceOccupancyV1, type VoicePresenceV2, type VoicePresenceV3 } from '../src/schema/voice';
 import {
-  createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, redeemInviteResponseV1,
+  createCredentialResponseV1, createPrincipalResponse, listDMMessagesResponseV1, loginResponseV1, openDMResponseV1, postDMMessageResponseV1, redeemInviteResponseV1,
   searchDMMessagesResponseV1, type DMMessageV1, type ListDMMessagesResponseV1, type SearchDMMessagesResponseV1,
 } from '../src/schema/generated';
 import {
@@ -1120,9 +1120,9 @@ test('P3368 at desktop widths the user panel is at the foot of the sidebar, not 
 // Issue #3267: in Settings -> Permissions a locked cell's reason (a tooltip
 // that opens under its cell) was drawn over the sticky Settings header while
 // the drawer scrolled, because the tooltip's z-index outranked the header's.
-// Each locked cell is focused and scrolled to just under the header; where its
-// reason's box meets the header's box, the header must be what is on top.
-test('P3267 at 390×844 a locked permission reason never draws over the sticky Settings header', async ({ meet, world }) => {
+// Scroll each focused cell until its reason meets the header. The header must
+// still be on top.
+test('P3267 at 390×844 a locked permission reason never draws over the Settings header', async ({ meet, world }) => {
   const { page } = await meet({ viewport: { width: 390, height: 844 }, hasTouch: true });
   await page.goto(world.appUrl);
   await (await credentialField(page)).fill(world.tokens.operator);
@@ -1142,12 +1142,13 @@ test('P3267 at 390×844 a locked permission reason never draws over the sticky S
     const found = await locked.nth(i).evaluate((box) => {
       const drawerEl = box.closest('[role="dialog"]');
       const head = drawerEl?.querySelector('.drawer-head');
+      const scroller = box.closest('.drawer-body');
       const cell = box.closest('.cell');
       const reason = cell?.querySelector('.reason');
-      if (!(drawerEl instanceof HTMLElement) || !head || !cell || !reason) return 'markup missing';
+      if (!(scroller instanceof HTMLElement) || !head || !cell || !reason) return 'markup missing';
       box.focus({ preventScroll: true });
       // Put the reason's top edge a little above the header's bottom edge.
-      drawerEl.scrollTop += reason.getBoundingClientRect().top - (head.getBoundingClientRect().bottom - 6);
+      scroller.scrollTop += reason.getBoundingClientRect().top - (head.getBoundingClientRect().bottom - 6);
       const h = head.getBoundingClientRect();
       const r = reason.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return 'hidden';
@@ -3659,6 +3660,195 @@ function endGap(log: Locator) {
   return log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
 }
 
+const longTopic = 'Bring your questions, plans and progress to the weekly check-in. Share what changed, ask for help and leave a note for anyone who could not make it. Keep decisions and next steps here so everyone can find them before our next meeting. See you around!';
+
+const topicSize = (topic: Locator) => topic.evaluate((el) => ({
+  height: el.clientHeight, full: el.scrollHeight, line: parseFloat(getComputedStyle(el).lineHeight),
+}));
+
+for (const [width, height] of [[320, 568], [360, 640], [390, 844]] as const) {
+  test(`P3906 a long topic leaves room for chat at ${String(width)}×${String(height)}`, { tag: width === 320 ? '@cross' : [] }, async ({ meet, secrets, world }) => {
+    const name = `weekly-check-in-${String(width)}`;
+    const { channel } = await ok(world, world.tokens.operator, 'POST', '/v1/channels', createChannelResponseV1, { name, visibility: 'private' });
+    const reader = await member(world, name, `reader-${String(width)}`);
+    secrets.push(reader.token);
+    const setTopic = (topic: string) => ok(world, world.tokens.operator, 'PUT', `/v1/channels/${String(channel.id)}/topic`, setChannelTopicResponseV1, { topic });
+    for (let i = 1; i <= 30; i++) await post(world, reader.token, name, `Check-in note ${String(i)}\nProgress and next steps`);
+
+    const { page } = await meet({ viewport: { width, height }, hasTouch: true });
+    await signIn(page, world, reader.token, reader.name);
+    await openChannel(page, name);
+    const header = page.locator('.conversation-body > .conv-head');
+    const heading = header.getByRole('heading', { name, exact: true });
+    const topic = header.locator('.channel-topic');
+    const search = header.getByRole('button', { name: 'Search', exact: true });
+    const show = header.getByRole('button', { name: 'Show topic' });
+    const hide = header.getByRole('button', { name: 'Hide topic' });
+    const composer = page.getByRole('form', { name: 'Message composer' });
+    const tabs = mainNav(page);
+    const log = messages(page);
+    const newest = log.getByText(/Check-in note 30/);
+    const atEnd = async (state: string) => {
+      await expect.poll(() => endGap(log), { message: state }).toBeLessThanOrEqual(1);
+      await expect(newest).toBeInViewport();
+    };
+    const nameSize = () => heading.evaluate((el) => {
+      const { width, height } = el.getBoundingClientRect();
+      return { width, height, lines: Math.round(height / parseFloat(getComputedStyle(el).lineHeight)) };
+    });
+    await expect(heading).toBeVisible();
+    await expect(topic).toHaveCount(0);
+    const nameWithoutTopic = await nameSize();
+    if (width === 390) expect(nameWithoutTopic.lines).toBe(1);
+
+    await setTopic('Weekly plans');
+    await expect(topic).toHaveText('Weekly plans');
+    await expect(show).toHaveCount(0);
+    expect(await nameSize(), 'name with a short topic').toEqual(nameWithoutTopic);
+    const topicWidth = (await boxOf(topic, 'the short topic')).width;
+    await atEnd('the short topic');
+    const searchHeight = (await boxOf(search, 'Search with a short topic')).height;
+    const composerTop = (await boxOf(composer, 'the composer')).y;
+    const tabsTop = (await boxOf(tabs, 'the view tabs')).y;
+
+    const clear = async (state: string) => {
+      await expectComposerClear(composer, header, tabs, state);
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      await expect(tabs).toBeInViewport({ ratio: 1 });
+      expect((await boxOf(composer, 'the composer')).y).toBeCloseTo(composerTop, 0);
+      expect((await boxOf(tabs, 'the view tabs')).y).toBeCloseTo(tabsTop, 0);
+      expect((await boxOf(search, 'Search')).height).toBe(searchHeight);
+      await expectFits(page, state);
+    };
+    const oneAccessibleTopic = async (text: string) => {
+      expect((await header.ariaSnapshot()).split(text)).toHaveLength(2);
+    };
+    const clearToggle = async (toggle: Locator) => {
+      const box = await boxOf(toggle, 'the topic chevron');
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      const firstRow = await log.evaluate((el) => {
+        const view = el.getBoundingClientRect();
+        const row = Array.from(el.querySelectorAll('li[data-message-id]'), (item) => item.getBoundingClientRect())
+          .find((item) => item.bottom > view.top && item.top < view.bottom);
+        if (row === undefined) throw new Error('No visible message');
+        const y = Math.max(row.top, view.top);
+        return { x: row.x, y, width: row.width, height: Math.min(row.bottom, view.bottom) - y };
+      });
+      for (const [label, other] of [
+        ['the name', await boxOf(heading, 'the name')],
+        ['Search', await boxOf(search, 'Search')],
+        ['the first visible message', firstRow],
+      ] as const) {
+        const width = Math.min(box.x + box.width, other.x + other.width) - Math.max(box.x, other.x);
+        const height = Math.min(box.y + box.height, other.y + other.height) - Math.max(box.y, other.y);
+        expect(Math.min(width, height), `overlap with ${label}`).toBeLessThanOrEqual(0.5);
+      }
+      return box;
+    };
+
+    for (const [kind, text] of [['words', longTopic], ['one word', 'W'.repeat(250)]] as const) {
+      expect(text).toHaveLength(250);
+      await setTopic(text);
+      await expect(topic).toHaveText(text);
+      const closed = await topicSize(topic);
+      expect(closed.height, 'two lines of topic').toBeLessThanOrEqual(Math.ceil(2 * closed.line));
+      expect(closed.full).toBeGreaterThan(closed.height);
+      await expect(show).toHaveAttribute('aria-expanded', 'false');
+      expect((await boxOf(show, 'Show topic')).height).toBeGreaterThanOrEqual(44);
+      expect(await nameSize(), 'name with a long closed topic').toEqual(nameWithoutTopic);
+      const topicBox = await boxOf(topic, 'the long topic');
+      expect(topicBox.width).toBe(topicWidth);
+      const headerBox = await boxOf(header, 'the chat header');
+      const headerPadding = await header.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) +
+          parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+      });
+      expect(headerBox.height).toBeLessThanOrEqual(nameWithoutTopic.height + topicBox.height + headerPadding + 0.5);
+      await oneAccessibleTopic(text);
+      await clear(`${kind}, closed`);
+      await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await atEnd(`${kind}, at the end before toggling`);
+      await clearToggle(show);
+
+      await show.press('Space');
+      await expect(hide).toBeFocused();
+      await expect(hide).toHaveAttribute('aria-expanded', 'true');
+      await oneAccessibleTopic(text);
+      const open = await topicSize(topic);
+      expect(open.height).toBeGreaterThan(closed.height);
+      expect(open.height).toBeLessThanOrEqual(Math.ceil(height / 3));
+      expect(await nameSize(), 'name with a long open topic').toEqual(nameWithoutTopic);
+      const openToggle = await clearToggle(hide);
+      if (open.full > open.height) {
+        await expect(topic).toHaveCSS('overflow-y', 'auto');
+        expect(await topic.evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
+        expect(await boxOf(hide, 'Hide topic after scrolling')).toEqual(openToggle);
+        await topic.evaluate((el) => { el.scrollTop = 0; });
+      }
+      await clear(`${kind}, open`);
+      await atEnd(`${kind}, still at the end after expanding`);
+      await hide.press('Enter');
+      await expect(show).toBeFocused();
+      await atEnd(`${kind}, still at the end after collapsing`);
+
+      const earlier = log.locator('li[data-message-id]').filter({ hasText: 'Check-in note 15' });
+      await earlier.evaluate((row) => {
+        const view = row.closest('.log');
+        if (view === null) throw new Error('Missing log');
+        view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - 8;
+      });
+      const jump = page.getByRole('button', { name: /^Jump to latest/ });
+      await expect(jump).toBeVisible();
+      const offset = async () => (await boxOf(earlier, 'the message being read')).y - (await boxOf(log, 'the log')).y;
+      const before = await offset();
+      await show.click();
+      await expect(earlier).toBeInViewport();
+      await expect.poll(async () => Math.abs(await offset() - before)).toBeLessThanOrEqual(1);
+      await hide.click();
+      await expect(earlier).toBeInViewport();
+      await expect.poll(async () => Math.abs(await offset() - before)).toBeLessThanOrEqual(1);
+      await jump.click();
+      await atEnd(`${kind}, after jumping to latest`);
+    }
+
+    if (width === 390) {
+      const rtlTopic = 'الخطط والأسئلة للاجتماع الأسبوعي. '.repeat(6).trim();
+      await setTopic(rtlTopic);
+      await expect(topic).toHaveText(rtlTopic);
+      await expect(topic).toHaveCSS('direction', 'rtl');
+      const chevron = await clearToggle(show);
+      const paragraph = await boxOf(topic, 'the right-to-left topic');
+      expect(chevron.x).toBeGreaterThanOrEqual(paragraph.x + paragraph.width - 0.5);
+      await show.click();
+      await oneAccessibleTopic(rtlTopic);
+      await clearToggle(hide);
+
+      await setTopic('W'.repeat(250));
+      await expect(topic).toHaveText('W'.repeat(250));
+      await setText(page, 'DejaVu Sans', '200%');
+      await expect(show).toBeVisible();
+      const large = await topicSize(topic);
+      expect(large.height).toBeLessThanOrEqual(Math.ceil(large.line));
+      await show.click();
+      await expect(hide).toBeVisible();
+      expect((await topicSize(topic)).height).toBeGreaterThan(large.height);
+      await page.setViewportSize({ width: 320, height: 568 });
+      await expect.poll(async () => (await topicSize(topic)).height).toBe(1);
+      await expect(hide).toBeHidden();
+      await oneAccessibleTopic('W'.repeat(250));
+
+      await setText(page, 'DejaVu Sans', '100%');
+      await page.setViewportSize({ width: 1000, height: 800 });
+      await expect(hide).toBeHidden();
+      const wide = await topicSize(topic);
+      expect(wide.full).toBe(wide.height);
+      await oneAccessibleTopic('W'.repeat(250));
+    }
+  });
+}
+
 for (const [size, viewport] of [
   ['desktop', { width: 1440, height: 900 }],
   ['phone', { width: 390, height: 844 }],
@@ -5090,6 +5280,87 @@ test.describe('P3122 a share on the stage leaves the voice strip in the window',
       for (const p of people) await p.close().catch(() => undefined);
     }
   });
+
+  test('P3906 the topic and unread cue fit in voice and under a watched stream', async ({ browser }) => {
+    const channels = await ok(local, vw.operator, 'GET', '/v1/channels', listChannelsResponse);
+    const channel = channels.channels.find((entry) => entry.name === vw.channel);
+    if (channel === undefined) throw new Error('Missing voice room');
+    const member = await vw.addMember('topic-reader');
+    const [first] = await history(local, member.token, vw.channel);
+    if (first === undefined) throw new Error('Missing chat history');
+    await must(local, member.token, 'PUT', `/v1/channels/${vw.channel}/read-state`, { last_read_id: first.id });
+
+    const people: Someone[] = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      const alice = await enter(browser, vw, vw.alice);
+      people.push(alice);
+      const reader = await enter(browser, vw, member, {
+        context: { viewport: { width: 320, height: 568 }, hasTouch: true },
+        before: async (page) => {
+          await page.route('**/v1/read-state', async (route) => { await held; await route.continue(); });
+        },
+      });
+      people.push(reader);
+      const { page } = reader;
+      await expect(messages(page).getByText(busyHistoryBody(busyHistoryCount), { exact: true })).toBeInViewport();
+      release();
+      const cue = page.getByRole('button', { name: 'Jump to first unread' });
+      await expect(cue).toBeVisible();
+      await showView(page, 'Voice');
+      const join = voice(page).getByRole('button', { name: 'Join voice' });
+      const joinHeight = (await boxOf(join, 'Join voice with no topic')).height;
+      await showView(page, 'Chat');
+      await ok(local, vw.operator, 'PUT', `/v1/channels/${String(channel.id)}/topic`, setChannelTopicResponseV1, { topic: longTopic });
+      await expect(page.locator('.conv-head .channel-topic')).toHaveText(longTopic);
+      await showView(page, 'Voice');
+      expect((await boxOf(join, 'Join voice with a long topic')).height).toBe(joinHeight);
+      await joinVoice(reader, 'Watch only');
+      await showView(page, 'Chat');
+      const header = page.locator('.conversation-body > .conv-head');
+      const show = header.getByRole('button', { name: 'Show topic' });
+      const hide = header.getByRole('button', { name: 'Hide topic' });
+      const dock = page.locator('.dock');
+      const composer = page.getByRole('form', { name: 'Message composer' });
+      const stage = page.getByRole('region', { name: 'Shared screen' });
+      const check = async (state: string) => {
+        await expectComposerClear(composer, header, dock, state);
+        await expect(dock.getByRole('button', { name: 'Leave voice' })).toBeInViewport({ ratio: 1 });
+        await expect(mainNav(page)).toBeInViewport({ ratio: 1 });
+        await expect(cue).toBeInViewport({ ratio: 1 });
+        const box = await boxOf(cue, 'Jump to first unread');
+        expect(box.y + box.height).toBeLessThanOrEqual((await boxOf(composer, 'the composer')).y + 0.5);
+        await cue.click({ trial: true });
+      };
+      await check('in voice, closed');
+      await show.click();
+      await check('in voice, open');
+      await hide.click();
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await joinVoice(alice, 'Join voice');
+      await voice(alice.page).getByRole('button', { name: 'Share screen' }).click();
+      await expect(voice(alice.page).getByText(/You are sharing your screen/)).toBeVisible({ timeout: 30_000 });
+      await showView(page, 'Voice');
+      await page.getByRole('button', { name: 'Watch stream', exact: true }).click();
+      await expect.poll(async () => (await inbound(page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
+      await showView(page, 'Chat');
+      for (const state of ['closed', 'open'] as const) {
+        if (state === 'open') await show.click();
+        await check(`watching, ${state}`);
+        const player = await boxOf(stage, 'the watched stream');
+        expect(player.y + player.height).toBeLessThanOrEqual((await boxOf(header, 'the chat header')).y + 0.5);
+      }
+
+      await page.setViewportSize({ width: 360, height: 640 });
+      await expect(hide).toBeHidden();
+      expect((await header.ariaSnapshot()).split(longTopic)).toHaveLength(2);
+    } finally {
+      release();
+      for (const person of people) await person.close();
+    }
+  });
 });
 
 // Issue #3127: the "Get the desktop app" banner is there whether or not the
@@ -5832,6 +6103,117 @@ test('P3781 a long direct message scrolls in the page, with the box to write in 
     for (const font of layoutFonts) {
       await setText(page, font, '200%');
       await eachSize(`in voice, ${font}, 200% text`, true);
+    }
+  } finally {
+    release();
+  }
+});
+
+// The way back to the newest message takes its room from the messages, as in a
+// channel: never from the box to write in, and it doesn't come and go.
+for (const [size, options] of [...smallPhones, phoneSizes[2], ['1280×800', { viewport: { width: 1280, height: 800 } }]] as const) {
+  test(`P3878 at ${size} the cue for newer direct messages fits beside the box to write in`, async ({ meet, secrets, world }) => {
+    test.setTimeout(90_000);
+    const { page } = await meet(options);
+    const { open, log } = await longDm(page, world, secrets, `p3878-a-long-name-${Date.now().toString(36)}`);
+    const phone = size !== '1280×800';
+    if (phone) await showView(page, 'Channels');
+    await open();
+    const cue = page.getByRole('button', { name: /^Jump to latest/ });
+    const composer = page.locator('.dm-composer');
+    const files = composer.getByRole('button', { name: /^Remove/ });
+    for (const font of layoutFonts) for (const text of ['100%', '200%'] as const) {
+      await setText(page, font, text);
+      await log.evaluate((el) => { el.scrollTop = el.scrollHeight / 2; });
+      const fits = async (what: string) => {
+        const where = `${size}, ${font}, ${text}, ${what}`;
+        await expect(cue, where).toBeVisible();
+        await expectUncovered(page, cue, `${where}: the cue`);
+        if (phone) await expectComposerClear(composer, page.locator('.dm-header'), mainNav(page), where);
+        else await expectUncovered(page, composer.getByRole('textbox'), `${where}: the text box`);
+        const [list, button, box] = [await boxOf(log, 'the messages'), await boxOf(cue, 'the cue'), await boxOf(composer, 'the composer')];
+        expect(list.height, `${where}: the messages keep a height`).toBeGreaterThan(20);
+        expect(button.y, `${where}: the cue is under the messages`).toBeGreaterThanOrEqual(list.y + list.height - 0.5);
+        expect(button.y + button.height, `${where}: the cue is over the composer`).toBeLessThanOrEqual(box.y + 0.5);
+        const changes = await cue.evaluate(async (el) => {
+          let seen = 0;
+          const watch = new MutationObserver((records) => { seen += records.length; });
+          watch.observe(el.parentElement ?? el, { childList: true });
+          for (let n = 0; n < 20; n++) await new Promise((done) => { requestAnimationFrame(done); });
+          watch.disconnect();
+          return seen;
+        });
+        expect(changes, `${where}: the cue comes and goes`).toBe(0);
+      };
+      await fits('nothing written');
+      await composer.getByRole('textbox').fill(draftOf(8));
+      await composer.locator('input[type="file"]').setInputFiles(grownFiles[0] ?? []);
+      await expect(files).toHaveCount(1);
+      await fits('a long draft and a file');
+      await files.click();
+      await composer.getByRole('textbox').fill('');
+    }
+  });
+}
+
+// The strip, the account notice and the header can take the whole column of the
+// smallest phone. A log without a height showed nothing, and what came in
+// counted as read all the same.
+test('P3878 at 320×568, in voice and 200% text, a direct message keeps a part of its log, and is read once it is seen', async ({ meet, secrets, world }) => {
+  test.setTimeout(90_000);
+  const tag = `p3878-voice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: tag });
+  const made = await member(world, tag, `${tag}-me`);
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 1, landing_channels: [tag] });
+  secrets.push(made.token, code);
+  // A password set by a link of someone else: the notice says so.
+  await enrollPassword(world, made, (secret) => { secrets.push(secret); });
+  const me = await ok(world, '', 'POST', '/v1/login', loginResponseV1, { name: made.name, password: accountPassword });
+  if (me.next !== 'signed_in') throw new Error('no sign-in of their own');
+  const { principal: peer, token: peerToken } = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: `${tag}-peer`, password: accountPassword });
+  secrets.push(me.token, peerToken);
+  const { conversation } = await ok(world, me.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.id });
+  const messages = `/v1/dms/${String(conversation.id)}/messages`;
+  for (let n = 1; n <= 12; n++) await ok(world, me.token, 'POST', messages, postDMMessageResponseV1, { body: `Message ${String(n)}, long enough to wrap on a phone`, client_nonce: `${tag}-${String(n)}` });
+  const { page } = await meet(smallPhones[1][1]);
+  await servePresence(page, world, me.token, tag, []);
+  // The session stays pending, so the strip shows without LiveKit (#2604).
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, made.name);
+    await expect(statusLine(page)).toContainText('Connected');
+    await openChannel(page, tag);
+    await showView(page, 'Voice');
+    await page.getByRole('region', { name: 'Voice', exact: true }).getByRole('button', { name: 'Join voice' }).click();
+    await showView(page, 'Channels');
+    await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: new RegExp(`^${peer.name}\\b`) }).click();
+    const log = page.locator('.dm-log');
+    await expect(log.locator('li[data-message]')).toHaveCount(12);
+    await expect(page.locator('.account-notice').filter({ visible: true })).toHaveCount(1);
+    for (const font of layoutFonts) {
+      await setText(page, font, '200%');
+      const where = `320×568, 200% text, ${font}, in voice`;
+      await expect.poll(async () => (await boxOf(log, 'the messages')).height, { message: `${where}: the messages keep a height` }).toBeGreaterThanOrEqual(23.5);
+      await log.evaluate((el) => { el.scrollTop = 0; });
+      const marks: string[] = [];
+      const count = (request: PageRequest) => { if (request.url().endsWith('/read-state')) marks.push(request.url()); };
+      page.on('request', count);
+      await ok(world, peerToken, 'POST', messages, postDMMessageResponseV1, { body: `Received in ${font}`, client_nonce: crypto.randomUUID() });
+      const cue = page.getByRole('button', { name: /^Jump to latest/ });
+      await expect(cue, where).toBeAttached();
+      await expect(log.getByText(`Received in ${font}`)).toBeAttached();
+      expect(marks, `${where}: read before it is seen`).toEqual([]);
+      await expectUncovered(page, cue, `${where}: the cue`);
+      await cue.click();
+      await expect.poll(() => marks.length, { message: `${where}: read once it is seen` }).toBe(1);
+      await expectUncovered(page, page.locator('.dm-composer').getByRole('textbox'), `${where}: the text box`);
+      page.off('request', count);
     }
   } finally {
     release();
@@ -6779,3 +7161,124 @@ test.describe('P3862 long names in phone messages', () => {
     await expectNameLineFits(page, messages(page).getByText(text, { exact: true }), text);
   });
 });
+
+// The compose bar should leave room for words as the side columns and controls grow.
+for (const size of ['150%', '200%'] as const) {
+  test(`P3935 the desktop composer has room for words at ${size} text`, { tag: '@cross' }, async ({ meet, secrets, world }) => {
+    const channel = `p3935-${Date.now().toString(36)}`;
+    await makeChannel(world, channel);
+    const me = await member(world, channel, `${channel}-member`);
+    secrets.push(me.token);
+    const { page } = await meet({ viewport: { width: 1280, height: 900 } });
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await setText(page, 'DejaVu Sans', size);
+
+    const composer = page.getByRole('form', { name: 'Message composer' });
+    const field = composer.getByRole('textbox');
+    const controls = [
+      composer.getByRole('button', { name: 'Attach', exact: true }),
+      composer.getByRole('combobox', { name: 'To:' }),
+      field,
+      composer.getByRole('button', { name: 'Formatting', exact: true }),
+      composer.getByRole('button', { name: 'Add emoji' }),
+      composer.getByRole('button', { name: 'Send', exact: true }),
+    ] as const;
+    const expectRoom = async (where: string) => {
+      const room = await field.evaluate((el) => {
+        const font = getComputedStyle(el);
+        const context = document.createElement('canvas').getContext('2d');
+        if (context === null) throw new Error('Cannot measure letters');
+        context.font = `${font.fontSize} ${font.fontFamily}`;
+        const letter = context.measureText('abcdefghijklmnopqrstuvwxyz').width / 26;
+        return (el.clientWidth - parseFloat(font.paddingLeft) - parseFloat(font.paddingRight)) / letter;
+      });
+      expect(room, `${where}: space for average letters`).toBeGreaterThanOrEqual(12);
+    };
+
+    for (const width of [1280, 1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      const where = `${String(width)} px at ${size}`;
+      expect(await page.locator('.channels').evaluate((el) => el.scrollWidth - el.clientWidth), `${where}: the channel column fits`).toBeLessThanOrEqual(1);
+      if (width > 1099) await expect(page.getByRole('complementary', { name: 'Members panel' })).toBeVisible();
+      await expectRoom(where);
+      await field.fill('Hello, are you coming tonight?');
+      await expectRoom(`${where}, with a draft`);
+      for (const control of controls) await expectUncovered(page, control, where);
+      const boxes = await Promise.all(controls.map((control) => boxOf(control, where)));
+      for (const [i, first] of boxes.entries()) {
+        for (const next of boxes.slice(i + 1)) {
+          // A later Tab stop is farther right on this row, or on a lower row.
+          const below = next.y >= first.y + first.height - 0.5;
+          const beside = next.x >= first.x + first.width - 0.5 && next.y + next.height > first.y;
+          expect(below || beside, `${where}: controls fit in screen order`).toBe(true);
+        }
+      }
+      await controls[0].focus();
+      for (const control of controls.slice(1)) {
+        await page.keyboard.press('Tab');
+        await expect(control).toBeFocused();
+      }
+      await field.clear();
+    }
+  });
+}
+
+test('P3935 the 360 px phone composer keeps every control on one row and 60 px for text', { tag: '@cross' }, async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 360, height: 640 }, hasTouch: true });
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  await openChannel(page, 'general');
+  await setText(page, 'DejaVu Sans', '100%');
+  const bar = page.locator('.composer:not(.dm-composer) .composer-box');
+  const field = await boxOf(bar.getByRole('textbox'), 'the phone text box');
+  expect(field.width).toBeGreaterThanOrEqual(60);
+
+  const center = field.y + field.height / 2;
+  const buttons = bar.getByRole('button');
+  await expect(buttons).toHaveCount(4);
+  for (const control of [...await buttons.all(), bar.getByRole('combobox', { name: 'To:' })]) {
+    const box = await boxOf(control, 'a control in the phone bar');
+    expect(box.y).toBeLessThan(center);
+    expect(box.y + box.height).toBeGreaterThan(center);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    await expectUncovered(page, control, 'a control in the phone bar');
+  }
+});
+
+for (const [width, height] of [[390, 844], [360, 640]] as const) {
+  test(`P3935 the app banner fits ${String(width)}×${String(height)} at 200% text`, { tag: '@cross' }, async ({ meet, world }) => {
+    const { page } = await meet({
+      viewport: { width, height },
+      hasTouch: true,
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36',
+    });
+    // Firefox's touch emulation leaves this at zero. Exercise the same
+    // download choice a touch device in desktop-site mode gets.
+    await page.addInitScript(() => { Object.defineProperty(navigator, 'maxTouchPoints', { value: 1 }); });
+    await signIn(page, world, world.tokens.browser, 'browser-test');
+    await setText(page, 'DejaVu Sans', '200%');
+
+    const name = 'Get Conch for Android or desktop';
+    const banner = page.getByRole('region', { name });
+    const line = banner.getByText(name);
+    const dismiss = banner.getByRole('button', { name: 'Dismiss app banner' });
+    await expect(banner).toBeVisible();
+    expect((await boxOf(banner, 'the app banner')).height).toBeLessThanOrEqual(height / 3);
+    const wholeWords = await line.evaluate((el) => {
+      const text = el.firstChild;
+      if (text === null) return false;
+      const range = document.createRange();
+      return [...(text.textContent ?? '').matchAll(/\S+/g)].every((word) => {
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        return range.getClientRects().length === 1;
+      });
+    });
+    expect(wholeWords, 'words stay whole when the banner wraps').toBe(true);
+    await expect(dismiss).toBeInViewport({ ratio: 1 });
+    await dismiss.click();
+    await expect(banner).toHaveCount(0);
+    await expectUncovered(page, page.getByRole('form', { name: 'Message composer' }).getByRole('textbox'), 'writing after dismissing the banner');
+  });
+}

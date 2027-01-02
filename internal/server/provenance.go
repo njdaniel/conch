@@ -65,6 +65,8 @@ var selfMadeCredentialRoutes = map[string]dmGuestPolicy{
 	"POST /v1/dms/{conversation}/messages":             dmGuestForbidden,
 	"PATCH /v1/dms/{conversation}/messages/{message}":  dmGuestForbidden,
 	"DELETE /v1/dms/{conversation}/messages/{message}": dmGuestForbidden,
+	// Translation of a conversation's messages (#2838).
+	"POST /v1/dms/{conversation}/translations": dmGuestForbidden,
 	// DM file upload, metadata and bytes (#2023).
 	"POST /v1/dms/{conversation}/files":               dmGuestForbidden,
 	"GET /v1/dms/{conversation}/files/{file}":         dmGuestForbidden,

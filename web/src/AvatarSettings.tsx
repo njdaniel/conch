@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { busyButton } from './busyButton';
+import { dismissOnEscape, focusWasLost } from './pageModal';
 import { Glyph } from './Icons';
 import { maxImageHeaderBytes, validateImage } from './image';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_SOURCE_AXIS, MAX_AVATAR_SOURCE_PIXELS, MAX_AVATAR_UPLOAD_BYTES } from './schema/principal';
@@ -26,9 +27,9 @@ const center: Crop = { x: 50, y: 50, zoom: 1 };
 
 const exif = [0x45, 0x78, 0x69, 0x66, 0, 0];
 
-// validateImage compares decoded dimensions against the unrotated JPEG header.
-// Some browsers apply EXIF even with imageOrientation: 'none'. Remove EXIF
-// from the bounded header of the validation copy so that check stays exact.
+// validateImage takes a JPEG whose decoded axes are swapped against its header,
+// because browsers apply EXIF. Remove EXIF from the bounded header of the
+// validation copy, so here the decoder shows the photo as it is stored.
 // Reject a JPEG if that prefix does not contain the whole header before its scan.
 // The original file is still decoded with its orientation for the crop.
 async function unorientedForValidation(file: File): Promise<Blob | null> {
@@ -91,6 +92,8 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
   const fileInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const restoreStatusFocus = useRef(false);
   const removalPrompt = useRef<HTMLDivElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const restoreRemovalFocus = useRef(false);
@@ -122,16 +125,22 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
   useLayoutEffect(() => {
     if (confirming && !avatar) {
       // Check where focus is while the prompt is still mounted.
-      restoreRemovalFocus.current = removalPrompt.current?.contains(document.activeElement) ?? false;
-      setConfirming(false);
+      cancelRemoval();
     } else if (!confirming && restoreRemovalFocus.current) {
       restoreRemovalFocus.current = false;
-      (removeButton.current ?? fileInput.current)?.focus();
+      if (focusWasLost()) (removeButton.current ?? fileInput.current)?.focus();
     }
   }, [avatar, confirming]);
   useLayoutEffect(() => {
-    if (line?.refused === false) status.current?.focus();
-  }, [line]);
+    if (!restoreStatusFocus.current) return;
+    restoreStatusFocus.current = false;
+    if (focusWasLost()) status.current?.focus();
+  });
+
+  function cancelRemoval() {
+    restoreRemovalFocus.current = focusWasLost(removalPrompt.current);
+    setConfirming(false);
+  }
 
   function refuse(text: string) {
     setLine({ text, refused: true });
@@ -186,6 +195,7 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
     const { signal } = controller;
     const stopped = () => signal.aborted;
     request.current = controller;
+    if (remove) restoreStatusFocus.current = focusWasLost(removalPrompt.current);
     setConfirming(false);
     setBusy(true);
     setLine(null);
@@ -199,6 +209,7 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
       const result = bytes === null ? await api.deleteAvatar(id, signal) : await api.putAvatar(id, bytes, signal);
       if (stopped()) return;
       if (result.ok) {
+        if (!remove) restoreStatusFocus.current = document.activeElement === saveButton.current;
         changed.current(result.value?.sha256 ?? null);
         setBitmap(null);
         setLine({ text: remove ? 'Profile picture removed.' : 'Profile picture saved.', refused: false });
@@ -244,17 +255,14 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
           <label>Horizontal position<input type="range" disabled={busy} min={0} max={100} value={crop.x} onChange={(event) => { setCrop({ ...crop, x: event.currentTarget.valueAsNumber }); }} /></label>
           <label>Vertical position<input type="range" disabled={busy} min={0} max={100} value={crop.y} onChange={(event) => { setCrop({ ...crop, y: event.currentTarget.valueAsNumber }); }} /></label>
           {!canSave ? <p className="notice">Picture preview is unavailable in this browser.</p> : null}
-          <button type="button" disabled={!canSave} {...busyButton(busy)} onClick={() => { void write(false); }}>Save picture</button>
+          <button ref={saveButton} type="button" disabled={!canSave} {...busyButton(busy)} onClick={() => { void write(false); }}>Save picture</button>
         </fieldset>
       )}
       {confirming ? (
-        <div ref={removalPrompt} role="group" aria-labelledby={confirmId} className="avatar-remove">
+        <div ref={removalPrompt} role="group" aria-labelledby={confirmId} className="avatar-remove" onKeyDown={(event) => { dismissOnEscape(event, cancelRemoval); }}>
           <p id={confirmId}>Remove your profile picture?</p>
           <button type="button" onClick={() => { void write(true); }}>Yes, remove picture</button>
-          <button type="button" autoFocus onClick={() => {
-            restoreRemovalFocus.current = true;
-            setConfirming(false);
-          }}>Cancel</button>
+          <button type="button" autoFocus onClick={cancelRemoval}>Cancel</button>
         </div>
       ) : avatar ? (
         <button ref={removeButton} type="button" disabled={busy || checking} onClick={() => { setConfirming(true); }}>Remove picture</button>

@@ -105,12 +105,13 @@ export interface CredentialStore {
   // Calls back when another tab removes or replaces the lasting credential
   // (or clears the storage), or, given key, changes that preference key.
   // Returns the function that stops listening.
-  onLastingChange(callback: () => void, key?: string): () => void;
+  onLastingChange(callback: (value: string | null, changed: string | null) => void, key?: string): () => void;
   // Small, non-secret, per-account preferences kept beside it, in the lasting
   // storage. readPreference gives null when there is none or the storage is
   // refused.
   readPreference(key: string): string | null;
-  writePreference(key: string, value: string): void;
+  // Null removes the preference. False means the write was refused.
+  writePreference(key: string, value: string | null): boolean;
 }
 
 export type NotificationPermissionState = 'default' | 'denied' | 'granted' | 'unsupported';

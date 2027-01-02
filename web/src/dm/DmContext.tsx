@@ -3,16 +3,15 @@
 // the voice client's, and nothing here reads or writes it: opening, switching
 // or closing a conversation changes the middle of the page and never the
 // voice destination (the voice strip is mounted beside it, untouched).
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useBlocksContext } from '../blocks';
+import { pruneDmStored } from '../state/draftStore';
 import { publishUnread } from '../state/unread';
 import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
-import { pendingSends, type PendingSends } from './model';
+import type { DmDrafts } from './drafts';
+import type { PendingSends } from './model';
+import { useDmDraftOwners, type DmDraftHandoff } from './sessionDrafts';
 import { useDmInbox, type Inbox } from './useDmInbox';
-
-export interface DmDrafts {
-  get(conversation: number): string;
-  set(conversation: number, text: string): void;
-}
 
 export interface DmValue {
   readonly api: DmApi;
@@ -45,50 +44,57 @@ export function useDm(): DmValue | null {
 }
 
 export function DmProvider({ scope, me, api, children }: { readonly scope: string; readonly me: number; readonly api?: DmApi; readonly children: ReactNode }) {
-  const { dmAccess } = useDmValue(true, scope, me, api);
+  const { blocked } = useBlocksContext();
+  const { dmAccess } = useDmValue(true, scope, me, api, undefined, blocked);
   return <DmContext.Provider value={dmAccess}>{children}</DmContext.Provider>;
 }
 
 const noSubscription = () => () => undefined;
 const noRefusal = () => null;
 
-export function useDmValue(allowed: boolean, scope: string, me: number, source?: DmApi) {
-  const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope]);
+export function useDmValue(capability: boolean | undefined, scope: string, me: number, source?: DmApi, handoff?: DmDraftHandoff, blocked?: ReadonlySet<number>) {
+  const allowed = capability === true;
+  const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope, me]);
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
-  const api = allowed && refusal === null ? session?.api ?? source ?? null : null;
-  const inbox = useDmInbox(api, scope);
+  const api = allowed && refusal !== 'own_sign_in_required' ? session?.api ?? source ?? null : null;
+  const cancelSends = useMemo(() => ({ current: null as (() => void) | null }), [api, scope]);
+  const cancelWaiting = useCallback(() => { cancelSends.current?.(); }, [cancelSends]);
+  const inbox = useDmInbox(api, scope, refusal === 'forbidden', cancelWaiting);
+  const { status, enabled } = inbox.state;
+  const suspended = refusal === 'forbidden' || status === 'forbidden';
   // For the desktop app's inbox row of this server (issue #3037): whether
   // any conversation is unread, not which.
-  const anyUnread = api === null ? null : inbox.unread > 0;
+  const anyUnread = api === null || suspended ? null : inbox.unread > 0;
   useEffect(() => {
     publishUnread('dms', anyUnread);
   }, [anyUnread]);
   useEffect(() => () => {
     publishUnread('dms', null);
   }, []);
-  // Drafts are per conversation (kind and id, never an id alone) and live as
-  // long as the scope: an account or server change drops them.
-  const drafts = useMemo<DmDrafts>(() => {
-    const held = new Map<string, string>();
-    return {
-      get: (conversation) => held.get(`dm:${String(conversation)}`) ?? '',
-      set: (conversation, text) => {
-        if (text === '') held.delete(`dm:${String(conversation)}`);
-        else held.set(`dm:${String(conversation)}`, text);
-      },
-    };
-  }, [scope]);
-  const sendsFor = useMemo(() => {
-    const held = new Map<number, PendingSends>();
-    return (conversation: number) => {
-      const existing = held.get(conversation);
-      if (existing !== undefined) return existing;
-      const sends = pendingSends();
-      held.set(conversation, sends);
-      return sends;
-    };
-  }, [scope]);
-  const dm: DmValue | null = api === null ? null : { api, scope, me, inbox, drafts, sendsFor };
-  const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? 'capability_missing';
+  // A route refusal hides the inbox and transcript while the same sign-in
+  // checks access again. Confirmed loss still ends the drafts.
+  const lost = capability === false || refusal === 'own_sign_in_required' || status === 'own_sign_in_required';
+  // With a handoff, let the page take the drafts when the 401 ends the sign-in.
+  const draftApi = lost || (status === 'revoked' && handoff === undefined) ? null : api;
+  // The page's sign-in lifecycle owns browser storage for its own API.
+  const memory = useMemo(() => draftApi !== null && source === undefined ? { principal: me, scope } : undefined, [draftApi, source, me, scope]);
+  const owners = useDmDraftOwners(draftApi, memory, scope, me, lost, handoff);
+  const { drafts, sendsFor } = owners;
+  useLayoutEffect(() => {
+    cancelSends.current = owners.cancelWaiting;
+    return () => { cancelSends.current = null; };
+  }, [owners, cancelSends]);
+  useLayoutEffect(() => {
+    if (blocked !== undefined) owners.cancelWaiting(blocked);
+  }, [owners, blocked]);
+  useLayoutEffect(() => {
+    if (!enabled || suspended) drafts.cancelUploads();
+    if (!enabled || suspended || status === 'revoked') owners.cancelWaiting();
+  }, [enabled, suspended, status, drafts, owners]);
+  useLayoutEffect(() => {
+    if (lost && me > 0 && source === undefined) pruneDmStored(me, scope, () => false);
+  }, [lost, me, scope, source]);
+  const dm: DmValue | null = api === null || suspended ? null : { api, scope, me, inbox, drafts, sendsFor };
+  const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? (suspended ? 'forbidden' : 'capability_missing');
   return { dm, dmAccess, selectDm: inbox.select };
 }

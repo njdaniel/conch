@@ -1,7 +1,9 @@
+import { busyButton } from './busyButton';
+import { dismissOnEscape, useRemovedFocus } from './pageModal';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
-import { canDo } from './admin/permissions';
+import { canDo, lostAnswer, writeRefusalLine } from './admin/permissions';
 import type { ChannelMemberV1 } from './schema/channel';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { MessageV2 } from './schema/message';
@@ -43,6 +45,15 @@ const moderationActionLabels: Readonly<Record<ModerationOperation, string>> = {
   removeMessage: 'Remove message',
   removeOwnMessage: 'Remove message',
 };
+const moderationOutcomes: Readonly<Record<ModerationOperation, (name: string) => string>> = {
+  kickVoice: (name) => `${name} was removed from voice`,
+  banMember: (name) => `${name} was banned from the channel`,
+  unbanMember: (name) => `the ban on ${name} was lifted`,
+  removeMessage: () => 'the message was removed',
+  removeOwnMessage: () => 'the message was removed',
+};
+
+export const ModerationReads = createContext<((op: ModerationOperation) => void) | null>(null);
 
 export function moderationQuestion(op: ModerationOperation, name: string, channel: string): string {
   switch (op) {
@@ -53,8 +64,10 @@ export function moderationQuestion(op: ModerationOperation, name: string, channe
     case 'removeMessage': return `Remove ${name} in #${channel} for everyone in its audience. Future reads show a tombstone; server backups and copies already received cannot be recalled.`;
   }
 }
-export function ModerationConfirm({ op, id, name, channel, channelId, onClose, onDone, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly channelId?: number | undefined; readonly onClose: () => void; readonly onDone?: () => void; readonly onUnauthorized?: () => void }) {
+export function ModerationConfirm({ op, id, name, channel, channelId, onClose, onDone, onLost, onUnauthorized }: { readonly op: ModerationOperation; readonly id: number; readonly name: string; readonly channel: string; readonly channelId?: number | undefined; readonly onClose: () => void; readonly onDone?: () => void; readonly onLost?: (line: string) => void; readonly onUnauthorized?: () => void }) {
+  const read = useContext(ModerationReads);
   const cancel = useRef<HTMLButtonElement>(null);
+  const restore = useRemovedFocus(() => cancel.current?.focus());
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<string | null>(null);
@@ -70,16 +83,23 @@ export function ModerationConfirm({ op, id, name, channel, channelId, onClose, o
       setLine(op === 'unbanMember' ? 'Ban lifted or already absent. Unban does not re-add them.' : op === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed or already absent/removed.');
       onDone?.();
     } else if (result.failure === 'unauthorized') { setLine('Your sign-in has expired. Sign in again.'); onUnauthorized?.(); }
-    else setLine(result.code === channelMismatch ? `${channelMovedLine} Nothing was removed or changed.` : result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? (result.failure === 'network' ? 'Cannot reach the server. Try again.' : `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`));
+    else if (lostAnswer(result)) {
+      const problem = writeRefusalLine(result, '', moderationOutcomes[op](name));
+      setLine(problem);
+      onLost?.(problem);
+      read?.(op);
+    } else setLine(result.code === channelMismatch ? `${channelMovedLine} Nothing was removed or changed.` : result.code === 'voice_unavailable' ? 'Voice removal was incomplete. Retry; the participant may still be connected.' : result.message ?? `The server refused the change${result.code === undefined ? '.' : ` (${result.code}).`}`);
   }
-  return <div role="group" aria-label="Confirm moderation" className="member-confirm" onKeyDown={(event) => {
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); onClose(); }
+  return <div role="group" aria-label="Confirm moderation" className="member-confirm" {...restore} onKeyDown={(event) => {
+    dismissOnEscape(event, () => {
+      if (!lock.current) onClose();
+    });
   }}>
     <p>{moderationQuestion(op, name, channel)}</p>
     {line === null ? null : <p role="status">{line}</p>}
     <div className="actions">
-      {!done ? <button type="button" className="danger" disabled={busy} onClick={() => void save()}>{line === null ? moderationActionLabels[op] : 'Retry'}</button> : null}
-      <button ref={cancel} type="button" disabled={busy} onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
+      {!done ? <button type="button" className="danger" {...busyButton(busy)} onClick={() => void save()}>{line === null ? moderationActionLabels[op] : 'Retry'}</button> : null}
+      <button ref={cancel} type="button" {...busyButton(busy)} onClick={() => { if (!lock.current) onClose(); }}>{done ? 'Close' : 'Cancel'}</button>
     </div>
   </div>;
 }

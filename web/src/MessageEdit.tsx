@@ -3,10 +3,11 @@
 // and the author's Earlier versions. The server is the authority on every
 // one of these: the page hiding Edit is a convenience, and each refusal has
 // its own line.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { archivedLine, channelArchived } from './archived';
+import { EditConflictNotice, revealEditor, useEditConflict } from './EditConflict';
 import { Linkified } from './Linkified';
 import { useCoarsePointer } from './phone';
 import { fileAttachmentPayloadSchema } from './schema/file';
@@ -15,6 +16,81 @@ import type { PrincipalKind } from './schema/principal';
 import { dateTimeOf, timeOf } from './time';
 
 export const editWindowMs = MESSAGE_EDIT_WINDOW_SECONDS * 1000;
+
+export type EditHandoff<T> = { readonly action: T; readonly saving: boolean };
+
+export function deferEditAction<T>(action: T, saving: boolean, changed: boolean): EditHandoff<T> | null {
+  // A sent edit can't be taken back, and if it fails its text is still wanted.
+  return saving || changed ? { action, saving } : null;
+}
+
+export function EditSaveWait({ anchor, action = 'edit' }: {
+  readonly anchor?: RefObject<HTMLElement | null>;
+  readonly action?: 'edit' | 'open-thread' | 'close-thread' | 'open-message';
+}) {
+  useLayoutEffect(() => {
+    // The action menu is gone. Keep the keyboard at the chosen message.
+    if (document.activeElement === document.body) anchor?.current?.focus({ preventScroll: true });
+  }, [anchor]);
+  const then = action === 'edit' ? 'This one opens after it.'
+    : action === 'open-thread' ? 'The thread opens after it.'
+      : action === 'close-thread' ? 'The thread closes after it.'
+        : 'The message opens after it.';
+  return <p role="status" className="hint">Saving your other edit. {then}</p>;
+}
+
+// Keep the usual focus return unless the reader moved on during the save.
+function watchEditPosition(target: HTMLElement | null, fallback: HTMLElement | null): () => boolean {
+  if (target === null) return () => false;
+  const scroller = target.closest<HTMLElement>('.log, .dm-log, .thread-page .thread-view') ?? fallback;
+  const controller = new AbortController();
+  const options = { signal: controller.signal, capture: true };
+  let moved = false;
+  let top = scroller?.scrollTop;
+  let height = scroller?.scrollHeight;
+  let viewport = scroller?.clientHeight;
+  const noteScroll = () => {
+    if (scroller === null) return;
+    // A resize can move the scroll on its own.
+    if (scroller.scrollHeight === height && scroller.clientHeight === viewport && scroller.scrollTop !== top) moved = true;
+    top = scroller.scrollTop;
+    height = scroller.scrollHeight;
+    viewport = scroller.clientHeight;
+  };
+  const noteElsewhere = (event: Event) => {
+    if (target.isConnected && event.target instanceof Node && !target.contains(event.target)) moved = true;
+  };
+  scroller?.addEventListener('scroll', noteScroll, options);
+  document.addEventListener('click', noteElsewhere, options);
+  document.addEventListener('focusin', noteElsewhere, options);
+  return () => {
+    if (!controller.signal.aborted) {
+      noteScroll();
+      controller.abort();
+    }
+    return moved;
+  };
+}
+
+export function useEditPosition() {
+  const tracked = useRef<(() => boolean) | null>(null);
+  const finish = useCallback(() => {
+    const moved = tracked.current?.() ?? false;
+    tracked.current = null;
+    return moved;
+  }, []);
+  useEffect(() => () => { finish(); }, [finish]);
+  const start = useCallback((target: HTMLElement | null, fallback: HTMLElement | null = null) => {
+    finish();
+    const check = watchEditPosition(target, fallback);
+    tracked.current = check;
+    return () => {
+      if (tracked.current === check) tracked.current = null;
+      return check();
+    };
+  }, [finish]);
+  return { start, finish };
+}
 
 // canEdit says whether the page offers Edit on a message: the viewer's own,
 // the viewer a person, no payload or a file attachment (whose files stay as
@@ -279,33 +355,47 @@ function refusalOf(result: Exclude<api.EditResult, { readonly ok: true }>, atLim
 // it, not the box.
 export function MessageEditor({
   message,
+  original,
+  lastSent,
+  onSent,
+  onOriginal,
+  paused,
   channel,
   text,
   onText,
   onCancel,
-  onSaved,
   onGone,
   onFinal,
   atLimit = false,
   onUnauthorized,
   discard,
   label,
+  saving,
+  waitAction,
+  focusOnOpen,
   focusRequest = 0,
 }: {
   // Changes when an already open editor is requested again.
   readonly focusRequest?: number;
+  readonly focusOnOpen: boolean;
+  readonly saving: boolean;
+  readonly waitAction?: 'open-thread' | 'close-thread' | 'open-message' | undefined;
   // The editor's accessible name: the author and time, never the id.
   readonly label: string;
-  // The message as held now: its body is what Save compares with.
+  // The message as held now, and the text the edit began with.
   readonly message: MessageV2;
+  readonly original: string;
+  readonly lastSent: string | null;
+  readonly onSent: (body: string) => (result: api.EditResult, moved: boolean, editorPresent: boolean) => void;
+  readonly onOriginal: (body: string) => void;
+  readonly paused?: string | undefined;
   readonly channel: string;
   readonly text: string;
   readonly onText: (text: string) => void;
   readonly onCancel: () => void;
-  readonly onSaved: (message: MessageV2) => void;
   // The message is no longer the person's to edit: the editor closes and the
   // line is shown under the message.
-  readonly onGone: (line: string) => void;
+  readonly onGone: (line: string, moved: boolean) => void;
   // A refusal ended the message's edits for good: the page stops offering Edit.
   readonly onFinal?: (() => void) | undefined;
   // Ten edits are known already (issue #1031).
@@ -315,9 +405,10 @@ export function MessageEditor({
   readonly discard?: { readonly onDiscard: () => void; readonly onKeep: () => void } | undefined;
 }): ReactNode {
   const box = useRef<HTMLTextAreaElement>(null);
+  const conflict = useEditConflict(original, message.body, lastSent, onOriginal, box);
   const editor = useRef<HTMLDivElement>(null);
   const discardButton = useRef<HTMLButtonElement>(null);
-  const [saving, setSaving] = useState(false);
+  const { start: trackSave } = useEditPosition();
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [waiting, setWaiting] = useState(false);
   // atLimit as of now: a save in flight classifies its answer by this, not by
@@ -327,6 +418,7 @@ export function MessageEditor({
   const hint = useId();
   const coarse = useCoarsePointer();
   const error = useId();
+  const pause = useId();
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -337,10 +429,10 @@ export function MessageEditor({
 
   useEffect(() => {
     const el = box.current;
-    if (el === null) return;
+    if (el === null || !focusOnOpen) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
-  }, [focusRequest]);
+  }, [focusOnOpen, focusRequest]);
 
   // The editor is taller than the text it replaced, and Save and Cancel are
   // below the box: bring the whole editor into view (issue #3123), before the
@@ -348,9 +440,10 @@ export function MessageEditor({
   // the box grows with a longer text the same applies.
   const lines = Math.min(8, Math.max(2, text.split('\n').length));
   useLayoutEffect(() => {
-    const el = editor.current;
-    if (el !== null && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-  }, [focusRequest, lines]);
+    if (focusOnOpen || editor.current?.contains(document.activeElement) || conflict.warning !== null) {
+      revealEditor(editor.current, conflict.warning);
+    }
+  }, [focusOnOpen, focusRequest, lines, conflict.warning]);
 
   // A rate refusal showing when the tenth edit becomes known is the limit.
   const finalNow = useRef(onFinal);
@@ -386,22 +479,20 @@ export function MessageEditor({
   const canSave = !saving && !waiting && refusal?.final !== true && text.trim() !== '' && text !== message.body;
 
   async function save() {
-    if (!canSave) return;
-    setSaving(true);
+    if (!canSave || paused !== undefined || conflict.warnBeforeSave()) return;
+    const checkPosition = trackSave(editor.current);
+    const settle = onSent(text);
     const result = await api.editMessage(channelRef(channel, message.channel_id), message.id, text);
-    if (!live.current) return;
-    setSaving(false);
-    if (result.ok) {
-      onSaved(result.message);
-      return;
-    }
+    const moved = checkPosition();
+    settle(result, moved, live.current);
+    if (!live.current || result.ok) return;
     if (result.failure === 'unauthorized') {
       onUnauthorized?.();
       return;
     }
     const next = refusalOf(result, limited.current);
     if (next.gone === true) {
-      onGone(next.line);
+      onGone(next.line, moved);
       return;
     }
     if (next.final === true) onFinal?.();
@@ -418,7 +509,7 @@ export function MessageEditor({
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
-    void save();
+    if (!event.repeat) void save();
   }
 
   return (
@@ -443,6 +534,7 @@ export function MessageEditor({
           {refusal.line}
         </p>
       )}
+      {waitAction === undefined ? null : <EditSaveWait action={waitAction} />}
       {discard === undefined ? null : (
         <div role="alertdialog" aria-label="Discard your edit?" className="edit-discard">
           <p>Discard your edit?</p>
@@ -454,11 +546,16 @@ export function MessageEditor({
           </button>
         </div>
       )}
+      {paused === undefined ? null : <p id={pause} role="status" className="hint">{paused}</p>}
+      <EditConflictNotice body={conflict.warning} />
       <div className="editor-actions">
         <button
           type="button"
           className="primary"
-          disabled={!canSave}
+          disabled={paused === undefined && !canSave}
+          aria-disabled={paused === undefined ? undefined : true}
+          aria-describedby={paused === undefined ? undefined : pause}
+          onKeyDown={conflict.guardSaveKey}
           onClick={() => {
             void save();
           }}

@@ -27,7 +27,7 @@ import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
 import { AddPerson, JoiningSettings, OpenApproval, OpenTranslationSettings, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
-import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
+import { dismissOnEscape, DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, RosterInList, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
@@ -140,6 +140,7 @@ export function Lobby({
   renderSettings,
   onInviteTo,
   onLeft,
+  onLeaveLost,
   channelNotifications,
   onUnauthorized,
   onAddPerson,
@@ -218,6 +219,7 @@ export function Lobby({
   readonly renderSettings?: (channel: ChannelV0, change: SettingsChange, close: () => void) => ReactNode;
   readonly onInviteTo?: (channel: ChannelV0) => void;
   readonly onLeft?: (name: string) => void;
+  readonly onLeaveLost?: () => void;
   // Each channel's notifications, in its ⋯ menu (issue #1831); absent, none.
   readonly channelNotifications?: ChannelNotificationControls;
   readonly onUnauthorized?: () => void;
@@ -831,20 +833,21 @@ export function Lobby({
     setPanelOpen(false);
     membersClosed.current = true;
   }
-  // Everything behind the drawn-over members panel is inert, so Tab past its
+  // Everything behind a drawer is inert, so Tab past its
   // last control would leave the page for the browser's own chrome: it wraps
   // instead, first to last and last to first, as in any modal dialog. A key
   // something inside has already used (a menu, the profile card) is left alone.
-  function onMembersKey(event: KeyboardEvent) {
+  function onDrawerKey(event: KeyboardEvent<HTMLElement>, close: () => void) {
     if (event.key === 'Escape') {
-      onEscape(closeMembers)(event);
+      dismissOnEscape(event, close);
       return;
     }
     if (event.key !== 'Tab' || event.defaultPrevented) return;
-    const body = membersBody.current;
-    if (body === null) return;
+    const body = event.currentTarget;
+    const laidOut = body.getClientRects().length > 0;
     const stops = [body, ...body.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]')].filter(
-      (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.closest('[hidden], [inert]') === null,
+      (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.closest('[hidden], [inert], details:not([open]) > :not(summary)') === null
+        && (!laidOut || (el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible')),
     );
     const first = stops[0];
     const last = stops[stops.length - 1];
@@ -859,13 +862,6 @@ export function Lobby({
       (event.shiftKey ? last : first).focus();
     }
   }
-  // Escape closes the panel focus is in, and the panel's button gets focus.
-  const onEscape = (close: () => void) => (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
-    event.preventDefault();
-    close();
-  };
-
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
   // Not tied to voice: a banner that came and went with joining and leaving
   // moved the page by its height each time (issue #3127). It gives way only
@@ -1015,6 +1011,7 @@ export function Lobby({
                   {...(renderSettings === undefined ? {} : { renderSettings })}
                   {...(onInviteTo === undefined ? {} : { onInvite: onInviteTo })}
                   {...(onLeft === undefined ? {} : { onLeft })}
+                  {...(onLeaveLost === undefined ? {} : { onLeaveLost })}
                   {...(channelNotifications === undefined ? {} : { notifications: channelNotifications })}
                   {...(onUnauthorized === undefined ? {} : { onUnauthorized })}
                   onJoinVoice={(channel) => {
@@ -1097,7 +1094,7 @@ export function Lobby({
               aria-label="Members list"
               data-shortcut-region=""
               role="region"
-              onKeyDown={membersOver ? onMembersKey : undefined}
+              onKeyDown={membersOver ? (event) => { onDrawerKey(event, closeMembers); } : undefined}
               onBlur={membersOver ? (event) => {
                 if (event.relatedTarget === null) window.setTimeout(recoverFocus, 0);
               } : undefined}
@@ -1165,7 +1162,7 @@ export function Lobby({
           role="dialog"
           aria-modal="true"
           aria-labelledby="settings-heading"
-          className="drawer" hidden={!settingsOpen} inert={asking} onKeyDown={onEscape(closeSettings)}>
+          className="drawer" hidden={!settingsOpen} inert={asking} onKeyDown={(event) => { onDrawerKey(event, closeSettings); }}>
           <div className="drawer-head">
             <h2 id="settings-heading" ref={settingsHeading} tabIndex={-1}>
               Settings
@@ -1178,110 +1175,112 @@ export function Lobby({
               <span className="label">Close</span>
             </button>
           </div>
-          <section aria-label="Account" className="drawer-section">
-            <p className="who">
-              <Avatar id={me} name={name} avatar={avatar} />
-              <span>
-                Signed in as <strong>{name}</strong>
-                <br />
-                <span className="hint">{origin}</span>
-              </span>
-            </p>
-            {profilePicture}
-            {account}
-            {accountSecurity == null && signIns === undefined ? null : (
-              <section aria-labelledby="account-security-heading" className="account-security">
-                <h3 id="account-security-heading">Account and security</h3>
-                {accountSecurity}
-                {signIns?.((label, mark) => {
-                  setConfirming({ kind: 'here', label, mark });
-                })}
+          <div className="drawer-body">
+            <section aria-label="Account" className="drawer-section">
+              <p className="who">
+                <Avatar id={me} name={name} avatar={avatar} />
+                <span>
+                  Signed in as <strong>{name}</strong>
+                  <br />
+                  <span className="hint">{origin}</span>
+                </span>
+              </p>
+              {profilePicture}
+              {account}
+              {accountSecurity == null && signIns === undefined ? null : (
+                <section aria-labelledby="account-security-heading" className="account-security">
+                  <h3 id="account-security-heading">Account and security</h3>
+                  {accountSecurity}
+                  {signIns?.((label, mark) => {
+                    setConfirming({ kind: 'here', label, mark });
+                  })}
+                </section>
+              )}
+            </section>
+            {appearance}
+            {browser && !desktop ? <YourServers self={origin} unread={totalUnread} /> : null}
+            {admin === undefined || admin === null ? null : (
+              <section aria-label="Administration" className="drawer-section">
+                {admin}
               </section>
             )}
-          </section>
-          {appearance}
-          {browser && !desktop ? <YourServers self={origin} unread={totalUnread} /> : null}
-          {admin === undefined || admin === null ? null : (
-            <section aria-label="Administration" className="drawer-section">
-              {admin}
-            </section>
-          )}
-          <section aria-label="Sign out" className="drawer-section signout">
-            {visit !== undefined ? (
-              visit
-            ) : confirming === null ? (
-              <>
-                <div className="actions">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirming({ kind: 'here' });
-                    }}
-                    aria-describedby="signout-note"
-                  >
-                    Sign out
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      setConfirming({ kind: 'everywhere' });
-                    }}
-                    aria-describedby="signout-note"
-                  >
-                    Sign out everywhere
-                  </button>
+            <section aria-label="Sign out" className="drawer-section signout">
+              {visit !== undefined ? (
+                visit
+              ) : confirming === null ? (
+                <>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirming({ kind: 'here' });
+                      }}
+                      aria-describedby="signout-note"
+                    >
+                      Sign out
+                    </button>
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() => {
+                        setConfirming({ kind: 'everywhere' });
+                      }}
+                      aria-describedby="signout-note"
+                    >
+                      Sign out everywhere
+                    </button>
+                  </div>
+                  <p id="signout-note" className="hint">
+                    Sign out ends this sign-in {desktop ? 'in this app' : 'in every tab of this browser'}. Sign out everywhere ends all of yours, on every device.
+                    {passwordSet
+                      ? ' Either way, you sign in again with your name and password.'
+                      : ' Either way, you will need a new link from an operator to come back into this account.'}
+                  </p>
+                </>
+              ) : (
+                <div role="group" aria-labelledby="signout-question" className="signout-confirm">
+                  <p id="signout-question">{signOutQuestion(confirming, passwordSet, desktop)}</p>
+                  {waitsForPassword ? <p className="hint">{passwordChangeWait}</p> : null}
+                  <div className="actions">
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={waitsForPassword}
+                      onClick={() => {
+                        setConfirming(null);
+                        if (confirming.kind === 'here') onSignOut(confirming.label === undefined ? undefined : confirming.mark ?? null);
+                        else onSignOutEverywhere();
+                      }}
+                    >
+                      {confirming.kind === 'here' ? 'Yes, sign out' : 'Yes, sign out everywhere'}
+                    </button>
+                    <button
+                      ref={cancel}
+                      type="button"
+                      onClick={() => {
+                        setConfirming(null);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
-                <p id="signout-note" className="hint">
-                  Sign out ends this sign-in {desktop ? 'in this app' : 'in every tab of this browser'}. Sign out everywhere ends all of yours, on every device.
-                  {passwordSet
-                    ? ' Either way, you sign in again with your name and password.'
-                    : ' Either way, you will need a new link from an operator to come back into this account.'}
+              )}
+              {signOutProblem === null ? null : (
+                <p role="alert" className="notice">
+                  {signOutProblem}
                 </p>
-              </>
-            ) : (
-              <div role="group" aria-labelledby="signout-question" className="signout-confirm">
-                <p id="signout-question">{signOutQuestion(confirming, passwordSet, desktop)}</p>
-                {waitsForPassword ? <p className="hint">{passwordChangeWait}</p> : null}
-                <div className="actions">
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={waitsForPassword}
-                    onClick={() => {
-                      setConfirming(null);
-                      if (confirming.kind === 'here') onSignOut(confirming.label === undefined ? undefined : confirming.mark ?? null);
-                      else onSignOutEverywhere();
-                    }}
-                  >
-                    {confirming.kind === 'here' ? 'Yes, sign out' : 'Yes, sign out everywhere'}
-                  </button>
-                  <button
-                    ref={cancel}
-                    type="button"
-                    onClick={() => {
-                      setConfirming(null);
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-            {signOutProblem === null ? null : (
-              <p role="alert" className="notice">
-                {signOutProblem}
-              </p>
-            )}
-          </section>
-          <section aria-label="Help" className="drawer-section">
-            <KeyboardShortcutsEntry onOpen={openShortcuts} />
-            {browser && androidApp.offer === null ? (
-              <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
-            ) : null}
-            {report}
-            <ServerVersion className="hint" quiet health={health} />
-          </section>
+              )}
+            </section>
+            <section aria-label="Help" className="drawer-section">
+              <KeyboardShortcutsEntry onOpen={openShortcuts} />
+              {browser && androidApp.offer === null ? (
+                <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
+              ) : null}
+              {report}
+              <ServerVersion className="hint" quiet health={health} />
+            </section>
+          </div>
         </div>
         {overlay}
       </div>

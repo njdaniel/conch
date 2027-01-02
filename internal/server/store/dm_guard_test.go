@@ -75,7 +75,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 		"DMConversationFor", "ListDMConversations", "DMMessageFor", "ListDMMessagesPage",
 		"ListDMChanges", "SearchDMMessages", "DMReadMarkFor", "DMFileVisibleTo",
 		"DMSnapshotFor", "DMFrameAllowed", "DMMessageFrameRecipients", "DMPushTargets",
-		"MissedCallPushTargets", "RingingCallPushTargets",
+		"MissedCallPushTargets", "RingingCallPushTargets", "DMTranslationSources", "func dmTranslationSourceTx",
 		// The pending feed's DM and missed-call readers (notifications.go
 		// calls them) are package functions, pinned the same way.
 		"func pendingDMCandidates", "func pendingMissedCallCandidates",

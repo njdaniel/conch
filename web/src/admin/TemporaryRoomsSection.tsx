@@ -28,7 +28,7 @@ import {
   type PutTemporaryRoomSettingsRequestV1,
 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, consequenceLines, refusalLine } from './permissions';
+import { canDo, consequenceLines, lostAnswer, readRefusalLine, writeRefusalLine } from './permissions';
 import { LimitsList, profileName } from './PermissionsSection';
 import { isRoomLimit, roomsOpenLine, temporaryRoomsDisclosure, type TemporaryRooms } from './temporaryRooms';
 
@@ -122,7 +122,10 @@ function SettingsForm({ rooms, onUnauthorized }: { readonly rooms: TemporaryRoom
         setGraceEdit(null);
         setLine({ text: request.enabled === false ? 'Temporary voice rooms are off, and every room is closed.' : 'Saved.', refused: false });
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'Nothing was changed.'), refused: true });
+      else {
+        setLine({ text: writeRefusalLine(result, 'Nothing was changed.', 'the setting was saved'), refused: true });
+        if (lostAnswer(result)) void rooms.read();
+      }
     });
   }
 
@@ -353,7 +356,7 @@ function RoomLimits({ refresh, onUnauthorized }: { readonly refresh: number; rea
       if (result.ok) setPreview({ key, request: sent, result: result.value });
       else if (result.failure === 'unauthorized') onUnauthorized();
       else {
-        setPreviewLine(refusalLine(result, 'Nothing was saved.'));
+        setPreviewLine(readRefusalLine(result, 'Nothing was saved.'));
         // Read again: the change is then checked against the new revision.
         if (result.code === 'permissions_stale') read();
       }
@@ -398,8 +401,8 @@ function RoomLimits({ refresh, onUnauthorized }: { readonly refresh: number; rea
       } else if (result.failure === 'unauthorized') onUnauthorized();
       else {
         const stale = result.code === 'permissions_stale';
-        setLine({ text: refusalLine(result, stale ? 'Nothing was saved. They are read again; check your changes and save again.' : 'Nothing was saved.'), refused: true });
-        if (stale) read();
+        setLine({ text: writeRefusalLine(result, stale ? 'Nothing was saved. They are read again; check your changes and save again.' : 'Nothing was saved.', 'the limits were saved'), refused: true });
+        if (stale || lostAnswer(result)) read();
       }
     });
   }

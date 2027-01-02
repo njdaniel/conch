@@ -932,3 +932,51 @@ describe('while the request runs (#3777)', () => {
     expect(calls.filter((c) => c.method === 'POST' && c.path === '/v0/principals')).toHaveLength(1);
   });
 });
+
+describe('an AI administrator whose answer was lost (issue #3934)', () => {
+  const cut = () => Promise.reject(new TypeError('cut'));
+
+  async function add(routes: Record<string, Route>): Promise<{ calls: Call[]; region: HTMLElement }> {
+    const calls = serve(owner, { routes: goodRoutes(routes) });
+    const region = await openMembers('conch_owner_session_token');
+    await fill(region, 'deploy-admin');
+    fireEvent.click(within(region).getByRole('button', { name: 'Add AI administrator' }));
+    return { calls, region };
+  }
+
+  it('says one may exist when the making got no answer, and keeps the form', async () => {
+    const { calls, region } = await add({ 'POST /v0/principals': cut });
+    expect(await within(region).findByText(/cannot tell whether the AI administrator was made\. An agent named deploy-admin may exist now, with no access\. .*Disable sign-in…/)).toBeTruthy();
+    expect(region.textContent).not.toContain('Nothing was made');
+    expect(within(region).getByLabelText<HTMLInputElement>('Name').value).toBe('deploy-admin');
+    await waitFor(() => {
+      expect(reads(calls, '/v1/directory/members')).toBeGreaterThan(1);
+    });
+    expect(writes(calls).map(step)).toEqual(['POST /v0/principals']);
+  });
+
+  it('says it may hold access when the disabling got no answer either', async () => {
+    const { region } = await add({ 'POST /v1/principals/9/credentials': cut, 'POST /v1/principals/9/disable': cut });
+    expect(await within(region).findByText(/^Making the credential: No answer .*cannot tell whether the new agent deploy-admin \(#9\) was disabled: it may exist now and hold access\./)).toBeTruthy();
+  });
+
+  it('on Remove access says it cannot tell, and keeps the line over the read that finds no grant', async () => {
+    let gone = false;
+    serve(owner, {
+      routes: {
+        'GET /v1/principals/4/manifest': () => json(manifest(4, gone ? [] : ['manage_channels'])),
+        'POST /v1/principals/4/disable': () => {
+          gone = true;
+          return cut();
+        },
+      },
+    });
+    const region = await openMembers('conch_owner_session_token');
+    const card = await within(region).findByRole('group', { name: 'AI administrator builder' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Remove access' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Yes, remove access' }));
+    expect(await within(card).findByText('AI administrator: it holds no grant now.')).toBeTruthy();
+    expect(within(card).getByText('No answer from the server. This page cannot tell whether builder’s access was removed.')).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Remove access' })).toBeNull();
+  });
+});

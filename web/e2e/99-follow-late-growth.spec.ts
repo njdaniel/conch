@@ -107,6 +107,45 @@ async function turnOver(page: Page, over: Locator): Promise<void> {
   await page.mouse.wheel(0, -120);
 }
 
+test('P3888 Enter on Jump to latest keeps Tab in the channel', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const at = await room(world, secrets);
+  const last = await post(world, at.author.token, at.channel, 'The newest message');
+  const { page } = await meet({ ...desktop, hasTouch: true });
+  await signIn(page, world, at.reader.token, at.reader.name);
+  await openChannel(page, at.channel);
+  await atEnd(page, 'before scrolling up');
+  const log = messages(page);
+  const newest = rowOf(log, last.id);
+  const jump = cue(page);
+  await log.evaluate((el) => { el.scrollTop -= 450; });
+  await expect(jump).toBeVisible();
+  await jump.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(jump).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(jump).toHaveCount(0);
+  expect.soft(await newest.evaluate((row) => row === document.activeElement ? 'newest row' : document.activeElement?.tagName), 'focus after Enter').toBe('newest row');
+  expect.soft(await newest.evaluate((row) => row.matches(':focus-visible')), 'keyboard focus ring').toBe(true);
+  await page.keyboard.press('Tab');
+  expect.soft(await log.evaluate((el) => el.contains(document.activeElement)
+    || document.activeElement === document.querySelector('.composer textarea') ? 'conversation' : document.activeElement?.className), 'focus after Tab').toBe('conversation');
+  await atEnd(page, 'after jumping to the newest message');
+  await nextIsSeen(world, page, at, at.reader.token);
+
+  for (const press of ['click', 'tap'] as const) {
+    if (press === 'tap') await page.setViewportSize({ width: 390, height: 844 });
+    await log.evaluate((el) => { el.scrollTop -= 450; });
+    await expect(jump).toBeVisible();
+    await jump[press]();
+    await expect(jump).toHaveCount(0);
+    const latest = log.locator(':scope > .messages > li[data-message-id]').last();
+    await expect(latest).toBeFocused();
+    expect(await latest.evaluate((row) => row.matches(':focus-visible')), `focus ring after ${press}`).toBe(false);
+    await atEnd(page, `after ${press}`);
+  }
+});
+
 for (const [where, options, text] of [
   ['a desktop', desktop, null],
   ['a phone', phone, null],
@@ -203,7 +242,7 @@ for (const together of [true, false]) {
       if (together) {
         await page.evaluate(() => {
           const sheet = new CSSStyleSheet();
-          sheet.replaceSync('.attachment-thumbnail img { display: none; }');
+          sheet.replaceSync('.attachment-thumbnail .attachment-frame { display: none; }');
           document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         });
       }

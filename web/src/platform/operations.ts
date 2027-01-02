@@ -626,6 +626,7 @@ export const operations = {
   translationPreferences: op('GET', '/v1/translation/preferences', 'bearer', { response: reply(translationPreferencesV1) }),
   putTranslationPreferences: op('PUT', '/v1/translation/preferences', 'bearer', { request: check(translationPreferencesV1), response: reply(translationPreferencesV1) }),
   translateChannelMessages: op('POST', '/v2/channels/{channel}/translations', 'bearer', { request: check(translateMessagesRequestV1), response: reply(translateMessagesResponseV1) }),
+  translateDmMessages: op('POST', '/v1/dms/{conversation}/translations', 'bearer', { request: check(translateMessagesRequestV1), response: reply(translateMessagesResponseV1) }),
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),

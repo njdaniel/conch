@@ -90,6 +90,17 @@ describe('the collapsed row', () => {
   });
 });
 
+it('returns to Block… when Escape dismisses the question', () => {
+  const outer = vi.fn();
+  render(<div onKeyDown={outer}><BlocksProvider value={blocksOf([])}><BlockToggle id={blockedId} name="marlow" viewer={blocker} /></BlocksProvider></div>);
+  fireEvent.click(screen.getByRole('button', { name: 'Block…' }));
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  expect(outer).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Block…' }));
+});
+
 describe('the controls', () => {
   it('Block… asks first, saying what it does and does not do', async () => {
     const blocks = blocksOf([]);
@@ -115,6 +126,31 @@ describe('the controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(blocks.block).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused unblock in the card, ignores a second press and lets the button retry', async () => {
+    const answer = later<boolean>();
+    const unblock = vi.fn<(id: number) => Promise<boolean>>().mockResolvedValue(true).mockReturnValueOnce(answer.promise);
+    const card = (ids: readonly number[]) => (
+      <BlocksProvider value={blocksOf(ids, { unblock })}><BlockToggle id={blockedId} name="marlow" viewer={blocker} /></BlocksProvider>
+    );
+    const view = render(card([blockedId]));
+    const button = screen.getByRole('button', { name: 'Unblock' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await act(async () => { answer.resolve(false); await answer.promise; });
+    expect(screen.getByRole('alert').textContent).toBe('Could not unblock marlow. Try again.');
+    expect(unblock).toHaveBeenCalledTimes(1);
+
+    const retry = later<boolean>();
+    unblock.mockReturnValueOnce(retry.promise);
+    fireEvent.click(button);
+    expect(unblock).toHaveBeenCalledTimes(2);
+    view.rerender(<BlocksProvider value={blocksOf([blockedId], { unblock })}>{null}</BlocksProvider>);
+    view.rerender(card([blockedId]));
+    await act(async () => { retry.resolve(false); await retry.promise; });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Unblock' }).hasAttribute('aria-disabled')).toBe(false);
   });
 
   it('a blocked person’s card offers Unblock; one’s own card and a guest’s page offer nothing', () => {

@@ -16,8 +16,9 @@ function form() {
   const onSet = vi.fn();
   const onUnauthorized = vi.fn();
   const onClose = vi.fn();
-  render(<SetTopic channel={channel} onSet={onSet} onUnauthorized={onUnauthorized} onClose={onClose} />);
-  return { onSet, onUnauthorized, onClose };
+  const onLost = vi.fn();
+  render(<SetTopic channel={channel} onSet={onSet} onUnauthorized={onUnauthorized} onClose={onClose} onLost={onLost} />);
+  return { onSet, onUnauthorized, onClose, onLost };
 }
 
 beforeEach(() => {
@@ -85,10 +86,9 @@ describe('SetTopic', () => {
   it.each([
     [{ ok: false, failure: 'invalid', code: 'invalid_request' } as const, /That topic cannot be used/],
     [{ ok: false, failure: 'invalid', code: 'forbidden' } as const, 'You no longer manage this channel.'],
-    [{ ok: false, failure: 'network' } as const, 'Cannot reach the server. Try again.'],
   ])('keeps the typed text and explains a refusal: %j', async (result, line) => {
     setTopic.mockResolvedValue(result);
-    const { onSet, onClose } = form();
+    const { onSet, onClose, onLost } = form();
     const field = screen.getByRole('textbox', { name: 'Topic' });
     fireEvent.change(field, { target: { value: 'Still my typed topic' } });
     fireEvent.click(screen.getByRole('button', { name: 'Set topic' }));
@@ -96,6 +96,21 @@ describe('SetTopic', () => {
     expect(field).toHaveProperty('value', 'Still my typed topic');
     expect(onSet).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('#3938 keeps the draft and reads the topic again after an answer without a code', async () => {
+    setTopic.mockResolvedValue({ ok: false, failure: 'invalid' });
+    const { onSet, onClose, onLost } = form();
+    const field = screen.getByRole('textbox', { name: 'Topic' });
+    fireEvent.change(field, { target: { value: 'Still my typed topic' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set topic' }));
+    await screen.findByText('No answer from the server. This page cannot tell whether the topic was changed.');
+    expect(field).toHaveProperty('value', 'Still my typed topic');
+    expect(onSet).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onLost).toHaveBeenCalledOnce();
+    expect(setTopic).toHaveBeenCalledOnce();
   });
 
   it('never sends twice while one request is in flight', async () => {

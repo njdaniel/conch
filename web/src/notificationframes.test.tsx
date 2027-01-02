@@ -91,6 +91,7 @@ function install() {
       // conversation's (issue #585): every socket counted here is its.
       if (path === '/v1/whoami') return Promise.resolve(json({ id: 2, kind: 'human', name: 'ada', role: 'member', voice_allowed: false }));
       if (path === '/v1/channels') return Promise.resolve(json({ channels }));
+      if (path === '/v1/notifications/channels') return Promise.resolve(json({ channels: [], limit: 1000 }));
       if (path === '/v1/blocks') return Promise.resolve(json({ blocks: [], limit: 1000 }));
       if (path === '/v1/ws-tickets') return Promise.resolve(json({ ticket: ticketValue, expires_at: at }, 201));
       if (server.events && path === '/v1/sessions' && init?.method === 'POST') {

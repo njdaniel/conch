@@ -21,7 +21,7 @@ import * as api from '../api';
 import { busyButton } from '../busyButton';
 import type { KnownSetupChoice, PermissionsResponseV1 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { refusalLine } from './permissions';
+import { lostAnswer, writeRefusalLine } from './permissions';
 
 type Choosable = Extract<KnownSetupChoice, 'open' | 'restricted'>;
 
@@ -43,7 +43,7 @@ export const setupChoices: readonly { readonly choice: Choosable; readonly label
   },
 ];
 
-type Line = { readonly text: string; readonly refused: boolean };
+type Line = { readonly text: string; readonly refused: boolean; readonly lost?: boolean };
 
 // isOwner is whoami's word that the caller is an owner: an operator marked
 // owner. Anyone else is never asked (the server refuses them anyway).
@@ -107,10 +107,10 @@ export function SetupChoiceCard({
         onUnauthorized();
         return;
       }
-      setLine({ text: refusalLine(result, 'Nothing was changed.'), refused: true });
-      // Chosen meanwhile, or the document moved: read again, and the card
-      // goes if the choice is no longer pending.
-      if (result.code === 'setup_already_chosen' || result.code === 'permissions_stale') read();
+      setLine({ text: writeRefusalLine(result, 'Nothing was changed.', 'your choice was saved'), refused: true, lost: lostAnswer(result) });
+      // No answer, chosen meanwhile, or the document moved: read again, and
+      // the card goes if the choice is no longer pending.
+      if (lostAnswer(result) || result.code === 'setup_already_chosen' || result.code === 'permissions_stale') read();
     });
   }
 
@@ -130,7 +130,14 @@ export function SetupChoiceCard({
       </div>
     );
   }
-  if (doc === null || doc.setup_choice !== 'pending') return null;
+  // A card that goes after a lost answer leaves its line, and what is so now.
+  if (doc === null || doc.setup_choice !== 'pending') {
+    return line?.lost === true ? (
+      <p role="status" className="notice">
+        {line.text} A choice has now been made for this server: see Roles and permissions.
+      </p>
+    ) : null;
+  }
   return (
     <section className="setup-card setup-choice" aria-labelledby={`${id}-heading`}>
       <h2 id={`${id}-heading`}>What can members do?</h2>

@@ -1,4 +1,4 @@
-import { ModerationScope } from './Moderation';
+import { ModerationReads, ModerationScope, type ModerationOperation } from './Moderation';
 // The browser client's top level: sign-in, the operator warning, then the
 // lobby. The auth, connection and channels reducers hold the state; src/api.ts
 // does every call and is the only code that sees the credential.
@@ -28,12 +28,14 @@ import { RenameChannel } from './RenameChannel';
 import { SetTopic } from './SetTopic';
 import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './dm/DmContext';
 import { scopeKey } from './dm/keys';
+import type { DmDraftHandoff } from './dm/sessionDrafts';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
 import type { ChannelDocV1, ChannelV0 } from './schema/channel';
 import type { ChannelNoticeV1 } from './schema/generated';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
 import { SignIn, SignInComplete } from './SignIn';
+import { SignedInElsewhere } from './SignedInElsewhere';
 import { YourSignIns } from './SignIns';
 import { SignInLink } from './SignInLink';
 import { AccountNotices, useAccountNotices } from './AccountNotices';
@@ -47,7 +49,7 @@ import { useManifestReadControl } from './admin/manifestReads';
 import { Reauth } from './Reauth';
 import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import { Setup } from './Setup';
-import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
+import { authReducer, initialAuth, isSought, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
 import { backoff } from './state/feed';
@@ -69,6 +71,7 @@ import {
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { createSendLanes } from './state/sendLane';
+import { onSettingsSignal, sendSettingsSignal } from './state/settingsTabs';
 import { useLiveChannel } from './useLiveChannel';
 import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
@@ -77,6 +80,7 @@ import { usePush } from './usePush';
 import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import { SearchPanel } from './SearchPanel';
+import { focusWasLost } from './pageModal';
 import { useFeedVisibility, useReadState } from './useReadState';
 import { useFrames } from './useFrames';
 import { useChannelRefresh } from './useChannelRefresh';
@@ -227,6 +231,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // no answer, or a server that fails (a proxy in front answers 502 while
   // conchd restarts), says nothing about it, and is asked again (issue #3810).
   const restoring = auth.phase === 'restoring';
+  const sought = auth.phase === 'restoring' ? auth.sought : undefined;
   usePageReady(!restoring);
   const [restoreAsked, setRestoreAsked] = useState(0);
   useEffect(() => {
@@ -234,10 +239,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const ended = new AbortController();
     let retry: number | undefined;
     const check = (tries: number) => {
-      void api.restore(ended.signal).then((result) => {
+      void api.restore(ended.signal, sought === undefined ? undefined : (who) => isSought(sought, who)).then((result) => {
         if (ended.signal.aborted) return;
         if (!result.ok) {
-          if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
+          if (result.failure === 'other') dispatchAuth({ type: 'elsewhere', principal: result.principal });
+          else if (result.failure === 'network' || (result.failure === 'invalid' && (result.status ?? 0) >= 500)) {
             dispatchAuth({ type: 'unreachable' });
             retry = window.setTimeout(() => { check(tries + 1); }, backoff(tries));
           } else dispatchAuth({ type: 'failed', failure: result.failure });
@@ -253,7 +259,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       ended.abort();
       window.clearTimeout(retry);
     };
-  }, [restoring, restoreAsked]);
+  }, [restoring, sought, restoreAsked]);
 
   const signedIn = auth.phase === 'signedIn';
   const principal = auth.phase === 'signedIn' ? auth.principal : null;
@@ -272,7 +278,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // conchd keeps volumes and mutes for the sign-ins it opens DMs to: a person's
   // own. whoami says which this is, so no page asks what is known to be refused.
   const volumesKept = visit !== null ? 'guest' : principal?.capabilities?.dm === true ? 'server' : 'own_sign_in';
-  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
   // sends the page back to sign-in. Anything else is asked again by itself:
@@ -314,7 +319,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // credential is revoked mid-sentence), kept in memory for the same person
   // signing back in, and for nobody else. A sign-out the person chose
   // forgets it.
-  const kept = useRef<{
+  const keptChannels = useRef<{
     readonly principal: number;
     // By channel id, as the audiences are (issue #1039): a channel renamed,
     // or a new one given the old name, while signed out never gets the text.
@@ -361,6 +366,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [targets]);
   const lastSignedIn = useRef<number | null>(null);
   const endedNotice = auth.phase === 'signedOut' ? auth.notice : null;
+  const kept = useRef<DmDraftHandoff['kept']['current']>({ dms: null });
+  // The person's block list (issue #1832): a guest keeps none.
+  const blocks = useBlocks(principal?.kind === 'human' && visit === null ? `${origin}/${String(principal.id)}` : null,
+    { expectsStream: principal?.capabilities?.dm === true });
+  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0, undefined, {
+    kept, keepEnded: auth.phase === 'signedOut' ? keptAcross(endedNotice) : undefined,
+  }, blocks.blocked);
 
   useEffect(() => {
     if (auth.phase === 'signedOut') {
@@ -389,7 +401,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           const audience = returned !== undefined ? returned : (pendingTargets.current.get(channel.id) ?? storedAudience(targetFor(targetsNow.current, channel.name)));
           if (audience !== null) audiences[channel.id] = audience;
         }
-        kept.current = keptAcross(endedNotice) && (Object.keys(typed).length > 0 || Object.keys(files.byChannel).length > 0 || Object.keys(pending).length > 0)
+        keptChannels.current = keptAcross(endedNotice) && (Object.keys(typed).length > 0 || Object.keys(files.byChannel).length > 0 || Object.keys(pending).length > 0)
           ? { principal: lastSignedIn.current, drafts: typed, attachments: files, pending, targets: audiences }
           : null;
         lastSignedIn.current = null;
@@ -715,7 +727,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     if (!restoreSearchFocus.current) return;
     restoreSearchFocus.current = false;
-    document.getElementById('channel-search-open')?.focus();
+    if (focusWasLost()) document.getElementById('channel-search-open')?.focus();
   }, [searchOpen]);
   // The one way a channel is opened: from the list, or from the voice strip.
   const onOpen = useCallback(
@@ -832,14 +844,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       else if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
     });
   }, []);
+  useLayoutEffect(() => {
+    if (principal?.id === undefined) return;
+    return onSettingsSignal('name', origin, principal.id, (signal) => {
+      if (signal === true) readWho();
+    });
+  }, [origin, principal?.id, readWho]);
   const permissionsChanged = useCallback(() => {
     setPermissionsTick((n) => n + 1);
     readWho();
     previewSignal();
   }, [readWho, previewSignal]);
-  // The person's block list (issue #1832): a guest keeps none.
-  const blocks = useBlocks(principal?.kind === 'human' && visit === null ? `${origin}/${String(principal.id)}` : null,
-    { expectsStream: principal?.capabilities?.dm === true });
   const directory = useDirectoryChanged();
   const directorySignal = directory.signal;
   const directoryChanged = useCallback(() => {
@@ -905,13 +920,30 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       refreshMembers();
     } else if (before === null || before === membersNow) return;
     if (agents.membersFor !== channelId) return;
-    // Another browser can change this account's picture too. A members frame
-    // may have arrived before the signal. Otherwise check the refreshed list.
+    // Another browser can change this account's picture or name too, and an
+    // operator its name. A members frame may have arrived before the signal.
+    // Otherwise check the refreshed list.
     const own = membersNow.find((member) => member.principal_id === principal.id);
-    const changed = own !== undefined && own.avatar_sha256 !== principal.avatar_sha256;
+    const changed = own !== undefined
+      && (own.avatar_sha256 !== principal.avatar_sha256 || (own.name !== undefined && own.name !== principal.name));
     if (changed || !newSignal) directoryMemberRead.current.before = null;
     if (changed) readWho();
   }, [directory.tick, refreshMembers, readWho, principal, membersNow, agents.membersFor, channelId]);
+  // With no channel open, or one this account isn't in, no list shows a change
+  // made elsewhere (issue #3816): ask when the page comes to the front.
+  const inOpenChannel = channelId !== null && membersNow.some((member) => member.principal_id === principal?.id);
+  useEffect(() => {
+    if (!signedIn || inOpenChannel) return;
+    const front = () => {
+      if (document.visibilityState === 'visible') readWho();
+    };
+    document.addEventListener('visibilitychange', front);
+    window.addEventListener('focus', front);
+    return () => {
+      document.removeEventListener('visibilitychange', front);
+      window.removeEventListener('focus', front);
+    };
+  }, [signedIn, inOpenChannel, readWho]);
   // The people the page knows by name, for Settings → Reports (issue #1029):
   // the open channel's members. A sender it does not know is "person #id".
   const memberNames = useMemo(() => {
@@ -1075,7 +1107,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const cameraAllowed = voiceAllowed && principal.permissions !== undefined && canDo(principal, 'use_camera');
   // How many are in each channel's voice (issue #596): one socket for the
   // page, for the list and the strip. Never opened for someone without voice.
-  const occupancy = useOccupancy({ signedIn, voiceAllowed, reachable: connection === 'connected', onUnauthorized });
+  const rereadVoice = useRef<(() => void) | null>(null);
+  const occupancy = useOccupancy({ signedIn, voiceAllowed, reachable: connection === 'connected', onUnauthorized, reread: rereadVoice });
+  const rereadMessages = live.retry;
+  const rereadModeration = useCallback((op: ModerationOperation) => {
+    if (op === 'kickVoice') rereadVoice.current?.();
+    if (op === 'removeMessage' || op === 'removeOwnMessage') rereadMessages();
+  }, [rereadMessages]);
   // Their names (issue #1103), from the channel's members; the page's own
   // people first.
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
@@ -1498,8 +1536,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => {
     if (principalId === null || !channels.loaded) return;
     lastSignedIn.current = principalId;
-    const was = kept.current;
-    kept.current = null;
+    const was = keptChannels.current;
+    keptChannels.current = null;
     if (was !== null && was.principal === principalId) {
       const pending: Record<string, PendingSend[]> = {};
       for (const [channel, sends] of Object.entries(was.pending)) {
@@ -1819,7 +1857,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchAuth({ type: 'submit' });
     void api.signIn(credential).then((result) => {
       if (result.ok) dispatchAuth({ type: 'verified', principal: result.value });
-      else if (result.failure === 'stored') dispatchAuth({ type: 'recheck' });
+      else if (result.failure === 'stored') dispatchAuth({ type: 'recheck', sought: 'unknown' });
       else dispatchAuth({ type: 'failed', failure: result.failure });
     });
   }, []);
@@ -1842,7 +1880,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       }
       switch (result.failure) {
         case 'stored':
-          dispatchAuth({ type: 'recheck' });
+          dispatchAuth({ type: 'recheck', sought: { name } });
           return;
         case 'held':
           dispatchAuth({ type: 'failed', failure: 'held' });
@@ -2099,6 +2137,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }}
         />
       );
+    case 'elsewhere': {
+      const { principal: who } = auth;
+      return withVoiceBar(
+        <SignedInElsewhere
+          origin={origin}
+          name={displayName(who)}
+          onContinue={() => { dispatchAuth({ type: 'recheck', sought: { id: who.id } }); }}
+          onBack={() => { dispatchAuth({ type: 'signOut' }); }}
+        />
+      );
+    }
     case 'signInComplete':
       return withVoiceBar(<SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />);
     case 'operatorWarning':
@@ -2158,6 +2207,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         {/* Chat translation (issue #2837): one client per person, asking
             nothing unless whoami says the server offers translation. */}
         <TranslationProvider key={auth.principal.id} available={auth.principal.capabilities?.translation === true} hub={personHub} guest={visit !== null} onUnauthorized={onUnauthorized}>
+        <ModerationReads.Provider value={rereadModeration}>
         <Lobby
           origin={origin}
           name={shownName}
@@ -2278,7 +2328,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
                 {...(principal !== null && principal.kind === 'human' && visit === null ? {
-                  overrides: { settings: notifications.channelSettings, onClear: notifications.clearChannelSettings },
+                  overrides: { settings: notifications.channelSettings, loaded: notifications.channelSettingsLoaded, onClear: notifications.clearChannelSettings },
                 } : {})}
                 direct={dm === null ? undefined : {
                   conversations: dm.inbox.state.conversations,
@@ -2334,10 +2384,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {/* A person renames themselves; an agent's name is an operator's to
                   set, and a guest's is its handle (issue #713). */}
               <ChangeName
+                key={scopeKey(origin, auth.principal.id)}
                 id={auth.principal.id}
                 name={auth.principal.name}
                 onRenamed={(p) => {
                   dispatchAuth({ type: 'renamed', name: p.name });
+                  // A whoami already in flight may predate this write. The
+                  // new read drops it, and brings what else it was asked for.
+                  readWho();
+                  sendSettingsSignal('name', origin, p.id, true);
                 }}
                 onUnauthorized={onUnauthorized}
               />
@@ -2441,6 +2496,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 dispatchChannels({ type: 'topic', id: updated.id, topic: updated.topic });
               }}
               onUnauthorized={onUnauthorized}
+              onLost={refreshChannels}
               onClose={close}
             />
           )}
@@ -2457,15 +2513,18 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 dispatchChannels({ type: 'settings', id: now.id, visibility: now.visibility, default: now.default, archivedAt: now.archived_at, posting: now.posting });
               }}
               onUnauthorized={onUnauthorized}
+              onLost={refreshChannels}
               onClose={close}
             />
           )}
           {...(auth.principal.kind === 'human' && visit === null ? { onLeft: leftChannel } : {})}
+          onLeaveLost={refreshChannels}
           {...(auth.principal.kind === 'human' && visit === null ? {
             channelNotifications: {
               policy: notifications.policy,
               legacyMuted: notifications.muted,
               settings: notifications.channelSettings,
+              isKnown: notifications.isChannelSettingKnown,
               onLevel: notifications.setChannelLevel,
               onMute: notifications.muteChannel,
             },
@@ -2521,6 +2580,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                       enterChannel(channel);
                     }}
                     onUnauthorized={onUnauthorized}
+                    onLost={refreshChannels}
                   />
                 ) : null}
               </>
@@ -2648,6 +2708,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           onSignOutEverywhere={signOutEverywhere}
           signOutProblem={everywhereFailed}
         />
+        </ModerationReads.Provider>
         </TranslationProvider>
         </BlocksProvider>
         </DmMissedCalls.Provider>

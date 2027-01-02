@@ -53,6 +53,38 @@ export function PausedLine({ id, paused, text, held }: { readonly id: string; re
   return paused ? <p id={id} className="hint">{text}</p> : null;
 }
 
+export function sendOnEnter(event: KeyboardEvent, paused: boolean, held: HeldSend, submit: () => void) {
+  if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
+  event.preventDefault();
+  // A key held down asks once, also when the break ends under it.
+  if (event.repeat && (paused || held.count > 0)) return;
+  submit();
+}
+
+export function useComposerFiles(accept: ((files: readonly File[]) => void | Promise<void>) | null, scope = '') {
+  const [refused, setRefused] = useState<string | null>(null);
+  function add(files: readonly File[]) {
+    if (files.length === 0) return;
+    setRefused(accept === null ? scope : null);
+    return accept?.(files);
+  }
+  return {
+    add,
+    error: refused === scope ? 'Wait for the server to connect, then add the file again.' : null,
+    drop: {
+      onDragOver(event: DragEvent<HTMLElement>) {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      },
+      onDrop(event: DragEvent<HTMLElement>) {
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length === 0) return;
+        event.preventDefault();
+        void add(files);
+      },
+    },
+  };
+}
+
 const channelValue = 'channel';
 const whisperValue = 'whisper';
 const netValue = (id: number) => `net:${String(id)}`;
@@ -453,11 +485,7 @@ export function Composer({
     }
     // Enter sends, Shift+Enter adds a line; Enter while composing (an input
     // method choosing a character) is not a send.
-    if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    // A key held down asks once, also when the break ends under it.
-    if (event.repeat && (paused || held.count > 0)) return;
-    submit();
+    sendOnEnter(event, paused, held, submit);
   }
 
   function choose(next: string) {
@@ -470,7 +498,7 @@ export function Composer({
   }
 
   async function addFiles(incoming: readonly File[]): Promise<void> {
-    if (!enabled || busy || incoming.length === 0) return;
+    if (busy) return;
     fileDraft.editing();
     const generation = ++validationGeneration.current;
     const frozenScope = scope;
@@ -504,18 +532,14 @@ export function Composer({
     setInputError(errors.length === 0 ? null : errors.join(' '));
   }
 
-  function paste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
-    const files = Array.from(event.clipboardData.files);
-    if (files.length === 0) return;
-    event.preventDefault();
-    void addFiles(files);
-  }
+  const files = useComposerFiles(enabled ? addFiles : null, scope);
+  const fileError = files.error ?? inputError;
 
-  function drop(event: DragEvent<HTMLFormElement>): void {
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0 || !enabled) return;
+  function paste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
+    const incoming = Array.from(event.clipboardData.files);
+    if (incoming.length === 0) return;
     event.preventDefault();
-    void addFiles(files);
+    void files.add(incoming);
   }
 
   return (
@@ -524,10 +548,7 @@ export function Composer({
       aria-label="Message composer"
      
       data-shortcut-region="field"
-      onDragOver={(event) => {
-        if (enabled && event.dataTransfer.types.includes('Files')) event.preventDefault();
-      }}
-      onDrop={drop}
+      {...files.drop}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
@@ -577,7 +598,7 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      {inputError === null ? null : <p role="alert" className="notice">{inputError}</p>}
+      {fileError === null ? null : <p role="alert" className="notice">{fileError}</p>}
       {emojiOpen && editable ? <EmojiPicker onPick={pickEmoji} onClose={closePicker} /> : null}
       {suggesting ? (
         <ul id="composer-emoji-list" className="emoji-suggestions" role="listbox" aria-label="Emoji suggestions">
@@ -621,8 +642,8 @@ export function Composer({
         tabIndex={-1}
         onChange={(event) => {
           const input = event.currentTarget;
-          const files = Array.from(input.files ?? []);
-          void addFiles(files).finally(() => {
+          const incoming = Array.from(input.files ?? []);
+          void Promise.resolve(files.add(incoming)).finally(() => {
             input.value = '';
           });
         }}
@@ -761,24 +782,26 @@ export function Composer({
       />
       {/* After the box in tab order, so it costs the log nothing; at every width it
           is closed until this button opens it. */}
-      <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
-      <button
-        ref={emojiButton}
-        type="button"
-        className="attach-image emoji-trigger"
-        aria-label="Add emoji"
-        aria-haspopup="dialog"
-        aria-expanded={emojiOpen && editable}
-        disabled={!enabled || busy}
-        onClick={() => { setEmojiOpen(!emojiOpen); }}
-      >
-        <Glyph name="smile" />
-        <span className="label">Add emoji</span>
-      </button>
-      <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
-        <Glyph name="send" />
-        <span className="label">Send</span>
-      </button>
+      <div className="composer-actions">
+        <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
+        <button
+          ref={emojiButton}
+          type="button"
+          className="attach-image emoji-trigger"
+          aria-label="Add emoji"
+          aria-haspopup="dialog"
+          aria-expanded={emojiOpen && editable}
+          disabled={!enabled || busy}
+          onClick={() => { setEmojiOpen(!emojiOpen); }}
+        >
+          <Glyph name="smile" />
+          <span className="label">Add emoji</span>
+        </button>
+        <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
+          <Glyph name="send" />
+          <span className="label">Send</span>
+        </button>
+      </div>
       </div>
       <PausedLine id={pausedId} paused={paused} text={pausedText} held={held.count} />
       {target.refusal === null ? null : <p role="alert" className="notice">{target.refusal}</p>}

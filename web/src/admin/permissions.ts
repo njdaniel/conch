@@ -82,12 +82,24 @@ export interface Refusal {
   readonly permission?: string;
 }
 
-// refusalLine is the line for a refused or failed call, from the server's
-// code and the permission it names (design §7.4). The server's message is
-// other people's text as far as this page is concerned: it is never shown.
-// nothing says what was left as it was.
-export function refusalLine(result: Refusal, nothing: string): string {
-  if (result.failure === 'network') return `Cannot reach the server. ${nothing}`;
+// The lines for a refused or failed call, from the server's code and the
+// permission it names (design §7.4). The server's message is other people's
+// text as far as this page is concerned: it is never shown. nothing says what
+// was left as it was.
+//
+// A read and a write have a line each (issue #3934): a write that got no
+// answer may have been done, so its line never says that nothing was changed.
+
+// lostAnswer reports whether a failed call may have been done all the same:
+// no answer came, or one without the server's error document (the connection
+// broke part way, or something between the two answered). A refusal the
+// server did give carries its code.
+export function lostAnswer(result: Refusal): boolean {
+  return result.failure === 'network' || (result.failure === 'invalid' && result.code === undefined && result.permission === undefined);
+}
+
+// answeredLine is a refusal the server gave.
+function answeredLine(result: Refusal, nothing: string): string {
   if (result.code === DESKTOP_UNAVAILABLE) return `${desktopUnavailableLine} ${nothing}`;
   switch (result.code) {
     case 'permission_denied':
@@ -113,6 +125,26 @@ export function refusalLine(result: Refusal, nothing: string): string {
     default:
       return `The server refused. ${nothing}`;
   }
+}
+
+// readRefusalLine is the line for a read, or a dry run, that failed.
+export function readRefusalLine(result: Refusal, nothing: string): string {
+  if (result.failure === 'network') return `Cannot reach the server. ${nothing}`;
+  return answeredLine(result, nothing);
+}
+
+// writeRefusalLine is the line for a request that changes something. unsure
+// finishes "This page cannot tell whether …". The caller reads its facts
+// again after a lost answer (lostAnswer), and sends nothing again by itself.
+export function writeRefusalLine(result: Refusal, nothing: string, unsure: string): string {
+  if (lostAnswer(result)) return `No answer from the server. This page cannot tell whether ${unsure}.`;
+  return answeredLine(result, nothing);
+}
+
+// refusalLine is for the recovery queue alone (RecoveryRequests.tsx), whose
+// second sentence claims nothing either way. Its type takes no other words.
+export function refusalLine(result: Refusal, unconfirmed: `Could not confirm ${string}`): string {
+  return readRefusalLine(result, unconfirmed);
 }
 
 // reasonFor is why a control is disabled when the caller lacks permission.

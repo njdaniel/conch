@@ -115,6 +115,14 @@ function RecoveryCodeForm({ name, onName }: { readonly name: string; readonly on
     for (const field of [recoveryCode, totp, chosen, again]) {
       if (field.current !== null) field.current.value = '';
     }
+    // Only the new password was refused: the code is still good, and long to
+    // type, so it comes back to its field (issue #3932). The authenticator's
+    // code does not: the next try needs the one it shows then.
+    const passwordRefused = (line: string) => {
+      if (recoveryCode.current?.value === '') recoveryCode.current.value = code;
+      setProblem(line);
+      chosen.current?.focus();
+    };
     setBusy(true);
     void api.redeemRecoveryCode({
       name: name.trim(), code, password, ...(authenticator === '' ? {} : { totp: authenticator }),
@@ -125,7 +133,9 @@ function RecoveryCodeForm({ name, onName }: { readonly name: string; readonly on
       } else if (result.code === 'rate_limited') {
         setProblem(`Too many tries. Try again in ${waitWords(result.retryAfter)}.`);
       } else if (result.code === 'password_unacceptable') {
-        setProblem('Choose a less common password that does not contain your name.');
+        passwordRefused('Choose a less common password that does not contain your name.');
+      } else if (result.code === 'invalid_request' && /password/i.test(result.message ?? '')) {
+        passwordRefused('That password cannot be used. Choose another.');
       } else if (result.failure === 'network') {
         setProblem('Could not confirm the reset. Try signing in with your new password.');
       } else {

@@ -222,15 +222,26 @@ func dmUnreadTx(ctx context.Context, q execer, convID, viewer, afterID int64) (i
 // dmConversationTx is the conversation convID as viewer sees it, or
 // ErrDMNotFound.
 func dmConversationTx(ctx context.Context, q execer, viewer, convID int64) (DMConversation, error) {
+	c, err := dmUncountedTx(ctx, q, viewer, convID)
+	if err != nil {
+		return DMConversation{}, err
+	}
+	if c.Unread, err = dmUnreadTx(ctx, q, convID, viewer, c.LastReadID); err != nil {
+		return DMConversation{}, err
+	}
+	return c, nil
+}
+
+// dmUncountedTx is dmConversationTx without the unread count, which costs the
+// most: for a caller that needs only whether viewer sees the conversation, and
+// under which name.
+func dmUncountedTx(ctx context.Context, q execer, viewer, convID int64) (DMConversation, error) {
 	if _, err := dmViewTx(ctx, q, viewer, convID); err != nil {
 		return DMConversation{}, err
 	}
 	c, err := scanDMConversation(q.QueryRowContext(ctx, dmSelectConversation+` WHERE c.id = ?2`, viewer, convID), viewer)
 	if err != nil {
 		return DMConversation{}, fmt.Errorf("store: read conversation %d: %w", convID, err)
-	}
-	if c.Unread, err = dmUnreadTx(ctx, q, convID, viewer, c.LastReadID); err != nil {
-		return DMConversation{}, err
 	}
 	if err = dmFillPeerTx(ctx, q, viewer, &c); err != nil {
 		return DMConversation{}, err
@@ -332,6 +343,80 @@ func (s *Store) DMMessageFrameRecipients(ctx context.Context, author, convID int
 		return nil
 	})
 	return recipients, err
+}
+
+// DMNameReader is a person whose own read of a conversation shows the name of
+// the other person in it.
+type DMNameReader struct {
+	Reader, ConversationID int64
+}
+
+// DMNameReaders is who is owed the signal that subject's name changed (issue
+// #3816): each person whose list of conversations, read now, shows that name.
+// Every candidate goes through the read itself (dmUncountedTx), so nobody
+// is told whom it would show no conversation or no name: not a person subject
+// opened an empty conversation with, nor one who opened such a conversation
+// and may no longer know subject. A conversation its reader hid is in no list,
+// so its reader is left out; a block hides no name, in either direction. Live
+// delivery needs DMs enabled, as for every other DM frame.
+//
+// listening, when not nil, says who has a socket to tell. It is asked first,
+// so a person with many conversations costs reads only for the peers who are
+// connected.
+func (s *Store) DMNameReaders(ctx context.Context, subject int64, listening func(principalID int64) bool) ([]DMNameReader, error) {
+	var out []DMNameReader
+	err := s.dmReadTx(ctx, func(tx execer) error {
+		candidates, err := dmPeersTx(ctx, tx, subject, listening)
+		if err != nil {
+			return err
+		}
+		for _, r := range candidates {
+			c, err := dmUncountedTx(ctx, tx, r.Reader, r.ConversationID)
+			if errors.Is(err, ErrDMNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if c.State == schema.DMStateHidden || c.PeerName == "" {
+				continue
+			}
+			enabled, err := dmEnabledForTx(ctx, tx, r.Reader)
+			if err != nil {
+				return err
+			}
+			if enabled {
+				out = append(out, r)
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// dmPeersTx lists the other person of each of subject's conversations, kept
+// by listening. It decides nothing about who may see what.
+func dmPeersTx(ctx context.Context, q execer, subject int64, listening func(int64) bool) ([]DMNameReader, error) {
+	rows, err := q.QueryContext(ctx, `SELECT hi, id FROM dm_conversations WHERE lo = ?1
+		UNION ALL SELECT lo, id FROM dm_conversations WHERE hi = ?1`, subject)
+	if err != nil {
+		return nil, fmt.Errorf("store: list the peers of %d: %w", subject, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []DMNameReader
+	for rows.Next() {
+		var r DMNameReader
+		if err := rows.Scan(&r.Reader, &r.ConversationID); err != nil {
+			return nil, fmt.Errorf("store: list the peers of %d: %w", subject, err)
+		}
+		if listening == nil || listening(r.Reader) {
+			out = append(out, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list the peers of %d: %w", subject, err)
+	}
+	return out, nil
 }
 
 // DMListCursor is where the next page of ListDMConversations starts: the
@@ -560,6 +645,80 @@ func (s *Store) DMMessageFor(ctx context.Context, viewer, convID, messageID int6
 	})
 	return out, err
 }
+
+// Translation of direct messages (issue #2838, chat-translation.md §4.4).
+
+// dmTranslationSourceTx reads one message as viewer may have it translated,
+// or ErrMessageNotFound: also for a conversation viewer may not see. A
+// removed message, and viewer's own, is there and not translatable, without
+// its text.
+func dmTranslationSourceTx(ctx context.Context, q execer, viewer, convID, messageID int64) (TranslationSource, error) {
+	if _, err := dmViewTx(ctx, q, viewer, convID); errors.Is(err, ErrDMNotFound) {
+		return TranslationSource{}, ErrMessageNotFound
+	} else if err != nil {
+		return TranslationSource{}, err
+	}
+	return dmTranslationRowTx(ctx, q, viewer, convID, messageID)
+}
+
+// dmTranslationRowTx reads the message; the caller has run dmViewTx. A
+// message is never translatable for its author: the cache would tell them
+// whether the other person had it translated, and so read it, and read marks
+// are private. So only one person can ever ask for a given message.
+func dmTranslationRowTx(ctx context.Context, q execer, viewer, convID, messageID int64) (TranslationSource, error) {
+	src := TranslationSource{ID: messageID}
+	err := q.QueryRowContext(ctx, `SELECT m.id, CASE WHEN r.message_id IS NULL AND m.author_id <> ? THEN m.body ELSE '' END,
+		COALESCE(CASE WHEN r.message_id IS NULL THEN m.edited_at END, m.created_at), r.message_id IS NULL AND m.author_id <> ?`+
+		dmMessageFrom+` WHERE m.conversation_id = ? AND m.sequence = ?`, viewer, viewer, convID, messageID).
+		Scan(&src.CacheID, &src.Body, &src.Revision, &src.Translatable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TranslationSource{}, ErrMessageNotFound
+	}
+	if err != nil {
+		return TranslationSource{}, fmt.Errorf("store: read a direct message for translation: %w", err)
+	}
+	return src, nil
+}
+
+// DMTranslationSources reads each of ids in convID as viewer may see it now,
+// in one read transaction: ErrDMNotFound when viewer may not see the
+// conversation; an id it does not have is missing from the answer. enabled is
+// that the server's DM switch and the viewer's own are on (DMFrameAllowed's
+// rule): while one is off the history still reads, and nothing of it is sent
+// to a provider or pushed.
+func (s *Store) DMTranslationSources(ctx context.Context, viewer, convID int64, ids []int64) (sources map[int64]TranslationSource, enabled bool, err error) {
+	sources = make(map[int64]TranslationSource, len(ids))
+	err = s.dmReadTx(ctx, func(tx execer) error {
+		if _, err := dmViewTx(ctx, tx, viewer, convID); err != nil {
+			return err
+		}
+		if enabled, err = dmEnabledForTx(ctx, tx, viewer); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			src, err := dmTranslationRowTx(ctx, tx, viewer, convID, id)
+			if errors.Is(err, ErrMessageNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			sources[id] = src
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return sources, enabled, nil
+}
+
+// dmTranslationCurrent holds while the direct message with a row id is at a
+// revision and not removed: the condition of a conditional cache write
+// (translationWriteCond), which hands nothing to anyone.
+const dmTranslationCurrent = `EXISTS (SELECT 1 FROM direct_messages m
+		 WHERE m.id = ? AND COALESCE(m.edited_at, m.created_at) = ?
+		   AND NOT EXISTS (SELECT 1 FROM direct_message_removals r WHERE r.message_id = m.id))`
 
 // ErrDMHistoryCursor covers a message ID the requested conversation has not issued.
 var ErrDMHistoryCursor = errors.New("store: direct message cursor is not in the requested conversation")

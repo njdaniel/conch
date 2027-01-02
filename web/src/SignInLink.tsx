@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { httpsRequiredLine, serverLine, waitWords } from './Invite';
+import { noAnswer } from './noAnswer';
 import type { SignInLinkPreviewV1 } from './schema/signin';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import { ServerVersion } from './ServerVersion';
@@ -37,7 +38,8 @@ export const linkHeldLine =
 type Refusal = { readonly failure: api.ApiFailure; readonly code?: string; readonly retryAfter?: number };
 
 // refusalLine is the plain words for a link the server would not preview or
-// use.
+// use. No answer to its use is not among them: the link may be used then
+// (signIn).
 function refusalLine(result: Refusal): string {
   if (result.failure === 'network') return 'Cannot reach the server. Check your connection and try again.';
   switch (result.code) {
@@ -89,10 +91,13 @@ export function SignInLink({
   const [held, setHeld] = useState(false);
   // A reset link that has done its work.
   const [reset, setReset] = useState(false);
+  // No answer came when the link was used: a later refusal may be of that.
+  const lost = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     let live = true;
+    lost.current = false;
     void api.previewSignInLink(signInCode).then((result) => {
       if (!live) return;
       if (result.ok) setPreview({ state: 'ready', preview: result.value });
@@ -125,7 +130,7 @@ export function SignInLink({
         setPreview({ state: 'refused', line: linkNoLongerWorks, gone: true });
         return;
       }
-      if (result.failure === 'network') setProblem('No answer from the server, so the page cannot tell whether the password changed. Try signing in with the new one; if that fails, ask an operator for a new link.');
+      if (result.failure === 'network') setProblem(noAnswer('the password changed', 'Try signing in with the new one; if that fails, ask an operator for a new link.'));
       else if (result.code === 'password_unacceptable') setProblem('That password is too common, a repeated pattern such as aaaa, blank, or has your name in it. Choose another.');
       else if (result.code === 'invalid_request') setProblem(serverLine(result.message, 'The server did not take that password.'));
       else if (result.code === 'https_required') setProblem(httpsRequiredLine);
@@ -171,8 +176,12 @@ export function SignInLink({
         case 'invalid':
           break;
       }
-      if (result.code === 'sign_in_link_invalid') setPreview({ state: 'refused', line: linkNoLongerWorks, gone: true });
-      else setProblem(refusalLine(result));
+      if (result.failure === 'network') {
+        lost.current = true;
+        setProblem(noAnswer('the link was used', 'Try again. If the link no longer works, ask an operator for a new one.'));
+      } else if (result.code === 'sign_in_link_invalid') {
+        setPreview({ state: 'refused', line: `${lost.current ? 'Your last try, which got no answer, may have used this link. ' : ''}${linkNoLongerWorks}`, gone: true });
+      } else setProblem(refusalLine(result));
     });
   }
 

@@ -29,11 +29,13 @@ import { deviceLink } from '../route';
 import type { IssuedByOperatorV1, PermissionRowV1, PrincipalBrakeDryRunResponseV1 } from '../schema/permission';
 import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
 import type { SignInLinkPurpose } from '../schema/signin';
-import { canDo, consequenceLines, refusalLine, type Refusal } from './permissions';
+import { canDo, consequenceLines, lostAnswer, readRefusalLine, writeRefusalLine, type Refusal } from './permissions';
 import { AIAdminCard } from './AIAdminCard';
 import { SecretPanel } from './SecretOnce';
 import { timeOf } from '../time';
 import { PreviewEntry } from '../preview/entry';
+
+type Words = { readonly nothing: string; readonly unsure: string; readonly after?: string };
 
 type Line = { readonly text: string; readonly refused: boolean } | null;
 type Role = 'member' | 'operator' | 'owner';
@@ -73,31 +75,44 @@ function brakeWords(id: 'voice' | 'invites', to: boolean, name: string): { reado
     : { text: `Stop member links for ${name}?`, yes: 'Yes, stop member links', nothing: 'Member links were not changed.' };
 }
 
-// personRefusal is the page's own words for a write to a person the server did
-// not make: the codes of these routes first, then the shared lines by code and
-// permission (permissions.ts). `nothing` says what was left as it was.
-export function personRefusal(result: Refusal & { readonly retryAfter?: number }, nothing: string): string {
-  if (result.failure !== 'network') {
-    switch (result.code) {
-      case 'principal_not_found':
-        return `That person is gone, or you can no longer see them. ${nothing}`;
-      case 'last_operator':
-        return `The server keeps at least one operator. ${nothing}`;
-      case 'principal_disabled':
-        return `That person is disabled. Enable them first. ${nothing}`;
-      case 'not_a_person':
-        return `That does not apply to an agent. ${nothing}`;
-      case 'guest_not_allowed':
-        return `That does not apply to a guest. ${nothing}`;
-      case 'channel_not_found':
-        return `That channel is gone, or you can no longer see it. ${nothing}`;
-      case 'rate_limited':
-        return `Too many attempts; try again later. ${nothing}`;
-      default:
-        break;
-    }
+// personCodeLine is the page's own words for the codes of the routes that act
+// on a person; null where the shared lines say it (permissions.ts).
+function personCodeLine(result: Refusal, nothing: string): string | null {
+  if (result.failure === 'network') return null;
+  switch (result.code) {
+    case 'principal_not_found':
+      return `That person is gone, or you can no longer see them. ${nothing}`;
+    case 'last_operator':
+      return `The server keeps at least one operator. ${nothing}`;
+    case 'principal_disabled':
+      return `That person is disabled. Enable them first. ${nothing}`;
+    case 'not_a_person':
+      return `That does not apply to an agent. ${nothing}`;
+    case 'guest_not_allowed':
+      return `That does not apply to a guest. ${nothing}`;
+    case 'channel_not_found':
+      return `That channel is gone, or you can no longer see it. ${nothing}`;
+    case 'rate_limited':
+      return `Too many attempts; try again later. ${nothing}`;
+    default:
+      return null;
   }
-  return refusalLine(result, nothing);
+}
+
+// personReadRefusal is for a read of a person, or a dry run, that failed.
+export function personReadRefusal(result: Refusal, nothing: string): string {
+  return personCodeLine(result, nothing) ?? readRefusalLine(result, nothing);
+}
+
+// personWriteRefusal is for a write to a person; unsure is writeRefusalLine's.
+export function personWriteRefusal(result: Refusal, nothing: string, unsure: string): string {
+  return personCodeLine(result, nothing) ?? writeRefusalLine(result, nothing, unsure);
+}
+
+// personRefusal is for the approval cards alone (ApprovalRequestCard.tsx and
+// AdminActionCard.tsx). A new write uses personWriteRefusal.
+export function personRefusal(result: Refusal, nothing: 'Nothing was decided.'): string {
+  return personReadRefusal(result, nothing);
 }
 
 const roleWords: Readonly<Record<Role, string>> = { member: 'a member', operator: 'an operator', owner: 'an owner' };
@@ -181,7 +196,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
     send(
       'channel',
       () => (confirmed ? api.addChannelMemberById(channel, person.id, false, true) : api.addChannelMemberById(channel, person.id, false)),
-      'Nothing was sent.',
+      { nothing: 'Nothing was sent.', unsure: `${name} was added to ${channel}` },
       (result) => (result.added ? `${name} is in ${channel}.` : `${name} is already in that channel. Nothing changed.`),
     );
   }
@@ -233,7 +248,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
       if (!current) return;
       if (result.ok) setBrake({ result: result.value });
       else if (result.failure === 'unauthorized') onUnauthorized();
-      else setBrake({ refused: personRefusal(result, brakeWords(id, to, person.name).nothing) });
+      else setBrake({ refused: personReadRefusal(result, brakeWords(id, to, person.name).nothing) });
     });
     return () => {
       current = false;
@@ -272,8 +287,9 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
   };
 
   // send makes one write, once, and says how it went. `done` is the line for
-  // success; `then` gets the value the server answered with.
-  function send<T>(id: MemberActionId, write: () => Promise<api.InviteResult<T>>, nothing: string, done: (value: T) => string, lost?: string, then?: (value: T) => void, deliver?: (value: T) => void) {
+  // success; `then` gets the value the server answered with. After a lost
+  // answer the list is read again, and `words.after` says what may exist now.
+  function send<T>(id: MemberActionId, write: () => Promise<api.InviteResult<T>>, words: Words, done: (value: T) => string, lost?: string, then?: (value: T) => void, deliver?: (value: T) => void) {
     if (sending.current) return;
     if (!allowed.current.some((a) => a.id === id)) {
       setPanel(null);
@@ -289,6 +305,8 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         onUnauthorized();
         return;
       }
+      const unanswered = !result.ok && lostAnswer(result);
+      const failed = result.ok ? '' : [personWriteRefusal(result, words.nothing, words.unsure), ...(unanswered && words.after !== undefined ? [words.after] : [])].join(' ');
       // A result for the caller is delivered whether or not this row is still
       // here: the directory can drop a disabled person before the answer lands.
       if (result.ok) deliver?.(result.value);
@@ -296,6 +314,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
       // changes nothing here, and the list may follow.
       if (!live.current) {
         if (result.ok) onChanged(lost);
+        else if (unanswered) onChanged(failed);
         return;
       }
       setBusy(false);
@@ -314,10 +333,19 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         setJoinAsk(joinTarget.current);
         return;
       }
-      setLine({ text: personRefusal(result, nothing), refused: true });
-      if (result.failure !== 'network' && (result.code === 'principal_not_found' || result.code === 'last_operator')) onChanged();
+      setLine({ text: failed, refused: true });
+      // A removal that worked takes the row, and this line, with it: the
+      // list's own line says it too.
+      if (unanswered) onChanged(id === 'remove' ? failed : undefined);
+      else if (result.code === 'principal_not_found' || result.code === 'last_operator') onChanged();
     });
   }
+
+  // How a person ends a link or a credential whose answer was lost: signing
+  // them out everywhere ends both.
+  const signOut = actions.some((a) => a.id === 'signout');
+  const closeBy = signOut ? 'To close it, use “Sign out everywhere…” in their ⋯ menu.' : 'To close it, ask someone who may manage members to sign them out everywhere.';
+  const revokeBy = signOut ? 'To revoke it, use “Sign out everywhere…” in their ⋯ menu.' : 'To revoke it, ask someone who may manage members to sign them out everywhere.';
 
   const voiceOff = voiceRoleOff(person, rows);
   const items: MenuItem[] = actions.map((action) => {
@@ -358,7 +386,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         return {
           ...item,
           onSelect: () => {
-            send('enable', () => api.enablePrincipal(person.id), 'Nothing was changed.', () => `${name} may sign in.`);
+            send('enable', () => api.enablePrincipal(person.id), { nothing: 'Nothing was changed.', unsure: `${name} may sign in again` }, () => `${name} may sign in.`);
           },
         };
       default: {
@@ -393,14 +421,14 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
               name={name}
               busy={busy}
               onYes={() => {
-                if (panel.id === 'signout') send('signout', () => api.signOutPrincipalEverywhere(person.id), 'Nobody was signed out.', () => `${name} is signed out everywhere.`);
+                if (panel.id === 'signout') send('signout', () => api.signOutPrincipalEverywhere(person.id), { nothing: 'Nobody was signed out.', unsure: `${name} was signed out` }, () => `${name} is signed out everywhere.`);
                 else if (panel.id === 'disable') {
                   const settle = beginIssued();
-                  send('disable', () => api.disablePrincipal(person.id), 'Nothing was changed.', () => `${name} is disabled and signed out.`, undefined, undefined, (r) => {
+                  send('disable', () => api.disablePrincipal(person.id), { nothing: 'Nothing was changed.', unsure: `${name} was disabled` }, () => `${name} is disabled and signed out.`, undefined, undefined, (r) => {
                     settle(r.issued_to_others ?? []);
                   });
                 }
-                else send('remove', () => api.hidePrincipal(person.id), 'Nobody was removed.', () => `${name} is removed from the server.`);
+                else send('remove', () => api.hidePrincipal(person.id), { nothing: 'Nobody was removed.', unsure: `${name} was removed` }, () => `${name} is removed from the server.`);
               }}
               onCancel={close}
             />
@@ -413,9 +441,9 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
               onYes={() => {
                 const to = panel.to;
                 if (panel.id === 'voice') {
-                  send('voice', () => api.setVoicePermission(person.id, to), 'Voice was not changed.', (v) => `Voice is ${v.voice_allowed ? 'on' : 'off'} for ${name}.`);
+                  send('voice', () => api.setVoicePermission(person.id, to), { nothing: 'Voice was not changed.', unsure: 'voice was changed' }, (v) => `Voice is ${v.voice_allowed ? 'on' : 'off'} for ${name}.`);
                 } else {
-                  send('invites', () => api.setInvitePermission(person.id, to), 'Member links were not changed.', () => `${name} ${to ? 'may make' : 'may no longer make'} member links.`);
+                  send('invites', () => api.setInvitePermission(person.id, to), { nothing: 'Member links were not changed.', unsure: 'member links were changed' }, () => `${name} ${to ? 'may make' : 'may no longer make'} member links.`);
                 }
               }}
               onCancel={close}
@@ -432,7 +460,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
                 send(
                   'role',
                   () => api.setRole(person.id, to === 'member' ? { role: 'member' } : { role: 'operator', owner: to === 'owner' }),
-                  'The role was not changed.',
+                  { nothing: 'The role was not changed.', unsure: 'the role was changed' },
                   (r) => {
                     const ended = r.credentials_revoked + r.hooks_revoked;
                     return `${name} is now ${roleWords[to]}.${ended > 0 ? ` ${String(r.credentials_revoked)} sign-ins and ${String(r.hooks_revoked)} hooks ended.` : ''}`;
@@ -455,7 +483,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
                 send(
                   'link',
                   () => api.makeLinkFor(person.id, purpose),
-                  'No link was made.',
+                  { nothing: 'No link was made.', unsure: 'a link was made', after: `A link that signs in as ${name} may exist now, and it cannot be shown again. ${closeBy}` },
                   (made) => `Link made. It works once, until ${clock(made.expiresAt)}.`,
                   `A link for ${name} was made but could not be shown. It works once and runs out on its own.`,
                   (made) => {
@@ -482,7 +510,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
                 send(
                   'credential',
                   () => api.issueCredentialFor(person.id, label),
-                  'No credential was made.',
+                  { nothing: 'No credential was made.', unsure: 'a credential was made', after: `A credential that acts as ${name} may exist now, and its secret cannot be shown again. ${revokeBy}` },
                   () => 'Credential made.',
                   `A credential for ${name} was made but could not be shown; revoke it under Sign-ins.`,
                   (made) => {
@@ -504,7 +532,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
                 send(
                   'hook',
                   () => api.bindHookFor(channel, person.id, label),
-                  'No hook was made.',
+                  { nothing: 'No hook was made.', unsure: 'a hook was made', after: `A hook that posts as ${name} may exist now, and its token cannot be shown again.` },
                   () => 'Hook made.',
                   `A hook for ${name} was made but could not be shown; revoke it in the permissions list.`,
                   (made) => {

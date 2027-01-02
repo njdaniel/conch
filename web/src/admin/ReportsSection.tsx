@@ -10,8 +10,10 @@
 // text, and the issue address is text an operator typed: every value is
 // rendered as text, and the address becomes a link only if the message log's
 // rules (linkify.ts) would make it one.
-import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
+import { SettingsOpen } from '../joiningSettings';
+import { lostAnswer } from './permissions';
 import { linkify } from '../linkify';
 import type { ProblemReportOften, ProblemReportSummaryV1, ProblemReportV1 } from '../schema/report';
 import { dateTimeOf } from '../time';
@@ -108,6 +110,8 @@ export function ReportsSection({ names, onUnauthorized }: { readonly names?: Rea
   // Counts the reads started, so an answer to an earlier one is ignored.
   const reads = useRef(0);
   const shown = useRef(0);
+  // Settings stays mounted while it is shut.
+  const shownInSettings = useContext(SettingsOpen);
   // The reports this page has filed. A read that started before a filing may
   // land after it with the report still open; whatever is read is reconciled
   // with this before it is shown. A filed report never goes back to open, so
@@ -138,10 +142,32 @@ export function ReportsSection({ names, onUnauthorized }: { readonly names?: Rea
     });
   }, [onUnauthorized]);
 
-  // Read afresh each time the section opens.
+  // reread reads one report again, into the one open if it still is that one:
+  // an address being typed for it stays.
+  const reread = useCallback(
+    (reportID: number) => {
+      void api.getReport(reportID).then((result) => {
+        if (result.ok) {
+          const mine = filedById.current.get(reportID);
+          const now = mine !== undefined && result.value.state !== 'filed' ? mine : result.value;
+          setOpened((cur) => (cur !== null && cur.id === reportID ? now : cur));
+          setReports((was) => was?.map((r) => (r.id === reportID ? summaryOf(now) : r)) ?? null);
+        } else if (result.failure === 'unauthorized') onUnauthorized();
+      });
+    },
+    [onUnauthorized],
+  );
+  const openedID = useRef<number | null>(null);
+  openedID.current = opened?.id ?? null;
+
+  // Read afresh each time the section opens, and each time Settings does with
+  // the section open.
+  const visible = open && shownInSettings;
   useEffect(() => {
-    if (open) read();
-  }, [open, read]);
+    if (!visible) return;
+    read();
+    if (openedID.current !== null) reread(openedID.current);
+  }, [visible, read, reread]);
 
   function show(summary: ProblemReportSummaryV1) {
     setOpenLine(null);
@@ -206,6 +232,10 @@ export function ReportsSection({ names, onUnauthorized }: { readonly names?: Rea
               setOpened(null);
             }}
             onFiled={filed}
+            onLost={() => {
+              reread(opened.id);
+              read();
+            }}
             onUnauthorized={onUnauthorized}
             onForbidden={() => {
               setForbidden(true);
@@ -271,6 +301,7 @@ function ReportView({
   names,
   onBack,
   onFiled,
+  onLost,
   onUnauthorized,
   onForbidden,
 }: {
@@ -278,6 +309,8 @@ function ReportView({
   readonly names: ReadonlyMap<number, string>;
   readonly onBack: () => void;
   readonly onFiled: (report: ProblemReportV1) => void;
+  // No answer came: the report is read again.
+  readonly onLost: () => void;
   readonly onUnauthorized: () => void;
   readonly onForbidden: () => void;
 }) {
@@ -307,8 +340,10 @@ function ReportView({
         onUnauthorized();
         return;
       }
-      if (result.failure === 'network') setLine('Cannot reach the server. The report was not marked filed.');
-      else if (result.code === 'forbidden') onForbidden();
+      if (lostAnswer(result)) {
+        setLine('No answer from the server. This page cannot tell whether the report was marked filed.');
+        onLost();
+      } else if (result.code === 'forbidden') onForbidden();
       else setLine(`The server refused${result.code === undefined ? '' : ` (${result.code})`}. The report was not marked filed.`);
     });
   }

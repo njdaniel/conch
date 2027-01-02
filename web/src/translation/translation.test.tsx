@@ -15,9 +15,11 @@ import type { ChannelChat } from '../state/messages';
 import type { Person } from '../useLiveChannel';
 import { OpenTranslationSettings } from '../joiningSettings';
 import { TranslationProvider, useTranslationRow } from './context';
-import { createdAt, FakeApi, FakeHub, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
+import { keyOf, placeKey } from './client';
+import { createdAt, FakeApi, FakeHub, general, item, ManualClock, revision, rig, settingsFor, settle, type Rig } from './fakes';
 import { TranslationSettings } from './TranslationSettings';
 import { TranslationNotes } from './ConversationNotes';
+import { later } from '../dm/testkit';
 import { held, pressTwice } from '../pressTwice.testing';
 
 afterEach(() => {
@@ -57,7 +59,7 @@ function menuItems(): string[] {
 
 async function answered(r: Rig, extra: Partial<MessageTranslationV1>, explicit = true) {
   if (explicit) {
-    act(() => { r.client.translate('general', 7, 1, Date.parse(createdAt)); });
+    act(() => { r.client.translate(general, 1, Date.parse(createdAt)); });
   }
   await act(async () => { await settle(); });
   act(() => { r.hub.ready(item(r.api.last(), 1, extra)); });
@@ -266,7 +268,7 @@ describe('lang, dir and accessible names (design §6.4)', () => {
 
   it('a right-to-left translation lays itself out (dir=auto)', async () => {
     const r = await shown(by(1));
-    act(() => { r.client.translate('general', 7, 1, Date.parse(createdAt), 'ar'); });
+    act(() => { r.client.translate(general, 1, Date.parse(createdAt), 'ar'); });
     await act(async () => { await settle(); });
     act(() => { r.hub.ready(item(r.api.last(), 1, { parts: [{ kind: 'text', text: 'مرحبا يا أصدقاء' }] })); });
     const body = document.querySelector('.translated-body');
@@ -312,7 +314,7 @@ describe('the message menu (design §6.3)', () => {
 
   it('keeps focus on the same item when a translation changes the items while open', async () => {
     const r = await shown(by(1));
-    act(() => { r.client.translate('general', 7, 1, Date.parse(createdAt)); });
+    act(() => { r.client.translate(general, 1, Date.parse(createdAt)); });
     await act(async () => { await settle(); });
     const menu = openMenu();
     // Pending: no Translate; Translate to… is first.
@@ -423,7 +425,7 @@ describe('Settings → Language and translation (design §6.1)', () => {
   });
 
   it('shows where text goes and saves the preference whole', async () => {
-    const r = await section();
+    const r = await section((api) => { api.prefsAnswer = { ...api.prefsAnswer, never_translate: ['en'] }; });
     const region = screen.getByRole('region', { name: 'Language and translation' });
     expect(region.textContent).toContain('translate.lan:5000');
     expect(region.textContent).toContain("run by this server's operator");
@@ -433,6 +435,52 @@ describe('Settings → Language and translation (design §6.1)', () => {
     await act(async () => { await settle(); });
     expect(r.api.puts.at(-1)).toEqual({ target: 'fr', auto: true, never_translate: ['en'], disclosure_ack_provider_id: 'p1' });
     expect(within(region).getByText('Saved.')).toBeTruthy();
+  });
+
+  it('keeps every edit made during a save for the next save', async () => {
+    const r = await section((api) => { api.prefsAnswer = { ...api.prefsAnswer, never_translate: ['en'] }; });
+    const answer = later<Awaited<ReturnType<typeof r.api.putPreferences>>>();
+    vi.spyOn(r.api, 'putPreferences').mockReturnValueOnce(answer.promise);
+    const region = within(screen.getByRole('region', { name: 'Language and translation' }));
+    const target = region.getByLabelText('Preferred reading language');
+    const auto = region.getByLabelText('Translate messages automatically');
+    const languages = within(region.getByRole('group', { name: "Don't translate" }));
+    const spanish = languages.getByLabelText('Spanish');
+    fireEvent.change(target, { target: { value: 'fr' } });
+    fireEvent.click(region.getByRole('button', { name: 'Save' }));
+    expect(r.api.putPreferences).toHaveBeenCalledWith({
+      target: 'fr', auto: false, never_translate: ['en'], disclosure_ack_provider_id: 'p1',
+    });
+
+    fireEvent.change(target, { target: { value: 'es' } });
+    fireEvent.click(auto);
+    fireEvent.click(spanish);
+    await act(async () => {
+      answer.resolve({ ok: true, value: { target: 'fr', auto: false, never_translate: ['en'], disclosure_ack_provider_id: 'p1' } });
+      await answer.promise;
+    });
+    expect(region.getByRole('status').textContent).toBe('Not saved yet.');
+    expect(target).toHaveProperty('value', 'es');
+    expect(auto).toHaveProperty('checked', true);
+    expect(spanish).toHaveProperty('checked', true);
+
+    fireEvent.click(region.getByRole('button', { name: 'Save' }));
+    await act(settle);
+    expect(r.api.puts.at(-1)).toMatchObject({ target: 'es', auto: true, never_translate: ['en', 'es'] });
+    expect(region.getByRole('status').textContent).toBe('Saved.');
+    fireEvent.click(spanish);
+    expect(region.getByRole('status').textContent).not.toBe('Saved.');
+
+    const english = languages.getByLabelText('English');
+    fireEvent.click(english);
+    vi.mocked(r.api.putPreferences).mockResolvedValueOnce({ ok: true, value: { target: 'es', auto: true, disclosure_ack_provider_id: 'p1' } });
+    fireEvent.click(region.getByRole('button', { name: 'Save' }));
+    await act(settle);
+    expect(r.api.putPreferences).toHaveBeenLastCalledWith({
+      target: 'es', auto: true, never_translate: [], disclosure_ack_provider_id: 'p1',
+    });
+    expect(english).toHaveProperty('checked', false);
+    expect(region.getByRole('status').textContent).toBe('Saved.');
   });
 
   it.each([
@@ -672,7 +720,7 @@ describe('the review of #2837', () => {
     const opener = document.createElement('button');
     document.body.append(opener);
     opener.focus();
-    act(() => { r.client.translate('general', 7, 1, revision); });
+    act(() => { r.client.translate(general, 1, revision); });
     opener.remove();
     act(() => { r.client.closeSheet(); });
     expect(document.activeElement).toBe(more);
@@ -756,7 +804,7 @@ describe('the review of #2837', () => {
     await settle();
     const draws = { one: 0, two: 0 };
     function Probe({ id }: { readonly id: 1 | 2 }) {
-      useTranslationRow(7, id);
+      useTranslationRow(placeKey(general), keyOf(general, id));
       const n = useRef(0);
       n.current += 1;
       draws[id === 1 ? 'one' : 'two'] = n.current;
@@ -764,7 +812,7 @@ describe('the review of #2837', () => {
     }
     render(<TranslationProvider client={r.client}><Probe id={1} /><Probe id={2} /></TranslationProvider>);
     const before = { ...draws };
-    act(() => { r.client.translate('general', 7, 1, revision); });
+    act(() => { r.client.translate(general, 1, revision); });
     await act(async () => { await settle(); });
     expect(draws.one).toBeGreaterThan(before.one);
     expect(draws.two).toBe(before.two);
@@ -815,7 +863,7 @@ describe('the second review of #2837: focus when the opener has gone', () => {
     render(
       <TranslationProvider client={r.client}>
         <section className="conversation">
-          <TranslationNotes channelId={7} />
+          <TranslationNotes place={placeKey(general)} />
           <ol><li>a message</li></ol>
           <form className="composer"><textarea aria-label="Message #general" /></form>
         </section>

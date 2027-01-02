@@ -161,6 +161,7 @@ server.Server.dmFrameAccess per_cell injectable seam on the Server; per cell
 server.Server.dmNewLimits per_cell state of this Server (one cell)
 server.Server.dmReadLimits per_cell state of this Server (one cell)
 server.Server.dmRemoveLimits per_cell state of this Server (one cell)
+server.Server.dmRenames per_cell required: who is still to be told of a new name, keyed by principal id, which is per store; one goroutine, stopped with this Server
 server.Server.dmSendLimits per_cell state of this Server (one cell)
 server.Server.dmSnapshotSource per_cell injectable seam on the Server; per cell
 server.Server.dmUploadLimits per_cell state of this Server (one cell)
