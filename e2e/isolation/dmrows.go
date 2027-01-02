@@ -70,6 +70,13 @@ func dmPersonRESTRows() []row {
 			probe: func(w *world, s subject) probe { return get(dmSearchPath(s.id, w.aName("word-dm"))) }},
 		{route: "GET /v1/dms/{conversation}/search", what: "searches her own conversation for A's message text", own: true, withoutPassword: personNotOwn, inspect: checkDMSearchEmpty,
 			probe: func(w *world, _ subject) probe { return get(dmSearchPath(w.b.dmID, w.aName("word-dm"))) }},
+		// Translation (#2838): the conversation before the provider, so the
+		// answer is the same with none configured, as here (translationrows.go).
+		{route: "POST /v1/dms/{conversation}/translations", what: "asks for a translation of A's direct message", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+			probe: func(w *world, s subject) probe {
+				return post("/v1/dms/"+id(s.id)+"/translations", schema.TranslateMessagesRequestV1{
+					RequestID: "iso", Target: "en", MessageIDs: []int64{w.a.dmMessageID}, Mode: schema.TranslationModeExplicit})
+			}},
 	}
 
 	for _, r := range dmMessageRoutes {

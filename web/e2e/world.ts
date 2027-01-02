@@ -127,7 +127,7 @@ export interface Reply {
 }
 
 // call makes one request as the holder of token.
-export async function call(world: World, token: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<Reply> {
+export async function call(world: World, token: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<Reply> {
   const res = await fetch(world.origin + path, {
     method,
     headers: {

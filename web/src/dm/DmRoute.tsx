@@ -34,6 +34,7 @@ export function DmRoute({ conversationId, view, onClose, viewing = true, viewerN
     <DMCallControls
       conversationId={conversationId}
       peer={conversation === undefined ? undefined : peerName(conversation)}
+      enabled={inbox.state.enabled}
       renderHeader={(invite) => (
         <header className="dm-header">
           {onClose === undefined ? null : <button type="button" className="dm-back" data-dm-entry onClick={onClose}>Back</button>}
@@ -44,6 +45,7 @@ export function DmRoute({ conversationId, view, onClose, viewing = true, viewerN
       )}
     />
   );
+  const draft = drafts.forConversation(conversationId);
   const props: DmConversationViewProps = {
     conversationId,
     api,
@@ -51,8 +53,9 @@ export function DmRoute({ conversationId, view, onClose, viewing = true, viewerN
     viewer: me,
     viewerName,
     viewerAvatar,
-    draft: drafts.get(conversationId),
-    onDraft: (conversation, text) => { drafts.set(conversation, text); },
+    draft: draft.get().text,
+    onDraft: (conversation, text) => { drafts.forConversation(conversation).setText(text); },
+    draftOwner: draft,
     pendingSends: sendsFor(conversationId),
     onRead: inbox.read,
     enabled: inbox.state.enabled,

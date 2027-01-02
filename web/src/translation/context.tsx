@@ -8,7 +8,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import type { PersonHub } from '../state/personHub';
 import { translationApi, type TranslationApi } from './api';
-import { keyOf, TranslationClient, type Clock, type Entry, type TranslationSnapshot } from './client';
+import { TranslationClient, type Clock, type Entry, type MessageKey, type PlaceKey, type TranslationSnapshot } from './client';
 import { uiLocales } from './languages';
 import { TranslationSheets } from './Sheets';
 
@@ -86,12 +86,20 @@ export function useTranslation(): { readonly client: TranslationClient | null; r
   return { client, snapshot };
 }
 
+// useTranslationOffered is whether this page translates at all: a provider,
+// and the server's switch on.
+export function useTranslationOffered(): boolean {
+  const client = useContext(TranslationContext);
+  const read = () => client?.enabled ?? false;
+  return useSyncExternalStore(client?.subscribe ?? noSubscribe, read, read);
+}
+
 // What one message's row reads (design §6.2): only this, so a change to
 // another message's entry draws no other row again.
 export interface TranslationRow {
   readonly client: TranslationClient | null;
   readonly enabled: boolean;
-  // The channel answered translation_off.
+  // The message's place answered translation_off.
   readonly off: boolean;
   readonly auto: boolean;
   readonly entry: Entry | undefined;
@@ -109,10 +117,9 @@ function sameRow(a: TranslationRow, b: TranslationRow): boolean {
 
 // useTranslationRow subscribes a row to its own message: a selector over the
 // snapshot that hands back the same object while nothing it reads changed.
-export function useTranslationRow(channelId: number, messageId: number): TranslationRow {
+export function useTranslationRow(place: PlaceKey, key: MessageKey): TranslationRow {
   const client = useContext(TranslationContext);
   const cache = useRef<{ readonly snapshot: TranslationSnapshot; readonly row: TranslationRow } | null>(null);
-  const key = keyOf(channelId, messageId);
   const read = (): TranslationRow => {
     if (client === null) return emptyRow;
     const snapshot = client.getSnapshot();
@@ -121,8 +128,8 @@ export function useTranslationRow(channelId: number, messageId: number): Transla
     const next: TranslationRow = {
       client,
       enabled: client.enabled,
-      off: snapshot.off.has(channelId),
-      auto: client.autoOn(channelId),
+      off: snapshot.off.has(place),
+      auto: client.autoOn(place),
       entry: snapshot.entries.get(key),
       generation: snapshot.generation,
       announcement: snapshot.announcement?.key === key ? snapshot.announcement.line : '',

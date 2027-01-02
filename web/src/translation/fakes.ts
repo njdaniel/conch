@@ -12,7 +12,7 @@ import {
 } from '../schema/generated';
 import type { PersonEvent, PersonHub, PersonSubscriber } from '../state/personHub';
 import type { TranslationApi, TranslationResult } from './api';
-import { TranslationClient, type Clock } from './client';
+import { TranslationClient, type Clock, type TranslationPlace } from './client';
 
 // The provider's address as a server shows it. Spelled in two pieces: the
 // hygiene tripwire (hygiene.test.ts) refuses an address in any source.
@@ -63,8 +63,12 @@ export class ManualClock implements Clock {
   }
 }
 
+// The conversations of the tests.
+export const general: TranslationPlace = { kind: 'channel', channel: 'general', channelId: 7 };
+export const random: TranslationPlace = { kind: 'channel', channel: 'random', channelId: 9 };
+
 export interface Sent {
-  readonly channel: string;
+  readonly place: TranslationPlace;
   readonly request: TranslateMessagesRequestV1;
 }
 
@@ -107,8 +111,8 @@ export class FakeApi implements TranslationApi {
     return Promise.resolve({ ok: true, value: prefs });
   };
 
-  translate = (channel: string, request: TranslateMessagesRequestV1): Promise<TranslationResult<TranslateMessagesResponseV1>> => {
-    const sent = { channel, request };
+  translate = (place: TranslationPlace, request: TranslateMessagesRequestV1): Promise<TranslationResult<TranslateMessagesResponseV1>> => {
+    const sent = { place, request };
     this.sent.push(sent);
     return Promise.resolve(this.answer(sent));
   };
@@ -130,8 +134,7 @@ export function item(sent: Sent, messageId: number, extra: Partial<MessageTransl
   const state = extra.state ?? 'translated';
   const detected = state === 'translated' || state === 'same_language' || state === 'unsupported_language' || state === 'uncertain' || state === 'pending' || state === 'failed';
   const base: MessageTranslationV1 = {
-    kind: 'channel',
-    channel_id: 7,
+    ...(sent.place.kind === 'channel' ? { kind: 'channel' as const, channel_id: sent.place.channelId } : { kind: 'dm' as const, conversation_id: sent.place.conversationId }),
     message_id: messageId,
     ...(state === 'not_found' ? {} : { revision }),
     target: sent.request.target,
@@ -168,7 +171,7 @@ export class FakeHub implements PersonHub {
   ready(translation: MessageTranslationV1): void {
     this.emit({ connection: this.connection, frame: { kind: 'translation_ready', ready: { schema: 'conch.translation_ready.v1', translation } } });
   }
-  reset(scope: 'server' | 'channel', reason: 'provider_changed' | 'off', extra: { readonly channel_id?: number; readonly provider_epoch?: number } = {}): void {
+  reset(scope: 'server' | 'channel' | 'dm', reason: 'provider_changed' | 'off', extra: { readonly channel_id?: number; readonly conversation_id?: number; readonly provider_epoch?: number } = {}): void {
     this.emit({ connection: this.connection, frame: { kind: 'translation_reset', reset: { schema: 'conch.translation_reset.v1', scope, reason, ...extra } } });
   }
   drop(): void {

@@ -64,12 +64,13 @@ export type DmFailure =
   | 'dms_off' // the caller's own switch or the server's
   | DmAccessRefusal
   | 'rate_limited'
+  | 'file_not_attachable'
   | 'not_sent' // the request never went out (the caller gave up, or the sign-in changed while it waited)
   | 'refused'; // anything else the server said no to
 
 export type DmResult<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly failure: DmFailure; readonly code?: string; readonly retryAfter?: number };
+  | { readonly ok: false; readonly failure: DmFailure; readonly code?: string; readonly message?: string; readonly retryAfter?: number };
 
 // What a send came to. unconfirmed is no answer: the message may or may not be
 // stored, and sending it again with the same nonce is safe, since the server
@@ -87,6 +88,7 @@ export type DmFrame =
   | { readonly type: 'edited'; readonly frame: DMMessageEditedV1 }
   | { readonly type: 'removed'; readonly frame: DMMessageRemovedV1 }
   | { readonly type: 'changed'; readonly conversation: number }
+  | { readonly type: 'settings' } // DMs may have been turned on or off; the snapshot says which (#3782)
   | { readonly type: 'lost' } // the socket closed; a snapshot follows the reconnect
   | { readonly type: 'poll' }
   | { readonly type: 'access-lost' };
@@ -116,16 +118,18 @@ export interface DmApi {
   saveFile?: (conversation: number, file: number) => Promise<DmResult<null>>;
   preferences?: () => Promise<DmResult<DMPreferencesV1>>;
   setPreferences: (accept: DMAcceptPolicy) => Promise<DmResult<DMPreferencesV1>>;
-  // A subscription to DM updates and signals to re-read. The returned function unsubscribes.
-  live: (listener: (frame: DmFrame) => void) => () => void;
+  // A subscription to DM updates and signals to re-read. The optional callback
+  // reports whether the person stream opens or closes. These are separate from
+  // polling, which can fetch updates without a stream. The return unsubscribes.
+  live: (listener: (frame: DmFrame) => void, onConnection?: (open: boolean) => void) => () => void;
 }
 
 // failureOf maps a refusal's code to what a client does about it.
 export function failureOf(status: number | undefined, code: string | undefined): DmFailure {
   if (status === 401) return 'unauthorized';
   if (status === 404 && code === undefined) return 'unsupported';
-  // A contact or send-policy refusal still allows access to retained history.
-  if (status === 403 && code !== 'contact_unavailable' && code !== 'dms_off' && code !== 'own_sign_in_required') return 'forbidden';
+  // A contact, send-policy or file-upload refusal leaves retained history available.
+  if (status === 403 && code !== 'contact_unavailable' && code !== 'dms_off' && code !== 'own_sign_in_required' && code !== 'uploads_disabled') return 'forbidden';
   if (status === 429 || code === 'rate_limited') return 'rate_limited';
   switch (code) {
     case 'dm_not_found':
@@ -133,6 +137,8 @@ export function failureOf(status: number | undefined, code: string | undefined):
       return 'not_found';
     case 'contact_unavailable':
       return 'unavailable';
+    case 'dm_file_not_attachable':
+      return 'file_not_attachable';
     case 'dms_off':
       return 'dms_off';
     case 'own_sign_in_required':
@@ -142,17 +148,23 @@ export function failureOf(status: number | undefined, code: string | undefined):
   }
 }
 
-async function refusal(res: Response): Promise<{ readonly code?: string; readonly retryAfter?: number }> {
+async function refusal(res: Response): Promise<{ readonly code?: string; readonly message?: string; readonly retryAfter?: number }> {
+  const headerWait = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
+  const wait = Number.isSafeInteger(headerWait) && headerWait > 0 ? { retryAfter: headerWait } : {};
   try {
     const body: unknown = await res.json();
     if (fromServer(errorV0)(body).length === 0) {
       const doc = body as ErrorV0;
-      return { code: doc.code, ...(doc.retry_after_seconds === undefined ? {} : { retryAfter: doc.retry_after_seconds }) };
+      return {
+        code: doc.code,
+        ...(doc.code === 'file_too_large' ? { message: doc.message } : {}),
+        ...(doc.retry_after_seconds === undefined ? wait : { retryAfter: doc.retry_after_seconds }),
+      };
     }
   } catch {
     // No document, or not one.
   }
-  return {};
+  return wait;
 }
 
 async function readResult<T>(request: DmCall, check: Validator<T>, signal: AbortSignal): Promise<DmResult<T>> {
@@ -171,6 +183,7 @@ async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, 
   if (res.status >= 500) return { ok: false, failure: 'network' };
   if (!res.ok) {
     const why = await refusal(res);
+    if (res.status === 413) return { ok: false, failure: 'refused', ...why, code: 'file_too_large' };
     return { ok: false, failure: failureOf(res.status, why.code), ...why };
   }
   if (check === null) return { ok: true, value: value(null) };
@@ -297,19 +310,24 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
     // the inbox's and the open transcript's updates as they happen. Polling is
     // only the fallback for while that stream is not connected; the snapshot
     // that follows a reconnect resyncs unread counts and history.
-    live: (listener) => {
+    live: (listener, onConnection) => {
       let connected = false;
+      const connectionChanged = (open: boolean) => {
+        if (connected === open) return;
+        connected = open;
+        onConnection?.(open);
+      };
       const stream = personHub.subscribe({
         receive: (event) => {
           if ('open' in event) {
-            connected = true;
+            connectionChanged(true);
             return;
           }
           if ('frame' in event) {
             const { frame } = event;
             switch (frame.kind) {
               case 'snapshot':
-                connected = true;
+                connectionChanged(true);
                 listener({ type: 'snapshot', snapshot: frame.snapshot });
                 return;
               case 'dm_message':
@@ -324,15 +342,19 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
               case 'dm_changed':
                 listener({ type: 'changed', conversation: frame.changed.conversation_id });
                 return;
+              case 'dm_settings_changed':
+                listener({ type: 'settings' });
+                return;
               default:
                 return;
             }
           }
           // connecting, disconnected and access lost: not connected until the
           // socket opens again, so the poll below covers the gap.
+          const wasConnected = connected;
+          connectionChanged(false);
           if ('accessLost' in event) listener({ type: 'access-lost' });
-          else if (connected) listener({ type: 'lost' });
-          connected = false;
+          else if (wasConnected) listener({ type: 'lost' });
         },
       });
       const timer = window.setInterval(() => {

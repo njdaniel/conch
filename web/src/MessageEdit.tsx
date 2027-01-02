@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import * as api from './api';
 import { channelMismatch, channelMovedLine, channelRef } from './channelTarget';
 import { archivedLine, channelArchived } from './archived';
+import { EditConflictNotice, revealEditor, useEditConflict } from './EditConflict';
 import { Linkified } from './Linkified';
 import { useCoarsePointer } from './phone';
 import { fileAttachmentPayloadSchema } from './schema/file';
@@ -279,6 +280,11 @@ function refusalOf(result: Exclude<api.EditResult, { readonly ok: true }>, atLim
 // it, not the box.
 export function MessageEditor({
   message,
+  original,
+  lastSent,
+  onSent,
+  onOriginal,
+  paused,
   channel,
   text,
   onText,
@@ -296,8 +302,13 @@ export function MessageEditor({
   readonly focusRequest?: number;
   // The editor's accessible name: the author and time, never the id.
   readonly label: string;
-  // The message as held now: its body is what Save compares with.
+  // The message as held now, and the text the edit began with.
   readonly message: MessageV2;
+  readonly original: string;
+  readonly lastSent: string | null;
+  readonly onSent: (body: string) => void;
+  readonly onOriginal: (body: string) => void;
+  readonly paused?: string | undefined;
   readonly channel: string;
   readonly text: string;
   readonly onText: (text: string) => void;
@@ -315,6 +326,7 @@ export function MessageEditor({
   readonly discard?: { readonly onDiscard: () => void; readonly onKeep: () => void } | undefined;
 }): ReactNode {
   const box = useRef<HTMLTextAreaElement>(null);
+  const conflict = useEditConflict(original, message.body, lastSent, onOriginal, box);
   const editor = useRef<HTMLDivElement>(null);
   const discardButton = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
@@ -327,6 +339,7 @@ export function MessageEditor({
   const hint = useId();
   const coarse = useCoarsePointer();
   const error = useId();
+  const pause = useId();
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -348,9 +361,8 @@ export function MessageEditor({
   // the box grows with a longer text the same applies.
   const lines = Math.min(8, Math.max(2, text.split('\n').length));
   useLayoutEffect(() => {
-    const el = editor.current;
-    if (el !== null && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-  }, [focusRequest, lines]);
+    revealEditor(editor.current, conflict.warning);
+  }, [focusRequest, lines, conflict.warning]);
 
   // A rate refusal showing when the tenth edit becomes known is the limit.
   const finalNow = useRef(onFinal);
@@ -386,7 +398,8 @@ export function MessageEditor({
   const canSave = !saving && !waiting && refusal?.final !== true && text.trim() !== '' && text !== message.body;
 
   async function save() {
-    if (!canSave) return;
+    if (!canSave || paused !== undefined || conflict.warnBeforeSave()) return;
+    onSent(text);
     setSaving(true);
     const result = await api.editMessage(channelRef(channel, message.channel_id), message.id, text);
     if (!live.current) return;
@@ -418,7 +431,7 @@ export function MessageEditor({
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
-    void save();
+    if (!event.repeat) void save();
   }
 
   return (
@@ -454,11 +467,16 @@ export function MessageEditor({
           </button>
         </div>
       )}
+      {paused === undefined ? null : <p id={pause} role="status" className="hint">{paused}</p>}
+      <EditConflictNotice body={conflict.warning} />
       <div className="editor-actions">
         <button
           type="button"
           className="primary"
-          disabled={!canSave}
+          disabled={paused === undefined && !canSave}
+          aria-disabled={paused === undefined ? undefined : true}
+          aria-describedby={paused === undefined ? undefined : pause}
+          onKeyDown={conflict.guardSaveKey}
           onClick={() => {
             void save();
           }}

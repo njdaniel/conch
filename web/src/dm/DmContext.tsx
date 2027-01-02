@@ -3,16 +3,14 @@
 // the voice client's, and nothing here reads or writes it: opening, switching
 // or closing a conversation changes the middle of the page and never the
 // voice destination (the voice strip is mounted beside it, untouched).
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { pruneDmStored } from '../state/draftStore';
 import { publishUnread } from '../state/unread';
 import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
-import { pendingSends, type PendingSends } from './model';
+import type { DmDrafts } from './drafts';
+import type { PendingSends } from './model';
+import { useDmDraftOwners, type DmDraftHandoff } from './sessionDrafts';
 import { useDmInbox, type Inbox } from './useDmInbox';
-
-export interface DmDrafts {
-  get(conversation: number): string;
-  set(conversation: number, text: string): void;
-}
 
 export interface DmValue {
   readonly api: DmApi;
@@ -52,8 +50,9 @@ export function DmProvider({ scope, me, api, children }: { readonly scope: strin
 const noSubscription = () => () => undefined;
 const noRefusal = () => null;
 
-export function useDmValue(allowed: boolean, scope: string, me: number, source?: DmApi) {
-  const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope]);
+export function useDmValue(capability: boolean | undefined, scope: string, me: number, source?: DmApi, handoff?: DmDraftHandoff) {
+  const allowed = capability === true;
+  const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope, me]);
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
   const api = allowed && refusal === null ? session?.api ?? source ?? null : null;
   const inbox = useDmInbox(api, scope);
@@ -66,28 +65,22 @@ export function useDmValue(allowed: boolean, scope: string, me: number, source?:
   useEffect(() => () => {
     publishUnread('dms', null);
   }, []);
-  // Drafts are per conversation (kind and id, never an id alone) and live as
-  // long as the scope: an account or server change drops them.
-  const drafts = useMemo<DmDrafts>(() => {
-    const held = new Map<string, string>();
-    return {
-      get: (conversation) => held.get(`dm:${String(conversation)}`) ?? '',
-      set: (conversation, text) => {
-        if (text === '') held.delete(`dm:${String(conversation)}`);
-        else held.set(`dm:${String(conversation)}`, text);
-      },
-    };
-  }, [scope]);
-  const sendsFor = useMemo(() => {
-    const held = new Map<number, PendingSends>();
-    return (conversation: number) => {
-      const existing = held.get(conversation);
-      if (existing !== undefined) return existing;
-      const sends = pendingSends();
-      held.set(conversation, sends);
-      return sends;
-    };
-  }, [scope]);
+  // Text and files share a lifetime. A temporary inbox error can recover;
+  // losing DM access ends the drafts. Each sign-in has its own owners.
+  const { status, enabled } = inbox.state;
+  // Older servers can omit the capability. Clear only on confirmed loss.
+  const lost = capability === false || refusal !== null || status === 'forbidden' || status === 'own_sign_in_required';
+  // With a handoff, let the page take the drafts when the 401 ends the sign-in.
+  const draftApi = lost || (status === 'revoked' && handoff === undefined) ? null : api;
+  // The page's sign-in lifecycle owns browser storage for its own API.
+  const memory = useMemo(() => draftApi !== null && source === undefined ? { principal: me, scope } : undefined, [draftApi, source, me, scope]);
+  const { drafts, sendsFor } = useDmDraftOwners(draftApi, memory, scope, me, lost, handoff);
+  useLayoutEffect(() => {
+    if (!enabled) drafts.cancelUploads();
+  }, [enabled, drafts]);
+  useLayoutEffect(() => {
+    if (lost && me > 0 && source === undefined) pruneDmStored(me, scope, () => false);
+  }, [lost, me, scope, source]);
   const dm: DmValue | null = api === null ? null : { api, scope, me, inbox, drafts, sendsFor };
   const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? 'capability_missing';
   return { dm, dmAccess, selectDm: inbox.select };
