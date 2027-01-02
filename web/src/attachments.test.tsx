@@ -343,6 +343,41 @@ describe('Composer and App attachment sending', () => {
     });
   });
 
+  it.each([
+    ['', 0],
+    [', with the computer clock set back an hour', -3_600_000],
+  ])('holds both Retry and Send until the upload rate limit ends%s', async (_name, shift) => {
+    await openChat();
+    const accept = server.upload;
+    server.upload = () => new Response(JSON.stringify({ code: 'rate_limited', message: 'slow down' }), {
+      status: 429, headers: { 'Retry-After': '17' },
+    });
+    choose(image('later.png'));
+    await screen.findByText('later.png');
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Message #general');
+    fireEvent.change(box, { target: { value: 'caption kept' } });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      clickSend();
+      await vi.waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('later.png: Too many uploads. Try again in 17 seconds.'); });
+      vi.setSystemTime(Date.now() + shift);
+      expect(screen.queryByRole('button', { name: 'Retry upload of later.png' })).toBeNull();
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
+      expect(box.value).toBe('caption kept');
+      expect(screen.getByRole('button', { name: 'Remove later.png' })).toBeDefined();
+      expect(server.uploads).toHaveLength(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(17_000); });
+      expect(screen.getByRole('alert').textContent).toBe('later.png: Too many uploads. You can try again now.');
+      server.upload = accept;
+      fireEvent.click(screen.getByRole('button', { name: 'Retry upload of later.png' }));
+      expect(server.uploads).toHaveLength(2);
+      await act(() => Promise.resolve());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows honest indeterminate progress, cancels without posting, and retains the draft', async () => {
     await openChat();
     server.upload = (call) => new Promise<Response>((_resolve, reject) => {

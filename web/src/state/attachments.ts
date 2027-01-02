@@ -31,6 +31,8 @@ export interface DraftAttachment {
   // without uploading the same local bytes again.
   readonly fileId?: number;
   readonly error?: string;
+  // When a rate limit ends, on performance.now()'s clock.
+  readonly retryAt?: number;
 }
 
 export interface NewDraftAttachment {
@@ -72,6 +74,7 @@ export type AttachmentDraftAction =
       readonly generation: number;
       readonly attempt: number;
       readonly error?: string;
+      readonly retryAt?: number;
     }
   | {
       readonly type: 'cancelled';
@@ -206,7 +209,7 @@ export function attachmentDraftsReducer(state: AttachmentDrafts, action: Attachm
       return changeOne(state, action, (attachment) =>
         attachment.status === 'ready' || attachment.status === 'uploading'
           ? attachment
-          : { ...attachment, status: 'uploading', attempt: attachment.attempt + 1, error: undefined },
+          : { ...attachment, status: 'uploading', attempt: attachment.attempt + 1, error: undefined, retryAt: undefined },
       );
     case 'uploaded':
       if (!ownsAttempt(action, state)) return state;
@@ -219,7 +222,7 @@ export function attachmentDraftsReducer(state: AttachmentDrafts, action: Attachm
       if (!ownsAttempt(action, state)) return state;
       return unseal(changeOne(state, action, (attachment) =>
         attachment.status === 'uploading' && attachment.attempt === action.attempt
-          ? { ...attachment, status: 'failed', error: action.error }
+          ? { ...attachment, status: 'failed', error: action.error, retryAt: action.retryAt }
           : attachment,
       ), action);
     case 'cancelled':
