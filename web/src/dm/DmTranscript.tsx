@@ -26,6 +26,7 @@ import { useTranslationClient, useTranslationOffered } from '../translation/cont
 import { TranslationNotes } from '../translation/ConversationNotes';
 import { useMessageTranslation } from '../translation/MessageTranslation';
 import { useCopy } from '../useCopy';
+import { useFeedVisibility } from '../useReadState';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
 import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
@@ -523,7 +524,11 @@ function TranscriptView({ conversationId, inboxRow, api, scope, viewer, viewerNa
     initialDraft.start();
     return initialDraft.stop;
   }, [draftOwner, initialDraft]);
-  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead, filesAndText);
+  // Nothing is read under a dialog that hides the newest message, by the same
+  // rule as a channel's feed (issue #3941). The route says when another view
+  // covers the transcript (viewing).
+  const sight = useFeedVisibility();
+  const t = useDmTranscript(api, scope, conversationId, viewing && sight.shown, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead, filesAndText);
   const { state, canWrite } = t;
   const files = useComposerFiles(canWrite && !t.sendPaused ? filesAndText.add : null);
   const fileError = files.error === null ? null : <p role="alert" className="notice">{files.error}</p>;
@@ -595,6 +600,17 @@ function TranscriptView({ conversationId, inboxRow, api, scope, viewer, viewerNa
   // message also changes as a later one is confirmed or discarded.
   const sent = useRef(false);
   const feed = useRef<HTMLElement>(null);
+  const { ref: sightRef, refresh: look } = sight;
+  const section = useCallback((el: HTMLElement | null) => {
+    feed.current = el;
+    const stop = sightRef(el);
+    return () => {
+      feed.current = null;
+      stop?.();
+    };
+  }, [sightRef]);
+  // The log is drawn after the section: look again when it is there.
+  useLayoutEffect(() => { look(); }, [look, newest, state.status]);
   const { arrived, jump, newer, clicked } = useTranscriptPlace({ log, feed, shown: state.status === 'ready', oldest: t.messages[0]?.id, newest, onReached: t.reach });
   // Before it is painted: the cue and the message it counts come together.
   useLayoutEffect(() => {
@@ -651,7 +667,7 @@ function TranscriptView({ conversationId, inboxRow, api, scope, viewer, viewerNa
     </button>
   ) : null;
   return (
-    <section ref={feed} aria-label={`Conversation with ${peer}`} className="dm-transcript" tabIndex={-1}
+    <section ref={section} aria-label={`Conversation with ${peer}`} className="dm-transcript" tabIndex={-1}
       {...(canWrite && isDmOperationServed('uploadDmFile') ? files.drop : {})}>
       {renderHeader === undefined ? <header className="dm-header"><DmPeerHeading conversation={conversation} />{search}</header> : renderHeader(conversation, search)}
       {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}

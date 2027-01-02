@@ -1753,3 +1753,41 @@ describe('the transcript with a missed call', () => {
     expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 0]]);
   });
 });
+
+// Issue #3941: an enlarged picture is a small box over a backdrop too dark to
+// read through, and the newest message is behind it.
+describe('the transcript under a dialog', () => {
+  it.each([
+    ['waits for a backdrop too dark to read through to go', 0.75, 0],
+    ['reads on under one that leaves the messages readable', 0.55, 1],
+  ])('%s', async (_name, alpha, marks) => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('test-backdrop')) return new DOMRect(0, 0, 800, 800);
+      return this.getAttribute('role') === 'log' || this.matches('li[data-message]') ? new DOMRect(0, 100, 800, 600) : new DOMRect();
+    });
+    const backdrop = document.createElement('div');
+    backdrop.className = 'test-backdrop';
+    backdrop.style.cssText = `position: fixed; background-color: rgba(0, 0, 0, ${String(alpha)})`;
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.append(backdrop, dialog);
+    try {
+      const f = fake();
+      mount(f);
+      await ready();
+      await act(() => new Promise<void>((resolve) => { setTimeout(resolve, 20); }));
+      expect(f.api.markRead).toHaveBeenCalledTimes(marks);
+      await act(async () => {
+        backdrop.remove();
+        dialog.remove();
+        await Promise.resolve();
+      });
+      await waitFor(() => { expect(f.api.markRead).toHaveBeenCalledTimes(1); });
+    } finally {
+      backdrop.remove();
+      dialog.remove();
+      bounds.mockRestore();
+    }
+  });
+});
