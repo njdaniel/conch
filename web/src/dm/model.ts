@@ -7,14 +7,21 @@
 // replaced by one that is not (the tombstone is final, and it is what a
 // reconnect shows). Messages of one conversation are ordered by id, oldest
 // first. Ids are only comparable inside one conversation.
+import { credentialIsStill, credentialMark } from '../api';
 import type { DMConversationV1, DMMessageV1 } from '../schema/generated';
 import { loadDmStored, saveDmStored, type StoredDmPending } from '../state/draftStore';
+import { createSendLanes } from '../state/sendLane';
 import type { DmFailure } from './api';
 import type { DmAttachment, DmDraftMemory } from './drafts';
 
 export const removedBody = 'This message was removed by its author.';
 
 export const peerName = (conversation: DMConversationV1): string => conversation.peer_name?.trim() ? conversation.peer_name : 'Former member';
+
+// conversation with the peer's name as row has it, none included.
+export const withNameOf = (conversation: DMConversationV1, row: DMConversationV1): DMConversationV1 =>
+  row.peer_name === conversation.peer_name ? conversation
+    : { ...conversation, peer_name: row.peer_name ?? '' };
 
 export type Held = ReadonlyMap<number, DMMessageV1>;
 
@@ -52,7 +59,7 @@ export interface Pending {
   readonly body: string;
   readonly draftText: string;
   readonly files: readonly DmAttachment[];
-  readonly status: 'sending' | 'failed' | 'unconfirmed';
+  readonly status: 'queued' | 'sending' | 'failed' | 'unconfirmed';
   readonly failure?: DmFailure | 'unconfirmed';
   readonly restored?: boolean;
 }
@@ -81,32 +88,77 @@ export function pendingSends(memory?: DmDraftMemory & { readonly conversation: n
   const stored = memory === undefined ? undefined : loadDmStored(memory.principal, memory.scope)?.pending[String(memory.conversation)];
   let pending: readonly Pending[] = pendingFromStored(stored ?? []);
   const listeners = new Set<() => void>();
+  const lane = createSendLanes();
   let active = true;
+  let peer: number | undefined;
+  const notSent = (send: Pending): Pending => ({ ...send, status: 'failed', failure: 'not_sent', restored: false });
+
+  function update(apply: (held: readonly Pending[]) => readonly Pending[]) {
+    if (!active) return;
+    const next = apply(pending);
+    if (next === pending) return;
+    pending = next;
+    if (memory !== undefined) {
+      saveDmStored(memory.principal, memory.scope, memory.conversation, {
+        pending: pending.map((send) => {
+          // A reload keeps the row for Retry but ends the wait in this lane.
+          const failed = send.status === 'failed' || send.status === 'queued';
+          const failure = send.status === 'queued' ? 'not_sent' : send.failure;
+          return {
+            nonce: send.nonce, at: send.at, body: send.body, fileIds: send.files.map((file) => file.id),
+            outcome: failed ? 'failed' : 'unconfirmed',
+            ...(send.draftText === send.body ? {} : { draftText: send.draftText }),
+            ...(failed && (failure === 'file_not_attachable' || failure === 'not_sent') ? { failure } : {}),
+          };
+        }),
+      });
+    }
+    for (const listener of listeners) listener();
+  }
+
+  function cancelWaiting(blocked?: ReadonlySet<number>) {
+    if (blocked !== undefined && (peer === undefined || !blocked.has(peer))) return;
+    if (!pending.some((send) => send.status === 'queued')) return;
+    update((held) => held.map((send) => send.status === 'queued' ? notSent(send) : send));
+  }
+
   return {
     get: () => pending,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    update: (apply: (held: readonly Pending[]) => readonly Pending[]) => {
-      if (!active) return;
-      const next = apply(pending);
-      if (next === pending) return;
-      pending = next;
-      if (memory !== undefined) {
-        saveDmStored(memory.principal, memory.scope, memory.conversation, {
-          pending: pending.map((send) => ({
-            nonce: send.nonce, at: send.at, body: send.body, fileIds: send.files.map((file) => file.id),
-            outcome: send.status === 'failed' ? 'failed' : 'unconfirmed',
-            ...(send.draftText === send.body ? {} : { draftText: send.draftText }),
-            ...(send.failure === 'file_not_attachable' ? { failure: send.failure } : {}),
-          })),
+    update,
+    cancelWaiting,
+    enqueue: (send: Pending, peerId: number, canStart: () => boolean, post: (send: Pending) => Promise<void>) => {
+      if (!active) return Promise.resolve();
+      peer = peerId;
+      const credential = credentialMark();
+      const waiting: Pending = { ...send, status: 'queued' };
+      update((held) => [...held.filter((line) => line.nonce !== send.nonce), waiting]);
+      return new Promise<void>((resolve) => {
+        // This owner is already scoped to one sign-in and conversation.
+        lane.enqueue(0, 0, async () => {
+          try {
+            // Retry can queue the same nonce again after this entry was cancelled.
+            if (!active || !pending.includes(waiting)) return;
+            if ((credential !== null && !credentialIsStill(credential)) || !canStart()) {
+              update((held) => held.map((line) => line === waiting ? notSent(line) : line));
+              return;
+            }
+            update((held) => held.map((line) => line === waiting ? { ...line, status: 'sending' } : line));
+            await post(send);
+          } finally {
+            resolve();
+          }
         });
-      }
-      for (const listener of listeners) listener();
+      });
     },
     start: () => { active = true; },
-    stop: () => { active = false; },
+    stop: () => {
+      cancelWaiting();
+      active = false;
+    },
   };
 }
 

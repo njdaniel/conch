@@ -331,6 +331,9 @@ type Server struct {
 	// person is the registry of per-person stream sockets (person_stream.go),
 	// kept apart from events: it carries no channel.
 	person *personHub
+	// dmRenames tells the peers of a renamed person, in the background
+	// (dm_sync.go).
+	dmRenames *dmRenames
 	// translation is the running translation service, nil with no provider
 	// (translation.go). Replaced whole on a provider change.
 	translation atomic.Pointer[translationService]
@@ -599,6 +602,7 @@ func New(cfg Config, st *store.Store) *Server {
 	s.voice = newVoicePoller(s)
 	s.events = newEventsHub()
 	s.person = newPersonHub()
+	s.dmRenames = newDMRenames(s.publishDMRename)
 	st.OnPrivateCallUpdate(s.privateCallCommitted)
 	st.OnMessagePosted(s.messagePosted)
 	s.dmSnapshotSource = s.dmSnapshot
@@ -1003,6 +1007,9 @@ func (s *Server) startJobs(ctx context.Context, stops *stopList, own jobsOf) {
 	// Events sockets are hijacked too, and are closed the same way.
 	stops.push(s.events.closeAll)
 	stops.push(s.person.closeAll)
+	// Renames still to be told of: dropped, and the read in flight is
+	// cancelled and waited for.
+	stops.push(s.dmRenames.stop)
 	if s.lk != nil {
 		stops.push(s.voice.start(ctx))
 	}

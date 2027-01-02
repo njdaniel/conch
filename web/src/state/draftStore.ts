@@ -78,7 +78,7 @@ export interface StoredDmPending {
   readonly draftText?: string;
   readonly fileIds: readonly number[];
   readonly outcome: 'failed' | 'unconfirmed';
-  readonly failure?: 'file_not_attachable';
+  readonly failure?: 'file_not_attachable' | 'not_sent';
 }
 
 interface StoredDms {
@@ -270,7 +270,7 @@ function dmPendingOf(value: unknown, encoder: TextEncoder): StoredDmPending | nu
   return {
     nonce: value.nonce, at: value.at, body: value.body, fileIds, outcome: value.outcome,
     ...(draftText === undefined ? {} : { draftText }),
-    ...(value.outcome === 'failed' && value.failure === 'file_not_attachable' ? { failure: value.failure } : {}),
+    ...(value.outcome === 'failed' && (value.failure === 'file_not_attachable' || value.failure === 'not_sent') ? { failure: value.failure } : {}),
   };
 }
 

@@ -2327,6 +2327,10 @@ label {
   font-size: 0.9rem;
 }
 
+.channel-topic-toggle {
+  display: none;
+}
+
 .hash {
   color: var(--muted);
   font-size: 1.3rem;
@@ -7420,6 +7424,58 @@ button.link {
     line-clamp: 2;
   }
 
+  .lobby.phone .conv-head:has(.channel-topic) {
+    align-items: flex-start;
+  }
+
+  .lobby.phone .channel-heading {
+    flex: 1;
+  }
+
+  /* Keep the gutter even when the toggle is hidden so the topic wraps the same way. */
+  .lobby.phone .channel-heading:has(> .channel-topic) {
+    --topic-toggle-size: 44px;
+    display: grid;
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) var(--topic-toggle-size);
+    grid-template-rows: auto auto;
+  }
+
+  .lobby.phone .channel-heading > h2 {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
+  .lobby.phone .channel-heading > .channel-topic {
+    grid-area: 2 / 1;
+  }
+
+  .lobby.phone .channel-topic[data-expanded='false'] {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .lobby.phone .channel-topic[data-expanded='true'] {
+    /* Leave room for the log and the voice strip. */
+    min-height: var(--topic-toggle-size);
+    max-height: 30dvh;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .lobby.phone .channel-topic-toggle {
+    display: inline-flex;
+    position: absolute;
+    grid-area: 2 / 2;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    min-inline-size: var(--topic-toggle-size);
+    min-block-size: var(--topic-toggle-size);
+    padding: 0;
+  }
+
   /* Shorten long names on screen and let the words around them wrap (#3862). */
   .reply-audience,
   .dm-empty-peer {
@@ -7806,6 +7862,14 @@ button.link {
       overflow: hidden;
       clip-path: inset(50%);
       white-space: nowrap;
+    }
+
+    .lobby.phone .centre:has(> .stage:not(:empty)) .conv-head .channel-topic-toggle {
+      display: none;
+    }
+
+    .lobby.phone .centre:has(> .stage:not(:empty)) .conv-head .channel-topic {
+      overflow: hidden;
     }
   }
 
@@ -12338,8 +12402,8 @@ button.reaction-chip[aria-disabled="true"] {
    phone the top bar and the view tabs take half of the screen, and the
    channel's name, the log's 6rem and the composer's row did not fit between
    them: the composer ran under the tabs, its text box squeezed to nothing.
-   Here the log gives way first, down to nothing; the header is one line each
-   for the name and the topic; the composer keeps its text on a row of its own
+   Here the log gives way first, down to nothing; the name and closed topic
+   take one line each; the composer keeps its text on a row of its own
    with 44 px controls under it. What still does not fit scrolls inside the
    composer, never over the tabs.
 
@@ -12716,10 +12780,15 @@ button.reaction-chip[aria-disabled="true"] {
       font-size: 1rem;
     }
 
-    .lobby.phone .conv-head :is(h2, .channel-topic) {
+    .lobby.phone .conv-head h2 {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .lobby.phone .conv-head .channel-topic[data-expanded='false'] {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
     }
 
     .lobby.phone .conv-head > button {
@@ -12843,7 +12912,13 @@ button.reaction-chip[aria-disabled="true"] {
         position: absolute;
         width: 1px;
         height: 1px;
+        min-height: 0;
+        overflow: hidden;
         clip-path: inset(50%);
+      }
+
+      .lobby.phone .conv-head .channel-topic-toggle {
+        display: none;
       }
     }
   }

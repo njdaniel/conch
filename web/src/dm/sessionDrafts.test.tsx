@@ -53,6 +53,7 @@ async function open(api: DmApi, owners: ReturnType<typeof useDmDraftOwners>) {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   clearStored();
 });
 
@@ -70,6 +71,7 @@ describe('DM drafts across a sign-in', () => {
     const picked = new File(['first'], 'first.txt');
     const uploading = new File(['second'], 'second.txt');
     const edit = { id: 52, text: 'Edited text', original: 'Edit base', lastSent: 'Edited text', saving: true, failure: null };
+    vi.useFakeTimers();
     await act(async () => {
       expect(before.result.current.send('Delivered before sign-out.', [])).toBe(true);
       expect(before.result.current.send('', [uploaded])).toBe(true);
@@ -78,6 +80,9 @@ describe('DM drafts across a sign-in', () => {
       before.draft.setEdit(null, edit);
       await Promise.resolve();
     });
+    // Both requests have left by the time the sign-in ends.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    vi.useRealTimers();
     saveDmStored(me, scope, 14, { draft: { text: 'Another conversation', fileIds: [] } });
     const [sent, waiting] = firstSend.mock.calls.map(([, request]) => request);
     if (sent === undefined || waiting === undefined) throw new Error('Missing pending requests');
@@ -125,6 +130,37 @@ describe('DM drafts across a sign-in', () => {
     await act(async () => { await after.result.current.retry(waiting.client_nonce); });
     expect(retry).toHaveBeenCalledExactlyOnceWith(conversation, waiting);
     expect(after.sends.get()).toEqual([]);
+  });
+
+  it.each(['reload', 'sign-in ended'] as const)('keeps a waiting send for explicit Retry after %s', async (event) => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValue(first.promise);
+    const beforeApi = fake({ send }).api;
+    const tab = page(beforeApi);
+    const before = await open(beforeApi, tab.result.current);
+    act(() => {
+      expect(before.result.current.send('Already posting', [])).toBe(true);
+      expect(before.result.current.send('Still waiting', [])).toBe(true);
+    });
+    const waiting = before.sends.get()[1];
+    if (waiting === undefined) throw new Error('Missing waiting send');
+    expect(loadDmStored(me, scope)?.pending['12']?.[1]).toMatchObject({ nonce: waiting.nonce, outcome: 'failed', failure: 'not_sent' });
+
+    before.unmount();
+    const retry = vi.fn<DmApi['send']>().mockResolvedValue({ ok: true, message: ownMessage() });
+    const afterApi = fake({ send: retry }).api;
+    if (event === 'reload') tab.unmount();
+    else {
+      tab.end('expired');
+      tab.signIn(afterApi);
+    }
+    const after = await open(afterApi, event === 'reload' ? page(afterApi).result.current : tab.result.current);
+    await act(async () => { first.resolve({ ok: true, message: ownMessage() }); await first.promise; });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(after.sends.get()).toContainEqual(expect.objectContaining({ nonce: waiting.nonce, status: 'failed', failure: 'not_sent' }));
+    await act(async () => { await after.result.current.retry(waiting.nonce); });
+    expect(retry).toHaveBeenCalledExactlyOnceWith(conversation, { body: 'Still waiting', client_nonce: waiting.nonce });
   });
 
   it.each(['another person', 'another server', 'Sign out'] as const)('drops the draft after %s, even when an old send answers late', async (choice) => {

@@ -211,3 +211,81 @@ test('#3873 a direct message can be edited without the person stream', async ({ 
   await save.click();
   await expect(row.locator('.dm-body')).toHaveText('My draft');
 });
+
+async function holdSave(page: Page, fx: Awaited<ReturnType<typeof setup>>, id: number) {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const matches = (url: URL) => url.pathname === fx.editPath(id);
+  await page.route(matches, async (route) => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  return {
+    sent: page.waitForRequest((request) => request.method() === fx.method && matches(new URL(request.url()))),
+    release,
+  };
+}
+
+test('#3917 a channel edit waits for a save already sent', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const fx = await setup(world, secrets, 'channel');
+  await fx.send('The next message to edit');
+  const id = await fx.send('First edit');
+  const { page } = await meet();
+  const log = await fx.open(page);
+  const { draft, row } = await begin(log, 'First edit');
+  const next = log.locator('ol > li').filter({ hasText: 'The next message to edit' });
+  const held = await holdSave(page, fx, id);
+  try {
+    await draft.press('Enter');
+    await held.sent;
+    await next.getByRole('button', { name: /^More actions for/ }).press('Enter');
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).press('Enter');
+    await expect(page.getByRole('alertdialog', { name: 'Discard your edit?' })).toHaveCount(0);
+    await expect(next.getByRole('status')).toHaveText('Saving your other edit. This one opens after it.');
+    await expect(draft).toBeVisible();
+    held.release();
+    await expect(next.getByRole('textbox', { name: /^Edit / })).toBeFocused();
+    await expect(row.getByText('The last line of my draft.')).toBeAttached();
+  } finally {
+    held.release();
+  }
+});
+
+for (const kind of ['channel', 'dm'] as const) {
+  test(`#3917 ${kind} keeps the reader's place when an edit finishes saving`, { tag: '@cross' }, async ({ meet, secrets, world }) => {
+    const fx = await setup(world, secrets, kind);
+    for (let n = 1; n <= 12; n++) {
+      await fx.send(`Earlier message ${String(n)}${'\nand another line'.repeat(5)}`);
+    }
+    const id = await fx.send('Edit at the end');
+    const { page } = await meet({ viewport: { width: 1000, height: 600 } });
+    const log = await fx.open(page);
+    const { draft, save, row } = await begin(log, 'Edit at the end');
+    const held = await holdSave(page, fx, id);
+    try {
+      if (kind === 'channel') await draft.press('Enter');
+      else {
+        await draft.press('Tab');
+        await expect(save).toBeFocused();
+        await page.keyboard.press('Enter');
+        // Put focus inside the editor as it would be while reading its text.
+        await draft.focus();
+      }
+      await held.sent;
+      await log.hover();
+      await page.mouse.wheel(0, -650);
+      await expect(row).not.toBeInViewport();
+      const top = await log.evaluate((el) => el.scrollTop);
+      held.release();
+      await expect(row.getByText('The last line of my draft.')).toBeAttached();
+      await expect(draft).toHaveCount(0);
+      await page.evaluate(() => new Promise<void>((done) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => { done(); }));
+      }));
+      expect(await log.evaluate((el) => el.scrollTop)).toBe(top);
+      await expect(row).not.toBeInViewport();
+    } finally {
+      held.release();
+    }
+  });
+}

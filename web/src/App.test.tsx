@@ -340,6 +340,45 @@ describe('profile pictures', () => {
     expect(who).toHaveBeenCalledTimes(whoReads + 2);
   });
 
+  it.each([
+    { where: 'on the directory signal, in an open channel', channel: true },
+    { where: 'when the page comes to the front, with no channel open', channel: false },
+  ])('shows a name changed on another page $where', async ({ channel }) => {
+    const sockets = socketsOf();
+    let name = member.name;
+    const who = vi.fn(() => json({ ...member, name }));
+    const readMembers = vi.fn(() => json({ members: [{ principal_id: member.id, name, kind: 'human', created_at }] }));
+    serve({
+      '/v1/whoami': who,
+      '/v1/channels': () => json(channel ? channels : { channels: [] }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/sessions': () => json({
+        schema: 'conch.session.v1', id: 14, principal_id: member.id, kind: member.kind, name: member.name,
+        client: 'browser', state: 'online', status: 'online', started_at: created_at, last_seen_at: created_at, interventions: [], outcome_unknown: false,
+      }, 201),
+      '/v1/channels/general/members': readMembers,
+    });
+    const { container } = render(<App origin={origin} />);
+    signIn();
+    const shown = () => container.querySelector('.user-status')?.textContent;
+    await waitFor(() => { expect(shown()).toContain(member.name); });
+    const told = () => {
+      if (!channel) fireEvent.focus(window);
+      else act(() => { sockets.find((s) => s.url.includes('/v1/events/ws'))?.onmessage?.({ data: JSON.stringify({ schema: 'conch.directory_changed.v1' }) }); });
+    };
+    if (channel) {
+      await waitFor(() => { expect(sockets.some((s) => s.url.includes('/v1/events/ws'))).toBe(true); });
+      act(() => { sockets.find((s) => s.url.includes('/v1/events/ws'))?.onopen?.(); });
+      await waitFor(() => { expect(readMembers).toHaveBeenCalled(); });
+    }
+    await act(async () => {});
+    const reads = who.mock.calls.length;
+    name = 'New Name';
+    told();
+    await waitFor(() => { expect(shown()).toContain('New Name'); });
+    expect(who).toHaveBeenCalledTimes(reads + 1);
+  });
+
   it('revokes pictures on a server change and ends the credential after a 401 on removal', async () => {
     serve({
       ...asMember,
@@ -741,8 +780,8 @@ describe('DM credential capability', () => {
     }
   });
 
-  it.each(denialNotices)('keeps the %s reason when a DM action loses access mid-session', async (code, reason) => {
-    const readSnapshot = vi.fn(() => json({ ...snapshot(), conversations: [conversation()] }));
+  it.each(denialNotices)('hides a conversation when a DM action returns %s', async (code, reason) => {
+    const readSnapshot = vi.fn<Handler>(() => json({ ...snapshot(), conversations: [conversation()] }));
     const hide = vi.fn(() => json({ code, message: 'Refused' }, 403));
     serve({
       ...asMember,
@@ -758,19 +797,36 @@ describe('DM credential capability', () => {
     signIn();
     expect(await screen.findByRole('button', { name: 'DM contact preferences' })).toBeDefined();
     fireEvent.click(inbox().getByRole('button', { name: /^Grace/ }));
-    await screen.findByRole('region', { name: 'Conversation with Grace' });
+    const draft = await screen.findByRole('textbox', { name: 'Message to Grace' });
+    fireEvent.change(draft, { target: { value: 'A private draft' } });
+    const earlier = later<Response>();
+    readSnapshot.mockReturnValueOnce(earlier.promise);
+    await refocus();
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
     fireEvent.click(await screen.findByRole('button', { name: 'Hide the conversation with Grace' }));
     await screen.findByText(`Direct messages are unavailable here. ${reason}`);
     expect(hide).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('region', { name: 'Conversation with Grace' })).toBeNull();
     expect(inbox().queryByRole('list', { name: 'Conversations' })).toBeNull();
     expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
+    await act(async () => {
+      earlier.resolve(json({ ...snapshot(), conversations: [conversation()] }));
+      await earlier.promise;
+    });
+    expect(screen.queryByRole('textbox', { name: 'Message to Grace' })).toBeNull();
     await refocus();
-    expect(readSnapshot).toHaveBeenCalledTimes(1);
+    if (code === 'forbidden') {
+      expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' })).value).toBe('A private draft');
+      expect(readSnapshot).toHaveBeenCalledTimes(3);
+    } else {
+      expect(readSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('textbox', { name: 'Message to Grace' })).toBeNull();
+    }
+    expect(hide).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Settings' })).toBeDefined();
   });
 
-  it.each(denialNotices)('explains an initial inbox %s without console errors or further requests', async (code, reason) => {
+  it.each(denialNotices)('explains an initial inbox %s and checks again only for a passing refusal', async (code, reason) => {
     const readSnapshot = vi.fn(() => json({ code, message: 'Refused' }, 403));
     const requests = serve({
       ...asMember,
@@ -787,7 +843,11 @@ describe('DM credential capability', () => {
       expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
       await refocus();
       await act(() => vi.advanceTimersByTimeAsync(45_000));
-      expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toHaveLength(1);
+      const paths = requests.mock.calls.map(([input]) => requestPath(input)).filter((path) => path.startsWith('/v1/dms'));
+      expect(new Set(paths)).toEqual(new Set(['/v1/dms/snapshot']));
+      if (code === 'forbidden') expect(paths.length).toBeGreaterThan(1);
+      else expect(paths).toHaveLength(1);
+      expect(inbox().getByText(`Direct messages are unavailable here. ${reason}`)).toBeDefined();
       expect(errors).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

@@ -18,7 +18,7 @@ import { DmProvider } from './DmContext';
 import { mergeRow, mixedAxes } from './useDmInbox';
 import { DmRoute, type DmConversationView } from './DmRoute';
 import { canMessage } from './MessageAction';
-import { conversation, fake, fixture, later, me, peerMessage, snapshot } from './testkit';
+import { conversation, fake, fixture, later, me, peerMessage, snapshot, snapshotNaming } from './testkit';
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>();
@@ -169,12 +169,12 @@ describe('the inbox', () => {
   ] as const)('explains why the inbox is unavailable after %s', async (failure, reason) => {
     const snapshot = vi.fn<DmApi['snapshot']>().mockResolvedValue({ ok: false, failure });
     render(provide(fake({ snapshot }).api, <DmInbox />));
+    await screen.findByText(`Direct messages are unavailable here. ${reason}`);
     const nav = screen.getByRole('navigation', { name: 'Direct messages' });
-    await within(nav).findByText(`Direct messages are unavailable here. ${reason}`);
     expect(within(nav).queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
     expect(within(nav).queryByRole('button', { name: 'Try again' })).toBeNull();
-    act(() => { window.dispatchEvent(new Event('focus')); });
-    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(() => { window.dispatchEvent(new Event('focus')); return Promise.resolve(); });
+    expect(snapshot).toHaveBeenCalledTimes(failure === 'forbidden' ? 2 : 1);
   });
 
   it('moves between rows with the arrow keys and opens one with Enter’s click', async () => {
@@ -536,6 +536,28 @@ describe('the route shell', () => {
     expect(f.api.history).toHaveBeenCalledWith(12, { order: 'desc' });
   });
 
+  it('shows the name a person changes to, in the list and in the open conversation', async () => {
+    const f = fake();
+    render(provide(f.api, <><DmInbox /><DmRoute conversationId={12} /></>));
+    await screen.findByRole('log', { name: 'Messages' });
+    const nav = screen.getByRole('navigation', { name: 'Direct messages' });
+    const shows = async (name: string) => {
+      expect(await within(nav).findByRole('button', { name: new RegExp(`^${name}`) })).toBeDefined();
+      expect(screen.getByRole('heading', { name })).toBeDefined();
+      expect(screen.getByRole('region', { name: `Conversation with ${name}` })).toBeDefined();
+      expect(screen.getByRole('textbox', { name: `Message to ${name}` })).toBeDefined();
+    };
+    await shows('Grace');
+    const reads = vi.mocked(f.api.get).mock.calls.length;
+    for (const name of ['Rear Admiral Hopper', undefined]) {
+      const now = snapshot();
+      vi.mocked(f.api.snapshot).mockResolvedValue({ ok: true, value: { ...now, conversations: now.conversations.filter(({ id }) => id === 12).map((row) => ({ ...row, peer_name: name })) } });
+      act(() => { f.frames({ type: 'changed', conversation: 12 }); });
+      await shows(name ?? 'Former member');
+    }
+    expect(f.api.get).toHaveBeenCalledTimes(reads);
+  });
+
   it('gives any view of the slot’s type the conversation, the scope and the viewer, keyed so another conversation is a new view', () => {
     const seen: string[] = [];
     const view: DmConversationView = (props) => {
@@ -549,7 +571,7 @@ describe('the route shell', () => {
 
   it('does not carry a conversation across two origins that use the same ids', async () => {
     const a = fake();
-    const b = fake({ get: vi.fn(() => Promise.resolve({ ok: true as const, value: { ...conversation(), peer_name: 'Hopper' } })), history: vi.fn(() => Promise.resolve({ ok: true as const, value: { order: 'desc' as const, messages: [] } })) });
+    const b = fake({ get: vi.fn(() => Promise.resolve({ ok: true as const, value: { ...conversation(), peer_name: 'Hopper' } })), snapshot: vi.fn(() => Promise.resolve({ ok: true as const, value: snapshotNaming('Hopper') })), history: vi.fn(() => Promise.resolve({ ok: true as const, value: { order: 'desc' as const, messages: [] } })) });
     const { rerender } = render(provide(a.api, <DmRoute conversationId={12} />, 'https://a.example|3'));
     expect(await screen.findByRole('heading', { name: 'Grace' })).toBeDefined();
     fireEvent.change(screen.getByRole('textbox', { name: 'Message to Grace' }), { target: { value: 'private to a' } });

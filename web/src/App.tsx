@@ -362,9 +362,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const lastSignedIn = useRef<number | null>(null);
   const endedNotice = auth.phase === 'signedOut' ? auth.notice : null;
   const kept = useRef<DmDraftHandoff['kept']['current']>({ dms: null });
+  // The person's block list (issue #1832): a guest keeps none.
+  const blocks = useBlocks(principal?.kind === 'human' && visit === null ? `${origin}/${String(principal.id)}` : null,
+    { expectsStream: principal?.capabilities?.dm === true });
   const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0, undefined, {
     kept, keepEnded: auth.phase === 'signedOut' ? keptAcross(endedNotice) : undefined,
-  });
+  }, blocks.blocked);
 
   useEffect(() => {
     if (auth.phase === 'signedOut') {
@@ -841,9 +844,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readWho();
     previewSignal();
   }, [readWho, previewSignal]);
-  // The person's block list (issue #1832): a guest keeps none.
-  const blocks = useBlocks(principal?.kind === 'human' && visit === null ? `${origin}/${String(principal.id)}` : null,
-    { expectsStream: principal?.capabilities?.dm === true });
   const directory = useDirectoryChanged();
   const directorySignal = directory.signal;
   const directoryChanged = useCallback(() => {
@@ -909,13 +909,30 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       refreshMembers();
     } else if (before === null || before === membersNow) return;
     if (agents.membersFor !== channelId) return;
-    // Another browser can change this account's picture too. A members frame
-    // may have arrived before the signal. Otherwise check the refreshed list.
+    // Another browser can change this account's picture or name too, and an
+    // operator its name. A members frame may have arrived before the signal.
+    // Otherwise check the refreshed list.
     const own = membersNow.find((member) => member.principal_id === principal.id);
-    const changed = own !== undefined && own.avatar_sha256 !== principal.avatar_sha256;
+    const changed = own !== undefined
+      && (own.avatar_sha256 !== principal.avatar_sha256 || (own.name !== undefined && own.name !== principal.name));
     if (changed || !newSignal) directoryMemberRead.current.before = null;
     if (changed) readWho();
   }, [directory.tick, refreshMembers, readWho, principal, membersNow, agents.membersFor, channelId]);
+  // With no channel open, or one this account isn't in, no list shows a change
+  // made elsewhere (issue #3816): ask when the page comes to the front.
+  const inOpenChannel = channelId !== null && membersNow.some((member) => member.principal_id === principal?.id);
+  useEffect(() => {
+    if (!signedIn || inOpenChannel) return;
+    const front = () => {
+      if (document.visibilityState === 'visible') readWho();
+    };
+    document.addEventListener('visibilitychange', front);
+    window.addEventListener('focus', front);
+    return () => {
+      document.removeEventListener('visibilitychange', front);
+      window.removeEventListener('focus', front);
+    };
+  }, [signedIn, inOpenChannel, readWho]);
   // The people the page knows by name, for Settings → Reports (issue #1029):
   // the open channel's members. A sender it does not know is "person #id".
   const memberNames = useMemo(() => {
@@ -2342,6 +2359,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 name={auth.principal.name}
                 onRenamed={(p) => {
                   dispatchAuth({ type: 'renamed', name: p.name });
+                  // A whoami already in flight may predate this write. The
+                  // new read drops it, and brings what else it was asked for.
+                  readWho();
                 }}
                 onUnauthorized={onUnauthorized}
               />

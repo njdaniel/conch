@@ -1,17 +1,19 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
-import { useLayoutEffect } from 'react';
+import { useContext, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dmTransport } from '../api';
+import { dmTransport, type ApiResult, type DmCall } from '../api';
+import { heldOverText, heldText, pausedText } from '../Composer';
 import { clearStored, loadDmStored } from '../state/draftStore';
 import { createDmSession, failureOf, type DmApi, type DmFailure, type DmResult } from './api';
 import { DmComposer } from './DmComposer';
 import { DmContext, DmProvider, useDm, useDmValue } from './DmContext';
+import { DmInbox } from './DmInbox';
 import { DmRoute } from './DmRoute';
 import { dmDraft } from './drafts';
 import { canRetrySend, pendingSends, removedBody, settle } from './model';
 import type { InboxStatus } from './useDmInbox';
 import { useDmTranscript } from './useDmTranscript';
-import { fake, file, later, me, mockOperationAvailability, ownMessage, peerMessage, snapshot } from './testkit';
+import { conversation, fake, file, fixture, later, me, mockOperationAvailability, ownMessage, peerMessage, snapshot } from './testkit';
 
 const scope = 'https://a.example|3';
 const ready = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' });
@@ -49,6 +51,104 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   clearStored();
+});
+
+describe('DM composer connection and access', () => {
+  it('keeps writing and asks for a fresh Send after a break', async () => {
+    const changes = vi.fn<DmApi['changes']>().mockResolvedValue({ ok: false, failure: 'network' });
+    const f = fake({ changes });
+    render(routes(f.api, 12));
+    const box = await ready();
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+    box.focus();
+    fireEvent.change(box, { target: { value: 'Before ' } });
+    expect(send.disabled).toBe(false);
+    await act(() => {
+      f.connection(false);
+      f.frames({ type: 'lost' });
+      return Promise.resolve();
+    });
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: 'Before and during' } });
+    expect(box.value).toBe('Before and during');
+    expect(send.disabled).toBe(true);
+    expect(box.getAttribute('aria-describedby')).toBe(screen.getByText(pausedText).id);
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toBe(`${heldText} ${pausedText}`);
+    expect(f.api.send).not.toHaveBeenCalled();
+    changes.mockResolvedValue({ ok: true, value: { messages: [] } });
+    await act(() => { f.connection(true); return Promise.resolve(); });
+    expect(screen.getByRole('alert').textContent).toBe(heldOverText);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe('Before and during');
+    fireEvent.keyDown(box, { key: 'Enter', repeat: true });
+    expect(f.api.send).not.toHaveBeenCalled();
+    await act(() => { fireEvent.click(send); return Promise.resolve(); });
+    expect(f.api.send).toHaveBeenCalledExactlyOnceWith(12, expect.objectContaining({ body: 'Before and during' }));
+  });
+
+  it('says when a file is dropped before the conversation loads', async () => {
+    const history = later<Awaited<ReturnType<DmApi['history']>>>();
+    const f = fake({
+      history: vi.fn(() => history.promise),
+      uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('early.txt')),
+    });
+    render(routes(f.api, 12));
+    const loading = screen.getByText('Loading conversation…');
+    const dataTransfer = { files: [new File(['x'], 'early.txt')], types: ['Files'] };
+    expect(fireEvent.dragOver(loading, { dataTransfer })).toBe(false);
+    expect(fireEvent.drop(loading, { dataTransfer })).toBe(false);
+    expect(screen.getByRole('alert').textContent).toBe('Wait for the server to connect, then add the file again.');
+    await act(async () => {
+      history.resolve({ ok: true, value: { order: 'desc', messages: [] } });
+      await history.promise;
+    });
+    const box = await ready();
+    expect(screen.getByRole('alert').textContent).toBe('Wait for the server to connect, then add the file again.');
+    expect(f.api.uploadFile).not.toHaveBeenCalled();
+    fireEvent.drop(box, { dataTransfer });
+    await screen.findByRole('button', { name: 'Remove early.txt' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(f.api.uploadFile).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the draft private through a temporary 403 and restores it within the sign-in', async () => {
+    let deny = false;
+    const reread = vi.spyOn(dmTransport, 'read').mockImplementation(<T,>(request: DmCall): Promise<ApiResult<T>> => {
+      if (request.op === 'dmSnapshot') return Promise.resolve(deny
+        ? { ok: false, failure: 'invalid', status: 403 }
+        : { ok: true, value: snapshot() as T });
+      if (request.op === 'getDm') return Promise.resolve({ ok: true, value: conversation() as T });
+      if (request.op === 'listDmMessages') return Promise.resolve({ ok: true, value: { messages: [peerMessage()] } as T });
+      if (request.op === 'listDmChanges') return Promise.resolve({ ok: true, value: { messages: [] } as T });
+      if (request.op === 'getDmPreferences') return Promise.resolve({ ok: true, value: fixture<T>('dm-preferences-v1') });
+      throw new Error(`Unexpected DM read ${request.op}`);
+    });
+    function Page() {
+      const { dmAccess } = useDmValue(true, scope, me);
+      return <DmContext.Provider value={dmAccess}><DmInbox /><DmRoute conversationId={12} /></DmContext.Provider>;
+    }
+    render(<Page />);
+    fireEvent.change(await ready(), { target: { value: draftText } });
+    expect(screen.getByText(peerMessage().body)).toBeDefined();
+    const stored = loadDmStored(me, scope);
+    const before = reread.mock.calls.length;
+    deny = true;
+    const refocus = () => act(() => {
+      window.dispatchEvent(new Event('focus'));
+      return Promise.resolve();
+    });
+    await refocus();
+    expect(reread.mock.calls.length).toBeGreaterThan(before);
+    expect(screen.queryByText(peerMessage().body)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Grace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+    expect(screen.getByText(/The server denied access to direct messages/)).toBeDefined();
+    expect(loadDmStored(me, scope)).toEqual(stored);
+    deny = false;
+    await refocus();
+    expect((await ready()).value).toBe(draftText);
+  });
 });
 
 describe('DM draft edits', () => {
@@ -223,6 +323,32 @@ describe('DM draft edits', () => {
     expect(api.edit).toHaveBeenCalledOnce();
   });
 
+  it.each(['stayed', 'scrolled', 'clicked', 'focused elsewhere'] as const)('returns focus after Save according to whether the DM reader %s', async (movement) => {
+    const message = ownMessage();
+    const answer = later<Awaited<ReturnType<DmApi['edit']>>>();
+    const { api } = fake({ edit: vi.fn(() => answer.promise) });
+    render(routes(api, 12));
+    const composer = await ready();
+    const row = messageRow(message.body);
+    editMessage(row);
+    const log = screen.getByRole('log', { name: 'Messages' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    if (movement === 'scrolled') {
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+    }
+    if (movement === 'clicked') fireEvent.click(log);
+    if (movement === 'focused elsewhere') composer.focus();
+    await act(async () => {
+      answer.resolve({ ok: true, value: { ...message, body: draftText, revision: 9 } });
+      await answer.promise;
+    });
+    const target = movement === 'stayed' ? row.getByRole('button', { name: /^More actions/ })
+      : movement === 'focused elsewhere' ? composer : document.body;
+    expect(editor()).toBeNull();
+    expect(document.activeElement).toBe(target);
+  });
+
   it('ends the question with a save from the editor, and with Escape leaves the editor open', async () => {
     const first = ownMessage();
     const second = { ...first, id: first.id + 1, body: 'Another message' };
@@ -339,7 +465,7 @@ describe('DM draft files', () => {
     not_sent: ['ready', false, 'there was no request'],
     refused: ['ready', false, 'a refusal without an access decision can recover'],
     unauthorized: ['revoked', true, 'the sign-in is no longer valid'],
-    forbidden: ['forbidden', true, 'DM access was denied for this sign-in'],
+    forbidden: ['forbidden', false, 'the next inbox read can restore DM access'],
     own_sign_in_required: ['own_sign_in_required', true, 'this credential cannot use DMs'],
   } as const satisfies Record<DmFailure, readonly [InboxStatus, boolean, string]>;
 
@@ -360,9 +486,10 @@ describe('DM draft files', () => {
     });
     let dm: ReturnType<typeof useDm> = null;
     function Probe() {
+      const access = useContext(DmContext);
       const current = useDm();
       useLayoutEffect(() => { dm = current; }, [current]);
-      return <output>{current?.inbox.state.status}</output>;
+      return <output>{typeof access === 'string' ? access : current?.inbox.state.status}</output>;
     }
     const currentDraft = () => {
       if (dm === null) throw new Error('DM access missing');
@@ -389,9 +516,10 @@ describe('DM draft files', () => {
       }
     }
     expect((await screen.findByText(status, { selector: 'output' })).textContent).toBe(status);
-    expect(currentDraft().get().text).toBe(ends ? '' : 'Keep these words');
-    expect(currentDraft().get().files).toHaveLength(ends ? 0 : 1);
-    expect(currentDraft().getEdit()).toBe(ends ? null : edit);
+    const after = status === 'forbidden' ? before : currentDraft();
+    expect(after.get().text).toBe(ends ? '' : 'Keep these words');
+    expect(after.get().files).toHaveLength(ends ? 0 : 1);
+    expect(after.getEdit()).toBe(ends ? null : edit);
   });
   it('keeps the draft text and uploaded file together across a switch', async () => {
     const f = fake({ uploadFile: vi.fn<DmApi['uploadFile']>().mockResolvedValue(uploaded('agenda.pdf')) });
@@ -633,6 +761,23 @@ describe('DM draft files', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('disabled.txt: File uploads are disabled on this server.');
     expect(session.refusal()).toBeNull();
     expect(box.value).toBe('Keep these words');
+  });
+
+  it('hands a focused Cancel over to the file that finished uploading', async () => {
+    const answer = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const second = later<Awaited<ReturnType<DmApi['uploadFile']>>>();
+    const uploadFile = vi.fn<DmApi['uploadFile']>().mockReturnValueOnce(answer.promise).mockReturnValueOnce(second.promise);
+    render(routes(fake({ uploadFile }).api, 12));
+    const box = await ready();
+    pick('agenda.txt');
+    screen.getByRole('button', { name: 'Cancel upload of agenda.txt' }).focus();
+    await act(async () => { answer.resolve(uploaded('agenda.txt')); await answer.promise; });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove agenda.txt' }));
+    pick('notes.txt');
+    screen.getByRole('button', { name: 'Cancel upload of notes.txt' }).focus();
+    box.focus();
+    await act(async () => { second.resolve(uploaded('notes.txt', 42)); await second.promise; });
+    expect(document.activeElement).toBe(box);
   });
 
   it('moves focus to the next Remove and then to the message box', async () => {
@@ -919,7 +1064,7 @@ describe('DM owners across a reload', () => {
         useDmTranscript(api, scope, 12, true, true, blocked, undefined, sends, 0, null, undefined, draft));
       await waitFor(() => { expect(result.current.state.status).toBe(failure === 'own_sign_in_required' ? failure : 'gone'); });
       expect(result.current.canWrite).toBe(false);
-      const retained = failure === 'unauthorized';
+      const retained = failure === 'unauthorized' || failure === 'forbidden';
       expect(draft.get().text).toBe(retained ? draftText : '');
       expect(sends.get()).toHaveLength(retained ? 1 : 0);
       expect(loadDmStored(me, scope)).toEqual(retained ? before : undefined);

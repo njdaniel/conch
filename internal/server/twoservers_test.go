@@ -406,7 +406,8 @@ func TestRunStopsEveryJob(t *testing.T) {
 	for _, closed := range []struct {
 		what string
 		ok   bool
-	}{{"message hub", srv.hub.Closed()}, {"events hub", srv.events.isClosed()}, {"person hub", srv.person.isClosed()}, {"voice sockets", srv.voice.isClosed()}} {
+	}{{"message hub", srv.hub.Closed()}, {"events hub", srv.events.isClosed()}, {"person hub", srv.person.isClosed()}, {"voice sockets", srv.voice.isClosed()},
+		{"telling of renames", srv.dmRenames.ctx.Err() != nil}} {
 		if !closed.ok {
 			t.Errorf("after Run: the %s is open", closed.what)
 		}
