@@ -203,7 +203,7 @@ for (const together of [true, false]) {
       if (together) {
         await page.evaluate(() => {
           const sheet = new CSSStyleSheet();
-          sheet.replaceSync('.attachment-thumbnail img { display: none; }');
+          sheet.replaceSync('.attachment-thumbnail .attachment-frame { display: none; }');
           document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         });
       }

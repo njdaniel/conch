@@ -45,8 +45,8 @@ beforeEach(() => {
   closeOriented.mockClear();
   drawImage.mockClear();
   encode.mockClear();
-  decode.mockReset().mockImplementation((_file: Blob, options: ImageBitmapOptions) => Promise.resolve(
-    options.imageOrientation === 'from-image'
+  decode.mockReset().mockImplementation((file: Blob) => Promise.resolve(
+    file instanceof File
       ? { width: 480, height: 640, close: closeOriented }
       : { width: 640, height: 480, close: closeRaw },
   ));
@@ -106,7 +106,7 @@ describe('AvatarSettings', () => {
     expect([preview.width, preview.height]).toEqual([512, 512]);
     const clean = decode.mock.calls[0]?.[0] as Blob;
     expect(clean.size).toBe(file.size - 36);
-    expect(decode.mock.calls).toEqual([[clean, { imageOrientation: 'none' }], [file, { imageOrientation: 'from-image' }]]);
+    expect(decode.mock.calls).toEqual([[clean, { imageOrientation: 'from-image' }], [file, { imageOrientation: 'from-image' }]]);
     const oriented = { width: 480, height: 640, close: closeOriented };
     expect(drawImage).toHaveBeenLastCalledWith(oriented, 0, 80, 480, 480, 0, 0, 512, 512);
     fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '2' } });
