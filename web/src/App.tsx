@@ -69,7 +69,7 @@ import {
   type DraftAttachment,
   type NewDraftAttachment,
 } from './state/attachments';
-import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
+import { attachedIds, canLoadOlder, canUploadAgain, chatFor, chatReducer, initialChat, lastId, mayBeRemovedSend, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { createSendLanes } from './state/sendLane';
 import { onSettingsSignal, sendSettingsSignal } from './state/settingsTabs';
 import { useLiveChannel } from './useLiveChannel';
@@ -114,7 +114,7 @@ import { TypingContext, TypingSetting, type Typing } from './TypingLine';
 import { TypingBoard, TypingSender, typingClock, typingOff } from './typing';
 import type { TypingV1 } from './schema/generated';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
-import { forgetFileNames, storedName } from './spoilerFiles';
+import { forgetFileNames, rememberFileName, storedName } from './spoilerFiles';
 import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
 import type { WaitingDecision } from './NotificationCenter';
 
@@ -1248,6 +1248,68 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
   }, [nameOf, dispatchChat]);
 
+  // Reads what the channel got since a send went out. The message with its text
+  // or files settles it; absent runs only when the reading was complete and the
+  // message is not in it. Anything less leaves the send not confirmed.
+  const lookFor = useCallback((send: FrozenSend, localId: number, after: number, absent: (pending: PendingSend, since: readonly MessageV2[]) => void) => {
+    if (!activeSend(send)) return;
+    const name = nameOf(send.channelId) ?? send.channel;
+    dispatchChat({ type: 'reconciling', channel: name, localId, requestId: send.requestId });
+    void api.loadMessagesAscending(channelRef(send.channel, send.channelId), after).then((result) => {
+      if (!activeSend(send)) return;
+      const currentName = nameOf(send.channelId) ?? send.channel;
+      const held = chatFor(chatNow.current, currentName);
+      const pending = held.pending.find((p) => p.localId === localId && p.requestId === send.requestId);
+      if (pending === undefined || pending.channelId !== send.channelId) return;
+      if (!result.ok) {
+        if (channelMoved(result.code)) onMissing(send.channelId);
+        if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
+        else dispatchChat({ type: 'reconciliationFailed', channel: currentName, localId, requestId: send.requestId });
+        return;
+      }
+      const since = result.value.filter((message) => !held.sentIds.has(message.id));
+      const found = since.find((message) =>
+        message.channel_id === send.channelId && message.author_id === send.principal && message.id > after && sameSend(pending, message),
+      );
+      if (found !== undefined) markSent(send, localId, found);
+      else if (!result.complete) dispatchChat({ type: 'reconciliationFailed', channel: currentName, localId, requestId: send.requestId });
+      else absent(pending, since);
+    });
+  }, [activeSend, nameOf, dispatchChat, markSent, onMissing]);
+
+  // The server refused the files of a send (issue #3943). That is one answer for
+  // a file that expired and for one a stored message has, so the channel is read
+  // after it, and then the server is asked for each file: an expired one is not
+  // found, one in a message is. A file of a removed message is not found either,
+  // so a removed message that could be this one leaves the send not confirmed.
+  const filesRefused = useCallback((send: FrozenSend, localId: number) => {
+    const name = nameOf(send.channelId) ?? send.channel;
+    const after = chatFor(chatNow.current, name).pending.find((p) => p.localId === localId && p.requestId === send.requestId)?.reconcileAfter;
+    if (after === undefined) return;
+    dispatchChat({ type: 'sendFailed', channel: name, localId, outcome: 'unconfirmed', requestId: send.requestId });
+    lookFor(send, localId, after, (pending, since) => {
+      const ids = attachedIds(pending.payload);
+      const removed = since.some((message) => mayBeRemovedSend(pending, message));
+      void Promise.all(removed ? [] : ids.map((id) => api.getFileMeta(id))).then((answers) => {
+        if (!activeSend(send)) return;
+        if (answers.some((answer) => !answer.ok && answer.failure === 'unauthorized')) {
+          dispatchAuth({ type: 'unauthorized' });
+          return;
+        }
+        const channel = nameOf(send.channelId) ?? send.channel;
+        const lost = ids.filter((_, index) => {
+          const answer = answers[index];
+          return answer?.ok === false && answer.failure === 'unavailable';
+        });
+        if (lost.length === 0 || answers.some((answer) => !answer.ok && answer.failure !== 'unavailable')) {
+          dispatchChat({ type: 'reconciliationFailed', channel, localId, requestId: send.requestId });
+        } else {
+          dispatchChat({ type: 'sendFailed', channel, localId, outcome: 'failed', requestId: send.requestId, lost });
+        }
+      });
+    });
+  }, [activeSend, nameOf, dispatchChat, lookFor]);
+
   // One POST per click. Nothing here sends a message a second time on its own.
   const post = useCallback((send: FrozenSend, localId: number): Promise<void> => {
     if (!activeSend(send)) return Promise.resolve();
@@ -1271,6 +1333,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         }
         endedGeneration.current = send.generation;
         dispatchAuth({ type: 'unauthorized' });
+      } else if (result.outcome === 'refused' && result.code === 'invalid_file_attachment' && send.payload !== undefined) {
+        filesRefused(send, localId);
       } else {
         // A refusal stays as a Failed line with Retry and Dismiss, so the text
         // is never lost; the server's own line is shown beside the composer.
@@ -1281,17 +1345,16 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.code === channelMismatch ? nameMovedSendLine : result.reason });
         if (archived || announcement) refreshChannels();
         if (result.outcome === 'refused' && channelMoved(result.code)) onMissing(send.channelId);
-        const uncertainAttachment = result.outcome === 'refused' && result.code === 'invalid_file_attachment';
         dispatchChat({
           type: 'sendFailed',
           channel: name,
           localId,
-          outcome: result.outcome === 'refused' && !uncertainAttachment ? 'failed' : 'unconfirmed',
+          outcome: result.outcome === 'refused' ? 'failed' : 'unconfirmed',
           requestId: send.requestId,
         });
       }
     });
-  }, [activeSend, nameOf, markSent, dispatchChat, onMissing, refreshChannels]);
+  }, [activeSend, nameOf, markSent, filesRefused, dispatchChat, onMissing, refreshChannels]);
 
   // Only the request waits. post asks activeSend again when the lane starts it,
   // so a send left behind by a sign-out or a lost channel never goes out.
@@ -1299,47 +1362,47 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     sendLanes.current.enqueue(send.generation, send.channelId, () => post(send, localId));
   }, [post]);
 
-  const uploadOne = useCallback(async (send: FrozenSend, attachment: DraftAttachment): Promise<DraftAttachment> => {
-    if (attachment.status === 'ready') return attachment;
-    if (!activeSend(send)) return { ...attachment, status: 'cancelled' };
-    const channel = nameOf(send.channelId) ?? send.channel;
-    dispatchAttachments({ type: 'uploading', channel, ...(send.audience === undefined ? {} : { audience: send.audience }), clientId: attachment.clientId, generation: send.generation });
+  // Uploads one file and says how it ended. It leaves the composer's own files
+  // alone: a file of a waiting message is none of them (issue #3943).
+  const uploadFile = useCallback(async (send: FrozenSend, attachment: DraftAttachment, key: string): Promise<DraftAttachment> => {
     const attempt = attachment.attempt + 1;
     const controller = new AbortController();
-    const key = `${String(send.generation)}:${String(attachment.clientId)}`;
     uploadControllers.current.set(key, { controller, channelId: send.channelId });
     const result = await api.uploadFile(channelRef(send.channel, send.channelId), storedName(attachment), attachment.mediaType, attachment.bytes, controller.signal);
     if (uploadControllers.current.get(key)?.controller === controller) uploadControllers.current.delete(key);
     if (!activeSend(send)) return { ...attachment, status: 'cancelled', attempt };
-    const currentChannel = nameOf(send.channelId) ?? send.channel;
-    const action = { channel: currentChannel, ...(send.audience === undefined ? {} : { audience: send.audience }), clientId: attachment.clientId, generation: send.generation, attempt };
-    if (result.ok) {
-      dispatchAttachments({ ...action, type: 'uploaded', fileId: result.file.id });
-      return { ...attachment, status: 'ready', attempt, fileId: result.file.id, error: undefined };
-    }
-    if (result.outcome === 'cancelled') {
-      dispatchAttachments({ ...action, type: 'cancelled' });
-      return { ...attachment, status: 'cancelled', attempt, error: undefined };
-    }
+    if (result.ok) return { ...attachment, status: 'ready', attempt, fileId: result.file.id, error: undefined };
+    if (result.outcome === 'cancelled') return { ...attachment, status: 'cancelled', attempt, error: undefined };
     if (result.outcome === 'unauthorized') {
       endedGeneration.current = send.generation;
       dispatchAuth({ type: 'unauthorized' });
       return { ...attachment, status: 'failed', attempt, error: 'Your sign-in ended before the upload finished.' };
     }
     if (result.outcome === 'network') {
-      const error = 'Cannot reach the server. The file is still here; try again.';
-      dispatchAttachments({ ...action, type: 'uploadFailed', error });
-      return { ...attachment, status: 'failed', attempt, error };
+      return { ...attachment, status: 'failed', attempt, error: 'Cannot reach the server. The file is still here; try again.' };
     }
     if ('code' in result && result.code === channelAnnouncementOnly) {
-      dispatchTargets({ type: 'refused', channel: currentChannel, line: announcementLine });
+      dispatchTargets({ type: 'refused', channel: nameOf(send.channelId) ?? send.channel, line: announcementLine });
       refreshChannels();
     }
     if ('code' in result && channelMoved(result.code)) onMissing(send.channelId);
     const error = 'reason' in result ? uploadRefusalLine(attachment.filename, result.code, result.reason) : 'The server refused the upload';
-    dispatchAttachments({ ...action, type: 'uploadFailed', error });
     return { ...attachment, status: 'failed', attempt, error };
-  }, [activeSend, nameOf, dispatchAttachments, onMissing, refreshChannels]);
+  }, [activeSend, nameOf, onMissing, refreshChannels]);
+
+  const uploadOne = useCallback(async (send: FrozenSend, attachment: DraftAttachment): Promise<DraftAttachment> => {
+    if (attachment.status === 'ready') return attachment;
+    if (!activeSend(send)) return { ...attachment, status: 'cancelled' };
+    const target = { ...(send.audience === undefined ? {} : { audience: send.audience }), clientId: attachment.clientId, generation: send.generation };
+    dispatchAttachments({ ...target, type: 'uploading', channel: nameOf(send.channelId) ?? send.channel });
+    const uploaded = await uploadFile(send, attachment, `${String(send.generation)}:${String(attachment.clientId)}`);
+    if (!activeSend(send)) return uploaded;
+    const action = { ...target, channel: nameOf(send.channelId) ?? send.channel, attempt: uploaded.attempt };
+    if (uploaded.status === 'ready' && uploaded.fileId !== undefined) dispatchAttachments({ ...action, type: 'uploaded', fileId: uploaded.fileId });
+    else if (uploaded.status === 'cancelled') dispatchAttachments({ ...action, type: 'cancelled' });
+    else dispatchAttachments({ ...action, type: 'uploadFailed', error: uploaded.error });
+    return uploaded;
+  }, [activeSend, nameOf, dispatchAttachments, uploadFile]);
 
   const beginSend = useCallback((send: FrozenSend) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -1395,36 +1458,33 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [freezeSend, beginSend, uploadOne, activeSend, nameOf, dispatchAttachments]);
 
   const reconcile = useCallback((send: FrozenSend, localId: number, after: number) => {
-    if (!activeSend(send)) return;
-    const name = nameOf(send.channelId) ?? send.channel;
-    dispatchChat({ type: 'reconciling', channel: name, localId, requestId: send.requestId });
-    void api.loadMessagesAscending(channelRef(send.channel, send.channelId), after).then((result) => {
-      if (!activeSend(send)) return;
-      const currentName = nameOf(send.channelId) ?? send.channel;
-      const held = chatFor(chatNow.current, currentName);
-      const pending = held.pending.find((p) => p.localId === localId && p.requestId === send.requestId);
-      if (pending === undefined || pending.channelId !== send.channelId) return;
-      if (!result.ok) {
-        if (channelMoved(result.code)) onMissing(send.channelId);
-        if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
-        else dispatchChat({ type: 'reconciliationFailed', channel: currentName, localId, requestId: send.requestId });
-        return;
-      }
-      const found = result.value.find((message) =>
-        !held.sentIds.has(message.id) && message.channel_id === send.channelId && message.author_id === send.principal && message.id > after && sameSend(pending, message),
-      );
-      if (found !== undefined) {
-        markSent(send, localId, found);
-        return;
-      }
-      if (!result.complete) {
-        dispatchChat({ type: 'reconciliationFailed', channel: currentName, localId, requestId: send.requestId });
-        return;
-      }
-      dispatchChat({ type: 'retrying', channel: currentName, localId, requestId: send.requestId });
+    lookFor(send, localId, after, () => {
+      dispatchChat({ type: 'retrying', channel: nameOf(send.channelId) ?? send.channel, localId, requestId: send.requestId });
       queuePost(send, localId);
     });
-  }, [activeSend, nameOf, dispatchChat, markSent, onMissing, queuePost]);
+  }, [lookFor, nameOf, dispatchChat, queuePost]);
+
+  // Uploads the lost files of a waiting send again and then posts it. Each new
+  // id is kept as it comes, so a Retry after a failure goes on from there.
+  const sendWithNewFiles = useCallback(async (send: FrozenSend, localId: number, lost: readonly number[]) => {
+    dispatchChat({ type: 'retrying', channel: nameOf(send.channelId) ?? send.channel, localId, requestId: send.requestId });
+    const attachments = [...send.attachments];
+    for (const [index, attachment] of attachments.entries()) {
+      const was = attachment.fileId;
+      if (was === undefined || !lost.includes(was)) continue;
+      const uploaded = await uploadFile(send, attachment, `${send.requestId}:${String(index)}`);
+      if (!activeSend(send)) return;
+      const channel = nameOf(send.channelId) ?? send.channel;
+      if (uploaded.status !== 'ready' || uploaded.fileId === undefined) {
+        if (uploaded.error !== undefined) dispatchTargets({ type: 'refused', channel, line: uploaded.error });
+        dispatchChat({ type: 'sendFailed', channel, localId, outcome: 'failed', requestId: send.requestId });
+        return;
+      }
+      attachments[index] = uploaded;
+      dispatchChat({ type: 'uploadedAgain', channel, localId, requestId: send.requestId, was, fileId: uploaded.fileId });
+    }
+    queuePost({ ...send, attachments, payload: attachmentPayload(attachments) }, localId);
+  }, [activeSend, nameOf, dispatchChat, queuePost, uploadFile]);
 
   const retrySend = useCallback((channelId: number, channel: string, localId: number) => {
     const pending = chatFor(chatNow.current, channel).pending.find((p) => p.localId === localId);
@@ -1434,14 +1494,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const frozen = freezeSend(pending.channelId, current.name, pending.body, pending.audience, pending.attachments, pending.threadRootId);
     if (frozen === null) return;
     const send = { ...frozen, requestId: pending.requestId ?? frozen.requestId, ...(pending.payload === undefined ? {} : { payload: pending.payload }) };
+    const lost = pending.lost ?? [];
+    if (lost.length > 0 && !canUploadAgain(pending)) return;
     // A Retry is not the composer's draft: it never takes it (issue #1066).
     dispatchTargets({ type: 'posting', channel: current.name });
-    if (pending.phase === 'unconfirmed') reconcile(send, localId, pending.reconcileAfter);
+    if (lost.length > 0) void sendWithNewFiles(send, localId, lost);
+    else if (pending.phase === 'unconfirmed') reconcile(send, localId, pending.reconcileAfter);
     else {
       dispatchChat({ type: 'retrying', channel: current.name, localId, requestId: send.requestId });
       queuePost(send, localId);
     }
-  }, [freezeSend, reconcile, dispatchChat, queuePost]);
+  }, [freezeSend, reconcile, sendWithNewFiles, dispatchChat, queuePost]);
 
   // Voice is left first, while the credential still works: the camera's
   // capture stops and its claim is released, naming it, before anything is
@@ -1588,6 +1651,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       const name = channelsNow.current.channels.find((c) => String(c.id) === id)?.name;
       if (name === undefined) continue;
       pending[name] = sends.map(({ outcome, ...send }): PendingSend => ({ ...send, status: outcome, phase: outcome, attachments: [] }));
+      // File names are not stored. The server is asked for them while it still
+      // has the uploads, to name the one to choose again later (issue #3943).
+      for (const fileId of sends.flatMap((send) => attachedIds(send.payload))) {
+        void api.getFileMeta(fileId).then((result) => {
+          if (result.ok && principalNow.current === principalId) rememberFileName(fileId, result.value.filename);
+        });
+      }
     }
     if (Object.keys(pending).length > 0) dispatchChat({ type: 'restored', pending });
     for (const [id, target] of Object.entries(stored.targets)) hold(Number(id), target);

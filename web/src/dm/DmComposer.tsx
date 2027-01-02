@@ -7,6 +7,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { PausedLine, pausedText, sendOnEnter, useHeldSend } from '../Composer';
 import { Glyph } from '../Icons';
 import { formatSize } from '../fileSize';
+import { lostFilesLine } from '../lostFiles';
 import { isDmOperationServed } from './api';
 import { attachedFiles, dmFileLimit, unnamedFile, type DmAttachment, type DmDraft } from './drafts';
 import { fileNotAttachable } from './model';
@@ -107,7 +108,8 @@ export function DmComposer({ name, draft, inputRef, paused = false, onFiles = dr
                 ) : null}
                 {item.status === 'refused' && (item.uploaded.filename !== undefined || item === firstUnnamedRefusal) ? (
                   <span role="alert" className="draft-attachment-error">
-                    {item.uploaded.filename === undefined ? fileNotAttachable : `Check ${item.uploaded.filename}. ${fileNotAttachable}`}
+                    {item.lost === true ? lostFilesLine([item.uploaded.filename === unnamedFile ? undefined : item.uploaded.filename], false)
+                      : item.uploaded.filename === undefined ? fileNotAttachable : `Check ${item.uploaded.filename}. ${fileNotAttachable}`}
                   </span>
                 ) : null}
                 {item.status === 'cancelled' ? <span className="hint">Upload cancelled.</span> : null}

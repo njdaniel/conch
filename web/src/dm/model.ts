@@ -62,9 +62,27 @@ export interface Pending {
   readonly status: 'queued' | 'sending' | 'failed' | 'unconfirmed';
   readonly failure?: DmFailure | 'unconfirmed';
   readonly restored?: boolean;
+  // The newest message the page had when it was sent: the stored copy is newer.
+  readonly after?: number;
+  // An earlier try ended with no answer, so the message may be stored.
+  readonly uncertain?: boolean;
+  // The files the server no longer has (issue #3943), none when it can't be
+  // told which file was refused.
+  readonly lost?: readonly number[];
+  // Why uploading them again failed.
+  readonly uploadError?: string;
 }
 
+// filesToUpload is the files of a refused send that need a new upload.
+export const filesToUpload = (send: Pending): readonly DmAttachment[] =>
+  (send.lost ?? []).length === 0 ? send.files : send.files.filter((file) => send.lost?.includes(file.id));
+
+// canUploadAgain says whether this page still has all of those.
+export const canUploadAgain = (send: Pending): boolean =>
+  send.status === 'failed' && send.failure === 'file_not_attachable' && filesToUpload(send).every((file) => file.chosen !== undefined);
+
 export function canRetrySend(send: Pending): boolean {
+  if (send.status === 'failed' && send.failure === 'file_not_attachable') return canUploadAgain(send) || (send.restored === true && send.lost === undefined);
   // not_sent never went out, so it is as safe to send again as a refused-for-rate one.
   return send.status === 'unconfirmed' || (send.status === 'failed' && (send.restored === true || send.failure === 'rate_limited' || send.failure === 'not_sent'));
 }
@@ -80,6 +98,7 @@ export function pendingFromStored(stored: readonly StoredDmPending[]): Pending[]
   return stored.map((send) => ({
     nonce: send.nonce, at: send.at, body: send.body, draftText: send.draftText ?? send.body,
     files: send.fileIds.map((id) => ({ id })), status: send.outcome, failure: send.failure, restored: true,
+    ...(send.after === undefined ? {} : { after: send.after }), ...(send.lost === undefined ? {} : { lost: send.lost }),
   }));
 }
 
@@ -109,6 +128,8 @@ export function pendingSends(memory?: DmDraftMemory & { readonly conversation: n
             outcome: failed ? 'failed' : 'unconfirmed',
             ...(send.draftText === send.body ? {} : { draftText: send.draftText }),
             ...(failed && (failure === 'file_not_attachable' || failure === 'not_sent') ? { failure } : {}),
+            ...(send.after === undefined ? {} : { after: send.after }),
+            ...(send.lost === undefined || send.lost.length === 0 ? {} : { lost: send.lost }),
           };
         }),
       });

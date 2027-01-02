@@ -69,10 +69,20 @@ After `postMessage` returns `unconfirmed` (no answer, a 5xx, or an unreadable su
 
 1. Keep the exact frozen caption, audience, channel and attachment ID set.
 2. Read visible history with `loadMessagesAscending(channel, lastConfirmedMessageId)`. It follows `order=asc`, `after` and `next_after` and returns messages in ascending ID order.
-3. Look for the caller's message with the exact frozen body, audience and attachment payload. If found, adopt the returned message and clear the draft; do not post again.
+3. Look for the caller's message. With attachments it is the one that carries the same file IDs, also if its text was edited since; without them it has the exact frozen body and audience. If found, adopt the returned message and clear the draft; do not post again.
 4. Retry only with the same frozen target and IDs after reconciliation has caught up without finding it. If history cannot be read completely, remains unauthorized, or exceeds the helper's bounded page walk, leave the outcome uncertain rather than claiming a safe retry.
 
 A definitive `refused` post stored no message. Keep the uploaded IDs for the unsent draft, but `invalid_file_attachment` still requires refreshing state: it can mean an ID was consumed by an earlier uncertain post, not merely that the new request was malformed. Reconcile before reuploading or attaching it elsewhere.
+
+After that refusal the web client (#3943) reads the channel from the last message it had before the send, and then asks `GET /v2/files/{id}/meta` for each file:
+
+- The message is there: the send is settled.
+- The reading was complete, the message is not in it, and a file is not found: that upload expired. An ID is never used again, so the refused message can never be stored, and uploading the file again can't send it twice. The line says which file is gone. Retry uploads the lost files and posts with the new IDs; without the file's bytes (after a reload) the line asks for the file again.
+- Anything else stays not confirmed: the reading was not complete, a removed message of the same person and audience may be this one, every file is still there (so it may be in a message the page can't see, or belong to another channel), or a file could not be asked about.
+
+Names of files are not kept in the browser's storage. After a reload the client asks for them while the server still has the uploads; if it no longer does, the line says "A file of this message".
+
+Direct messages do the same with their nonce (`web/src/dm/refusedFiles.ts`). The server checks the nonce before the files for a day, so a first try that is refused was not stored; a later Retry reads the conversation for the nonce first.
 
 The API has no idempotency key. Matching and the single-use server constraint reduce duplicate risk; they do not justify blind automatic retries.
 

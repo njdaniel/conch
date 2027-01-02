@@ -1,4 +1,5 @@
 import { uploadRefusalLine } from '../fileSize';
+import { lostFilesLine } from '../lostFiles';
 import { waitWords } from '../Invite';
 import { maxDraftAttachments } from '../state/attachments';
 import { loadDmStored, saveDmStored, type StoredDmDraft } from '../state/draftStore';
@@ -10,13 +11,17 @@ export const dmFileLimit = maxDraftAttachments;
 
 export const unnamedFile = 'Attachment';
 
-// Uploaded ids can be used before metadata is available again.
-export type DmAttachment = Pick<DMFileV1, 'id'> & Partial<Pick<DMFileV1, 'filename' | 'size'>>;
+// Uploaded ids can be used before metadata is available again. chosen is the
+// file itself while this page has it, to upload it again if the server drops
+// the upload before the message is sent (issue #3943). It is never stored.
+export type DmAttachment = Pick<DMFileV1, 'id'> & Partial<Pick<DMFileV1, 'filename' | 'size'>> & { readonly chosen?: File };
 
 type KeptFile =
   | { readonly status: 'failed'; readonly chosen: File; readonly error: string; readonly retryable: boolean }
   | { readonly status: 'pending' | 'cancelled'; readonly chosen: File }
-  | { readonly status: 'ready' | 'refused'; readonly uploaded: DmAttachment };
+  | { readonly status: 'ready'; readonly uploaded: DmAttachment }
+  // lost: the server no longer has it, and nor does this page.
+  | { readonly status: 'refused'; readonly uploaded: DmAttachment; readonly lost?: boolean };
 
 type DraftFile = { readonly key: number } & (
   | KeptFile
@@ -159,7 +164,7 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
     const result = await api.uploadFile(conversation, chosen.name, chosen.type || 'application/octet-stream', chosen, controller.signal);
     if (controller.signal.aborted) return;
     if (result.ok) {
-      replaceFile(key, { key, status: 'ready', uploaded: result.value });
+      replaceFile(key, { key, status: 'ready', uploaded: { ...result.value, chosen } });
     } else if (result.code === 'file_too_large') {
       const error = uploadRefusalLine(chosen.name, result.code, result.message ?? '');
       replaceFile(key, { key, status: 'failed', chosen, error, retryable: false });
@@ -248,9 +253,21 @@ export function dmDraft(api: DmApi | null, conversation: number, text = '', memo
     },
     sent: () => { update({ text: '', files: [], skipped: [] }); },
     resolveFiles,
-    restoreRefused: (text: string, files: readonly DmAttachment[]): boolean => {
+    // lost names the files that are gone; with none, any of them may be at fault.
+    restoreRefused: (text: string, files: readonly DmAttachment[], lost: readonly number[] = []): boolean => {
       if (!active || draft.text !== '' || draft.files.length > 0) return false;
-      update({ ...draft, text, files: files.map((uploaded) => ({ key: ++nextKey, status: 'refused', uploaded })) });
+      update({
+        ...draft,
+        text,
+        files: files.map((uploaded): DraftFile => {
+          const key = ++nextKey;
+          if (lost.length === 0) return { key, status: 'refused', uploaded };
+          if (!lost.includes(uploaded.id)) return { key, status: 'ready', uploaded };
+          const { chosen } = uploaded;
+          if (chosen === undefined) return { key, status: 'refused', uploaded, lost: true };
+          return { key, status: 'failed', chosen, error: lostFilesLine([chosen.name], true), retryable: true };
+        }),
+      });
       resolveFiles();
       return true;
     },
