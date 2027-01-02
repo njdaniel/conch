@@ -27,9 +27,9 @@ const center: Crop = { x: 50, y: 50, zoom: 1 };
 
 const exif = [0x45, 0x78, 0x69, 0x66, 0, 0];
 
-// validateImage compares decoded dimensions against the unrotated JPEG header.
-// Some browsers apply EXIF even with imageOrientation: 'none'. Remove EXIF
-// from the bounded header of the validation copy so that check stays exact.
+// validateImage takes a JPEG whose decoded axes are swapped against its header,
+// because browsers apply EXIF. Remove EXIF from the bounded header of the
+// validation copy, so here the decoder shows the photo as it is stored.
 // Reject a JPEG if that prefix does not contain the whole header before its scan.
 // The original file is still decoded with its orientation for the crop.
 async function unorientedForValidation(file: File): Promise<Blob | null> {

@@ -62,19 +62,24 @@ function parseJPEG(bytes: Uint8Array): Parsed {
   return invalid;
 }
 
+function isJPEG(bytes: Uint8Array): boolean {
+  return bytes[0] === 0xff && bytes[1] === 0xd8;
+}
+
 function parse(bytes: Uint8Array): Parsed {
   const png = pngSignature.every((byte, index) => bytes[index] === byte);
   if (png) return parsePNG(bytes);
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) return parseJPEG(bytes);
+  if (isJPEG(bytes)) return parseJPEG(bytes);
   const partialPNG = bytes.length < pngSignature.length && pngSignature.slice(0, bytes.length).every((byte, index) => bytes[index] === byte);
   return partialPNG || (bytes.length === 1 && bytes[0] === 0xff) ? invalid : unsupported;
 }
 
 // The encoded cap is a client-side resource limit, independent of the decoded
-// dimension limits. Header parsing needs at most this bounded prefix; a JPEG
-// whose SOF marker is later is rejected rather than read without a bound.
+// dimension limits. Most headers fit in the first slice. Give JPEGs up to
+// 1 MiB for camera previews, color profiles, and notes before the frame.
 export const maxImageEncodedBytes = 20 * 1024 * 1024;
 export const maxImageHeaderBytes = 64 * 1024;
+const maxJPEGHeaderBytes = 1024 * 1024;
 
 // validateImage admits only PNG and JPEG bytes, whatever name or media type the
 // Blob carries. The decoder is a second check, not a substitute for bounding
@@ -82,26 +87,32 @@ export const maxImageHeaderBytes = 64 * 1024;
 // object URL.
 export async function validateImage(blob: Blob): Promise<ImageValidationResult> {
   if (blob.size > maxImageEncodedBytes) return tooLarge;
-  let bytes: Uint8Array;
+  let parsed: Parsed;
   try {
-    bytes = new Uint8Array(await blob.slice(0, maxImageHeaderBytes).arrayBuffer());
+    const bytes = new Uint8Array(await blob.slice(0, maxImageHeaderBytes).arrayBuffer());
+    parsed = parse(bytes);
+    if (!parsed.ok && parsed.failure === 'invalid' && isJPEG(bytes) && blob.size > bytes.length) {
+      parsed = parseJPEG(new Uint8Array(await blob.slice(0, maxJPEGHeaderBytes).arrayBuffer()));
+    }
   } catch {
     return invalid;
   }
-  const parsed = parse(bytes);
   if (!parsed.ok) return parsed;
   if (typeof createImageBitmap !== 'function') return { ok: false, failure: 'unavailable' };
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(blob, { imageOrientation: 'none' });
+    bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   } catch {
     return invalid;
   }
   try {
-    const decoded = dimensions(parsed.value.format, bitmap.width, bitmap.height);
+    const { format, width, height } = parsed.value;
+    const decoded = dimensions(format, bitmap.width, bitmap.height);
     if (!decoded.ok) return decoded;
-    if (bitmap.width !== parsed.value.width || bitmap.height !== parsed.value.height) return invalid;
-    return parsed;
+    const same = bitmap.width === width && bitmap.height === height;
+    const turned = format === 'jpeg' && bitmap.width === height && bitmap.height === width;
+    // The decoder applies orientation. A JPEG may have its two axes swapped.
+    return same || turned ? decoded : invalid;
   } finally {
     bitmap.close();
   }
