@@ -298,6 +298,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         }
         case 'removed':
         case 'changed':
+        case 'settings': // the snapshot says whether DMs are on, for every view of them
         case 'poll':
         case 'access-lost':
         case 'lost':

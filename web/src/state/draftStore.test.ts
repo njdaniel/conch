@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { capped, clearStored, draftBudgetBytes, forgetChannelStored, loadStored, maxStoredPending, pendingBudgetBytes, pruneStored, saveDrafts, saveEdit, savePending, saveReplies } from './draftStore';
+import { capped, clearStored, draftBudgetBytes, forgetChannelStored, loadDmStored, loadStored, maxStoredPending, pendingBudgetBytes, pruneDmStored, pruneStored, saveDmStored, saveDrafts, saveEdit, savePending, saveReplies, type StoredDmPending } from './draftStore';
 import type { PendingSend } from './messages';
 
 const pending = (body: string, extra: Partial<PendingSend> = {}): PendingSend => ({
@@ -251,5 +251,103 @@ describe('the replies kept across a reload (issue #1080)', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('refused'); });
     expect(() => { saveReplies(2, 7, new Map([[1, 'a']])); }).not.toThrow();
     expect(loadStored(2).replies).toEqual({});
+  });
+});
+
+describe('direct messages in the tab store', () => {
+  const key = 'conch.web.drafts';
+  const scope = 'https://a.example|2';
+  const draft = { text: 'Draft text', fileIds: [51], edit: { message: 1, original: 'Before', text: 'After' } };
+  const send = (nonce: string, at = 0, body = 'Pending text'): StoredDmPending => ({
+    nonce, at: new Date(at).toISOString(), body, fileIds: [52], outcome: 'unconfirmed',
+  });
+
+  it('reads the old channel shape and leaves all its fields readable after adding DMs', () => {
+    saveDrafts(2, { 7: 'channel text' }, { 7: { net: 5, whisper: [3], protected: true } });
+    saveEdit(2, 7, { message: 3, text: 'channel edit', original: 'old text' });
+    saveReplies(2, 7, new Map([[3, 'channel reply']]));
+    savePending(2, { 7: [pending('channel send')] });
+    const old = loadStored(2);
+    expect(loadDmStored(2, scope)).toBeUndefined();
+
+    saveDmStored(2, scope, 7, { draft, pending: [send('nonce')] });
+    const { dms, ...channelFields } = loadStored(2);
+    expect(channelFields).toEqual(old);
+    expect(dms).toEqual(loadDmStored(2, scope));
+    expect(dms?.drafts['7']).toEqual(draft);
+    expect(dms?.pending['7']).toEqual([send('nonce')]);
+    pruneStored(2, () => false);
+    expect(loadDmStored(2, scope)).toEqual(dms);
+
+    saveDrafts(2, { 7: 'a new channel draft' });
+    pruneDmStored(2, scope, () => false);
+    expect(loadDmStored(2, scope)).toBeUndefined();
+    expect(loadStored(2).drafts).toEqual({ '7': 'a new channel draft' });
+  });
+
+  it('reads and writes only the owner’s DMs, leaving another account’s snapshot for the sign-in lifecycle', () => {
+    saveDmStored(2, scope, 7, { draft });
+    const before = window.sessionStorage.getItem(key);
+    expect(loadDmStored(2, 'https://b.example|2')).toBeUndefined();
+    expect(loadDmStored(3, scope)).toBeUndefined();
+    pruneDmStored(3, scope, () => false);
+    saveDmStored(3, scope, 7, { draft: { text: 'other account', fileIds: [] } });
+    expect(window.sessionStorage.getItem(key)).toBe(before);
+    loadStored(3);
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it('ignores malformed entries while keeping valid siblings and only the uploaded ids', () => {
+    const good = send('good');
+    window.sessionStorage.setItem(key, JSON.stringify({
+      principal: 2,
+      drafts: { 7: 'channel text' },
+      dms: {
+        scope,
+        drafts: {
+          7: { ...draft, filename: 'private-name.txt', bytes: 'private-bytes' },
+          8: { text: 'good text', fileIds: [55, 'not an id'], edit: { message: 1, text: 'bad edit' } },
+        },
+        pending: { 7: [good, { ...good, nonce: 'bad at', at: 'yesterday' }, { ...good, nonce: 'bad_files', fileIds: [0] }] },
+      },
+    }));
+    const kept = loadDmStored(2, scope);
+    expect(kept?.drafts).toEqual({ 7: draft, 8: { text: 'good text', fileIds: [] } });
+    expect(kept?.pending).toEqual({ 7: [good] });
+    saveDmStored(2, scope, 7, { pending: [{ ...good, outcome: 'failed' }] });
+    expect(window.sessionStorage.getItem(key)).not.toMatch(/private-name|private-bytes/);
+    expect(loadStored(2).drafts['7']).toBe('channel text');
+  });
+
+  it('caps draft text and keeps only the newest whole sends within the byte and count limits', () => {
+    const lines = Array.from({ length: maxStoredPending + 1 }, (_, index) => send(`line-${String(index)}`, index));
+    saveDmStored(2, scope, 7, { draft: { ...draft, text: 'a'.repeat(draftBudgetBytes) }, pending: lines });
+    const kept = loadDmStored(2, scope);
+    expect(kept?.drafts['7']?.text).toHaveLength(draftBudgetBytes - 2);
+    expect(kept?.pending['7']).toEqual(lines.slice(1));
+
+    saveDmStored(2, scope, 7, { pending: [send('long', 0, 'a'.repeat(pendingBudgetBytes - 2)), send('latest', 1)] });
+    expect(loadDmStored(2, scope)?.pending['7']).toEqual([send('latest', 1)]);
+  });
+
+  it('gives up DM sends, then DM drafts, before touching channel storage when full', () => {
+    const set = window.sessionStorage.setItem.bind(window.sessionStorage);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation((name, value) => {
+      if (value.length > 1000) throw new DOMException('full', 'QuotaExceededError');
+      set(name, value);
+    });
+    saveDrafts(2, { 7: 'channel text' });
+    savePending(2, { 7: [pending('channel send')] });
+    const channels = loadStored(2);
+    saveDmStored(2, scope, 7, { draft, pending: [send('big-send', 0, 'a'.repeat(1000))] });
+    expect(loadDmStored(2, scope)?.drafts['7']).toEqual(draft);
+    expect(loadDmStored(2, scope)?.pending).toEqual({});
+    saveDmStored(2, scope, 7, { draft: { ...draft, text: 'a'.repeat(1000) } });
+    expect(loadStored(2)).toEqual(channels);
+
+    const before = window.sessionStorage.getItem(key);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    saveDmStored(2, scope, 7, { draft });
+    expect(window.sessionStorage.getItem(key)).toBe(before);
   });
 });

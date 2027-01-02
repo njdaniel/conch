@@ -2384,6 +2384,57 @@ describe('scrolling', () => {
     expect(latest()).toBeNull();
   });
 
+  it.each(['jump', 'scroll', 'write', 'rows are gone'] as const)('hands off the channel cue focus after %s', async (way) => {
+    server.history.general = [message(1, 'one'), message(2, 'two')];
+    await connect(await openChat());
+    const log = screen.getByRole('log');
+    const first = (await within(log).findByText('one')).closest('li');
+    const newest = (await within(log).findByText('two')).closest('li');
+    if (first === null || newest === null) throw new Error('no message rows');
+    const geo = { height: 1000, top: 100, client: 300 };
+    geometry(log, geo);
+    rowPositions(log, geo, new Map([[1, 100], [2, 900]]));
+    fireEvent.scroll(log);
+    const name = /^Jump to latest/;
+    const jump = screen.getByRole('button', { name });
+    const composer = screen.getByLabelText('Message #general');
+    act(() => { first.focus(); });
+    expect(first.tabIndex).toBe(0);
+    const focus = vi.spyOn(newest, 'focus');
+    const logFocus = vi.spyOn(log, 'focus');
+    jump.focus();
+    if (way === 'write') composer.focus();
+    expect(document.activeElement).toBe(way === 'write' ? composer : jump);
+
+    await act(async () => {
+      if (way === 'rows are gone') {
+        first.removeAttribute('data-message-id');
+        newest.removeAttribute('data-message-id');
+      }
+      if (way === 'jump') fireEvent.click(jump);
+      else {
+        geo.top = 700;
+        fireEvent.scroll(log);
+      }
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(geo.top).toBe(way === 'jump' ? 1000 : 700);
+    if (way === 'write') {
+      expect(document.activeElement).toBe(composer);
+      expect(focus).not.toHaveBeenCalled();
+    } else if (way === 'rows are gone') {
+      expect(document.activeElement).toBe(log);
+      expect(logFocus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    } else {
+      expect(document.activeElement).toBe(newest);
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+      expect(newest.tabIndex).toBe(0);
+      expect(first.tabIndex).toBe(-1);
+    }
+  });
+
   it('keeps the reader in place when older history and its day label are drawn above them', async () => {
     const older = new Date(2026, 11, 31, 23, 59).toISOString();
     const newer = new Date(2027, 0, 1).toISOString();

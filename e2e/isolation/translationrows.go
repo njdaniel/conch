@@ -14,6 +14,10 @@ import (
 //     channel, byte for byte as for a channel that does not exist. The
 //     channel check comes before the provider check, so this row holds
 //     whether or not a provider is configured;
+//   - the DM route (issue #2838, a row of dmPersonRESTRows in dmrows.go)
+//     answers as every DM route does: dm_not_found outside the pair, also to
+//     the operator, own_sign_in_required to an act-as credential, forbidden
+//     to an agent, each before the provider check;
 //   - PUT /v1/translation/settings is refused 403 by the permission gate
 //     before the handler runs, provider or not;
 //   - the preference and settings reads and the preference write answer 404
@@ -27,7 +31,7 @@ import (
 // agent and an operator) byte-identical to an unknown channel, whispers,
 // nets and their monitors, a guest's history bound and removed messages,
 // each item read with the caller's own visibility and nothing of it sent to
-// the provider; and by TestTranslationNoFrameWithoutAccess for the frames.
+// the provider; for direct messages by TestDMTranslationRefusals; and by TestTranslationNoFrameWithoutAccess for the frames.
 
 var translationUnavailable = answer{http.StatusNotFound, schema.ErrorCodeTranslationUnavailable}
 

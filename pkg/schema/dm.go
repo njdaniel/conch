@@ -52,7 +52,8 @@ import (
 // Events: the per-person events stream (#2040) carries DMMessageV1 (a new
 // message), DMMessageEditedV1 and DMMessageRemovedV1 (an edit and a removal
 // of one already sent) and DMChangedV1 (a signal to re-read one
-// conversation). On connect, and on every reconnect, the stream's first DM
+// conversation). DMSettingsChangedV1 says that direct messages may have been
+// turned on or off for the reader. On connect, and on every reconnect, the stream's first DM
 // frame is a DMSnapshotV1; see its comment for the per-conversation ordering
 // promise (by Revision).
 //
@@ -61,7 +62,8 @@ import (
 // have their own live credential, and be able to see the conversation. The
 // server-wide and recipient's DM switches must be on. These are the only
 // checks for the recipient's reader-private DMChangedV1 signals, including
-// read marks, and echoes of their own message changes.
+// read marks, and echoes of their own message changes. DMSettingsChangedV1
+// needs neither switch: it is how a reader learns that one was turned.
 //
 // Deliver a removal frame to the other participant across a personal block
 // (#1832) in either direction when they can read the tombstone through the
@@ -155,6 +157,9 @@ const (
 	// DMMessageV1 means "a new message" and a client notifies on it.
 	DMMessageEditedSchemaV1  = "conch.dm_message_edited.v1"
 	DMMessageRemovedSchemaV1 = "conch.dm_message_removed.v1"
+	// DMSettingsChangedSchemaV1 names the signal that a switch of direct
+	// messages which applies to the reader was turned.
+	DMSettingsChangedSchemaV1 = "conch.dm_settings_changed.v1"
 )
 
 // Bounds of the DM routes. The server enforces each; a client reads them to
@@ -1226,6 +1231,28 @@ func (c DMChangedV1) Validate() error {
 	}
 	if c.Kind == "" {
 		return errors.New("schema: dm changed kind is required")
+	}
+	return nil
+}
+
+// DMSettingsChangedV1 tells a client that direct messages may have been
+// turned on or off for its own person: the server-wide switch
+// (DMServerSettingsV1) or that person's own (DMPermissionRequestV1). A change
+// of one person's switch is sent only to that person's sockets, never to
+// anyone they write with; a change of the server-wide switch is sent to every
+// connected person. It is a signal, not a delta: it says neither which switch
+// nor what it is now. A client that receives it reads the DM snapshot again
+// and takes DMSnapshotV1.DMsEnabled, which is both switches together. It is
+// delivered while direct messages are off.
+type DMSettingsChangedV1 struct {
+	// Schema is the document discriminator; always DMSettingsChangedSchemaV1.
+	Schema string `json:"schema"`
+}
+
+// Validate reports whether the frame is a v1 settings signal.
+func (c DMSettingsChangedV1) Validate() error {
+	if c.Schema != DMSettingsChangedSchemaV1 {
+		return fmt.Errorf("schema: dm settings changed schema must be %q, got %q", DMSettingsChangedSchemaV1, c.Schema)
 	}
 	return nil
 }

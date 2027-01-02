@@ -58,10 +58,10 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
   }
 }
 
-async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: readonly string[]) {
+async function seedDm(world: World, secrets: string[], bodies: readonly string[], extraPeer?: string) {
   const room = `dm-top-${Date.now().toString(36)}`;
   await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: room });
-  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [room] });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: extraPeer === undefined ? 2 : 3, landing_channels: [room] });
   secrets.push(code);
   const aliceName = `${room}-alice`;
   const bobName = `${room}-bob`;
@@ -69,12 +69,21 @@ async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: 
   const alice = await redeem(aliceName);
   const bob = await redeem(bobName);
   secrets.push(alice.token, bob.token);
+  if (extraPeer !== undefined) {
+    const other = await redeem(`${room}-${extraPeer}`);
+    secrets.push(other.token);
+    await ok(world, alice.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: other.principal.id });
+  }
   const { conversation } = await ok(world, alice.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: bob.principal.id });
   const messagesPath = `/v1/dms/${String(conversation.id)}/messages`;
   for (const [index, body] of bodies.entries()) {
     await ok(world, alice.token, 'POST', messagesPath, postDMMessageResponseV1, { body, client_nonce: `release-notes-${String(index)}` });
   }
+  return { room, aliceName, bobName };
+}
 
+async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: readonly string[]) {
+  const { room, aliceName, bobName } = await seedDm(world, secrets, bodies);
   await page.goto(world.appUrl);
   await signInWithPassword(page, bobName);
   await expect(statusLine(page)).toContainText('Connected');
@@ -88,6 +97,148 @@ async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: 
   await expect(rows).toHaveCount(bodies.length);
   return { aliceName, dm, log, rows };
 }
+
+test('#3873 asks before saving over an edit from another device', async ({ meet, secrets, world }) => {
+  const { aliceName, bobName } = await seedDm(world, secrets, ['The first draft']);
+  const { page: first } = await meet();
+  const { page: second } = await meet();
+  for (const page of [first, second]) {
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, aliceName);
+    await dmRow(page, bobName).click();
+    const dm = transcript(page, bobName);
+    await dm.getByRole('button', { name: /^More actions for your message/ }).click();
+    await dm.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  }
+  const firstDm = transcript(first, bobName);
+  const secondDm = transcript(second, bobName);
+  const draft = firstDm.getByRole('textbox', { name: 'Edit message' });
+  const save = firstDm.getByRole('button', { name: 'Save', exact: true });
+  await draft.fill('My first device draft');
+  await secondDm.getByRole('textbox', { name: 'Edit message' }).fill('Saved on my second device');
+  await secondDm.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(firstDm.getByText('(edited)', { exact: true })).toBeVisible({ timeout: dmLiveTimeout });
+  await expect(draft).toBeFocused();
+
+  await save.click();
+  await expect(firstDm.getByRole('status').filter({ hasText: 'This message changed while you were editing' })).toBeVisible();
+  await expect(firstDm.getByText('Saved on my second device', { exact: true })).toBeVisible();
+  await expect(secondDm.getByText('Saved on my second device', { exact: true })).toBeVisible();
+  await expect(draft).toHaveValue('My first device draft');
+  await expect(draft).toBeFocused();
+  await first.waitForTimeout(600);
+  await save.click();
+  await expect(secondDm.getByText('My first device draft', { exact: true })).toBeVisible({ timeout: dmLiveTimeout });
+});
+
+test('#3880 a DM attachment survives a conversation switch and reaches the recipient', async ({ meet, secrets, world }) => {
+  const { room, aliceName, bobName } = await seedDm(world, secrets, ['First message'], 'carol');
+  const { page: sender } = await meet();
+  const { page: recipient } = await meet();
+  await sender.addInitScript(() => {
+    const streams: WebSocket[] = [];
+    Object.assign(window, { closePersonStreams: () => {
+      for (const stream of streams.splice(0)) stream.close();
+    } });
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(url).pathname === '/v1/events/person/ws') streams.push(this);
+      }
+    };
+  });
+  for (const [page, name] of [[sender, aliceName], [recipient, bobName]] as const) {
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, name);
+    await expect(statusLine(page)).toContainText('Connected');
+  }
+  const filename = 'agenda.txt';
+  const nodeBuffer = (globalThis as unknown as { Buffer: { from(value: string): Uint8Array<ArrayBuffer> } }).Buffer;
+  const contents = nodeBuffer.from('The meeting starts at ten.');
+  await dmRow(sender, bobName).click();
+  await dmRow(recipient, aliceName).click();
+  const dm = transcript(sender, bobName);
+  const text = dm.getByRole('textbox', { name: `Message to ${bobName}` });
+  const remove = dm.getByRole('button', { name: `Remove ${filename}` });
+  await text.fill('Here is the agenda');
+  await dm.getByLabel('Attach a file').setInputFiles({ name: filename, mimeType: 'text/plain', buffer: contents });
+  await expect(remove).toBeVisible();
+
+  const other = `${room}-carol`;
+  await dmRow(sender, other).click();
+  const otherDm = transcript(sender, other);
+  await expect(otherDm.getByRole('textbox', { name: `Message to ${other}` })).toHaveValue('');
+  await expect(otherDm.getByRole('list', { name: 'Attached files' })).toHaveCount(0);
+
+  await dmRow(sender, bobName).click();
+  await expect(text).toHaveValue('Here is the agenda');
+  await expect(remove).toBeVisible();
+
+  await sender.route('**/v1/dms/snapshot', (route) => route.fulfill({
+    status: 404, contentType: 'text/plain', body: '404 page not found',
+  }), { times: 1 });
+  await sender.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+  await expect(dmInbox(sender).getByText('This server does not support direct messages.')).toBeVisible();
+  await sender.evaluate(() => { (window as unknown as { closePersonStreams: () => void }).closePersonStreams(); });
+  await dmRow(sender, bobName).click();
+  await expect(text).toHaveValue('Here is the agenda');
+  await expect(remove).toBeVisible();
+  await dm.getByRole('button', { name: 'Send', exact: true }).click();
+
+  const log = transcript(recipient, aliceName).getByRole('log', { name: 'Messages' });
+  await expect(log.getByText('Here is the agenda')).toBeVisible();
+  const [download] = await Promise.all([
+    recipient.waitForEvent('download'),
+    log.getByRole('button', { name: `Download ${filename}` }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(filename);
+  expect(readFileSync(await download.path())).toEqual(contents);
+});
+
+test('#3880 editing a refused draft and removing files returns focus to the composer', async ({ meet, secrets, world }) => {
+  const { aliceName, bobName } = await seedDm(world, secrets, ['First message']);
+  const { page } = await meet();
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, aliceName);
+  await dmRow(page, bobName).click();
+  const dm = transcript(page, bobName);
+  const text = dm.getByRole('textbox', { name: `Message to ${bobName}` });
+  const first = dm.getByRole('button', { name: 'Remove first.txt' });
+  const next = dm.getByRole('button', { name: 'Remove next.txt' });
+  const nodeBuffer = (globalThis as unknown as { Buffer: { from(value: string): Uint8Array<ArrayBuffer> } }).Buffer;
+  await text.fill('My first draft');
+  await dm.getByLabel('Attach a file').setInputFiles(['first.txt', 'next.txt'].map((name) => ({
+    name, mimeType: 'text/plain', buffer: nodeBuffer.from(name),
+  })));
+  await expect(first).toBeVisible();
+  await expect(next).toBeVisible();
+
+  let release = () => {};
+  const newerDraft = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/v1\/dms\/\d+\/messages$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await newerDraft;
+    await route.fulfill({ status: 409, json: { code: 'dm_file_not_attachable', message: 'The server refused an attachment.' } });
+  });
+  try {
+    await dm.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(text).toHaveValue('');
+    await text.fill('Newer draft');
+  } finally {
+    release();
+  }
+  const edit = dm.getByRole('button', { name: 'Edit draft' });
+  await expect(edit).toBeDisabled();
+  await expect(text).toHaveValue('Newer draft');
+  await text.clear();
+  await edit.click();
+  await expect.soft(text).toBeFocused({ timeout: dmLiveTimeout });
+  await expect(text).toHaveValue('My first draft');
+  await first.click();
+  await expect.soft(next).toBeFocused({ timeout: dmLiveTimeout });
+  await next.click();
+  await expect(text).toBeFocused({ timeout: dmLiveTimeout });
+});
 
 function authorClearance(author: Locator): Promise<number> {
   return author.evaluate((element) => {

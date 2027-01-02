@@ -15,7 +15,8 @@ import (
 // §5.2; ADR-021): the server's provider state, people's preferences, and the
 // two derived cache tables. What reads a message (the sources, the admission
 // check, the conditional writes and the delivery check) is in audience.go,
-// the one file that reads message rows.
+// the one file that reads message rows, and for direct messages in
+// dm_visibility.go.
 
 // Audit actions of the translation settings. A translation itself is never
 // audited (design §4.4): a row naming the reader would put reading on the log.
@@ -240,7 +241,9 @@ func (s *Store) SetTranslationPreferences(ctx context.Context, principalID int64
 // TranslationKey is one cache key (design §4.1). A detection's key is the
 // same without Target.
 type TranslationKey struct {
-	Kind       schema.TranslationMessageKind
+	Kind schema.TranslationMessageKind
+	// MessageID is TranslationSource.CacheID: unique within Kind, and the id
+	// the edit and removal triggers delete by.
 	MessageID  int64
 	Revision   int64
 	Target     string

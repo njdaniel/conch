@@ -3,7 +3,8 @@
 // replace, and translationApi, the one that talks to conchd through the shared
 // transport and the operation table. Wire shapes come from web/src/schema only.
 //
-// Input: a channel, a request or a preference. Output: a TranslationResult,
+// Input: a place (a channel or a direct conversation), a request or a
+// preference. Output: a TranslationResult,
 // never a thrown error. Every route answers 404 translation_unavailable while
 // the server has no provider (ADR-002): that is 'unavailable', after which the
 // client draws nothing. 409 translation_disclosure_required is 'disclosure':
@@ -20,6 +21,7 @@ import {
 } from '../schema/generated';
 import { errorV0, type ErrorV0 } from '../schema/error';
 import { fromServer, type Validator } from '../schema/validate';
+import type { TranslationPlace } from './client';
 
 export type TranslationFailure =
   | 'unavailable' // 404 translation_unavailable: no provider, nothing is drawn
@@ -36,8 +38,7 @@ export interface TranslationApi {
   settings: () => Promise<TranslationResult<TranslationSettingsV1>>;
   preferences: () => Promise<TranslationResult<TranslationPreferencesV1>>;
   putPreferences: (prefs: TranslationPreferencesV1) => Promise<TranslationResult<TranslationPreferencesV1>>;
-  // channel is the name or id the other channel routes take.
-  translate: (channel: string, request: TranslateMessagesRequestV1) => Promise<TranslationResult<TranslateMessagesResponseV1>>;
+  translate: (place: TranslationPlace, request: TranslateMessagesRequestV1) => Promise<TranslationResult<TranslateMessagesResponseV1>>;
 }
 
 // The longest a request may wait for an answer before it counts as none.
@@ -94,5 +95,11 @@ export const translationApi: TranslationApi = {
   settings: async () => fromRead(await dmTransport.read(dmRequest.call('translationSettings'), translationSettingsV1, signal())),
   preferences: async () => fromRead(await dmTransport.read(dmRequest.call('translationPreferences'), translationPreferencesV1, signal())),
   putPreferences: (prefs) => write(dmRequest.call('putTranslationPreferences'), prefs, translationPreferencesV1),
-  translate: (channel, request) => write(dmRequest.call('translateChannelMessages', { channel }), request, translateMessagesResponseV1),
+  translate: (place, request) => write(
+    place.kind === 'channel'
+      ? dmRequest.call('translateChannelMessages', { channel: place.channel })
+      : dmRequest.call('translateDmMessages', { conversation: place.conversationId }),
+    request,
+    translateMessagesResponseV1,
+  ),
 };
