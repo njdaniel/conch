@@ -13,7 +13,7 @@ function png(width: number, height: number): Uint8Array {
   return bytes;
 }
 
-function jpeg(width: number, height: number): Uint8Array {
+function jpeg(width: number, height: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array([
     0xff, 0xd8,
     0xff, 0xe0, 0, 4, 0, 0,
@@ -23,6 +23,14 @@ function jpeg(width: number, height: number): Uint8Array {
   new DataView(bytes.buffer).setUint16(13, height);
   new DataView(bytes.buffer).setUint16(15, width);
   return bytes;
+}
+
+function jpegWithNotes(width: number, height: number, count: number): Blob {
+  const frame = jpeg(width, height);
+  const note = new Uint8Array(48 * 1024);
+  note.set([0xff, 0xfe]);
+  new DataView(note.buffer).setUint16(2, note.length - 2);
+  return new Blob([frame.slice(0, 2), ...Array<Uint8Array<ArrayBuffer>>(count).fill(note), frame.slice(2)]);
 }
 
 function decodeAs(width: number, height: number) {
@@ -42,7 +50,7 @@ describe('validateImage', () => {
     const { decode, close } = decodeAs(640, 480);
     const input = blob(bytes(), 'text/html');
     expect(await validateImage(input)).toEqual({ ok: true, value: { format, width: 640, height: 480 } });
-    expect(decode).toHaveBeenCalledWith(input, { imageOrientation: 'none' });
+    expect(decode).toHaveBeenCalledWith(input, { imageOrientation: 'from-image' });
     expect(close).toHaveBeenCalledOnce();
   });
 
@@ -128,7 +136,7 @@ describe('validateImage', () => {
     expect(read).not.toHaveBeenCalled();
     expect(slice).toHaveBeenCalledOnce();
     expect(slice).toHaveBeenCalledWith(0, maxImageHeaderBytes);
-    expect(decode).toHaveBeenCalledWith(input, { imageOrientation: 'none' });
+    expect(decode).toHaveBeenCalledWith(input, { imageOrientation: 'from-image' });
   });
 
   it('requires the actual decoder to accept the bytes', async () => {
@@ -141,6 +149,34 @@ describe('validateImage', () => {
     const { close } = decodeAs(11, 10);
     expect(await validateImage(blob(png(10, 10)))).toEqual({ ok: false, failure: 'invalid' });
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('accepts either JPEG shape and refuses any other size or a turned PNG', async () => {
+    const { close } = decodeAs(480, 640);
+    expect(await validateImage(blob(jpeg(640, 481)))).toEqual({ ok: false, failure: 'invalid' });
+    expect(await validateImage(blob(png(640, 480)))).toEqual({ ok: false, failure: 'invalid' });
+    expect(await validateImage(blob(jpeg(640, 480)))).toEqual({
+      ok: true, value: { format: 'jpeg', width: 480, height: 640 },
+    });
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('finds the JPEG frame header after more than 64 KiB of notes', async () => {
+    const { decode } = decodeAs(640, 480);
+    const input = jpegWithNotes(640, 480, 2);
+    expect(await validateImage(input)).toEqual({
+      ok: true, value: { format: 'jpeg', width: 640, height: 480 },
+    });
+    expect(decode).toHaveBeenCalledOnce();
+  });
+
+  it('does not decode a JPEG whose frame header is beyond 1 MiB', async () => {
+    const { decode } = decodeAs(640, 480);
+    const input = jpegWithNotes(640, 480, 22);
+    const slice = vi.spyOn(input, 'slice');
+    expect(await validateImage(input)).toEqual({ ok: false, failure: 'invalid' });
+    expect(slice).toHaveBeenLastCalledWith(0, 1024 * 1024);
+    expect(decode).not.toHaveBeenCalled();
   });
 
   it('bounds decoded dimensions independently and closes the bitmap', async () => {
