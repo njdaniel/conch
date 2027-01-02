@@ -79,6 +79,7 @@ const (
 // own.
 var agentVoiceNeeds = map[string]agentVoiceNeed{
 	"POST /v1/channels/{channel}/voice/session":           agentVoiceEither,
+	"GET /v1/channels/{channel}/voice/session":            agentVoiceEither,
 	"GET /v1/channels/{channel}/voice":                    agentVoiceEither,
 	"GET /v1/voice/ws":                                    agentVoiceEither,
 	"POST /v1/channels/{channel}/voice/share":             agentVoiceTalk,

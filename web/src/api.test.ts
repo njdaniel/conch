@@ -67,6 +67,10 @@ import {
   writeHideNonVideo,
   writeSharePreviewHidden,
   writeVoiceMode,
+  createVoiceSession,
+  claimVoiceCamera,
+  voiceJoinStanding,
+  type VoiceJoinStanding,
 } from './api';
 import * as api from './api';
 import type { ChannelTarget } from './channelTarget';
@@ -137,6 +141,25 @@ async function signedInFrom(storage: Storage, token: string): Promise<void> {
   const result = await restore();
   expect(result.ok).toBe(true);
 }
+
+describe('block list reads', () => {
+  it('keeps the status and Retry-After from a refusal with no Conch body', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => new Response('Try again later', { status: 429, headers: { 'Retry-After': '2' } }));
+    expect(await api.listBlocks()).toEqual({ ok: false, failure: 'invalid', status: 429, retryAfter: 2 });
+  });
+
+  it('recognizes a new sign-in even before a storage event', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const sameSignIn = api.guardSignIn();
+    expect(sameSignIn()).toBe(true);
+    window.localStorage.setItem(key, otherMemberToken);
+    expect(sameSignIn()).toBe(false);
+    await signedInFrom(window.localStorage, otherMemberToken);
+    expect(sameSignIn()).toBe(false);
+    expect(api.guardSignIn()()).toBe(true);
+  });
+});
 
 describe('DM session access', () => {
   it('keeps a successful in-flight send after a separate request loses access', async () => {
@@ -1085,6 +1108,73 @@ describe('invites', () => {
     expect(path).toBe('/v1/channels/red%20team/voice/share');
     expect(init?.method).toBe('POST');
     expect(init?.body).toBe(JSON.stringify({ quality }));
+  });
+
+  // Issue #3876: the name is in the body, which a conchd from before it
+  // refuses whole. One in the address would be passed over, and a share begun.
+  it('names the claim a share goes on with in the body, and nowhere else', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const quality = { resolution: '1440p', frame_rate: 30 };
+    const share = { principal_id: 2, started_at: at, audio: true, quality };
+    const request = vi
+      .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(json(share))
+      .mockResolvedValueOnce(json({ code: 'voice_share_stale', message: 'that share has already ended' }, 409));
+    vi.stubGlobal('fetch', request);
+    expect(await claimVoiceShare('red', { resolution: '1440p', frameRate: 30 }, at)).toEqual({ ok: true, value: share });
+    expect(await claimVoiceShare('red', undefined, at)).toEqual({ ok: false, failure: 'invalid', status: 409, code: 'voice_share_stale' });
+    expect(request.mock.calls.map(([path, init]) => [path, init?.body])).toEqual([
+      ['/v1/channels/red/voice/share?schema=conch.voice_presence.v3', JSON.stringify({ quality, started_at: at })],
+      ['/v1/channels/red/voice/share', JSON.stringify({ started_at: at })],
+    ]);
+  });
+
+  // Issue #3879.
+  describe('the join voice is used from', () => {
+    const join = 'fake-join-of-a-test-0001';
+
+    it('names it in a session, a claim and the question', async () => {
+      await signedInFrom(window.localStorage, memberToken);
+      const session = { livekit_url: 'wss://lk.example', identity: 'p2', rooms: [] };
+      const request = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        if (init?.method !== 'POST') return Promise.resolve(new Response(null, { status: 204 }));
+        return Promise.resolve(json(typeof input === 'string' && input.includes('/session') ? session : { principal_id: 2, started_at: at, audio: true }));
+      });
+      vi.stubGlobal('fetch', request);
+      await createVoiceSession('red', { join_id: join, rejoin: true });
+      await createVoiceSession('red');
+      await voiceJoinStanding('red', join);
+      await claimVoiceShare('red', { resolution: '1440p', frameRate: 30 }, at, join);
+      await claimVoiceShare('red', undefined, undefined, join);
+      await claimVoiceCamera('red', undefined, join);
+      await claimVoiceCamera('red', at, join);
+      expect(request.mock.calls.map(([path, init]) => [init?.method ?? 'GET', path, init?.body])).toEqual([
+        ['POST', '/v1/channels/red/voice/session', JSON.stringify({ join_id: join, rejoin: true })],
+        ['POST', '/v1/channels/red/voice/session', undefined],
+        ['GET', `/v1/channels/red/voice/session?join=${join}`, undefined],
+        ['POST', `/v1/channels/red/voice/share?schema=conch.voice_presence.v3&join=${join}`, JSON.stringify({ quality: { resolution: '1440p', frame_rate: 30 }, started_at: at })],
+        ['POST', `/v1/channels/red/voice/share?join=${join}`, undefined],
+        ['POST', `/v1/channels/red/voice/camera?join=${join}`, undefined],
+        ['POST', `/v1/channels/red/voice/camera?started_at=${encodeURIComponent(at)}&join=${join}`, undefined],
+      ]);
+    });
+
+    it.each<[string, () => Response, VoiceJoinStanding]>([
+      ['204', () => new Response(null, { status: 204 }), 'current'],
+      ['409 for a newer join', () => json({ code: 'voice_session_replaced', message: 'you joined voice on another device' }, 409), 'replaced'],
+      ['404 from a conchd that cannot tell', () => json({ code: 'voice_session_unknown', message: 'no' }, 404), 'unknown'],
+      ['404 from an older conchd', () => new Response('404 page not found', { status: 404 }), 'unknown'],
+      ['405 from an older conchd', () => new Response('Method Not Allowed', { status: 405 }), 'unknown'],
+      ['another 409', () => json({ code: 'voice_no_session', message: 'no' }, 409), 'unknown'],
+      ['200 from something in between', () => new Response('<html></html>', { status: 200 }), 'unknown'],
+      ['429', () => json({ code: 'rate_limited', message: 'no' }, 429), 'none'],
+      ['503', () => new Response(null, { status: 503 }), 'none'],
+      ['no answer', () => { throw new TypeError('Failed to fetch'); }, 'none'],
+    ])('reads %s', async (_what, answer, standing) => {
+      await signedInFrom(window.localStorage, memberToken);
+      serve(answer);
+      expect(await voiceJoinStanding('red', join)).toBe(standing);
+    });
   });
 
   it.each([

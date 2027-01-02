@@ -8,7 +8,7 @@ interface Callbacks {
   remove: (conversation: number, message: number) => void;
   // The person's own read mark, moved here or on another device.
   read: (conversation: number, lastRead: number) => void;
-  clear: () => void;
+  clear: (accessLost: boolean) => void;
 }
 
 function accessLost(failure: DmFailure): boolean {
@@ -41,7 +41,7 @@ export function useDmNotificationEvents(api: DmApi | null, scope: string, callba
     const current = (version: number) => active && access && version === epoch && latest.current.api === api && latest.current.scope === scope;
     const revoke = () => {
       access = false;
-      latest.current.callbacks.clear();
+      latest.current.callbacks.clear(true);
     };
     const readPreview = async () => {
       const version = ++previewRead;
@@ -229,7 +229,7 @@ export function useDmNotificationEvents(api: DmApi | null, scope: string, callba
           queued = null;
           window.clearTimeout(retry);
           lookups.clear();
-          latest.current.callbacks.clear();
+          latest.current.callbacks.clear(false);
           break;
         case 'changed':
           void changed(frame.conversation);

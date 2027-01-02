@@ -161,20 +161,25 @@ func (p VoicePresenceV3) Validate() error {
 // with ?schema=conch.voice_presence.v3.
 type VoiceShareRequestV2 struct {
 	Quality *VoiceShareQualityV3 `json:"quality,omitempty"`
+	// StartedAt names the claim the request continues, as
+	// VoiceShareRequestV1.StartedAt does.
+	StartedAt *Timestamp `json:"started_at,omitempty"`
 }
 
-// Validate checks the declared quality when present.
+// Validate checks the declared quality and the claim's name when present.
 func (r VoiceShareRequestV2) Validate() error {
 	if r.Quality != nil {
-		return r.Quality.Validate()
+		if err := r.Quality.Validate(); err != nil {
+			return err
+		}
 	}
-	return nil
+	return validateVoiceShareClaimName(r.StartedAt)
 }
 
 // DecodeVoiceShareRequestV2 applies the same strict decoding as
 // DecodeVoiceShareRequestV1 with the v3 quality vocabulary.
 func DecodeVoiceShareRequestV2(r io.Reader) (VoiceShareRequestV2, error) {
-	return decodeVoiceShareRequest[VoiceShareRequestV2](r)
+	return decodeOptionalVoiceRequest[VoiceShareRequestV2](r, "share")
 }
 
 // VoiceShareV3 is the answer to a v3 claim with a declared quality.

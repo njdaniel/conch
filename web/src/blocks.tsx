@@ -12,14 +12,18 @@
 // the person blocked. Approval and admin-action cards are decisions and are
 // never collapsed or silenced (isBlockExempt); moderation notices and
 // tombstones never come from the author and are never collapsed either.
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { blockPrincipal, listBlocks, unblockPrincipal } from './api';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { blockPrincipal, guardSignIn, listBlocks, unblockPrincipal } from './api';
+import { backoff } from './state/feed';
 import { personHub, type PersonHub } from './state/personHub';
 import { adminActionV1PayloadSchema, approvalV1PayloadSchema, type BlockV1, type MessageV2 } from './schema/generated';
 import { busyButton } from './busyButton';
 
 // How long after the first of a burst of signals the list is read.
 export const blocksCoalesce = 250;
+const firstReadWait = 500;
+const alertWait = 2_000;
+const readTimeout = 10_000;
 
 // isBlockExempt is the server's schema.BlockExemptPayload: a message carrying
 // a decision is shown and alerted whatever the reader blocks. A removed
@@ -69,73 +73,145 @@ export function BlocksProvider({ value, children }: { readonly value: Blocks; re
   return <BlocksContext.Provider value={value}>{children}</BlocksContext.Provider>;
 }
 
-// useBlocks holds the list for a signed-in person. A guest or a page that is
-// not signed in holds none: a guest keeps no list (the server refuses it).
-export function useBlocks(enabled: boolean, hub: PersonHub = personHub): Blocks {
-  const [list, setList] = useState<readonly BlockV1[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [tick, setTick] = useState(0);
-  const timer = useRef<number | null>(null);
-  const reads = useRef(0);
+type BlockCommands = Pick<Blocks, 'signal' | 'block' | 'unblock'>;
+const emptyList: readonly BlockV1[] = [];
 
-  useEffect(() => {
-    if (!enabled) {
-      setList([]);
-      setLoaded(false);
-      return;
+// useBlocks holds the list for a signed-in person. A guest keeps no list.
+export function useBlocks(account: string | null, {
+  hub = personHub,
+  expectsStream = true,
+}: { readonly hub?: PersonHub; readonly expectsStream?: boolean } = {}): Blocks & { readonly waitingForBlocks: boolean } {
+  const scope = useMemo(() => ({ commands: null as BlockCommands | null }), [account, hub]);
+  const streamExpected = useRef(expectsStream);
+  streamExpected.current = expectsStream;
+  const initial = { scope, list: emptyList, loaded: false, waitingForBlocks: account !== null };
+  const [saved, setSaved] = useState(initial);
+  const { list, loaded, waitingForBlocks } = saved.scope === scope ? saved : initial;
+
+  useLayoutEffect(() => {
+    if (account === null) return;
+    setSaved({ scope, list: emptyList, loaded: false, waitingForBlocks: true });
+    const sameSignIn = guardSignIn();
+    let active = true;
+    const current = () => active && sameSignIn();
+    let timer: number | undefined;
+    let timeout: number | undefined;
+    let request: { readonly controller: AbortController; stale: boolean } | undefined;
+    let failures = 0;
+    let stopped = false;
+    let started = false;
+    let opened = false;
+    let writes = 0;
+    const stopWaiting = () => {
+      window.clearTimeout(holdAlerts);
+      if (current()) setSaved((now) => ({ ...now, waitingForBlocks: false }));
+    };
+    const holdAlerts = window.setTimeout(stopWaiting, alertWait);
+
+    function schedule(delay: number) {
+      if (!current() || stopped || timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void read();
+      }, delay);
     }
-    const mine = ++reads.current;
-    void listBlocks().then((result) => {
-      if (mine !== reads.current || !result.ok) return;
-      setList(result.value.blocks);
-      setLoaded(true);
-    });
-  }, [enabled, tick]);
 
-  const signal = useCallback(() => {
-    if (timer.current !== null) return;
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      setTick((n) => n + 1);
-    }, blocksCoalesce);
-  }, []);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = null;
-    },
-    [],
-  );
+    async function read() {
+      if (!current() || stopped || request !== undefined) return;
+      started = true;
+      const before = writes;
+      const controller = new AbortController();
+      const pending = { controller, stale: false };
+      request = pending;
+      timeout = window.setTimeout(() => { controller.abort(); }, readTimeout);
+      const result = await listBlocks(controller.signal);
+      window.clearTimeout(timeout);
+      request = undefined;
+      if (!current()) return;
+      if (!result.ok) {
+        const { status } = result;
+        if (result.failure === 'network' || status === 408 || status === 429 || (status ?? 0) >= 500) {
+          const tries = failures++;
+          const delay = result.retryAfter === undefined ? backoff(tries) : result.retryAfter * 1000;
+          schedule(Math.min(delay, 2 ** 31 - 1));
+        } else {
+          stopped = true;
+          stopWaiting();
+        }
+        return;
+      }
+      failures = 0;
+      // A write or a signal while this read was out may be newer than its
+      // snapshot. Keep the current list and ask again.
+      if (!pending.stale && before === writes) {
+        window.clearTimeout(holdAlerts);
+        setSaved({ scope, list: result.value.blocks, loaded: true, waitingForBlocks: false });
+      } else schedule(blocksCoalesce);
+    }
 
-  // The person stream says it too, whether or not a channel is open. A change
-  // made while the stream was not open is not sent again, so the list is read
-  // each time it opens. Both sockets saying it at once is one read (signal).
-  useEffect(() => {
-    if (!enabled) return;
-    return hub.subscribe({
+    const signal = () => {
+      if (request !== undefined) request.stale = true;
+      else schedule(blocksCoalesce);
+    };
+    scope.commands = {
+      signal,
+      block: async (id) => {
+        if (!current()) return false;
+        const result = await blockPrincipal(id);
+        if (!current() || !result.ok) return false;
+        writes++;
+        const entry = result.value;
+        setSaved((now) => now.list.some((b) => b.principal_id === id) ? now : { ...now, list: [...now.list, entry] });
+        return true;
+      },
+      unblock: async (id) => {
+        if (!current()) return false;
+        const result = await unblockPrincipal(id);
+        if (!current() || !result.ok) return false;
+        writes++;
+        setSaved((now) => ({ ...now, list: now.list.filter((b) => b.principal_id !== id) }));
+        return true;
+      },
+    };
+
+    // Give a person stream time to open if this sign-in can use one. The
+    // stream cannot replay changes made while it was closed.
+    if (streamExpected.current) schedule(firstReadWait);
+    else void read();
+    const unsubscribe = hub.subscribe({
+      scope: account,
       passive: true,
       receive: (event) => {
-        if ('open' in event || ('frame' in event && event.frame.kind === 'blocks_changed')) signal();
+        if ('open' in event) {
+          if (!started) {
+            window.clearTimeout(timer);
+            timer = undefined;
+            void read();
+          } else if (opened || request === undefined) {
+            // A reconnect may span another change, even with a read out.
+            signal();
+          }
+          opened = true;
+        } else if ('frame' in event && event.frame.kind === 'blocks_changed') signal();
       },
     });
-  }, [enabled, hub, signal]);
+    return () => {
+      active = false;
+      scope.commands = null;
+      unsubscribe();
+      window.clearTimeout(timer);
+      window.clearTimeout(timeout);
+      window.clearTimeout(holdAlerts);
+      request?.controller.abort();
+    };
+  }, [account, hub, scope]);
 
-  const block = useCallback(async (id: number) => {
-    const result = await blockPrincipal(id);
-    if (!result.ok) return false;
-    const entry = result.value;
-    setList((now) => (now.some((b) => b.principal_id === id) ? now : [...now, entry]));
-    return true;
-  }, []);
-  const unblock = useCallback(async (id: number) => {
-    const result = await unblockPrincipal(id);
-    if (!result.ok) return false;
-    setList((now) => now.filter((b) => b.principal_id !== id));
-    return true;
-  }, []);
-
+  const signal = useCallback(() => { scope.commands?.signal(); }, [scope]);
+  const block = useCallback((id: number) => scope.commands?.block(id) ?? none.block(id), [scope]);
+  const unblock = useCallback((id: number) => scope.commands?.unblock(id) ?? none.unblock(id), [scope]);
   const blocked = useMemo(() => new Set(list.map((b) => b.principal_id)), [list]);
-  return useMemo(() => ({ blocked, list, loaded, block, unblock, signal }), [blocked, list, loaded, block, unblock, signal]);
+  return useMemo(() => ({ blocked, list, loaded, waitingForBlocks, block, unblock, signal }),
+    [blocked, list, loaded, waitingForBlocks, block, unblock, signal]);
 }
 
 // The words every confirmation uses: what blocking does and does not do.

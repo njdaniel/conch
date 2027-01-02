@@ -1472,6 +1472,30 @@ jobs:
           sw_vers
           xcodebuild -version
 
+      # A fresh Simulator migrates its data and builds indexes for minutes after
+      # the boot, and installing and launching the app then has taken 8 (#3909).
+      # So it boots while the app is built; the last step waits for it.
+      - name: start the Simulator
+        run: |
+          simulators=$(xcrun simctl list --json)
+          # Use the newest available iOS runtime that has an available iPhone.
+          selection=$(jq -ce '
+            .devices as $devices
+            | [.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
+            | sort_by(.version | split(".") | map(tonumber)) | reverse
+            | first(.[] | . as $runtime | $devices[.identifier][]?
+                | select(.isAvailable and ((.deviceTypeIdentifier // "") | startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-")))
+                | {udid, name, runtime: $runtime.name})
+          ' <<< "$simulators") || {
+            echo "No available iPhone Simulator found."
+            xcrun simctl list
+            exit 1
+          }
+          echo "$selection"
+          udid=$(jq -r .udid <<< "$selection")
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid" || echo "not booted here; the last step boots it"
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: spikes/mobile/ios/.nvmrc
@@ -1534,33 +1558,22 @@ jobs:
       - name: launch and capture the first screen
         timeout-minutes: 10
         run: |
-          simulators=$(xcrun simctl list --json)
-          # Use the newest available iOS runtime that has an available iPhone.
-          selection=$(jq -ce '
-            .devices as $devices
-            | [.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
-            | sort_by(.version | split(".") | map(tonumber)) | reverse
-            | first(.[] | . as $runtime | $devices[.identifier][]?
-                | select(.isAvailable and ((.deviceTypeIdentifier // "") | startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-")))
-                | {udid, name, runtime: $runtime.name})
-          ' <<< "$simulators") || {
-            echo "No available iPhone Simulator found."
-            xcrun simctl list
-            exit 1
-          }
-          echo "$selection"
-          udid=$(jq -r .udid <<< "$selection")
-          xcrun simctl bootstatus "$udid" -b
+          step() { echo "$(date -u +%H:%M:%S) $*"; }
+          step "wait for $SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 
           app=build/DerivedData/Build/Products/Release-iphonesimulator/ConchSpike.app
           test -s "$app/main.jsbundle"
           bundle_id=$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")
-          xcrun simctl install "$udid" "$app"
-          launch=$(xcrun simctl launch "$udid" "$bundle_id")
-          echo "$launch"
+          step install
+          xcrun simctl install "$SIMULATOR_UDID" "$app"
+          step launch
+          launch=$(xcrun simctl launch "$SIMULATOR_UDID" "$bundle_id")
+          step "launched: $launch"
           sleep 8 # Give React Native time to render the sign-in screen.
           kill -0 "${launch##*: }"
-          xcrun simctl io "$udid" screenshot build/first-screen.png
+          xcrun simctl io "$SIMULATOR_UDID" screenshot build/first-screen.png
+          step "screenshot taken"
 
       - name: upload Simulator screenshot
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -2289,16 +2302,18 @@ jobs:
     # work for one machine's CPU. check stays self-hosted for its build cache.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Three jobs, each with its own conchd, fixture community and LiveKit, each
-    # running its part of the spec files one at a time (#1290, #1305).
+    # Five jobs, each with its own conchd, fixture community and LiveKit, each
+    # running its part of the spec files one at a time (#1290, #1305, #3907).
     # scripts/web-e2e-part.sh gives every file to exactly one of them, by the
     # time it takes: Playwright's own --shard cuts by the number of tests, and
-    # gave the jobs 29, 12 and 24 minutes.
-    name: web-e2e (${{ matrix.shard }}/3)
+    # gave three jobs 29, 12 and 24 minutes. The release evidence names all
+    # five (scripts/release-evidence-gates.sh, pkg/updateschema): change both
+    # with the number.
+    name: web-e2e (${{ matrix.shard }}/5)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     env:
       # Labels this shard's LiveKit container, so the clean-up step below
       # removes only its own (web/e2e/voice-world.ts reads it).
@@ -2357,7 +2372,7 @@ jobs:
         run: |
           CONCH_QUARANTINE_PLAYWRIGHT=$(./scripts/quarantine.sh skip playwright)
           export CONCH_QUARANTINE_PLAYWRIGHT
-          files=$(./scripts/web-e2e-part.sh ${{ matrix.shard }} 3)
+          files=$(./scripts/web-e2e-part.sh ${{ matrix.shard }} 5)
           make web-e2e E2E_ARGS="$files --grep-invert @heavy"
 
       # The spec removes its own container on every path; this is for the case

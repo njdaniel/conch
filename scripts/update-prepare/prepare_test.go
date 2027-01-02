@@ -78,7 +78,7 @@ func newRelease(t *testing.T) *release {
 		r.checksums[p.Asset] = p.SHA256
 	}
 	results := make(map[string]updateschema.ReleaseEvidenceJobV1)
-	for i, gate := range updateschema.ReleaseEvidenceGateNames() {
+	for i, gate := range (updateschema.ReleaseEvidenceV1{Tag: fixtureTag}).GateNames() {
 		results[gate] = updateschema.ReleaseEvidenceJobV1{JobID: int64(200 + i), Conclusion: "success"}
 	}
 	r.evidence = updateschema.ReleaseEvidenceV1{

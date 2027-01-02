@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseEventFrame } from './agents/frames';
-import { listBlocks } from './api';
+import { blockPrincipal, listBlocks, unblockPrincipal } from './api';
 import { blocksCoalesce, BlockConfirm, BlocksProvider, BlockToggle, isBlockExempt, isCollapsedFor, useBlocks, type Blocks } from './blocks';
 import { Message } from './Conversation';
 import type { BlockV1 } from './schema/generated';
@@ -12,8 +12,12 @@ import type { MessageV2 } from './schema/message';
 import { parsePersonFrame } from './state/personStream';
 import type { PersonEvent, PersonHub, PersonSubscriber } from './state/personHub';
 import { held, pressTwice } from './pressTwice.testing';
+import { later } from './dm/testkit';
 
-vi.mock('./api', async (original) => ({ ...(await original<typeof import('./api')>()), listBlocks: vi.fn() }));
+const { guardSignIn } = vi.hoisted(() => ({ guardSignIn: vi.fn((): (() => boolean) => () => true) }));
+vi.mock('./api', async (original) => ({
+  ...(await original<typeof import('./api')>()), guardSignIn, listBlocks: vi.fn(), blockPrincipal: vi.fn(), unblockPrincipal: vi.fn(),
+}));
 
 afterEach(cleanup);
 
@@ -143,6 +147,7 @@ describe('when the list is read', () => {
     vi.useFakeTimers();
     server = [];
     reads.mockReset();
+    guardSignIn.mockReset();
     reads.mockImplementation(() => Promise.resolve({ ok: true, value: { blocks: server, limit: 1000 } }));
   });
   afterEach(() => {
@@ -151,7 +156,7 @@ describe('when the list is read', () => {
 
   // signedIn is useBlocks after its first read, with a person stream the test
   // speaks for. The events socket's word is signal, as App.tsx passes it.
-  async function signedIn(enabled = true) {
+  async function signedIn(enabled = true, start = 500) {
     const subscribers = new Set<PersonSubscriber>();
     const hub: PersonHub = {
       subscribe: (subscriber) => {
@@ -159,9 +164,9 @@ describe('when the list is read', () => {
         return () => { subscribers.delete(subscriber); };
       },
     };
-    const hook = renderHook((props: { enabled: boolean }) => useBlocks(props.enabled, hub), { initialProps: { enabled } });
+    const hook = renderHook((props: { account: string | null }) => useBlocks(props.account, { hub }), { initialProps: { account: enabled ? 'me' : null } });
     const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
-    await wait(0);
+    await wait(start);
     const stream = (event: { open: true } | { frame: NonNullable<ReturnType<typeof parsePersonFrame>> }) => {
       const told: PersonEvent = { connection: 1, ...event };
       act(() => { for (const s of subscribers) s.receive(told); });
@@ -209,10 +214,178 @@ describe('when the list is read', () => {
   it('it listens only to a connection others hold, and only while signed in', async () => {
     const { hook, subscribers } = await signedIn();
     expect([...subscribers].map((s) => s.passive)).toEqual([true]);
-    hook.rerender({ enabled: false });
+    hook.rerender({ account: null });
     expect(subscribers.size).toBe(0);
     const guest = await signedIn(false);
     expect(guest.subscribers.size).toBe(0);
+  });
+
+  it('honors Retry-After and coalesces both sockets into a retry already due', async () => {
+    reads.mockResolvedValueOnce({ ok: false, failure: 'invalid', status: 429, retryAfter: 2 });
+    const { hook, stream, wait } = await signedIn();
+    act(() => { hook.result.current.signal(); });
+    if (said !== null) stream({ frame: said });
+    stream({ open: true });
+    await wait(1999);
+    expect(reads).toHaveBeenCalledTimes(1);
+    server = [entry];
+    await wait(1);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.list).toEqual([entry]);
+  });
+
+  it('backs off and caps the wait, keeping the last good list', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+    try {
+      server = [entry];
+      const { hook, wait } = await signedIn();
+      reads.mockResolvedValue({ ok: false, failure: 'network' });
+      act(() => { hook.result.current.signal(); });
+      await wait(blocksCoalesce);
+      for (const [index, delay] of [1000, 2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+        await wait(delay - 1);
+        expect(reads).toHaveBeenCalledTimes(index + 2);
+        expect(hook.result.current.list).toEqual([entry]);
+        await wait(1);
+        expect(reads).toHaveBeenCalledTimes(index + 3);
+      }
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it.each([
+    { ok: false, failure: 'unauthorized' },
+    { ok: false, failure: 'invalid', status: 403 },
+  ] as const)('stops asking after a final refusal (%o)', async (refusal) => {
+    reads.mockResolvedValueOnce(refusal);
+    const { hook, stream, wait } = await signedIn();
+    stream({ open: true });
+    act(() => { hook.result.current.signal(); });
+    await wait(60_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.loaded).toBe(false);
+  });
+
+  it('reads once when the stream opens just after sign-in and sees changes made before it opened', async () => {
+    const { hook, stream, wait } = await signedIn(true, 100);
+    expect(reads).not.toHaveBeenCalled();
+    server = [entry];
+    stream({ open: true });
+    await wait(500);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.list).toEqual([entry]);
+  });
+
+  it('does not queue a second read when the first stream opens during the first read', async () => {
+    const first = later<Awaited<ReturnType<typeof listBlocks>>>();
+    reads.mockReturnValueOnce(first.promise);
+    const { stream, wait } = await signedIn();
+    stream({ open: true });
+    await wait(500);
+    expect(reads).toHaveBeenCalledTimes(1);
+    first.resolve({ ok: true, value: { blocks: [entry], limit: 1000 } });
+    await wait(500);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues one fresh read when both sockets report a change during a read', async () => {
+    const first = later<Awaited<ReturnType<typeof listBlocks>>>();
+    reads.mockReturnValueOnce(first.promise);
+    const { hook, stream, wait } = await signedIn();
+    act(() => { hook.result.current.signal(); });
+    if (said !== null) stream({ frame: said });
+    await wait(blocksCoalesce);
+    expect(reads).toHaveBeenCalledTimes(1);
+    server = [entry];
+    first.resolve({ ok: true, value: { blocks: [], limit: 1000 } });
+    await wait(0);
+    expect(hook.result.current.loaded).toBe(false);
+    await wait(blocksCoalesce);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.list).toEqual([entry]);
+  });
+
+  it.each(['block', 'unblock'] as const)('an older answer cannot undo a successful %s', async (change) => {
+    const oldList = change === 'block' ? [] : [entry];
+    const newList = change === 'block' ? [entry] : [];
+    server = oldList;
+    const { hook, wait } = await signedIn();
+    const stale = later<Awaited<ReturnType<typeof listBlocks>>>();
+    reads.mockReturnValueOnce(stale.promise);
+    vi.mocked(blockPrincipal).mockResolvedValueOnce({ ok: true, value: entry });
+    vi.mocked(unblockPrincipal).mockResolvedValueOnce({ ok: true, value: null });
+    act(() => { hook.result.current.signal(); });
+    await wait(blocksCoalesce);
+    await act(async () => { expect(await hook.result.current[change](blockedId)).toBe(true); });
+    server = newList;
+    stale.resolve({ ok: true, value: { blocks: oldList, limit: 1000 } });
+    await wait(0);
+    expect(hook.result.current.list).toEqual(newList);
+    await wait(blocksCoalesce);
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
+
+  it('cancels the pending retry on sign-out and drops a read already out', async () => {
+    reads.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    const { hook, wait } = await signedIn();
+    hook.rerender({ account: null });
+    await wait(60_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.list).toEqual([]);
+
+    const old = later<Awaited<ReturnType<typeof listBlocks>>>();
+    reads.mockReturnValueOnce(old.promise);
+    hook.rerender({ account: 'me' });
+    await wait(500);
+    expect(reads).toHaveBeenCalledTimes(2);
+    hook.rerender({ account: null });
+    old.resolve({ ok: true, value: { blocks: [entry], limit: 1000 } });
+    await wait(0);
+    expect(hook.result.current.list).toEqual([]);
+  });
+
+  it('a retry cannot run after another tab replaces the sign-in, even before a rerender', async () => {
+    let active = true;
+    guardSignIn.mockReturnValue(() => active);
+    reads.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    const { hook, wait } = await signedIn();
+    active = false;
+    act(() => { hook.result.current.signal(); });
+    await wait(60_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('an older account’s delayed answer cannot land on a new account', async () => {
+    server = [entry];
+    const { hook, wait } = await signedIn();
+    const old = later<Awaited<ReturnType<typeof listBlocks>>>();
+    reads.mockReturnValueOnce(old.promise);
+    act(() => { hook.result.current.signal(); });
+    await wait(blocksCoalesce);
+    hook.rerender({ account: 'someone else' });
+    expect(hook.result.current.list).toEqual([]);
+    server = [];
+    await wait(500);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(hook.result.current.loaded).toBe(true);
+    old.resolve({ ok: true, value: { blocks: [entry], limit: 1000 } });
+    await wait(0);
+    expect(hook.result.current.list).toEqual([]);
+  });
+
+  it('gives alerts a short wait for the first list even when the read hangs', async () => {
+    reads.mockImplementationOnce((signal) => new Promise((resolve) => {
+      signal?.addEventListener('abort', () => { resolve({ ok: false, failure: 'network' }); }, { once: true });
+    }));
+    const { hook, wait } = await signedIn();
+    expect(hook.result.current.waitingForBlocks).toBe(true);
+    await wait(1500);
+    expect(hook.result.current.waitingForBlocks).toBe(false);
+    expect(hook.result.current.loaded).toBe(false);
+    await wait(9_500);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.loaded).toBe(true);
   });
 });
 

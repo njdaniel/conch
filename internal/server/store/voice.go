@@ -79,7 +79,10 @@ const (
 	// AuditVoiceShareStopped is written once for every share that started,
 	// when it ends. Its actor is the operator for reason=operator and the
 	// sharer otherwise, and its detail "channel=<id> principal=<sharer>
-	// reason=<self, operator, left, access_lost, rotated or idle>".
+	// reason=<self, operator, left, access_lost, rotated or idle>". An
+	// operator's stop of a share that a rotation ended, before it is taken on
+	// in the next room, is a second row: "... reason=operator after=rotated"
+	// (issue #3876).
 	AuditVoiceShareStopped = "voice_share_stopped"
 	// AuditVoiceShareUnclaimed is written by the poller when it sees a
 	// screen-share track published by a participant who does not hold the
@@ -117,7 +120,8 @@ const (
 	// operator for reason=operator, and "system" for every end conchd decided
 	// (left, access_lost, rotated, idle); its detail "channel=<id>
 	// principal=<person> reason=<self, operator, left, access_lost, rotated
-	// or idle>".
+	// or idle>". An operator's stop after a rotation is a second row, as for
+	// the share.
 	AuditVoiceCameraStopped = "voice_camera_stopped"
 	// AuditVoiceCameraUnclaimed is written by the poller, once per track, when
 	// it sees a camera track published by a participant who holds no camera

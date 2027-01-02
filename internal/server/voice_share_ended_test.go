@@ -96,8 +96,7 @@ func TestVoiceShareEndedTellsTheSharer(t *testing.T) {
 			name: "the sharer leaves the room",
 			end: func(t *testing.T, f *presenceFixture, room string) {
 				f.lk.drop(room, f.identity("ann"))
-				f.at(3_000)
-				f.pass(t)
+				f.passGone(t, 1_500)
 			},
 			endAt:    3 * time.Second,
 			want:     schema.VoiceShareEndLeft,

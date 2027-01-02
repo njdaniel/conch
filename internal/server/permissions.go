@@ -556,16 +556,17 @@ func (s *Server) endShareIfWithheld(ctx context.Context, principalID int64) {
 }
 
 // endWithheldShares ends the share of everyone the poller holds one or a
-// claim for who no longer holds share_screen (the security review of #1061,
-// S1): the voice passes read only the person's brake, not the document, so
-// without this a share would live on until stopped. It runs after the
-// change is committed and before it is answered.
+// claim for, or who may still take on one that a rotation ended, who no longer
+// holds share_screen (the security review of #1061, S1): the voice passes read
+// only the person's brake, not the document, so without this a share would live
+// on until stopped. It runs after the change is committed and before it is
+// answered.
 func (s *Server) endWithheldShares(ctx context.Context) {
 	if s.lk == nil {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	for _, pid := range s.voice.sharingPrincipals() {
+	for _, pid := range append(s.voice.sharingPrincipals(), s.voice.adoptableSharers()...) {
 		holds, err := s.mediaHeldBy(ctx, pid, schema.PermShareScreen)
 		if err != nil {
 			// Fail closed: a share whose right cannot be read is ended.
@@ -603,16 +604,16 @@ func (s *Server) endCameraIfWithheld(ctx context.Context, principalID int64) {
 }
 
 // endWithheldCameras ends the camera claims of everyone the poller holds one
-// or a running claim for who no longer holds use_camera (ADR-015 decision 6,
-// design §4.6): through the stop path, under each room's claims, after the
-// change is committed and before it is answered. A read that fails ends them
-// (fail closed). It never fails the request.
+// or a running claim for, or who may still adopt one, who no longer holds
+// use_camera (ADR-015 decision 6, design §4.6): through the stop path, under
+// each room's claims, after the change is committed and before it is answered.
+// A read that fails ends them (fail closed). It never fails the request.
 func (s *Server) endWithheldCameras(ctx context.Context) {
 	if s.lk == nil {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	for _, pid := range s.voice.cameraPrincipals() {
+	for _, pid := range append(s.voice.cameraPrincipals(), s.voice.adoptableCameras()...) {
 		holds, err := s.mediaHeldBy(ctx, pid, schema.PermUseCamera)
 		if err != nil {
 			slog.ErrorContext(ctx, "permissions: read use_camera failed; ending the camera", "principal", pid, "error", err)

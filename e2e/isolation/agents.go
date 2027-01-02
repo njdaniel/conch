@@ -519,6 +519,7 @@ func (w *world) agentVoicePhase() error {
 		body           any
 	}{
 		{http.MethodPost, "/voice/session", nil},
+		{http.MethodGet, "/voice/session?join=fixture-join-0001", nil},
 		{http.MethodGet, "/voice", nil},
 		{http.MethodPost, "/voice/share", nil},
 		{http.MethodDelete, "/voice/share", nil},
@@ -552,7 +553,9 @@ func (w *world) agentVoicePhase() error {
 		if own != refused {
 			return fmt.Errorf("%s in its own channel = %v %s, want %v", what, own, w.h.redact(body), refused)
 		}
-		if err := w.agentVoiceDenied(agent, what); err != nil {
+		// The audit log names the route, without the query.
+		route, _, _ := strings.Cut(what, "?")
+		if err := w.agentVoiceDenied(agent, route); err != nil {
 			return err
 		}
 	}

@@ -304,6 +304,7 @@ func (s *agentScene) stopHolds() error {
 		body any
 	}{
 		"POST /v1/channels/{channel}/voice/session":           {s.path("/session"), nil},
+		"GET /v1/channels/{channel}/voice/session":            {s.path("/session?join=fixture-join-0001"), nil},
 		"GET /v1/channels/{channel}/voice":                    {s.path(""), nil},
 		"POST /v1/channels/{channel}/voice/share":             {s.path("/share"), nil},
 		"DELETE /v1/channels/{channel}/voice/share":           {s.path("/share"), nil},

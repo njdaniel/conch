@@ -930,6 +930,7 @@ beforeEach(() => {
 
 const events = {
   onReconnecting: () => undefined,
+  onRestarted: () => undefined,
   onReconnected: () => undefined,
   onDisconnected: () => undefined,
   onSpeakers: () => undefined,
@@ -943,6 +944,7 @@ const events = {
   onOutputMoved: () => undefined,
   onCameraEnded: () => undefined,
   onCameraInterrupted: () => undefined,
+  onScreenInterrupted: () => undefined,
   onCameraChanged: () => undefined,
   onCameraTracks: () => undefined,
 };
