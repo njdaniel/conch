@@ -3,6 +3,7 @@ import { fetchFileBytes, getFileMeta } from './api';
 import { platform } from './platform';
 import { formatSize } from './fileSize';
 import { maxImageEncodedBytes, validateImage, type ImageInfo } from './image';
+import { focusWasLost } from './pageModal';
 import { Spoiler } from './Spoiler';
 import { isSpoilerName, rememberFileName, shownName } from './spoilerFiles';
 
@@ -30,8 +31,6 @@ function maybeImage(mediaType: string): boolean {
 }
 
 function ignoreUnauthorized() {}
-
-const lostFocus = () => document.activeElement === null || document.activeElement === document.body;
 
 const attachmentUnavailable = 'Attachment unavailable. Try downloading it again.';
 const downloadUnavailable = 'Download unavailable. Try again.';
@@ -191,7 +190,7 @@ export function ImageAttachment({
   // The button that asked goes away: focus waits on Download and then goes to
   // the picture, unless the reader has moved it meanwhile.
   function retryPreview() {
-    if (lostFocus() || document.activeElement === retryButton.current) downloadButton.current?.focus();
+    if (focusWasLost() || document.activeElement === retryButton.current) downloadButton.current?.focus();
     retried.current = true;
     void load(generation.current, view);
   }
@@ -199,7 +198,7 @@ export function ImageAttachment({
   useEffect(() => {
     if (view.preview === null || !retried.current) return;
     retried.current = false;
-    if (lostFocus()) trigger.current?.focus();
+    if (focusWasLost()) trigger.current?.focus();
   }, [view.preview]);
 
   function reveal() {
