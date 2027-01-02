@@ -19,6 +19,7 @@ import { channelAlerts, channelPolicy } from './notificationLevels';
 import { useStoredPreference } from './state/settingsTabs';
 import { useChannelNotificationSettings } from './useChannelNotificationSettings';
 import type { NotificationLevel, NotificationMute } from './schema/generated';
+import { hiddenByDialog } from './useReadState';
 
 export type { ChannelSettingsFailure } from './useChannelNotificationSettings';
 export type { NotificationPolicy } from './api';
@@ -91,6 +92,11 @@ function supported(): boolean {
 
 function permission(): BrowserPermission {
   return platform.services.notifications.permission();
+}
+
+function transcriptHidden(): boolean {
+  const log = document.querySelector('.dm-log');
+  return log !== null && hiddenByDialog(log, log.getBoundingClientRect());
 }
 
 const noBlocks: ReadonlySet<number> = new Set();
@@ -398,7 +404,10 @@ export function useNotifications({
   const canDeliverDirect = useCallback((alert: DirectAlert | MissedCallAlert) => {
     if (dmSession.current !== alert.session || preferences.policy === 'off' ||
         blocked.has(alert.author) || mutedDms.includes(alert.conversation)) return false;
-    return 'call' in alert || openDm !== alert.conversation || document.visibilityState !== 'visible' || !document.hasFocus();
+    // The open conversation is a hidden one while a dialog hides its newest
+    // message (issue #3941), as a channel's feed is.
+    return 'call' in alert || openDm !== alert.conversation || document.visibilityState !== 'visible' || !document.hasFocus()
+      || transcriptHidden();
   }, [blocked, mutedDms, openDm, preferences.policy]);
 
   // Like deliver below, says whether it asked for a sound.

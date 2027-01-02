@@ -359,6 +359,27 @@ describe('alerts while the first block list is pending', () => {
     expect(play).not.toHaveBeenCalled();
   });
 
+  // Issue #3941: behind an enlarged picture the open DM is a hidden chat.
+  it('alerts for the open DM while a dialog hides its newest message', async () => {
+    const { base, result, rerender, finish } = await waiting();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const log = document.createElement('div');
+    log.className = 'dm-log';
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    log.getBoundingClientRect = () => new DOMRect(0, 100, 400, 500);
+    dialog.getBoundingClientRect = () => new DOMRect(0, 0, 400, 800);
+    document.body.append(log, dialog);
+    try {
+      rerender({ ...base, openDm: 12 });
+      await finish(false);
+      expect(result.current.alerts.map((alert) => alert.id)).toEqual(ids);
+    } finally {
+      log.remove();
+      dialog.remove();
+    }
+  });
+
   it('keeps the newest 100 candidates when the queue fills', async () => {
     const { base, result, rerender, finish, play } = await waiting();
     const burst = Array.from({ length: 101 }, (_, i) => arrived(message(i + 4, 'live', 5)));
