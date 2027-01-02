@@ -2,9 +2,16 @@ import type { Locator, Page } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { AVATAR_SIZE } from '../src/schema/principal';
 import { expect, signIn, test } from './fixtures';
-import { ok, type World } from './world';
+import { call, ok, type World } from './world';
 
 const buffer = (globalThis as unknown as { Buffer: { from(bytes: Uint8Array): Uint8Array<ArrayBuffer> } }).Buffer;
+
+// The specs share one server, where a picture that stays is loaded by every
+// later page that lists its person.
+const removePictures: (() => Promise<void>)[] = [];
+test.afterEach(async () => {
+  for (const remove of removePictures.splice(0)) await remove();
+});
 
 async function profile(page: Page, world: World, secrets: string[], name: string) {
   const person: CreatePrincipalRequest = { kind: 'human', name };
@@ -12,11 +19,15 @@ async function profile(page: Page, world: World, secrets: string[], name: string
   const credential: CreateCredentialRequestV1 = { label: name };
   const { token } = await ok(world, world.tokens.operator, 'POST', `/v1/principals/${String(principal.id)}/credentials`, createCredentialResponseV1, credential);
   secrets.push(token);
+  const path = `/v1/principals/${String(principal.id)}/avatar`;
+  removePictures.push(async () => {
+    expect((await call(world, token, 'DELETE', path)).status).toBe(204);
+  });
   await signIn(page, world, token, name);
   await page.getByRole('button', { name: /^Settings/ }).click();
   return {
     settings: page.getByRole('dialog', { name: 'Settings' }).getByRole('region', { name: 'Profile picture' }),
-    path: `/v1/principals/${String(principal.id)}/avatar`,
+    path,
   };
 }
 
