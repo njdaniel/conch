@@ -408,10 +408,13 @@ test.describe('Mute for me', () => {
           await page.evaluate((t) => { document.documentElement.style.fontSize = t; }, text);
           await showView(page, 'Voice');
           await expectFits(page, `the tile, ${text} text`);
-          const name = await tile.locator('.call-name').boundingBox();
-          const button = await tile.locator('.call-mute').boundingBox();
-          if (name === null || button === null) throw new Error('the tile has a name and a button');
-          expect(name.x + name.width, `${text} text: the name ends before the button`).toBeLessThanOrEqual(button.x + 0.5);
+          // Both measured at once: the tiles get narrower when the reader's own joins them.
+          const gap = () => tile.evaluate((el) => {
+            const name = el.querySelector('.call-name')?.getBoundingClientRect();
+            const button = el.querySelector('.call-mute')?.getBoundingClientRect();
+            return name === undefined || button === undefined ? null : button.left - name.right;
+          });
+          await expect.poll(gap, `${text} text: the name ends before the button`).toBeGreaterThanOrEqual(-0.5);
           await page.screenshot({ path: info.outputPath(`tile-muted-${text.slice(0, -1)}.png`) });
           await optionsButton.click();
           const unmute = options.getByRole('button', { name: `Unmute ${alice.name}`, exact: true });

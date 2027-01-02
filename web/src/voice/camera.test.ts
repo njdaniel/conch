@@ -960,12 +960,17 @@ describe('the room renewed (rotation)', () => {
 
   // conchd turns the renewal's record into the operator's, and refuses the
   // claim (issue #3876). Without the operator the camera says it was turned off.
-  it.each(['before the next connection', 'before conchd answers', 'after conchd refused'] as const)('an operator stops it %s: it ends, and says so', async (when) => {
+  it.each(['before the next connection', 'before conchd answers', 'while the refusal stops it', 'after conchd refused'] as const)('an operator stops it %s: it ends, and says so', async (when) => {
     const t = await sending(setup([granted(), refused(409, 'voice_camera_stale')]));
     t.client.presence(ended('rotated'));
     if (when === 'before the next connection') t.client.presence(ended('operator'));
     t.client.connected('general', new StubCamRoom(t.log, 'next'));
     if (when === 'before conchd answers') t.client.presence(ended('operator'));
+    if (when === 'while the refusal stops it') {
+      for (let i = 0; i < 50 && t.client.current.kind !== 'stopping'; i++) await Promise.resolve();
+      expect(t.client.current).toEqual({ kind: 'stopping' });
+      t.client.presence(ended('operator'));
+    }
     await settle();
     if (when === 'after conchd refused') {
       expect(t.client.current).toEqual({ kind: 'failed', reason: 'stale' });
@@ -1097,6 +1102,69 @@ describe('every other end stops and releases (S5)', () => {
     t.client.presence(ended('operator'));
     expect(t.client.current).toEqual({ kind: 'off', ended: 'operator' });
     expect(cameraNote(t.client.current)).toBe('An operator turned off your camera.');
+  });
+
+  it('the reason that comes while the camera LiveKit took away is still being stopped is the one said', async () => {
+    const t = await sending();
+    t.client.ended('server');
+    expect(t.client.current).toEqual({ kind: 'stopping' });
+    t.client.presence(ended('access_lost'));
+    await settle();
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'access_lost' });
+    expect(cameraNote(t.client.current)).toBe('Camera is not allowed for you.');
+  });
+
+  it.each(['while it is being stopped', 'after the stop'] as const)('a renewal told %s gives way to an operator told later', async (when) => {
+    const t = await sending();
+    t.client.ended('server');
+    if (when === 'after the stop') await settle();
+    t.client.presence(ended('rotated'));
+    await settle();
+    expect(cameraNote(t.client.current)).toBe('Your camera was turned off.');
+    t.client.presence(ended('operator'));
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'operator' });
+  });
+
+  it('of a renewal and an operator, both told while the camera is being stopped, the operator is said', async () => {
+    const t = await sending();
+    t.client.ended('server');
+    t.client.presence(ended('rotated'));
+    t.client.presence(ended('operator'));
+    await settle();
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'operator' });
+  });
+
+  it('a claim refused after a reconnect, without a renewal, gets its reason when presence brings it', async () => {
+    const t = await sending(setup([granted(), refused(409, 'voice_camera_stale')]));
+    await t.client.reconnected();
+    await settle();
+    expect(t.client.current).toEqual({ kind: 'failed', reason: 'stale' });
+    t.client.presence(ended('access_lost'));
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'access_lost' });
+  });
+
+  it.each(['during the stop', 'after it'] as const)('the page releasing a claim itself, told as self %s, takes no words away', async (when) => {
+    // A reconnect whose claim got no answer: the claim is still held, so the
+    // page releases it, and conchd records that release as the person's own.
+    const t = await sending(setup([granted(), { ok: false, failure: 'network' }]));
+    const reconnect = t.client.reconnected();
+    if (when === 'during the stop') {
+      for (let i = 0; i < 50 && t.client.current.kind !== 'stopping'; i++) await Promise.resolve();
+      expect(t.client.current).toEqual({ kind: 'stopping' });
+      t.client.presence(ended('self'));
+    }
+    await reconnect;
+    await settle();
+    if (when === 'after it') t.client.presence(ended('self'));
+    expect(t.client.current).toEqual({ kind: 'failed', reason: 'stale' });
+  });
+
+  it('a reason that comes while the person stops the camera changes nothing', async () => {
+    const t = await sending();
+    const stopped = t.client.stop('self');
+    t.client.presence(ended('access_lost'));
+    await stopped;
+    expect(t.client.current).toEqual({ kind: 'off', ended: 'self' });
   });
 
   it('a camera held between connections stops when the client stops (abandon)', async () => {

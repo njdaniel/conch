@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { applicationHz, maxReturnedToneFraction, median, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
+import { absentBound, applicationHz, maxReturnedToneFraction, median, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes, unwantedLevel } from './echo.ts';
 import { analysePress, listenerTrace, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, quietCheckMs, startListening, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
 import { helperTrace, pipeWireTrace, type PressTrace } from './press-trace.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
@@ -106,6 +106,81 @@ test('a dropped quantum does not read as a silent application, and silence still
     const dropout = toneAmplitudes(applications((i) => ({ at: i, on: i < from })));
     expect(Math.abs(dropout.levels.otherApplication - dropout.otherApplication)).toBeLessThan(0.01);
   }
+});
+
+// A share of one or both applications that breaks up: silent for `length`
+// samples at each place in `gaps`, and going on `length` samples further on
+// from each place in `slips`. `call` and `otherLeak` add a tone that should not
+// be there, while `during` says.
+type Breaks = readonly (readonly [at: number, length: number])[];
+
+function shared({ slips = [], gaps = [], other = true, call = 0, otherLeak = 0, during = () => true }: {
+  readonly slips?: Breaks;
+  readonly gaps?: Breaks;
+  readonly other?: boolean;
+  readonly call?: number;
+  readonly otherLeak?: number;
+  readonly during?: (i: number) => boolean;
+}): Float32Array {
+  return Float32Array.from({ length: 16_384 }, (_, i) => {
+    if (gaps.some(([from, length]) => i >= from && i < from + length)) return 0;
+    const at = slips.reduce((sum, [from, length]) => (i >= from ? sum + length : sum), i);
+    const t = 2 * Math.PI * at / 48_000;
+    const leaked = during(i) ? call * Math.sin(microphoneHz * t) + otherLeak * Math.sin(otherApplicationHz * t) : 0;
+    return 0.244 * Math.sin(applicationHz * t) + (other ? 0.244 * Math.sin(otherApplicationHz * t) : 0) + leaked;
+  });
+}
+
+// One lost quantum, and a window like the worst of #3914: gaps and jumps, and
+// application A at 0.185 of its 0.244.
+const oneBreak = { slips: [[8_192, 256]] } as const;
+const manyBreaks = {
+  slips: [[6_700, -128], [7_300, -256], [11_300, -256], [13_200, -256]],
+  gaps: [[5_300, 128], [9_600, 256], [10_200, 512], [13_000, 512]],
+} as const;
+
+test('a break in the share is not taken for a tone that should be absent', () => {
+  for (const breaks of [oneBreak, manyBreaks]) {
+    for (const other of [true, false]) {
+      const reading = toneAmplitudes(shared({ ...breaks, other }));
+      expect(reading.unwanted.mic).toBeLessThan(absentBound);
+      expect(reading.levels.application, 'broken, not silent').toBeGreaterThan(0.15);
+      if (!other) expect(reading.unwanted.otherApplication).toBeLessThan(absentBound);
+    }
+  }
+  // What the check on the plain level made of it.
+  expect(toneAmplitudes(shared(manyBreaks)).levels.mic).toBeGreaterThan(absentBound);
+});
+
+test('a tone that should be absent is found at a low level, with breaks and without', () => {
+  const windows = (leak: Parameters<typeof shared>[0]) => [shared({}), shared(leak), shared({})].map(toneAmplitudes);
+  for (const [what, breaks] of [['whole', {}], ['one break', oneBreak], ['many breaks', manyBreaks]] as const) {
+    // Throughout the window, which is one of three.
+    const call = Math.max(...windows({ ...breaks, call: 0.0105 }).map(({ unwanted }) => unwanted.mic));
+    expect(call, `the call tone, ${what}`).toBeGreaterThanOrEqual(absentBound);
+    const application = Math.max(...windows({ ...breaks, other: false, otherLeak: 0.0105 }).map(({ unwanted }) => unwanted.otherApplication));
+    expect(application, `the other application, ${what}`).toBeGreaterThanOrEqual(absentBound);
+  }
+  // In a window without a break the reading is the plain level, so a tone for
+  // part of it counts as it did.
+  const part = toneAmplitudes(shared({ call: 0.03, during: (i) => i < 8_192 }));
+  expect(part.unwanted.mic).toBeCloseTo(part.levels.mic, 10);
+  expect(part.unwanted.mic).toBeGreaterThanOrEqual(absentBound);
+  // There only while the sound also breaks up.
+  const during = (i: number) => i >= 5_000 && i < 14_000;
+  expect(toneAmplitudes(shared({ ...manyBreaks, call: 0.04, during })).unwanted.mic).toBeGreaterThanOrEqual(absentBound);
+});
+
+// The readings are the windows of the run of #3914: the call tone's frequency
+// and the control.
+test('the failing run of #3914 passes, and the same reading from a whole share fails', () => {
+  const read = (tone: number, control: number) => unwantedLevel([{ weight: 1, tone, control }]);
+  expect(read(0.010270, 0.005906)).toBeLessThan(absentBound);
+  expect(read(0.010270, 0.000108)).toBeGreaterThanOrEqual(absentBound);
+  // A broken block may read only as far above the bound as its control does.
+  expect(read(0.018, 0.005906)).toBeGreaterThanOrEqual(absentBound);
+  // However broken the share, no break excuses twice the bound.
+  expect(read(0.0201, 0.05)).toBeGreaterThanOrEqual(absentBound);
 });
 
 // Push-to-talk timing (#2638): the samples around one press, every 10 ms.
