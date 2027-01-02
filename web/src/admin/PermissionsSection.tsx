@@ -55,7 +55,7 @@ import type {
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 import { ManifestReads } from './AIAdminCard';
-import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, presetLimitLines, profileLimitLines, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
+import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, lostAnswer, presetLimitLines, profileLimitLines, profileTable, readRefusalLine, reasonFor, shownPermissionsWarnings, writeRefusalLine, type Refusal } from './permissions';
 import { isRoomLimit, notYet, roomsOpenLine, temporaryRoomsDisclosure, temporaryRoomsNotYet } from './temporaryRooms';
 import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
@@ -1034,7 +1034,8 @@ export function PermissionsSection({ who, refresh, names, focus, noRooms = false
   // refused is the line for a refused dry run or write, and the cell it
   // names; a stale answer reads the document again. nothing says what was
   // left as it was.
-  function refused(result: Refusal, nothing: string, sent: PutPermissionsRequestV1): { readonly text: string; readonly flagged: string | null } {
+  // said is the shared line, a read's or a write's, where no cell says more.
+  function refused(result: Refusal, nothing: string, sent: PutPermissionsRequestV1, said: string): { readonly text: string; readonly flagged: string | null } {
     if (result.failure !== 'network' && result.code === 'permissions_conflict' && doc !== null && sent.changes !== undefined) {
       const broken = ruleBreak(doc.rows, valueOf);
       if (broken !== null) return { text: `${broken.line} ${nothing}`, flagged: broken.permission };
@@ -1049,7 +1050,7 @@ export function PermissionsSection({ who, refresh, names, focus, noRooms = false
       const ceiling = doc.limits?.find((x) => x.limit === over?.limit)?.ceiling;
       if (over !== undefined && ceiling !== undefined) return { text: `“${limitName(over.limit)}” can be at most ${String(ceiling)} on this host. ${nothing}`, flagged: null };
     }
-    return { text: refusalLine(result, nothing), flagged: null };
+    return { text: said, flagged: null };
   }
 
   // Every change is sent as a dry run first, and its consequences shown;
@@ -1080,12 +1081,12 @@ export function PermissionsSection({ who, refresh, names, focus, noRooms = false
       setPreview(null);
       const nothing = 'Nothing was saved.';
       if (result.code === 'permissions_stale') {
-        const said = refusalLine(result, nothing);
+        const said = readRefusalLine(result, nothing);
         setPreviewLine(`${said} Reading them again…`);
         read(said);
         return;
       }
-      const why = refused(result, nothing, sent);
+      const why = refused(result, nothing, sent, readRefusalLine(result, nothing));
       setFlagged(why.flagged);
       setPreviewLine(why.text);
     });
@@ -1163,14 +1164,17 @@ export function PermissionsSection({ who, refresh, names, focus, noRooms = false
     const nothing = 'Nothing was saved.';
     if (result.code === 'permissions_stale') {
       // Never retried blind: read again, say what changed, decide again.
-      const said = refusalLine(result, nothing);
+      const said = writeRefusalLine(result, nothing, 'it was saved');
       setLine({ text: `${said} Reading them again…`, refused: true });
       read(said);
       return;
     }
-    const why = refused(result, nothing, sent);
+    const why = refused(result, nothing, sent, writeRefusalLine(result, nothing, 'it was saved'));
     setFlagged(why.flagged);
     setLine({ text: why.text, refused: true });
+    // No answer: what the document holds now is read, and edits it holds
+    // already are no longer changes.
+    if (lostAnswer(result)) read();
   }
 
   // doneLine is what a saved change says.
@@ -1564,7 +1568,7 @@ export function IssuedList({
         onDone(gone);
         setLine({ text: done, refused: false });
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'Nothing was revoked.'), refused: true });
+      else setLine({ text: writeRefusalLine(result, 'Nothing was revoked.', 'it was revoked'), refused: true });
     });
   }
 
@@ -1585,7 +1589,7 @@ export function IssuedList({
         onDone(() => true);
         setLine({ text: `Revoked ${String(result.value.credentials_revoked)} credentials and ${String(result.value.hooks_revoked)} hooks.`, refused: false });
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'Nothing was revoked.'), refused: true });
+      else setLine({ text: writeRefusalLine(result, 'Nothing was revoked.', 'it was revoked'), refused: true });
     });
   }
 

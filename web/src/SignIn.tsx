@@ -16,7 +16,7 @@ import * as api from './api';
 import { CreateAccount, type AccountProblem } from './CreateAccount';
 import { browserDownloadPlatform, downloadChoicePath, downloadPagePath } from './download';
 import { ForgotPassword } from './ForgotPassword';
-import { accountRefusal, heldLine, refusalLine } from './Invite';
+import { heldLine, joinProblem } from './Invite';
 import { platform } from './platform';
 import { forgotPasswordHash } from './route';
 import type { JoinInfoV1 } from './schema/guest';
@@ -92,6 +92,8 @@ export function SignIn({
   const nameField = useRef<HTMLInputElement>(null);
   const passwordField = useRef<HTMLInputElement>(null);
   const passwordSubmitted = useRef(false);
+  // The names sent from the front door that got no answer.
+  const lostNames = useRef(new Set<string>());
   const forgotLink = useRef<HTMLAnchorElement>(null);
   const recoveryName = useRef('');
   const wasInRecovery = useRef(false);
@@ -194,7 +196,9 @@ export function SignIn({
 
   function signIn(event: SyntheticEvent) {
     event.preventDefault();
-    const name = nameField.current?.value ?? '';
+    // A phone's keyboard adds a space after a word it completes. The password
+    // goes as it was typed.
+    const name = nameField.current?.value.trim() ?? '';
     const password = passwordField.current;
     if (password === null || checking || passwordSubmitted.current) return;
     const typed = password.value;
@@ -233,9 +237,18 @@ export function SignIn({
           setProblem({ line: keepLine });
           return;
         default:
-          setProblem(accountRefusal(result) ?? { line: refusalLine(result) });
+          setProblem(joinProblem(result, name, lostNames.current));
       }
     });
+  }
+
+  // To the sign-in below, with the name of the account that may have been
+  // made. The password goes with the form it was typed in.
+  function signInInstead(name: string) {
+    if (nameField.current !== null) nameField.current.value = name;
+    setProblem(null);
+    setWay(null);
+    passwordField.current?.focus();
   }
 
   const ready = info.state === 'ready' ? info.info : null;
@@ -319,6 +332,7 @@ export function SignIn({
                   busy={busy}
                   problem={problem}
                   onSubmit={createAccount}
+                  {...(showPasswordForm ? { onSignIn: signInInstead } : {})}
                   onCancel={() => {
                     if (busy) return;
                     setProblem(null);

@@ -116,7 +116,7 @@ describe('new channel', () => {
       'You have reached the daily limit for making channels. Try again in 3 hours.',
     ],
     ['the daily cap, without one', refused(429, 'rate_limited'), 'You have reached the daily limit for making channels. Try again in a few minutes.'],
-    ['no answer at all', () => Promise.reject(new TypeError('failed')), 'Cannot reach the server. Try again.'],
+    ['no answer at all', () => Promise.reject(new TypeError('failed')), 'No answer from the server. This page cannot tell whether the channel was made. Look for it in the list before you make it again.'],
     ['a server failure', refused(500, 'internal_error'), 'The server could not create the channel. Try again.'],
   ])('says so for %s, keeps the name as typed and lists nothing new', async (_case, answer, line) => {
     const calls = serve(operator, answer);

@@ -469,6 +469,18 @@ describe('opening a row\'s menu', () => {
 });
 
 describe('add by exact name', () => {
+  it('#3938 keeps the exact name and rereads the people after a lost add answer', async () => {
+    vi.mocked(api.addChannelMember).mockResolvedValue({ ok: false, failure: 'network' });
+    draw(props('operator'));
+    const field = screen.getByLabelText<HTMLInputElement>('Exact name');
+    fireEvent.change(field, { target: { value: '  new person  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add by name' }));
+    await screen.findByText('No answer from the server. This page cannot tell whether the person was added.');
+    expect(field.value).toBe('  new person  ');
+    expect(api.addChannelMember).toHaveBeenCalledOnce();
+    expect(refreshMembers).toHaveBeenCalledOnce();
+  });
+
   it('adds the exact text and refreshes the list', async () => {
     vi.mocked(api.addChannelMember).mockResolvedValue({ ok: true, value: memberList[1] as ChannelMemberV1 });
     draw(props('member'));
@@ -563,6 +575,22 @@ describe('joining a private channel on operator standing (issue #3160)', () => {
 });
 
 describe('the shared-channel picker', () => {
+  it('#3938 keeps the selected person and rereads the people after a lost add answer', async () => {
+    const cara: ChannelMemberV1 = { principal_id: 6, created_at: at, name: 'cara', kind: 'human', can_decide: false };
+    vi.mocked(api.listMembers).mockResolvedValue({ ok: true, value: [cara] });
+    vi.mocked(api.putChannelMember).mockResolvedValue({ ok: false, failure: 'network' });
+    draw(props('operator'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add from another channel' }));
+    await screen.findByRole('option', { name: 'cara' });
+    const field = screen.getByLabelText<HTMLSelectElement>('Person from another channel');
+    fireEvent.change(field, { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected person' }));
+    await screen.findByText('No answer from the server. This page cannot tell whether the person was added.');
+    expect(field.value).toBe('6');
+    expect(api.putChannelMember).toHaveBeenCalledOnce();
+    expect(refreshMembers).toHaveBeenCalledOnce();
+  });
+
   it('reads only other channels, excludes current people, guests and agents, deduplicates and adds by id', async () => {
     const cara: ChannelMemberV1 = { principal_id: 6, created_at: at, name: 'cara', kind: 'human', can_decide: false };
     const dan: ChannelMemberV1 = { principal_id: 7, created_at: at, name: 'dan', kind: 'human', can_decide: false };
@@ -641,6 +669,19 @@ describe('the shared-channel picker follows the directory (issue #993)', () => {
 });
 
 describe('membership writes', () => {
+  it.each([
+    ['Remove as manager', api.putChannelMember, 'ada’s channel permissions were changed'],
+    ['Remove from channel', api.removeChannelMember, 'ada was removed from the channel'],
+  ] as const)('#3938 rereads the people after a lost answer to %s', async (action, write, outcome) => {
+    vi.mocked(write).mockResolvedValue({ ok: false, failure: 'network' });
+    draw(props('operator'));
+    choose('ada', action);
+    if (action === 'Remove from channel') confirmRemoval('ada');
+    await within(row('ada')).findByText(`No answer from the server. This page cannot tell whether ${outcome}.`);
+    expect(write).toHaveBeenCalledOnce();
+    expect(refreshMembers).toHaveBeenCalledOnce();
+  });
+
   it('sets manages and can_decide independently and removes by principal id', async () => {
     vi.mocked(api.putChannelMember).mockResolvedValue({ ok: true, value: null });
     vi.mocked(api.removeChannelMember).mockResolvedValue({ ok: true, value: null });

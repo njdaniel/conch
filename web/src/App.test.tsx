@@ -82,6 +82,7 @@ const healthz = (version: string): Handler => () => json({ status: 'ok', version
 const asMember: Record<string, Handler> = {
   '/v1/whoami': (a) => (a === `Bearer ${secret}` ? json(member) : json({}, 401)),
   '/v1/channels': (a) => (a === `Bearer ${secret}` ? json(channels) : json({}, 401)),
+  '/v1/notifications/channels': (a) => (a === `Bearer ${secret}` ? json({ channels: [], limit: 1000 }) : json({}, 401)),
 };
 
 // The roles a person can act on.
@@ -338,6 +339,45 @@ describe('profile pictures', () => {
     await signal(removed);
     await waitFor(() => { expect(avatar()?.getAttribute('data-initial')).toBe('A'); });
     expect(who).toHaveBeenCalledTimes(whoReads + 2);
+  });
+
+  it.each([
+    { where: 'on the directory signal, in an open channel', channel: true },
+    { where: 'when the page comes to the front, with no channel open', channel: false },
+  ])('shows a name changed on another page $where', async ({ channel }) => {
+    const sockets = socketsOf();
+    let name = member.name;
+    const who = vi.fn(() => json({ ...member, name }));
+    const readMembers = vi.fn(() => json({ members: [{ principal_id: member.id, name, kind: 'human', created_at }] }));
+    serve({
+      '/v1/whoami': who,
+      '/v1/channels': () => json(channel ? channels : { channels: [] }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/sessions': () => json({
+        schema: 'conch.session.v1', id: 14, principal_id: member.id, kind: member.kind, name: member.name,
+        client: 'browser', state: 'online', status: 'online', started_at: created_at, last_seen_at: created_at, interventions: [], outcome_unknown: false,
+      }, 201),
+      '/v1/channels/general/members': readMembers,
+    });
+    const { container } = render(<App origin={origin} />);
+    signIn();
+    const shown = () => container.querySelector('.user-status')?.textContent;
+    await waitFor(() => { expect(shown()).toContain(member.name); });
+    const told = () => {
+      if (!channel) fireEvent.focus(window);
+      else act(() => { sockets.find((s) => s.url.includes('/v1/events/ws'))?.onmessage?.({ data: JSON.stringify({ schema: 'conch.directory_changed.v1' }) }); });
+    };
+    if (channel) {
+      await waitFor(() => { expect(sockets.some((s) => s.url.includes('/v1/events/ws'))).toBe(true); });
+      act(() => { sockets.find((s) => s.url.includes('/v1/events/ws'))?.onopen?.(); });
+      await waitFor(() => { expect(readMembers).toHaveBeenCalled(); });
+    }
+    await act(async () => {});
+    const reads = who.mock.calls.length;
+    name = 'New Name';
+    told();
+    await waitFor(() => { expect(shown()).toContain('New Name'); });
+    expect(who).toHaveBeenCalledTimes(reads + 1);
   });
 
   it('revokes pictures on a server change and ends the credential after a 401 on removal', async () => {
@@ -741,8 +781,8 @@ describe('DM credential capability', () => {
     }
   });
 
-  it.each(denialNotices)('keeps the %s reason when a DM action loses access mid-session', async (code, reason) => {
-    const readSnapshot = vi.fn(() => json({ ...snapshot(), conversations: [conversation()] }));
+  it.each(denialNotices)('hides a conversation when a DM action returns %s', async (code, reason) => {
+    const readSnapshot = vi.fn<Handler>(() => json({ ...snapshot(), conversations: [conversation()] }));
     const hide = vi.fn(() => json({ code, message: 'Refused' }, 403));
     serve({
       ...asMember,
@@ -758,19 +798,36 @@ describe('DM credential capability', () => {
     signIn();
     expect(await screen.findByRole('button', { name: 'DM contact preferences' })).toBeDefined();
     fireEvent.click(inbox().getByRole('button', { name: /^Grace/ }));
-    await screen.findByRole('region', { name: 'Conversation with Grace' });
+    const draft = await screen.findByRole('textbox', { name: 'Message to Grace' });
+    fireEvent.change(draft, { target: { value: 'A private draft' } });
+    const earlier = later<Response>();
+    readSnapshot.mockReturnValueOnce(earlier.promise);
+    await refocus();
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
     fireEvent.click(await screen.findByRole('button', { name: 'Hide the conversation with Grace' }));
     await screen.findByText(`Direct messages are unavailable here. ${reason}`);
     expect(hide).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('region', { name: 'Conversation with Grace' })).toBeNull();
     expect(inbox().queryByRole('list', { name: 'Conversations' })).toBeNull();
     expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
+    await act(async () => {
+      earlier.resolve(json({ ...snapshot(), conversations: [conversation()] }));
+      await earlier.promise;
+    });
+    expect(screen.queryByRole('textbox', { name: 'Message to Grace' })).toBeNull();
     await refocus();
-    expect(readSnapshot).toHaveBeenCalledTimes(1);
+    if (code === 'forbidden') {
+      expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' })).value).toBe('A private draft');
+      expect(readSnapshot).toHaveBeenCalledTimes(3);
+    } else {
+      expect(readSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('textbox', { name: 'Message to Grace' })).toBeNull();
+    }
+    expect(hide).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Settings' })).toBeDefined();
   });
 
-  it.each(denialNotices)('explains an initial inbox %s without console errors or further requests', async (code, reason) => {
+  it.each(denialNotices)('explains an initial inbox %s and checks again only for a passing refusal', async (code, reason) => {
     const readSnapshot = vi.fn(() => json({ code, message: 'Refused' }, 403));
     const requests = serve({
       ...asMember,
@@ -787,7 +844,11 @@ describe('DM credential capability', () => {
       expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
       await refocus();
       await act(() => vi.advanceTimersByTimeAsync(45_000));
-      expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toHaveLength(1);
+      const paths = requests.mock.calls.map(([input]) => requestPath(input)).filter((path) => path.startsWith('/v1/dms'));
+      expect(new Set(paths)).toEqual(new Set(['/v1/dms/snapshot']));
+      if (code === 'forbidden') expect(paths.length).toBeGreaterThan(1);
+      else expect(paths).toHaveLength(1);
+      expect(inbox().getByText(`Direct messages are unavailable here. ${reason}`)).toBeDefined();
       expect(errors).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
@@ -1104,15 +1165,136 @@ describe('sign-in', () => {
   });
 
   // #485 review: a credential another tab stored after this page loaded is
-  // checked as on load, not offered for forgetting.
-  it('checks a sign-in another tab made since this page loaded, rather than signing in over it', async () => {
-    serve(asMember);
-    render(<App origin={origin} />);
-    window.localStorage.setItem('conch.web.token', secret);
-    signIn('conch_someone_else');
-    await screen.findByRole('navigation', { name: 'Channels' });
-    expect(screen.queryByRole('button', { name: 'Forget the stored sign-in' })).toBeNull();
-    expect(window.localStorage.getItem('conch.web.token')).toBe(secret);
+  // checked as on load, not offered for forgetting. But the page goes on with
+  // it only as the person typed here, or once it was asked to (#3931).
+  describe('with a sign-in another tab made since this page loaded', () => {
+    const key = 'conch.web.token';
+    const typedPassword = 'hunter2 but longer';
+    const typedCredential = 'conch_someone_else';
+    const withPassword = (name: string) => {
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } });
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: typedPassword } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    };
+    const question = () => screen.findByRole('heading', { name: 'This browser is signed in as ada' });
+    const lobby = () => screen.findByRole('navigation', { name: 'Channels' });
+    // open shows the sign-in page, and only then is ada signed in elsewhere.
+    const open = (routes = asMember) => {
+      const fetched = serve(routes);
+      const { container } = render(<App origin={origin} />);
+      window.localStorage.setItem(key, secret);
+      return { fetched, container };
+    };
+    // Nothing typed was sent, or is anywhere on the page or in its storage.
+    const expectDropped = ({ fetched, container }: ReturnType<typeof open>) => {
+      const sent = JSON.stringify(fetched.mock.calls.map(([input, init]) => [requestPath(input), init?.body, new Headers(init?.headers).get('Authorization')]));
+      const fields = [...container.querySelectorAll('input')].map(({ value }) => value);
+      const stored = [window.localStorage, window.sessionStorage].flatMap((storage) => Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i) ?? '') ?? ''));
+      for (const typed of [typedPassword, typedCredential]) {
+        for (const place of [sent, container.innerHTML, ...fields, ...stored]) expect(place).not.toContain(typed);
+      }
+      expect(sent).not.toContain('/v1/login');
+      expect(window.localStorage.getItem(key)).toBe(secret);
+    };
+
+    it.each(['ada', '  ada '])('goes straight on as the person whose name was typed (%j)', async (name) => {
+      const page = open();
+      withPassword(name);
+      await lobby();
+      expectDropped(page);
+    });
+
+    it.each([
+      { way: 'another name and a password', act: () => { withPassword('bo'); } },
+      // An old database can hold both "ada" and "Ada", and the page can't tell.
+      { way: 'other capitals', act: () => { withPassword('Ada'); } },
+      { way: 'other capitals with spaces around them', act: () => { withPassword('  ADA '); } },
+      { way: 'a look-alike name', act: () => { withPassword('\u0430da'); } },
+      { way: 'another person’s credential', act: () => { signIn(typedCredential); } },
+      { way: 'the same credential, which is not compared', act: () => { signIn(secret); } },
+    ])('asks first after $way, and goes on only when told to', async ({ act: press }) => {
+      const page = open();
+      press();
+      const heading = await question();
+      // A second Enter must not answer.
+      expect(document.activeElement).toBe(heading);
+      expect(screen.queryByRole('navigation', { name: 'Channels' })).toBeNull();
+      expect(page.fetched.mock.calls.map(([input]) => requestPath(input))).not.toContain('/v1/channels');
+      expect(screen.queryByRole('button', { name: 'Forget the stored sign-in' })).toBeNull();
+      expectDropped(page);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+      expect(screen.getByLabelText<HTMLInputElement>('Password').value).toBe('');
+      expectDropped(page);
+      press();
+      await question();
+      fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
+      await lobby();
+      expectDropped(page);
+    });
+
+    it('asks again when it is someone else’s by the time the person continues', async () => {
+      const bo = { id: 3, kind: 'human', name: 'bo', role: 'member' };
+      open({ ...asMember, '/v1/whoami': (a) => json(a === 'Bearer conch_bo' ? bo : member) });
+      withPassword('cy');
+      await question();
+      window.localStorage.setItem(key, 'conch_bo');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
+      await screen.findByRole('heading', { name: 'This browser is signed in as bo' });
+      expect(screen.queryByRole('navigation', { name: 'Channels' })).toBeNull();
+    });
+
+    // The other tab signs ada out and bo in between the question and its
+    // answer, which is then a 401 for ada's credential.
+    const switched = { '/v1/whoami': (a: string | null) => {
+      if (a !== `Bearer ${secret}`) return json({ id: 3, kind: 'human', name: 'bo', role: 'member' });
+      window.localStorage.setItem(key, 'conch_bo');
+      return json({}, 401);
+    } };
+
+    it('asks about the one kept now when the other tab switched accounts meanwhile', async () => {
+      open({ ...asMember, ...switched });
+      withPassword('cy');
+      await screen.findByRole('heading', { name: 'This browser is signed in as bo' });
+      expect(screen.queryByText(/no longer valid/)).toBeNull();
+      expect(window.localStorage.getItem(key)).toBe('conch_bo');
+    });
+
+    it('goes straight on then if it is the person whose name was typed', async () => {
+      open({ '/v1/channels': () => json(channels), '/v1/notifications/channels': () => json({ channels: [], limit: 1000 }), ...switched });
+      withPassword('bo');
+      await lobby();
+      expect(window.localStorage.getItem(key)).toBe('conch_bo');
+    });
+
+    it('keeps asking who it is while the server is away, and still does not go on as someone else', async () => {
+      let away = true;
+      open({ ...asMember, '/v1/whoami': () => (away ? Promise.reject(new TypeError('failed')) : json(member)) });
+      withPassword('bo');
+      const again = await screen.findByRole('button', { name: 'Try again' });
+      away = false;
+      fireEvent.click(again);
+      await question();
+    });
+
+    it('leaves an operator’s kept credential where it is until the person goes on', async () => {
+      open({ ...asMember, '/v1/whoami': () => json({ ...operator, name: 'ada' }) });
+      withPassword('bo');
+      await question();
+      expect(window.localStorage.getItem(key)).toBe(secret);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue as ada' }));
+      await screen.findByRole('heading', { name: 'This is an operator credential' });
+      // The credential held for the warning is the module's: let go of it.
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+      await screen.findByLabelText('Credential');
+    });
+
+    it('shows the sign-in page when that sign-in no longer works', async () => {
+      open({ ...asMember, '/v1/whoami': () => json({}, 401) });
+      withPassword('bo');
+      await screen.findByText('Signed out: the credential is no longer valid');
+      expect(window.localStorage.getItem(key)).toBeNull();
+    });
   });
 
   it('warns before continuing as an operator and stores nothing until told to', async () => {

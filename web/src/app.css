@@ -863,9 +863,9 @@ label {
   font-size: 1.25rem;
 }
 
-/* The Android app banner (issue #2889): one row over the top bar, in the
-   lobby's first grid row, so it pushes the page down and covers nothing. Its
-   two controls are 44 px each way; the line wraps rather than the row. */
+/* The Android app banner (issue #2889) sits over the top bar, in the
+   lobby's first grid row, so it pushes the page down and covers nothing.
+   Its two controls are at least 44 px each way. */
 .android-app-banner {
   display: flex;
   align-items: center;
@@ -1738,14 +1738,23 @@ label {
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: var(--s4);
+  --drawer-gutter: var(--s5);
   width: min(26rem, 100vw);
   box-sizing: border-box;
-  padding: 0 var(--s5) var(--s5);
-  overflow-y: auto;
   background: var(--surface);
   border-left: 1px solid var(--border);
   box-shadow: var(--shadow);
+}
+
+/* The header takes its own space even when its controls wrap. */
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-height: 0;
+  padding: var(--s4) var(--drawer-gutter) var(--s5);
+  overflow-y: auto;
+  scroll-padding-block: var(--s2);
 }
 
 .drawer-head {
@@ -1768,6 +1777,9 @@ label {
 }
 
 #settings-panel .drawer-head {
+  position: static;
+  flex: none;
+  margin-inline: var(--drawer-gutter);
   gap: var(--s3);
 }
 
@@ -2327,6 +2339,10 @@ label {
   font-size: 0.9rem;
 }
 
+.channel-topic-toggle {
+  display: none;
+}
+
 .hash {
   color: var(--muted);
   font-size: 1.3rem;
@@ -2369,6 +2385,20 @@ label {
 
 .search-results {
   min-height: 4rem;
+}
+
+.search-page-end {
+  display: grid;
+}
+
+.search-page-end > :is(button, p) {
+  min-block-size: 2.75rem;
+  margin: 0;
+}
+
+.search-page-end > p {
+  display: grid;
+  place-items: center;
 }
 
 .search-open {
@@ -2738,18 +2768,34 @@ label {
 
 .attachment-thumbnail {
   display: block;
-  max-width: min(20rem, 100%);
+  /* The picture's own limit too, or the button is wider than the picture. */
+  max-width: min(20rem, 75vw, 100%);
   padding: 0;
   overflow: hidden;
   background: var(--surface);
 }
 
-.attachment-thumbnail img {
+.attachment-frame {
+  position: relative;
+  display: block;
+}
+
+.attachment-frame > svg {
   display: block;
   width: auto;
   height: auto;
-  max-width: min(20rem, 75vw);
+}
+
+.attachment-thumbnail .attachment-frame > svg {
+  max-width: min(20rem, 75vw, 100%);
   max-height: 16rem;
+}
+
+.attachment-frame > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
 
@@ -2768,6 +2814,10 @@ label {
 
 .attachment-download-error {
   color: var(--danger);
+}
+
+.attachment-dialog .attachment-download-error:empty {
+  position: absolute;
 }
 
 .attachment-dialog-layer {
@@ -2806,12 +2856,12 @@ label {
 }
 
 .attachment-enlarged {
-  display: block;
-  width: auto;
-  height: auto;
+  justify-self: start;
+}
+
+.attachment-enlarged > svg {
   max-width: 90vw;
   max-height: 75vh;
-  object-fit: contain;
 }
 
 .state {
@@ -3217,7 +3267,7 @@ label {
 }
 
 /* The audience is a chip inside the bar (issue #3364, UI review CMP-4): the
-   composer is one slim row at every width, and it still says where the message
+   composer is one slim row at normal text, and it still says where the message
    goes (K5). The "Message #channel" label is read out only; the textarea's
    placeholder shows the same words. */
 .audience-chip {
@@ -3386,7 +3436,7 @@ label {
     padding-left: var(--s1);
   }
 
-  .composer-box > button:not(.format-toggle) {
+  :is(.composer-box, .composer-actions) > button:not(.format-toggle) {
     padding-inline: var(--s2);
   }
 
@@ -3553,6 +3603,43 @@ label {
 .composer-box:has(textarea:focus-visible) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+.composer-actions {
+  display: contents;
+}
+
+@property --enlarged-text {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+body {
+  --enlarged-text: clamp(0px, (1rem - 16px) * 1000, 1px);
+}
+
+/* At larger browser text, reserve room for writing and let the controls
+   wrap in tab order if the bar is too narrow. */
+@container style(--enlarged-text: 1px) {
+  .composer:not(.dm-composer) > .composer-box {
+    flex-wrap: wrap;
+  }
+
+  .composer:not(.dm-composer) > .composer-box > textarea {
+    flex: 1 0 16ch;
+  }
+
+  .composer-actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: inherit;
+    max-inline-size: 100%;
+    margin-inline-start: auto;
+  }
 }
 
 .whisper-picker {
@@ -7281,6 +7368,19 @@ button.link {
 
 /* ---------------------------------------------------------------- sizes */
 
+/* At large text the side columns can take nearly the whole window. */
+@media (min-width: 1100px) {
+  @container style(--enlarged-text: 1px) {
+    .areas {
+      grid-template-columns: min(15rem, 23%) minmax(0, 1fr) min(18rem, 27%);
+    }
+
+    .areas.side-closed {
+      grid-template-columns: min(15rem, 23%) minmax(0, 1fr);
+    }
+  }
+}
+
 /* Below the wide breakpoint the members panel is drawn over the right side
    of the page, opened with Members (UX-22: the right panel goes first). */
 @media (max-width: 1099px) {
@@ -7298,6 +7398,15 @@ button.link {
     width: min(22rem, 88vw);
     box-sizing: border-box;
     box-shadow: var(--shadow);
+  }
+}
+
+@media (700px <= width < 1100px) {
+  @container style(--enlarged-text: 1px) {
+    .areas,
+    .areas.side-closed {
+      grid-template-columns: min(13rem, 38%) minmax(0, 1fr);
+    }
   }
 }
 
@@ -7404,6 +7513,58 @@ button.link {
     line-clamp: 2;
   }
 
+  .lobby.phone .conv-head:has(.channel-topic) {
+    align-items: flex-start;
+  }
+
+  .lobby.phone .channel-heading {
+    flex: 1;
+  }
+
+  /* Keep the gutter even when the toggle is hidden so the topic wraps the same way. */
+  .lobby.phone .channel-heading:has(> .channel-topic) {
+    --topic-toggle-size: 44px;
+    display: grid;
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) var(--topic-toggle-size);
+    grid-template-rows: auto auto;
+  }
+
+  .lobby.phone .channel-heading > h2 {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
+  .lobby.phone .channel-heading > .channel-topic {
+    grid-area: 2 / 1;
+  }
+
+  .lobby.phone .channel-topic[data-expanded='false'] {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .lobby.phone .channel-topic[data-expanded='true'] {
+    /* Leave room for the log and the voice strip. */
+    min-height: var(--topic-toggle-size);
+    max-height: 30dvh;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .lobby.phone .channel-topic-toggle {
+    display: inline-flex;
+    position: absolute;
+    grid-area: 2 / 2;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    min-inline-size: var(--topic-toggle-size);
+    min-block-size: var(--topic-toggle-size);
+    padding: 0;
+  }
+
   /* Shorten long names on screen and let the words around them wrap (#3862). */
   .reply-audience,
   .dm-empty-peer {
@@ -7424,7 +7585,7 @@ button.link {
   }
 
   /* Match the Aa toggle to the icon buttons in the phone composer's row. */
-  .composer-box > button {
+  :is(.composer-box, .composer-actions) > button {
     min-width: 2.75rem;
     padding-inline: var(--s2);
   }
@@ -7791,6 +7952,14 @@ button.link {
       clip-path: inset(50%);
       white-space: nowrap;
     }
+
+    .lobby.phone .centre:has(> .stage:not(:empty)) .conv-head .channel-topic-toggle {
+      display: none;
+    }
+
+    .lobby.phone .centre:has(> .stage:not(:empty)) .conv-head .channel-topic {
+      overflow: hidden;
+    }
   }
 
   .centre:has(> .stage:not(:empty)) .log-wrap {
@@ -8121,6 +8290,19 @@ button.link {
 
   .audience-chip select {
     min-height: 2.75rem;
+  }
+}
+
+/* Reclaim space for the draft on narrow phones while keeping the controls
+   full size in the same row at normal text. */
+@media (max-width: 389px) {
+  .composer:not(.dm-composer) {
+    padding-inline: var(--s2);
+  }
+
+  .composer:not(.dm-composer) > .composer-box {
+    gap: 2px;
+    padding-inline: 4px;
   }
 }
 
@@ -11257,6 +11439,19 @@ button.reaction-chip[aria-disabled="true"] {
   color: var(--muted);
 }
 
+/* At large text the shortcut goes under the words rather than past the edge
+   of the column. */
+@container style(--enlarged-text: 1px) {
+  .channel-nav .find-channel {
+    flex-wrap: wrap;
+  }
+
+  .channel-nav .find-channel span {
+    flex: 1 1 min-content;
+    min-width: min-content;
+  }
+}
+
 .channel-nav .nav-status {
   margin: 0;
   min-height: 0;
@@ -11925,6 +12120,9 @@ button.reaction-chip[aria-disabled="true"] {
   align-items: baseline;
   margin: 0.25rem 0;
 }
+.profile-block-controls {
+  display: contents;
+}
 .profile-card-block {
   margin-top: 0.25rem;
 }
@@ -12322,10 +12520,9 @@ button.reaction-chip[aria-disabled="true"] {
    phone the top bar and the view tabs take half of the screen, and the
    channel's name, the log's 6rem and the composer's row did not fit between
    them: the composer ran under the tabs, its text box squeezed to nothing.
-   Here the log gives way first, down to nothing; the header is one line each
-   for the name and the topic; the composer keeps its text on a row of its own
-   with 44 px controls under it. What still does not fit scrolls inside the
-   composer, never over the tabs.
+   Here the log gives way first, down to nothing; the name and closed topic
+   take one line each; the composer wraps with 44 px controls. What still does
+   not fit scrolls inside the composer, never over the tabs.
 
    --large-text is 1px where the window is narrower than 20 of the reader's
    own rem, and 0px otherwise. 20rem is 320 px, the narrowest phone, at the
@@ -12357,10 +12554,30 @@ button.reaction-chip[aria-disabled="true"] {
     --larger-text: clamp(0px, (17rem - 100vw) * 1000, 1px);
   }
 
-  /* Leave room for Settings controls and whole member badges at large text. */
   @container style(--large-text: 1px) {
+    /* The link and close button leave too little space for the copy beside
+       them. Give the words a line of their own. */
+    :is(.android-app-banner, .desktop-app-banner) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      justify-items: start;
+      gap: var(--s1);
+      padding-inline: var(--s1);
+    }
+
+    :is(.android-app-banner, .desktop-app-banner) > p {
+      grid-column: 1 / -1;
+      overflow-wrap: normal;
+    }
+
+    :is(.android-app-download, .desktop-app-download) {
+      box-sizing: border-box;
+      max-inline-size: 100%;
+    }
+
+    /* Leave room for Settings controls and whole member badges. */
     #settings-panel {
-      padding-inline: var(--s2);
+      --drawer-gutter: var(--s2);
     }
 
     #settings-panel .drawer-head {
@@ -12700,10 +12917,15 @@ button.reaction-chip[aria-disabled="true"] {
       font-size: 1rem;
     }
 
-    .lobby.phone .conv-head :is(h2, .channel-topic) {
+    .lobby.phone .conv-head h2 {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .lobby.phone .conv-head .channel-topic[data-expanded='false'] {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
     }
 
     .lobby.phone .conv-head > button {
@@ -12783,13 +13005,11 @@ button.reaction-chip[aria-disabled="true"] {
     }
 
     .lobby.phone .composer:not(.dm-composer) > .composer-box > textarea {
-      order: -1;
-      flex: 1 0 100%;
       max-height: 15vh;
       padding: 0 var(--s1);
     }
 
-    .lobby.phone .composer:not(.dm-composer) > .composer-box > :is(button, .audience-chip) {
+    .lobby.phone .composer:not(.dm-composer) :is(.composer-box, .composer-actions) > :is(button, .audience-chip) {
       flex: 1 1 44px;
       min-width: 44px;
       max-width: none;
@@ -12802,11 +13022,17 @@ button.reaction-chip[aria-disabled="true"] {
       min-height: 44px;
     }
 
-    /* The open toolbar takes a row above the text: floating above the box, it
-       would be cut off by the composer's own scroller. */
+    .lobby.phone .composer-actions {
+      flex: 1 0 auto;
+    }
+
+    .lobby.phone .composer-actions:has(.composer-formatting.open) {
+      flex-basis: 100%;
+    }
+
+    /* The open toolbar takes its own row inside the composer's scroller. */
     .lobby.phone .composer:not(.dm-composer) .composer-formatting.open {
       position: static;
-      order: -2;
       flex: 1 0 100%;
       box-sizing: border-box;
       overflow-x: auto;
@@ -12827,7 +13053,13 @@ button.reaction-chip[aria-disabled="true"] {
         position: absolute;
         width: 1px;
         height: 1px;
+        min-height: 0;
+        overflow: hidden;
         clip-path: inset(50%);
+      }
+
+      .lobby.phone .conv-head .channel-topic-toggle {
+        display: none;
       }
     }
   }

@@ -17,7 +17,7 @@ import { ActionsMenu, useOpeners, type MenuItem } from './MessageMenu';
 import type { Entry } from './agents/join';
 import { PersonActions } from './admin/PersonActions';
 import { memberActions } from './memberActions';
-import { canDo } from './admin/permissions';
+import { canDo, lostAnswer, readRefusalLine, writeRefusalLine } from './admin/permissions';
 import type { UploadStorageV1 } from './schema/admin';
 import type { IssuedByOperatorV1, PermissionRowV1 } from './schema/permission';
 import { IssuedList } from './admin/PermissionsSection';
@@ -25,7 +25,6 @@ import type { ChannelMemberV1, ChannelV0, PutChannelMemberRequestV1 } from './sc
 import type { ServerMemberV1, ServerMembersResponseV1, WhoAmIResponseV1 } from './schema/principal';
 
 const addRefusal = 'No one by that name can be added here.';
-const networkRefusal = 'Cannot reach the server. Try again.';
 const changeRefusal = 'The server refused the change.';
 
 export interface MemberControlsProps {
@@ -35,7 +34,7 @@ export interface MemberControlsProps {
   // id is the viewer's own: their own row offers no action on themself.
   readonly viewer: Pick<WhoAmIResponseV1, 'role' | 'owner' | 'permissions'> & { readonly guest: boolean; readonly id?: number };
   readonly refreshMembers: () => void;
-  readonly onModerated?: (line: string) => void;
+  readonly onModerated?: (line: string, ifAbsent?: number) => void;
   // Counts the server's words that the directory changed (issue #993): an
   // open picker reads the other channels again and replaces its candidates.
   readonly directoryTick?: number;
@@ -52,7 +51,7 @@ function displayName(member: ChannelMemberV1): string {
 }
 
 function refusalLine(result: api.InviteRefusal): string {
-  if (result.failure === 'network') return networkRefusal;
+  if (result.failure === 'network') return readRefusalLine(result, 'Try again.');
   return result.message === undefined || result.message === '' ? changeRefusal : result.message;
 }
 
@@ -111,8 +110,8 @@ function AddPeople(props: MemberControlsProps) {
       setConfirming({ by: 'name', name: who });
       return;
     }
-    if (result.failure === 'invalid') refreshMembers();
-    setLine(result.failure === 'network' ? networkRefusal : addRefusal);
+    if (lostAnswer(result) || result.failure === 'invalid') refreshMembers();
+    setLine(lostAnswer(result) ? writeRefusalLine(result, '', 'the person was added') : addRefusal);
   }
 
   // Reads the other channels' people and replaces the candidates. An answer to
@@ -197,8 +196,8 @@ function AddPeople(props: MemberControlsProps) {
       setConfirming({ by: 'id', id });
       return;
     }
-    if (result.failure === 'invalid') refreshMembers();
-    setLine(refusalLine(result));
+    if (lostAnswer(result) || result.failure === 'invalid') refreshMembers();
+    setLine(lostAnswer(result) ? writeRefusalLine(result, '', 'the person was added') : refusalLine(result));
   }
 
   return (
@@ -356,8 +355,16 @@ export function MemberRow({
       onUnauthorized();
       return;
     }
-    if (result.failure === 'invalid') refreshMembers();
-    setLine(refusalLine(result));
+    if (lostAnswer(result)) {
+      const unsure = request === null ? `${displayName(member)} was removed from the channel` : `${displayName(member)}’s channel permissions were changed`;
+      const problem = writeRefusalLine(result, '', unsure);
+      if (request === null) controls.onModerated?.(problem, member.principal_id);
+      setLine(problem);
+      refreshMembers();
+    } else {
+      if (result.failure === 'invalid') refreshMembers();
+      setLine(refusalLine(result));
+    }
   }
 
   // The same rules as before the menu: an operator may remove anyone and, for
@@ -468,7 +475,10 @@ export function MemberRow({
           </div>
         </div>
       ) : null}
-      {moderating === null || member === undefined || (!operator && !manager) ? null : <ModerationConfirm op={moderating} id={member.principal_id} name={displayName(member)} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => { controls.onModerated?.(moderating === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed from voice or already absent. They can rejoin.'); refreshMembers(); }} onClose={() => { setModerating(null); more.current?.focus(); }} />}
+      {moderating === null || member === undefined || (!operator && !manager) ? null : <ModerationConfirm op={moderating} id={member.principal_id} name={displayName(member)} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => { controls.onModerated?.(moderating === 'banMember' ? 'Ban is in place, including if already banned.' : 'Removed from voice or already absent. They can rejoin.'); refreshMembers(); }} onLost={(problem) => {
+        if (moderating === 'banMember') controls.onModerated?.(problem, member.principal_id);
+        refreshMembers();
+      }} onClose={() => { setModerating(null); more.current?.focus(); }} />}
       {blocking && member !== undefined ? <BlockConfirm id={member.principal_id} name={displayName(member)} onClose={() => { setBlocking(false); more.current?.focus(); }} /> : null}
       {line === null && mute.failed === null ? null : <span role="status" className="member-line">{line ?? mute.failed}</span>}
     </li>
@@ -543,7 +553,7 @@ function PeopleGroup({ title, people, controls }: { readonly title?: string; rea
 }
 
 export function Members({ people, ...controls }: MemberControlsProps & { readonly people: readonly Entry[] }) {
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ readonly channel: number; readonly line: string; readonly ifAbsent: number | undefined } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [rowUis, setRowUis] = useState<{ readonly channel: number; readonly byId: Readonly<Record<number, RowUi>> }>({ channel: controls.channel.id, byId: {} });
   const byId = rowUis.channel === controls.channel.id ? rowUis.byId : {};
@@ -577,12 +587,13 @@ export function Members({ people, ...controls }: MemberControlsProps & { readonl
     : undefined;
   const online = people.filter((p) => p !== approver && p.state !== 'offline');
   const offline = people.filter((p) => p !== approver && p.state === 'offline');
-  const rowControls = { ...controls, onModerated: setFeedback, rowUi, setRowUi, onProfileDisappear: () => { heading.current?.focus(); } };
+  const rowControls = { ...controls, onModerated: (line: string, ifAbsent?: number) => { setFeedback({ channel: controls.channel.id, line, ifAbsent }); }, rowUi, setRowUi, onProfileDisappear: () => { heading.current?.focus(); } };
+  const showFeedback = feedback?.channel === controls.channel.id && (feedback.ifAbsent === undefined || !people.some((person) => person.id === feedback.ifAbsent));
   return (
     <>
       <h3 ref={heading} tabIndex={-1}>People</h3>
       {approver === undefined ? null : <PeopleGroup people={[approver]} controls={rowControls} />}
-      {feedback === null ? null : <p role="status">{feedback}</p>}
+      {showFeedback ? <p role="status">{feedback.line}</p> : null}
       {canAdd ? <BanList key={`bans-${String(controls.channel.id)}`} {...controls} operator={operator} /> : null}
       {canAdd ? <AddPeople key={controls.channel.id} {...controls} /> : null}
       {controls.viewer.guest ? <p className="hint">A guest visit cannot do this; create an account and ask an operator.</p> : null}
@@ -959,7 +970,7 @@ function BanList({ channel, viewer, operator, onUnauthorized }: MemberControlsPr
       <p className="hint">Bans apply to a principal in this channel. A new account or guest visit is not identified by a ban. Unban does not re-add anyone.</p>
       <button type="button" disabled={busy} onClick={() => void load()}>Refresh bans</button>
       {busy ? <p role="status">Loading bans…</p> : line !== null ? <p role="alert">{line}</p> : bans.length === 0 ? <p>No channel bans.</p> : <ul>{bans.map((ban) => <li key={ban.principal_id}>{ban.name} (#{ban.principal_id}){operator || (viewer.id !== undefined && ban.created_by === viewer.id) ? <button type="button" onClick={() => { setSelected(ban); }}>Unban {ban.name}</button> : <span>Only the banning manager or an operator can lift this ban.</span>}</li>)}</ul>}
-      {selected === null ? null : <ModerationConfirm key={selected.principal_id} op="unbanMember" id={selected.principal_id} name={selected.name} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => void load()} onClose={() => { setSelected(null); opener.current?.focus(); }} />}
+      {selected === null ? null : <ModerationConfirm key={selected.principal_id} op="unbanMember" id={selected.principal_id} name={selected.name} channel={channel.name} channelId={channel.id} onUnauthorized={onUnauthorized} onDone={() => void load()} onLost={() => void load()} onClose={() => { setSelected(null); opener.current?.focus(); }} />}
     </>}
   </section>;
 }

@@ -26,6 +26,22 @@ function wordChar(ch: string | undefined): boolean {
   return ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
 }
 
+// maskedEnd is where the address of a masked link, "[title](address)", ends:
+// at the first ')' that no '(' of the address opened, as in Markdown. All
+// before it is the address, punctuation too (issue #3947). -1: never closed.
+function maskedEnd(run: string): number {
+  let open = 0;
+  for (let i = 0; i < run.length; i += 1) {
+    const ch = run.charAt(i);
+    if (ch === '(') open += 1;
+    else if (ch === ')') {
+      if (open === 0) return i;
+      open -= 1;
+    }
+  }
+  return -1;
+}
+
 // trim drops trailing punctuation, and a closing bracket with no opener in
 // the run, so a link in parentheses leaves the closing one outside.
 function trim(run: string): string {
@@ -102,7 +118,8 @@ export function linkify(body: string): Segment[] {
     if (wordChar(body[start - 1])) continue;
     word.lastIndex = start;
     const run = word.exec(body)?.[0] ?? '';
-    const text = trim(run);
+    const close = body[start - 1] === '(' && body[start - 2] === ']' ? maskedEnd(run) : -1;
+    const text = close < 0 ? trim(run) : run.slice(0, close);
     const target = safeHttpUrl(text);
     if (target === null) {
       // Resume after the run, so a hostile run is read once.

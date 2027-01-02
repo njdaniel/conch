@@ -8,7 +8,7 @@
 // may be told. contact_unavailable is the one refusal of a peer who cannot be
 // reached, and it carries no reason (ADR-017): there is nothing here to tell
 // block from preference from switch, and nothing may be added.
-import { dmRequest, dmTransport, type DmCall } from '../api';
+import { dmRequest, dmTransport, readUploadRefusal, type DmCall } from '../api';
 import { platform } from '../platform';
 import { withRequestDeadline } from '../requestDeadline';
 import { personHub } from '../state/personHub';
@@ -126,12 +126,11 @@ export interface DmApi {
 
 // failureOf maps a refusal's code to what a client does about it.
 export function failureOf(status: number | undefined, code: string | undefined): DmFailure {
-  if (status === 401) return 'unauthorized';
-  if (status === 404 && code === undefined) return 'unsupported';
-  // A contact, send-policy or file-upload refusal leaves retained history available.
-  if (status === 403 && code !== 'contact_unavailable' && code !== 'dms_off' && code !== 'own_sign_in_required' && code !== 'uploads_disabled') return 'forbidden';
-  if (status === 429 || code === 'rate_limited') return 'rate_limited';
   switch (code) {
+    case 'unauthenticated':
+      return 'unauthorized';
+    case 'rate_limited':
+      return 'rate_limited';
     case 'dm_not_found':
     case 'principal_not_found':
       return 'not_found';
@@ -143,9 +142,15 @@ export function failureOf(status: number | undefined, code: string | undefined):
       return 'dms_off';
     case 'own_sign_in_required':
       return 'own_sign_in_required';
-    default:
-      return status === 404 ? 'not_found' : 'refused';
+    case 'uploads_disabled':
+    case 'upload_quota_exceeded':
+      return 'refused';
   }
+  if (status === 401) return 'unauthorized';
+  if (status === 403) return 'forbidden';
+  if (status === 404) return code === undefined ? 'unsupported' : 'not_found';
+  if (status === 429) return 'rate_limited';
+  return 'refused';
 }
 
 async function refusal(res: Response): Promise<{ readonly code?: string; readonly message?: string; readonly retryAfter?: number }> {
@@ -175,11 +180,17 @@ async function readResult<T>(request: DmCall, check: Validator<T>, signal: Abort
   return { ok: false, failure: failureOf(result.status, result.code), ...(result.code === undefined ? {} : { code: result.code }) };
 }
 
-async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, check: Validator<unknown> | null, value: (parsed: unknown) => T): Promise<DmResult<T>> {
+async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, check: Validator<unknown> | null, value: (parsed: unknown) => T, upload = false): Promise<DmResult<T>> {
   if (reply.kind === 'unsent') return { ok: false, failure: 'not_sent' };
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
+  if (!res.ok && upload) {
+    const { reason, ...why } = await readUploadRefusal(res);
+    if (res.status >= 500 && why.code === undefined) return { ok: false, failure: 'network' };
+    // The upload reader already handles a 429 with no code.
+    return { ok: false, failure: failureOf(res.status === 429 ? undefined : res.status, why.code), message: reason, ...why };
+  }
   if (res.status >= 500) return { ok: false, failure: 'network' };
   if (!res.ok) {
     const why = await refusal(res);
@@ -204,29 +215,47 @@ const pageLimit = '50';
 interface DmRequestOptions {
   readonly caller?: AbortSignal;
   readonly preserveOutcome?: boolean;
+  readonly checkAccess?: boolean;
 }
 
-function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; readonly deny: (reason: DmAccessRefusal) => void }): DmApi {
-  async function withAccess<T>(run: () => Promise<DmResult<T>>, preserveOutcome = false): Promise<DmResult<T>> {
-    const before = access?.refusal() ?? null;
-    if (before !== null) return { ok: false, failure: before };
+interface DmAccess {
+  readonly get: () => { readonly reason: DmAccessRefusal | null };
+  readonly set: (reason: DmAccessRefusal | null) => void;
+}
+
+function createDmApi(access?: DmAccess): DmApi {
+  async function withAccess<T>(run: () => Promise<DmResult<T>>, options?: DmRequestOptions): Promise<DmResult<T>> {
+    const before = access?.get();
+    const reason = before?.reason ?? null;
+    if (reason === 'own_sign_in_required' || (reason === 'forbidden' && !options?.checkAccess)) {
+      return { ok: false, failure: reason };
+    }
     const result = await run();
-    if (!result.ok && (result.failure === 'forbidden' || result.failure === 'own_sign_in_required')) access?.deny(result.failure);
-    if (preserveOutcome) return result;
-    const after = access?.refusal() ?? null;
-    if (after === null || (!result.ok && result.failure === after)) return result;
-    return { ok: false, failure: after };
+    if (access === undefined) return result;
+    if (!result.ok && result.failure === 'own_sign_in_required') {
+      access.set(result.failure);
+      return result;
+    }
+    const after = access.get();
+    if (before !== after) {
+      if (options?.preserveOutcome || (!result.ok && result.failure === 'unauthorized')) return result;
+      return { ok: false, failure: after.reason ?? 'network' };
+    }
+    if (!result.ok && result.failure === 'forbidden') access.set(result.failure);
+    // A read already in flight when access was denied cannot restore it.
+    if (result.ok && options?.checkAccess && reason === 'forbidden') access.set(null);
+    return result;
   }
 
   const request = <T>(run: (signal: AbortSignal) => Promise<DmResult<T>>, options?: DmRequestOptions) =>
-    withAccess(() => withRequestDeadline(run, { ok: false, failure: 'network' }, options?.caller), options?.preserveOutcome);
-  const read = <T>(call: DmCall, check: Validator<T>) => request((signal) => readResult(call, check, signal));
+    withAccess(() => withRequestDeadline(run, { ok: false, failure: 'network' }, options?.caller), options);
+  const read = <T>(call: DmCall, check: Validator<T>, options?: DmRequestOptions) => request((signal) => readResult(call, check, signal), options);
   const write = <T>(call: DmCall, body: unknown, check: Validator<unknown> | null, value: (parsed: unknown) => T, options?: DmRequestOptions) =>
     request(async (signal) => settled(await dmTransport.write(call, body, signal), check, value), options);
   const nativeSave = platform.services.saveFile;
 
   return {
-    snapshot: () => read(call('dmSnapshot'), dmSnapshotV1),
+    snapshot: () => read(call('dmSnapshot'), dmSnapshotV1, { checkAccess: true }),
     list: (state, cursor) => read(call('listDms', undefined, queryOf({ ...(state === undefined ? {} : { state }), ...(cursor === undefined ? {} : { cursor }) })), listDMConversationsResponseV1),
     open: async (peer) => {
       const request: OpenDMRequestV1 = { peer_id: peer };
@@ -272,7 +301,7 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
     fileMeta: (conversation, file) => read(call('dmFileMeta', { conversation, file }), dmFileV1),
     uploadFile: (conversation, name, mediaType, bytes, caller) => request(async (signal) => {
       const reply = await dmTransport.upload(call('uploadDmFile', { conversation }, `filename=${encodeURIComponent(name)}`), mediaType, bytes, signal);
-      return settled(reply, dmFileV1, (parsed) => parsed as DMFileV1);
+      return settled(reply, dmFileV1, (parsed) => parsed as DMFileV1, true);
     }, { caller }),
     fileBytes: (conversation, file) => request(async (signal) => {
       const reply = await dmTransport.download(call('dmFileBytes', { conversation, file }), signal);
@@ -325,6 +354,11 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
           }
           if ('frame' in event) {
             const { frame } = event;
+            const reason = access?.get().reason ?? null;
+            if (reason !== null) {
+              if (reason === 'forbidden' && (frame.kind === 'snapshot' || frame.kind === 'dm_settings_changed')) listener({ type: 'poll' });
+              return;
+            }
             switch (frame.kind) {
               case 'snapshot':
                 connectionChanged(true);
@@ -370,23 +404,21 @@ function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; 
 
 export const dmApi = createDmApi();
 
-// Latch a credential refusal across every DM surface for this sign-in.
-// Guard further calls immediately, including pagination already in progress.
+// Guard every DM surface immediately. Only a fresh inbox read can lift a 403.
 export function createDmSession() {
-  let refused: DmAccessRefusal | null = null;
+  let access: { readonly reason: DmAccessRefusal | null } = { reason: null };
   const listeners = new Set<() => void>();
-  const refusal = () => refused;
   const api = createDmApi({
-    refusal,
-    deny: (reason) => {
-      if (refused !== null) return;
-      refused = reason;
+    get: () => access,
+    set: (reason) => {
+      if (access.reason === reason) return;
+      access = { reason };
       for (const listener of listeners) listener();
     },
   });
   return {
     api,
-    refusal,
+    refusal: () => access.reason,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

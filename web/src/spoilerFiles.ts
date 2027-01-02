@@ -91,6 +91,11 @@ export function rememberFileName(fileId: number, name: string): void {
   for (const listener of [...knownListeners]) listener();
 }
 
+// knownFileName is the recorded stored name of a file, if there is one.
+export function knownFileName(fileId: number): string | undefined {
+  return knownNames.get(fileId);
+}
+
 // forgetFileNames empties the record (tests, and a change of account).
 export function forgetFileNames(): void {
   knownNames.clear();

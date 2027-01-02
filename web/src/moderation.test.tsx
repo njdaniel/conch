@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { ModerationConfirm, ModerationScope, moderationQuestion } from './Moderation';
+import { ModerationConfirm, ModerationReads, ModerationScope, moderationQuestion } from './Moderation';
 import { Message } from './Conversation';
+import { later } from './dm/testkit';
 import { Members, type MemberControlsProps } from './Members';
 import { parseEventFrame } from './agents/frames';
 import { chatFor, chatReducer, initialChat, type ChatAction } from './state/messages';
@@ -50,6 +51,32 @@ it('voice confirms intent, cancels by default, and a 503 offers explicit retry w
   expect(close).toHaveBeenCalledOnce();
 });
 
+it('keeps focus on a pending ban, then on Retry, and consumes Escape inside the question', async () => {
+  const answer = later<Awaited<ReturnType<typeof api.moderate>>>();
+  vi.mocked(api.moderate).mockReturnValueOnce(answer.promise);
+  const close = vi.fn();
+  const outer = vi.fn();
+  render(<div onKeyDown={outer}><ModerationConfirm op="banMember" channel="ops" id={2} name="Ada" onClose={close} /></div>);
+  const ban = screen.getByRole<HTMLButtonElement>('button', { name: 'Ban from channel' });
+  ban.focus();
+  fireEvent.click(ban);
+  fireEvent.click(ban);
+  expect(ban.disabled).toBe(false);
+  expect(ban.getAttribute('aria-disabled')).toBe('true');
+  expect(document.activeElement).toBe(ban);
+  expect(api.moderate).toHaveBeenCalledOnce();
+  fireEvent.keyDown(ban, { key: 'Escape' });
+  expect(outer).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  await act(async () => { answer.resolve({ ok: false, failure: 'network' }); await answer.promise; });
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  expect(document.activeElement).toBe(retry);
+  fireEvent.keyDown(retry, { key: 'Escape', isComposing: true });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(retry, { key: 'Escape' });
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it('shows the actual server refusal and does not repeat a write automatically', async () => {
   vi.mocked(api.moderate).mockResolvedValue({ ok: false, failure: 'invalid', code: 'forbidden', message: 'a manager may lift only their own ban' });
   render(<ModerationConfirm op="unbanMember" channel="ops" id={2} name="Ada" onClose={vi.fn()} />);
@@ -57,6 +84,22 @@ it('shows the actual server refusal and does not repeat a write automatically', 
   await screen.findByText('a manager may lift only their own ban');
   expect(api.moderate).toHaveBeenCalledOnce();
   expect(screen.getByText(/Unban does not re-add/)).toBeDefined();
+});
+
+it.each([
+  ['kickVoice', 'Remove from voice', 'Ada was removed from voice'],
+  ['banMember', 'Ban from channel', 'Ada was banned from the channel'],
+  ['unbanMember', 'Unban', 'the ban on Ada was lifted'],
+  ['removeMessage', 'Remove message', 'the message was removed'],
+  ['removeOwnMessage', 'Remove message', 'the message was removed'],
+] as const)('#3938 reads the facts again after a lost %s answer', async (op, label, outcome) => {
+  vi.mocked(api.moderate).mockResolvedValue({ ok: false, failure: 'network' });
+  const reread = vi.fn();
+  render(<ModerationReads.Provider value={reread}><ModerationConfirm op={op} channel="ops" id={2} name="Ada" onClose={vi.fn()} /></ModerationReads.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  await screen.findByText(`No answer from the server. This page cannot tell whether ${outcome}.`);
+  expect(reread).toHaveBeenCalledExactlyOnceWith(op);
+  expect(api.moderate).toHaveBeenCalledOnce();
 });
 
 it('ban list is an explicit read, offers only own-manager unbans and keeps idempotent feedback', async () => {

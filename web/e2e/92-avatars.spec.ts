@@ -33,9 +33,9 @@ async function generatedPicture(page: Page, media: 'image/jpeg' | 'image/png'): 
   }, media);
 }
 
-test('P2708 the profile picture picker has a 44 px touch target on a phone', async ({ meet, world, secrets }) => {
+test('P2708 the profile picture picker has a 44 px touch target on a phone', { tag: '@cross' }, async ({ browserName, meet, world, secrets }) => {
   const person = await member(world, secrets, `avatar-picker-${Date.now().toString(36)}`);
-  const { page } = await meet(phoneSizes[2][1]);
+  const { page } = await meet({ ...phoneSizes[2][1], isMobile: browserName !== 'firefox' });
   await signIn(page, world, person.token, person.name);
   await page.getByRole('button', { name: /^Settings/ }).tap();
   const drawer = page.getByRole('dialog', { name: 'Settings' });
@@ -65,7 +65,7 @@ test('P2708 the profile picture picker has a 44 px touch target on a phone', asy
   await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')]);
 });
 
-test('a phone crop becomes a profile picture on a second browser and removal restores the initial', async ({ meet, world, secrets }) => {
+test('a phone crop becomes a profile picture on a second browser and removal restores the initial', { tag: '@cross' }, async ({ browserName, meet, world, secrets }) => {
   const channel = `avatars-${Date.now().toString(36)}`;
   const author = await member(world, secrets, `ada-${channel}`);
   const reader = await member(world, secrets, `bea-${channel}`);
@@ -74,7 +74,7 @@ test('a phone crop becomes a profile picture on a second browser and removal res
   await memberOf(world, channel, author.id, true);
   await memberOf(world, channel, reader.id, true);
 
-  const { page: phone } = await meet(phoneSizes[0][1]);
+  const { page: phone } = await meet({ ...phoneSizes[0][1], isMobile: browserName !== 'firefox' });
   const { page: other } = await meet();
   await signIn(phone, world, author.token, author.name);
   await signIn(other, world, reader.token, reader.name);

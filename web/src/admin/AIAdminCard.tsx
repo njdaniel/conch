@@ -10,8 +10,8 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
 import { busyButton } from '../busyButton';
 import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, permissionName } from './permissions';
-import { personRefusal } from './PersonActions';
+import { canDo, lostAnswer, permissionName } from './permissions';
+import { personWriteRefusal } from './PersonActions';
 import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 
 // A community-directory request as the session numbers it: ticket orders it
@@ -110,9 +110,10 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
     };
   }, [holds, person]);
 
-  if (!reads || (grant.length === 0 && !removed)) return null;
+  // A line to read keeps the card, though the read again finds no grant.
+  if (!reads || (grant.length === 0 && !removed && line === null)) return null;
   const name = person.name;
-  const may = canDo(who, 'manage_members');
+  const may = canDo(who, 'manage_members') && grant.length > 0;
 
   function remove() {
     if (busy) return;
@@ -134,7 +135,9 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
         onChanged(`${name} has no access now: its credentials, sessions and connections ended.`);
         return;
       }
-      setLine(personRefusal(result, 'Its access is unchanged.'));
+      setLine(personWriteRefusal(result, 'Its access is unchanged.', `${name}’s access was removed`));
+      // No answer: the list, and the grant with it, is read again.
+      if (lostAnswer(result)) onChanged();
     });
   }
 
@@ -143,11 +146,11 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
       {removed ? (
         <p>{`${person.name} has no access now: its credentials, sessions and connections ended.`}</p>
       ) : (
-        <p>{`AI administrator: ${grant.map(permissionName).join(', ')}`}</p>
+        <p>{grant.length === 0 ? 'AI administrator: it holds no grant now.' : `AI administrator: ${grant.map(permissionName).join(', ')}`}</p>
       )}
       {sponsor === null || removed ? null : <p>{`Sponsor: ${sponsor}`}</p>}
       {/* Previewing an AI administrator is the owner's alone (#3252). */}
-      {removed || who.owner !== true ? null : <PreviewAgentButton agent={person} />}
+      {removed || grant.length === 0 || who.owner !== true ? null : <PreviewAgentButton agent={person} />}
       {may && !removed ? (
         asking ? (
           <div role="group" aria-label={`Remove access from ${name}`} className="member-confirm">

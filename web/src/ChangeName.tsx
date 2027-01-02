@@ -1,4 +1,4 @@
-import { useState, type SyntheticEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { busyButton } from './busyButton';
 import type { PrincipalV0 } from './schema/principal';
@@ -30,9 +30,16 @@ export function ChangeName({
   readonly onUnauthorized: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [value, setValue] = useState(name);
+  const [draft, setDraft] = useState<{ text: string; startedFrom: string } | null>(null);
+  const value = draft?.text ?? name;
+  const changed = draft !== null && draft.startedFrom !== name;
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<Line | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   function submit(event: SyntheticEvent) {
     event.preventDefault();
@@ -45,8 +52,10 @@ export function ChangeName({
     setBusy(true);
     setLine(null);
     void api.renamePrincipal(id, typed).then((result) => {
+      if (!mounted.current) return;
       setBusy(false);
       if (result.ok) {
+        setDraft(null);
         setLine({ text: `Your name is now ${result.value.name}`, refused: false });
         onRenamed(result.value);
         return;
@@ -72,7 +81,7 @@ export function ChangeName({
         aria-controls="change-name-form"
         onClick={() => {
           setOpen(!open);
-          setValue(name);
+          setDraft(null);
           setLine(null);
         }}
       >
@@ -86,10 +95,12 @@ export function ChangeName({
           autoComplete="off"
           value={value}
           readOnly={busy}
+          aria-describedby={changed ? 'change-name-stale' : undefined}
           onChange={(e) => {
-            setValue(e.target.value);
+            setDraft({ text: e.target.value, startedFrom: draft?.startedFrom ?? name });
           }}
         />
+        {changed ? <p id="change-name-stale" role="status" className="hint">Your name changed while you were typing.</p> : null}
         <button type="submit" disabled={value.trim() === ''} {...busyButton(busy)}>
           Save name
         </button>

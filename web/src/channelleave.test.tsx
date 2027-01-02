@@ -169,7 +169,6 @@ describe('Leave channel in the row menu', () => {
   });
 
   it.each([
-    { name: 'network', result: { ok: false, failure: 'network' } as const, line: 'Cannot reach the server. Nothing was changed; try again.' },
     { name: 'channel_not_found', result: { ok: false, failure: 'invalid', code: 'channel_not_found', message: 'not shown' } as const, line: 'That channel is gone, or you can no longer see it.' },
   ])('shows the $name refusal and stays in the channel', async ({ result, line }) => {
     leave.mockResolvedValue(result);
@@ -178,6 +177,18 @@ describe('Leave channel in the row menu', () => {
     expect((await screen.findByRole('status')).textContent).toBe(line);
     expect(left).toEqual([]);
     expect(row('general')).toBeDefined();
+  });
+
+  it('#3938 shows uncertainty even when reading the list again removes the row', async () => {
+    leave.mockResolvedValue({ ok: false, failure: 'network' });
+    const onLeaveLost = vi.fn(() => { mounted.rerender(view({ channels: [] })); });
+    const mounted = render(view({ onLeaveLost }));
+    choose('general', 'Leave channel');
+    await screen.findByText('No answer from the server. This page cannot tell whether you left #general.');
+    expect(screen.queryByRole('button', { name: 'general' })).toBeNull();
+    expect(onLeaveLost).toHaveBeenCalledOnce();
+    expect(leave).toHaveBeenCalledOnce();
+    expect(left).toEqual([]);
   });
 
   it('sends one request for two rapid Yes, leave clicks', () => {

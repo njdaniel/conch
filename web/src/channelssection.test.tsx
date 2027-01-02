@@ -901,3 +901,20 @@ describe('buttons while their request runs (#3777)', () => {
     });
   });
 });
+
+describe('a rename whose answer was lost (issue #3934)', () => {
+  it('says it cannot tell and reads the list again', async () => {
+    const calls = serve(owner, { routes: { 'PUT /v1/channels/2/name': () => Promise.reject(new TypeError('cut')) } });
+    const row = rowOf(await open(), 'channel-p');
+    await choose(row, 'channel-p', 'Rename channel…');
+    fireEvent.change(within(row).getByRole('textbox'), { target: { value: 'channel-q' } });
+    const before = sent(calls, 'GET', /^\/v1\/directory\/channels$/).length;
+    fireEvent.click(within(row).getByRole('button', { name: 'Rename channel' }));
+    expect(await within(row).findByText('No answer from the server. This page cannot tell whether the channel was renamed.')).toBeTruthy();
+    await waitFor(() => {
+      expect(sent(calls, 'GET', /^\/v1\/directory\/channels$/).length).toBeGreaterThan(before);
+    });
+    expect(within(row).getByRole<HTMLInputElement>('textbox').value).toBe('channel-q');
+    expect(sent(calls, 'PUT', /name$/)).toHaveLength(1);
+  });
+});

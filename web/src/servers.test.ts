@@ -12,8 +12,10 @@ function memoryStore(initial: string | null = null) {
   return {
     kept,
     readPreference: (key: string) => kept.get(key) ?? null,
-    writePreference: (key: string, value: string) => {
-      kept.set(key, value);
+    writePreference: (key: string, value: string | null) => {
+      if (value === null) kept.delete(key);
+      else kept.set(key, value);
+      return true;
     },
   };
 }
@@ -48,6 +50,20 @@ describe('serverOrigin', () => {
     [`https://${'a'.repeat(2050)}.example`],
   ])('refuses %j', (text) => {
     expect(serverOrigin(text)).toBeNull();
+  });
+
+  // A browser may take these where this test's parser does not (issue #3934).
+  it.each(['not a server', 'not!a!server', 'a%41!b', 'https://two words/app/'])('refuses %j, which names no host', (text) => {
+    expect(serverOrigin(text)).toBeNull();
+  });
+
+  it.each([
+    ['CHAT.Example.ORG:8443/app/', 'https://chat.example.org:8443'],
+    ['my_host.lan', 'https://my_host.lan'],
+    ['[::1]:8080', 'https://[::1]:8080'],
+    ['chat.example.org/a path', 'https://chat.example.org'],
+  ])('still takes %j', (text, origin) => {
+    expect(serverOrigin(text)).toBe(origin);
   });
 });
 

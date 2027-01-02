@@ -19,6 +19,11 @@ export function fixture<T>(name: string): T {
 
 export const conversation = (): DMConversationV1 => fixture('dm-conversation-v1');
 export const snapshot = (): DMSnapshotV1 => fixture('dm-snapshot-v1');
+// The snapshot of a server on which the peer of conversation is called name.
+export const snapshotNaming = (name: string): DMSnapshotV1 => {
+  const all = snapshot();
+  return { ...all, conversations: all.conversations.map((row) => (row.id === conversation().id ? { ...row, peer_name: name } : row)) };
+};
 export const peerMessage = (): DMMessageV1 => fixture('dm-message-v1');
 export const ownMessage = (): DMMessageV1 => fixture('dm-message-v1-own-files');
 export const removedMessage = (): DMMessageV1 => fixture('dm-message-v1-removed');

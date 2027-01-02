@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { lostAnswer } from './admin/permissions';
 import * as api from './api';
 import { archivedLine, channelArchived, channelArchiveDefault } from './archived';
 import type { ChannelPosting, ChannelSettingsRequestV1, ChannelV0, ChannelVisibility } from './schema/channel';
@@ -15,7 +16,8 @@ export type SettingsChange =
 // server's message is never shown (it may carry a channel's name or anything a
 // proxy wrote).
 export function refusalLine(failure: api.ApiFailure, code: string | undefined, change: SettingsChange): string {
-  if (failure === 'network') return 'Cannot reach the server. Nothing was changed; try again.';
+  // No answer, or one without the server's code: the change may have been made.
+  if (lostAnswer({ failure, ...(code === undefined ? {} : { code }) })) return 'No answer from the server. This page cannot tell whether the channel was changed.';
   switch (code) {
     case 'channel_settings_conflict':
       return change.kind === 'default' && change.to
@@ -65,12 +67,15 @@ export function ChannelSettingsAsk({
   change,
   onApplied,
   onUnauthorized,
+  onLost,
   onClose,
 }: {
   readonly channel: ChannelV0;
   readonly change: SettingsChange;
   readonly onApplied: (channel: ChannelV0) => void;
   readonly onUnauthorized: () => void;
+  // No answer came: the caller reads the channel again.
+  readonly onLost?: () => void;
   // Escape, Cancel and Close; the caller puts focus back on the row's ⋯.
   readonly onClose: () => void;
 }) {
@@ -114,6 +119,7 @@ export function ChannelSettingsAsk({
         onUnauthorized();
         return;
       }
+      if (lostAnswer(result)) onLost?.();
       if (!live.current) return;
       setBusy(false);
       setDone(true);

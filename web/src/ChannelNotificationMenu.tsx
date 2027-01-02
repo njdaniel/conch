@@ -53,9 +53,9 @@ export function muteEnd(until: string, now: Date = new Date()): string {
 // muteLine is the one line that describes a channel's mute, or null when it
 // is not muted. legacy is the old "Mute notifications" switch of Settings,
 // which has no end.
-export function muteLine(settings: ChannelNotificationsV1, legacy: boolean): string | null {
+export function muteLine(settings: ChannelNotificationsV1 | null, legacy: boolean): string | null {
   if (legacy) return 'Muted in Settings';
-  if (!settings.muted) return null;
+  if (settings?.muted !== true) return null;
   return settings.muted_until === undefined ? 'Muted until you turn it back on' : `Muted until ${muteEnd(settings.muted_until)}`;
 }
 
@@ -69,7 +69,7 @@ export function ChannelNotificationMenu({
   onClose,
 }: {
   readonly channel: string;
-  readonly settings: ChannelNotificationsV1;
+  readonly settings: ChannelNotificationsV1 | null;
   // The global policy, which Default follows.
   readonly policy: NotificationPolicy;
   readonly legacyMuted: boolean;
@@ -114,6 +114,7 @@ export function ChannelNotificationMenu({
   const muted = muteLine(settings, legacyMuted);
   return (
     <div className="channel-notifications" role="group" aria-label={`Notifications for ${channel}`} onKeyDown={escape}>
+      {settings === null ? <p className="hint">Saved channel settings haven’t been read yet.</p> : null}
       <fieldset disabled={busy}>
         <legend>Notify me about</legend>
         {levelWords.map(([level, words], i) => (
@@ -123,7 +124,7 @@ export function ChannelNotificationMenu({
               type="radio"
               name={`channel-level-${channel}`}
               value={level}
-              checked={(choice ?? settings.level) === level}
+              checked={(choice ?? settings?.level) === level}
               onChange={() => {
                 if (busy) return;
                 setChoice(level);
@@ -137,7 +138,7 @@ export function ChannelNotificationMenu({
       <fieldset disabled={busy}>
         <legend>Mute</legend>
         {muted === null ? null : <p className="hint channel-muted-line">{muted}</p>}
-        {settings.muted ? (
+        {settings?.muted ? (
           <button
             type="button"
             onClick={() => {

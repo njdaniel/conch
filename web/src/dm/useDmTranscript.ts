@@ -3,12 +3,15 @@
 // by (scope, conversation): an answer that arrives for a key the hook has left
 // is dropped by the reducer, so switching conversations, accounts or servers
 // can never show another conversation's messages (no matter what is late).
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { newClientNonce, onCredentialReplacing } from '../api';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { credentialIsStill, credentialMark, newClientNonce, onCredentialReplacing } from '../api';
+import { uploadRefusalLine, uploadWaitSeconds } from '../fileSize';
+import { canRead, unreadableLine } from '../lostFiles';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
 import type { DmAttachment, DmDraft } from './drafts';
-import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
+import { canRetrySend, canUploadAgain, filesToUpload, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
+import { findByNonce, goneFiles } from './refusedFiles';
 
 // What the person may write while their retained history is still readable.
 export type Access = 'ok' | 'unavailable' | 'off';
@@ -110,6 +113,7 @@ export interface Transcript {
   readonly messages: readonly DMMessageV1[];
   readonly pending: readonly Pending[];
   readonly canWrite: boolean;
+  readonly sendPaused: boolean;
   readonly send: (body: string, files: readonly DmAttachment[]) => boolean;
   readonly retry: (nonce: string) => Promise<void>;
   readonly discard: (nonce: string) => void;
@@ -130,6 +134,11 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const local = useMemo(() => pendingSends(), [key]);
   const sends = kept ?? local;
   const pending = useSyncExternalStore(sends.subscribe, sends.get);
+  useLayoutEffect(() => {
+    if (kept !== undefined) return;
+    local.start();
+    return local.stop;
+  }, [kept, local]);
   const recovery = useMemo(() => ({
     after: null as number | null,
     editSync: 'offline',
@@ -166,6 +175,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const act = useCallback((action: Without<Action, 'key'>) => {
     if ('messages' in action) sends.update((held) => settle(held, action.messages));
     if (!recovery.active || (recovery.revoked && action.type !== 'revoked')) return;
+    if (action.type === 'access') sends.cancelWaiting();
     dispatch({ ...action, key });
   }, [key, sends, recovery]);
 
@@ -181,15 +191,18 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
 
   const fail = useCallback((failure: DmFailure) => {
     if (failure === 'not_found' || failure === 'unauthorized' || failure === 'forbidden' || failure === 'own_sign_in_required') {
+      sends.cancelWaiting();
+      if (!recovery.active) return true;
       recovery.revoked = true;
       recovery.after = null;
-      if (failure !== 'unauthorized') {
+      if (failure !== 'unauthorized' && failure !== 'forbidden') {
         sends.update((held) => held.length === 0 ? held : []);
         draft?.forget();
       }
       act({ type: 'revoked', status: failure === 'own_sign_in_required' ? failure : 'gone' });
       return true;
     }
+    if (!recovery.active && (failure === 'dms_off' || failure === 'unavailable')) sends.cancelWaiting();
     if (failure === 'dms_off') act({ type: 'access', access: 'off' });
     else if (failure === 'unavailable') {
       recovery.contactRefusal++;
@@ -200,8 +213,9 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
 
   const setEditSync = useCallback((value: EditSync) => {
     recovery.editSync = value;
+    if (value !== 'ready' && recovery.connection > 0) sends.cancelWaiting();
     act({ type: 'editSync', value });
-  }, [act, recovery]);
+  }, [act, recovery, sends]);
 
   // Only history's baseline and successful changes pages advance this
   // cursor. A write reply or live frame can arrive ahead of unseen changes.
@@ -353,6 +367,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       onFocus();
     };
     const onBlur = () => { setFocused(document.hasFocus()); };
+    const onOffline = () => { sends.cancelWaiting(); };
     // A credential replaced: a retry waiting on its timer was meant for the
     // old one; drop it and read again under the new.
     const stopReplacing = onCredentialReplacing((event) => {
@@ -364,6 +379,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('offline', onOffline);
     return () => {
       stopReplacing();
       recovery.active = false;
@@ -374,8 +390,9 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('offline', onOffline);
     };
-  }, [api, key, conversation, load, catchUp, act, recovery, setEditSync]);
+  }, [api, key, conversation, load, catchUp, act, recovery, setEditSync, sends]);
 
   // A new inbox snapshot can confirm DMs are on even if it missed the time
   // between the write refusal and the operator turning them back on.
@@ -446,9 +463,21 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
 
   const canWrite = enabled && state.status === 'ready' && state.access === 'ok' &&
     state.conversation !== null && !blocked.has(state.conversation.peer_id);
+  const writePolicy = useRef({ enabled, blocked });
+  useLayoutEffect(() => {
+    writePolicy.current = { enabled, blocked };
+    sends.cancelWaiting(enabled ? blocked : undefined);
+  }, [enabled, blocked, sends]);
+  // A fresh REST read suffices before the stream first opens. After a break,
+  // wait for the same catch-up that lets edits resume, over the stream or polling.
+  const sendingPaused = useCallback(() => recovery.connection > 0 && recovery.editSync !== 'ready', [recovery]);
 
   const discard = useCallback((nonce: string) => {
     sends.update((held) => held.filter((p) => p.nonce !== nonce));
+  }, [sends]);
+
+  const change = useCallback((nonce: string, to: Partial<Pending>) => {
+    sends.update((held) => held.some((p) => p.nonce === nonce) ? held.map((p) => p.nonce === nonce ? { ...p, ...to } : p) : held);
   }, [sends]);
 
   const transmit = useCallback(async (send: Pending) => {
@@ -461,37 +490,113 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       if (recovery.after !== null && result.message.revision > recovery.after + 1) void catchUp();
       return;
     }
-    if (result.failure === 'file_not_attachable' && send.restored !== true && files.length > 0 &&
-      sends.get().some((item) => item.nonce === nonce) && draft?.restoreRefused(send.draftText, files)) {
-      discard(nonce);
+    if (result.failure === 'file_not_attachable' && files.length > 0) {
+      // Only a send that is not in the conversation was refused (issue #3943).
+      const stored = send.uncertain === true ? await findByNonce(api, conversation, nonce, send.after) : null;
+      if (stored === undefined) {
+        change(nonce, { status: 'unconfirmed', failure: 'unconfirmed', restored: false });
+        return;
+      }
+      if (stored !== null) {
+        sends.update((held) => settle(held, [stored]));
+        return;
+      }
+      const lost = await goneFiles(api, conversation, live.current.conversation?.peer_id, files);
+      if (send.restored !== true && sends.get().some((item) => item.nonce === nonce) && draft?.restoreRefused(send.draftText, files, lost)) {
+        discard(nonce);
+        return;
+      }
+      change(nonce, { status: 'failed', failure: result.failure, restored: false, uncertain: false, lost });
       return;
     }
     const status = result.failure === 'unconfirmed' || result.failure === 'network' ? 'unconfirmed' : 'failed';
-    sends.update((held) => held.some((p) => p.nonce === nonce)
-      ? held.map((p) => p.nonce === nonce ? { ...p, status, failure: result.failure, restored: false } : p)
-      : held);
-    if (recovery.active && result.failure !== 'unconfirmed') fail(result.failure);
-  }, [api, conversation, act, discard, recovery, catchUp, sends, fail, draft]);
+    change(nonce, { status, failure: result.failure, restored: false });
+    if (result.failure !== 'unconfirmed') fail(result.failure);
+  }, [api, conversation, act, change, discard, recovery, catchUp, sends, fail, draft]);
+
+  const queue = useCallback((send: Pending) => {
+    const peer = live.current.conversation?.peer_id;
+    if (peer === undefined) return Promise.resolve();
+    return sends.enqueue(send, peer, () => {
+      const { enabled, blocked } = writePolicy.current;
+      return navigator.onLine && enabled && !blocked.has(peer) && live.current.access === 'ok' && !recovery.revoked && !sendingPaused();
+    }, transmit);
+  }, [recovery, sends, sendingPaused, transmit]);
 
   const send = useCallback((draftText: string, files: readonly DmAttachment[]): boolean => {
-    if (!canWrite) return false;
+    if (!canWrite || recovery.revoked || sendingPaused()) return false;
     const filesOnly = draftText.trim() === '';
     if (filesOnly && files.some((file) => file.filename === undefined)) return false;
     const body = filesOnly ? files.map((file) => file.filename).join(', ') : draftText;
     if (body.trim() === '') return false;
     const nonce = newClientNonce();
-    const pending: Pending = { nonce, at: new Date().toISOString(), body, draftText, files, status: 'sending' };
-    sends.update((held) => [...held, pending]);
-    void transmit(pending);
+    const after = Math.max(0, ...live.current.messages.keys());
+    void queue({ nonce, at: new Date().toISOString(), body, draftText, files, status: 'queued', ...(after === 0 ? {} : { after }) });
     return true;
-  }, [canWrite, sends, transmit]);
+  }, [canWrite, recovery, sendingPaused, queue]);
+
+  // Uploads the refused files again, then sends the message. It never was
+  // stored, so it keeps its nonce. Each new id is kept as it comes.
+  const sendWithNewFiles = useCallback(async (send: Pending) => {
+    const { nonce } = send;
+    const credential = credentialMark();
+    const again = filesToUpload(send);
+    let current: Pending = { ...send, status: 'sending', uploadError: undefined };
+    change(nonce, current);
+    for (const [index, file] of send.files.entries()) {
+      const { chosen } = file;
+      if (chosen === undefined || !again.includes(file)) continue;
+      const result = await api.uploadFile(conversation, chosen.name, chosen.type || 'application/octet-stream', chosen, new AbortController().signal);
+      const unreadable = !result.ok && !await canRead(chosen);
+      if (!sends.get().some((p) => p.nonce === nonce)) return;
+      if (unreadable) {
+        const files = current.files.map((was, at) => at === index ? { ...was, chosen: undefined } : was);
+        change(nonce, { ...current, files, status: 'failed', uploadError: unreadableLine(chosen.name) });
+        return;
+      }
+      if (!result.ok || (credential !== null && !credentialIsStill(credential))) {
+        const uploadError = result.ok ? undefined
+          : uploadRefusalLine(chosen.name, result.code ?? result.failure, result.message ?? `${chosen.name}: Upload failed. Try again.`, uploadWaitSeconds(result.retryAfter));
+        change(nonce, { ...current, status: 'failed', uploadError });
+        if (!result.ok) fail(result.failure);
+        return;
+      }
+      current = {
+        ...current,
+        files: current.files.map((was, at) => at === index ? { ...result.value, chosen } : was),
+        lost: current.lost?.filter((at) => at !== index),
+      };
+      change(nonce, current);
+    }
+    await queue({ ...current, failure: undefined, lost: undefined });
+  }, [api, conversation, change, fail, queue, sends]);
 
   const retry = useCallback(async (nonce: string) => {
     const send = sends.get().find((p) => p.nonce === nonce);
-    if (!canWrite || send === undefined || !canRetrySend(send)) return;
-    sends.update((held) => held.map((p) => p.nonce === nonce ? { ...p, status: 'sending' } : p));
-    await transmit(send);
-  }, [canWrite, sends, transmit]);
+    if (!canWrite || recovery.revoked || sendingPaused() || send === undefined || !canRetrySend(send)) return;
+    if (canUploadAgain(send)) await sendWithNewFiles(send);
+    else await queue({ ...send, failure: undefined, uncertain: send.uncertain === true || send.status === 'unconfirmed' || send.restored === true });
+  }, [canWrite, recovery, sendingPaused, sends, queue, sendWithNewFiles]);
+
+  // File names are not stored. After a reload the server is asked for them while
+  // it still has the uploads, to name the one to choose again later.
+  const named = useRef(new Set<string>());
+  useEffect(() => {
+    if (state.status !== 'ready') return;
+    for (const { nonce, files, restored, lost } of pending) {
+      if (restored !== true || named.current.has(nonce)) continue;
+      named.current.add(nonce);
+      for (const [index, { id, filename }] of files.entries()) {
+        // The id of a file that is gone may be another file's by now.
+        if (filename !== undefined || lost?.includes(index) === true) continue;
+        void api.fileMeta(conversation, id).then((result) => {
+          if (!result.ok || result.value.uploader_id === live.current.conversation?.peer_id) return;
+          sends.update((held) => held.map((p) => p.nonce !== nonce ? p
+            : { ...p, files: p.files.map((file, at) => at === index && file.id === id && file.filename === undefined ? { ...file, filename: result.value.filename } : file) }));
+        });
+      }
+    }
+  }, [api, conversation, pending, sends, state.status]);
 
   const edit = useCallback(async (message: number, body: string): Promise<DmFailure | null> => {
     if (!canWrite || recovery.editSync !== 'ready') return 'unavailable';
@@ -537,6 +642,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     pending,
     messages,
     canWrite,
+    sendPaused: sendingPaused(),
     send,
     retry,
     discard,

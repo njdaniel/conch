@@ -12,28 +12,35 @@
 // messages have a menu with the translation items and Copy (issue #2838).
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
+import { useComposerFiles } from '../Composer';
 import { MessageLine } from '../Conversation';
 import { EditConflictNotice, editPausedText, editWaitsText, revealEditor, useEditConflict } from '../EditConflict';
+import { deferEditAction, EditSaveWait, useEditPosition, type EditHandoff } from '../MessageEdit';
 import { Glyph } from '../Icons';
 import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
+import { notSentLine } from '../lostFiles';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
-import { dateTimeOf, timeOf } from '../time';
+import { dateTimeOf, timeOf, useTimeZone } from '../time';
 import { useTranslationClient, useTranslationOffered } from '../translation/context';
 import { TranslationNotes } from '../translation/ConversationNotes';
 import { useMessageTranslation } from '../translation/MessageTranslation';
 import { useCopy } from '../useCopy';
+import { useFeedVisibility } from '../useReadState';
 import { isDmOperationServed, type DmApi, type DmFailure } from './api';
 import { DmComposer } from './DmComposer';
-import { dmDraft, type DmDraft, type DmEditDraft } from './drafts';
-import { canRetrySend, cannotMessage, fileNotAttachable, noAccess, peerName, removedBody, type Pending, type PendingSends } from './model';
+import { dmDraft, unnamedFile, type DmDraft, type DmEditDraft } from './drafts';
+import { canRetrySend, canUploadAgain, cannotMessage, fileNotAttachable, filesToUpload, noAccess, peerName, removedBody, withNameOf, type Pending, type PendingSends } from './model';
 import { useDmTranscript } from './useDmTranscript';
 import { JumpToLatest } from '../toLatest';
 import { transcriptRows, useTranscriptPlace } from './useTranscriptPlace';
 
 export interface DmConversationViewProps {
   readonly conversationId: number;
+  // The same conversation in the inbox, which is read again when the peer's
+  // name changes. This view reads its own once, as it opens (issue #3816).
+  readonly inboxRow?: DMConversationV1;
   readonly api: DmApi;
   // Whose ids and drafts these are: an origin and an account. A change of it
   // empties the view.
@@ -165,6 +172,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
+  useTimeZone();
   const [removing, setRemoving] = useState(false);
   const [removeProblem, setRemoveProblem] = useState('');
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -246,12 +254,6 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     if (lastFocus.current?.isConnected === false) lastFocus.current = null;
   }, [focusEditor, menuOpen, message.id, shownMode]);
 
-  // The menu it was chosen in is gone. Where the focus is says later whether
-  // the reader still waits here.
-  useLayoutEffect(() => {
-    if (waits && document.activeElement === document.body) more.current?.focus({ preventScroll: true });
-  }, [waits]);
-
   function focusBack() {
     const active = document.activeElement;
     if (row.current !== null && (active === document.body || row.current.contains(active))) {
@@ -272,6 +274,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
     end();
   }
 
+  const { start: trackSave } = useEditPosition();
   async function save(event: SyntheticEvent) {
     event.preventDefault();
     if (edit === null || draft.getEdit() !== edit || editPaused !== undefined || edit.saving || edit.text.trim() === '' || edit.text === message.body) return;
@@ -280,11 +283,13 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
       return;
     }
     const saving = { ...edit, lastSent: edit.text, saving: true, failure: null };
+    const checkPosition = trackSave(form.current);
     draft.setEdit(edit, saving);
     const failure = await onEdit(message.id, edit.text);
+    const moved = checkPosition();
     if (draft.getEdit() !== saving) return;
     if (failure === null) {
-      focusBack();
+      if (!moved) focusBack();
       draft.setEdit(saving, null);
     } else {
       draft.setEdit(saving, { ...saving, saving: false, failure });
@@ -353,7 +358,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
           <button ref={keepButton} type="button" onClick={end}>Keep</button>
         </span>
       ) : null}
-      {waits ? <p role="status" className="hint">Saving your other edit. This one opens after it.</p> : null}
+      {waits ? <EditSaveWait anchor={more} /> : null}
       {removeProblem === '' ? null : <p role="alert" className="hint">{removeProblem}</p>}
     </li>
   );
@@ -391,32 +396,37 @@ function ReviseRefusedSend({ pending, draft, onRestored }: { readonly pending: P
   const { text, files } = useSyncExternalStore(draft.subscribe, draft.get);
   return (
     <button type="button" disabled={text !== '' || files.length !== 0} onClick={() => {
-      if (draft.restoreRefused(pending.draftText, pending.files)) onRestored();
+      if (draft.restoreRefused(pending.draftText, pending.files, pending.lost)) onRestored();
     }}>
       Edit draft
     </button>
   );
 }
 
-function PendingRow({ pending, draft, viewer, author, avatar, canWrite, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
+function PendingRow({ pending, draft, viewer, author, avatar, canWrite, sendPaused, onRetry, onDiscard, onRestored }: { readonly pending: Pending; readonly draft: DmDraft; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly sendPaused: boolean; readonly onRetry: () => void; readonly onDiscard: () => void; readonly onRestored: () => void }) {
+  const sending = pending.status === 'queued' || pending.status === 'sending';
   const names = pending.files.flatMap((file) => file.filename === undefined ? [] : [file.filename]);
   const attachmentRefusal = names.length === 0 ? fileNotAttachable : `${fileNotAttachable} Check ${names.join(', ')}.`;
+  const lost = pending.lost?.length ? filesToUpload(pending).map((file) => file.filename === unnamedFile ? undefined : file.filename) : [];
   const line =
-    pending.status === 'sending' ? 'Sending…'
+    sending ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
+        : canWrite && pending.uploadError !== undefined ? `Not sent: ${pending.uploadError}`
+        : pending.failure === 'file_not_attachable' && lost.length > 0 ? notSentLine(lost, !canWrite ? 'none' : canUploadAgain(pending) ? 'retry' : 'choose')
         : pending.failure === 'file_not_attachable' ? `${pending.restored === true ? 'Failed. ' : ''}${attachmentRefusal}`
-          : pending.restored === true ? 'Failed.'
-            : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
-              : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.' : 'Not sent.';
+          : pending.failure === 'not_sent' ? 'Not sent.'
+            : pending.restored === true ? 'Failed.'
+              : pending.failure === 'unavailable' ? 'Not sent: this person couldn’t be messaged.'
+                : pending.failure === 'dms_off' ? 'Not sent: direct messages were off.' : 'Not sent.';
   return (
     <li className="message dm-message pending" data-pending={pending.nonce}>
       <MessageLine at={pending.at} author={author} authorId={viewer} avatar={avatar} viewer={viewer} interactive={false}>
         <p className="dm-body">{pending.body}</p>
       </MessageLine>
-      <span role={pending.status === 'sending' ? 'status' : 'alert'} className="hint">{line}</span>
-      {pending.status === 'sending' ? null : (
+      <span role={sending ? 'status' : 'alert'} className="hint">{line}</span>
+      {sending ? null : (
         <div className="msg-actions">
-          {canWrite && canRetrySend(pending) ? <button type="button" onClick={onRetry}>Retry</button> : null}
+          {canWrite && canRetrySend(pending) ? <button type="button" disabled={sendPaused} onClick={onRetry}>Retry</button> : null}
           {canWrite && pending.failure === 'file_not_attachable' ? <ReviseRefusedSend pending={pending} draft={draft} onRestored={onRestored} /> : null}
           <button type="button" onClick={onDiscard}>Discard</button>
         </div>
@@ -501,15 +511,15 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
   );
 }
 
-// A row is drawn again when something of it changes, not with each key typed in
-// the box below (issue #3817).
+// A row is drawn again when something of it or the reader's zone changes, not
+// with each key typed in the box below (issue #3817).
 const Row = memo(MessageRow);
 
 export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
 
-function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, draftOwner, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
+function TranscriptView({ conversationId, inboxRow, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, draftOwner, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
   const { blocked } = useBlocksContext();
   const [initialDraft] = useState(() => draftOwner ?? dmDraft(api, conversationId, draft));
   const filesAndText = draftOwner ?? initialDraft;
@@ -519,8 +529,14 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     initialDraft.start();
     return initialDraft.stop;
   }, [draftOwner, initialDraft]);
-  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead, filesAndText);
+  // Nothing is read under a dialog that hides the newest message, by the same
+  // rule as a channel's feed (issue #3941). The route says when another view
+  // covers the transcript (viewing).
+  const sight = useFeedVisibility();
+  const t = useDmTranscript(api, scope, conversationId, viewing && sight.shown, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead, filesAndText);
   const { state, canWrite } = t;
+  const files = useComposerFiles(canWrite && !t.sendPaused ? filesAndText.add : null);
+  const fileError = files.error === null ? null : <p role="alert" className="notice">{files.error}</p>;
   const [searching, setSearching] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const composerBox = useRef<HTMLTextAreaElement>(null);
@@ -528,45 +544,46 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   // The message chosen for the next edit while the one at hand is unsaved: the
   // question, or with saving, the wait for its save. Every save ends, if only
   // at the request's deadline. Saving from the editor itself ends the question.
-  const [nextEdit, setNextEdit] = useState<{ readonly from: number; readonly to: number; readonly saving: boolean } | null>(null);
-  if (nextEdit !== null && (!canWrite || (edit === null ? !nextEdit.saving : nextEdit.from !== edit.id || (edit.saving && !nextEdit.saving)))) setNextEdit(null);
+  const [nextEdit, setNextEdit] = useState<EditHandoff<{ readonly from: number; readonly to: number }> | null>(null);
+  const { start: trackHandoff, finish: finishHandoff } = useEditPosition();
+  if (nextEdit !== null && (!canWrite || (edit === null ? !nextEdit.saving : nextEdit.action.from !== edit.id || (edit.saving && !nextEdit.saving)))) setNextEdit(null);
 
   const startEdit = useCallback((id: number, discard?: number) => {
     const message = state.messages.get(id);
     const held = filesAndText.getEdit();
     if (!canWrite || message === undefined || message.removed === true || message.author_id !== viewer) return;
     if (held?.id === id || (discard !== undefined && held?.id !== discard)) return;
-    // It can't be taken back, and if it fails its text is still wanted.
-    if (held?.saving === true) {
-      setNextEdit({ from: held.id, to: id, saving: true });
-      return;
-    }
     const previous = held === null ? undefined : state.messages.get(held.id);
-    if (discard === undefined && held !== null && held.text !== held.original &&
-      (previous?.removed === true || held.text !== previous?.body)) {
-      setNextEdit({ from: held.id, to: id, saving: false });
-      return;
+    if (held !== null) {
+      const next = deferEditAction({ from: held.id, to: id }, held.saving, discard === undefined && held.text !== held.original &&
+        (previous?.removed === true || held.text !== previous?.body));
+      if (next !== null) {
+        if (next.saving) trackHandoff(log.current?.querySelector(`[data-message="dm:${String(conversationId)}:${String(id)}"]`) ?? null);
+        setNextEdit(next);
+        return;
+      }
     }
     setNextEdit(null);
     focusEditor.current = id;
     filesAndText.setEdit(held, { id, text: message.body, original: message.body, lastSent: null, saving: false, failure: null });
-  }, [canWrite, filesAndText, state.messages, viewer]);
+  }, [canWrite, conversationId, filesAndText, state.messages, trackHandoff, viewer]);
   useLayoutEffect(() => {
+    if (nextEdit === null) finishHandoff();
     if (nextEdit?.saving !== true || edit?.saving === true) return;
     // Nobody who has moved on, to write in the box below for one, loses the
     // focus to this.
     const active = document.activeElement;
-    const waiting = active === document.body || active?.closest('[data-message]')?.getAttribute('data-message') === `dm:${String(conversationId)}:${String(nextEdit.to)}`;
+    const waiting = !finishHandoff() && (active === document.body || active?.closest('[data-message]')?.getAttribute('data-message') === `dm:${String(conversationId)}:${String(nextEdit.action.to)}`);
     if (edit !== null) {
       setNextEdit(waiting ? { ...nextEdit, saving: false } : null);
       return;
     }
     setNextEdit(null);
-    startEdit(nextEdit.to);
+    startEdit(nextEdit.action.to);
     if (!waiting) focusEditor.current = null;
-  }, [conversationId, edit, nextEdit, startEdit]);
-  const discardPrompt = nextEdit === null || nextEdit.saving || nextEdit.from !== edit?.id ? undefined : {
-    onDiscard: () => { startEdit(nextEdit.to, nextEdit.from); },
+  }, [conversationId, edit, finishHandoff, nextEdit, startEdit]);
+  const discardPrompt = nextEdit === null || nextEdit.saving || nextEdit.action.from !== edit?.id ? undefined : {
+    onDiscard: () => { startEdit(nextEdit.action.to, nextEdit.action.from); },
     onKeep: () => { setNextEdit(null); },
   };
   // Direct messages on: while they are off, history is all there is.
@@ -577,7 +594,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   }, [translates, translation]);
   const pageOpener = useRef<HTMLButtonElement | null>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
-  const conversation: DMConversationV1 | null = state.conversation;
+  const conversation = state.conversation === null || inboxRow === undefined ? state.conversation : withNameOf(state.conversation, inboxRow);
   const peer = conversation === null ? '' : peerName(conversation);
   const peerPicture = usePicture(conversation?.peer_id ?? 0);
   const newest = t.messages.at(-1)?.id;
@@ -588,6 +605,17 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   // message also changes as a later one is confirmed or discarded.
   const sent = useRef(false);
   const feed = useRef<HTMLElement>(null);
+  const { ref: sightRef, refresh: look } = sight;
+  const section = useCallback((el: HTMLElement | null) => {
+    feed.current = el;
+    const stop = sightRef(el);
+    return () => {
+      feed.current = null;
+      stop?.();
+    };
+  }, [sightRef]);
+  // The log is drawn after the section: look again when it is there.
+  useLayoutEffect(() => { look(); }, [look, newest, state.status]);
   const { arrived, jump, newer, clicked } = useTranscriptPlace({ log, feed, shown: state.status === 'ready', oldest: t.messages[0]?.id, newest, onReached: t.reach });
   // Before it is painted: the cue and the message it counts come together.
   useLayoutEffect(() => {
@@ -615,20 +643,22 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
   }
   if (state.status === 'loading') {
     return (
-      <section aria-label="Conversation" className="dm-transcript" aria-busy="true">
+      <section aria-label="Conversation" className="dm-transcript" aria-busy="true" {...files.drop}>
         {renderHeader?.()}
         <p className="empty">Loading conversation…</p>
+        {fileError}
       </section>
     );
   }
   if (state.status === 'failed' || conversation === null) {
     return (
-      <section aria-label="Conversation" className="dm-transcript">
+      <section aria-label="Conversation" className="dm-transcript" {...files.drop}>
         {renderHeader?.()}
         <div className="problem">
           <p className="empty" role="alert">Cannot load this conversation</p>
           <button type="button" onClick={t.reload}>Try again</button>
         </div>
+        {fileError}
       </section>
     );
   }
@@ -642,7 +672,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
     </button>
   ) : null;
   return (
-    <section ref={feed} aria-label={`Conversation with ${peer}`} className="dm-transcript" tabIndex={-1}>
+    <section ref={section} aria-label={`Conversation with ${peer}`} className="dm-transcript" tabIndex={-1}
+      {...(canWrite && isDmOperationServed('uploadDmFile') ? files.drop : {})}>
       {renderHeader === undefined ? <header className="dm-header"><DmPeerHeading conversation={conversation} />{search}</header> : renderHeader(conversation, search)}
       {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}
       {state.access === 'unavailable' || blocked.has(conversation.peer_id) ? <p role="status" className="banner">{cannotMessage}</p> : null}
@@ -690,7 +721,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
               draft={filesAndText}
               edit={edit?.id === m.id ? edit : null}
               discard={edit?.id === m.id ? discardPrompt : undefined}
-              waits={nextEdit?.saving === true && nextEdit.to === m.id}
+              waits={nextEdit?.saving === true && nextEdit.action.to === m.id}
               focusEditor={focusEditor}
               editPaused={state.editSync === 'offline' ? editPausedText : state.editSync === 'rereading' ? editWaitsText : undefined}
               translates={translates}
@@ -701,7 +732,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
             />
           ))}
           {t.pending.map((p) => (
-            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} onRestored={() => {
+            <PendingRow key={p.nonce} pending={p} draft={filesAndText} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} sendPaused={t.sendPaused} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} onRestored={() => {
               t.discard(p.nonce);
               composerBox.current?.focus();
             }} />
@@ -715,6 +746,8 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
           name={peer}
           draft={filesAndText}
           inputRef={composerBox}
+          paused={t.sendPaused}
+          onFiles={(incoming) => { void files.add(incoming); }}
           onDraft={draftOwner === undefined ? (next) => { onDraft(conversationId, next); } : undefined}
           onSend={(draftText, files) => {
             sent.current = t.send(draftText, files);
@@ -722,6 +755,7 @@ function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You'
           }}
         />
       ) : null}
+      {canWrite ? fileError : null}
     </section>
   );
 }

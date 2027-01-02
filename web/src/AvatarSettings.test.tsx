@@ -10,8 +10,7 @@ const saved: PrincipalAvatarV1 = {
   principal_id: 4, sha256: 'a'.repeat(64), media_type: AVATAR_MEDIA_TYPE, width: 256, height: 256, size: 20, created_at: '2026-12-07T12:00:00Z',
 };
 const draft = new Blob(['cropped picture'], { type: AVATAR_MEDIA_TYPE });
-const closeRaw = vi.fn();
-const closeOriented = vi.fn();
+const closeBitmap = vi.fn();
 const drawImage = vi.fn();
 const decode = vi.fn();
 const encode = vi.fn<(callback: BlobCallback, type?: string) => void>((callback) => { callback(draft); });
@@ -41,15 +40,10 @@ function settings(avatar?: string) {
 }
 
 beforeEach(() => {
-  closeRaw.mockClear();
-  closeOriented.mockClear();
+  closeBitmap.mockClear();
   drawImage.mockClear();
   encode.mockClear();
-  decode.mockReset().mockImplementation((_file: Blob, options: ImageBitmapOptions) => Promise.resolve(
-    options.imageOrientation === 'from-image'
-      ? { width: 480, height: 640, close: closeOriented }
-      : { width: 640, height: 480, close: closeRaw },
-  ));
+  decode.mockReset().mockResolvedValue({ width: 480, height: 640, close: closeBitmap });
   vi.stubGlobal('createImageBitmap', decode);
   const context = { clearRect: vi.fn(), drawImage } as unknown as CanvasRenderingContext2D;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
@@ -63,6 +57,19 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('uses Escape to dismiss only the picture question and return to Remove picture', () => {
+  const escape = vi.fn();
+  render(<div onKeyDown={escape}><AvatarSettings id={4} avatar={saved.sha256} onChanged={vi.fn()} onUnauthorized={vi.fn()} /></div>);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  fireEvent.keyDown(cancel, { key: 'Escape', isComposing: true });
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBe(cancel);
+  escape.mockClear();
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  expect(escape).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove picture' }));
 });
 
 describe('AvatarSettings', () => {
@@ -104,10 +111,9 @@ describe('AvatarSettings', () => {
     choose(file);
     const preview = await screen.findByRole<HTMLCanvasElement>('img', { name: 'Picture crop preview' });
     expect([preview.width, preview.height]).toEqual([512, 512]);
-    const clean = decode.mock.calls[0]?.[0] as Blob;
-    expect(clean.size).toBe(file.size - 36);
-    expect(decode.mock.calls).toEqual([[clean, { imageOrientation: 'none' }], [file, { imageOrientation: 'from-image' }]]);
-    const oriented = { width: 480, height: 640, close: closeOriented };
+    expect(decode.mock.calls).toEqual([[file, { imageOrientation: 'from-image' }], [file, { imageOrientation: 'from-image' }]]);
+    expect(closeBitmap).toHaveBeenCalledOnce();
+    const oriented = { width: 480, height: 640, close: closeBitmap };
     expect(drawImage).toHaveBeenLastCalledWith(oriented, 0, 80, 480, 480, 0, 0, 512, 512);
     fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '2' } });
     fireEvent.change(screen.getByRole('slider', { name: 'Horizontal position' }), { target: { value: '0' } });
@@ -122,22 +128,7 @@ describe('AvatarSettings', () => {
     expect(encode).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/png');
     expect(api.putAvatar).toHaveBeenCalledExactlyOnceWith(4, draft, expect.any(AbortSignal));
     expect(changed).toHaveBeenCalledExactlyOnceWith(saved.sha256);
-    expect(closeRaw).toHaveBeenCalledOnce();
-    expect(closeOriented).toHaveBeenCalledOnce();
-  });
-
-  it('refuses a JPEG with EXIF past the first 64 KiB even when its frame dimensions appear early', async () => {
-    const picture = jpeg();
-    const padding = new Uint8Array(32 * 1024);
-    padding.set([0xff, 0xe2, 0x7f, 0xfe]);
-    const lateExif = new File([
-      picture.slice(0, 2), picture.slice(38, -2), padding, padding, picture.slice(2, 38), picture.slice(-2),
-    ], 'late-exif.jpg', { type: picture.type });
-    settings();
-    choose(lateExif);
-    await screen.findByText('This picture could not be read. Choose a PNG or JPEG.');
-    expect(decode).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Save picture' })).toBeNull();
+    expect(closeBitmap).toHaveBeenCalledTimes(2);
   });
 
   it.each([

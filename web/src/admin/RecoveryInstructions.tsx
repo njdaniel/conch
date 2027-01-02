@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
 import { busyButton } from '../busyButton';
-import { refusalLine } from './permissions';
+import { lostAnswer, writeRefusalLine } from './permissions';
 
 const maxBytes = 2048;
 
@@ -48,7 +48,13 @@ export function RecoveryInstructions({ onUnauthorized }: { readonly onUnauthoriz
       // Save is off again now, so the line that says so takes the focus.
       status.current?.focus();
     } else if (result.failure === 'unauthorized') onUnauthorized();
-    else setLine(refusalLine(result, 'Could not confirm the change to recovery instructions.'));
+    else {
+      setLine(writeRefusalLine(result, 'Could not confirm the change to recovery instructions.', 'the recovery instructions were changed'));
+      if (!lostAnswer(result)) return;
+      // What the server holds is read again; what was typed stays.
+      const again = await api.recoveryInstructions();
+      if (again.ok) setSaved(again.value.instructions);
+    }
   }
 
   return (

@@ -91,6 +91,8 @@ func newTestServerWithConfig(t *testing.T, cfg Config) *Server {
 	cfg.Version = "v1.2.3-test"
 	srv := New(cfg, st)
 	testDBPaths.Store(srv, path)
+	// Most tests never run the server's jobs, which would stop it.
+	t.Cleanup(srv.dmRenames.stop)
 	return srv
 }
 

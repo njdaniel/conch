@@ -103,12 +103,7 @@ test('a member generates recovery codes, resets a forgotten password and signs i
 
   // P2709: the phone drawer shows the account entries in order, and the
   // recovery entry fits and opens while Password stays closed.
-  await heading.evaluate((element) => {
-    const panel = element.closest('.drawer');
-    const stickyHeader = panel?.querySelector('.drawer-head');
-    if (panel == null || stickyHeader == null) throw new Error('Settings drawer header is missing');
-    panel.scrollTop += element.getBoundingClientRect().top - stickyHeader.getBoundingClientRect().bottom - 8;
-  });
+  await heading.evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
   const rows = [
     heading,
     changeName,

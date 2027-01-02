@@ -2,6 +2,7 @@
 // its answers, and "Invite someone". conchd is a stand-in fetch.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { later } from './dm/testkit';
 import { dateTimeOf } from './time';
 import { App } from './App';
 import { Invite, goneHeading, heldLine, noLongerWorks } from './Invite';
@@ -725,11 +726,72 @@ describe('member links', () => {
     });
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/v1/invites/7')).toBe(true);
 
-    // Done: the link is gone, and is not shown again.
-    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+    // Closing the matching row removes the one-time copy box.
     expect(within(panel).queryByRole('textbox', { name: 'Invite link' })).toBeNull();
     expect(document.body.innerHTML).not.toContain(newCode);
     Reflect.deleteProperty(window.navigator, 'clipboard');
+  });
+
+  it('keeps a new link through a stale list read and forgets it when its row says Expired', async () => {
+    const stale = later<Response>();
+    let reads = 0;
+    let listed = linkOf(7, 2);
+    forMember({
+      'POST /v2/invites': () => json({ invite: linkOf(7, 2), code: newCode }, 201),
+      'GET /v2/invites': () => ++reads === 1 ? stale.promise : json({ invites: [listed, linkOf(8, 2, { closed_at: created_at })] }),
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    await waitFor(() => { expect(reads).toBe(1); });
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByText('Unused');
+    await act(async () => { stale.resolve(json({ invites: [] })); await stale.promise; });
+    expect(panel.getByText('Unused')).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Copy link' })).not.toBeNull();
+    listed = linkOf(7, 2, { expires_at: created_at });
+    fireEvent.click(panel.getByRole('button', { name: 'Refresh' }));
+    await panel.findByText('Expired');
+    expect(panel.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.body.innerHTML).not.toContain(newCode);
+  });
+
+  it('forgets the shown link when it expires with the panel still open', async () => {
+    const expiresIn = 60_000;
+    const invite = linkOf(7, 2, { expires_at: new Date(Date.now() + expiresIn).toISOString() });
+    forMember({
+      'POST /v2/invites': () => json({ invite, code: newCode }, 201),
+      'GET /v2/invites': () => json({ invites: [invite] }),
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    await panel.findByText('Unused');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Make link' })); await Promise.resolve(); });
+      expect(panel.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(expiresIn); });
+      expect(panel.queryByRole('button', { name: 'Copy link' })).toBeNull();
+      expect(panel.getByText('Expired')).toBeTruthy();
+      expect(document.body.innerHTML).not.toContain(newCode);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forgets a link whose creation answers after the panel closes', async () => {
+    const made = later<Response>();
+    const create = vi.fn(() => made.promise);
+    forMember({ 'POST /v2/invites': create });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    const toggle = panel.getByRole('button', { name: 'Invite someone' });
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    expect(create).toHaveBeenCalledTimes(1);
+    fireEvent.click(toggle);
+    await act(async () => { made.resolve(json({ invite: linkOf(7, 2), code: newCode }, 201)); await made.promise; });
+    fireEvent.click(toggle);
+    expect(panel.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.body.innerHTML).not.toContain(newCode);
   });
 
   it('sends the expiry and the use limit a member chose', async () => {
@@ -1079,6 +1141,20 @@ describe('member links', () => {
     expect(used?.textContent).not.toContain('Unused');
   });
 
+  it('announces a failed read of the pause setting and checks it again on Refresh', async () => {
+    let refused = true;
+    forOperator({
+      'GET /v1/invites/settings': () => refused ? refusal(500, 'internal_error') : json({ paused: true }),
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    expect((await panel.findByText('Could not check if invites are paused.')).getAttribute('role')).toBe('alert');
+    refused = false;
+    fireEvent.click(panel.getByRole('button', { name: 'Refresh' }));
+    await panel.findByText('Invites are paused on this server. Resume them in Settings → Joining.');
+    expect(panel.queryByText('Could not check if invites are paused.')).toBeNull();
+  });
+
   it('shows an operator the paused banner while invites are paused, before any refusal', async () => {
     forOperator({
       'GET /v1/invites/settings': () => json({ paused: true }),
@@ -1163,12 +1239,57 @@ describe('member links', () => {
     expect(document.activeElement).toBe(toggle);
   });
 
-  it('says it cannot reach the server when the answer does not come', async () => {
-    forMember({ 'POST /v2/invites': () => Promise.reject(new TypeError('Failed to fetch')) });
+  it('#3938 lists an invite whose answer was lost and keeps what was typed', async () => {
+    let made = false;
+    const calls = forMember({
+      'GET /v2/invites': () => json({ invites: made ? [linkOf(3, member.id)] : [] }),
+      'POST /v2/invites': () => {
+        made = true;
+        return Promise.reject(new TypeError('cut'));
+      },
+    });
     render(<App origin={origin} />);
-    const panel = await openPanel();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Make link' }));
-    expect(await within(panel).findByText('Cannot reach the server. Try again.')).toBeDefined();
+    const panel = within(await openPanel());
+    await panel.findByText('None yet.');
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Limit the number of people' }));
+    const cap = panel.getByRole<HTMLInputElement>('spinbutton', { name: 'At most' });
+    fireEvent.change(cap, { target: { value: '2' } });
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByText('No answer from the server. This page cannot tell whether the link was made. It may exist now: look for it below before you make another.');
+    const list = within(await panel.findByRole('list', { name: 'Your links' }));
+    expect(list.getByRole('button', { name: 'Close' })).toBeDefined();
+    expect(cap.value).toBe('2');
+    expect(calls.filter((call) => call.path === '/v2/invites').map((call) => call.method)).toEqual(['GET', 'POST', 'GET']);
+  });
+
+  it.each(['close', 'disable'] as const)('#3938 rereads the invites after a lost answer to %s', async (action) => {
+    const disabling = action === 'disable';
+    const write = disabling ? '/v1/invites/3/disable-joiners' : '/v1/invites/3';
+    let attempts = 0;
+    const calls = forOperator({
+      'GET /v2/invites': () => json({ invites: [linkOf(3, operator.id, { joiners: 2, uses: 2, ...(attempts === 2 ? { closed_at: created_at } : {}) })] }),
+      [`${disabling ? 'POST' : 'DELETE'} ${write}`]: (call) => {
+        if ((call.body as { dry_run?: boolean } | null)?.dry_run === true) return json({ dry_run: true, count: 2, principal_ids: [20, 21] });
+        attempts++;
+        if (attempts === 1) return json({ code: 'forbidden', message: 'no' }, 403);
+        return Promise.reject(new TypeError('cut'));
+      },
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    const list = within(await panel.findByRole('list', { name: 'Your links' }));
+    const press = async () => {
+      fireEvent.click(list.getByRole('button', { name: disabling ? 'Disable joiners' : 'Close' }));
+      if (disabling) fireEvent.click(await list.findByRole('button', { name: 'Disable 2 people' }));
+    };
+    await press();
+    await panel.findByText(`The server does not allow you to ${disabling ? 'disable the people who joined' : 'close that link'}.`);
+    await press();
+    await panel.findByText(`No answer from the server. This page cannot tell whether ${disabling ? 'the people who joined were disabled and the link was closed' : 'the link was closed'}.`);
+    await list.findByText('Closed', { exact: true });
+    expect(list.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(calls.filter((call) => call.path === '/v2/invites' && call.method === 'GET')).toHaveLength(2);
+    expect(calls.filter((call) => call.path === write && (call.body as { dry_run?: boolean } | null)?.dry_run !== true)).toHaveLength(2);
   });
 
   it('closes on Escape, and focus goes back to Invite someone', async () => {

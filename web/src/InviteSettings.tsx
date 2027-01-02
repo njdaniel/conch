@@ -24,12 +24,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import * as api from './api';
 import { busyButton } from './busyButton';
-import { refusalLine as byCode } from './admin/permissions';
+import { writeRefusalLine as byCode } from './admin/permissions';
 
 type Line = { readonly text: string; readonly refused: boolean };
 
 function refusalLine(result: { readonly failure: api.ApiFailure; readonly code?: string; readonly message?: string; readonly permission?: string }): string {
-  return byCode(result, 'Invites were not changed.');
+  return byCode(result, 'Invites were not changed.', 'invites changed');
 }
 
 // asked counts the times an operator was sent here from a refused invite

@@ -50,6 +50,58 @@ describe('linkify', () => {
     expect(linkify(body)).toEqual(want);
   });
 
+  const addressEndings = ['.', ',', ';', ':', '!', '?', "'", '*', ')', ']', '}'] as const;
+  // A ')' that the address never opened ends a masked link, so it is not here.
+  const maskedCases = addressEndings.filter((ending) => ending !== ')').flatMap((ending) => {
+    const address = `https://x.example/a${ending}`;
+    const link = l(address, ending === '}' ? 'https://x.example/a%7D' : address);
+    return [
+      { name: `${JSON.stringify(ending)} at end`, body: `[title](${address})`, want: [t('[title]('), link, t(')')] },
+      { name: `${JSON.stringify(ending)} at end with bold`, body: `**[title](${address})**`, want: [t('**[title]('), link, t(')**')] },
+      { name: `${JSON.stringify(ending)} in middle`, body: `before [title](${address}) after`, want: [t('before [title]('), link, t(') after')] },
+      { name: `${JSON.stringify(ending)} in middle with bold`, body: `before **[title](${address})** after`, want: [t('before **[title]('), link, t(')** after')] },
+    ];
+  });
+  it.each(maskedCases)('keeps $name in a masked address', ({ body, want }) => {
+    expect(linkify(body)).toEqual(want);
+  });
+
+  it.each(addressEndings)('leaves %s after a bare address outside', (ending) => {
+    expect(linkify(`see https://x.example/a${ending} next`)).toEqual([
+      t('see '), l('https://x.example/a'), t(`${ending} next`),
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'balanced brackets in a masked address',
+      body: '[a](https://x.example/b_(c))**',
+      want: [t('[a]('), l('https://x.example/b_(c)'), t(')**')],
+    },
+    {
+      name: 'a masked link in round brackets',
+      body: '(see [a](https://x.example/b!))',
+      want: [t('(see [a]('), l('https://x.example/b!'), t('))')],
+    },
+    {
+      name: 'text that follows a masked link without a space',
+      body: '[a](https://x.example/b),(c)',
+      want: [t('[a]('), l('https://x.example/b'), t('),(c)')],
+    },
+    {
+      name: 'two masked links on one line',
+      body: '**[a](https://x.example/a!)** and **[b](https://x.example/b?)**',
+      want: [t('**[a]('), l('https://x.example/a!'), t(')** and **[b]('), l('https://x.example/b?'), t(')**')],
+    },
+    {
+      name: 'unclosed masked link',
+      body: '[title](https://x.example/a',
+      want: [t('[title]('), l('https://x.example/a')],
+    },
+  ])('$name', ({ body, want }) => {
+    expect(linkify(body)).toEqual(want);
+  });
+
   it('keeps the written host equal to the destination host in every safe case', () => {
     let checked = 0;
     for (const { body } of cases) {
@@ -86,6 +138,7 @@ describe('linkify', () => {
     ['nested brackets', `https://example.com/${'(['.repeat(200_000)}`],
     ['masked-link tails', 'https://a.co]('.repeat(75_000)],
     ['masked-link tails, one run', 'https://a.co](x'.repeat(70_000)],
+    ['100,000 brackets in a masked link', `[a](https://x.example/${'['.repeat(100_000)})**`],
   ])('reads a long hostile body (%s) in bounded time', (_name, body) => {
     const started = performance.now();
     const out = linkify(body);

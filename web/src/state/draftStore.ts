@@ -13,7 +13,7 @@ import { MAX_POST_REQUEST_BYTES, type Audience, type Payload } from '../schema/m
 import { fileAttachmentPayloadSchema } from '../schema/file';
 import { MAX_DM_CLIENT_NONCE_BYTES } from '../schema/generated';
 import { maxDraftAttachments } from './attachments';
-import type { PendingSend } from './messages';
+import { attachedIds, type PendingSend } from './messages';
 
 const key = 'conch.web.drafts';
 
@@ -60,6 +60,8 @@ export interface StoredPending {
   readonly audience?: Audience;
   readonly threadRootId?: number;
   readonly payload?: Payload;
+  // Which of its uploaded ids the server no longer has (issue #3943).
+  readonly lost?: readonly number[];
   readonly reconcileAfter: number;
   readonly requestId?: string;
 }
@@ -78,7 +80,12 @@ export interface StoredDmPending {
   readonly draftText?: string;
   readonly fileIds: readonly number[];
   readonly outcome: 'failed' | 'unconfirmed';
-  readonly failure?: 'file_not_attachable';
+  readonly failure?: 'file_not_attachable' | 'not_sent';
+  // The newest message id the page had at the send, and the files the server
+  // no longer has (issue #3943), by their place in fileIds: the server can give
+  // the id of an expired upload to a new one, also in the same message.
+  readonly after?: number;
+  readonly lost?: readonly number[];
 }
 
 interface StoredDms {
@@ -181,6 +188,12 @@ function payloadOf(value: unknown): Payload | null | undefined {
   return { schema: fileAttachmentPayloadSchema, data: { file_ids: [...ids] } };
 }
 
+// lostOf is the ids kept as lost that are the send's own.
+function lostOf(value: unknown, ids: readonly number[]): { readonly lost?: readonly number[] } {
+  const lost = Array.isArray(value) ? ids.filter((id) => value.includes(id)) : [];
+  return lost.length === 0 ? {} : { lost };
+}
+
 function pendingOf(value: unknown, principal: number, channelId: number, encoder: TextEncoder): StoredPending | null {
   if (!isRecord(value) || !positiveId(value.localId) || value.channelId !== channelId || value.authorId !== principal) return null;
   if (typeof value.body !== 'string' || jsonBytes(value.body, encoder) > pendingBudgetBytes) return null;
@@ -203,6 +216,7 @@ function pendingOf(value: unknown, principal: number, channelId: number, encoder
     ...(audience === undefined ? {} : { audience }),
     ...(value.threadRootId === undefined ? {} : { threadRootId: value.threadRootId }),
     ...(payload === undefined ? {} : { payload }),
+    ...lostOf(value.lost, attachedIds(payload)),
     ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
   };
 }
@@ -264,13 +278,18 @@ function dmPendingOf(value: unknown, encoder: TextEncoder): StoredDmPending | nu
     !/^[A-Za-z0-9_-]+$/.test(value.nonce) || typeof value.at !== 'string' || !Number.isFinite(Date.parse(value.at))) return null;
   if (typeof value.body !== 'string' || value.body.trim() === '' || jsonBytes(value.body, encoder) > pendingBudgetBytes) return null;
   if (value.outcome !== 'failed' && value.outcome !== 'unconfirmed') return null;
-  const fileIds = fileIdsOf(value.fileIds);
-  if (fileIds === null) return null;
+  const { fileIds, lost } = value;
+  if (!Array.isArray(fileIds) || fileIds.length > maxDraftAttachments || !fileIds.every(positiveId)) return null;
+  // A new upload can have the id of a later file that is gone. The text is kept,
+  // and the later one is the lost one: uploads take the place of files in order.
+  const gone = fileIds.flatMap((id, at) => fileIds.indexOf(id) !== at || (Array.isArray(lost) && lost.includes(at)) ? [at] : []);
   const draftText = typeof value.draftText === 'string' && value.draftText.trim() === '' ? capped(value.draftText) : undefined;
   return {
     nonce: value.nonce, at: value.at, body: value.body, fileIds, outcome: value.outcome,
     ...(draftText === undefined ? {} : { draftText }),
-    ...(value.outcome === 'failed' && value.failure === 'file_not_attachable' ? { failure: value.failure } : {}),
+    ...(value.outcome === 'failed' && (value.failure === 'file_not_attachable' || value.failure === 'not_sent') ? { failure: value.failure } : {}),
+    ...(positiveId(value.after) ? { after: value.after } : {}),
+    ...(gone.length === 0 ? {} : { lost: gone }),
   };
 }
 
@@ -459,6 +478,7 @@ export function savePending(principal: number, pending: Readonly<Record<number, 
         ...(send.audience === undefined ? {} : { audience: send.audience }),
         ...(send.threadRootId === undefined ? {} : { threadRootId: send.threadRootId }),
         ...(send.payload === undefined ? {} : { payload: send.payload }),
+        ...(send.lost === undefined ? {} : { lost: send.lost }),
         ...(send.requestId === undefined ? {} : { requestId: send.requestId }),
       };
       candidates.push({ channelId: Number(id), value: stored });

@@ -48,6 +48,7 @@ export function DmRoute({ conversationId, view, onClose, viewing = true, viewerN
   const draft = drafts.forConversation(conversationId);
   const props: DmConversationViewProps = {
     conversationId,
+    ...(inboxRow === undefined ? {} : { inboxRow }),
     api,
     scope,
     viewer: me,

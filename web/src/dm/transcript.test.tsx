@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as credentials from '../api';
 import { listChannels, restore } from '../api';
 import { BlocksProvider, type Blocks } from '../blocks';
 import { PrivateCallProvider } from '../calls/PrivateCallControls';
@@ -12,9 +13,10 @@ import { DmMissedCalls, DmProvider } from './DmContext';
 import { DmRoute } from './DmRoute';
 import { DmTranscript } from './DmTranscript';
 import { removedBody } from './model';
-import { conversation, fake, fixture, later, me, mockOperationAvailability, ownMessage, peerMessage, removedMessage, snapshot, type Fake } from './testkit';
+import { conversation, fake, fixture, later, me, mockOperationAvailability, ownMessage, peerMessage, removedMessage, snapshot, snapshotNaming, type Fake } from './testkit';
 
 const scope = 'https://a.example|3';
+const readerZone = process.env.TZ;
 
 function mount(f: Fake, id = 12, draft = '', where = scope) {
   const typed: string[] = [];
@@ -30,6 +32,13 @@ const bodies = () => within(screen.getByRole('list', { name: /oldest first/ })).
 const editBox = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Edit message' });
 const saveEdit = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 const editWarning = /This message changed while you were editing/;
+
+function sendLine(body: string) {
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message to Grace' }), { target: { value: body } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+}
+
+const pendingRow = (body: string) => within(screen.getByText(body, { exact: true }).closest('li') as HTMLElement);
 
 function beginEdit(text: string) {
   fireEvent.click(screen.getByRole('button', { name: /^More actions for your message/ }));
@@ -49,14 +58,170 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  if (readerZone === undefined) delete process.env.TZ;
+  else process.env.TZ = readerZone;
 });
 
 describe('the transcript', () => {
+  it('stores two quick sends in composer order when the first is slow', async () => {
+    const first = later<undefined>();
+    const stored: string[] = [];
+    const send = vi.fn<DmApi['send']>(async (_id, request) => {
+      if (request.body === 'First line') await first.promise;
+      stored.push(request.body);
+      return { ok: true, message: { ...ownMessage(), id: 4400 + stored.length, body: request.body, client_nonce: request.client_nonce } };
+    });
+    mount(fake({ send }));
+    await ready();
+    sendLine('First line');
+    sendLine('Second line');
+    await act(async () => { first.resolve(undefined); await first.promise; });
+    expect(stored).toEqual(['First line', 'Second line']);
+    expect(bodies().slice(-2)).toEqual(stored);
+  });
+
+  it('starts an empty lane in the same tick, draws both lines, and lets the next request go after three seconds', async () => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const second = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    mount(fake({ send }));
+    await ready();
+    vi.useFakeTimers();
+    sendLine('Waiting for an answer');
+    expect(send).toHaveBeenCalledTimes(1);
+    sendLine('Next in line');
+    expect(bodies().slice(-2)).toEqual(['Waiting for an answer', 'Next in line']);
+    expect(pendingRow('Next in line').getByText('Sending…')).toBeDefined();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(send.mock.calls.map(([, request]) => request.body)).toEqual(['Waiting for an answer', 'Next in line']);
+  });
+
+  it('keeps a lane through a channel and another DM, which can send independently', async () => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const queued = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValueOnce(first.promise).mockResolvedValueOnce({ ok: false, failure: 'rate_limited' }).mockReturnValueOnce(queued.promise);
+    const f = fake({ send });
+    const view = (id: number | null) => <DmProvider api={f.api} scope={scope} me={me}>{id === null ? <p>Channel</p> : <DmRoute conversationId={id} />}</DmProvider>;
+    const { rerender } = render(view(12));
+    await ready();
+    sendLine('First to Grace');
+    sendLine('Second to Grace');
+    rerender(view(null));
+    rerender(view(14));
+    await ready();
+    sendLine('A different conversation');
+    expect(send.mock.calls.map(([id, request]) => [id, request.body])).toEqual([[12, 'First to Grace'], [14, 'A different conversation']]);
+    rerender(view(null));
+    await act(async () => { first.resolve({ ok: true, message: ownMessage() }); await first.promise; });
+    expect(send.mock.calls.map(([id, request]) => [id, request.body])).toEqual([[12, 'First to Grace'], [14, 'A different conversation'], [12, 'Second to Grace']]);
+    rerender(view(12));
+    await ready();
+    expect(pendingRow('Second to Grace').getByText('Sending…')).toBeDefined();
+    await act(async () => { queued.resolve({ ok: false, failure: 'unconfirmed' }); await queued.promise; });
+    expect(pendingRow('Second to Grace').getByRole('button', { name: 'Retry' })).toBeDefined();
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['rate_limited', 'unconfirmed'] as const)('puts a %s Retry at the end using its original nonce', async (failure) => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const second = later<Awaited<ReturnType<DmApi['send']>>>();
+    const third = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
+      .mockResolvedValueOnce({ ok: false, failure });
+    mount(fake({ send }));
+    await ready();
+    sendLine('Needs another try');
+    sendLine('Already waiting');
+    sendLine('Also waiting');
+    await act(async () => { first.resolve({ ok: false, failure }); await first.promise; });
+    const failed = pendingRow('Needs another try');
+    expect(failed.getByRole('button', { name: 'Discard' })).toBeDefined();
+    fireEvent.click(failed.getByRole('button', { name: 'Retry' }));
+    expect(bodies().slice(-3)).toEqual(['Already waiting', 'Also waiting', 'Needs another try']);
+    expect(send).toHaveBeenCalledTimes(2);
+    await act(async () => { second.resolve({ ok: true, message: ownMessage() }); await second.promise; });
+    expect(send).toHaveBeenCalledTimes(3);
+    await act(async () => { third.resolve({ ok: true, message: ownMessage() }); await third.promise; });
+    expect(send.mock.calls.map(([, request]) => request.body)).toEqual(['Needs another try', 'Already waiting', 'Also waiting', 'Needs another try']);
+    expect(send.mock.calls[3]).toEqual(send.mock.calls[0]);
+    fireEvent.click(pendingRow('Needs another try').getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByText('Needs another try')).toBeNull();
+  });
+
+  it('checks the sign-in again when the lane starts the next request', async () => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValueOnce(first.promise).mockResolvedValue({ ok: false, failure: 'rate_limited' });
+    const credential = vi.spyOn(credentials, 'credentialIsStill').mockReturnValue(true);
+    vi.spyOn(credentials, 'credentialMark').mockReturnValue({ credential: 'mark' });
+    mount(fake({ send }));
+    await ready();
+    sendLine('First request');
+    sendLine('Still waiting');
+    credential.mockReturnValue(false);
+    await act(async () => { first.resolve({ ok: true, message: ownMessage() }); await first.promise; });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(pendingRow('Still waiting').getByRole('alert').textContent).toBe('Not sent.');
+  });
+
+  it.each(['dms_off', 'unavailable', 'unauthorized', 'forbidden'] as const)('holds a queued send when a POST is refused (%s) after leaving the conversation', async (failure) => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValueOnce(first.promise).mockResolvedValue({ ok: false, failure: 'rate_limited' });
+    const f = fake({ send });
+    const view = (open: boolean) => <DmProvider api={f.api} scope={scope} me={me}>{open ? <DmRoute conversationId={12} /> : null}</DmProvider>;
+    const { rerender } = render(view(true));
+    await ready();
+    sendLine('First request');
+    sendLine('Still waiting');
+    rerender(view(false));
+    await act(async () => { first.resolve({ ok: false, failure }); await first.promise; });
+    expect(send).toHaveBeenCalledTimes(1);
+    rerender(view(true));
+    await ready();
+    expect(pendingRow('Still waiting').getByRole('alert').textContent).toBe('Not sent.');
+    expect(pendingRow('Still waiting').getByRole('button', { name: 'Retry' })).toBeDefined();
+  });
+
+  it.each(['block', 'settings', 'stream break', 'browser outage'] as const)('holds a queued send through a %s and recovery while the transcript is closed', async (change) => {
+    const first = later<Awaited<ReturnType<DmApi['send']>>>();
+    const send = vi.fn<DmApi['send']>().mockReturnValueOnce(first.promise).mockResolvedValue({ ok: false, failure: 'rate_limited' });
+    const f = fake({ send });
+    const view = (open: boolean, blocked: readonly number[] = []) => (
+      <BlocksProvider value={{ blocked: new Set(blocked), loaded: true, list: [], block: vi.fn(), unblock: vi.fn(), signal: vi.fn() }}>
+        <DmProvider api={f.api} scope={scope} me={me}>{open ? <DmRoute conversationId={12} /> : null}</DmProvider>
+      </BlocksProvider>
+    );
+    const { rerender } = render(view(true));
+    await ready();
+    sendLine('First request');
+    sendLine('Still waiting');
+    const nonce = screen.getByText('Still waiting').closest('li')?.dataset['pending'];
+    rerender(view(false));
+    if (change === 'block') rerender(view(false, [conversation().peer_id]));
+    else if (change === 'browser outage') fireEvent(window, new Event('offline'));
+    else await act(async () => {
+      f.frames({ type: change === 'stream break' ? 'lost' : 'settings' });
+      await Promise.resolve();
+    });
+    rerender(view(true));
+    await ready();
+    expect(pendingRow('Still waiting').getByRole('alert').textContent).toBe('Not sent.');
+    await act(async () => { first.resolve({ ok: true, message: ownMessage() }); await first.promise; });
+    expect(send).toHaveBeenCalledTimes(1);
+    fireEvent.click(pendingRow('Still waiting').getByRole('button', { name: 'Retry' }));
+    expect(send.mock.calls[1]?.[1].client_nonce).toBe(nonce);
+  });
+
   it('puts Back, the peer heading and the named Call button in one header', async () => {
     const name = 'bob';
-    const f = fake({ get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), peer_name: name } }) });
+    const f = fake({
+      get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), peer_name: name } }),
+      snapshot: vi.fn<DmApi['snapshot']>().mockResolvedValue({ ok: true, value: snapshotNaming(name) }),
+    });
     const invite = vi.fn<PrivateCallAPI['invite']>();
     const calls: PrivateCallAPI = {
       subscribe: vi.fn(),
@@ -99,6 +264,25 @@ describe('the transcript', () => {
       expect(row?.querySelector('.msg-head .author')?.textContent).toBe(name);
       expect(row?.querySelector('.msg-head time')?.getAttribute('datetime')).toBe(history.messages.at(-index - 1)?.created_at);
     }
+  });
+
+  it('moves existing message times to a new reader zone without losing the draft', async () => {
+    process.env.TZ = 'UTC';
+    mount(fake());
+    await ready();
+    const own = screen.getByText('Sure. Here is the draft.').closest('li');
+    if (own === null) throw new Error('Missing the own-message row');
+    expect(own.querySelector('.msg-head time')?.textContent).toBe('09:05');
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' });
+    fireEvent.change(box, { target: { value: 'half typed' } });
+
+    process.env.TZ = 'America/Los_Angeles';
+    fireEvent.focus(window);
+    expect(own.querySelector('.msg-head time')?.textContent).toBe('01:05');
+    expect(own.querySelector('.msg-head time')?.getAttribute('title')).toBe('Nov 19, 2026, 01:05');
+    expect(within(own).getByRole('button', { name: 'More actions for your message from 01:05' })).toBeDefined();
+    expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBe(box);
+    expect(box.value).toBe('half typed');
   });
 
   it('names your own messages by your display name and initial, not "You" (issue #3126)', async () => {
@@ -1589,5 +1773,43 @@ describe('the transcript with a missed call', () => {
     await waitFor(() => { expect(marked).toHaveBeenCalledWith(12, entry); });
     await settle();
     expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 0]]);
+  });
+});
+
+// Issue #3941: an enlarged picture is a small box over a backdrop too dark to
+// read through, and the newest message is behind it.
+describe('the transcript under a dialog', () => {
+  it.each([
+    ['waits for a backdrop too dark to read through to go', 0.75, 0],
+    ['reads on under one that leaves the messages readable', 0.55, 1],
+  ])('%s', async (_name, alpha, marks) => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('test-backdrop')) return new DOMRect(0, 0, 800, 800);
+      return this.getAttribute('role') === 'log' || this.matches('li[data-message]') ? new DOMRect(0, 100, 800, 600) : new DOMRect();
+    });
+    const backdrop = document.createElement('div');
+    backdrop.className = 'test-backdrop';
+    backdrop.style.cssText = `position: fixed; background-color: rgba(0, 0, 0, ${String(alpha)})`;
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.append(backdrop, dialog);
+    try {
+      const f = fake();
+      mount(f);
+      await ready();
+      await act(() => new Promise<void>((resolve) => { setTimeout(resolve, 20); }));
+      expect(f.api.markRead).toHaveBeenCalledTimes(marks);
+      await act(async () => {
+        backdrop.remove();
+        dialog.remove();
+        await Promise.resolve();
+      });
+      await waitFor(() => { expect(f.api.markRead).toHaveBeenCalledTimes(1); });
+    } finally {
+      backdrop.remove();
+      dialog.remove();
+      bounds.mockRestore();
+    }
   });
 });

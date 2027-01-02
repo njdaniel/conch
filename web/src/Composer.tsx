@@ -3,7 +3,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { closedShortcodeAt, completeShortcode, completionAt, emojiNow, exactEmoji, insertAt, loadEmoji, type Emoji, type EmojiIndex } from './emoji/emoji';
 import { Glyph } from './Icons';
 import { ariaShortcut, matchesShortcut, messageShortcuts, type ShortcutRow } from './KeyboardShortcuts';
-import { formatSize, isPreviewType } from './fileSize';
+import { formatSize, isPreviewType, uploadRefusalLine } from './fileSize';
 import { formatText, type FormatKind } from './formatting';
 import { completeMention, mentionAt } from './mention';
 import { validateImage } from './image';
@@ -53,6 +53,38 @@ export function PausedLine({ id, paused, text, held }: { readonly id: string; re
   return paused ? <p id={id} className="hint">{text}</p> : null;
 }
 
+export function sendOnEnter(event: KeyboardEvent, paused: boolean, held: HeldSend, submit: () => void) {
+  if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
+  event.preventDefault();
+  // A key held down asks once, also when the break ends under it.
+  if (event.repeat && (paused || held.count > 0)) return;
+  submit();
+}
+
+export function useComposerFiles(accept: ((files: readonly File[]) => void | Promise<void>) | null, scope = '') {
+  const [refused, setRefused] = useState<string | null>(null);
+  function add(files: readonly File[]) {
+    if (files.length === 0) return;
+    setRefused(accept === null ? scope : null);
+    return accept?.(files);
+  }
+  return {
+    add,
+    error: refused === scope ? 'Wait for the server to connect, then add the file again.' : null,
+    drop: {
+      onDragOver(event: DragEvent<HTMLElement>) {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      },
+      onDrop(event: DragEvent<HTMLElement>) {
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length === 0) return;
+        event.preventDefault();
+        void add(files);
+      },
+    },
+  };
+}
+
 const channelValue = 'channel';
 const whisperValue = 'whisper';
 const netValue = (id: number) => `net:${String(id)}`;
@@ -87,9 +119,10 @@ export function ComposerAttachmentProvider({ value, children }: { readonly value
   return <ComposerAttachmentContext.Provider value={value}>{children}</ComposerAttachmentContext.Provider>;
 }
 
-function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry }: {
+function DraftPreview({ attachment, busy, waiting, onSpoiler, onRemove, onCancel, onRetry }: {
   readonly attachment: DraftAttachment;
   readonly busy: boolean;
+  readonly waiting: boolean;
   readonly onSpoiler: (spoiler: boolean) => void;
   readonly onRemove: () => void;
   readonly onCancel: () => void;
@@ -118,6 +151,9 @@ function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry
     };
   }, [attachment.bytes, image]);
 
+  const error = attachment.retryAt !== undefined && !waiting
+    ? uploadRefusalLine(attachment.filename, 'rate_limited', '', 0)
+    : attachment.error ?? 'Upload failed. Try again.';
   return (
     <li className="draft-attachment">
       {!image ? <span className="draft-image-fallback" aria-hidden="true">File</span> : url !== null && !broken ? <img src={url} alt="" onError={() => { setBroken(true); }} /> : <span className="draft-image-fallback" aria-hidden="true">Image</span>}
@@ -132,8 +168,8 @@ function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry
       ) : null}
       {attachment.status === 'failed' || attachment.status === 'cancelled' ? (
         <>
-          {attachment.status === 'failed' ? <span role="alert" className="draft-attachment-error">{attachment.error ?? 'Upload failed. Try again.'}</span> : <span className="hint">Upload cancelled.</span>}
-          <button type="button" onClick={onRetry} aria-label={`Retry upload of ${attachment.filename}`}>Retry</button>
+          {attachment.status === 'failed' ? <span role="alert" className="draft-attachment-error">{error}</span> : <span className="hint">Upload cancelled.</span>}
+          {waiting ? null : <button type="button" onClick={onRetry} aria-label={`Retry upload of ${attachment.filename}`}>Retry</button>}
         </>
       ) : null}
       <button
@@ -287,6 +323,16 @@ export function Composer({
   const [insertions, setInsertions] = useState(0);
   const fileDraft = useContext(ComposerAttachmentContext);
   const attachments = fileDraft.attachments;
+  const [retryClock, setRetryClock] = useState(0);
+  // The page's own clock: a computer clock that is set back must not stretch the wait.
+  const now = Math.max(performance.now(), retryClock);
+  const nextRetry = attachments.reduce((next, { retryAt }) =>
+    retryAt !== undefined && retryAt > now ? Math.min(next, retryAt) : next, Infinity);
+  useEffect(() => {
+    if (nextRetry === Infinity) return;
+    const timer = window.setTimeout(() => { setRetryClock(nextRetry); }, Math.max(0, nextRetry - performance.now()));
+    return () => { window.clearTimeout(timer); };
+  }, [nextRetry]);
   const [inputError, setInputError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const validationGeneration = useRef(0);
@@ -429,7 +475,7 @@ export function Composer({
   }
 
   const complete = enabled && !busy && (draft.trim() !== '' || attachments.length > 0) && (!whispering || chosen.length > 0);
-  const canSend = complete && !paused;
+  const canSend = complete && !paused && nextRetry === Infinity;
 
   function submit() {
     if (complete && paused) held.hold();
@@ -453,11 +499,7 @@ export function Composer({
     }
     // Enter sends, Shift+Enter adds a line; Enter while composing (an input
     // method choosing a character) is not a send.
-    if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    // A key held down asks once, also when the break ends under it.
-    if (event.repeat && (paused || held.count > 0)) return;
-    submit();
+    sendOnEnter(event, paused, held, submit);
   }
 
   function choose(next: string) {
@@ -470,7 +512,7 @@ export function Composer({
   }
 
   async function addFiles(incoming: readonly File[]): Promise<void> {
-    if (!enabled || busy || incoming.length === 0) return;
+    if (busy) return;
     fileDraft.editing();
     const generation = ++validationGeneration.current;
     const frozenScope = scope;
@@ -504,18 +546,14 @@ export function Composer({
     setInputError(errors.length === 0 ? null : errors.join(' '));
   }
 
-  function paste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
-    const files = Array.from(event.clipboardData.files);
-    if (files.length === 0) return;
-    event.preventDefault();
-    void addFiles(files);
-  }
+  const files = useComposerFiles(enabled ? addFiles : null, scope);
+  const fileError = files.error ?? inputError;
 
-  function drop(event: DragEvent<HTMLFormElement>): void {
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0 || !enabled) return;
+  function paste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
+    const incoming = Array.from(event.clipboardData.files);
+    if (incoming.length === 0) return;
     event.preventDefault();
-    void addFiles(files);
+    void files.add(incoming);
   }
 
   return (
@@ -524,10 +562,7 @@ export function Composer({
       aria-label="Message composer"
      
       data-shortcut-region="field"
-      onDragOver={(event) => {
-        if (enabled && event.dataTransfer.types.includes('Files')) event.preventDefault();
-      }}
-      onDrop={drop}
+      {...files.drop}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
@@ -569,6 +604,7 @@ export function Composer({
               key={attachment.clientId}
               attachment={attachment}
               busy={busy}
+              waiting={(attachment.retryAt ?? 0) > now}
               onSpoiler={(spoiler) => { fileDraft.spoiler(attachment.clientId, spoiler); }}
               onRemove={() => { fileDraft.remove(attachment.clientId); }}
               onCancel={() => { fileDraft.cancel(attachment.clientId); }}
@@ -577,7 +613,7 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      {inputError === null ? null : <p role="alert" className="notice">{inputError}</p>}
+      {fileError === null ? null : <p role="alert" className="notice">{fileError}</p>}
       {emojiOpen && editable ? <EmojiPicker onPick={pickEmoji} onClose={closePicker} /> : null}
       {suggesting ? (
         <ul id="composer-emoji-list" className="emoji-suggestions" role="listbox" aria-label="Emoji suggestions">
@@ -621,8 +657,8 @@ export function Composer({
         tabIndex={-1}
         onChange={(event) => {
           const input = event.currentTarget;
-          const files = Array.from(input.files ?? []);
-          void addFiles(files).finally(() => {
+          const incoming = Array.from(input.files ?? []);
+          void Promise.resolve(files.add(incoming)).finally(() => {
             input.value = '';
           });
         }}
@@ -761,24 +797,26 @@ export function Composer({
       />
       {/* After the box in tab order, so it costs the log nothing; at every width it
           is closed until this button opens it. */}
-      <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
-      <button
-        ref={emojiButton}
-        type="button"
-        className="attach-image emoji-trigger"
-        aria-label="Add emoji"
-        aria-haspopup="dialog"
-        aria-expanded={emojiOpen && editable}
-        disabled={!enabled || busy}
-        onClick={() => { setEmojiOpen(!emojiOpen); }}
-      >
-        <Glyph name="smile" />
-        <span className="label">Add emoji</span>
-      </button>
-      <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
-        <Glyph name="send" />
-        <span className="label">Send</span>
-      </button>
+      <div className="composer-actions">
+        <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
+        <button
+          ref={emojiButton}
+          type="button"
+          className="attach-image emoji-trigger"
+          aria-label="Add emoji"
+          aria-haspopup="dialog"
+          aria-expanded={emojiOpen && editable}
+          disabled={!enabled || busy}
+          onClick={() => { setEmojiOpen(!emojiOpen); }}
+        >
+          <Glyph name="smile" />
+          <span className="label">Add emoji</span>
+        </button>
+        <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
+          <Glyph name="send" />
+          <span className="label">Send</span>
+        </button>
+      </div>
       </div>
       <PausedLine id={pausedId} paused={paused} text={pausedText} held={held.count} />
       {target.refusal === null ? null : <p role="alert" className="notice">{target.refusal}</p>}

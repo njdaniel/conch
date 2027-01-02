@@ -216,11 +216,11 @@ describe('the refusal lines', () => {
     expect(refusalLine('invalid', 'channel_archived', change)).toBe(archivedLine);
     expect(refusalLine('invalid', 'permission_denied', change)).toContain('permission');
     expect(refusalLine('invalid', 'surprise', change)).toBe('The server could not change the channel. Nothing was changed.');
-    expect(refusalLine('network', undefined, change)).toContain('Cannot reach the server');
+    expect(refusalLine('network', undefined, change)).toBe('No answer from the server. This page cannot tell whether the channel was changed.');
   });
 
   it('turn an archived upload into the archived line, and other codes keep theirs', () => {
     expect(uploadRefusalLine('a.png', 'channel_archived', 'SERVER WORDS')).toBe(archivedLine);
-    expect(uploadRefusalLine('a.png', 'uploads_disabled', 'off')).toBe('off');
+    expect(uploadRefusalLine('a.png', 'temporary_room_not_allowed', 'off')).toBe('off');
   });
 });

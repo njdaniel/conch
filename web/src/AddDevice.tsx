@@ -14,6 +14,7 @@
 // The device that opens it is asked to confirm whose account it signs into,
 // and to sign out whoever is signed in there first (SignInLink.tsx).
 import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from './appLimit';
 import { waitWords } from './Invite';
@@ -26,9 +27,9 @@ import { timeOf } from './time';
 
 type Line = { readonly text: string; readonly refused: boolean };
 
-// makeLine is the plain words for a link the server would not make.
+// makeLine is the plain words when making a link does not get a yes.
 function makeLine(result: { readonly failure: api.ApiFailure; readonly code?: string; readonly retryAfter?: number }): string {
-  if (result.failure === 'network') return 'Cannot reach the server. No link was made; try again.';
+  if (lostAnswer(result)) return `${writeRefusalLine(result, '', 'the link was made')} It may exist now: look for it below before you make another.`;
   if (result.code === DESKTOP_UNAVAILABLE) return `${desktopUnavailableLine} No link was made.`;
   switch (result.code) {
     case 'too_many_device_links':
@@ -62,19 +63,24 @@ export function AddDevice({ origin, insecure, onUnauthorized }: { readonly origi
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   const [links, setLinks] = useState<readonly SignInLinkV1[] | null>(null);
   const [listLine, setListLine] = useState<string | null>(null);
+  const [closeLine, setCloseLine] = useState<string | null>(null);
+  const listRead = useRef(0);
 
-  const refresh = useCallback(() => {
-    void api.listDeviceLinks().then((result) => {
+  const refresh = useCallback(async () => {
+    const read = ++listRead.current;
+    const result = await api.listDeviceLinks();
+    if (read === listRead.current) {
       if (result.ok) {
         setLinks(result.value);
         setListLine(null);
       } else if (result.failure === 'unauthorized') onUnauthorized();
       else setListLine('Could not read your open device links.');
-    });
+    }
+    return read === listRead.current && result.ok ? result.value : null;
   }, [onUnauthorized]);
 
   useEffect(() => {
-    refresh();
+    void refresh();
   }, [refresh]);
 
   // A share that starts hides the link at once.
@@ -103,7 +109,7 @@ export function AddDevice({ origin, insecure, onUnauthorized }: { readonly origi
         setRevealed(false);
         setCopied('no');
         setLabel('');
-        refresh();
+        void refresh();
         return;
       }
       if (result.failure === 'unauthorized') {
@@ -111,6 +117,7 @@ export function AddDevice({ origin, insecure, onUnauthorized }: { readonly origi
         return;
       }
       setLine({ text: makeLine(result), refused: true });
+      if (lostAnswer(result)) void refresh();
     });
   }
 
@@ -132,24 +139,34 @@ export function AddDevice({ origin, insecure, onUnauthorized }: { readonly origi
     }
   }
 
-  function done() {
+  function forgetLink() {
     address.current = null;
     setMade(null);
     setRevealed(false);
     setCopied('no');
-    refresh();
+  }
+
+  function done() {
+    forgetLink();
+    void refresh();
   }
 
   function close(link: SignInLinkV1) {
+    setCloseLine(null);
     void api.closeDeviceLink(link.id).then((result) => {
       if (result.ok || (result.failure !== 'network' && result.code === 'sign_in_link_not_found')) {
         if (made?.id === link.id) done();
-        else refresh();
+        else void refresh();
         setListLine(null);
         return;
       }
       if (result.failure === 'unauthorized') onUnauthorized();
-      else setListLine(result.failure === 'network' ? 'Cannot reach the server. The link is still open; try again.' : 'Could not close that link.');
+      else if (lostAnswer(result)) {
+        setCloseLine(writeRefusalLine(result, '', 'the link was closed'));
+        void refresh().then((now) => {
+          if (made?.id === link.id && now !== null && !now.some((row) => row.id === link.id)) forgetLink();
+        });
+      } else setListLine('Could not close that link.');
     });
   }
 
@@ -241,6 +258,7 @@ export function AddDevice({ origin, insecure, onUnauthorized }: { readonly origi
         {line?.text ?? ''}
       </p>
       <h4>Open device links</h4>
+      {closeLine === null ? null : <p role="alert" className="notice">{closeLine}</p>}
       {listLine === null ? null : <p className="notice">{listLine}</p>}
       {links === null ? (
         <p className="hint">Loading…</p>

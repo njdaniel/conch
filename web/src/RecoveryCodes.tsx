@@ -1,8 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { busyButton } from './busyButton';
+import { noAnswer } from './noAnswer';
 
-export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () => void }) {
+// A new set is asked for and not shown yet: the old codes may have stopped
+// working, and the page says so until a set was shown (issue #3932). It is
+// marked before the request, and kept for this tab, so that the page still
+// says it when Settings was closed or the page reloaded in the middle. The
+// mark is the person's id, and never a code.
+const unseenKey = 'conch.web.recovery-codes-unseen';
+
+function readUnseen(principal: number): boolean {
+  try {
+    return window.sessionStorage.getItem(unseenKey) === String(principal);
+  } catch {
+    return false;
+  }
+}
+
+function keepUnseen(principal: number, unseen: boolean): void {
+  try {
+    if (unseen) window.sessionStorage.setItem(unseenKey, String(principal));
+    else window.sessionStorage.removeItem(unseenKey);
+  } catch {
+    // Without storage the page says it only while it stays open.
+  }
+}
+
+export function RecoveryCodes({ principal, onUnauthorized }: { readonly principal: number; readonly onUnauthorized: () => void }) {
   const lifecycle = useRef<AbortController | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [statusProblem, setStatusProblem] = useState<string | null>(null);
@@ -11,6 +36,7 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  const [unseen, setUnseen] = useState(() => readUnseen(principal));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -29,9 +55,14 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
     if (signal === undefined || busy) return;
     setBusy(true);
     setProblem('');
+    keepUnseen(principal, true);
     void api.generateRecoveryCodes(signal).then((result) => {
       if (signal.aborted) return;
       setBusy(false);
+      const lost = !result.ok && result.failure === 'network';
+      // Refused, nothing was replaced: what was so before is still so.
+      if (!lost) keepUnseen(principal, unseen && !result.ok);
+      setUnseen(lost || (unseen && !result.ok));
       if (result.ok) {
         setCodes(result.value.codes);
         setRemaining(result.value.codes.length);
@@ -39,7 +70,7 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
       } else if (result.failure === 'unauthorized') {
         onUnauthorized();
       } else {
-        setProblem(result.code === 'reauth_required' ? 'Confirm your sign-in to generate recovery codes.' : 'Could not generate recovery codes. Try again.');
+        if (!lost) setProblem(result.code === 'reauth_required' ? 'Confirm your sign-in to generate recovery codes.' : 'Could not generate recovery codes. Try again.');
         void api.recoveryCodeStatus(signal).then((status) => {
           if (!signal.aborted && status.ok) setRemaining(status.value.remaining);
         });
@@ -61,7 +92,11 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
   }
   return (
     <>
-      {remaining === 0 ? (
+      {unseen ? (
+        <p className="notice" role="alert">
+          {noAnswer('your recovery codes were replaced', 'Codes you saved before may no longer work. Make a new set and save it.')}
+        </p>
+      ) : remaining === 0 ? (
         <p className="notice" role="alert">
           You have no recovery codes. Without them, you cannot get back in if you lose your password. Make new ones now.
         </p>

@@ -37,6 +37,94 @@ async function signOut(page: Page) {
   await page.getByRole('group', { name: /^Sign out of this browser\?/ }).getByRole('button', { name: 'Yes, sign out', exact: true }).click();
 }
 
+test('#3920 two quick direct messages are stored in the order they were sent', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { author, peer, path } = await seed(world, secrets);
+  const { page } = await meet();
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, author.principal.name);
+  const dm = await openDm(page, peer.principal.name);
+  const first = 'First line';
+  const second = 'Second line';
+  const replies: string[] = [];
+
+  await page.route((url) => url.pathname === path, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const { body } = route.request().postDataJSON() as PostDMMessageRequestV1;
+    if (body === first) await new Promise((resolve) => setTimeout(resolve, 1000));
+    const response = await route.fetch();
+    replies.push(body);
+    await route.fulfill({ response });
+  });
+
+  const box = dm.getByRole('textbox', { name: `Message to ${peer.principal.name}` });
+  for (const body of [first, second]) {
+    await box.fill(body);
+    await box.press('Enter');
+  }
+  await expect.poll(() => replies.length).toBe(2);
+  const { messages } = await ok(world, peer.token, 'GET', `${path}?order=asc`, listDMMessagesResponseV1);
+  expect(messages.map((message) => message.body)).toEqual([first, second]);
+  expect(replies).toEqual([first, second]);
+});
+
+test('#3919 typing in a DM through a real break keeps the draft until Send', { tag: '@cross' }, async ({ meet, secrets, world }) => {
+  const { author, peer, path } = await seed(world, secrets);
+  const { page, context } = await meet();
+  await page.addInitScript(() => {
+    const sockets: WebSocket[] = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sockets.push(this);
+      }
+    };
+    Object.assign(window, { closeStreams: () => {
+      for (const socket of sockets.splice(0)) socket.close();
+    } });
+  });
+  const personOpen = page.waitForEvent('websocket', { predicate: (ws) => personStream.test(ws.url()) });
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, author.principal.name);
+  const dm = await openDm(page, peer.principal.name);
+  const box = dm.getByRole('textbox', { name: `Message to ${peer.principal.name}` });
+  const send = dm.getByRole('button', { name: 'Send', exact: true });
+  const first = 'Will you be ';
+  const rest = 'here tomorrow?';
+  let posts = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === path) posts++;
+  });
+  await box.click();
+  await page.keyboard.type(first);
+  await expect(send).toBeEnabled();
+  const personClosed = (await personOpen).waitForEvent('close');
+  await context.setOffline(true);
+  await page.evaluate(() => { (window as unknown as { closeStreams: () => void }).closeStreams(); });
+  await personClosed;
+  await expect(statusLine(page)).toContainText('Reconnecting');
+  await page.keyboard.type(rest);
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue(first + rest);
+  await page.keyboard.press('Enter');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue(first + rest);
+  await expect(send).toBeDisabled();
+  await expect(dm.getByRole('alert')).toHaveText('Not sent yet. Sending is paused until the server is back. Your draft is kept.');
+  expect(posts).toBe(0);
+
+  await context.setOffline(false);
+  await expect(dm.getByRole('alert')).toHaveText('The server is back. Your message is not sent yet: send it again.');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue(first + rest);
+  const history = async () => (await ok(world, author.token, 'GET', path, listDMMessagesResponseV1)).messages.map(({ body }) => body);
+  expect(await history()).toEqual([]);
+  expect(posts).toBe(0);
+  await send.click();
+  await expect(box).toHaveValue('');
+  await expect.poll(history).toEqual([first + rest]);
+  expect(posts).toBe(1);
+});
+
 test('#3896 restores a DM draft and unconfirmed sends without posting again', { tag: '@cross' }, async ({ meet, secrets, world }) => {
   const { author, peer, path } = await seed(world, secrets);
   const { page } = await meet();
@@ -200,7 +288,7 @@ test('#3896 restores uploaded files and the original edit text, and keeps a retr
   expect(response.request().postDataJSON()).toEqual(sent);
   expect(response.status()).toBe(409);
   expect(await response.json()).toMatchObject({ code: 'dm_file_not_attachable' });
-  await expect(pending.getByRole('alert')).toHaveText('The server refused an attachment.');
+  await expect(pending.getByRole('alert')).toHaveText('The server refused an attachment. Check first-upload.txt, second-upload.txt.');
   await expect(pending.getByText(body, { exact: true })).toBeVisible();
   await expect(composer).toHaveValue('A different message in progress.');
 });

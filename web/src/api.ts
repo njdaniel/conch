@@ -1,6 +1,6 @@
 import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, type ListBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
-import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
+import { listPendingNotificationsResponseV2, type ListChannelNotificationsResponseV1, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
 import type { TypingRequestV1 } from './schema/generated';
@@ -264,6 +264,7 @@ import { fromServer, type Validator } from './schema/validate';
 import { call, documentTag, fileQuery, ifMatchCall, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId, type Params } from './platform/operations';
 import { previewResponseV1, type PreviewResponseV1 } from './schema/preview';
 import { platform } from './platform';
+import { withRequestDeadline } from './requestDeadline';
 import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './platform/types';
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { channelNotFound, type ChannelTarget } from './channelTarget';
@@ -273,7 +274,9 @@ import { memberSession, operatorSession } from './state/auth';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
 // Why a call failed. unauthorized is a 401: the server does not accept the
-// credential. network means no answer at all. invalid is any other reply
+// credential. network means no answer at all: a write may have been done all
+// the same. The ways in count one cut off before its end as that too (see
+// readBody). invalid is any other reply
 // (another status, or a body that is not the schema's shape); when the server
 // refused with an error document, code is its code (run_not_found, say).
 export type ApiFailure = 'unauthorized' | 'network' | 'invalid';
@@ -845,7 +848,8 @@ export function hasToken(): boolean {
 // under an operator's tab credential that the next load would prefer (issue
 // #469); forgetStored ends that one first. A credential stored since this page
 // looked (another tab signed in) is not this page's to replace or forget: the
-// answer is 'stored', and the page checks it as on load.
+// answer is 'stored', nothing is sent, and the page checks whose it is before
+// it goes on (issue #3931).
 export async function signIn(candidate: string): Promise<ApiResult<WhoAmIResponseV1> | { readonly ok: false; readonly failure: 'held' | 'stored' }> {
   if (unchecked !== null && !stillStored(unchecked)) unchecked = null;
   if (pending !== null || unchecked !== null) return { ok: false, failure: 'held' };
@@ -919,7 +923,12 @@ export interface Restored {
 // again, or shows the sign-in form): a late answer then changes nothing, and
 // the credential stays one that could not be checked, which signing in does
 // not overwrite.
-export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>> {
+//
+// meant, when given, says whether the person is who this page is for (issue
+// #3931: another tab signed in while this one showed the sign-in page). If
+// not, the answer is 'other' and nothing is taken up: the credential stays
+// where it is, for the tab that stored it.
+export async function restore(signal?: AbortSignal, meant?: (who: WhoAmIResponseV1) => boolean): Promise<ApiResult<Restored> | { readonly ok: false; readonly failure: 'other'; readonly principal: WhoAmIResponseV1 }> {
   pending = null;
   pin(null);
   let held = platform.credentials.read();
@@ -932,8 +941,16 @@ export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>
     if (result.failure === 'unauthorized') {
       platform.credentials.drop(held);
       unchecked = null;
+      // Another tab may have signed that person out and someone else in while
+      // this was asked. Nothing of this page's has ended then: the one kept
+      // now is checked instead. On load (no meant) the answer stands.
+      if (meant !== undefined && !stillStored(held) && hasToken()) return restore(signal, meant);
     }
     return result;
+  }
+  if (meant !== undefined && !meant(result.value)) {
+    unchecked = null;
+    return { ok: false, failure: 'other', principal: result.value };
   }
   const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
   const visit = held.place === 'lasting' && visitOf(result.value) !== null;
@@ -1092,11 +1109,11 @@ export async function endSignIn(id: number): Promise<ApiResult<null>> {
 // readSent is the answer to a write with the signed-in credential, read as
 // an invite call's is: the server's code, its line and its Retry-After on a
 // refusal, the schema's shape on a success.
-async function readSent<T>(reply: PostReply, check: Validator<T>): Promise<InviteResult<T>> {
+async function readSent<T>(reply: PostReply, check: Validator<T>, cut?: ApiFailure): Promise<InviteResult<T>> {
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   if (!reply.res.ok) return inviteRefused(reply.res);
-  return readBody(reply.res, check);
+  return readBody(reply.res, check, cut);
 }
 
 // readDone is readSent for a write whose answer is its status alone.
@@ -1182,7 +1199,7 @@ export async function resetPassword(signInCode: string, password: string): Promi
   const res = await sendOpen(call('resetPassword'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  return readBody(res, passwordUpdatedResponseV1);
+  return readBody(res, passwordUpdatedResponseV1, 'network');
 }
 
 // An operator's setup (design §5.3): the host makes a one-use setup token
@@ -1213,7 +1230,7 @@ export async function redeemSetupToken(token: string): Promise<InviteResult<Setu
   const res = await sendOpen(call('setupRedeem'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const redeemed = await readBody(res, redeemSetupTokenResponseV1);
+  const redeemed = await readBody(res, redeemSetupTokenResponseV1, 'network');
   if (!redeemed.ok) return redeemed;
   const held: Held = { token: redeemed.value.token, place: 'tab' };
   if (run !== setupRun) {
@@ -1255,14 +1272,14 @@ async function sendSetup(request: Call, body?: unknown): Promise<PostReply> {
 // /v1/password/mine), replacing any it had: the host-made token is the proof.
 export async function setupPassword(password: string): Promise<InviteResult<PasswordUpdatedResponseV1>> {
   const request: SetPasswordRequestV1 = { password };
-  return readSent(await sendSetup(call('setPassword'), request), passwordUpdatedResponseV1);
+  return readSent(await sendSetup(call('setPassword'), request), passwordUpdatedResponseV1, 'network');
 }
 
 // enrollAuthenticator starts the authenticator's enrolment (POST
 // /v1/totp/enroll): a new secret, shown in this answer and never again. The
 // caller shows it only when asked to, and never while the tab shares.
 export async function enrollAuthenticator(): Promise<InviteResult<TOTPEnrollmentV1>> {
-  return readSent(await sendSetup(call('totpEnroll')), totpEnrollmentV1);
+  return readSent(await sendSetup(call('totpEnroll')), totpEnrollmentV1, 'network');
 }
 
 // confirmAuthenticator proves the enrolment with a code from the app (POST
@@ -1561,13 +1578,13 @@ export async function recoveryCodeStatus(signal?: AbortSignal): Promise<ApiResul
 }
 
 export async function generateRecoveryCodes(signal?: AbortSignal): Promise<InviteResult<RecoveryCodeSetV1>> {
-  return readSent(await authedSend(call('generateRecoveryCodes'), undefined, false, signal), recoveryCodeSetV1);
+  return readSent(await authedSend(call('generateRecoveryCodes'), undefined, false, signal), recoveryCodeSetV1, 'network');
 }
 
 export async function redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<InviteResult<PasswordUpdatedResponseV1>> {
   const res = await sendOpen(call('redeemRecoveryCode'), request);
   if (res === null) return { ok: false, failure: 'network' };
-  return res.ok ? readBody(res, passwordUpdatedResponseV1) : inviteRefused(res);
+  return res.ok ? readBody(res, passwordUpdatedResponseV1, 'network') : inviteRefused(res);
 }
 
 export async function recoveryInstructions(): Promise<InviteResult<RecoveryInstructionsV1>> {
@@ -1752,12 +1769,17 @@ async function inviteRefused(res: Response): Promise<InviteRefusal> {
   };
 }
 
-async function readBody<T>(res: Response, check: Validator<T>): Promise<InviteResult<T>> {
+// readBody reads a success's document. cut is what one is called whose
+// connection broke on the way: the ways in (an account, a link, a set of
+// recovery codes) say network, so the page speaks of it as of no answer
+// (issue #3932). One that came whole and is not JSON, or not the schema's
+// shape, is invalid always.
+async function readBody<T>(res: Response, check: Validator<T>, cut: ApiFailure = 'invalid'): Promise<InviteResult<T>> {
   try {
     const parsed: unknown = await res.json();
     if (fromServer(check)(parsed).length === 0) return { ok: true, value: parsed as T };
-  } catch {
-    // Fall through.
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'SyntaxError')) return { ok: false, failure: cut };
   }
   return { ok: false, failure: 'invalid' };
 }
@@ -1841,7 +1863,7 @@ export async function redeemInvite(inviteCode: string, name: string, password: s
   const res = await sendOpen(call('redeemInvite'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const redeemed = await readBody(res, redeemInviteResponseV1);
+  const redeemed = await readBody(res, redeemInviteResponseV1, 'network');
   if (!redeemed.ok) return redeemed;
   return keepRedeemed(redeemed.value.token, redeemed.value.principal.id, 'lasting');
 }
@@ -1867,7 +1889,7 @@ export async function createAccount(name: string, password: string): Promise<Red
   const res = await sendOpen(call('joinAccount'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const made = await readBody(res, joinAccountResponseV1);
+  const made = await readBody(res, joinAccountResponseV1, 'network');
   if (!made.ok) return made;
   return keepRedeemed(made.value.token, made.value.principal.id, 'lasting');
 }
@@ -2212,7 +2234,7 @@ export async function redeemSignInLink(signInCode: string): Promise<RedeemResult
   const res = await sendOpen(call('redeemSignInLink'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const redeemed = await readBody(res, redeemSignInLinkResponseV1);
+  const redeemed = await readBody(res, redeemSignInLinkResponseV1, 'network');
   if (!redeemed.ok) return redeemed;
   return keepRedeemed(redeemed.value.token, redeemed.value.principal.id, 'lasting');
 }
@@ -2710,31 +2732,33 @@ export type EditResult =
 // editMessage replaces the text of one's own message. It is never repeated
 // here: Save again is the person's.
 export async function editMessage(channel: ChannelTarget, id: number, body: string): Promise<EditResult> {
-  const request: EditMessageRequestV1 = { body };
-  const reply = await authedSend(channelCall('editMessage', channel, { id }), request);
-  if (reply.kind === 'none') return { ok: false, failure: 'network' };
-  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
-  const res = reply.res;
-  if (res.status >= 500) return { ok: false, failure: 'network' };
-  if (!res.ok) {
-    try {
-      const doc: unknown = await res.json();
-      if (fromServer(errorV0)(doc).length === 0) {
-        const { code, retry_after_seconds: retryAfter } = doc as ErrorV0;
-        return { ok: false, failure: 'refused', code, ...(retryAfter === undefined ? {} : { retryAfter }) };
+  return withRequestDeadline(async (signal): Promise<EditResult> => {
+    const request: EditMessageRequestV1 = { body };
+    const reply = await authedSend(channelCall('editMessage', channel, { id }), request, false, signal);
+    if (reply.kind === 'none') return { ok: false, failure: 'network' };
+    if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+    const res = reply.res;
+    if (res.status >= 500) return { ok: false, failure: 'network' };
+    if (!res.ok) {
+      try {
+        const doc: unknown = await res.json();
+        if (fromServer(errorV0)(doc).length === 0) {
+          const { code, retry_after_seconds: retryAfter } = doc as ErrorV0;
+          return { ok: false, failure: 'refused', code, ...(retryAfter === undefined ? {} : { retryAfter }) };
+        }
+      } catch {
+        // No document, or not one.
       }
-    } catch {
-      // No document, or not one.
+      return { ok: false, failure: 'refused' };
     }
-    return { ok: false, failure: 'refused' };
-  }
-  try {
-    const parsed: unknown = await res.json();
-    if (fromServer(editMessageResponseV1)(parsed).length === 0) return { ok: true, message: (parsed as EditMessageResponseV1).message };
-  } catch {
-    // Fall through: the body was cut off.
-  }
-  return { ok: false, failure: 'network' };
+    try {
+      const parsed: unknown = await res.json();
+      if (fromServer(editMessageResponseV1)(parsed).length === 0) return { ok: true, message: (parsed as EditMessageResponseV1).message };
+    } catch {
+      // Fall through: the body was cut off.
+    }
+    return { ok: false, failure: 'network' };
+  }, { ok: false, failure: 'network' });
 }
 
 // messageRevisions reads one's own message's earlier versions, oldest first.
@@ -2880,21 +2904,27 @@ export type PostResult =
   // one.
   | { readonly ok: false; readonly outcome: 'refused'; readonly reason: string; readonly code?: string };
 
-// requestRefusal is the line and code of an error document, or a fallback
-// specific to the request when there is no usable document.
-async function requestRefusal(res: Response, fallback: string): Promise<{ readonly reason: string; readonly code?: string }> {
+async function requestError(res: Response): Promise<ErrorV0 | undefined> {
   try {
     const body: unknown = await res.json();
-    if (fromServer(errorV0)(body).length === 0) {
-      const doc = body as ErrorV0;
-      const line = doc.message.replace(/\s+/g, ' ').trim();
-      const reason = line === '' ? fallback : line.length > 300 ? `${line.slice(0, 299)}…` : line;
-      return { reason, code: doc.code };
-    }
+    if (fromServer(errorV0)(body).length === 0) return body as ErrorV0;
   } catch {
     // No document, or not one.
   }
-  return { reason: fallback };
+  return undefined;
+}
+
+function requestRefusalLine(message: string, fallback: string): string {
+  const line = message.replace(/\s+/g, ' ').trim();
+  return line === '' ? fallback : line.length > 300 ? `${line.slice(0, 299)}…` : line;
+}
+
+// requestRefusal is the line and code of an error document, or a fallback
+// specific to the request when there is no usable document.
+async function requestRefusal(res: Response, fallback: string): Promise<{ readonly reason: string; readonly code?: string }> {
+  const doc = await requestError(res);
+  if (doc === undefined) return { reason: fallback };
+  return { reason: requestRefusalLine(doc.message, fallback), code: doc.code };
 }
 
 const postRefusal = (res: Response) => requestRefusal(res, 'The server refused the message');
@@ -2962,8 +2992,26 @@ export function fileAttachmentPayload(fileIds: readonly number[]): Payload {
 // whether or not the client learns their ids.
 export type UploadResult =
   | { readonly ok: true; readonly file: FileV1 }
-  | { readonly ok: false; readonly outcome: 'cancelled' | 'unauthorized' | 'network' }
-  | { readonly ok: false; readonly outcome: 'refused'; readonly reason: string; readonly code?: string };
+  | { readonly ok: false; readonly outcome: 'cancelled' }
+  | { readonly ok: false; readonly outcome: 'unauthorized' }
+  | { readonly ok: false; readonly outcome: 'network' }
+  | ({ readonly ok: false; readonly outcome: 'refused' } & UploadRefusal);
+
+interface UploadRefusal {
+  readonly reason: string;
+  readonly code?: string;
+  readonly retryAfter?: number;
+}
+
+export async function readUploadRefusal(res: Response): Promise<UploadRefusal> {
+  const doc = await requestError(res);
+  const code = doc?.code ?? (res.status === 413 ? 'file_too_large' : res.status === 429 ? 'rate_limited' : undefined);
+  const reason = requestRefusalLine(doc?.message ?? '', 'The server refused the upload');
+  if (code === undefined) return { reason };
+  if (code !== 'rate_limited') return { reason, code };
+  const wait = doc?.retry_after_seconds ?? Number(res.headers.get('Retry-After'));
+  return { reason, code, ...(Number.isSafeInteger(wait) && wait > 0 ? { retryAfter: wait } : {}) };
+}
 
 // uploadFile stores one file in a channel (POST /v2/channels/{channel}/files):
 // the bytes are the request body itself (not JSON, not multipart), and the
@@ -2978,7 +3026,7 @@ export async function uploadFile(channel: ChannelTarget, name: string, mediaType
   if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
   if (reply.kind === 'none') return { ok: false, outcome: signal.aborted ? 'cancelled' : 'network' };
   const { res } = reply;
-  if (!res.ok) return { ok: false, outcome: 'refused', ...(await requestRefusal(res, 'The server refused the upload')) };
+  if (!res.ok) return { ok: false, outcome: 'refused', ...(await readUploadRefusal(res)) };
   try {
     const parsed: unknown = await res.json();
     if (fromServer(fileV1)(parsed).length === 0) return { ok: true, file: parsed as FileV1 };
@@ -3130,7 +3178,7 @@ export interface NotificationPreferences {
 }
 
 const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], mutedDms: [], native: false };
-const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
+export const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
 
 export function readNotificationPreferences(origin: string, account: number): NotificationPreferences {
   try {
@@ -3151,11 +3199,12 @@ export function readNotificationPreferences(origin: string, account: number): No
   }
 }
 
-export function writeNotificationPreferences(origin: string, account: number, preferences: NotificationPreferences): void {
+export function writeNotificationPreferences(origin: string, account: number, preferences: NotificationPreferences): boolean {
   try {
-    platform.credentials.writePreference(notificationPreferencesKey(origin, account), JSON.stringify(preferences));
+    return platform.credentials.writePreference(notificationPreferencesKey(origin, account), JSON.stringify(preferences));
   } catch {
     // Storage can be unavailable; the in-memory preference still applies.
+    return false;
   }
 }
 
@@ -3403,7 +3452,7 @@ export function writeApprovalCards(account: number, channelId: number, ids: read
 // the order in them, kept in this browser for one account on one server. It is
 // a view and nothing more; arrangement.ts reads whatever is here defensively,
 // so this hands back the raw parsed value (null when none or unreadable).
-const arrangementKey = (origin: string, account: number) => `conch.web.arrangement.v1.${origin}.${String(account)}`;
+export const arrangementKey = (origin: string, account: number) => `conch.web.arrangement.v1.${origin}.${String(account)}`;
 
 export function readArrangement(origin: string, account: number): unknown {
   try {
@@ -3413,11 +3462,12 @@ export function readArrangement(origin: string, account: number): unknown {
   }
 }
 
-export function writeArrangement(origin: string, account: number, value: unknown): void {
+export function writeArrangement(origin: string, account: number, value: unknown): boolean {
   try {
-    platform.credentials.writePreference(arrangementKey(origin, account), JSON.stringify(value));
+    return platform.credentials.writePreference(arrangementKey(origin, account), JSON.stringify(value));
   } catch {
     // Storage can be unavailable; the arrangement still applies until the page closes.
+    return false;
   }
 }
 
@@ -4227,8 +4277,13 @@ export async function writeVoicePreferences(preferences: VoicePreferencesV1, tag
 // mute that ends on its own, held by the server for this sign-in, apart from
 // the preferences (whose PUT replaces the whole object). The server decides a
 // mute's end by its clock.
-export async function listChannelNotifications() {
-  return readSent(await authedSend(call('listChannelNotifications')), listChannelNotificationsResponseV1);
+export async function listChannelNotifications(signal?: AbortSignal): Promise<ApiResult<ListChannelNotificationsResponseV1>> {
+  const reply = await authedSend(call('listChannelNotifications'), undefined, false, signal);
+  const result = await readSent(reply, listChannelNotificationsResponseV1);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  if (result.ok || reply.kind !== 'reply' || reply.res.ok) return result;
+  const { status } = reply.res;
+  return { ...result, status, ...(status === 429 ? { code: 'rate_limited' } : {}) };
 }
 export async function patchChannelNotifications(channel: number, request: PatchChannelNotificationsRequestV1) {
   return readSent(await authedSend(call('patchChannelNotifications', { channel }), request), channelNotificationsV1);

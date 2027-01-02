@@ -78,6 +78,61 @@ const idOf = (channels: readonly ChannelV0[], name: string | null): number | nul
 
 const modalSelector = 'dialog[open], [aria-modal="true"]';
 
+// The messages a log draws: a channel's and a thread's, and a direct message's.
+const messageSelector = '[data-message-id], li[data-message]';
+
+// How dark a layer behind a dialog is when the text under it no longer reads.
+// Black at 0.5 or 0.55, as behind a question or a drawer, leaves it readable;
+// at 0.75, as behind an enlarged picture, it does not.
+const blinds = 0.7;
+
+interface Box {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+// Where the newest message drawn is, as far as it is in the log's view; all of
+// that view when no message is.
+function newestIn(log: Element, view: Box): Box {
+  const rows = log.querySelectorAll(messageSelector);
+  const row = rows[rows.length - 1]?.getBoundingClientRect();
+  if (row === undefined) return view;
+  const seen = { left: Math.max(row.left, view.left), top: Math.max(row.top, view.top), right: Math.min(row.right, view.right), bottom: Math.min(row.bottom, view.bottom) };
+  return seen.left < seen.right && seen.top < seen.bottom ? seen : view;
+}
+
+const covers = (el: Element, box: Box): boolean => {
+  const bounds = el.getBoundingClientRect();
+  return bounds.left <= box.left && bounds.top <= box.top && bounds.right >= box.right && bounds.bottom >= box.bottom;
+};
+
+// Whether el is a dialog's backdrop that hides what is under it at box: a layer
+// over the page, never something the log is inside.
+function darkens(el: Element | null, log: Element, box: Box): boolean {
+  if (el === null || el.contains(log)) return false;
+  const style = getComputedStyle(el);
+  if (style.visibility === 'hidden' || (style.position !== 'fixed' && style.position !== 'absolute')) return false;
+  // The computed colour is rgb(…), opaque, or rgba(…, alpha).
+  const colour = /^rgba?\(([^)]*)\)$/.exec(style.backgroundColor)?.[1]?.split(/[\s,/]+/).filter((part) => part !== '');
+  const alpha = colour === undefined ? 0 : Number(colour[3] ?? '1');
+  return alpha >= blinds && covers(el, box);
+}
+
+// A message is read only if it can be. A dialog hides a log when what it puts
+// over the page, its own box or a backdrop too dark to read through (issue
+// #3941), is over all of the newest message in the log's view. A dialog that
+// leaves that readable changes nothing.
+export function hiddenByDialog(log: Element, view: Box): boolean {
+  const newest = newestIn(log, view);
+  return [...document.querySelectorAll(modalSelector)].some((modal) => {
+    if (modal.contains(log) || getComputedStyle(modal).visibility === 'hidden') return false;
+    // A backdrop is drawn beside its dialog, or around it.
+    return covers(modal, newest) || darkens(modal.previousElementSibling, log, newest) || darkens(modal.parentElement, log, newest);
+  });
+}
+
 // The feed stays mounted to keep its scroll position. Its owner says when
 // another view covers it, and the log can also be outside the viewport.
 export function useFeedVisibility() {
@@ -96,13 +151,7 @@ export function useFeedVisibility() {
     const right = Math.min(box.right, window.innerWidth);
     const bottom = Math.min(box.bottom, window.innerHeight);
     if (left >= right || top >= bottom) return false;
-    // A backdrop dims the feed. Only a dialog that covers all of the visible
-    // log hides it here. The phone's replacement views report separately.
-    return ![...document.querySelectorAll(modalSelector)].some((modal) => {
-      if (modal.contains(log) || getComputedStyle(modal).visibility === 'hidden') return false;
-      const bounds = modal.getBoundingClientRect();
-      return bounds.left <= left && bounds.top <= top && bounds.right >= right && bounds.bottom >= bottom;
-    });
+    return !hiddenByDialog(log, { left, top, right, bottom });
   }, []);
   const refresh = useCallback(() => { setShown(isShown()); }, [isShown]);
   const ref = useCallback((el: HTMLElement | null) => {

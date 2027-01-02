@@ -12,7 +12,14 @@ describe('uploadRefusalLine', () => {
     expect(uploadRefusalLine('big.zip', 'file_too_large', 'a file may be at most 10485760 bytes')).toBe('big.zip is too large: this server takes files up to 10 MB.');
   });
   it('keeps the server line for other refusals', () => {
-    expect(uploadRefusalLine('a.txt', 'uploads_disabled', 'file uploads are disabled on this server')).toBe('file uploads are disabled on this server');
+    expect(uploadRefusalLine('a.txt', 'temporary_room_not_allowed', 'this cannot be done in a temporary room')).toBe('this cannot be done in a temporary room');
+  });
+  it.each([
+    ['upload_quota_exceeded', "a.txt: You've reached your limit for uploaded files on this server."],
+    ['uploads_disabled', 'a.txt: File uploads are disabled on this server.'],
+    ['internal_error', 'a.txt: Upload failed. Try again.'],
+  ])('names the file in plain words for %s', (code, line) => {
+    expect(uploadRefusalLine('a.txt', code, 'server words')).toBe(line);
   });
   it('says that the channel was renamed when another one has its name', () => {
     expect(uploadRefusalLine('a.txt', 'channel_mismatch', 'server words')).toBe("This channel's name changed. The file was not sent.");
