@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { toggleCollapsed, addGroup, toggleFavorite } from './arrangement';
+import { toggleCollapsed, addGroup, toggleFavorite, moveToGroup, moveWithin } from './arrangement';
 import type { ChannelV0 } from './schema/channel';
 import { useArrangement } from './useArrangement';
 
@@ -43,6 +43,54 @@ describe('useArrangement', () => {
     view.rerender({ list: mine.filter((c) => c.id !== 3) });
     expect(view.result.current.arrangement.favorites).toEqual([2]);
     expect(api.readArrangement(origin, 1)).toEqual({ favorites: [2], groups: [] });
+  });
+
+  it('merges stale edits in either order and reads storage events without writing them back', () => {
+    const a = renderHook(() => useArrangement(origin, 1, mine, true));
+    const b = renderHook(() => useArrangement(origin, 1, mine, true));
+    act(() => {
+      a.result.current.edit((x) => toggleFavorite(x, 2));
+      b.result.current.edit((x) => addGroup(x, 'Play'));
+      b.result.current.edit((x) => toggleFavorite(x, 3));
+      a.result.current.edit((x) => moveWithin(x, mine, 3, -1));
+      a.result.current.edit((x) => moveToGroup(x, 1, 'g1'));
+    });
+    expect(api.readArrangement(origin, 1)).toMatchObject({ favorites: [3, 2] });
+    act(() => {
+      b.result.current.edit((x) => toggleFavorite(x, 2));
+    });
+    const latest = { favorites: [3], groups: [{ id: 'g1', name: 'Play', collapsed: false, channels: [1] }] };
+    expect(api.readArrangement(origin, 1)).toEqual(latest);
+
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const change = (key: string) => {
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage, newValue: '{old' }));
+      });
+    };
+    change('conch.web.arrangement.v1.http://two.test.1');
+    change(`conch.web.arrangement.v1.${origin}.2`);
+    expect(a.result.current.arrangement.favorites).toEqual([3, 2]);
+    change(`conch.web.arrangement.v1.${origin}.1`);
+    expect(a.result.current.arrangement).toEqual(latest);
+    expect(b.result.current.arrangement).toEqual(latest);
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+  });
+
+  it('prunes a known loss from the latest arrangement and keeps channels the tab has yet to see', () => {
+    api.writeArrangement(origin, 1, { favorites: [2], groups: [] });
+    const tab = renderHook(({ list }) => useArrangement(origin, 1, list, true), { initialProps: { list: mine } });
+    const latest = { favorites: [2, 4], groups: [{ id: 'g1', name: 'Later', collapsed: false, channels: [3, 4] }] };
+    api.writeArrangement(origin, 1, latest);
+    tab.rerender({ list: mine.filter((channel) => channel.id !== 2) });
+    expect(tab.result.current.arrangement.favorites).toEqual([]);
+    expect(tab.result.current.arrangement.groups[0]?.channels).toEqual([3]);
+    expect(api.readArrangement(origin, 1)).toEqual({ ...latest, favorites: [4] });
+    act(() => { tab.result.current.edit((x) => toggleFavorite(x, 3)); });
+    expect(api.readArrangement(origin, 1)).toEqual({ ...latest, favorites: [4, 3] });
+    tab.rerender({ list: [...mine, ch(4, 'new')] });
+    expect(tab.result.current.arrangement.favorites).toEqual([4, 3]);
   });
 
   it('does not prune before the channel list has been read', () => {

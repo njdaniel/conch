@@ -52,6 +52,9 @@ const props = (): Props => ({
   channels,
   loaded: true,
   eventsLive: true,
+  // These tests exercise the general policy. Channel overrides are covered
+  // in channelnotifications.test.tsx, including the initial read.
+  channelSettingsAllowed: false,
   frames: noFrames,
   onOpen: vi.fn(),
 });
@@ -72,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   visibility('visible');
 });
@@ -171,6 +175,39 @@ describe('notification policies and preferences', () => {
     expect(result.current.policy).toBe('off');
   });
 
+  it('merges general notification choices and accepts only this account and server’s storage changes', async () => {
+    const a = renderHook(() => useNotifications(props()));
+    const b = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
+    act(() => { a.result.current.setPolicy('mentions'); });
+    await act(async () => { await b.result.current.enableNative(); });
+    act(() => {
+      a.result.current.toggleMute(7);
+      b.result.current.toggleMute(7);
+      b.result.current.toggleDmMute(12);
+    });
+    expect(api.readNotificationPreferences(props().origin, 2)).toEqual({
+      policy: 'mentions', muted: [7], mutedDms: [12], native: true,
+    });
+
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    const change = (key: string) => {
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }));
+      });
+    };
+    change('conch.web.notifications.v1.https://two.example.2');
+    change('conch.web.notifications.v1.https://one.example.3');
+    expect(a.result.current.mutedDms.size).toBe(0);
+    change('conch.web.notifications.v1.https://one.example.2');
+    expect(a.result.current.mutedDms.has(12)).toBe(true);
+    expect(a.result.current.native).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    b.rerender({ ...props(), signedIn: false });
+    change('conch.web.notifications.v1.https://one.example.2');
+    expect(b.result.current.policy).toBe('off');
+    expect(b.result.current.muted.size).toBe(0);
+  });
+
   it('keeps working in memory when browser storage is blocked', () => {
     const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('Blocked', 'SecurityError');
@@ -210,9 +247,11 @@ describe('alerts while the first block list is pending', () => {
     vi.useRealTimers();
   });
 
-  async function waiting() {
+  async function waiting(waitForChannelSettings = false) {
     const list = later<Awaited<ReturnType<typeof api.listBlocks>>>();
     vi.spyOn(api, 'listBlocks').mockReturnValue(list.promise);
+    const settings = later<Awaited<ReturnType<typeof api.listChannelNotifications>>>();
+    if (waitForChannelSettings) vi.spyOn(api, 'listChannelNotifications').mockReturnValue(settings.promise);
     vi.spyOn(api, 'guardSignIn').mockReturnValue(() => true);
     vi.spyOn(personHub, 'subscribe').mockReturnValue(() => undefined);
     vi.spyOn(api, 'pendingNotificationsV2').mockResolvedValueOnce({ ok: true, value: pending })
@@ -224,7 +263,7 @@ describe('alerts while the first block list is pending', () => {
     const play = vi.spyOn(sounds, 'play').mockImplementation(() => undefined);
     const row = { ...dmConversation(), last_message_id: 4311, last_read_id: 4311 };
     const direct = fakeDm({ snapshot: () => Promise.resolve({ ok: true, value: { ...dmSnapshot(), conversations: [row] } }) });
-    const base: Props = { ...props(), principal: { id: 3, name: 'ada' }, dmApi: direct.api, channelSettingsAllowed: false };
+    const base: Props = { ...props(), principal: { id: 3, name: 'ada' }, dmApi: direct.api, channelSettingsAllowed: waitForChannelSettings };
     api.writeNotificationPreferences(base.origin, 3, { policy: 'all', muted: [], native: false });
     const view = renderHook((p: Props) => {
       const { blocked, waitingForBlocks } = useBlocks(p.signedIn ? String(p.principal?.id) : null, { expectsStream: false });
@@ -245,7 +284,7 @@ describe('alerts while the first block list is pending', () => {
       list.resolve({ ok: true, value: { blocks, limit: 1000 } });
       return Promise.resolve();
     });
-    return { ...view, base, direct, row, play, finish };
+    return { ...view, base, direct, row, play, finish, settings };
   }
 
   it('releases a startup missed call, a DM, a channel message and a backfilled mention in order, once', async () => {
@@ -269,6 +308,17 @@ describe('alerts while the first block list is pending', () => {
     rerender({ ...base, blocked: new Set(), frames: [arrived(message(2, 'live', 5))] });
     expect(result.current.alerts.map((alert) => alert.id)).toEqual([channelId(4)]);
     expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases DMs and missed calls as soon as blocks are known', async () => {
+    const { result, finish, settings } = await waiting(true);
+    await finish(false);
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual(ids.slice(0, 2));
+    await act(() => {
+      settings.resolve({ ok: true, value: { channels: [], limit: 1000 } });
+      return settings.promise;
+    });
+    expect(result.current.alerts.map((alert) => alert.id)).toEqual(ids);
   });
 
   it('rechecks reads and removals before releasing', async () => {
@@ -784,6 +834,34 @@ describe('browser permission and cleanup', () => {
     expect(onClear).toHaveBeenCalled();
   });
 
+  it('closes the centre on Escape and returns focus from the list', () => {
+    render(<NotificationCenter alerts={[alert()]} onOpen={vi.fn()} onClear={vi.fn()} />);
+    const bell = screen.getByRole('button', { name: 'Notifications (1)' });
+    fireEvent.click(bell);
+    const row = screen.getByRole('button', { name: /Mention in #general/ });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Escape', isComposing: true });
+    expect(bell.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(row, { key: 'Escape' });
+    expect(bell.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(bell);
+  });
+
+  it.each(['Clear all', 'Mention in #general hello @ada'])('returns focus to the bell when %s disappears, and leaves focus elsewhere alone', (name) => {
+    const tree = (alerts: readonly NotificationAlert[]) => <><button>Elsewhere</button><NotificationCenter alerts={alerts} onOpen={vi.fn()} onClear={vi.fn()} /></>;
+    const { rerender } = render(tree([alert()]));
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications (1)' }));
+    screen.getByRole('button', { name }).focus();
+    rerender(tree([]));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Notifications' }));
+    rerender(tree([alert()]));
+    screen.getByRole('button', { name }).focus();
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    elsewhere.focus();
+    rerender(tree([]));
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   it('reads an image-only spoiler as [spoiler] and its shown name, never the image', () => {
     const body = `${SPOILER_FILE_PREFIX}secret.png`;
     const image: NotificationAlert = {
@@ -983,7 +1061,6 @@ describe('an edited message', () => {
     expect(FakeNotification.all).toHaveLength(0);
   });
 });
-
 
 describe('message sounds', () => {
   it('keeps reconnect backlog alerts silent and resumes sounds for live delivery', async () => {

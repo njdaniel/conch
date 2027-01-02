@@ -115,3 +115,56 @@ test('a channel set to Mentions, then None, from its menu: the server keeps it a
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(nav(page).getByRole('img', { name: /^Muted/ })).toHaveCount(0);
 });
+
+test('a background tab lists a mention after its first channel settings read is refused', async ({ meet, secrets, world }, testInfo) => {
+  const tag = Date.now().toString(36).slice(-5);
+  const reader = await member(world, secrets, `r3923-${tag}`);
+  const poster = await member(world, secrets, `p3923-${tag}`);
+  const channel = `mention-${tag}`;
+  const side = `side-${tag}`;
+  await channelWith(world, channel, [reader, poster]);
+  await channelWith(world, side, [reader]);
+
+  const { page, context } = await meet();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  await page.route('**/v1/notifications/channels', async (route) => {
+    if (++reads === 1) {
+      await held;
+      await route.fulfill({ status: 429, headers: { 'Retry-After': '1' }, body: 'Try again later' });
+    } else {
+      await route.continue();
+    }
+  });
+  try {
+    await signIn(page, world, reader.token, reader.name);
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByLabel('Message notifications').selectOption('mentions');
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await nav(page).getByRole('button', { name: side, exact: true }).click();
+    await expect(page.getByRole('heading', { name: side })).toBeVisible();
+    await openCenter(page);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    const other = await context.newPage();
+    await other.bringToFront();
+    if (testInfo.project.use.headless === false) {
+      await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
+    }
+    // Playwright's Chromium can keep both tabs marked visible.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const refused = page.waitForResponse((response) => response.url().endsWith('/v1/notifications/channels') && response.status() === 429);
+    release();
+    await refused;
+    await post(world, poster.token, channel, `hello @${reader.name}`);
+    await expect(alertItems(page)).toHaveCount(1);
+    await expect(alertItems(page).first()).toContainText(`hello @${reader.name}`);
+    await expect.poll(() => reads).toBe(2);
+  } finally {
+    release();
+  }
+});

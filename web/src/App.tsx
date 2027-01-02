@@ -70,6 +70,7 @@ import {
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { createSendLanes } from './state/sendLane';
+import { onSettingsSignal, sendSettingsSignal } from './state/settingsTabs';
 import { useLiveChannel } from './useLiveChannel';
 import { Pictures, usePictures } from './pictures';
 import { AvatarUnauthorized, clearAvatars } from './useAvatar';
@@ -78,6 +79,7 @@ import { usePush } from './usePush';
 import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import { SearchPanel } from './SearchPanel';
+import { focusWasLost } from './pageModal';
 import { useFeedVisibility, useReadState } from './useReadState';
 import { useFrames } from './useFrames';
 import { useChannelRefresh } from './useChannelRefresh';
@@ -722,7 +724,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     }
     if (!restoreSearchFocus.current) return;
     restoreSearchFocus.current = false;
-    document.getElementById('channel-search-open')?.focus();
+    if (focusWasLost()) document.getElementById('channel-search-open')?.focus();
   }, [searchOpen]);
   // The one way a channel is opened: from the list, or from the voice strip.
   const onOpen = useCallback(
@@ -839,6 +841,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       else if (result.failure === 'unauthorized') dispatchAuth({ type: 'unauthorized' });
     });
   }, []);
+  useLayoutEffect(() => {
+    if (principal?.id === undefined) return;
+    return onSettingsSignal('name', origin, principal.id, (signal) => {
+      if (signal === true) readWho();
+    });
+  }, [origin, principal?.id, readWho]);
   const permissionsChanged = useCallback(() => {
     setPermissionsTick((n) => n + 1);
     readWho();
@@ -2299,7 +2307,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
                 {...(principal !== null && principal.kind === 'human' && visit === null ? {
-                  overrides: { settings: notifications.channelSettings, onClear: notifications.clearChannelSettings },
+                  overrides: { settings: notifications.channelSettings, loaded: notifications.channelSettingsLoaded, onClear: notifications.clearChannelSettings },
                 } : {})}
                 direct={dm === null ? undefined : {
                   conversations: dm.inbox.state.conversations,
@@ -2355,6 +2363,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {/* A person renames themselves; an agent's name is an operator's to
                   set, and a guest's is its handle (issue #713). */}
               <ChangeName
+                key={scopeKey(origin, auth.principal.id)}
                 id={auth.principal.id}
                 name={auth.principal.name}
                 onRenamed={(p) => {
@@ -2362,6 +2371,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   // A whoami already in flight may predate this write. The
                   // new read drops it, and brings what else it was asked for.
                   readWho();
+                  sendSettingsSignal('name', origin, p.id, true);
                 }}
                 onUnauthorized={onUnauthorized}
               />
@@ -2490,6 +2500,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               policy: notifications.policy,
               legacyMuted: notifications.muted,
               settings: notifications.channelSettings,
+              isKnown: notifications.isChannelSettingKnown,
               onLevel: notifications.setChannelLevel,
               onMute: notifications.muteChannel,
             },

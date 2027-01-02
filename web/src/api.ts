@@ -1,6 +1,6 @@
 import { voicePreferencesV1, type VoicePreferencesV1, disablePrincipalResponseV1, listChannelBansResponseV1, listChannelVoiceMutesResponseV1, listBlocksResponseV1, type ListBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
-import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
+import { listPendingNotificationsResponseV2, type ListChannelNotificationsResponseV1, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
 import type { TypingRequestV1 } from './schema/generated';
@@ -3133,7 +3133,7 @@ export interface NotificationPreferences {
 }
 
 const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], mutedDms: [], native: false };
-const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
+export const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
 
 export function readNotificationPreferences(origin: string, account: number): NotificationPreferences {
   try {
@@ -3154,11 +3154,12 @@ export function readNotificationPreferences(origin: string, account: number): No
   }
 }
 
-export function writeNotificationPreferences(origin: string, account: number, preferences: NotificationPreferences): void {
+export function writeNotificationPreferences(origin: string, account: number, preferences: NotificationPreferences): boolean {
   try {
-    platform.credentials.writePreference(notificationPreferencesKey(origin, account), JSON.stringify(preferences));
+    return platform.credentials.writePreference(notificationPreferencesKey(origin, account), JSON.stringify(preferences));
   } catch {
     // Storage can be unavailable; the in-memory preference still applies.
+    return false;
   }
 }
 
@@ -3406,7 +3407,7 @@ export function writeApprovalCards(account: number, channelId: number, ids: read
 // the order in them, kept in this browser for one account on one server. It is
 // a view and nothing more; arrangement.ts reads whatever is here defensively,
 // so this hands back the raw parsed value (null when none or unreadable).
-const arrangementKey = (origin: string, account: number) => `conch.web.arrangement.v1.${origin}.${String(account)}`;
+export const arrangementKey = (origin: string, account: number) => `conch.web.arrangement.v1.${origin}.${String(account)}`;
 
 export function readArrangement(origin: string, account: number): unknown {
   try {
@@ -3416,11 +3417,12 @@ export function readArrangement(origin: string, account: number): unknown {
   }
 }
 
-export function writeArrangement(origin: string, account: number, value: unknown): void {
+export function writeArrangement(origin: string, account: number, value: unknown): boolean {
   try {
-    platform.credentials.writePreference(arrangementKey(origin, account), JSON.stringify(value));
+    return platform.credentials.writePreference(arrangementKey(origin, account), JSON.stringify(value));
   } catch {
     // Storage can be unavailable; the arrangement still applies until the page closes.
+    return false;
   }
 }
 
@@ -4230,8 +4232,13 @@ export async function writeVoicePreferences(preferences: VoicePreferencesV1, tag
 // mute that ends on its own, held by the server for this sign-in, apart from
 // the preferences (whose PUT replaces the whole object). The server decides a
 // mute's end by its clock.
-export async function listChannelNotifications() {
-  return readSent(await authedSend(call('listChannelNotifications')), listChannelNotificationsResponseV1);
+export async function listChannelNotifications(signal?: AbortSignal): Promise<ApiResult<ListChannelNotificationsResponseV1>> {
+  const reply = await authedSend(call('listChannelNotifications'), undefined, false, signal);
+  const result = await readSent(reply, listChannelNotificationsResponseV1);
+  if (signal?.aborted) return { ok: false, failure: 'network' };
+  if (result.ok || reply.kind !== 'reply' || reply.res.ok) return result;
+  const { status } = reply.res;
+  return { ...result, status, ...(status === 429 ? { code: 'rate_limited' } : {}) };
 }
 export async function patchChannelNotifications(channel: number, request: PatchChannelNotificationsRequestV1) {
   return readSent(await authedSend(call('patchChannelNotifications', { channel }), request), channelNotificationsV1);

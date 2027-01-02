@@ -368,6 +368,48 @@ describe('the desktop app banner', () => {
   });
 });
 
+describe('Settings keyboard', () => {
+  it('wraps Tab at both ends of Settings', () => {
+    lobby();
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const panel = within(screen.getByRole('dialog', { name: 'Settings' }));
+    const first = panel.getByRole('button', { name: 'Close' });
+    const last = panel.getByRole('link', { name: 'Get the desktop app' });
+    first.focus();
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('keeps the header outside the part of Settings that scrolls', () => {
+    lobby();
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const panel = screen.getByRole('dialog', { name: 'Settings' });
+    const body = panel.querySelector('.drawer-body');
+    expect(body?.contains(within(panel).getByRole('region', { name: 'Account' }))).toBe(true);
+    expect(body?.contains(within(panel).getByRole('button', { name: 'Close' }))).toBe(false);
+  });
+
+  it('leaves Escape to the input method, a native select, or a menu inside Settings', () => {
+    render(lobbyTree(null, null, undefined, { appearance: <><select aria-label="Choice"><option>One</option></select><div role="menu"><button role="menuitem" onKeyDown={(event) => { event.preventDefault(); }}>Item</button></div></> }));
+    const opener = screen.getByRole('button', { name: /^Settings/ });
+    fireEvent.click(opener);
+    const panel = screen.getByRole('dialog', { name: 'Settings' });
+    fireEvent.keyDown(within(panel).getByRole('combobox'), { key: 'Escape' });
+    expect(panel.hidden).toBe(false);
+    const close = within(panel).getByRole('button', { name: 'Close' });
+    close.focus();
+    fireEvent.keyDown(close, { key: 'Escape', isComposing: true });
+    expect(panel.hidden).toBe(false);
+    fireEvent.keyDown(within(panel).getByRole('menuitem'), { key: 'Escape' });
+    expect(panel.hidden).toBe(false);
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(opener);
+  });
+});
+
 describe('Settings', () => {
   it.each([
     ['desktop-width browser', 'browser', false, { download_page: true }, '/get-conch'],

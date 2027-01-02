@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { ModerationConfirm, ModerationScope, moderationQuestion } from './Moderation';
 import { Message } from './Conversation';
+import { later } from './dm/testkit';
 import { Members, type MemberControlsProps } from './Members';
 import { parseEventFrame } from './agents/frames';
 import { chatFor, chatReducer, initialChat, type ChatAction } from './state/messages';
@@ -47,6 +48,32 @@ it('voice confirms intent, cancels by default, and a 503 offers explicit retry w
   await screen.findByText('Removed or already absent/removed.');
   expect(api.moderate).toHaveBeenNthCalledWith(2, 'ops', 'kickVoice', 2);
   fireEvent.keyDown(screen.getByRole('group'), { key: 'Escape' });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('keeps focus on a pending ban, then on Retry, and consumes Escape inside the question', async () => {
+  const answer = later<Awaited<ReturnType<typeof api.moderate>>>();
+  vi.mocked(api.moderate).mockReturnValueOnce(answer.promise);
+  const close = vi.fn();
+  const outer = vi.fn();
+  render(<div onKeyDown={outer}><ModerationConfirm op="banMember" channel="ops" id={2} name="Ada" onClose={close} /></div>);
+  const ban = screen.getByRole<HTMLButtonElement>('button', { name: 'Ban from channel' });
+  ban.focus();
+  fireEvent.click(ban);
+  fireEvent.click(ban);
+  expect(ban.disabled).toBe(false);
+  expect(ban.getAttribute('aria-disabled')).toBe('true');
+  expect(document.activeElement).toBe(ban);
+  expect(api.moderate).toHaveBeenCalledOnce();
+  fireEvent.keyDown(ban, { key: 'Escape' });
+  expect(outer).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  await act(async () => { answer.resolve({ ok: false, failure: 'network' }); await answer.promise; });
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  expect(document.activeElement).toBe(retry);
+  fireEvent.keyDown(retry, { key: 'Escape', isComposing: true });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(retry, { key: 'Escape' });
   expect(close).toHaveBeenCalledOnce();
 });
 

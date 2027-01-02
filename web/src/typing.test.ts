@@ -305,7 +305,7 @@ describe('the setting', () => {
   });
 
   it('holds on this page when the store does not take it', () => {
-    vi.spyOn(platform.credentials, 'writePreference').mockImplementation(() => undefined);
+    vi.spyOn(platform.credentials, 'writePreference').mockReturnValue(false);
     setTypingOff(true);
     expect(typingOff()).toBe(true);
     vi.restoreAllMocks();

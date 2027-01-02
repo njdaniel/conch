@@ -82,6 +82,7 @@ const healthz = (version: string): Handler => () => json({ status: 'ok', version
 const asMember: Record<string, Handler> = {
   '/v1/whoami': (a) => (a === `Bearer ${secret}` ? json(member) : json({}, 401)),
   '/v1/channels': (a) => (a === `Bearer ${secret}` ? json(channels) : json({}, 401)),
+  '/v1/notifications/channels': (a) => (a === `Bearer ${secret}` ? json({ channels: [], limit: 1000 }) : json({}, 401)),
 };
 
 // The roles a person can act on.

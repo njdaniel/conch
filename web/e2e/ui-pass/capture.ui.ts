@@ -121,10 +121,9 @@ async function showInViewport(target: Locator): Promise<void> {
 async function frameSettings(target: Locator): Promise<void> {
   await expect(target).toBeVisible();
   await target.evaluate((anchor) => {
-    const drawer = anchor.closest('[role="dialog"]');
-    const header = drawer?.querySelector('.drawer-head') ?? null;
-    if (drawer === null || header === null) throw new Error('Settings drawer header is missing');
-    drawer.scrollTop += anchor.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 12;
+    const scroller = anchor.closest('.drawer-body');
+    if (scroller === null) throw new Error('Settings drawer body is missing');
+    scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
   });
   await expect(target).toBeInViewport();
 }
