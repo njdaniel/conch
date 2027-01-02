@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchFileBytes, getFileMeta } from './api';
 import { Conversation } from './Conversation';
@@ -229,8 +229,48 @@ describe('preview fallbacks', () => {
     expect(await screen.findByText('photo.png')).toBeDefined();
     expect(screen.getByText('Attachment unavailable. Try downloading it again.')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Download' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Retry photo.png' })).toBeNull();
     expect(mockedValidation).not.toHaveBeenCalled();
     expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('retries a preview request in place', async () => {
+    mockedBytes.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    render(<ImageAttachment fileId={17} channel="general" viewer={2} />);
+
+    const retry = await screen.findByRole('button', { name: 'Retry photo.png' });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Download' }));
+    const thumbnail = await screen.findByRole('button', { name: 'Enlarge photo.png' });
+    await waitFor(() => { expect(document.activeElement).toBe(thumbnail); });
+    expect(mockedBytes).toHaveBeenCalledTimes(2);
+    expect(mockedMeta).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('asks for the preview once after a successful download (preview succeeds: %s)', async (succeeds) => {
+    mockedBytes.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    render(<ImageAttachment fileId={17} channel="general" viewer={2} />);
+    await screen.findByText('Attachment unavailable. Try downloading it again.');
+    expect(mockedBytes).toHaveBeenCalledOnce();
+
+    mockedBytes.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await screen.findByRole('alert');
+    expect(mockedBytes).toHaveBeenCalledTimes(2);
+
+    mockedBytes
+      .mockResolvedValueOnce({ ok: true, value: bytes })
+      .mockResolvedValue(succeeds ? { ok: true, value: bytes } : { ok: false, failure: 'network' });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => {
+      expect(mockedBytes).toHaveBeenCalledTimes(4);
+    });
+    if (succeeds) await screen.findByRole('button', { name: 'Enlarge photo.png' });
+    else await screen.findByRole('button', { name: 'Retry photo.png' });
+    expect(click).toHaveBeenCalledOnce();
+    expect(mockedBytes).toHaveBeenCalledTimes(4);
   });
 
   it('offers an identified download fallback when metadata is denied', async () => {
@@ -334,6 +374,34 @@ describe('object URL lifecycle', () => {
 });
 
 describe('enlarged image dialog', () => {
+  it('closes on a backdrop click and returns focus to its thumbnail', async () => {
+    const { container } = render(<ImageAttachment fileId={17} channel="general" viewer={2} />);
+    const thumbnail = await screen.findByRole('button', { name: 'Enlarge photo.png' });
+    fireEvent.click(thumbnail);
+    const backdrop = container.querySelector('.attachment-dialog-backdrop');
+    if (backdrop === null) throw new Error('missing backdrop');
+
+    fireEvent.pointerDown(backdrop, { button: 0 });
+    fireEvent.pointerUp(backdrop, { button: 0 });
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(thumbnail);
+  });
+
+  it('announces a failed viewer download only inside the dialog', async () => {
+    render(<ImageAttachment fileId={17} channel="general" viewer={2} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Enlarge photo.png' }));
+    const viewer = screen.getByRole('dialog');
+    mockedBytes.mockResolvedValueOnce({ ok: false, failure: 'network' });
+    fireEvent.click(within(viewer).getByRole('button', { name: 'Download' }));
+
+    const error = await screen.findByText('Download unavailable. Try again.');
+    expect(within(viewer).getByRole('alert')).toBe(error);
+    expect(screen.getAllByRole('alert')).toEqual([error]);
+    fireEvent.click(within(viewer).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('contains Tab, closes on Escape, and returns focus to the thumbnail', async () => {
     render(<ImageAttachment fileId={17} channel="general" viewer={2} />);
     const thumbnail = await screen.findByRole('button', { name: 'Enlarge photo.png' });

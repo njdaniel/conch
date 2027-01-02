@@ -2783,6 +2783,10 @@ label {
   color: var(--danger);
 }
 
+.attachment-dialog .attachment-download-error:empty {
+  position: absolute;
+}
+
 .attachment-dialog-layer {
   position: fixed;
   inset: 0;
