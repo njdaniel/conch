@@ -44,6 +44,7 @@ vi.mock('./MessageMenu', async (original) => {
 const rows = () => [...new Set(drawn)].sort((a, b) => a - b);
 
 const at = new Date(Date.now() - 60_000).toISOString();
+const readerZone = process.env.TZ;
 const bea = 3;
 const cal = 4;
 const by = (id: number, author: number, extra: Partial<MessageV2> = {}): MessageV2 => ({ schema: 'conch.message.v2', id, channel_id: 7, author_id: author, created_at: at, body: `text ${String(id)}`, ...extra });
@@ -131,6 +132,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   forgetFileNames();
+  if (readerZone === undefined) delete process.env.TZ;
+  else process.env.TZ = readerZone;
 });
 
 describe('a key in a message box draws no row', () => {
@@ -331,5 +334,33 @@ describe('a change draws the rows that show it, at once', () => {
     vi.setSystemTime(new Date(2026, 10, 21, 0, 10));
     type(composer(), 'h');
     expect(words()).toMatch(/2026.*23:50$/);
+  });
+
+  it('the reader zone: times, separators and today move without losing a draft or drawing for the same zone', async () => {
+    const beforeMidnight = '2026-12-31T23:59:00.000Z';
+    const afterMidnight = '2027-01-01T00:01:00.000Z';
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-01-01T00:10:00.000Z') });
+    process.env.TZ = 'UTC';
+    await open(first([by(1, bea, { created_at: beforeMidnight, edited_at: beforeMidnight }), by(2, bea, { created_at: afterMidnight })]));
+    const box = composer();
+    type(box, 'half typed');
+    const days = () => within(screen.getByRole('log', { name: 'Messages' })).getAllByRole('separator').map((day) => day.textContent);
+    expect(days()).toEqual(['Dec 31, 2026', 'Jan 1, 2027']);
+    expect(row(1).querySelector('.edited-marker')?.getAttribute('aria-label')).toBe('Edited at Dec 31, 2026, 23:59');
+
+    drawn.length = 0;
+    fireEvent.focus(window);
+    expect(rows()).toEqual([]);
+    process.env.TZ = 'America/Los_Angeles';
+    fireEvent.focus(window);
+
+    expect(row(1).querySelector('.msg-head time')?.textContent).toBe('15:59');
+    expect(row(2).querySelector('.msg-head time')?.textContent).toBe('16:01');
+    expect(days()).toEqual(['Dec 31, 2026']);
+    expect(row(2).classList.contains('cont')).toBe(true);
+    expect(row(1).querySelector('.edited-marker')?.getAttribute('aria-label')).toBe('Edited at 15:59');
+    expect(composer()).toBe(box);
+    expect(box.value).toBe('half typed');
+    expect(rows()).toEqual([1, 2]);
   });
 });

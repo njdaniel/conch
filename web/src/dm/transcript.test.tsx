@@ -16,6 +16,7 @@ import { removedBody } from './model';
 import { conversation, fake, fixture, later, me, mockOperationAvailability, ownMessage, peerMessage, removedMessage, snapshot, snapshotNaming, type Fake } from './testkit';
 
 const scope = 'https://a.example|3';
+const readerZone = process.env.TZ;
 
 function mount(f: Fake, id = 12, draft = '', where = scope) {
   const typed: string[] = [];
@@ -60,6 +61,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  if (readerZone === undefined) delete process.env.TZ;
+  else process.env.TZ = readerZone;
 });
 
 describe('the transcript', () => {
@@ -261,6 +264,25 @@ describe('the transcript', () => {
       expect(row?.querySelector('.msg-head .author')?.textContent).toBe(name);
       expect(row?.querySelector('.msg-head time')?.getAttribute('datetime')).toBe(history.messages.at(-index - 1)?.created_at);
     }
+  });
+
+  it('moves existing message times to a new reader zone without losing the draft', async () => {
+    process.env.TZ = 'UTC';
+    mount(fake());
+    await ready();
+    const own = screen.getByText('Sure. Here is the draft.').closest('li');
+    if (own === null) throw new Error('Missing the own-message row');
+    expect(own.querySelector('.msg-head time')?.textContent).toBe('09:05');
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to Grace' });
+    fireEvent.change(box, { target: { value: 'half typed' } });
+
+    process.env.TZ = 'America/Los_Angeles';
+    fireEvent.focus(window);
+    expect(own.querySelector('.msg-head time')?.textContent).toBe('01:05');
+    expect(own.querySelector('.msg-head time')?.getAttribute('title')).toBe('Nov 19, 2026, 01:05');
+    expect(within(own).getByRole('button', { name: 'More actions for your message from 01:05' })).toBeDefined();
+    expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBe(box);
+    expect(box.value).toBe('half typed');
   });
 
   it('names your own messages by your display name and initial, not "You" (issue #3126)', async () => {
