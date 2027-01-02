@@ -3834,17 +3834,26 @@ func blockExemptMessage(ctx context.Context, q execer, messageID int64) (bool, e
 // provider call, the check before each delivery, and the conditional cache
 // writes, which read the message's current revision in their own statement.
 // Nothing here is cached per reader: each call re-runs the visibility check.
+// A direct message is read by dm_visibility.go (dmTranslationSourceTx), under
+// the DM rule (issue #2838).
 
 // TranslationSource is what the translate route needs of a message the
 // reader may see.
 type TranslationSource struct {
+	// ID is the message id the reader knows. A direct message's is its
+	// number within the conversation, so it repeats across conversations.
 	ID int64
+	// CacheID is the id the cache is keyed by, unique within its kind: a
+	// channel message's own id, a direct message's private row id. It never
+	// leaves the server.
+	CacheID int64
 	// Revision is COALESCE(edited_at, created_at) in Unix milliseconds: the
 	// text this source is of.
 	Revision int64
 	Body     string
-	// Translatable is false for a removed message and for one that carries
-	// a payload (a file, an approval, any typed payload): not_translatable.
+	// Translatable is false for a removed message, for one that carries a
+	// payload (a file, an approval, any typed payload), and for the reader's
+	// own direct message (dmTranslationRowTx): not_translatable.
 	Translatable bool
 }
 
@@ -3872,7 +3881,7 @@ func (s *Store) TranslationSources(ctx context.Context, channelID int64, reader 
 			if err != nil {
 				return err
 			}
-			out[id] = TranslationSource{ID: id, Revision: messageRevision(m), Body: m.Body, Translatable: !m.Removed && m.Payload == nil}
+			out[id] = channelTranslationSource(m)
 		}
 		return nil
 	})
@@ -3880,6 +3889,10 @@ func (s *Store) TranslationSources(ctx context.Context, channelID int64, reader 
 		return nil, err
 	}
 	return out, nil
+}
+
+func channelTranslationSource(m Message) TranslationSource {
+	return TranslationSource{ID: m.ID, CacheID: m.ID, Revision: messageRevision(m), Body: m.Body, Translatable: !m.Removed && m.Payload == nil}
 }
 
 // withReadTx runs fn in one deferred transaction that is always rolled back:
@@ -3897,9 +3910,45 @@ func (s *Store) withReadTx(ctx context.Context, fn func(tx execer) error) error 
 // repeated where time passes"): a job's message, revision and provider, and
 // the principals waiting on it.
 type TranslationAdmission struct {
-	ChannelID, MessageID, Revision int64
-	ProviderID                     string
-	Waiters                        []int64
+	// Exactly one of ChannelID and ConversationID is set. MessageID is the
+	// id a reader knows (TranslationSource.ID).
+	ChannelID, ConversationID, MessageID, Revision int64
+	ProviderID                                     string
+	// Hosted is that the job's provider is a hosted one: a direct message
+	// then needs both switches of design §5.1.
+	Hosted  bool
+	Waiters []int64
+}
+
+// sourceTx reads the message as principalID may see it now, by the rule of
+// its kind, or ErrMessageNotFound.
+func (a TranslationAdmission) sourceTx(ctx context.Context, tx execer, principalID int64) (TranslationSource, error) {
+	if a.ConversationID != 0 {
+		return dmTranslationSourceTx(ctx, tx, principalID, a.ConversationID, a.MessageID)
+	}
+	m, err := visibleMessageTx(ctx, tx, a.ChannelID, Reader{PrincipalID: principalID, Scoped: true}, a.MessageID)
+	if err != nil {
+		return TranslationSource{}, err
+	}
+	return channelTranslationSource(m), nil
+}
+
+// standsTx is what the route checked of principalID beside the message,
+// asked again: for a direct message that the server's DM switch and their
+// own are on, as before every live DM frame (DMFrameAllowed).
+func (a TranslationAdmission) standsTx(ctx context.Context, tx execer, principalID int64) (bool, error) {
+	if a.ConversationID != 0 {
+		return dmEnabledForTx(ctx, tx, principalID)
+	}
+	return translationReaderStandsTx(ctx, tx, principalID, a.ChannelID)
+}
+
+// DMTranslationAllowed is the locality rule for direct messages (design
+// §5.1): a self-hosted provider may have them; a hosted one only while the
+// operator's hosted_private switch is on and the reader who asks has opted in
+// for this provider.
+func DMTranslationAllowed(hosted, hostedPrivate, optedIn bool) bool {
+	return !hosted || (hostedPrivate && optedIn)
 }
 
 // TranslationAdmitted is the answer of an admission check.
@@ -3911,7 +3960,9 @@ type TranslationAdmitted struct {
 	// Allowed says, per waiter, whether they may still have this message
 	// translated by this provider: it is visible to them now, they are an
 	// enabled principal and, for an agent, its manifest still lets it read
-	// the channel, and their acknowledgement names this provider.
+	// the channel, and their acknowledgement names this provider; for a
+	// direct message also that DMs are on for them and the locality rule
+	// (DMTranslationAllowed) holds.
 	Allowed []bool
 	// Body is the message's text at this moment, when Live and a waiter is
 	// allowed: the text sent, so the provider never sees a revision the key
@@ -3935,34 +3986,34 @@ func (s *Store) AdmitTranslation(ctx context.Context, a TranslationAdmission) (T
 		out.Live = true
 		seen := false
 		for i, id := range a.Waiters {
-			m, err := visibleMessageTx(ctx, tx, a.ChannelID, Reader{PrincipalID: id, Scoped: true}, a.MessageID)
+			src, err := a.sourceTx(ctx, tx, id)
 			if errors.Is(err, ErrMessageNotFound) {
 				continue
 			}
 			if err != nil {
 				return err
 			}
-			if m.Removed || messageRevision(m) != a.Revision || m.Payload != nil {
+			if !src.Translatable || src.Revision != a.Revision {
 				out.Live = false
 				return nil
 			}
-			ok, err := translationReaderStandsTx(ctx, tx, id, a.ChannelID)
+			ok, err := a.standsTx(ctx, tx, id)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				continue
 			}
-			ack, _, err := translationConsentTx(ctx, tx, id, a.ProviderID, false)
+			ack, optedIn, err := translationConsentTx(ctx, tx, id, a.ProviderID, a.Hosted)
 			if err != nil {
 				return err
 			}
-			if !ack {
+			if !ack || (a.ConversationID != 0 && !DMTranslationAllowed(a.Hosted, st.HostedPrivate, optedIn)) {
 				continue
 			}
 			out.Allowed[i] = true
 			if !seen {
-				out.Body, seen = m.Body, true
+				out.Body, seen = src.Body, true
 			}
 		}
 		return nil
@@ -4003,11 +4054,11 @@ func translationReaderStandsTx(ctx context.Context, tx execer, principalID, chan
 }
 
 // TranslationDeliverable is the check before each delivery (design §4.4): an
-// admission check for one reader, at the moment a frame is about to be
-// written.
-func (s *Store) TranslationDeliverable(ctx context.Context, principalID, channelID, messageID, revision int64, providerID string) (bool, error) {
-	got, err := s.AdmitTranslation(ctx, TranslationAdmission{ChannelID: channelID, MessageID: messageID, Revision: revision,
-		ProviderID: providerID, Waiters: []int64{principalID}})
+// admission check for one reader (a.Waiters is replaced by them), at the
+// moment a frame is about to be written.
+func (s *Store) TranslationDeliverable(ctx context.Context, principalID int64, a TranslationAdmission) (bool, error) {
+	a.Waiters = []int64{principalID}
+	got, err := s.AdmitTranslation(ctx, a)
 	if err != nil {
 		return false, err
 	}
@@ -4015,25 +4066,32 @@ func (s *Store) TranslationDeliverable(ctx context.Context, principalID, channel
 }
 
 // translationWriteCond is the condition of a conditional cache write: the
-// channel message is at the key's revision and not removed, and the key's
-// provider is the one configured. Its arguments are the message id, the
-// revision and the provider id.
-const translationWriteCond = `EXISTS (SELECT 1 FROM messages m
-		 WHERE m.id = ? AND COALESCE(m.edited_at, m.created_at) = ? AND NOT ` + removedCond + `)
-	 AND EXISTS (SELECT 1 FROM translation_state ts WHERE ts.id = 1 AND ts.provider_id = ?)`
-
-var errTranslationKind = errors.New("store: only channel translations are stored in this slice")
+// message of this kind is at the key's revision and not removed, and the
+// key's provider is the one configured. Its arguments are the message's cache
+// id, the revision and the provider id.
+func translationWriteCond(kind schema.TranslationMessageKind) (string, error) {
+	const provider = ` AND EXISTS (SELECT 1 FROM translation_state ts WHERE ts.id = 1 AND ts.provider_id = ?)`
+	switch kind {
+	case schema.TranslationMessageChannel:
+		return `EXISTS (SELECT 1 FROM messages m
+		 WHERE m.id = ? AND COALESCE(m.edited_at, m.created_at) = ? AND NOT ` + removedCond + `)` + provider, nil
+	case schema.TranslationMessageDM:
+		return dmTranslationCurrent + provider, nil
+	}
+	return "", fmt.Errorf("store: translation kind %q is not one of channel, dm", kind)
+}
 
 // PutTranslationDetection records a detection under key (its Target is
 // ignored), conditionally: a detection that lands after an edit, a removal
 // or a provider change writes nothing and reports false.
 func (s *Store) PutTranslationDetection(ctx context.Context, key TranslationKey, d TranslationDetection, now time.Time) (bool, error) {
-	if key.Kind != schema.TranslationMessageChannel {
-		return false, errTranslationKind
+	cond, err := translationWriteCond(key.Kind)
+	if err != nil {
+		return false, err
 	}
 	res, err := s.execWrite(ctx,
 		`INSERT INTO translation_detections (kind, message_id, revision, provider_id, source_lang, confidence, created_at, last_read_at)
-		 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE `+cond+`
 		 ON CONFLICT (kind, message_id, revision, provider_id) DO UPDATE SET source_lang = excluded.source_lang, confidence = excluded.confidence`,
 		string(key.Kind), key.MessageID, key.Revision, key.ProviderID, d.Lang, d.Confidence, now.UnixMilli(), now.UnixMilli(),
 		key.MessageID, key.Revision, key.ProviderID)
@@ -4049,8 +4107,9 @@ func (s *Store) PutTranslationDetection(ctx context.Context, key TranslationKey,
 // PutTranslationDetection is: a late answer writes no row, so it cannot
 // recreate one an edit's or a removal's trigger deleted.
 func (s *Store) PutTranslationOutcome(ctx context.Context, key TranslationKey, o TranslationOutcome, now time.Time) (bool, error) {
-	if key.Kind != schema.TranslationMessageChannel {
-		return false, errTranslationKind
+	cond, err := translationWriteCond(key.Kind)
+	if err != nil {
+		return false, err
 	}
 	var reason, parts any
 	if o.State == schema.TranslationStateFailed {
@@ -4069,7 +4128,7 @@ func (s *Store) PutTranslationOutcome(ctx context.Context, key TranslationKey, o
 	}
 	res, err := s.execWrite(ctx,
 		`INSERT INTO translation_cache (kind, message_id, revision, target_lang, provider_id, state, reason, parts_json, expires_at, created_at, last_read_at)
-		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE `+cond+`
 		 ON CONFLICT (kind, message_id, revision, target_lang, provider_id) DO UPDATE SET state = excluded.state,
 		   reason = excluded.reason, parts_json = excluded.parts_json, expires_at = excluded.expires_at,
 		   created_at = excluded.created_at, last_read_at = excluded.last_read_at`,

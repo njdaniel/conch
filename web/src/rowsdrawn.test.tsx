@@ -263,7 +263,7 @@ describe('a change draws the rows that show it, at once', () => {
   it('a translation', async () => {
     const { client, api: port, hub } = await open();
     await act(async () => {
-      client.translate('general', 7, 4, Date.parse(at));
+      client.translate({ kind: 'channel', channel: 'general', channelId: 7 }, 4, Date.parse(at));
       await settle();
     });
     act(() => { hub.ready(item(port.last(), 4, { revision: Date.parse(at) })); });

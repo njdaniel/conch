@@ -49,6 +49,16 @@ import (
 //     both free;
 //  9. only then quota: the per-person (or guest) and server buckets.
 //
+// The DM route (issue #2838) is the same from step 2 on. Its step 1 is the
+// guard of every DM route (requireDMCredential: agents and guests refused,
+// 403 own_sign_in_required for a credential another made), then 404
+// dm_not_found for a conversation the caller is not part of, as for one that
+// does not exist. Its policy gate adds two rules: while direct messages are
+// off for the caller or the server, translation_off; and the locality rule of
+// §5.1 (store.DMTranslationAllowed), remote_not_allowed. Before both, the
+// caller's own message is not_translatable, whatever else holds: any other
+// answer could tell the author that the reader translated, and so read, it.
+//
 // Checks are repeated where time passes (translation_jobs.go): before every
 // provider call, at the conditional cache write, and before each delivery.
 
@@ -607,6 +617,52 @@ func (s *Server) handleTranslateChannelMessages(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
+	s.translateMessages(w, r, translationPlace{channelID: channel.ID}, func(ctx context.Context, ids []int64) (map[int64]store.TranslationSource, bool, error) {
+		sources, err := s.store.TranslationSources(ctx, channel.ID, readerFor(r, apiV2), ids)
+		return sources, true, err
+	})
+}
+
+// handleTranslateDMMessages serves POST /v1/dms/{conversation}/translations
+// (issue #2838). Like every DM route it writes no audit row and logs neither
+// party.
+func (s *Server) handleTranslateDMMessages(w http.ResponseWriter, r *http.Request) {
+	caller, ok := dmCaller(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r, "conversation", "conversation")
+	if !ok {
+		return
+	}
+	// The conversation before the provider: a conversation that is not the
+	// caller's answers as on every DM route, whether or not there is one.
+	if _, err := s.store.DMConversationFor(r.Context(), caller.ID, id); err != nil {
+		writeDMMessageError(w, r, err)
+		return
+	}
+	s.translateMessages(w, r, translationPlace{conversationID: id}, func(ctx context.Context, ids []int64) (map[int64]store.TranslationSource, bool, error) {
+		return s.store.DMTranslationSources(ctx, caller.ID, id, ids)
+	})
+}
+
+// translationPlace is the conversation of a message: a channel, or a direct
+// conversation. Exactly one id is set.
+type translationPlace struct {
+	channelID, conversationID int64
+}
+
+func (p translationPlace) kind() schema.TranslationMessageKind {
+	if p.conversationID != 0 {
+		return schema.TranslationMessageDM
+	}
+	return schema.TranslationMessageChannel
+}
+
+// translateMessages is steps 2 to 9 of either route, once the caller may
+// read place. read reads the messages with the caller's own visibility; its
+// second result is false while the place itself takes no translation.
+func (s *Server) translateMessages(w http.ResponseWriter, r *http.Request, place translationPlace, read func(context.Context, []int64) (map[int64]store.TranslationSource, bool, error)) {
 	svc, caller := s.translationFor(w, r)
 	if svc == nil {
 		return
@@ -648,14 +704,18 @@ func (s *Server) handleTranslateChannelMessages(w http.ResponseWriter, r *http.R
 		writeTranslationUnavailable(w)
 		return
 	}
-	sources, err := s.store.TranslationSources(ctx, channel.ID, readerFor(r, apiV2), req.MessageIDs)
+	sources, on, err := read(ctx, req.MessageIDs)
+	if errors.Is(err, store.ErrDMNotFound) {
+		writeDMRefusal(w, http.StatusNotFound, schema.ErrorCodeDMNotFound)
+		return
+	}
 	if err != nil {
 		logStoreErr(ctx, "translate: read messages failed", err)
 		writeInternalError(w)
 		return
 	}
 	credID, _ := credentialIDFrom(ctx)
-	rq := translationRequest{channelID: channel.ID, req: req, prefs: prefs, langs: langs, langsKnown: known,
+	rq := translationRequest{place: place, on: on, req: req, prefs: prefs, langs: langs, langsKnown: known,
 		waiter: translationWaiter{principalID: caller.ID, credentialID: credID, requestID: req.RequestID, mode: req.Mode,
 			never: prefs.NeverTranslate, guest: caller.IsGuest()}}
 	resp := schema.TranslateMessagesResponseV1{Translations: make([]schema.MessageTranslationV1, 0, len(req.MessageIDs))}
@@ -664,7 +724,7 @@ func (s *Server) handleTranslateChannelMessages(w http.ResponseWriter, r *http.R
 		resp.Translations = append(resp.Translations, svc.answer(ctx, rq, st, id, src, visible))
 	}
 	if err := resp.Validate(); err != nil {
-		slog.ErrorContext(ctx, "translate: built an invalid answer", "channel", channel.ID, "error", err)
+		slog.ErrorContext(ctx, "translate: built an invalid answer", "kind", place.kind(), "error", err)
 		writeInternalError(w)
 		return
 	}
@@ -673,7 +733,9 @@ func (s *Server) handleTranslateChannelMessages(w http.ResponseWriter, r *http.R
 
 // translationRequest is what answering one item needs of its request.
 type translationRequest struct {
-	channelID  int64
+	place translationPlace
+	// on is false while place takes no translation (direct messages off).
+	on         bool
 	req        schema.TranslateMessagesRequestV1
 	prefs      schema.TranslationPreferencesV1
 	langs      map[string][]string
@@ -681,9 +743,14 @@ type translationRequest struct {
 	waiter     translationWaiter
 }
 
-// item is a MessageTranslationV1 of this request for message id.
-func (t *translationService) item(channelID int64, requestID, target string, id, revision int64, state schema.TranslationState) schema.MessageTranslationV1 {
-	return schema.MessageTranslationV1{Kind: schema.TranslationMessageChannel, ChannelID: channelID, MessageID: id, Revision: revision,
+// hosted reports whether the provider is a hosted one (design §5.1).
+func (t *translationService) hosted() bool {
+	return t.info.Locality == schema.TranslationLocalityHosted
+}
+
+// item is a MessageTranslationV1 of this request for message id of place.
+func (t *translationService) item(place translationPlace, requestID, target string, id, revision int64, state schema.TranslationState) schema.MessageTranslationV1 {
+	return schema.MessageTranslationV1{Kind: place.kind(), ChannelID: place.channelID, ConversationID: place.conversationID, MessageID: id, Revision: revision,
 		Target: target, RequestID: requestID, State: state, Provider: t.info}
 }
 
@@ -700,17 +767,21 @@ func withDetection(m schema.MessageTranslationV1, d store.TranslationDetection) 
 func (t *translationService) answer(ctx context.Context, rq translationRequest, st store.TranslationState, id int64, src store.TranslationSource, visible bool) schema.MessageTranslationV1 {
 	target := rq.req.Target
 	if !visible {
-		return t.item(rq.channelID, rq.req.RequestID, target, id, 0, schema.TranslationStateNotFound)
+		return t.item(rq.place, rq.req.RequestID, target, id, 0, schema.TranslationStateNotFound)
 	}
-	item := t.item(rq.channelID, rq.req.RequestID, target, id, src.Revision, "")
+	item := t.item(rq.place, rq.req.RequestID, target, id, src.Revision, "")
 	switch {
 	case !src.Translatable, len(src.Body) > t.maxBodyBytes():
 		// A body over the cap is not parsed, segmented or charged.
 		item.State = schema.TranslationStateNotTranslatable
 		return item
-	case !st.Enabled:
+	case !st.Enabled, !rq.on:
 		// The policy gate, before the cache is read (design §5.1).
 		item.State = schema.TranslationStateTranslationOff
+		return item
+	case rq.place.conversationID != 0 &&
+		!store.DMTranslationAllowed(t.hosted(), st.HostedPrivate, rq.prefs.HostedOptInProviderID == t.info.ID):
+		item.State = schema.TranslationStateRemoteNotAllowed
 		return item
 	}
 	parsed := translate.Parse(src.Body, t.cfg.MaxChars)
@@ -718,7 +789,7 @@ func (t *translationService) answer(ctx context.Context, rq translationRequest, 
 		item.State = schema.TranslationStateNoText
 		return item
 	}
-	key := store.TranslationKey{Kind: schema.TranslationMessageChannel, MessageID: id, Revision: src.Revision, Target: target, ProviderID: t.info.ID}
+	key := store.TranslationKey{Kind: rq.place.kind(), MessageID: src.CacheID, Revision: src.Revision, Target: target, ProviderID: t.info.ID}
 	now := t.now()
 	det, detected, err := t.s.store.TranslationDetectionFor(ctx, key, now)
 	if err != nil {
@@ -745,7 +816,7 @@ func (t *translationService) answer(ctx context.Context, rq translationRequest, 
 		return outcomeItem(item, o, det, detected, now)
 	}
 	// A running job is joined free; a new one is charged (steps 8 and 9).
-	res := t.enqueue(key, rq.channelID, rq.waiter, now)
+	res := t.enqueue(key, rq.place, id, rq.waiter, now)
 	item.State, item.Reason = res.state, res.reason
 	switch res.state {
 	case schema.TranslationStatePending:

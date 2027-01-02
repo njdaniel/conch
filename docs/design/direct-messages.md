@@ -69,6 +69,8 @@ For these signals and frames, the recipient's delivery checks are the same when 
 
 **Block list changes (#3710).** A block or unblock that took effect sends `conch.blocks_changed.v1` (no content) to the blocker's own person streams and to nobody else's. Changes that pile up before a socket writes send one frame. One made while a stream is opening is sent after its snapshots; one made while no stream was open is not replayed, so a client reads `GET /v1/blocks` each time the stream opens ([blocks.md](blocks.md)).
 
+**Direct messages turned on or off (#3782).** A change of the operator's switches sends `conch.dm_settings_changed.v1` (no content) after it is committed: to one person's own streams when their switch was turned, to every open person stream when the server-wide one was. A write that changed nothing sends nothing, and changes that pile up are coalesced as for blocks. It is sent while DMs are off. It names neither the switch nor its value: the client reads `GET /v1/dms/snapshot` and takes `dms_enabled`, which is both switches together. Nobody else is told that one person's DMs changed; to somebody who writes to them it stays the generic `contact_unavailable` (§3.2).
+
 The reconnect snapshot includes visible conversations across a block. An eligible socket that saw a call or uses its selected credential receives the terminal call update across a block under [the call transition rules](#41-transition-table).
 
 ### 2.4 Refusal codes

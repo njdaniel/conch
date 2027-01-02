@@ -235,7 +235,8 @@ func TestSelfMadeCredentialRoutesIncludeRequired(t *testing.T) {
 		"POST /v1/dms/{conversation}/messages",
 		"PATCH /v1/dms/{conversation}/messages/{message}",
 		"DELETE /v1/dms/{conversation}/messages/{message}",
-		"POST /v1/dms/{conversation}/files", // DM files (#2023)
+		"POST /v1/dms/{conversation}/translations", // translate its messages (#2838)
+		"POST /v1/dms/{conversation}/files",        // DM files (#2023)
 		"GET /v1/dms/{conversation}/files/{file}",
 		"GET /v1/dms/{conversation}/files/{file}/content",
 		"GET /v1/dms/preferences",

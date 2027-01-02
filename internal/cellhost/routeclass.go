@@ -295,6 +295,7 @@ var routeClasses = map[string]routeClass{
 	"POST /v1/dms":                                                       classBounded,
 	"POST /v1/dms/{conversation}/calls":                                  classBounded,
 	"POST /v1/dms/{conversation}/messages":                               classBounded,
+	"POST /v1/dms/{conversation}/translations":                           classBounded,
 	"POST /v1/guest/convert":                                             classBounded,
 	"POST /v1/guest/end":                                                 classBounded,
 	"POST /v1/guests/end":                                                classBounded,

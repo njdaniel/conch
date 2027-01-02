@@ -703,14 +703,14 @@ func TestTranslationNoFrameWithoutAccess(t *testing.T) {
 			f.consent(t, "ann", schema.TranslationPreferencesV1{})
 			c := f.personSocket(t, "ann")
 			id := f.post(t, "olga", "hola amigos, como estan todos hoy")
-			item := f.svc(t).item(f.ops.ID, "r1", "en", id, 0, schema.TranslationStateUncertain)
+			item := f.svc(t).item(translationPlace{channelID: f.ops.ID}, "r1", "en", id, 0, schema.TranslationStateUncertain)
 			src, err := f.srv.store.TranslationSources(ctx, f.ops.ID, store.Reader{PrincipalID: f.p("olga").ID, Scoped: true}, []int64{id})
 			if err != nil {
 				t.Fatal(err)
 			}
 			item.Revision, item.SourceLang = src[id].Revision, "es"
 			provider := tc.change(t, f)
-			ref := translationRef{channelID: f.ops.ID, messageID: id, revision: src[id].Revision, providerID: provider}
+			ref := translationRef{translationPlace: translationPlace{channelID: f.ops.ID}, messageID: id, revision: src[id].Revision, providerID: provider}
 			if err := f.srv.person.publishTranslation(f.p("ann").ID, schema.TranslationReadyV1{Schema: schema.TranslationReadySchemaV1, Translation: item}, ref); err != nil {
 				t.Fatal(err)
 			}

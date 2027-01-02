@@ -8,7 +8,9 @@
 // reconnect shows). Messages of one conversation are ordered by id, oldest
 // first. Ids are only comparable inside one conversation.
 import type { DMConversationV1, DMMessageV1 } from '../schema/generated';
+import { loadDmStored, saveDmStored, type StoredDmPending } from '../state/draftStore';
 import type { DmFailure } from './api';
+import type { DmAttachment, DmDraftMemory } from './drafts';
 
 export const removedBody = 'This message was removed by its author.';
 
@@ -48,14 +50,16 @@ export interface Pending {
   readonly nonce: string;
   readonly at: string;
   readonly body: string;
-  readonly fileIds: readonly number[];
+  readonly draftText: string;
+  readonly files: readonly DmAttachment[];
   readonly status: 'sending' | 'failed' | 'unconfirmed';
   readonly failure?: DmFailure | 'unconfirmed';
+  readonly restored?: boolean;
 }
 
 export function canRetrySend(send: Pending): boolean {
   // not_sent never went out, so it is as safe to send again as a refused-for-rate one.
-  return send.status === 'unconfirmed' || (send.status === 'failed' && (send.failure === 'rate_limited' || send.failure === 'not_sent'));
+  return send.status === 'unconfirmed' || (send.status === 'failed' && (send.restored === true || send.failure === 'rate_limited' || send.failure === 'not_sent'));
 }
 
 export function settle(pending: readonly Pending[], arrived: readonly DMMessageV1[]): readonly Pending[] {
@@ -65,10 +69,19 @@ export function settle(pending: readonly Pending[], arrived: readonly DMMessageV
   return kept.length === pending.length ? pending : kept;
 }
 
-// Each conversation keeps its sends across transcript mounts for this sign-in.
-export function pendingSends() {
-  let pending: readonly Pending[] = [];
+export function pendingFromStored(stored: readonly StoredDmPending[]): Pending[] {
+  return stored.map((send) => ({
+    nonce: send.nonce, at: send.at, body: send.body, draftText: send.draftText ?? send.body,
+    files: send.fileIds.map((id) => ({ id })), status: send.outcome, failure: send.failure, restored: true,
+  }));
+}
+
+// Each conversation keeps its sends across transcript mounts and reloads.
+export function pendingSends(memory?: DmDraftMemory & { readonly conversation: number }) {
+  const stored = memory === undefined ? undefined : loadDmStored(memory.principal, memory.scope)?.pending[String(memory.conversation)];
+  let pending: readonly Pending[] = pendingFromStored(stored ?? []);
   const listeners = new Set<() => void>();
+  let active = true;
   return {
     get: () => pending,
     subscribe: (listener: () => void) => {
@@ -76,11 +89,24 @@ export function pendingSends() {
       return () => { listeners.delete(listener); };
     },
     update: (apply: (held: readonly Pending[]) => readonly Pending[]) => {
+      if (!active) return;
       const next = apply(pending);
       if (next === pending) return;
       pending = next;
+      if (memory !== undefined) {
+        saveDmStored(memory.principal, memory.scope, memory.conversation, {
+          pending: pending.map((send) => ({
+            nonce: send.nonce, at: send.at, body: send.body, fileIds: send.files.map((file) => file.id),
+            outcome: send.status === 'failed' ? 'failed' : 'unconfirmed',
+            ...(send.draftText === send.body ? {} : { draftText: send.draftText }),
+            ...(send.failure === 'file_not_attachable' ? { failure: send.failure } : {}),
+          })),
+        });
+      }
       for (const listener of listeners) listener();
     },
+    start: () => { active = true; },
+    stop: () => { active = false; },
   };
 }
 
@@ -91,3 +117,5 @@ export type PendingSends = ReturnType<typeof pendingSends>;
 export const cannotMessage = "Can't send a message to this person";
 
 export const noAccess = 'This conversation is no longer available to you.';
+
+export const fileNotAttachable = 'The server refused an attachment.';

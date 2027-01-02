@@ -72,7 +72,7 @@ func (s *Server) handlePutDMServerSettings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// The store rechecks the permission and audits changes under the write lock.
-	_, err := s.store.SetDMServerSettings(ctx, auditActor(ctx), caller.ID, req.DMServerSettingsV1, s.now())
+	changed, err := s.store.SetDMServerSettings(ctx, auditActor(ctx), caller.ID, req.DMServerSettingsV1, s.now())
 	var denied *store.PermissionError
 	switch {
 	case errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied):
@@ -81,6 +81,11 @@ func (s *Server) handlePutDMServerSettings(w http.ResponseWriter, r *http.Reques
 		slog.ErrorContext(ctx, "dms: write server settings failed", "error", err)
 		writeInternalError(w)
 	default:
+		// Committed: whoever hears of it reads the new state. A repeat changed
+		// nothing and tells nobody.
+		if changed {
+			s.person.notifyAllDMSettingsChanged()
+		}
 		writeJSON(w, http.StatusOK, req.DMServerSettingsV1)
 	}
 }
@@ -117,6 +122,10 @@ func (s *Server) handlePutDMPermission(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(ctx, "dms: set principal permission failed", "principal", id, "error", err)
 		writeInternalError(w)
 	default:
+		// Committed, as above; this one concerns only the person named.
+		if changed {
+			s.person.notifyDMSettingsChanged(id)
+		}
 		writeJSON(w, http.StatusOK, schema.DMPermissionResponseV1{PrincipalID: id, DMAllowed: req.DMAllowed, Changed: changed})
 	}
 }

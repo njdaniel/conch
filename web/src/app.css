@@ -426,12 +426,13 @@ button,
   cursor: pointer;
 }
 
-button:hover:not(:disabled, [data-busy]),
+button:hover:not(:disabled, [data-busy], :where(.editor-actions) > [aria-disabled="true"]),
 .avatar-picker > input:not(:disabled) + .avatar-picker-label:hover {
   background: var(--hover);
 }
 
 button:disabled,
+:where(.editor-actions) > button[aria-disabled="true"],
 button[data-busy],
 input[data-busy],
 .avatar-picker > input:disabled + .avatar-picker-label {
@@ -442,6 +443,7 @@ input[data-busy],
 /* A busy button (busyButton.ts) is not `disabled`, so that it keeps the focus;
    it looks the same, and in forced colours takes the system's grey text too. */
 @media (forced-colors: active) {
+  :where(.editor-actions) > button[aria-disabled="true"],
   button[data-busy] {
     color: GrayText;
     border-color: GrayText;
@@ -458,13 +460,14 @@ button.primary {
 /* A disabled primary button drops its fill, as every other disabled button
    has none to keep: the opacity alone left a green button that looked live. */
 button.primary:disabled,
+:where(.editor-actions) > button.primary[aria-disabled="true"],
 button.primary[data-busy] {
   background: var(--raised);
   border-color: var(--border-strong);
   color: var(--text);
 }
 
-button.primary:hover:not(:disabled, [data-busy]) {
+button.primary:hover:not(:disabled, [data-busy], :where(.editor-actions) > [aria-disabled="true"]) {
   background: var(--accent-hover);
 }
 
@@ -2936,6 +2939,23 @@ label {
 
 .message-editor .hint {
   margin: 0;
+}
+
+/* Leave room for fractional scroll positions at the end of the view. */
+.message-editor:has(.edit-conflict),
+.edit-conflict + .editor-actions {
+  scroll-margin-block-end: 2px;
+}
+
+.edit-conflict-quote {
+  min-inline-size: 0;
+  max-block-size: 5lh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding-inline-start: var(--s2);
+  border-inline-start: 2px solid var(--border);
 }
 
 .editor-actions,
@@ -11837,6 +11857,28 @@ button.reaction-chip[aria-disabled="true"] {
 .lobby:not(.phone) .dm-search > :not(ul) { flex: none; }
 .lobby:not(.phone) .dm-search > button { align-self: flex-start; margin-block-end: var(--s2); }
 .lobby:not(.phone) .dm-search > ul { min-height: 3rem; overflow-y: auto; }
+.dm-composer .dm-draft-attachments {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(11rem, 100%), 1fr));
+  align-content: start;
+  max-height: 10rem;
+  overflow-y: auto;
+}
+.dm-composer .dm-draft-attachments > .draft-attachment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.dm-draft-file-info {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  max-width: 100%;
+}
+.dm-draft-file-info .draft-attachment-size { flex: none; }
+.dm-draft-file-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.dm-composer .draft-attachment-error { overflow-wrap: anywhere; }
 .dm-composer .composer-box { align-items: center; }
 .dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
@@ -12689,7 +12731,7 @@ button.reaction-chip[aria-disabled="true"] {
        screen and whole to a screen reader: at two lines and 88 px either one
        covered most of what is left of the log. */
     .lobby.phone .conv-head > .jump-unread,
-    .lobby.phone .log-wrap > .jump {
+    .lobby.phone :is(.log-wrap > .jump, .dm-log + .jump) {
       /* Not the button's flex row, which has no ellipsis. */
       display: block;
       min-height: 44px;
@@ -12704,7 +12746,7 @@ button.reaction-chip[aria-disabled="true"] {
       top: calc(100% + 2px);
     }
 
-    .lobby.phone .log-wrap > .jump {
+    .lobby.phone :is(.log-wrap > .jump, .dm-log + .jump) {
       margin: 2px var(--s2);
     }
 
@@ -12817,6 +12859,13 @@ button.reaction-chip[aria-disabled="true"] {
 
       .lobby.phone .dm-log {
         min-height: 0;
+      }
+
+      /* As for a channel's log below: never zero high beside the cue, nor in
+         voice, where the cue would not come for a log without a height. */
+      .lobby.phone .dm-log:has(+ .jump),
+      .lobby.phone.in-voice .dm-log {
+        min-height: 1.5rem;
       }
 
       /* In voice the strip can take all of the column but a line or two. The

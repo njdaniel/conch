@@ -203,6 +203,7 @@ var routeNoChannel = map[string]bool{
 	"GET /v1/dms/{conversation}/files/{file}/content":  true,
 	"GET /v1/dms/{conversation}/messages":              true,
 	"POST /v1/dms/{conversation}/messages":             true,
+	"POST /v1/dms/{conversation}/translations":         true,
 	"DELETE /v1/dms/{conversation}/messages/{message}": true,
 	"PATCH /v1/dms/{conversation}/messages/{message}":  true,
 	"PUT /v1/dms/{conversation}/read-state":            true,
