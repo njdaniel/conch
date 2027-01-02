@@ -115,7 +115,7 @@ function lobby({
   panel = <p>Nobody</p>,
   voice = <Voice phase={live ? 'connected' : 'idle'} joined={joined} />,
 }: { origin?: string; panel?: ReactNode; channels?: ChannelsState; live?: boolean; onOpen?: (name: string) => void; joined?: () => void; firstRun?: ReactNode; newChannel?: ReactNode; voice?: ReactNode } = {}) {
-  const page = (voice: ReactNode, shown: ChannelsState = channels) => (
+  const page = (voice: ReactNode, shown: ChannelsState = channels, arrivals = 0) => (
     <Lobby
       origin={origin}
       name="ada"
@@ -130,6 +130,7 @@ function lobby({
       voice={voice}
       invites={null}
       onOpen={onOpen}
+      arrivals={arrivals}
       onRetry={() => undefined}
       onSignOut={() => undefined}
       onSignOutEverywhere={() => undefined}
@@ -146,6 +147,9 @@ function lobby({
     setPhase,
     setChannels: (next: ChannelsState) => {
       view.rerender(page(voice, next));
+    },
+    arrive: (count: number) => {
+      view.rerender(page(voice, channels, count));
     },
   };
 }
@@ -167,6 +171,37 @@ afterEach(() => {
 });
 
 describe('the bottom navigation', () => {
+  it.each(['Channels', 'Voice'])('a link or a notification shows Chat from %s once (issue #3945)', (from) => {
+    windowOf(true);
+    const { arrive } = lobby();
+    fireEvent.click(tab(from));
+    arrive(1);
+    expect(tab('Chat').getAttribute('aria-current')).toBe('page');
+    // The next choice of a view is the reader's own.
+    fireEvent.click(tab(from));
+    arrive(1);
+    expect(tab(from).getAttribute('aria-current')).toBe('page');
+    arrive(2);
+    expect(tab('Chat').getAttribute('aria-current')).toBe('page');
+  });
+
+  it('a link followed while the phone is on its side shows Chat when it is upright again (issue #3945)', () => {
+    const { turn } = windowOf(true);
+    const { arrive } = lobby();
+    fireEvent.click(tab('Channels'));
+    turn(false);
+    arrive(1);
+    turn(true);
+    expect(tab('Chat').getAttribute('aria-current')).toBe('page');
+    // Turning it once more does not move the focus to the heading again.
+    const heading = document.activeElement;
+    expect(heading?.tagName).toMatch(/^H[1-6]$/);
+    tab('Channels').focus();
+    turn(false);
+    turn(true);
+    expect(document.activeElement).not.toBe(heading);
+  });
+
   it('omits the navigation and phone layout at 700 px and wider', () => {
     windowOf(false);
     const { container } = lobby();

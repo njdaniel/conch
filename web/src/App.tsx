@@ -440,6 +440,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   const [messageLink, setMessageLink] = useState(() => messageFromHash(window.location.hash));
   const [linkNotice, setLinkNotice] = useState('');
+  // Counts what was opened from outside the page's own lists: a link, Back or
+  // Forward, a notification. A phone shows Chat for each (issue #3945).
+  const [arrivals, setArrivals] = useState(0);
+  const arrive = useCallback(() => {
+    setArrivals((n) => n + 1);
+  }, []);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
   // Counts requests to show a message, so asking for the one already
   // highlighted goes to it again (issue #2685).
@@ -462,6 +468,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       setHighlightedId(null);
       const name = channelFromHash(window.location.hash);
       if (name === null) return;
+      arrive();
       selectDm(null);
       const held = channelsNow.current;
       if (held.selected !== null && !held.channels.some((c) => c.name === name)) {
@@ -475,7 +482,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     return () => {
       window.removeEventListener('hashchange', onHash);
     };
-  }, [signedIn, dispatchChannels, selectDm]);
+  }, [signedIn, arrive, dispatchChannels, selectDm]);
 
   // The open channel is remembered and in the address, under its new name
   // once it is renamed.
@@ -1040,7 +1047,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     loaded: channels.loaded,
     eventsLive: agents.state.link === 'live',
     frames,
-    onOpen,
+    onOpen: (channel) => {
+      arrive();
+      onOpen(channel);
+    },
     blocked: blocks.blocked,
     waitingForBlocks: blocks.waitingForBlocks,
     channelSettingsAllowed: principal !== null && principal.kind === 'human' && visit === null,
@@ -1048,6 +1058,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     openDm: previewing ? null : dm?.inbox.state.selected ?? null,
     onOpenDm: (conversation) => {
       if (signingOut.current) return;
+      arrive();
       setSearchOpen(false);
       selectDm(conversation);
     },
@@ -2296,6 +2307,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           origin={origin}
           name={shownName}
           me={auth.principal.id}
+          arrivals={arrivals}
           avatar={auth.principal.avatar_sha256}
           nativeVoiceLabel={nativeVoice.present ? nativePhoneVoiceLabel(nativeVoice.view) : undefined}
           privateCalls={dm === null ? undefined : { api: privateCallAPI, ...(platform.privateCallMedia ?? { media: browserCallMedia, MediaControls: BrowserCallControls }) }}
